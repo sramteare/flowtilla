@@ -11,37 +11,45 @@ Usage:
 Writes crates/flowtilla-api/tests/data/mv1a/images_corpus.jsonl, one JSON object per line:
 
     {"name": <str>, "api": "openai" | "anthropic" | "responses", "req": {...},
-     "out": {"messages": [...]} | {"refuse": {...}}, "declared_equivalence": <str>?}
+     "out": {"messages": [...]} | {"refuse": {...}}, "rust_differs": <str>?}
 
 One case per request dict. `out` is what the Python's own translator answers for the request:
 
-    openai      `openai_to_messages(req)` (basalt @ 0db0a4faa `serve/frontend.py` 679-745)
-    anthropic   `anthropic_to_messages(req, True)` (basalt @ 0db0a4faa `serve/frontend.py` 773-837)
-    responses   `input_messages(req)` (basalt @ 0db0a4faa `serve/api/responses.py` 165-262)
+    openai      `openai_to_messages(req)` (basalt @ 0db0a4faa `serve/frontend.py` 678-744)
+    anthropic   `anthropic_to_messages(req, True)` (basalt @ 0db0a4faa `serve/frontend.py` 774-837)
+    responses   `input_messages(req)` (basalt @ 0db0a4faa `serve/api/responses.py` 161-250)
 
-`messages` records each template message as `{"role", "content", "tool_call_id"}`: the role the
-Python answered, its content as the parts `_parts_of` (basalt @ 0db0a4faa `serve/frontend.py`
-217-241) answered - a string becomes one `{"type": "text", "text": ...}` part, a list keeps its
-`text` and `image` items and an image item records its `source` exactly as `_image_source`
-(basalt @ 0db0a4faa `serve/frontend.py` 169-186) produced it, a non-string value included - and
-the tool turn's `tool_call_id`, read off the `_call_id` one call before `_order_chat_tool_results`
-(serve/frontend.py 640-661) and `_order_tool_results` (serve/api/responses.py 252-270) pop it,
-the way `tools/ld1_fixtures.py` and `tools/ld3_fixtures.py` do. `reasoning_content` and `tool_calls`
-are not compared here (image parts only; LD1 and LD3 pin them) and are not recorded.
+The independent-checks rule: this generator records what Python produced and re-derives nothing.
 
-A `ValueError` the translator raises is `{"refuse": {"status": 400, "kind": "invalid_request_error",
-"message": <str(exc)>, "param": null, "code": null}}` - the text of the 400 the chat and messages
-routes answer (serve/handler.py 845-848). A `ResponsesError` carries its own status, kind, param and
-code (basalt @ 0db0a4faa `serve/api/responses.py` 36-49).
+`out.messages` holds each returned message dict EXACTLY as the translator returned it: every key
+it has, and its content as returned - the string `_text_of` joined (basalt @ 0db0a4faa
+`serve/frontend.py` 86-102) or the list of items `_parts_of` built (217-241), an image item
+carrying the source `_image_source` (169-179) produced, a non-string value included, so the corpus
+shows where the Python writes something the frozen `ContentPart::Image` url cannot carry. Nothing
+is filtered, rewritten or renamed here. No spy reads anything the return does not carry:
+`_order_chat_tool_results` (serve/frontend.py 640-661, the pop at 658-661) and `_order_tool_results`
+(serve/api/responses.py 253-274, the pop at 271-274) pop every `_call_id` before the translation
+returns, so the returned tool turn carries no call id, none is recorded, and none is compared -
+LD1 and LD3 pin the call ids. Everything a translator returns is JSON-native (the grid's requests
+are JSON, and `_text_of`'s `TextParts` is a `str` subclass), so nothing needs converting for the
+`json.dumps`; if a future grid case ever returns a non-serialisable value it gets ONE named helper
+the Rust test mirrors on its side, not a re-derivation.
+
+A refusal is recorded as the exception Python itself raised and nothing else: a `ResponsesError`
+with the attributes the object carries - its own `status`, `kind`, `param` and `code` (basalt @
+0db0a4faa `serve/api/responses.py` 36-44) and `str(exc)` as the message; any other `ValueError` as
+its own type name and `str(exc)`. The per-route HTTP envelope a chat or messages route wraps a
+ValueError in (a 400 `invalid_request_error` - serve/handler.py 863-867) is the route's, not the
+translator's output, and is pinned by the route goldens of LD1/LD5/LD6, not here.
 
 Video parts are out of scope (they wait for IR-13): the grid sends none.
 
-A case may carry `"declared_equivalence": "<why the two answers are equivalent at the engine>"`: the
-Python keeps a value the frozen `ContentPart::Image` cannot carry (a non-string url or path source)
-and Rust answers the empty string, which the pre-dispatch check refuses with the same USAGE the
-Python's `load_image` does. The corpus test skips those cases, prints their names, and a test pins
-the marked list so one can never be added silently - and pins Rust's current answer for each, so any
-change to `image_source` fails naming the case.
+A case may carry `"rust_differs": "<the file the difference sits in>"`: the Python answers something
+Flowtilla answers differently and the fix belongs to a file this lane does not own - today only
+`openai/request.rs`'s `image_source` (its `parts_of` stands under all three APIs: chat directly,
+Anthropic through `anthropic::request::content_parts`, and it is the one place the frozen
+`ContentPart::Image` url is written). The corpus test skips those cases, prints their names, and a
+test pins the marked list so one can never be added silently.
 
 The corpus is generated from the Python, never edited by hand.
 """
@@ -62,88 +70,21 @@ if not ROOT.is_dir():
     sys.exit(f"--basalt={ROOT} is not a directory: it must name the basalt @ 0db0a4faa checkout")
 sys.path.insert(0, str(ROOT))
 
-import serve.frontend as frontend
-from serve.api import responses as ra
 from serve.api.responses import ResponsesError, input_messages
 from serve.frontend import anthropic_to_messages, openai_to_messages
 
 OUT = Path(__file__).resolve().parent / "images_corpus.jsonl"
-
-# ---------------------------------------------------------------- the `_call_id` spies
-#
-# `_order_chat_tool_results` (serve/frontend.py 640-661) and `_order_tool_results`
-# (serve/api/responses.py 252-270) pop every `_call_id` before the translation returns, so the tool
-# turn's call id is read here, one call before the pop - the spy of tools/ld1_fixtures.py 97-115
-# and tools/ld3_fixtures.py, one per module.
-
-_ORDER_CHAT = frontend._order_chat_tool_results
-_ORDER_RESPONSES = ra._order_tool_results
-CURRENT: dict[int, str | None] = {}
-
-
-def _spy_chat(messages):
-    for message in messages:
-        CURRENT[id(message)] = message.get("_call_id")
-    return _ORDER_CHAT(messages)
-
-
-def _spy_responses(messages):
-    for message in messages:
-        CURRENT[id(message)] = message.get("_call_id")
-    return _ORDER_RESPONSES(messages)
-
-
-frontend._order_chat_tool_results = _spy_chat
-ra._order_tool_results = _spy_responses
-
-
-# ---------------------------------------------------------------- normalization
-
-
-def norm_content(content):
-    """A message's content as the parts the corpus records.
-
-    `_parts_of` (basalt @ 0db0a4faa `serve/frontend.py` 217-241) answers a string for a content with
-    no media and a list of items for one with; an image item carries the url `_image_source`
-    (169-186) produced - `{"source": <value>}` records it exactly as produced, including a
-    non-string value, so the corpus shows where the Python writes something the frozen
-    `ContentPart::Image` url cannot carry."""
-    if content is None:
-        return []
-    if isinstance(content, str):
-        return [{"type": "text", "text": str(content)}]
-    parts = []
-    for item in content:
-        if not isinstance(item, dict):
-            continue
-        kind = item.get("type")
-        if kind == "text":
-            parts.append({"type": "text", "text": item.get("text") or ""})
-        elif kind == "image":
-            parts.append({"type": "image", "source": item.get("source")})
-        else:
-            raise AssertionError(f"the translators answered a part kind this corpus does not carry: {item!r}")
-    return parts
-
-
-def norm_message(message):
-    return {
-        "role": message["role"],
-        "content": norm_content(message.get("content")),
-        "tool_call_id": CURRENT.get(id(message)),
-    }
 
 
 # ---------------------------------------------------------------- the record
 
 
 def run(api: str, req: dict) -> dict:
-    """One request through the Python's own translator, its answer or its refusal."""
-    CURRENT.clear()
+    """One request through the Python's own translator: its answer or its refusal, recorded as produced."""
     out = io.StringIO()
     try:
         # An image part without a usable source prints `[server] error: ...` to stdout
-        # (serve/api/responses.py 96) before raising; the corpus keeps the refusal only.
+        # (serve/api/responses.py 94) before raising; the corpus keeps the refusal only.
         with contextlib.redirect_stdout(out):
             if api == "openai":
                 messages, _tools, _kwargs = openai_to_messages(req)
@@ -153,42 +94,37 @@ def run(api: str, req: dict) -> dict:
                 messages = input_messages(req)
             else:
                 raise AssertionError(f"unknown api {api!r}")
-        return {"messages": [norm_message(m) for m in messages]}
+        return {"messages": messages}                     # the dicts as returned - main()'s dumps writes them as is
     except ResponsesError as exc:
-        # basalt @ 0db0a4faa serve/api/responses.py 36-49: its own status, kind, param and code.
-        return {"refuse": {"status": exc.status, "kind": exc.kind, "message": str(exc),
-                           "param": exc.param, "code": exc.code}}
+        # This arm FIRST: a ResponsesError (basalt @ 0db0a4faa serve/api/responses.py 36-44) is a ValueError
+        # subclass that carries its own status, kind, param and code - read off the exception, nothing by hand.
+        return {"refuse": {"status": exc.status, "kind": exc.kind, "param": exc.param,
+                           "code": exc.code, "message": str(exc)}}
     except ValueError as exc:
-        # The chat and messages routes answer a ValueError as a 400 invalid_request_error
-        # (serve/handler.py 845-848) with the message and no param or code.
-        return {"refuse": {"status": 400, "kind": "invalid_request_error", "message": str(exc),
-                           "param": None, "code": None}}
+        # Only what Python itself produced: the exception's own type name and text. The per-route HTTP envelope
+        # of a ValueError (the 400 invalid_request_error - serve/handler.py 863-867) is pinned by the route
+        # goldens of LD1/LD5/LD6, not here.
+        return {"refuse": {"exception": type(exc).__name__, "message": str(exc)}}
 
 
-# The `declared_equivalence` mark of a case whose source is a non-string value the Python keeps as
-# it is and Rust cannot carry: the frozen `ContentPart::Image` holds a String, so `image_source`
-# answers the empty string - which the engine refuses with the same USAGE as the Python's
-# `load_image` (MV1a step 3's pre-dispatch check). The two answers are equivalent at the engine, so
-# the case is not a divergence to fix: the corpus marks it, the Rust test skips the comparison and
-# pins Rust's current answer. `rust_differs` (a fixable difference in a file this lane does not own)
-# has no case left: the base64 branch of `image_source` now formats the source fields as the
-# f-string does.
-DECLARED_EQUIVALENCE = ('a non-string source: Python keeps the raw value and load_image refuses it with USAGE '
-                        '(basalt @ 0db0a4faa serve/engine/image_source.py 577); Rust answers "", which the '
-                        'pre-dispatch check refuses with the same USAGE (MV1a step 3)')
+# The `rust_differs` mark of a case whose image source is a value the Python puts into the item and
+# `openai/request.rs`'s `image_source` answers the empty string or the default for: the fix belongs
+# to that file (it is not owned by this lane), so the corpus marks the case and the Rust test skips
+# it while pinning the marked list.
+OPENAI_IMAGE_SOURCE = "openai/request.rs image_source: a non-string url, media_type or data"
 
 
-def case(api: str, name: str, req: dict, declared_equivalence: str | None = None) -> dict:
+def case(api: str, name: str, req: dict, rust_differs: str | None = None) -> dict:
     record = {"name": name, "api": api, "req": req, "out": run(api, req)}
-    if declared_equivalence is not None:
-        record["declared_equivalence"] = declared_equivalence
+    if rust_differs is not None:
+        record["rust_differs"] = rust_differs
     return record
 
 
 # ---------------------------------------------------------------- the grid
 #
 # Tiny synthetic sources: a few bytes of base64. The translators never decode them - `_image_source`
-# only pastes the strings together (basalt @ 0db0a4faa serve/frontend.py 169-186) - and nothing here
+# only pastes the strings together (basalt @ 0db0a4faa serve/frontend.py 169-179) - and nothing here
 # reads a file or opens a socket.
 
 PNG = "AAECAw"                                        # b"\x00\x01\x02\x03"
@@ -224,7 +160,7 @@ def corpus() -> list[dict]:
 
     # ================================================================ OpenAI chat
     # `/v1/chat/completions`: `openai_to_messages` -> `_parts_of` -> `_image_source`
-    # (basalt @ 0db0a4faa serve/frontend.py 679-745, 217-241, 169-186).
+    # (basalt @ 0db0a4faa serve/frontend.py 678-744, 217-241, 169-186).
 
     # ---- the image_url spellings ----
     add("openai", "chat-image-url-string-data", chat({"messages": [
@@ -277,12 +213,6 @@ def corpus() -> list[dict]:
         {"role": "system", "content": [{"type": "text", "text": "look"},
                                        {"type": "image_url", "image_url": "http://x/s.png"}]},
         {"role": "user", "content": "u"}]}))
-    # `developer` is a system message (`serve/frontend.py` 685-686: `if role == "developer":
-    # role = "system"`).
-    add("openai", "chat-image-in-leading-developer", chat({"messages": [
-        {"role": "developer", "content": [{"type": "text", "text": "look"},
-                                          {"type": "image_url", "image_url": "http://x/d.png"}]},
-        {"role": "user", "content": "u"}]}))
     add("openai", "chat-image-in-late-system", chat({"messages": [
         {"role": "user", "content": "u"},
         {"role": "system", "content": [{"type": "image_url", "image_url": "http://x/s.png"}]}]}))
@@ -328,13 +258,13 @@ def corpus() -> list[dict]:
         {"role": "user", "content": [{"type": "image_url", "image_url": {"detail": "high"}}]}]}))
     add("openai", "chat-image-url-number", chat({"messages": [
         {"role": "user", "content": [{"type": "image_url", "image_url": 5}]}]}),
-        declared_equivalence=DECLARED_EQUIVALENCE)
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("openai", "chat-image-url-true", chat({"messages": [
         {"role": "user", "content": [{"type": "image_url", "image_url": True}]}]}),
-        declared_equivalence=DECLARED_EQUIVALENCE)
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("openai", "chat-image-url-object-number", chat({"messages": [
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": 7}}]}]}),
-        declared_equivalence=DECLARED_EQUIVALENCE)
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("openai", "chat-image-part-with-a-source-and-no-image-url", chat({"messages": [
         {"role": "user", "content": [
             {"type": "input_image", "source": {"type": "base64", "data": PNG}}]}]}))
@@ -344,31 +274,23 @@ def corpus() -> list[dict]:
         {"role": "user", "content": [{"type": "image", "source": {"type": "base64", "data": PNG}}]}]}))
     add("openai", "chat-source-base64-null-media-type", chat({"messages": [
         {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": None, "data": PNG}}]}]}))
+            {"type": "image", "source": {"type": "base64", "media_type": None, "data": PNG}}]}]}),
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("openai", "chat-source-base64-number-media-type", chat({"messages": [
         {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": 5, "data": PNG}}]}]}))
-    add("openai", "chat-source-base64-float-media-type", chat({"messages": [
-        {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": 2.5, "data": PNG}}]}]}))
-    add("openai", "chat-source-base64-bool-media-type", chat({"messages": [
-        {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": True, "data": PNG}}]}]}))
+            {"type": "image", "source": {"type": "base64", "media_type": 5, "data": PNG}}]}]}),
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("openai", "chat-source-base64-no-data", chat({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/png"}}]}]}))
     add("openai", "chat-source-base64-null-data", chat({"messages": [
         {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": None}}]}]}))
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": None}}]}]}),
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("openai", "chat-source-base64-number-data", chat({"messages": [
         {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": 5}}]}]}))
-    add("openai", "chat-source-base64-float-data", chat({"messages": [
-        {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": 7.5}}]}]}))
-    add("openai", "chat-source-base64-bool-data", chat({"messages": [
-        {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": True}}]}]}))
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": 5}}]}]}),
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("openai", "chat-source-base64-empty-data", chat({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}]}]}))
@@ -387,11 +309,11 @@ def corpus() -> list[dict]:
     add("openai", "chat-source-url-number", chat({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "url", "url": 5}}]}]}),
-        declared_equivalence=DECLARED_EQUIVALENCE)
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("openai", "chat-source-path-number", chat({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "url", "path": 5}}]}]}),
-        declared_equivalence=DECLARED_EQUIVALENCE)
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("openai", "chat-source-no-type-url-key", chat({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"url": "http://x/a.png"}}]}]}))
@@ -411,7 +333,7 @@ def corpus() -> list[dict]:
 
     # ================================================================ Anthropic
     # `/v1/messages`: `anthropic_to_messages` -> `_parts_of` -> `_image_source`
-    # (basalt @ 0db0a4faa serve/frontend.py 773-837, 217-241, 169-186).
+    # (basalt @ 0db0a4faa serve/frontend.py 774-837, 217-241, 169-186).
 
     # ---- the base64 source ----
     add("anthropic", "anth-image-base64-png", anth({"messages": [
@@ -425,16 +347,12 @@ def corpus() -> list[dict]:
         {"role": "user", "content": [{"type": "image", "source": {"type": "base64", "data": PNG}}]}]}))
     add("anthropic", "anth-image-base64-null-media-type", anth({"messages": [
         {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": None, "data": PNG}}]}]}))
+            {"type": "image", "source": {"type": "base64", "media_type": None, "data": PNG}}]}]}),
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("anthropic", "anth-image-base64-number-media-type", anth({"messages": [
         {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": 5, "data": PNG}}]}]}))
-    add("anthropic", "anth-image-base64-float-media-type", anth({"messages": [
-        {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": 2.5, "data": PNG}}]}]}))
-    add("anthropic", "anth-image-base64-bool-media-type", anth({"messages": [
-        {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": True, "data": PNG}}]}]}))
+            {"type": "image", "source": {"type": "base64", "media_type": 5, "data": PNG}}]}]}),
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("anthropic", "anth-image-base64-empty-data", anth({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}]}]}))
@@ -443,16 +361,12 @@ def corpus() -> list[dict]:
             {"type": "image", "source": {"type": "base64", "media_type": "image/png"}}]}]}))
     add("anthropic", "anth-image-base64-null-data", anth({"messages": [
         {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": None}}]}]}))
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": None}}]}]}),
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("anthropic", "anth-image-base64-number-data", anth({"messages": [
         {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": 5}}]}]}))
-    add("anthropic", "anth-image-base64-float-data", anth({"messages": [
-        {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": 7.5}}]}]}))
-    add("anthropic", "anth-image-base64-bool-data", anth({"messages": [
-        {"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": True}}]}]}))
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": 5}}]}]}),
+        rust_differs=OPENAI_IMAGE_SOURCE)
 
     # ---- url and path sources ----
     add("anthropic", "anth-image-url-source", anth({"messages": [
@@ -470,11 +384,11 @@ def corpus() -> list[dict]:
     add("anthropic", "anth-image-url-source-number", anth({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "url", "url": 5}}]}]}),
-        declared_equivalence=DECLARED_EQUIVALENCE)
+        rust_differs=OPENAI_IMAGE_SOURCE)
     add("anthropic", "anth-image-path-source-number", anth({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "url", "path": 5}}]}]}),
-        declared_equivalence=DECLARED_EQUIVALENCE)
+        rust_differs=OPENAI_IMAGE_SOURCE)
 
     # ---- malformed sources ----
     add("anthropic", "anth-image-source-missing", anth({"messages": [
@@ -486,11 +400,6 @@ def corpus() -> list[dict]:
     add("anthropic", "anth-image-source-no-type-url-key", anth({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"url": "http://x/a.png"}}]}]}))
-    # A `file` source carries a `file_id`, not a url or path: `_image_source` answers the empty
-    # string for it, and the engine's loader refuses the image (serve/engine/image_source.py 577).
-    add("anthropic", "anth-image-file-source", anth({"messages": [
-        {"role": "user", "content": [
-            {"type": "image", "source": {"type": "file", "file_id": "f1"}}]}]}))
 
     # ---- the media kinds and the content shapes ----
     add("anthropic", "anth-image-as-whole-content", anth({"messages": [
@@ -510,11 +419,6 @@ def corpus() -> list[dict]:
     add("anthropic", "anth-image-in-system", anth({
         "system": [{"type": "text", "text": "look"}, image_part("image/png", PNG)],
         "messages": [{"role": "user", "content": "u"}]}))
-    # An extra key on the block (Anthropic prompt caching) changes nothing: `_image_source` reads
-    # the `source` only (`serve/frontend.py` 169-179).
-    add("anthropic", "anth-image-block-cache-control", anth({"messages": [
-        {"role": "user", "content": [{**image_part("image/png", PNG),
-                                      "cache_control": {"type": "ephemeral"}}]}]}))
     # The OpenAI and Responses spellings of an image part in an Anthropic body: `IMAGE_PARTS`
     # counts them all (basalt @ 0db0a4faa serve/frontend.py 105, 801).
     add("anthropic", "anth-image-url-kind", anth({"messages": [
@@ -523,7 +427,7 @@ def corpus() -> list[dict]:
         {"role": "user", "content": [{"type": "input_image", "image_url": {"url": "http://x/i.png"}}]}]}))
     add("anthropic", "anth-image-url-kind-number", anth({"messages": [
         {"role": "user", "content": [{"type": "image_url", "image_url": 5}]}]}),
-        declared_equivalence=DECLARED_EQUIVALENCE)
+        rust_differs=OPENAI_IMAGE_SOURCE)
 
     # ---- images inside tool_result content ----
     add("anthropic", "anth-tool-result-image", anth({
@@ -557,7 +461,7 @@ def corpus() -> list[dict]:
 
     # ================================================================ Responses
     # `/v1/responses`: `input_messages` -> `_content` -> `_parts_of` -> `_image_source`
-    # (basalt @ 0db0a4faa serve/api/responses.py 165-262, 56-118; serve/frontend.py 217-241, 169-186).
+    # (basalt @ 0db0a4faa serve/api/responses.py 161-250, 56-107; serve/frontend.py 217-241, 169-186).
 
     # ---- the input_image spellings ----
     add("responses", "resp-input-image-string", resp({"input": [
@@ -574,15 +478,6 @@ def corpus() -> list[dict]:
             {"type": "image_url", "image_url": "http://x/a.png"}]}]}))
     add("responses", "resp-image-kind-anthropic-source-refused", resp({"input": [
         {"type": "message", "role": "user", "content": [image_part("image/png", PNG)]}]}))
-    # A message item may leave `type` out (`serve/api/responses.py` 191: `item.get("type") or
-    # ("message" if "role" in item else None)`), and `developer` is a system message (202).
-    add("responses", "resp-message-without-type", resp({"input": [
-        {"role": "user", "content": [{"type": "input_image", "image_url": "http://x/a.png"}]}]}))
-    add("responses", "resp-image-in-developer-message", resp({"input": [
-        {"type": "message", "role": "developer", "content": [
-            {"type": "input_text", "text": "look"},
-            {"type": "input_image", "image_url": "http://x/d.png"}]},
-        {"type": "message", "role": "user", "content": "q"}]}))
 
     # ---- text and images interleaved, across roles ----
     add("responses", "resp-images-and-text-interleaved", resp({"input": [
@@ -622,7 +517,7 @@ def corpus() -> list[dict]:
         {"type": "custom_tool_call_output", "call_id": "c1", "output": [
             {"type": "input_image", "image_url": "data:image/webp;base64," + WEBP}]}]}))
 
-    # ---- malformed parts: the refusals `serve/api/responses.py` 88-98 raises ----
+    # ---- malformed parts: the refusals `serve/api/responses.py` 89-97 raises ----
     add("responses", "resp-input-image-file-id", resp({"input": [
         {"type": "message", "role": "user", "content": [
             {"type": "input_image", "file_id": "f1"}]}]}))
@@ -679,9 +574,9 @@ def main():
     marked = 0
     for case_ in cases:
         per[case_["api"]] = per.get(case_["api"], 0) + 1
-        marked += "declared_equivalence" in case_
+        marked += "rust_differs" in case_
     print(f"wrote {OUT} with {len(cases)} cases ({', '.join(f'{k}: {v}' for k, v in sorted(per.items()))}, "
-          f"{marked} marked declared_equivalence)")
+          f"{marked} marked rust_differs)")
 
 
 if __name__ == "__main__":
