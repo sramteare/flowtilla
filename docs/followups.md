@@ -2,6 +2,15 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## IR-1 / IR-2 / IR-9 (2026-12-09, agent review)
+
+- The server routes drop `GenEvent::Done.stop_sequence` (`..` in routes/turn.rs) and read no
+  `usage.reasoning_tokens` yet: Anthropic `stop_reason: "stop_sequence"` and Responses
+  `output_tokens_details.reasoning_tokens` stay empty until lanes C/D wire them (their IR-1/IR-2 marks).
+- The openai_child path sets `reasoning_tokens: 0` and no stop string: a child engine that reports either loses it.
+- The Anthropic mapper's `stream_tools` is a placeholder `true` until lane D sets `bool(stream)` (anthropic.py 47).
+- `tests/basalt_le1_hooks.rs` is 437 lines after the LE1 r5 + IR-1/2 merge: split the sink-stop tests out.
+
 ## LE1 ShaperSink (2026-12-09, agent review + DeepSeek ds-le1a/b)
 
 - **ShapeDialect gaps (one row for all three; IR-6's `minimal_off` and LD-IR6 point here):** `ShapeDialect` has no
