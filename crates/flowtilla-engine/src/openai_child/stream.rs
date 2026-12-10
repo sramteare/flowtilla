@@ -709,9 +709,18 @@ const MAX_ERROR_BODY: usize = 1024 * 1024;
 
 /// Reports [`Producer::end`] once when the `forward` body returns, whatever
 /// the way out was.
-struct EndOnDrop<'a>(&'a Producer);
+struct EndOnDrop(Producer);
 
-impl Drop for EndOnDrop<'_> {
+impl EndOnDrop {
+    /// The guarded writer, borrowed exclusively: a `Producer` is `!Sync`
+    /// (IR-11b), so the borrow that lives across the stream's awaits must be
+    /// `&mut Producer` - which is `Send` - and never `&Producer`.
+    fn writer(&mut self) -> &mut Producer {
+        &mut self.0
+    }
+}
+
+impl Drop for EndOnDrop {
     fn drop(&mut self) {
         self.0.end();
     }
@@ -767,7 +776,7 @@ enum HeadStop {
 /// and cannot even be cancelled, so every step runs the cancel check too.
 async fn under_head<T>(
     step: impl std::future::Future<Output = T>,
-    producer: &Producer,
+    producer: &mut Producer,
     head_deadline: tokio::time::Instant,
 ) -> Result<T, HeadStop> {
     tokio::pin!(step);
@@ -867,7 +876,7 @@ pub async fn forward(
 /// Report the stream's one terminal error through the caller's death map:
 /// the map guards its `FnOnce` through the `Option`, so the first report —
 /// and only it, every report point early-returns — is the one it runs on.
-async fn report_terminal<F, Fut>(death: &mut Option<F>, producer: &Producer, e: EngineError)
+async fn report_terminal<F, Fut>(death: &mut Option<F>, producer: &mut Producer, e: EngineError)
 where
     F: FnOnce(EngineError) -> Fut,
     Fut: Future<Output = EngineError>,
@@ -880,8 +889,10 @@ where
 }
 
 /// [`forward`], with the caller's death map: the one terminal error the
-/// stream reports — the head failures, the non-200 answer and everything the
-/// body loop ends with — first runs through `death`, so the caller that
+/// stream reports — the failures before the head (connect, handshake, send,
+/// building the request), the non-200 answer and everything the body loop
+/// ends with — first runs through `death` (the head deadline's own
+/// `TimedOut` from [`head_stopped`] is reported as it is), so the caller that
 /// holds the supervisor's exit ([`super::backend`] `error_or_death`) can
 /// turn a `transport` or `stream` `Failed`, or a `TimedOut`, into the `Died`
 /// the process actually left behind. `forward` is this with the identity
@@ -898,27 +909,27 @@ pub async fn forward_with_death<F, Fut>(
     F: FnOnce(EngineError) -> Fut,
     Fut: Future<Output = EngineError>,
 {
-    let _end = EndOnDrop(&producer);
+    let mut end = EndOnDrop(producer);
     let mut death = Some(death);
     let (path, body) = match child_chat_body(model, req) {
         Ok(v) => v,
-        Err(e) => return report_terminal(&mut death, &producer, e).await,
+        Err(e) => return report_terminal(&mut death, end.writer(), e).await,
     };
     let head_deadline = tokio::time::Instant::now() + head;
-    let stream = match under_head(TcpStream::connect(addr), &producer, head_deadline).await {
-        Err(stop) => return head_stopped(&producer, stop, head),
+    let stream = match under_head(TcpStream::connect(addr), end.writer(), head_deadline).await {
+        Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             let e = transport(format!("could not reach the engine at {addr}: {e}"));
-            return report_terminal(&mut death, &producer, e).await;
+            return report_terminal(&mut death, end.writer(), e).await;
         }
     };
-    let (mut sender, conn) = match under_head(handshake(TokioIo::new(stream)), &producer, head_deadline).await {
-        Err(stop) => return head_stopped(&producer, stop, head),
+    let (mut sender, conn) = match under_head(handshake(TokioIo::new(stream)), end.writer(), head_deadline).await {
+        Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
             let e = transport(format!("the engine broke the HTTP handshake: {e}"));
-            return report_terminal(&mut death, &producer, e).await;
+            return report_terminal(&mut death, end.writer(), e).await;
         }
     };
     let _driver = AbortOnDrop(tokio::spawn(async move {
@@ -935,15 +946,15 @@ pub async fn forward_with_death<F, Fut>(
         Ok(r) => r,
         Err(e) => {
             let e = stream_error(format!("cannot build the request: {e}"));
-            return report_terminal(&mut death, &producer, e).await;
+            return report_terminal(&mut death, end.writer(), e).await;
         }
     };
-    let resp = match under_head(sender.send_request(request), &producer, head_deadline).await {
-        Err(stop) => return head_stopped(&producer, stop, head),
+    let resp = match under_head(sender.send_request(request), end.writer(), head_deadline).await {
+        Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
             let e = transport(format!("the engine broke the connection: {e}"));
-            return report_terminal(&mut death, &producer, e).await;
+            return report_terminal(&mut death, end.writer(), e).await;
         }
     };
     let status = resp.status().as_u16();
@@ -964,20 +975,20 @@ pub async fn forward_with_death<F, Fut>(
                     };
                 }
                 _ = cancel_tick.tick() => {
-                    if producer.cancelled() {
+                    if end.0.cancelled() {
                         // The consumer asked for the end: report it, then drop
                         // the connection, which is the engine's cancel.
-                        producer.done_simple(FinishReason::Cancel);
+                        end.0.done_simple(FinishReason::Cancel);
                         return;
                     }
                 }
             }
         };
-        return report_terminal(&mut death, &producer, http_error(status, &bytes)).await;
+        return report_terminal(&mut death, end.writer(), http_error(status, &bytes)).await;
     }
     stream_body(
         resp_body,
-        &producer,
+        end.writer(),
         StreamBound {
             until_first: head_deadline,
             first: head,
@@ -1059,7 +1070,7 @@ fn expired_bound(dispatched: bool, capped: bool, bound: &StreamBound) -> (&'stat
 /// ends the request with [`FinishReason::Cancel`].
 async fn stream_body<F, Fut>(
     mut resp_body: hyper::body::Incoming,
-    producer: &Producer,
+    producer: &mut Producer,
     bound: StreamBound,
     death: &mut Option<F>,
 ) where

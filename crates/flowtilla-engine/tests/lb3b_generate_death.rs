@@ -284,7 +284,7 @@ async fn collect_until_terminal(stream: &mut flowtilla_engine::generate::GenStre
 fn terminal_error(events: &[GenEvent]) -> Option<EngineError> {
     events.iter().find_map(|e| match e {
         GenEvent::Error(err) => Some(err.clone()),
-        GenEvent::Delta(_) | GenEvent::Done { .. } => None,
+        GenEvent::Delta(_) | GenEvent::Counted { .. } | GenEvent::Done { .. } => None,
     })
 }
 

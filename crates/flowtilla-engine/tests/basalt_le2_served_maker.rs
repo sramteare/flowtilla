@@ -102,7 +102,7 @@ impl Drop for KillGuard {
 async fn drain(stream: &mut GenStream) {
     loop {
         match bounded!(stream.next()) {
-            Some(GenEvent::Delta(_)) => {}
+            Some(GenEvent::Delta(_) | GenEvent::Counted { .. }) => {}
             Some(GenEvent::Done { .. }) => return,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error}"),
             None => panic!("the stream ended without the engine's end"),

@@ -21,9 +21,13 @@ use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use flowtilla_api::errors::{engine_error_data, outcome_error_data, retry_after_secs, ErrorData};
-use flowtilla_engine::generate::{Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Timings, Usage};
+use flowtilla_engine::generate::{
+    channel, Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Timings, Usage,
+};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_router::api::{Generation, ModelId, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId};
+use flowtilla_router::api::{
+    Generation, ModelId, Outcome, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId,
+};
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -59,6 +63,42 @@ pub(super) trait Format: Send + Sync + 'static {
     /// The body of an error answered before any header went out, and the frames
     /// of one after: `(status, kind, message)` -> this API's error body.
     fn error_body(&self, status: StatusCode, kind: &str, message: &str) -> String;
+
+    /// The body with the [`Cause`] the error carries: an API whose Python
+    /// answers a refusal and an engine failure differently (the Responses
+    /// route does - `serve/handler.py` 1138-1190, 1226-1230) overrides this;
+    /// the default is [`Format::error_body`], so a format that answers every
+    /// error the same way ignores the cause and its bytes do not move.
+    fn error_body_cause(&self, status: StatusCode, kind: &str, message: &str, cause: &Cause) -> String {
+        let _ = cause;
+        self.error_body(status, kind, message)
+    }
+
+    /// The `(status, body)` a **collected** answer error carries. The default
+    /// is the shared table's status with the format's body; a route whose
+    /// Python answers the collect errors at statuses of its own (the
+    /// Responses collect arm: `serve/handler.py` 1180-1190 - a death is 503,
+    /// any other engine error is 500) overrides it.
+    fn collected_error(&self, error: &Error) -> (StatusCode, String) {
+        (
+            error.status,
+            self.error_body_cause(error.status, &error.kind, &error.message, &error.cause),
+        )
+    }
+
+    /// What a format does with an engine error the engine call itself
+    /// returned, before any event - the generation's start. Python's `primed`
+    /// (`serve/prompt.py` 136-162) re-raises a `ValueError` (an engine
+    /// refusal or failure) before the stream's headers go out and holds a dead
+    /// engine's exception to raise inside the replay (`serve/handler.py`
+    /// 1226-1230). This hook covers only the call's own error: the driver has
+    /// no `primed` wait, so an error that arrives as the first stream event
+    /// is answered after the headers. The default is the refusal every route
+    /// answers now - the error as data, no retry ask; the Responses route
+    /// holds the deaths ([`StartError::Hold`]).
+    fn start_error(&self, error: &EngineError) -> StartError {
+        StartError::Refuse(engine_error(error))
+    }
 
     /// The route this format answers, named the way `routes::body`'s
     /// `confused_sentence` names it - the name a refusal that lands on the wrong
@@ -226,7 +266,7 @@ pub(super) const KEEPALIVE_S: Duration = Duration::from_secs(10);
 /// "the request body stopped arriving" with `close_connection = True`. Like
 /// the socket timeout it bounds one blocked read, not the whole upload: a
 /// client that keeps sending may take as long as it likes.
-const HTTP_BODY_S: Duration = Duration::from_secs(60);
+pub(crate) const HTTP_BODY_S: Duration = Duration::from_secs(60);
 /// How long to wait for the engine to release a request once the handler has
 /// stopped reading it, before ending the turn anyway. The engine reports its
 /// end from its own task; this bound only stops a wedged engine from holding
@@ -263,31 +303,181 @@ pub(super) struct Error {
     pub(super) kind: String,
     /// What went wrong, in the words the answer gives the client.
     pub(super) message: String,
+    /// What kind of failure this is: the router's refusal of the request or
+    /// the engine's own failure. The `kind` cannot tell them apart - both
+    /// arrive as `server_error` - and an API answers them differently
+    /// ([`Format::error_body_cause`], [`AnswerWriter::failed`]).
+    pub(super) cause: Cause,
+}
+
+/// The family an [`Error`] belongs to, structured so a format can answer each
+/// by the Python's arm for it and not by a word in the message.
+#[derive(Clone, Debug)]
+pub(super) enum Cause {
+    /// The router refused the request: a Python exception of
+    /// `serve/engine/errors.py` raised before the generation ran.
+    Refused(RefusalCause),
+    /// The engine failed the request: an `EngineError`, which the Python's
+    /// `EngineError` is a `ValueError`.
+    Engine(EngineCause),
+}
+
+/// The refusal the router answered with, as the Python exception it stands
+/// for. `EngineStarting` and `ServerStarting` have no router `Outcome` to
+/// stand behind: the start-up refusal is answered as a raw response outside
+/// these errors (rule R5.1), so neither can arrive here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RefusalCause {
+    /// `ModelBusy` (`serve/engine/errors.py` 49): 409, and the Responses
+    /// route's prepare arm answers it with the `model_busy` code
+    /// (`serve/handler.py` 1144-1146).
+    ModelBusy,
+    /// `RamShort(GpuBusy)` (78): `_starting` - 503, the two-key body, and
+    /// the `Retry-After` (432-433, caught at 845-846).
+    RamShort,
+    /// `GpuBusy` (74), including the `_nowhere` 503 and the wake-blocked:
+    /// the Responses route's prepare arm answers it with the Responses body,
+    /// the `server_error` code and no restart hint (1147-1149).
+    GpuBusy,
+    /// `EngineStuck` (66): the same prepare arm (1147-1149).
+    EngineStuck,
+    /// `EngineDied` (24) from the router's books - the load that failed, the
+    /// engine the actor lost: the same prepare arm (1147-1149). The engine's
+    /// own death on a stream is [`EngineCause::Died`].
+    EngineDied {
+        /// The message the router's `Outcome` carries - the plain `str(e)` the
+        /// Responses prepare arm answers (`serve/handler.py` 1147-1149), before
+        /// the API's `died()` wraps it with the restart hint for the chat arm
+        /// (874-875). The [`Error`]'s own `message` is the hinted one; a format
+        /// that answers the plain words reads them here.
+        plain_message: String,
+    },
+    /// `ModelUnavailable` (45): not caught by `_responses` - the `do_POST`
+    /// arm's two-key 503 without the retry ask (872-873).
+    ModelUnavailable,
+    /// A refusal with no Python exception of its own: the wait bound, the
+    /// join that never reached the actor's door, the reply the router should
+    /// not have sent.
+    Other,
+}
+
+/// The engine's failure, as the Python exception it stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EngineCause {
+    /// `EngineDied` (24), and `EngineStartError` (28) its subclass: the
+    /// process ended; the API's table appends the restart hint.
+    Died,
+    /// `EngineError` (57, a `ValueError`) that is neither a death nor the
+    /// engine's refusal of this request: the 5xx, the stuck, the busy, the
+    /// asleep - the collect arm answers it 500 (1184-1186) and the stream's
+    /// loop answers it `response.failed` with the `server_error` code
+    /// (1131-1134).
+    Failed,
+    /// The engine refused **this** request (an `EngineError::Failed` at a
+    /// 4xx here). Python raises that as a plain `ValueError` (`request_err`,
+    /// `serve/engine/process.py` 200-209), not an `EngineError`, so it skips
+    /// the collect arm's `EngineError` catch and the `ValueError` arm answers
+    /// it the `ResponsesError` way, 400 with the `input` param (1186-1188; at
+    /// the start, 1175-1177).
+    Refused,
+}
+
+/// The router's `Outcome` as the refusal it is.
+fn refusal_cause(outcome: &Outcome) -> RefusalCause {
+    match outcome {
+        Outcome::ModelBusy { .. } => RefusalCause::ModelBusy,
+        Outcome::RamShort { .. } => RefusalCause::RamShort,
+        Outcome::GpuBusy { .. } => RefusalCause::GpuBusy,
+        Outcome::EngineStuck { .. } => RefusalCause::EngineStuck,
+        // The router's death carries its own message: the Responses prepare
+        // arm answers the plain `str(e)` (1147-1149), the chat arm the hinted
+        // one (874-875), so the plain words travel on the cause.
+        Outcome::EngineDied { message } => RefusalCause::EngineDied {
+            plain_message: message.clone(),
+        },
+        Outcome::ModelUnavailable { .. } => RefusalCause::ModelUnavailable,
+    }
+}
+
+/// The `EngineError` as the engine failure it is: the deaths (and the start
+/// error, their subclass, and the engine ended for running out its bound)
+/// apart; the engine's 4xx refusal of this request apart; every other engine
+/// error - the 5xx, the stuck, the busy, the asleep - is a failure.
+///
+/// `pub(super)` for the Responses route's [`Format::start_error`], which holds
+/// the deaths and answers the rest by this same mapping
+/// (`serve/handler.py` 851-856, 1181-1190).
+pub(super) fn engine_cause(error: &EngineError) -> EngineCause {
+    match error {
+        // The process ended, the start error its subclass, and the engine the
+        // server ended for running out its bound: Python's `EngineSilent` is
+        // an `EngineDied` subclass (`serve/engine/errors.py` 53), so all three
+        // are the death family - the collect arm's 503 with the restart hint
+        // (1181-1183), not a live engine's 500 (1184-1186).
+        EngineError::Start(_) | EngineError::Died { .. } | EngineError::TimedOut { .. } => EngineCause::Died,
+        EngineError::Failed {
+            status: Some(400..=499),
+            ..
+        } => EngineCause::Refused,
+        // The 5xx and the malformed `Failed`, and every other engine error:
+        // the failure family.
+        EngineError::Stuck { .. }
+        | EngineError::WakeBlocked { .. }
+        | EngineError::Unsupported(_)
+        | EngineError::Busy
+        | EngineError::Asleep
+        | EngineError::Failed { .. } => EngineCause::Failed,
+    }
+}
+
+/// The `RouterError` of a command that never reached the actor's door as the
+/// refusal it is. None of the three is a Python exception of
+/// `serve/engine/errors.py` - they are the server's own machinery - so they are
+/// the [`RefusalCause::Other`] refusal, whose own note names "the join that
+/// never reached the actor's door", and not the [`RefusalCause::GpuBusy`] the
+/// model's `_nowhere` raises: that is a `Reply::Failed` the router answered
+/// ([`refusal_cause`]), not a send that never landed.
+///
+/// - [`RouterError::Busy`]: the bounded work channel is full - the back-pressure
+///   `docs/design.md` §3.3 puts at the HTTP layer, no exception behind it.
+/// - [`RouterError::Closed`]: the actor is gone (stopped, panicked, or never had
+///   the channel) - the server is ending, as [`bounded_reply`] answers its own
+///   `Closed` (with [`AWAIT_CLOSED`], and `Other` too).
+/// - [`RouterError::StopTimedOut`]: `stop()` waited its bound and the wedged
+///   actor did not end.
+fn router_error_cause(error: RouterError) -> RefusalCause {
+    match error {
+        RouterError::Busy | RouterError::Closed | RouterError::StopTimedOut => RefusalCause::Other,
+    }
 }
 
 impl Error {
-    /// One of the three.
-    fn new(status: StatusCode, kind: &str, message: impl Into<String>) -> Self {
+    /// One of the three, with the cause the format answers by.
+    fn new(status: StatusCode, kind: &str, message: impl Into<String>, cause: Cause) -> Self {
         Self {
             status,
             kind: kind.to_string(),
             message: message.into(),
+            cause,
         }
     }
 
     /// `flowtilla-api`'s data for an error, as this file's: the status becomes
-    /// this crate's `StatusCode`, and the body is the format's to write.
-    fn from_data(data: ErrorData) -> Self {
+    /// this crate's `StatusCode`, the body is the format's to write, and the
+    /// caller names the cause - the data carries no more than the three.
+    fn from_data(data: ErrorData, cause: Cause) -> Self {
         Self {
             status: status_of(data.status),
             kind: data.kind,
             message: data.message,
+            cause,
         }
     }
 
-    /// The body this error is answered with: the format's [`Format::error_body`].
+    /// The body this error is answered with: the format's
+    /// [`Format::error_body_cause`], with this error's cause.
     fn render(&self, format: &dyn Format) -> String {
-        format.error_body(self.status, &self.kind, &self.message)
+        format.error_body_cause(self.status, &self.kind, &self.message, &self.cause)
     }
 }
 
@@ -304,8 +494,17 @@ impl Error {
 /// own words.
 fn engine_error(error: &EngineError) -> Error {
     match engine_error_data(error) {
-        Some(data) => Error::from_data(data),
-        None => Error::new(StatusCode::NOT_IMPLEMENTED, "server_error", error.to_string()),
+        Some(data) => Error::from_data(data, Cause::Engine(engine_cause(error))),
+        // `Unsupported` has no error object and no generation produces it:
+        // the control routes answer it `501 {"status": "unsupported"}` and
+        // no streamed answer ever sees it, so the cause it would carry is
+        // the failure family, named for completeness.
+        None => Error::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "server_error",
+            error.to_string(),
+            Cause::Engine(EngineCause::Failed),
+        ),
     }
 }
 
@@ -320,16 +519,23 @@ fn engine_error(error: &EngineError) -> Error {
 /// as data. The figures and the words are `routes::body`'s.
 async fn bounded_reply(shared: &Shared, waiter: ReplyWaiter) -> Result<Reply, Error> {
     match tokio::time::timeout(shared.cfg.control_wait, waiter).await {
-        Err(_) => Err(Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", AWAIT_BOUND)),
+        Err(_) => Err(Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            AWAIT_BOUND,
+            Cause::Refused(RefusalCause::Other),
+        )),
         Ok(Err(RouterError::Closed)) => Err(Error::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             AWAIT_CLOSED,
+            Cause::Refused(RefusalCause::Other),
         )),
         Ok(Err(err)) => Err(Error::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             err.to_string(),
+            Cause::Refused(RefusalCause::Other),
         )),
         Ok(Ok(reply)) => Ok(reply),
     }
@@ -354,13 +560,29 @@ struct Refusal {
     retry_after: Option<u64>,
 }
 
+/// What a format does with an engine error raised at the generation's start,
+/// before any event ([`Format::start_error`], Python's `primed` count
+/// `serve/prompt.py` 136-162).
+pub(super) enum StartError {
+    /// The refusal the route answers now: the error as data, which
+    /// [`start_generation_inner`] wraps in a `Refusal` with no retry ask (an
+    /// engine error is never the RAM refusal).
+    Refuse(Error),
+    /// The error held to ride the stream: the engine call raised it before any
+    /// event, and the route answers it by opening the answer and writing the
+    /// failure through the writer, as Python's `primed` holds a dead engine to
+    /// raise inside the replay (`serve/handler.py` 1226-1230). The grant's turn
+    /// is owed its end as usual - the stream ends at once.
+    Hold,
+}
+
 /// A refusal `routes::turn` answers itself: the error, as data for the format's
 /// [`Format::error_body`] to render. Every refusal whose body this file builds
 /// goes through here, so a lane D format answers its own refusals in its own
 /// words and the `OpenAI` ones keep `err_body`'s bytes.
-fn refusal(status: StatusCode, kind: &str, message: impl Into<String>) -> Refusal {
+fn refusal(status: StatusCode, kind: &str, message: impl Into<String>, cause: RefusalCause) -> Refusal {
     Refusal {
-        error: Error::new(status, kind, message),
+        error: Error::new(status, kind, message, Cause::Refused(cause)),
         retry_after: None,
     }
 }
@@ -435,12 +657,21 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
     let waiter = match join_command(shared, model, prefix, session) {
         Ok(waiter) => waiter,
         // A command that never reached the actor (a full channel, a gone actor):
-        // the 503 `server_error` the Python's `_nowhere` answers with, built here
-        // as data so the format writes the body. `routes::body`'s
-        // `router_error_response` writes `OpenAI`'s for every route, which is
-        // right for the control routes and wrong for a lane D one.
+        // the 503 `server_error`, built here as data so the format writes the
+        // body. `routes::body`'s `router_error_response` writes `OpenAI`'s for
+        // every route, which is right for the control routes and wrong for a
+        // lane D one.
         Err(err) => {
-            let error = Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", err.to_string());
+            // The server's own machinery, not a Python exception: the `Other`
+            // refusal ([`router_error_cause`]), as `bounded_reply`'s own
+            // failures are - not the `GpuBusy` the model's `_nowhere` raises,
+            // which is a `Reply::Failed` the router answered.
+            let error = Error::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server_error",
+                err.to_string(),
+                Cause::Refused(router_error_cause(err)),
+            );
             return Err(json_response(error.status, &error.render(format)));
         }
     };
@@ -467,7 +698,7 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
             // refusal carries kept (rule R4.10) through `refusal_answer`, the one
             // place the header goes onto a response. `routes::body`'s
             // `outcome_response` writes `OpenAI`'s for every route.
-            let refused = Error::from_data(outcome_error_data(error));
+            let refused = Error::from_data(outcome_error_data(error), Cause::Refused(refusal_cause(error)));
             return Err(refusal_answer(
                 refused.status,
                 &refused.render(format),
@@ -489,6 +720,7 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
                 confused_sentence(format.route(), &reply),
+                Cause::Refused(RefusalCause::Other),
             );
             return Err(json_response(error.status, &error.render(format)));
         }
@@ -551,6 +783,7 @@ async fn start_generation_inner(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             "the router granted a replica it has no engine for",
+            RefusalCause::Other,
         ));
     };
     let generation = engine.generation;
@@ -561,21 +794,36 @@ async fn start_generation_inner(
     let stream =
         match tokio::time::timeout(shared.cfg.control_wait, engine.backend.generate_op(lease, gen_request)).await {
             Ok(Ok(stream)) => stream,
-            // The engine refused the lease or is not up: `flowtilla-api`'s one
-            // mapping of an engine error, kept as data here so the format
-            // renders the body and a writer builds its own frame.
-            Ok(Err(err)) => {
-                return Err(Refusal {
-                    error: engine_error(&err),
-                    // An engine error is never the RAM refusal, so never a retry ask.
-                    retry_after: None,
-                });
-            }
+            // The engine refused the lease or is not up, before any event: the
+            // format decides - the refusal answered now, or the error held to
+            // ride the stream (Python's `primed`, `serve/prompt.py` 136-162).
+            Ok(Err(err)) => match format.start_error(&err) {
+                // The refusal answered now: the error as data, with no retry
+                // ask (an engine error is never the RAM refusal).
+                StartError::Refuse(error) => {
+                    return Err(Refusal {
+                        error,
+                        retry_after: None,
+                    });
+                }
+                // The error held to ride the stream: a fresh channel carrying it
+                // as the engine's own end, so the driver opens the answer and
+                // writes the failure through the writer like any mid-stream
+                // death. The producer ends at once (the channel is bounded and
+                // empty), so the grant's turn is owed its end as usual.
+                StartError::Hold => {
+                    let (stream, producer) = channel();
+                    producer.error(err);
+                    producer.end();
+                    stream
+                }
+            },
             Err(_) => {
                 return Err(refusal(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "server_error",
                     "the engine did not answer within its bound",
+                    RefusalCause::Other,
                 ));
             }
         };
@@ -1076,6 +1324,8 @@ async fn read_answer(writer: &mut dyn AnswerWriter, events: &mut Events<'_>) -> 
                 })
             }
             Some(GenEvent::Error(err)) => return Read::Failed(err),
+            // IR-11: held-header use comes with LD0b; ignored until then.
+            Some(GenEvent::Counted { .. }) => {}
         }
     }
 }
@@ -1089,9 +1339,10 @@ fn collected_answer(format: &dyn Format, writer: &mut dyn AnswerWriter, read: Re
         Read::Failed(err) => {
             // An `EngineError` as data: `flowtilla-api`'s one mapping of an
             // engine error with the rendering taken off, so the format writes
-            // the body.
+            // the body - and the status too, where its Python answers the
+            // collect errors at statuses of its own.
             let error = engine_error(&err);
-            (error.status, error.render(format))
+            format.collected_error(&error)
         }
         // A cancelled reply is not a whole one: the Python's collect raises where
         // its stream says so (review item 2), so the cut answer is an error, not
@@ -1107,7 +1358,15 @@ fn collected_answer(format: &dyn Format, writer: &mut dyn AnswerWriter, read: Re
 
 /// The 503 of a reply that did not end whole, as the format renders it.
 fn cut(format: &dyn Format, message: &str) -> (StatusCode, String) {
-    let error = Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message);
+    // The engine side went away (or the request was cancelled) under a
+    // collected answer: the Python's collect raises where its stream says
+    // so, and the collect arm answers the death 503 (1181-1183).
+    let error = Error::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "server_error",
+        message,
+        Cause::Engine(EngineCause::Died),
+    );
     (error.status, error.render(format))
 }
 
@@ -1156,6 +1415,7 @@ pub(super) async fn sse_response(shared: Shared, ask: Ask, format: Arc<dyn Forma
                 StatusCode::SERVICE_UNAVAILABLE,
                 "server_error",
                 "the stream never started",
+                Cause::Refused(RefusalCause::Other),
             );
             json_response(error.status, &error.render(&*format))
         }
@@ -1370,6 +1630,8 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
                 write_every(frames, writer.failed(&engine_error(&err))).await;
                 false
             }
+            // IR-11: held-header use comes with LD0b; ignored until then.
+            Some(GenEvent::Counted { .. }) => true,
         };
     }
 }
@@ -1596,11 +1858,15 @@ async fn grant_stream(
 ) -> Grant {
     let waiter = match join_command(shared, ask.model, ask.prefix.clone(), ask.session) {
         Ok(waiter) => waiter,
+        // The command never reached the actor: the `Other` refusal
+        // ([`router_error_cause`]), not the `GpuBusy` the model's `_nowhere`
+        // raises - a refused grant is a `Reply::Failed`, not a failed send.
         Err(err) => {
             return Grant::Refused(refusal(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "server_error",
                 err.to_string(),
+                router_error_cause(err),
             ))
         }
     };
@@ -1662,7 +1928,7 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, format: &dyn Format, waiter
             }
             Reply::Failed { error, .. } | Reply::Error { error } => {
                 Grant::Refused(Refusal {
-                    error: Error::from_data(outcome_error_data(error)),
+                    error: Error::from_data(outcome_error_data(error), Cause::Refused(refusal_cause(error))),
                     // The RAM refusal's 503 asks for a retry (rule R4.10);
                     // every other answers bare.
                     retry_after: retry_after_secs(error),
@@ -1682,6 +1948,7 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, format: &dyn Format, waiter
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
                 confused_sentence(format.route(), &reply),
+                RefusalCause::Other,
             )),
         },
     };
@@ -1883,9 +2150,9 @@ mod writer_tests {
                     | Reply::Gone
                     | Reply::Cancel(_)
                     | Reply::Quiet { .. }) => {
-                        let (stream, producer) = channel();
+                        let (stream, mut producer) = channel();
                         tokio::spawn(async move {
-                            decode(other, &producer).await;
+                            decode(other, &mut producer).await;
                             producer.end();
                         });
                         Ok(stream)
@@ -1911,8 +2178,10 @@ mod writer_tests {
         }
     }
 
-    /// One reply's events into the engine's half of the channel.
-    async fn decode(reply: Reply, producer: &Producer) {
+    /// One reply's events into the engine's half of the channel. The producer
+    /// is borrowed exclusively: it is `!Sync` (IR-11b), and this borrow lives
+    /// across the `Quiet` reply's sleep inside a spawned task.
+    async fn decode(reply: Reply, producer: &mut Producer) {
         match reply {
             Reply::Tokens(tokens) => {
                 for token in &tokens {
@@ -2382,9 +2651,12 @@ mod writer_tests {
         );
 
         // The router's own refusal, as data: an `Outcome` a format renders.
-        let busy = Error::from_data(outcome_error_data(&Outcome::ModelBusy {
-            message: "the model is busy".to_string(),
-        }));
+        let busy = Error::from_data(
+            outcome_error_data(&Outcome::ModelBusy {
+                message: "the model is busy".to_string(),
+            }),
+            Cause::Refused(RefusalCause::ModelBusy),
+        );
         assert_eq!(busy.status, StatusCode::CONFLICT, "a busy model is a 409");
         assert_eq!(
             busy.render(&EventFormat),
@@ -2702,5 +2974,22 @@ mod tests {
             .await
             .expect("the body arrives");
         assert_eq!(body, Bytes::from("{\"model\": \"A\"}"));
+    }
+
+    /// The `RouterError` of a command that never reached the actor's door is
+    /// the [`RefusalCause::Other`] refusal - the server's own machinery, no
+    /// Python exception behind it - and not the [`RefusalCause::GpuBusy`] the
+    /// model's `_nowhere` raises (a `Reply::Failed` the router answered, handled
+    /// by [`refusal_cause`]). Every variant is named and mapped here, so a new
+    /// one fails this test until it is decided.
+    #[test]
+    fn a_router_error_that_never_reached_the_actor_is_the_other_refusal() {
+        for error in [RouterError::Busy, RouterError::Closed, RouterError::StopTimedOut] {
+            assert_eq!(
+                router_error_cause(error),
+                RefusalCause::Other,
+                "{error:?} is the server's own machinery, not a Python exception"
+            );
+        }
     }
 }

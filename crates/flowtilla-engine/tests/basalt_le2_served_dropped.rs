@@ -115,7 +115,7 @@ impl Drop for KillGuard {
 async fn answered(stream: &mut GenStream) -> bool {
     loop {
         match bounded!(stream.next()) {
-            Some(GenEvent::Delta(_)) => {}
+            Some(GenEvent::Delta(_) | GenEvent::Counted { .. }) => {}
             Some(GenEvent::Done { .. }) => return true,
             Some(GenEvent::Error(error)) => {
                 let note = format!("{error}");
