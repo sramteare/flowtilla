@@ -350,7 +350,7 @@ change, no exceptions; #41, #46, #49 and #50 got theirs after the merge) and a g
   LD1b (#41), LD-IR6 (#45), LD-IR129 (#49), LD6 (#51), LD6b (#53), LD5 (#54).
 - In progress: LC5a, LC5b, LE1b, LE3, LE4, IR-12, LS1, LB3c (phase 2); LD0b (MVP APIs); MF1, TG1a, RC1a, DL1 (MVP cutover).
 - Telemetry: moved up as a priority by the user (2026-12-10); its section and TM rows come from three drafts being merged, and nothing is started before the rows land.
-- Planned: LC5-F1, PK1, PK2 (phase 2, before cutover); MF1b, MF2, MF2b, MV1a, MV1b, CC1, SH1, RB1, CN1 (MVP cutover).
+- Planned: LC5-F1, PK1, PK2 (phase 2, before cutover); MF1b, MF2, MF2b, MV1a, MV1b, IR-13, CC1, SH1, RB1, CN1 (MVP cutover).
 - Cancelled: IR-10 (the chat render moved into the Basalt adapter as LE4; GenRequest does not change).
 
 Phase 2 is not done until its "done when" (§5) holds: the real-GPU smoke run per adapter via GPU-QUEUE is still OPEN
@@ -442,8 +442,9 @@ are settled when each item is briefed (the integrator approves them first).
 
 | id | task | owned files (proposed) | depends | tests |
 | --- | --- | --- | --- | --- |
-| MV1a | vision, API half: image parts in the OpenAI, Anthropic and Responses requests mapped to `ContentPart::Image` (already in GenRequest), as Python's frontends do | api/{openai,anthropic,responses}/image*.rs and their tests | LD1, LD3, LC1 | the Python's image request goldens, byte-exact  PLANNED (lane D) |
+| MV1a | vision, API half: image parts in the OpenAI, Anthropic and Responses requests mapped to `ContentPart::Image { url }` (already in GenRequest; an Anthropic base64 source becomes a data: URL, as Python's frontend does), and video parts (frontend.py 106-107, 182-215) once IR-13 lands | api/{openai,anthropic,responses}/image*.rs and their tests | LD1, LD3, LC1; IR-13 for video only | the Python's image request goldens, byte-exact  PLANNED (lane D) |
 | MV1b | vision, engine half: the Basalt adapter's image input and its vision launch for the 3 vision models of the live config | engine/basalt/vision*.rs, models/vision/** | MV1a, LC5b, LE4 | one real-GPU check per vision model via GPU-QUEUE  PLANNED (lane A) |
+| IR-13 | `ContentPart::Video` in GenRequest (the video item with its frames settings, `fps`/`max_frames`, as Python's frontend passes them to the template); filled by MV1a, read by the renders | engine/generate.rs (integrator hook) | - | the type round-trips; every exhaustive ContentPart match takes the arm  PLANNED (lane D, beside MV1a) |
 | MF1 | the Qwen3.8 chat format: encoding (or template), dialect and output parser, parity with the Python | models/qwen_dialect.rs, tests/qwen_*.rs, tests/data/qwen/** | LE1 | corpora generated from the Python, byte-equal  IN PROGRESS (lane D): Python's generic `Qwen` dialect as models/qwen_dialect.rs; CI runs the grid through LA6's committed template; the Qwen3.8 pack's own template is never committed (morning question 19) and is checked from FLOWTILLA_QWEN38_PACK against a committed sha256 |
 | MF2 | the DeepSeek chat format: encoding (or template), dialect and output parser, parity with the Python | models/deepseek41_encoding.rs, models/deepseek41_dialect.rs, tests/deepseek41_*.rs, tests/data/deepseek41/**, a NOTICE hook | LE1 | corpora generated from the Python, byte-equal  PLANNED (lane D, after LD0b): models/deepseek41_{encoding,dialect}.rs, a port of DeepSeek's MIT encoder (NOTICE) |
 | MF1b | the Qwen3.8 tokenizer: bpe.rs's `qwen35` pre-tokenizer (a hook to LA5's file), ids parity from the pack, committed ids and text only | models/bpe.rs (hook), tests/data/qwen/** | MF1 | ids == Python's on the corpus  PLANNED (lane D, after MF1) |
