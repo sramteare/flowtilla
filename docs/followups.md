@@ -418,3 +418,40 @@ Test dependencies
 - The session test (basalt_ir12_usage.rs) drives a hand-written sink: ShaperSink/RawSink's count is tested at unit
   level only, not end to end through the session.
 - ShaperSink's error branch returns Some(n) but is unreachable (an engine error becomes the Error terminal first).
+
+## LE4b render (lane A, review LOWs, 2026-12-10)
+- Tool-call arguments with non-standard JSON (NaN, Infinity, integers past u64) are kept as text where Python's
+  json.loads parses them (serve/frontend.py 700-706); same gap as the encoder's own follow-up.
+- The whitespace-only test uses `str::trim`; Python's `str.strip()` also strips \x1c-\x1f: reuse the encoder's
+  `py_strip` in render/messages.rs.
+- flowtilla-engine relies on serde_json `preserve_order` through feature unification (argument key order decides
+  parameter order): enable it explicitly in its Cargo.toml.
+- `RenderModel::effort_level` takes `&str`: LC5b's Qwen4 wiring should map a digit level to `EffortInput::Int` so a
+  numeric effort is Python's ValueError text (serve/models/qwen4.py 131), not the encoder's refusal.
+- render keeps an effort when thinking is off (the API clears it today, serve/frontend.py 741-742); clear it in
+  render too for other GenRequest producers.
+- Tests: label `checked == 42` as a regression pin; pin the Qwen4 effort text literally; add an object case to the
+  Qwen4 arguments table.
+- reasoning_content and the request's preserve_reasoning are not carried to the template (ChatMessage/GenRequest
+  have no field; serve/frontend.py 688-693, 155-161).
+
+## PK1a pack reader (lane A, review LOWs, 2026-12-10)
+- A non-string `general.architecture`, a non-object meta or `gguf_kv` read as absent/empty where Python raises
+  (serve/engine/modelfile.py 101-111): refuse instead.
+- Meta with NaN/Infinity (Python's json.loads takes them; the converters write them with allow_nan) is BadMeta here.
+- Integers above u64 in meta become f64 (no serde_json arbitrary_precision); negligible for sampling keys.
+- `usize::try_from(size).unwrap_or_default()` in `Pack::read` reads 0 bytes on a 32-bit target instead of refusing.
+- `Pack.path`/`Pack.version` are pub where the shape lists them private; `names()` is sorted, not index order.
+- Tests: take the synthetic dialect templates' expected answers from Python's is_qwen4_template in the fixture;
+  `pack_api_creates_nothing` should also run `with_conversation_dir` with a budget; temp dirs are on tmpfs; a
+  set-but-empty FLOWTILLA_QWEN*_PACK fails instead of skipping.
+
+## PK1b live-folder check (lane A, review LOWs, 2026-12-10)
+- tests/basalt_pk1b_live_folder.rs is 753 lines: split it under the 400-line cap (fake-tree tests / real-holder tests).
+- The scan blocks the async start for the length of a /proc walk (milliseconds); move it to spawn_blocking if it grows.
+- A process run under a wrapper whose argv carries the flag as separate words (env, timeout, a launcher) is an
+  ancestor, not a descendant, and is refused as a holder: document or skip ancestors.
+- An orphaned grandchild of a previous engine (reparented to init) still counts as a holder while it lives.
+- `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then.
+- /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
+- The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).

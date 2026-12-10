@@ -1123,6 +1123,11 @@ owner = "PK1"
 why = "the pack reader's tests"
 
 [[own]]
+glob = "crates/flowtilla-engine/tests/basalt_pk1_pack/**"
+owner = "PK1"
+why = "the pack reader's test modules (settings, support)"
+
+[[own]]
 glob = "crates/flowtilla-engine/tests/data/basalt_pk1/**"
 owner = "PK1"
 why = "the pack reader's fixtures (Python's values, no pack bytes)"
@@ -1360,6 +1365,16 @@ owner = "LE1b"
 why = "the pass-loop tests"
 
 [[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1b_r2*.rs"
+owner = "LE1b"
+why = "round 2's end-to-end pass tests (the sink's first_pass/next_pass hooks)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/**"
+owner = "LE1b"
+why = "round 2's scripted pass fixtures"
+
+[[own]]
 glob = "crates/flowtilla-engine/src/process/registry.rs"
 owner = "LC5"
 why = "the engine-child registry the forced stop acts on (LC5-F1)"
@@ -1383,3 +1398,30 @@ why = "the image corpus tests"
 glob = "crates/flowtilla-api/tests/data/mv1a/**"
 owner = "MV1a"
 why = "the image corpus and its generator (Python as returned)"
+
+# 2026-12-10: boot tests that had no row
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_openai_child.rs"
+owner = "LC5"
+why = "boot tests of the flowtilla binary on the HTTP fake engine (added in LC5, 36ff21b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_lb5_alias.rs"
+owner = "LB5"
+why = "the {alias} boot test (LB5, #78)"
+
+# 2026-12-10: LC5b (Basalt models booked through basalt_backend, lane B/C)
+[[own]]
+glob = "crates/flowtilla-server/src/basalt_kit.rs"
+owner = "LC5"
+why = "the Basalt kit built once per model (LC5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/lc5b_basalt_kit.rs"
+owner = "LC5"
+why = "the kit tests (LC5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/lc5b_tok*/**"
+owner = "LC5"
+why = "the kit tests' tiny tokenizer fixtures (LC5b)"
