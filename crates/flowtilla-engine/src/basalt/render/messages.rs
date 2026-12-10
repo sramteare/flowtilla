@@ -167,7 +167,7 @@ fn content_json(parts: &[ContentPart], join_text: bool) -> Value {
                 .iter()
                 .map(|p| match p {
                     ContentPart::Text(text) => text.as_str(),
-                    ContentPart::Image { .. } => "",
+                    ContentPart::Image { .. } | ContentPart::Video { .. } => "",
                 })
                 .collect();
             json!(joined)
@@ -181,6 +181,19 @@ fn part_json(part: &ContentPart) -> Value {
     match part {
         ContentPart::Text(text) => json!({"type": "text", "text": text}),
         ContentPart::Image { url } => json!({"type": "image", "source": url}),
+        // `_video_item` (serve/frontend.py 205-215): the source, then each of
+        // `VIDEO_OPTIONS` (107: fps, max_frames) the client set, unchanged.
+        ContentPart::Video { url, fps, max_frames } => {
+            let mut item = Map::new();
+            item.insert("type".to_string(), json!("video"));
+            item.insert("source".to_string(), json!(url));
+            for (key, value) in [("fps", fps), ("max_frames", max_frames)] {
+                if let Some(value) = value.as_ref().filter(|v| !v.is_null()) {
+                    item.insert(key.to_string(), value.clone());
+                }
+            }
+            Value::Object(item)
+        }
     }
 }
 

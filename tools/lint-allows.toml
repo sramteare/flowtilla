@@ -72,6 +72,11 @@ lints = ["clippy::disallowed_types"]
 reason = "the fakes share state across tasks with a std Mutex; not router code"
 
 [[allow]]
+path = "crates/flowtilla-models/src/qwen_dialect.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Caps: the five bools are the Python's five separate capability questions (tools, parallel tools, reasoning effort, system role, preserve reasoning); they do not form states"
+
+[[allow]]
 path = "crates/flowtilla-router/src/actor/handles.rs"
 lints = ["dead_code"]
 reason = "the `alive` field is never read: its only job is its Drop, which stops the actor when the last live handle goes"
@@ -118,13 +123,23 @@ reason = "the gates' HTTP tests live in the file's `#[cfg(test)] mod tests` (in-
 
 [[allow]]
 path = "crates/flowtilla-server/src/security.rs"
-lints = [
-  "clippy::unwrap_used",
-  "clippy::expect_used",
-  "clippy::too_many_lines",
-  "dead_code",
-]
-reason = "unit tests in the file's `#[cfg(test)] mod tests` (like chat.rs); dead_code: the start-up helpers (api_key_of, api_key_from_file, allowed_hosts_of, origins_of, pc_name, lan_addresses) that LC5's main.rs wiring calls; drop dead_code when LC5 lands"
+lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
+reason = "unit tests in the file's `#[cfg(test)] mod tests` (like chat.rs); the start-up helpers (api_key_of, api_key_from_file, allowed_hosts_of, origins_of, pc_name, lan_addresses) are called by startup.rs since LC5 run 1, so dead_code is gone"
+
+[[allow]]
+path = "crates/flowtilla-server/src/startup/mod.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the start-up settings' unit tests live in this file's `#[cfg(test)] mod tests` (like security.rs): tests may unwrap and expect"
+
+[[allow]]
+path = "crates/flowtilla-server/src/startup/telemetry.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "telemetry's unit tests live in this file's `#[cfg(test)] mod tests` (like security.rs): tests may unwrap and expect"
+
+[[allow]]
+path = "crates/flowtilla-server/src/startup/hooks.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the start-up hooks' unit tests live in this file's `#[cfg(test)] mod tests` (like security.rs): tests may unwrap and expect"
 
 [[allow]]
 path = "crates/flowtilla-workspace-checks/src/lib.rs"

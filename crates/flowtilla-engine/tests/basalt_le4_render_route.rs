@@ -159,3 +159,30 @@ fn no_call_id_and_no_name_reach_the_template() {
         "no tool_call_id, call id or name in the template's messages"
     );
 }
+
+/// A video part reaches the template as `_video_item` builds it (serve/frontend.py
+/// 205-215): `type` video, its `source`, and each of `VIDEO_OPTIONS` (107) the
+/// client set - here `fps` 2 and no `max_frames`, so the item has no such key.
+#[test]
+fn a_video_part_is_the_route_video_item() {
+    let model = jinja_model(
+        "{% set v = messages[0].content[1] %}{{ v.type }}|{{ v.source }}|{{ v.fps }}|\
+         {% if v.max_frames is defined %}MF{% else %}-{% endif %}",
+    );
+    let message = ChatMessage::new(
+        Role::User,
+        vec![
+            ContentPart::Text("look".to_string()),
+            ContentPart::Video {
+                url: "clip.mp4".to_string(),
+                fps: Some(serde_json::json!(2)),
+                max_frames: None,
+            },
+        ],
+    );
+    let (prompt, _) = render(&model, &GenRequest::new(Prompt::Messages(vec![message]), 64), 4096).expect("render");
+    assert_eq!(
+        prompt.body, "video|clip.mp4|2|-",
+        "the video item as the route builds it"
+    );
+}

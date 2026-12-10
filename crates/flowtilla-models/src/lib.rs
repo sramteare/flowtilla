@@ -10,3 +10,4 @@ pub mod parse;
 pub mod pyfmt;
 pub mod qwen4_dialect;
 pub mod qwen4_encoding;
+pub mod qwen_dialect;

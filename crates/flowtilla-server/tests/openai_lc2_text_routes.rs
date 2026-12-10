@@ -113,7 +113,7 @@ impl ModelText for FakeText {
                     .iter()
                     .map(|part| match part {
                         ContentPart::Text(text) => text.clone(),
-                        ContentPart::Image { url } => url.clone(),
+                        ContentPart::Image { url } | ContentPart::Video { url, .. } => url.clone(),
                     })
                     .collect()
             })
