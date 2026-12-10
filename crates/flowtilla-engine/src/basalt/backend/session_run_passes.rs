@@ -7,9 +7,12 @@
 //! STOPs and drains a pass to its DONE before anything else): the next pass starts where the
 //! previous pass's core is gone - its drain read the DONE that ended it - and never before.
 
-use crate::basalt::session::{Core, Now, Output, SessionSpec};
+use crate::basalt::session::{Core, End, Now, Output, SessionSpec};
+use crate::outcome::EngineError;
 
-use super::session_run::{Bound, Task};
+use super::session_map::{engine_end_error, engine_error};
+use super::session_run::{Bound, Live, RequestSide, Task};
+use super::session_task::NOT_SENT;
 
 /// What the drain of a pass's core owes its request: today's drop, the next pass, or the end of
 /// a request that was cancelled between its passes.
@@ -34,19 +37,24 @@ impl Task {
     }
 
     /// A pass's core reported `finished()`: its drain is over, so what the request owes goes
-    /// here - today's drop, or the next pass starting on the same id, sink and producer.
+    /// here - today's drop, or the next pass starting on the same id, sink and producer. A core
+    /// whose request side is gone (`LE1b` r1c F1: the pass's END already ended the request or
+    /// moved it on) is only a drain finishing: it drops.
     pub(super) async fn end_pass_or_drop(&mut self, id: usize) {
         let action = match self.cores.get(id).and_then(Option::as_ref) {
-            Some(live) => match &live.next {
-                // A stalled stream already said its last word (the `TimedOut`): no next pass.
-                Some(_) if live.stalled => PassEnd::Drop,
-                // A cancel or a leaving raised between the passes ends the request as a
-                // cancelled one does today: no second GEN, the Done through the sink's finish.
-                Some(_) if live.producer.cancelled() || live.producer.state().consumer_left() => {
-                    PassEnd::CancelledBetween
-                }
-                Some(_) => PassEnd::Start,
+            Some(live) => match &live.req {
                 None => PassEnd::Drop,
+                Some(req) => match &req.next {
+                    // A stalled stream already said its last word (the `TimedOut`): no next pass.
+                    Some(_) if req.stalled => PassEnd::Drop,
+                    // A cancel or a leaving raised between the passes ends the request as a
+                    // cancelled one does today: no second GEN, the Done through the sink's finish.
+                    Some(_) if req.producer.cancelled() || req.producer.state().consumer_left() => {
+                        PassEnd::CancelledBetween
+                    }
+                    Some(_) => PassEnd::Start,
+                    None => PassEnd::Drop,
+                },
             },
             None => return,
         };
@@ -56,15 +64,101 @@ impl Task {
                 self.pump_solo().await;
             }
             PassEnd::CancelledBetween => {
-                if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
-                    live.next = None;
-                    live.finish_between_passes();
+                if let Some(req) = self
+                    .cores
+                    .get_mut(id)
+                    .and_then(Option::as_mut)
+                    .and_then(|live| live.req.as_mut())
+                {
+                    req.next = None;
+                    req.finish_between_passes();
                 }
                 self.drop_core(id);
                 self.pump_solo().await;
             }
             PassEnd::Start => self.start_next_pass(id).await,
         }
+    }
+
+    /// The `End`: the sink's last text, then the request's end on its own stream - and the engine
+    /// has released the request, so [`Producer::end`](crate::generate::Producer::end) goes
+    /// whatever ended it. The core STAYS: its `finally` still reads lines - but from `LE1b` r1c
+    /// F1 on, the request's next step is decided HERE, at the pass's END, not at the old core's
+    /// `finished()`: Python's `gen.close()` returns from the batch release at "wait"
+    /// (`basalt @ 0db0a4faa, serve/engine/process.py` P1214-P1265) and the pass loop goes on
+    /// while the slot drains in the background. A core that lost its request side keeps stepping
+    /// to `finished()`: it delivers nothing, keeps its claims to the last (its `BDONE` still
+    /// routes to it and frees the slot), and [`Task::step`] drops it when it is done.
+    pub(super) async fn finish(&mut self, id: usize, end: End) {
+        let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) else {
+            return;
+        };
+        // The drain of a request whose reply is already over: nothing to deliver.
+        let Some(req) = live.req.as_mut() else {
+            return;
+        };
+        req.bound = Bound::Over;
+        // A stalled stream already said its last word (the `TimedOut`); the core's drain may
+        // still see the engine's own end, and that is the second terminal event the producer
+        // would refuse anyway - here it is simply nothing.
+        if req.stalled {
+            return;
+        }
+        match end {
+            // IR-1/2/9 r2: `basalt @ 0db0a4faa, serve/service.py 2130-2137` raises
+            // `EngineError` when a pass's DONE says "error" or "room" - the request ends with
+            // the Error terminal, no Done, no sink `finish` and no next pass, whatever pass it
+            // is in. Otherwise the pass loop (`LE1b` r1b): the figures join the tally, then the
+            // sink's `next_pass` decides - `Some` words go on to the next GEN at once (r1c F1),
+            // `None` ends the reply with the ONE Done of the tallied figures.
+            End::Done { last } => match engine_end_error(&last) {
+                Some(engine_err) => req.producer.error(engine_err),
+                None => req.pass_done(&last),
+            },
+            // An error ends the request whatever pass it is in.
+            End::Error(session_error) => req.producer.error(engine_error(&session_error)),
+        }
+        if live.core.finished() {
+            // The drain is over already: a pass that goes on to another one keeps the producer
+            // open (the Python's generator yields on, S2236-2270) and starts its next pass in
+            // `step`, where this finished core is replaced on its own id.
+            if let Some(req) = live.req.as_mut() {
+                if req.next.is_none() {
+                    req.producer.end();
+                }
+            }
+            return;
+        }
+        // The END came while the core still drains - today only the batch release's "wait"
+        // (r1c F1). The request does not wait: a cancelled or left one ends as the cancelled
+        // between-passes end, at once; one that wants its next pass MOVES to a new core (the old
+        // one keeps the slot's routing until its `BDONE` comes); with nothing waiting the reply
+        // is simply over. The detached core steps on to `finished()` and is dropped there.
+        let over = {
+            let Some(req) = live.req.as_mut() else {
+                return;
+            };
+            if req.next.is_none() {
+                req.producer.end();
+                true
+            } else if req.producer.cancelled() || req.producer.state().consumer_left() {
+                req.next = None;
+                req.finish_between_passes();
+                true
+            } else {
+                false
+            }
+        };
+        if over {
+            live.req = None;
+            return;
+        }
+        // The pass loop moves on over the drain: the whole request side - sink, producer, tally,
+        // the waiting words - goes to a NEW core; the old one keeps its claims.
+        let Some(req) = live.req.take() else {
+            return;
+        };
+        self.move_next_pass(req).await;
     }
 
     /// The next pass starts where the old core is gone: the same construction `start` does, the
@@ -75,20 +169,83 @@ impl Task {
     /// drops its core - Python's loop starts its next `generate` before the queue's next
     /// request ever reaches this engine (S2105-2112, S2236-2270).
     async fn start_next_pass(&mut self, id: usize) {
-        let Some(spec) = self.cores[id].as_mut().and_then(|live| live.next.take()) else {
+        // `LE1b` r1c F2: no next pass starts over the engine's EOF - a `generate` that runs once
+        // the engine is not alive raises the not-sent `EngineDied` (P2020,2024), and a core's
+        // drain ending after the EOF must not write a `GEN` no process will ever read. The
+        // request ends as [`Task::end_core`] ends it at the loop's exit.
+        if self.ctl_closed {
+            self.end_core(id);
+            self.pump_solo().await;
+            return;
+        }
+        let Some(spec) = self.cores[id]
+            .as_mut()
+            .and_then(|live| live.req.as_mut())
+            .and_then(|req| req.next.take())
+        else {
             return;
         };
         let (core, start) = self.new_core(&spec);
         // The silence clock starts with this pass's run, as at the START (R3b concern 3).
         let first = Now(self.now().0 + self.bounds.first_token);
+        if let Some(req) = self
+            .cores
+            .get_mut(id)
+            .and_then(Option::as_mut)
+            .and_then(|live| live.req.as_mut())
+        {
+            req.bound = Bound::First { at: first };
+            req.stop_delivered = 0;
+            req.sink_stop = false;
+            req.stalled = false;
+        }
         if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
             live.core = core;
-            live.bound = Bound::First { at: first };
-            live.stop_delivered = 0;
-            live.sink_stop = false;
-            live.stalled = false;
         }
         self.release_claims(id);
         self.act(id, start).await;
+    }
+
+    /// The pass's END did not find this core finished (`LE1b` r1c F1, Python's `gen.close()`
+    /// returning at the batch release's "wait", P1214-P1265): the whole request side - sink,
+    /// producer, tally, the words waiting for the next GEN - moves to a NEW core, and the old
+    /// core keeps its claims (the slot's lines and its `BDONE` still route to it) until its own
+    /// drain reports `finished()` and [`Task::step`] drops it. The per-pass state resets as in
+    /// [`Task::start_next_pass`]; over the engine's EOF no new run is written and the request
+    /// ends with the not-sent `Died`, as at the loop's exit (r1c F2). The future is boxed: this
+    /// is the loop's one recursion (`act` -> `finish` -> here -> `act`) and an unboxed async
+    /// cycle has no finite future (E0733).
+    pub(super) fn move_next_pass(
+        &mut self,
+        mut req: RequestSide,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            if self.ctl_closed {
+                req.producer.error(EngineError::Died {
+                    note: NOT_SENT.to_string(),
+                });
+                req.producer.end();
+                return;
+            }
+            let Some(spec) = req.next.take() else {
+                return;
+            };
+            let (core, start) = self.new_core(&spec);
+            let first = Now(self.now().0 + self.bounds.first_token);
+            req.bound = Bound::First { at: first };
+            req.stop_delivered = 0;
+            req.sink_stop = false;
+            req.stalled = false;
+            // The old core KEEPS its place and its claims: this request side takes a new one.
+            let free = self.cores.iter().position(Option::is_none);
+            let id = free.unwrap_or_else(|| {
+                self.cores.push(None);
+                self.cores.len() - 1
+            });
+            if let Some(empty) = self.cores.get_mut(id) {
+                *empty = Some(Live { core, req: Some(req) });
+            }
+            self.act(id, start).await;
+        })
     }
 }

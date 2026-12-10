@@ -23,7 +23,8 @@ impl Task {
         self.cores
             .iter()
             .flatten()
-            .any(|live| live.sink_stop && live.stop_delivered & STOP_CANCEL == 0)
+            .filter_map(|live| live.req.as_ref())
+            .any(|req| req.sink_stop && req.stop_delivered & STOP_CANCEL == 0)
     }
 
     /// Hand every stop that reached a request since the last look to its core: the live
@@ -34,7 +35,14 @@ impl Task {
     pub(super) async fn deliver_stops(&mut self) {
         let mut deliver: Vec<(usize, Input, u8)> = Vec::new();
         for id in self.live() {
-            let Some(live) = self.cores.get(id).and_then(Option::as_ref) else {
+            let Some(req) = self
+                .cores
+                .get(id)
+                .and_then(Option::as_ref)
+                .and_then(|live| live.req.as_ref())
+            else {
+                // A core whose request side is gone (`LE1b` r1c F1) owes no stop: it delivers
+                // nothing anymore, and its drain ends on the engine's own lines.
                 continue;
             };
             // The leaving subsumes the cancel: one `close()` after a cancel raises at the
@@ -44,15 +52,26 @@ impl Task {
             // handled as a cancel here, but it lives in the task, not in the `GenState`: the
             // outside watch `undelivered` (session_run.rs) does not see it and needs no
             // change - the run loop calls this delivery after the `act` that raised it.
-            let (bit, input) = if live.producer.state().consumer_left() {
-                (STOP_CANCEL | STOP_LEFT, Input::ConsumerLeft)
-            } else if live.producer.cancelled() || live.sink_stop {
-                (STOP_CANCEL, Input::Cancel)
+            let inputs: Vec<(u8, Input)> = if req.producer.state().consumer_left() {
+                vec![(STOP_CANCEL | STOP_LEFT, Input::ConsumerLeft)]
+            } else if req.producer.cancelled() {
+                vec![(STOP_CANCEL, Input::Cancel)]
+            } else if req.sink_stop {
+                // The sink's stop is Python's `gen.close()` landing on the stream's yield
+                // (`LE1b` r1c2, S2105-2112): the `finally` runs - so the cancel `BSTOP` goes
+                // first (P1765, what a stop the poll happens to read sends) and the close
+                // follows: the batch core releases its slot through the "wait" while the
+                // engine's `BDONE` is still pending, the solo core enters its drain. A `Cancel`
+                // alone would have the pass wait for the engine's own end and never reach the
+                // release.
+                vec![(STOP_CANCEL, Input::Cancel), (STOP_LEFT, Input::ConsumerLeft)]
             } else {
                 continue;
             };
-            if live.stop_delivered & bit != bit {
-                deliver.push((id, input, bit));
+            for (bit, input) in inputs {
+                if req.stop_delivered & bit != bit {
+                    deliver.push((id, input, bit));
+                }
             }
         }
         // A stop on a queued request cannot reach a core: the request was never sent.
@@ -70,8 +89,13 @@ impl Task {
         // Mark everything delivered before the first step: a step can end its core and hand
         // the id to a new one, and that new core must not inherit the old one's delivery.
         for (id, _, bit) in &deliver {
-            if let Some(live) = self.cores.get_mut(*id).and_then(Option::as_mut) {
-                live.stop_delivered |= *bit;
+            if let Some(req) = self
+                .cores
+                .get_mut(*id)
+                .and_then(Option::as_mut)
+                .and_then(|live| live.req.as_mut())
+            {
+                req.stop_delivered |= *bit;
             }
         }
         for (id, input, _) in deliver {

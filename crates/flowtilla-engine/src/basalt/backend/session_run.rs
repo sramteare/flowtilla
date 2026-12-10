@@ -24,7 +24,7 @@ use super::owner;
 use super::session_map::facts_of;
 // The live request and its silence bound live in [`session_run_live`](super::session_run_live)
 // (the 400-line rule) and are re-exported here, where every sibling already reads them.
-pub(super) use super::session_run_live::{Bound, Live};
+pub(super) use super::session_run_live::{Bound, Live, RequestSide};
 use super::session_run_mark::Mark;
 use super::session_run_side;
 use super::session_task::{PendingCtl, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker};
@@ -287,13 +287,18 @@ impl Task {
     /// Every request [`stop_wake`] should hold an ear for: its shared [`GenState`] and the
     /// stop bits already delivered to its core (a queued solo request has received none).
     /// A request whose every raised stop is delivered leaves the set - else the delivered
-    /// flag would re-arm the watch until the core ends, and the loop would spin.
+    /// flag would re-arm the watch until the core ends. A core whose request side is gone
+    /// (`LE1b` r1c F1) has no ear owed: its consumer has already heard the last word.
     fn stopped_states(&self) -> Vec<(Arc<GenState>, u8)> {
         let mut states: Vec<_> = self
             .cores
             .iter()
             .flatten()
-            .map(|live| (Arc::clone(live.producer.state()), live.stop_delivered))
+            .filter_map(|live| {
+                live.req
+                    .as_ref()
+                    .map(|req| (Arc::clone(req.producer.state()), req.stop_delivered))
+            })
             .collect();
         states.extend(
             self.solo_q

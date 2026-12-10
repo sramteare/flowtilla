@@ -9,13 +9,13 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::basalt::session::{End, Input, Now, Output};
+use crate::basalt::session::{Input, Now, Output};
 use crate::basalt::wire::{Command, EngineLine};
 use crate::generate::Delta;
 
 use super::owner_send;
-use super::session_map::{claimed, engine_end_error, engine_error, pass_spec_of, spec_of};
-use super::session_run::{Bound, Channel, Event, Live, Task};
+use super::session_map::{claimed, pass_spec_of, spec_of};
+use super::session_run::{Bound, Channel, Event, Live, RequestSide, Task};
 use super::session_run_live::PassTally;
 use super::session_task::SessionRequest;
 
@@ -111,14 +111,14 @@ impl Task {
             }
         };
         let mut sink = (self.sinks)(&request, &facts);
-        // The sink's first pass words (`LE1b`): they must carry `prompt: None` - pass 1 is the
-        // request's own prompt - and a `Some` prompt there is treated as `None`.
-        let words = sink.first_pass();
-        debug_assert!(
-            words.as_ref().is_none_or(|words| words.prompt.is_none()),
-            "a first_pass must keep the request's own prompt (PassWords.prompt: None, session_task.rs 110-112)"
-        );
-        let words = words.filter(|words| words.prompt.is_none());
+        // The sink's first pass words (`LE1b`, `LE1b` r1c F3): pass 1 is the request's own
+        // prompt, so a `Some` prompt in the words is dropped and ONLY that - the cap, the ban,
+        // the reply and the grammar marks of the pass are kept (`PassWords.prompt: None`,
+        // session_task.rs 110-112).
+        let words = sink.first_pass().map(|mut words| {
+            words.prompt = None;
+            words
+        });
         let spec = match words {
             None => own_spec,
             Some(words) => match pass_spec_of(&request, &words) {
@@ -145,15 +145,17 @@ impl Task {
         if let Some(empty) = self.cores.get_mut(id) {
             *empty = Some(Live {
                 core,
-                sink,
-                producer,
-                stop_delivered: 0,
-                bound: Bound::First { at: first },
-                stalled: false,
-                sink_stop: false,
-                request,
-                passes: PassTally::default(),
-                next: None,
+                req: Some(RequestSide {
+                    sink,
+                    producer,
+                    stop_delivered: 0,
+                    bound: Bound::First { at: first },
+                    stalled: false,
+                    sink_stop: false,
+                    request,
+                    passes: PassTally::default(),
+                    next: None,
+                }),
             });
         }
         self.act(id, start).await;
@@ -219,22 +221,30 @@ impl Task {
                 Output::Send(cmd) => self.send(id, cmd).await,
                 Output::Token { id: token, logprobs } => {
                     // The run speaks: the first-token bound is spent, and from now the gap
-                    // between two outputs carries the stall bound (R3b concern 3).
+                    // between two outputs carries the stall bound (R3b concern 3). A core whose
+                    // request side is gone (`LE1b` r1c F1) delivers nothing: its consumer heard
+                    // the last word at the pass's END, and the lines it still reads belong to
+                    // the drain alone.
                     let stall_at = Now(self.now().0 + self.bounds.stall);
-                    if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
-                        live.bound = Bound::Stall { at: stall_at };
-                        let delta = live.sink.push(u32::try_from(token).unwrap_or(u32::MAX), logprobs);
+                    if let Some(req) = self
+                        .cores
+                        .get_mut(id)
+                        .and_then(Option::as_mut)
+                        .and_then(|live| live.req.as_mut())
+                    {
+                        req.bound = Bound::Stall { at: stall_at };
+                        let delta = req.sink.push(u32::try_from(token).unwrap_or(u32::MAX), logprobs);
                         // A full channel is the too-slow request: `Producer::delta` raises the
                         // cancel itself, the stop watch hands it to the core as `Input::Cancel`,
                         // and the request ends on the engine's own `DONE` behind the STOP.
-                        live.producer.delta(&delta).ok();
+                        req.producer.delta(&delta).ok();
                         // A sink stop is NOT a client cancel: raising the producer's cancel bit
                         // here would make `Producer::delta` (generate.rs 820) refuse the tail the
                         // `finish` releases at the end. The task remembers the stop and
                         // `deliver_stops` hands the core the one `Input::Cancel` - the same input
                         // a client cancel reaches it as.
-                        if live.sink.wants_stop() {
-                            live.sink_stop = true;
+                        if req.sink.wants_stop() {
+                            req.sink_stop = true;
                         }
                     }
                 }
@@ -242,11 +252,16 @@ impl Task {
                 // stream's keepalive, an empty Delta. The read-progress note is the request's
                 // own display: R6.
                 Output::Heartbeat => {
-                    if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
+                    if let Some(req) = self
+                        .cores
+                        .get_mut(id)
+                        .and_then(Option::as_mut)
+                        .and_then(|live| live.req.as_mut())
+                    {
                         // The keepalive goes to the CONSUMER; it is not engine liveness - the
                         // core emits it precisely because the engine went quiet - so the stall
                         // bound is not pushed forward by it.
-                        live.producer.delta(&Delta::default()).ok();
+                        req.producer.delta(&Delta::default()).ok();
                     }
                 }
                 // The read-progress note is the engine's own note of a window that came: it
@@ -254,15 +269,20 @@ impl Task {
                 // is the request's own display: R6.
                 Output::Progress(_) => {
                     let stall_at = Now(self.now().0 + self.bounds.stall);
-                    if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
-                        live.bound = Bound::Stall { at: stall_at };
+                    if let Some(req) = self
+                        .cores
+                        .get_mut(id)
+                        .and_then(Option::as_mut)
+                        .and_then(|live| live.req.as_mut())
+                    {
+                        req.bound = Bound::Stall { at: stall_at };
                     }
                 }
                 // `_mark_silent` + `_kill_silent` (P2165-2180): the reason is stored as the
                 // silent note BEFORE the kill (P2172) and the engine goes at once, through
                 // the BARE KILL - no QUIT and no TERM for an engine that lost step.
                 Output::KillEngine { reason } => owner_send::kill_silent(&self.door, reason),
-                Output::End(end) => self.finish(id, end),
+                Output::End(end) => self.finish(id, end).await,
             }
         }
     }
@@ -289,42 +309,9 @@ impl Task {
         owner_send::request_write_bytes(&self.door, &bytes).await;
     }
 
-    /// The `End`: the sink's last text, then the request's end on its own stream - and the engine
-    /// has released the request, so [`Producer::end`](crate::generate::Producer::end) goes
-    /// whatever ended it. The core STAYS: its `finally` still reads lines, and [`Task::step`] drops
-    /// it when it reports `finished()` (design "keep stepping a core after its End until
-    /// `finished()`").
-    fn finish(&mut self, id: usize, end: End) {
-        let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) else {
-            return;
-        };
-        live.bound = Bound::Over;
-        // A stalled stream already said its last word (the `TimedOut`); the core's drain may
-        // still see the engine's own end, and that is the second terminal event the producer
-        // would refuse anyway - here it is simply nothing.
-        if live.stalled {
-            return;
-        }
-        match end {
-            // IR-1/2/9 r2: `basalt @ 0db0a4faa, serve/service.py 2130-2137` raises
-            // `EngineError` when a pass's DONE says "error" or "room" - the request ends with
-            // the Error terminal, no Done, no sink `finish` and no next pass, whatever pass it
-            // is in. Otherwise the pass loop (`LE1b` r1b): the figures join the tally, then the
-            // sink's `next_pass` decides - `Some` words wait for this core's drain to start the
-            // next GEN, `None` ends the reply with the ONE Done of the tallied figures.
-            End::Done { last } => match engine_end_error(&last) {
-                Some(engine_err) => live.producer.error(engine_err),
-                None => live.pass_done(&last),
-            },
-            // An error ends the request whatever pass it is in.
-            End::Error(session_error) => live.producer.error(engine_error(&session_error)),
-        }
-        // A pass that goes on to another one has no end owed yet: the producer stays open
-        // (the Python's generator yields on, S2236-2270).
-        if live.next.is_none() {
-            live.producer.end();
-        }
-    }
+    // The `End` itself - the pass loop's decision at the pass's END - lives in
+    // [`session_run_passes`](super::session_run_passes) with the rest of the loop (400-line
+    // rule, `LE1b` r1c).
 
     /// The core is gone, and with it every claim it held. The lines go back in the core's own
     /// `finally` before its end; clearing here is the guard, not the release.

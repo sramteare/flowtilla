@@ -10,13 +10,27 @@ use crate::generate::{FinishReason, GenRequest, Producer, Timings, Usage};
 use super::session_map::{cost_of, pass_spec_of};
 use super::session_task::TokenSink;
 
-/// One live request: its core, the sink its tokens travel through (ONE sink for all its passes),
-/// its producer, and the request whose next pass waits on this core's drain.
+/// One live request: its core, and the request side (`RequestSide`) that can leave it before
+/// the core is done. A pass's END, not the core's `finished()`, is where the request's next
+/// step is decided (`LE1b` r1c F1): Python's `gen.close()` returns from the batch release at
+/// "wait" (`basalt @ 0db0a4faa, serve/engine/process.py` P1214-P1265) and the loop goes on
+/// while the slot drains. A core whose `req` is `None` keeps stepping to `finished()`: it
+/// delivers nothing, owes no producer, and keeps its claims to the last - the lines of its
+/// draining run still route to it, and its `BDONE` is what frees the slot.
 pub(super) struct Live {
     pub(super) core: Box<dyn Core + Send>,
+    /// The consumer's half, gone once the request's ONE `Done` has gone out while this core
+    /// still has a drain to finish.
+    pub(super) req: Option<RequestSide>,
+}
+
+/// Everything of a [`Live`] that speaks to the request: the ONE sink of all its passes, its
+/// producer, the pass tally and the next pass waiting - and the per-pass state the stop watch
+/// and the silence bounds read.
+pub(super) struct RequestSide {
     pub(super) sink: Box<dyn TokenSink>,
     pub(super) producer: Producer,
-    /// The stops already handed to this core (the bits of
+    /// The stops already handed to the request's current core (the bits of
     /// [`session_run_watch`](super::session_run_watch)): its `Input::Cancel` and its
     /// `Input::ConsumerLeft` are each delivered once, the cancel first when both come. Per pass:
     /// a stop the old core got is not owed to the pass that replaces it.
@@ -36,12 +50,12 @@ pub(super) struct Live {
     pub(super) request: GenRequest,
     /// What the passes that ended have cost (their figures are the one `Done`'s).
     pub(super) passes: PassTally,
-    /// The pass waiting for this core's drain (`LE1b` r1b): set when the sink's `next_pass` said
-    /// `Some`, taken when the finished core is replaced by the new pass's one.
+    /// The pass waiting for this pass's END (`LE1b` r1b, `LE1b` r1c F1): set when the sink's
+    /// `next_pass` said `Some`, taken when the request moves to the next pass's core.
     pub(super) next: Option<SessionSpec>,
 }
 
-impl Live {
+impl RequestSide {
     /// A pass ended with the engine's own `DONE` (`LE1b` r1b, Python S2105-2128 + S2236-2270):
     /// the figures join the tally, then the sink decides. `Some` words run another GEN on the
     /// same sink and stream - this is Python's `gen.close()` (S2105-2112): the pass went to its
@@ -51,7 +65,7 @@ impl Live {
     /// error does.
     pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last) {
         let (engine_finish, usage, timings) = cost_of(last);
-        self.passes.note(&usage, &timings);
+        self.passes.note(&usage, &timings, last.reused, last.prompt_ms);
         // Neither branch calls `producer.end` here: `finish` ends the producer exactly when no
         // next pass is waiting (`next` is `None`), and leaves it open when one is.
         if let Some(words) = self.sink.next_pass(engine_finish) {
@@ -119,8 +133,13 @@ impl Bound {
 /// | `completion`      | the SUM of every pass's `generated`          | S2126       |
 /// | `generate_ms`     | the SUM of every pass's `decode_ms`          | S2125       |
 /// | `prompt_tokens`   | the FIRST pass's `prompt_tokens`             | S2381       |
-/// | `cached`          | the FIRST pass's `reused`                    | S2291       |
-/// | `prompt_ms`       | the FIRST pass's `prompt_ms`                 | S2293       |
+/// | `cached`          | the FIRST REPORTED `reused`, clamped          | S2140, S2291 |
+/// | `prompt_ms`       | the SAME run's `prompt_ms`                   | S2141, S2293 |
+///
+/// `reused`/`prompt_ms` are the Python's `reused0`/`prompt_ms0` (S2138-2142): taken from the
+/// FIRST pass whose DONE REPORTED a reused prefix - a pass that reports none hands the tally
+/// nothing, it does not lend its absent figure - and the report is clamped by the conversation
+/// it describes, `min(reused, len(ids))`.
 ///
 /// With one pass every line answers that pass's own figure: the tally is today's single `DONE`.
 #[derive(Debug, Default)]
@@ -134,13 +153,19 @@ pub(super) struct PassTally {
 
 impl PassTally {
     /// One ended pass: its figures join the sums (its own are what [`cost_of`] read from its
-    /// DONE line).
-    pub(super) fn note(&mut self, usage: &Usage, timings: &Timings) {
+    /// DONE line), and the DONE line's `reused`/`prompt_ms` fields as the engine wrote them -
+    /// `None` where the line carried none (`LE1b` r1c F4).
+    pub(super) fn note(&mut self, usage: &Usage, timings: &Timings, reused: Option<i64>, prompt_ms: Option<f64>) {
         self.completion = self.completion.saturating_add(usage.completion_tokens);
         self.prompt_tokens = Some(self.prompt_tokens.unwrap_or(usage.prompt_tokens));
-        self.cached = Some(self.cached.unwrap_or(usage.cached_tokens));
         self.generate_ms += timings.generate_ms;
-        self.prompt_ms = Some(self.prompt_ms.unwrap_or(timings.prompt_ms));
+        if self.cached.is_none() {
+            if let Some(reused) = reused {
+                let whole = self.prompt_tokens.unwrap_or(0).saturating_add(self.completion);
+                self.cached = Some(u32::try_from(reused.max(0)).unwrap_or(u32::MAX).min(whole));
+                self.prompt_ms = prompt_ms;
+            }
+        }
     }
 
     /// The one `Usage` the reply's `Done` reports, with the sink's reasoning count (IR-2).
@@ -161,5 +186,91 @@ impl PassTally {
             prompt_ms: self.prompt_ms.unwrap_or(0.0),
             generate_ms: self.generate_ms,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PassTally;
+    use crate::generate::{Timings, Usage};
+
+    fn usage(prompt: u32, completion: u32, cached: u32) -> Usage {
+        Usage {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            cached_tokens: cached,
+            reasoning_tokens: 0,
+        }
+    }
+
+    /// F4 (`LE1b` r1c, basalt @ 0db0a4faa serve/service.py 2138-2142): `reused0`/`prompt_ms0`
+    /// come from the FIRST pass whose DONE REPORTED a reused prefix - a pass that reports none
+    /// (no `reused` field) must not hand the tally its fabricated figure.
+    #[test]
+    fn the_reused_and_prompt_ms_come_from_the_first_pass_that_reports_them() {
+        let mut tally = PassTally::default();
+        // Pass 1's engine reported neither figure.
+        tally.note(
+            &usage(3, 8, 0),
+            &Timings {
+                prompt_ms: 1.0,
+                generate_ms: 100.0,
+            },
+            None,
+            None,
+        );
+        // Pass 2's engine reported the reused prefix, and its own prompt read time.
+        tally.note(
+            &usage(13, 3, 11),
+            &Timings {
+                prompt_ms: 5.0,
+                generate_ms: 50.0,
+            },
+            Some(2),
+            Some(7.0),
+        );
+        assert_eq!(
+            tally.usage_at(0),
+            usage(3, 11, 2),
+            "the sums, and pass 2's figure for the cached"
+        );
+        assert_eq!(
+            tally.timings(),
+            Timings {
+                prompt_ms: 7.0,
+                generate_ms: 150.0
+            },
+            "the prompt time of THAT same run (S2141)"
+        );
+    }
+
+    /// The report's figure is clamped by the conversation it describes (S2140
+    /// `min(int(reused), len(ids))`: the prompt plus what the earlier passes generated), and a
+    /// pass that reports nothing leaves the tally unreplied.
+    #[test]
+    fn a_reported_reused_is_clamped_by_the_conversation_length() {
+        let mut tally = PassTally::default();
+        tally.note(
+            &usage(3, 8, 0),
+            &Timings {
+                prompt_ms: 0.0,
+                generate_ms: 0.0,
+            },
+            Some(11),
+            None,
+        );
+        assert_eq!(tally.usage_at(0), usage(3, 8, 11), "min(11, 3 + 8)");
+        let mut none = PassTally::default();
+        none.note(
+            &usage(3, 8, 0),
+            &Timings {
+                prompt_ms: 0.0,
+                generate_ms: 0.0,
+            },
+            None,
+            None,
+        );
+        assert_eq!(none.usage_at(0), usage(3, 8, 0), "nothing was ever reported");
+        assert_eq!(none.timings().prompt_ms, 0.0);
     }
 }
