@@ -1404,3 +1404,19 @@ why = "boot tests of the flowtilla binary on the HTTP fake engine (added in LC5,
 glob = "crates/flowtilla-server/tests/boot_lb5_alias.rs"
 owner = "LB5"
 why = "the {alias} boot test (LB5, #78)"
+
+# 2026-12-10: LC5b (Basalt models booked through basalt_backend, lane B/C)
+[[own]]
+glob = "crates/flowtilla-server/src/basalt_kit.rs"
+owner = "LC5"
+why = "the Basalt kit built once per model (LC5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/lc5b_basalt_kit.rs"
+owner = "LC5"
+why = "the kit tests (LC5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/lc5b_tok*/**"
+owner = "LC5"
+why = "the kit tests' tiny tokenizer fixtures (LC5b)"
