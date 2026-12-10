@@ -142,6 +142,17 @@ pub trait Hardware: Send + Sync {
     ///
     /// [`HwError`] when the identity cannot be read.
     fn pid_identity(&self, pid: u32) -> Result<Option<PidIdentity>, HwError>;
+
+    /// Every listed card's statistics for telemetry (NVML indices). A card that
+    /// cannot be read keeps its place with its failed fields `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`HwError::Unsupported`] where the reader has no cards (the default).
+    fn card_stats(&self, indices: &[u32]) -> Result<Vec<crate::card_stats::CardStats>, HwError> {
+        let _ = indices;
+        Err(HwError::Unsupported)
+    }
 }
 
 /// A [`Hardware`] whose card readings are reused for [`FREE_CACHE_S`], per
