@@ -790,6 +790,13 @@ impl TracingLogLayer {
 
 impl<S: Subscriber> Layer<S> for TracingLogLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        // The server's own events only: Python's ring receives `[server] `
+        // lines through the server's stdout/stderr tee alone
+        // (`basalt @ 0db0a4faa serve/server.py 610-611`), never a
+        // dependency's log, so a hyper/tower/... event must not enter it.
+        if !event.metadata().target().starts_with("flowtilla") {
+            return;
+        }
         let mut visitor = MessageVisitor::default();
         event.record(&mut visitor);
         let Some(message) = visitor.message else {
@@ -865,6 +872,12 @@ fn py_round3(t: f64) -> f64 {
 pub type Skip = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub async fn tail_file(ring: Arc<LogRing>, path: PathBuf, src: String, poll: Duration, skip: Option<Skip>) {
+    // The start probe is ONE synchronous stat, as Python's is
+    // (`basalt @ 0db0a4faa serve/util/logbuf.py 145-147`), and it runs in
+    // the future's first poll, so a caller may rely on the start position
+    // being taken by then - `logs_tm6_tail_waits_for_a_missing_file` polls
+    // the future once by hand and needs the probe to have seen no file.
+    // Only the later READ passes are the ones that run on the blocking pool.
     let mut pos = std::fs::metadata(&path).map_or(0, |m| m.len());
     let mut partial: Vec<u8> = Vec::new();
     loop {

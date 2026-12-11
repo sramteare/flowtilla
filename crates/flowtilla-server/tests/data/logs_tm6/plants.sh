@@ -55,6 +55,7 @@
 #   P20 the tail skips a file's head when it first appears tail tail_waits_for_a_missing_file
 #   P21 the tail stops after its first pass that read  tail  tail_yields_between_passes_on_a_current_thread_runtime
 #   P22 the tail stops partway through the blob  tail  tail_yields_between_passes_on_a_current_thread_runtime
+#   P27 the layer has no target filter   layer  the_layer_carries_only_flowtilla_targets
 #
 # CONTROL (not a plant, never counted toward the caught total, judged by its
 # own rule "compiled, N > 0, 0 failed = OK"):
@@ -326,6 +327,13 @@ plant P22 "$TL" "$TL_SNAP" "$TAIL" \
     logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime \
     's/    let mut partial: Vec<u8> = Vec::new\(\);\n/    let mut partial: Vec<u8> = Vec::new();\n    let mut planted_passes = 0u32;\n/; s/            tokio::task::yield_now\(\)\.await;/            planted_passes += 1;\n            if planted_passes >= 10 {\n                break;\n            }\n            tokio::task::yield_now().await;/' \
     "the ring's newest id is" || bad=1
+# P27: the layer's target filter line is removed, so dependency events
+# (hyper/tower/h2 targets) reach the ring as `[server] ` lines - Python's
+# ring never sees a dependency's log (server.py 610-611). Only the filter
+# test emits non-flowtilla targets, so it is the intended catcher.
+plant P27 "$TL" "$TL_SNAP" "$LAYER" \
+    logs_tm6_the_layer_carries_only_flowtilla_targets \
+    's/        if !event\.metadata\(\)\.target\(\)\.starts_with\("flowtilla"\) \{\n            return;\n        \}\n//' || bad=1
 
 # P-late-probe is a CONTROL, not a bug plant: it inserts a 300 ms sleep as the
 # FIRST line of tail_file's body so the tail takes its start position 300 ms
