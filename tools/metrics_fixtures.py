@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 97 case files plus `accept.json` into
+tool writes 98 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 97 cases (NN in this order; each changes only what it is about from `base()`):
+The 98 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -447,6 +447,8 @@ The 97 cases (NN in this order; each changes only what it is about from `base()`
   97 row-loading-with-error
                            a model loading again after a failed load stays "loading"
   98 row-pool-parked   a pool's parked_mib sums every member's cache share
+  99 row-pool-before-failure
+                           the pool's status override runs before the failure check
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -2197,6 +2199,16 @@ def case_98():
     return inp
 
 
+def case_99():
+    # _row applies the pool's status override BEFORE the failure check (router.py 766-771):
+    # the pooled service is unloaded with a recorded failure while its replica r1 stays loaded
+    # (a replica can stay up when its cleanup swap-out fails), so the row says "loaded", not
+    # "failed"
+    inp = case_69()
+    inp["router"]["errors"] = {"model-a": "boom"}
+    return inp
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -2409,7 +2421,7 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
                 else f"expert_slots={hw['gpus'][0]['expert_slots']}")
     if nn == "93":
         return f"queue waited_s={[q.get('waited_s') for q in m['live']['queue']]}"
-    if nn in ("94", "97", "98"):
+    if nn in ("94", "97", "98", "99"):
         return f"models={[(r['id'], r['status'], r.get('parked_mib')) for r in m['models']]}"
     if nn in ("95", "96"):
         return f"peer_slots={[g.get('peer_slots') for g in m['hardware']['gpus']]}"
@@ -2587,6 +2599,7 @@ CASES = [
     ("96", "peer-slots-repeat", case_96),
     ("97", "row-loading-with-error", case_97),
     ("98", "row-pool-parked", case_98),
+    ("99", "row-pool-before-failure", case_99),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -2669,7 +2682,7 @@ NOTES = {
 
 
 def build_files():
-    """Every output file as text: the 97 case files plus accept.json, in order."""
+    """Every output file as text: the 98 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
