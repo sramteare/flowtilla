@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 102 case files plus `accept.json` into
+tool writes 106 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -194,7 +194,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 102 cases (NN in this order; each changes only what it is about from `base()`):
+The 106 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -2265,7 +2265,7 @@ def case_103():
 
 
 def case_104():
-    # cpu_ccd averages each L3 group with sum() (console.py 383); Python 3.12+ sums floats with
+    # cpu_ccd averages each L3 group with sum() (console.py 377); Python 3.12+ sums floats with
     # compensation, so loads 0.1, 0.2, 0.3, 0.0 sum to exactly 0.6 and the mean 0.15 (just below
     # the tie) rounds to 0.1, where a plain left-to-right sum gives 0.6000000000000001 and 0.2
     inp = case_18()
@@ -2296,7 +2296,7 @@ def case_106():
 
 
 def case_107():
-    # parse_cards reads the h2d rate with float() (console.py), which takes "inf": GPU 0's
+    # parse_cards reads the h2d rate with float() (console.py 305), which takes "inf": GPU 0's
     # h2d_gbps is an infinite float, and json.dumps writes it as Infinity
     inp = case_18()
     inp["services"][0]["engine"]["info"]["cards"] = "0:1:0.0/8/inf/2048/4096;0:2:0.0/8/12.0/2048/4096"
@@ -2722,7 +2722,7 @@ CASES = [
     ("107", "cards-h2d-inf", case_107),
 ]
 
-# A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
+# A case file may carry a top-level "note" right after "name" (the cases keyed below).
 NOTES = {
     "13": ("slot_cards is an injected fixture INFO key - Python @ 0db0a4faa never produces it, it "
            "appears in no file of that tree - while spill_total is a real one the tree reads "
@@ -2798,6 +2798,12 @@ NOTES = {
     "94": ("the router input's errors (model -> its last load's failure) and cache (model -> MiB "
            "parked) are fixture inputs: the stub router maps them to Router.errors (by service) and "
            "a cache answering `in` and held_mib; the rows come from the real Router._row"),
+    "106": ("r2's float queue_depth 2.0 is an injected shape: Basalt's slot_stats reports an int depth "
+            "(serve/service.py 1083-1087), but Flowtilla serves other engines' figures too, so the case pins Python's "
+            "sum() over an int/float mix (serve/router.py 806)"),
+    "107": ("the \"inf\" h2d rate is an injected shape, not a figure taken from a Basalt run; "
+            "Flowtilla serves other engines' figures too, so the case pins "
+            "float(\"inf\") (serve/engine/console.py 305) and the Infinity token"),
 }
 
 

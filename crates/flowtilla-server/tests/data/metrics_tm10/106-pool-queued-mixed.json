@@ -1,5 +1,6 @@
 {
  "name": "106-pool-queued-mixed",
+ "note": "r2's float queue_depth 2.0 is an injected shape: Basalt's slot_stats reports an int depth (serve/service.py 1083-1087), but Flowtilla serves other engines' figures too, so the case pins Python's sum() over an int/float mix (serve/router.py 806)",
  "input": {
   "now": 1765411200.0,
   "services": [
