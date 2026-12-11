@@ -18,7 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow, SpawnReport,
+    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable,
+    SpawnReport,
 };
 use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
@@ -220,6 +221,12 @@ impl Backend for ServedBasalt {
     /// Delegates to [`BasaltBackend`]'s `slots` (the trait method): the session task's board read.
     fn slots(&self) -> impl Future<Output = EngineResult<Vec<SlotRow>>> + Send {
         self.backend.slots()
+    }
+
+    /// Delegates to [`BasaltBackend`]'s `slot_table`: the same board read with
+    /// its queue depth (TG1b-1).
+    fn slot_table(&self) -> impl Future<Output = EngineResult<SlotTable>> + Send {
+        self.backend.slot_table()
     }
 
     /// Delegates, as a default body would, but to [`BasaltBackend`]'s implementation wherever it
