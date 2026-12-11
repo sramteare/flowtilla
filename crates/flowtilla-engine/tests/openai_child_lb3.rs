@@ -273,7 +273,11 @@ fn child_chat_body_tool_choice_forms() {
     let EngineError::Failed { status, kind, message } = err else {
         panic!("not a Failed: {err:?}");
     };
-    assert_eq!(status, None);
+    assert_eq!(
+        status,
+        Some(400),
+        "a request fault carries its 400, the `request_err` ValueError"
+    );
     assert_eq!(kind, "invalid_request_error");
     assert!(message.contains("nope"), "the name is in the message: {message}");
     // Auto with no tools at all: no tool_choice word.
@@ -352,7 +356,11 @@ fn child_chat_body_refuses_a_tool_with_bad_schema() {
     let EngineError::Failed { status, kind, message } = err else {
         panic!("not a Failed: {err:?}");
     };
-    assert_eq!(status, None);
+    assert_eq!(
+        status,
+        Some(400),
+        "a request fault carries its 400, the `request_err` ValueError"
+    );
     assert_eq!(kind, "invalid_request_error");
     assert!(message.contains("broken"), "the tool is named: {message}");
 }

@@ -5,7 +5,7 @@
 //! the `finally` P2133, `batch_slot.rs:140` into the slot release P1849-1862).
 //!
 //! The waiting itself is the task's clock: the bound lives in
-//! [`Live::bound`](super::session_run::Live), [`Task::wake`](super::session_run_steps::Task::wake)
+//! [`RequestSide::bound`](super::session_run::RequestSide), [`Task::wake`](super::session_run_steps::Task::wake)
 //! sleeps to its deadline like to a core's own, and
 //! [`Task::tick`](super::session_run_steps::Task::tick) rings it. Nothing here runs while a
 //! request receives tokens: an output pushes the deadline forward
@@ -24,22 +24,29 @@ impl Task {
     /// (`openai_child/stream.rs:792, 810`) - and the core is left as a consumer leaving
     /// leaves it, its `stop_delivered` marking that no further stop delivery is owed.
     pub(super) async fn stall(&mut self, id: usize) {
-        let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) else {
+        let Some(req) = self
+            .cores
+            .get_mut(id)
+            .and_then(Option::as_mut)
+            .and_then(|live| live.req.as_mut())
+        else {
+            // A core whose request side is gone (`LE1b` r1c F1) runs no bound: its consumer
+            // heard the last word already.
             return;
         };
-        let (op, after) = match &live.bound {
+        let (op, after) = match &req.bound {
             Bound::First { .. } => ("first_token", self.bounds.first_token),
             Bound::Stall { .. } => ("stream", self.bounds.stall),
             Bound::Over => return,
         };
-        live.bound = Bound::Over;
-        live.stalled = true;
-        live.stop_delivered |= STOP_CANCEL | STOP_LEFT;
-        live.producer.error(EngineError::TimedOut {
+        req.bound = Bound::Over;
+        req.stalled = true;
+        req.stop_delivered |= STOP_CANCEL | STOP_LEFT;
+        req.producer.error(EngineError::TimedOut {
             op,
             after_s: after.as_secs(),
         });
-        live.producer.end();
+        req.producer.end();
         self.step(id, Input::ConsumerLeft).await;
     }
 }

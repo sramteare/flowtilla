@@ -187,6 +187,14 @@ impl MockEngine {
         self.max_context
     }
 
+    /// Whether requests generate in a batch (mock.py 25-26: `batch >= 2`, else 0) - the
+    /// `getattr(self.engine, "batch", 0)` the reasoning ban reads (basalt @ 0db0a4faa,
+    /// serve/service.py 2241).
+    #[must_use]
+    pub fn batched(&self) -> bool {
+        self.permits.is_some()
+    }
+
     /// Requests waiting for admission, not yet admitted (slots.py queue depth).
     #[must_use]
     pub fn queue_depth(&self) -> usize {
@@ -352,3 +360,8 @@ async fn wait_cancelled(state: &GenState) {
         tokio::time::sleep(POLL).await;
     }
 }
+
+// `pub mod`, not `mod` + `pub use`: the child takes `MockEngine` from this
+// module, and a `pub use` here would close the `mock <-> mock::backend`
+// module cycle the workspace's `cycles` gate forbids.
+pub mod backend;

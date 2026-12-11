@@ -1,9 +1,10 @@
-//! Byte-level BPE tokenizer for the Qwen4-35B-A3B pack.
+//! Byte-level BPE tokenizer for the Qwen4-35B-A3B and Qwen3.8 packs.
 //!
 //! Rust port of the `Tokenizer` class in BASALT `tools/tokenizer.py`, limited
-//! to the one pre-tokenizer this model uses: the `qwen4` pre-tokenizer, i.e.
-//! the `QWEN35_PATTERN` split with `ignore_merges` on. The `SentencePiece` and
-//! multi-regex paths of the Python are out of scope.
+//! to the two pre-tokenizers these models use, both the `QWEN35_PATTERN`
+//! split: `"qwen4"` with `ignore_merges` on and `"qwen35"` with
+//! `ignore_merges` off (`tools/tokenizer.py:82-84,124`). The `SentencePiece`
+//! and multi-regex paths of the Python are out of scope.
 //!
 //! Function map (Python lines of `tools/tokenizer.py`):
 //! * [`bytes_to_unicode`] — `bytes_to_unicode` (17-28).
@@ -20,7 +21,8 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
 /// The `qwen35` pre-tokenizer, verbatim from `tools/tokenizer.py:36-45
-/// (QWEN35_PATTERN)` — the one split `pre = "qwen4"` uses.
+/// (QWEN35_PATTERN)` — the split both ported pres use
+/// (`tools/tokenizer.py:123` falls back to it for `"qwen35"` and `"qwen4"`).
 const QWEN35_PATTERN: &str = concat!(
     "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])",
     "|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+",
@@ -74,8 +76,9 @@ pub enum BpeError {
     /// misused this way, so the port refuses instead.
     BadOffset(usize),
     /// The `pre` of [`Bpe::from_parts`] names a pre-tokenizer this port does
-    /// not cover: only `"qwen4"` is ported. `"qwen35"` (the same split with
-    /// `ignore_merges` off) is refused, not encoded as if it were `"qwen4"`.
+    /// not cover: only `"qwen4"` and `"qwen35"` are ported (the same split,
+    /// the first with `ignore_merges` on and the second off); every other
+    /// pre is refused, not encoded as if it were one of the two.
     UnsupportedPre(String),
 }
 
@@ -239,7 +242,8 @@ fn heap_key(rank: u32, pos: usize, left: usize, right: usize) -> Reverse<(u32, u
     Reverse((rank, pos, left, right))
 }
 
-/// Byte-level BPE tokenizer, the `qwen4` pre-tokenizer with `ignore_merges`.
+/// Byte-level BPE tokenizer, the `QWEN35_PATTERN` split, `ignore_merges` as
+/// [`Bpe::from_parts`] sets it from the `pre`.
 pub struct Bpe {
     /// token string -> id, the Python `self.ids`.
     encoder: HashMap<String, u32>,
@@ -250,8 +254,9 @@ pub struct Bpe {
     token_bytes_table: Vec<Result<Vec<u8>, BpeError>>,
     /// pair of token strings -> merge rank, lower merges first (`self.ranks`).
     ranks: HashMap<(String, String), u32>,
-    /// `self.ignore_merges`: qwen4 is in the Python's `IGNORE_MERGES`, so
-    /// `from_parts` always sets it.
+    /// `self.ignore_merges` (`tools/tokenizer.py:124`): `from_parts` sets it
+    /// per pre — `"qwen4"` is in the Python's `IGNORE_MERGES`
+    /// (`tools/tokenizer.py:82-84`), `"qwen35"` is not.
     ignore_merges: bool,
     /// token -> id of the type 3/4 literals (`self.special_tokens`).
     special_ids: HashMap<String, u32>,
@@ -280,13 +285,15 @@ impl Bpe {
     /// split on `'\n'` exactly as Python does) and `token_type.json` (a list
     /// of ints). `pre` is the `pre` field of the pack's
     /// `tokenizer/tokenizer.json`; `tokenizer_of` defaults it to `"qwen35"`
-    /// when that file is absent, and this port covers `"qwen4"` only.
+    /// when that file is absent. This port covers `"qwen4"` (the split with
+    /// `ignore_merges` on) and `"qwen35"` (the same split with
+    /// `ignore_merges` off) and no other pre.
     ///
     /// # Errors
     ///
     /// [`BpeError::UnsupportedPre`] when `pre` names a pre-tokenizer other
-    /// than `"qwen4"`; [`BpeError::BadJson`] when a file is not the JSON
-    /// shape or the vocab ids do not cover `0..len` once each;
+    /// than `"qwen4"` or `"qwen35"`; [`BpeError::BadJson`] when a file is not
+    /// the JSON shape or the vocab ids do not cover `0..len` once each;
     /// [`BpeError::DuplicateToken`] for a repeated token;
     /// [`BpeError::MergeNotPair`] and [`BpeError::MergeUnknownToken`] for a
     /// bad merge line; [`BpeError::TypesBeyondTokens`] when `token_type.json`
@@ -294,13 +301,18 @@ impl Bpe {
     /// when a token index does not fit a `u32` id; [`BpeError::BadPattern`]
     /// when the pre-tokenizer or a special alternation does not compile.
     pub fn from_parts(vocab_json: &str, merges_txt: &str, token_type_json: &str, pre: &str) -> Result<Bpe, BpeError> {
-        // Only the qwen4 pre-tokenizer is ported: the qwen35 split with
-        // ignore_merges on. qwen35 has ignore_merges off and the
-        // SentencePiece and multi-regex paths are out of scope, so any other
-        // pre is refused instead of silently encoding the wrong way.
-        if pre != "qwen4" {
+        // Only the qwen35 split is ported, in both of the two ways the Python
+        // runs it: "qwen4" with ignore_merges on and "qwen35" with
+        // ignore_merges off (tools/tokenizer.py:82-84,124). The SentencePiece
+        // and multi-regex paths are out of scope, so any other pre is refused
+        // instead of silently encoding the wrong way.
+        if pre != "qwen4" && pre != "qwen35" {
             return Err(BpeError::UnsupportedPre(pre.to_string()));
         }
+        // `self.ignore_merges = pre in IGNORE_MERGES` (tools/tokenizer.py:124)
+        // with IGNORE_MERGES = {"inkling2", "glm4", "glm5", "qwen4"}
+        // (tools/tokenizer.py:82-84): of the two ported pres only qwen4 is in.
+        let ignore_merges = pre == "qwen4";
         let pattern = fancy_regex::Regex::new(QWEN35_PATTERN).map_err(|e| BpeError::BadPattern(e.to_string()))?;
 
         let value: serde_json::Value =
@@ -335,8 +347,6 @@ impl Bpe {
             }
         }
 
-        // (llama.cpp sets ignore_merges for the same pre-types) — qwen4 is in
-        // the Python's IGNORE_MERGES, so this port always behaves as it.
         let mut ranks: HashMap<(String, String), u32> = HashMap::new();
         for (i, line) in merges_txt.split('\n').enumerate() {
             let rank = u32::try_from(i).map_err(|_| BpeError::MergeNotPair(i, line.to_string()))?;
@@ -382,7 +392,7 @@ impl Bpe {
             encoder,
             token_bytes_table: build_token_bytes(&tokens, &special_ids),
             ranks,
-            ignore_merges: true,
+            ignore_merges,
             special_ids,
             always_re: alt(&always_entries)?,
             all_re: alt(&all_entries)?,

@@ -388,6 +388,11 @@ owner = "C2"
 why = "C2: #![forbid(unsafe_code)] and the gated lint suppressions, one per crate root (plan §6 C2); note this beats C1's router glob for crates/flowtilla-router/src/lib.rs (fewer wildcard characters)"
 
 [[own]]
+glob = "tools/smoke/**"
+owner = "LS1"
+why = "real-GPU smoke scripts, run only by the GPU session through gpujob.sh (integrator 2026-12-09)"
+
+[[own]]
 glob = "tools/lint-allows.toml"
 owner = "integrator"
 why = "C2's list of allowed lint suppressions (C2 done): shared by every task that adds an allow, so entries land through the integrator; more specific than tools/*.toml"
@@ -598,6 +603,16 @@ why = "MockBackend: the Rust mock engine as a Backend"
 glob = "crates/flowtilla-engine/tests/mock_le3*.rs"
 owner = "LE3"
 why = "LE3's tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/mock_le3_backend/**"
+owner = "LE3"
+why = "LE3's test modules (the r2 review tests)"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/mock_le3_router.rs"
+owner = "LE3"
+why = "LE3's router-level test: a mock replica is granted a request"
 
 # --- Lane task tests and module roots (2026-12-07, ready queue) ---
 # Module roots (`mod` lines) are shared by several lane tasks: integrator-owned;
@@ -1108,6 +1123,11 @@ owner = "PK1"
 why = "the pack reader's tests"
 
 [[own]]
+glob = "crates/flowtilla-engine/tests/basalt_pk1_pack/**"
+owner = "PK1"
+why = "the pack reader's test modules (settings, support)"
+
+[[own]]
 glob = "crates/flowtilla-engine/tests/data/basalt_pk1/**"
 owner = "PK1"
 why = "the pack reader's fixtures (Python's values, no pack bytes)"
@@ -1312,3 +1332,102 @@ why = "TM6 test data: golden generators, fixtures, plant scripts"
 glob = "crates/flowtilla-server/tests/data/spans_tm11/**"
 owner = "TM11"
 why = "TM11 test data: golden generators, fixtures, plant scripts"
+
+# 2026-12-10: LE1b (the session pass loop, from LA4), LC5-F1 (the engine-child registry), MV1a (the image check)
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_run*.rs"
+owner = "LE1b"
+why = "the session's pass loop (from LA4)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_task.rs"
+owner = "LE1b"
+why = "the session task (from LA4)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_task/**"
+owner = "LE1b"
+why = "the session task's parts"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_map.rs"
+owner = "LE1b"
+why = "the session's request mapping (from LA4)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_map/**"
+owner = "LE1b"
+why = "the mapping's tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1b_passes/**"
+owner = "LE1b"
+why = "the pass-loop tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1b_r2*.rs"
+owner = "LE1b"
+why = "round 2's end-to-end pass tests (the sink's first_pass/next_pass hooks)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/**"
+owner = "LE1b"
+why = "round 2's scripted pass fixtures"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/process/registry.rs"
+owner = "LC5"
+why = "the engine-child registry the forced stop acts on (LC5-F1)"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/media.rs"
+owner = "MV1a"
+why = "Python's _check_images, before dispatch"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the vision API tests (image corpus, the image and video checks)"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the image corpus tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/mv1a/**"
+owner = "MV1a"
+why = "the image corpus and its generator (Python as returned)"
+
+# 2026-12-10: boot tests that had no row
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_openai_child.rs"
+owner = "LC5"
+why = "boot tests of the flowtilla binary on the HTTP fake engine (added in LC5, 36ff21b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_lb5_alias.rs"
+owner = "LB5"
+why = "the {alias} boot test (LB5, #78)"
+
+# 2026-12-10: LC5b (Basalt models booked through basalt_backend, lane B/C)
+[[own]]
+glob = "crates/flowtilla-server/src/basalt_kit.rs"
+owner = "LC5"
+why = "the Basalt kit built once per model (LC5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/lc5b_basalt_kit.rs"
+owner = "LC5"
+why = "the kit tests (LC5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/lc5b_tok*/**"
+owner = "LC5"
+why = "the kit tests' tiny tokenizer fixtures (LC5b)"
+
+# 2026-12-10: LC5-F1 (the engine-child registry, lane B/C)
+[[own]]
+glob = "crates/flowtilla-engine/tests/lc5f1_registry.rs"
+owner = "LC5"
+why = "the engine-child registry tests (LC5-F1)"

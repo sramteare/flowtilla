@@ -4,14 +4,15 @@
 //! 400-line rule split from [`session_run`](super::session_run); IR-1/2/9 r2 adds
 //! [`engine_end_error`]).
 
+use super::session_task::PassWords;
 use crate::backend::Ready;
-use crate::basalt::sampling::{from_gen, sampling_words};
+use crate::basalt::sampling::{from_gen, sampling_words, Num};
 use crate::basalt::session::{
     BatchFacts, EngineFacts, InfoFacts, Prompt as SessionPrompt, SessionError, SessionSpec, TextPrompt,
 };
 use crate::basalt::wire::{Command, Last};
 use crate::generate::{FinishReason, GenRequest, Prompt, Timings, Usage};
-use crate::outcome::EngineError;
+use crate::outcome::{EngineError, ENGINE_ERROR_KIND};
 
 /// The [`EngineFacts`] of one READY/INFO pair (process.py:108-113, 391-399); `silence_s` is
 /// the effective `ENGINE_SILENCE_S` (P74, `0.0` waits forever) the caller runs the cores
@@ -66,23 +67,68 @@ pub(super) fn facts_of(ready: &Ready, can_stop: bool, silence_s: f64) -> EngineF
 /// the sampling words of `from_gen` over an empty default set - the model file's own defaults are
 /// the wiring's to hand in (the brief's "an empty default is fine here").
 pub(super) fn spec_of(req: &GenRequest) -> Result<SessionSpec, EngineError> {
-    let prompt = match &req.input {
-        Prompt::Tokens(ids) => SessionPrompt::Ids(ids.iter().map(|&id| i64::from(id)).collect()),
-        Prompt::Text(text) => SessionPrompt::Text(TextPrompt {
-            // The `settle` clamp of `max_new` and the `plain`/`cut` spans are the glue's tokenizer
-            // business (`batch.rs` module doc); the batched engine holds the text as it is.
-            body: text.clone().into_bytes(),
-            plain: Vec::new(),
-            cuts: Vec::new(),
-            clip: false,
-        }),
-        // The template is the adapter's, not the engine's (`docs/design.md` §5.1, plan §5).
-        Prompt::Messages(_) => return Err(EngineError::Unsupported("generate from a message list")),
+    pass_spec_of(req, &PassWords::of_request(req))
+}
+
+/// The [`SessionSpec`] of ONE pass of a request (`LE1b` r1a, the shape of Python's per-pass
+/// `engine.generate(prompt, cap, sampling, ...)`, S1918-1930): the pass's prompt ids replace the
+/// request's own (`prompt + seg + extra`, S2258) while a `None` keeps it, the pass's cap is
+/// `max_new`, and the keys are the request's `from_gen` words with `REPLY_KEY` = `reply_at`
+/// (S2259), `GPROMPT_KEY` = `grammar_at` (S2261-2268, and `sampling_words` sends it only with a
+/// grammar, sampling.rs 241-246) and each ban id REPLACING the request's own bias value with
+/// -100.0 (Python's `bias[tid] = -100.0` over the request's dict copy, S2246-2248). The session
+/// and its pin stay the request's own (the same session key gives the engine's prompt cache).
+pub(super) fn pass_spec_of(req: &GenRequest, pass: &PassWords) -> Result<SessionSpec, EngineError> {
+    let prompt = match &pass.prompt {
+        Some(ids) => SessionPrompt::Ids(ids.iter().map(|&id| i64::from(id)).collect()),
+        None => match &req.input {
+            Prompt::Tokens(ids) => SessionPrompt::Ids(ids.iter().map(|&id| i64::from(id)).collect()),
+            Prompt::Text(text) => SessionPrompt::Text(TextPrompt {
+                // The `settle` clamp of `max_new` and the `plain`/`cut` spans are the glue's tokenizer
+                // business (`batch.rs` module doc); the batched engine holds the text as it is.
+                body: text.clone().into_bytes(),
+                plain: Vec::new(),
+                cuts: Vec::new(),
+                clip: false,
+            }),
+            // The template is the adapter's, not the engine's (`docs/design.md` §5.1, plan §5).
+            Prompt::Messages(_) => return Err(EngineError::Unsupported("generate from a message list")),
+        },
     };
+    let mut wire = from_gen(req, &[]);
+    wire.reply = pass.reply_at.map(|at| Num::Int(i128::from(at)));
+    match &pass.prompt {
+        // Pass 1 sends the request's own sampling, its grammar mark as the prompt assembly
+        // settled it (basalt @ 0db0a4faa, serve/service.py L1868-1880).
+        None => wire.gprompt = pass.grammar_at.map(|at| Num::Int(i128::from(at))),
+        // `LE1b` r1d T3: a continuation under a grammar sets the mark only inside the extended
+        // prompt and otherwise REMOVES it (L2262-2272: `if gprompt0 is not None and 0 <
+        // gprompt0 < len(prompt)` set, `elif GPROMPT_KEY in sampling` drop); without a grammar
+        // the block never runs and the sampling keeps what it had.
+        Some(ids) => {
+            if req.grammar.is_some() {
+                wire.gprompt = pass
+                    .grammar_at
+                    .filter(|&at| at > 0 && usize::try_from(at).is_ok_and(|at| at < ids.len()))
+                    .map(|at| Num::Int(i128::from(at)));
+            }
+        }
+    }
+    if !pass.ban_ids.is_empty() {
+        let mut bias = wire.logit_bias.take().unwrap_or_default();
+        for id in &pass.ban_ids {
+            let id = i64::from(*id);
+            match bias.iter_mut().find(|(banned, _)| *banned == id) {
+                Some(entry) => entry.1 = -100.0,
+                None => bias.push((id, -100.0)),
+            }
+        }
+        wire.logit_bias = Some(bias);
+    }
     Ok(SessionSpec {
         prompt,
-        max_new: i64::from(req.max_new),
-        keys: sampling_words(&from_gen(req, &[])),
+        max_new: i64::from(pass.cap),
+        keys: sampling_words(&wire),
         embeddings: None,
         session: req.session.clone(),
         pin_session: false,
@@ -131,7 +177,7 @@ pub(super) fn engine_error(end: &SessionError) -> EngineError {
         },
         SessionError::Engine { message, .. } => EngineError::Failed {
             status: None,
-            kind: "engine_error".to_string(),
+            kind: ENGINE_ERROR_KIND.to_string(),
             message: message.clone(),
         },
         SessionError::Silent(why) => EngineError::Died { note: why.clone() },
@@ -199,77 +245,10 @@ pub(super) fn engine_end_error(last: &Last) -> Option<EngineError> {
     }?;
     Some(EngineError::Failed {
         status: None,
-        kind: "engine_error".to_string(),
+        kind: ENGINE_ERROR_KIND.to_string(),
         message: message.to_string(),
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The word the DONE line writes in its `finish` slot.
-    fn last_with_finish(finish: Option<&str>) -> Last {
-        Last {
-            finish: finish.map(str::to_string),
-            ..Last::default()
-        }
-    }
-
-    /// Brief test 1 (r2): a DONE whose `finish` is "error" maps to Python's grammar
-    /// `EngineError` (basalt @ 0db0a4faa, serve/service.py 2130-2137) - so
-    /// `session_run_steps.rs::finish` sends the Error terminal and no Done. The variant is the
-    /// one `engine_error` already uses for `SessionError::Engine` (`Failed{None, "engine_error"}`):
-    /// an engine-side fault of THIS request, not the request's fault (no HTTP 400).
-    #[test]
-    fn an_engine_done_error_ends_as_an_error_not_a_done() {
-        match engine_end_error(&last_with_finish(Some("error"))) {
-            Some(EngineError::Failed { status, kind, message }) => {
-                assert_eq!(status, None, "the engine's own fault carries no HTTP status");
-                assert_eq!(
-                    kind, "engine_error",
-                    "the same kind session_map's `engine_error` gives a `SessionError::Engine`"
-                );
-                assert_eq!(
-                    message, "the grammar allowed no token to continue the reply; the engine log has the state",
-                    "Python's grammar message verbatim (serve/service.py:2136)"
-                );
-            }
-            other => panic!("an engine DONE 'error' must end the request as EngineError, got {other:?}"),
-        }
-    }
-
-    /// Brief test 2 (r2): a DONE whose `finish` is "room" maps to Python's room `EngineError`
-    /// (basalt @ 0db0a4faa, serve/service.py 2130-2137) - not the Stop `cost_of` writes today.
-    #[test]
-    fn an_engine_done_room_ends_as_an_error_not_a_done() {
-        match engine_end_error(&last_with_finish(Some("room"))) {
-            Some(EngineError::Failed { status, kind, message }) => {
-                assert_eq!(status, None, "the engine's own fault carries no HTTP status");
-                assert_eq!(
-                    kind, "engine_error",
-                    "the same kind session_map's `engine_error` gives a `SessionError::Engine`"
-                );
-                assert_eq!(
-                    message,
-                    "the KV pool had no room for this conversation to grow while every running request waited \
-                     for room; the conversation is kept, so asking again continues it",
-                    "Python's room message verbatim (serve/service.py:2133-2134)"
-                );
-            }
-            other => panic!("an engine DONE 'room' must end the request as EngineError, got {other:?}"),
-        }
-    }
-
-    /// Every other word keeps the Done path: `engine_end_error` says None for a finish word that
-    /// is not "error" or "room", including the absent one `last_of_done` can leave on a partial tally.
-    #[test]
-    fn a_done_without_error_or_room_finish_has_no_engine_end_error() {
-        for word in [None, Some("stop"), Some("length"), Some("cancel"), Some("unknown")] {
-            assert!(
-                engine_end_error(&last_with_finish(word)).is_none(),
-                "a DONE finish {word:?} must still end the request as a Done"
-            );
-        }
-    }
-}
+mod tests;

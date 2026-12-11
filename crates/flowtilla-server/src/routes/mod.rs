@@ -34,6 +34,7 @@ mod control;
 mod error_map;
 mod gates;
 pub mod logs;
+mod media;
 mod messages;
 pub mod monitor;
 pub mod pricing;
