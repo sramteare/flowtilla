@@ -1,217 +1,147 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use flowtilla_router::api::{serialize_ledger, Hooks, KillHook, PersistHook, RamNeeds, Setup};
-use rustix::process::Signal;
+
+/// The bound [`KillTree::kill_counted`] gives the engine registry to answer
+/// (LC5-F1, rule 6): the registry's owner thread signals and answers in
+/// microseconds; the bound stands in for one that never answers - an owner
+/// thread that is gone or wedged - so the actor's loop is never held past it.
+const ENGINE_KILL_BOUND: Duration = Duration::from_secs(2);
 
 /// The process ends the router asks for (`Effect::Kill`, design.md §4.1:
-/// "only the actor kills"): SIGKILL to the process group `pid` leads
-/// (`flowtilla_engine::process::signal::to_group`) and SIGKILL to `pid`
-/// itself through the pidfd pinned to it
-/// (`flowtilla_engine::process::signal::open_target` + `to_pidfd`). The core
-/// emits one `Effect::Kill` per pid of the engine's process tree
-/// (`flowtilla-router/src/placements.rs` lines 5-14), so a member that left
-/// the group (`setsid`, as a `vLLM` or `SGLang` worker may) is still reached
-/// through its own pid while the group signal takes the members still in it.
+/// "only the actor kills"): the engine registry ends it
+/// (`flowtilla_engine::process::registry::kill_engine`).
 ///
-/// The hook runs in the actor's loop (`KillHook`): `kill(2)` never waits, and
-/// a process or group that is already gone reads `Ok` inside the engine
-/// wrappers (their review B5: ESRCH is an answer, not a failure), so this
-/// never blocks and never panics - a refusal for another reason (a permission
-/// problem) is a `tracing::warn!` naming the pid and the error.
+/// LC5-F1 (integrator decision 2026-12-10, plan row LC5-F1): the hook acts on
+/// exactly the engine children the supervisor spawned - the registry holds a
+/// pin on every leader and the member snapshot [`flowtilla_engine::process::spawn::spawn`]
+/// registered - and not on the "direct child that leads its own process
+/// group" guess: a reparented or daemonized engine worker is never missed
+/// (its leader's registry entry carries the tree), and a non-engine child in
+/// its own group is never killed (it registered nothing). The per-engine kill
+/// is the stop ladder's last rung's set (`Supervised::rung` semantics, review
+/// R3, R7): the leader by its pidfd, its group only while the group is still
+/// the engine's, and every member whose start time still matches, by its own
+/// pidfd.
 ///
-/// Review M1: the pid arrives from the router's SPAWN-TIME snapshot, so the
-/// number can outlive its process and be recycled to a stranger - a stranger
-/// (and, through the group signal, its whole group) must never take the
-/// SIGKILL. The hook therefore opens the pidfd FIRST
-/// ([`flowtilla_engine::process::signal::open_target`]), and only then walks
-/// the pid's parent chain up to this process through `/proc`
-/// ([`is_descendant`]). The descriptor pins the PROCESS, not the number: the
-/// number can be handed out again once the process is reaped, descriptor
-/// still open. What keeps a stranger out is the pin itself: a SIGKILL through
-/// the descriptor can only ever reach the pinned process - reaped already, it
-/// reads ESRCH and `Ok` - never whoever holds the number now, and the `/proc`
-/// chain refuses a number that no longer names a live descendant of ours. A
-/// pid that is gone, recycled under another tree, or reparented away answers
-/// `false` and gets one `tracing::warn!` and no signal at all.
+/// The cheap guard stands in front of the registry (rule 6, defence in
+/// depth): pid 0, pid 1, this process's own pid and own group are refused
+/// with a log line and no signal - `0` would signal every process the caller
+/// may signal, `1` is init, and the own pid or own group is the server
+/// itself. An unregistered pid - a stranger, a gone pid, a pid the kernel
+/// recycled to a stranger - is refused with a log line and no signal too:
+/// the registry answers [`NotRegistered`](flowtilla_engine::process::registry::NotRegistered),
+/// and nothing is signalled. A registry whose owner is gone answers the same
+/// error, never a guess (rule 5). [`KillHook::kill`] - the router's actor
+/// loop calls it, and the loop must not block (review M2) - never waits: it
+/// hands the kill to the registry's owner thread and returns at once, and the
+/// refusal is logged from there. [`KillTree::kill_counted`] waits for the
+/// answer, bounded by [`ENGINE_KILL_BOUND`], for a caller that counts kills
+/// and is not the actor loop. Neither panics.
 ///
-/// Integrator decision (c) on top of the check: when THIS process is itself
-/// pid `1` - a container entrypoint - the walk proves nothing, because every
-/// process on the machine descends from pid `1`. The hook then refuses every
-/// kill outright ([`kill_allowed`] answers `false` for `own_pid == 1`): no
-/// pidfd, no signal, one `tracing::warn!` naming the reason. The full fix
-/// for pid reuse (start-time comparison through the pidfd) is LC5-F1 in
-/// `docs/followups.md`.
-///
-/// What the descriptor does NOT pin is the GROUP, which is why the group kill
-/// still goes by number: a process group has no pidfd. The known LOW of this
-/// form (the integrator's list for the PR): the descendant check names `pid`,
-/// but `kill(-pgid)` reaches EVERY member of that group - including a process
-/// that merely JOINED it with `setpgid` and is none of ours. The engine's stop
-/// ladder refuses such a group once its leader is reaped
-/// (`flowtilla_engine::process::signal`); this hook signals it while `pid`
-/// itself is still pinned and still ours.
-///
-/// Remaining limit, unchanged: a descendant that daemonized (reparented to
-/// init or a subreaper) is no longer reached here - the engine's own stop
-/// ladder (`flowtilla_engine::process`, which knows the tree from the inside)
-/// covers those.
+/// What the old form could not do and this one does not either: a worker
+/// that left its leader's group after the last tree read (`setsid` late) is
+/// in no snapshot and no later read can find it - the follow-up is
+/// `docs/followups.md` (R5: a subreaper or a cgroup per replica).
 pub struct KillTree;
 
 impl KillHook for KillTree {
+    /// Fire and forget (review M2): the actor loop that calls this must not
+    /// block (`flowtilla-router` `core_task`, "The hook must not block the
+    /// loop"), so the kill goes to the registry's owner thread and this
+    /// returns at once; a refusal is logged from the owner thread.
     fn kill(&self, pid: u32) {
-        let _took_effect = self.kill_counted(pid);
+        if refused_by_guard(pid) {
+            return;
+        }
+        flowtilla_engine::process::registry::kill_engine_then(
+            pid,
+            Box::new(move |answer| {
+                if answer.is_err() {
+                    tracing::warn!(
+                        "SIGKILL refused for {pid}: the engine registry holds no engine for it \
+                         (a stranger, a gone pid, or an unreachable registry)"
+                    );
+                }
+            }),
+        );
     }
+}
+
+/// The cheap guard (rule 6, integrator decision 2026-12-10) as a pure answer:
+/// `true` for the pids that must never be signalled, whatever the registry
+/// would say - `0` is "every process the caller may signal" (and its group
+/// form the caller's own group), `1` is init, and `own_pid` / `own_group` are
+/// the server itself.
+#[must_use]
+pub fn guard_refuses(pid: u32, own_pid: u32, own_group: u32) -> bool {
+    pid == 0 || pid == 1 || pid == own_pid || pid == own_group
+}
+
+/// [`guard_refuses`] against this process, with the log line of a refusal.
+fn refused_by_guard(pid: u32) -> bool {
+    let own_pid = std::process::id();
+    let own_group = u32::try_from(rustix::process::getpgrp().as_raw_pid()).unwrap_or(0);
+    let refused = guard_refuses(pid, own_pid, own_group);
+    if refused {
+        tracing::warn!("SIGKILL refused for {pid}: it may not be signalled (0, 1, or this process' own pid or group)");
+    }
+    refused
 }
 
 impl KillTree {
     /// [`KillHook::kill`] with its answer: `true` only when the SIGKILL
-    /// through the pidfd reached a live process. A refusal (pid 1, a pid that
-    /// is not ours, no pidfd) or a process that was already gone (ESRCH)
-    /// answers `false`, so the stop's reap pass reports only kills that took
-    /// effect (`serve/server.py:898-899 @ basalt 0db0a4faa`).
+    /// reached a live process of an engine the supervisor registered. A
+    /// refusal (the cheap guard, an unregistered pid, an unreachable
+    /// registry) or an engine with nothing live left (a zombie leader alone,
+    /// `serve/server.py:898-899 @ basalt 0db0a4faa` reports only an engine
+    /// that was still running) answers `false`, so the stop's reap pass
+    /// reports only kills that took effect.
     #[must_use]
     pub fn kill_counted(&self, pid: u32) -> bool {
-        // Integrator decision (c) before anything else: when THIS process is
-        // pid 1 (a container entrypoint) the hook refuses outright - the
-        // ancestor walk cannot prove the pid is ours there, because every
-        // process descends from pid 1. No pidfd is opened and nothing is
-        // signalled; [`kill_allowed`] holds the same rule as a pure function.
-        let own_pid = std::process::id();
-        if own_pid == 1 {
+        // The cheap guard first (rule 6, integrator decision 2026-12-10):
+        // these pids signal nothing, whatever the registry would say -
+        // defence in depth. `0` is "every process the caller may signal" and
+        // its group form is the server's own group; `1` is init; the own pid
+        // or own group is the server itself.
+        if refused_by_guard(pid) {
+            return false;
+        }
+        // The registry: the pid must be an engine the supervisor spawned.
+        // An unregistered pid is refused with a log line and no signal
+        // (rule 6); the registry's own signal refusals (a member the kernel
+        // will not signal) answer `false` inside the engine crate.
+        if let Ok(killed) = flowtilla_engine::process::registry::kill_engine(pid, ENGINE_KILL_BOUND) {
+            killed
+        } else {
             tracing::warn!(
-                "SIGKILL refused for {pid}: this server is pid 1, so the descendant check cannot prove the pid is ours"
+                "SIGKILL refused for {pid}: the engine registry holds no engine for it \
+                 (a stranger, a gone pid, or an unreachable registry)"
             );
-            return false;
-        }
-        // The pidfd before the check: from here on the process the number
-        // named at the open is pinned, so the `to_pidfd` kill below can only
-        // reach that process - never a stranger the number moves to once the
-        // process is reaped, which the descriptor answers with ESRCH - and the
-        // `is_descendant` answer is taken now, while the number still stands
-        // for it. `Ok(None)` is the engine's own refusal
-        // (`0` - which `pidfd_open` reads as THIS process - `1`, this process'
-        // pid or process group, an id that fits no `i32`): nothing was opened
-        // and nothing is signalled.
-        let pidfd = match flowtilla_engine::process::signal::open_target(pid) {
-            Ok(Some(pidfd)) => pidfd,
-            Ok(None) => {
-                tracing::warn!(
-                    "SIGKILL refused for {pid}: it may not be signalled (0, 1, or this process' own pid or group)"
-                );
-                return false;
-            }
-            Err(err) => {
-                tracing::warn!("SIGKILL refused for {pid}: no pidfd for it ({err})");
-                return false;
-            }
-        };
-        if !kill_allowed(own_pid, pid, proc_parent) {
-            tracing::warn!(
-                "SIGKILL refused for {pid}: it is not a descendant of this process (a gone or recycled pid)"
-            );
-            return false;
-        }
-        // The group first, whatever state the leader is in: a leader that
-        // exited before the server waited on it (a zombie) can still lead
-        // live workers, and they must not keep their GPUs.
-        if let Err(err) = flowtilla_engine::process::signal::to_group(pid, Signal::KILL) {
-            tracing::warn!("SIGKILL to the process group of {pid} failed ({err})");
-        }
-        // A zombie (exited, not yet waited for) still lists as our child and
-        // still takes a signal through its pidfd: it has nothing left to kill,
-        // so it counts as no kill (`serve/server.py:898-899 @ basalt 0db0a4faa`
-        // reports only an engine that was still running).
-        if std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|stat| state_of_stat(&stat))
-            == Some('Z')
-        {
-            return false;
-        }
-        match rustix::process::pidfd_send_signal(&pidfd, Signal::KILL) {
-            Ok(()) => true,
-            Err(errno) if errno == rustix::io::Errno::SRCH => false,
-            Err(err) => {
-                tracing::warn!("SIGKILL to the process {pid} failed ({err})");
-                false
-            }
+            false
         }
     }
-}
-
-/// The longest parent chain [`is_descendant`] walks before the answer turns
-/// to `false`: a real chain is a hand-full deep, and the bound is what keeps
-/// a cycle in a hand-made `parent_of` from hanging the actor's loop.
-const MAX_ANCESTOR_WALK: u32 = 64;
-
-/// Is `pid` a live descendant of `own`, walking parent links through
-/// `parent_of` - the `/proc` reader [`proc_parent`] in production, a fake
-/// map in tests? `true` only when the chain reaches `own` itself. Everything
-/// else answers `false`: a missing entry (a gone or never-existing pid), a
-/// chain that runs out to init (`1`) or to `0`, and a chain that hits
-/// [`MAX_ANCESTOR_WALK`] without reaching `own`. `false` asks for no signal;
-/// the walk reads, it never signals, and it answers before any syscall.
-fn is_descendant(pid: u32, own: u32, parent_of: impl Fn(u32) -> Option<u32>) -> bool {
-    let Some(mut current) = parent_of(pid) else {
-        return false;
-    };
-    for _ in 0..MAX_ANCESTOR_WALK {
-        if current == own {
-            return true;
-        }
-        if current == 0 || current == 1 {
-            return false;
-        }
-        match parent_of(current) {
-            Some(parent) => current = parent,
-            None => return false,
-        }
-    }
-    false
-}
-
-/// The kill decision as a pure function of the own pid, the target pid and
-/// the parent map - no real pid is consulted and nothing is signalled.
-/// Integrator decision (c): `false` outright when `own_pid` is `1` - a
-/// server running as pid 1 (a container entrypoint) cannot use the ancestor
-/// walk as a guard, because EVERY process on the machine descends from pid
-/// 1, so the walk proves nothing and every kill is refused. With any other
-/// own pid the answer is the [`is_descendant`] answer. `false` asks for no
-/// pidfd and no signal; [`KillTree::kill`] calls this with
-/// [`std::process::id`].
-fn kill_allowed(own_pid: u32, pid: u32, parent_of: impl Fn(u32) -> Option<u32>) -> bool {
-    if own_pid == 1 {
-        return false;
-    }
-    is_descendant(pid, own_pid, parent_of)
-}
-
-/// The real parent link: the ppid (field 4) of `/proc/<pid>/stat`, read from
-/// after the LAST `)` because the comm field (field 2) is parenthesized and
-/// may hold spaces and parentheses of its own. A missing entry - a gone or
-/// never-existing pid - is `None`.
-fn proc_parent(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_comm = stat.rfind(')')? + 1;
-    stat[after_comm..].split_whitespace().nth(1)?.parse::<u32>().ok()
 }
 
 /// The pids of this process's DIRECT children, read from
 /// `/proc/<own pid>/task/<tid>/children` - the union over the threads, sorted
-/// and deduped. This is what the forced stop kills, the Python's close loop
-/// killing `s.engine.proc` for every engine it holds
-/// (`serve/server.py:891-894 @ basalt 0db0a4faa`) and `lifeline.reap()`
-/// ending whatever engine the loop no longer holds (898-899): every engine
-/// this server runs is its own direct child, so the children list is exactly
-/// the processes a force may end - never a stranger, never a parent.
+/// and deduped. The Python's close loop killed `s.engine.proc` for every
+/// engine it holds (`serve/server.py:891-894 @ basalt 0db0a4faa`) and
+/// `lifeline.reap()` ended whatever engine the loop no longer holds
+/// (898-899); this list was the Rust's first answer to the same question.
 ///
-/// The list is the SEAM only: it signals nothing. The caller hands each pid to
-/// [`KillTree::kill`], whose pidfd pin and descendant check stand between the
-/// number and any signal, so a child reaped between this read and the kill
-/// answers a warning, not a stranger's death. A `/proc` that cannot be read
-/// answers the empty list: a force then signals nothing and carries on.
+/// The list is the SEAM only: it signals nothing. LC5-F1 (integrator
+/// decision 2026-12-10): the forced stop no longer selects by this list -
+/// [`flowtilla_engine::process::registry::kill_all`] ends exactly the
+/// engines the supervisor spawned - but the shape is kept for the rule-5
+/// fallback: when the registry's owner thread is unreachable, `kill_all`
+/// walks this server's direct children that lead their own process group
+/// (the same shape [`engine_child_pids`] filters) and signals them by
+/// pidfd. A `/proc` that cannot be read answers the empty list: a force
+/// then signals nothing and carries on.
 #[must_use]
 pub fn direct_child_pids() -> Vec<u32> {
     let mut pids: Vec<u32> = Vec::new();
@@ -237,7 +167,11 @@ pub fn direct_child_pids() -> Vec<u32> {
 /// own process group. Every engine is spawned with `process_group(0)`
 /// (`flowtilla-engine/src/process/spawn.rs`), so its pgid is its own pid; a
 /// stray helper child normally runs in the server's group and is left alone.
-/// Like [`direct_child_pids`], a seam only: it signals nothing.
+/// Like [`direct_child_pids`], a seam only: it signals nothing. LC5-F1: the
+/// forced stop selects by the registry's provenance instead (rule 6) - this
+/// list and [`pgrp_of_stat`] remain only as the shape of the rule-5
+/// fallback, which the registry's owner runs itself when its channel is
+/// gone.
 #[must_use]
 pub fn engine_child_pids() -> Vec<u32> {
     direct_child_pids()
@@ -253,17 +187,12 @@ pub fn engine_child_pids() -> Vec<u32> {
 
 /// The process group of a `/proc/<pid>/stat` line: the third field after the
 /// command name's closing `)` (state, ppid, pgrp - `proc(5)`), read after the
-/// LAST `)` so a command name with `)` in it cannot shift the fields.
+/// LAST `)` so a command name with `)` in it cannot shift the fields. Kept
+/// for the rule-5 fallback's shape (rule 6); the engine crate's registry
+/// reads the same field through [`flowtilla_engine::process::tree::identity`].
 fn pgrp_of_stat(stat: &str) -> Option<u32> {
     let after_comm = stat.rfind(')')? + 1;
     stat.get(after_comm..)?.split_whitespace().nth(2)?.parse::<u32>().ok()
-}
-
-/// The state letter of a `/proc/<pid>/stat` line (`R`, `S`, `Z`, ...): the
-/// first field after the LAST `)` (`proc(5)`).
-fn state_of_stat(stat: &str) -> Option<char> {
-    let after_comm = stat.rfind(')')? + 1;
-    stat.get(after_comm..)?.split_whitespace().next()?.chars().next()
 }
 
 /// Where flowtilla keeps its OWN `ram-needs.json` ledger, read through the
@@ -395,9 +324,45 @@ pub fn production_hooks(ledger: Option<PathBuf>) -> Hooks {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
 
+    use flowtilla_engine::process::spawn::{spawn, SpawnRequest, Stdout, Supervised};
     use flowtilla_router::api::Config;
+
+    /// Spawn an engine through the supervisor - so the engine registry holds
+    /// it (LC5-F1, rule 2) - and hand the handle back. The scratch log dir
+    /// is the test's own under `logs/tmp/`.
+    fn spawn_engine(dir: &Path, argv: Vec<String>, log_name: &str) -> Supervised {
+        spawn(&SpawnRequest::new(argv, dir.to_path_buf(), log_name)).expect("the engine spawns")
+    }
+
+    /// The state letter of `/proc/<pid>/stat` - the first field after the
+    /// LAST `)` (`proc(5)`) - `None` when the process is gone.
+    fn proc_state(pid: u32) -> Option<char> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after_comm = stat.rfind(')')? + 1;
+        stat[after_comm..].split_whitespace().next()?.chars().next()
+    }
+
+    /// Waits up to `bound` for the first integer line of `path` (a pid the
+    /// engine's script echoed into its log) and answers it.
+    fn wait_for_pid_in(path: &Path, bound: Duration) -> u32 {
+        let until = std::time::Instant::now() + bound;
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Some(pid) = text.lines().find_map(|line| line.trim().parse::<u32>().ok()) {
+                    return pid;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the pid appears in {} within the bound",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 
     /// The scratch directory of ONE test under `logs/tmp/` (`lc5-` + the
     /// test's name), removed and re-created fresh.
@@ -510,237 +475,181 @@ mod tests {
         assert!(lines[0].contains("not read (corrupt)"), "{}", lines[0]);
     }
 
-    // `KillTree` on its OWN child: a `sleep 30` in a process group of its
-    // own - a direct descendant of this test process, so the review M1
-    // check passes and it dies by signal 9, now through the pidfd the hook
-    // opens before the check. Only pids this test spawned in this test are
-    // ever handed to `KillTree`: a pid the test has reaped can be handed to
-    // any other process on the machine, and `KillTree` must refuse that
-    // stranger. Pid 0 belongs to the pure `signal_target` test
-    // (flowtilla-engine), never to a hook call here.
+    // LC5-F1 (integrator decision 2026-12-10): `KillTree` acts through the
+    // engine registry - exactly the engines the supervisor spawned - so the
+    // test's engine is spawned through the supervisor and registered: a
+    // `sleep 30` in a process group of its own dies by signal 9 through the
+    // registry's rung (the leader by its pidfd). Only pids this test spawned
+    // in this test are ever handed to `KillTree`: a pid the test has reaped
+    // can be handed to any other process on the machine, and the registry
+    // holds no engine for a stranger, so `KillTree` refuses it with a log
+    // line and no signal.
     #[test]
     fn kill_tree_sigkills_the_group_of_our_own_child() {
-        let mut sleeper = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .expect("`sleep 30` spawns");
-        KillTree.kill(sleeper.id());
-        let status = sleeper.wait().expect("the sleeper is waited for");
-        assert_eq!(status.signal(), Some(9), "SIGKILL must end the sleeper");
+        let dir = test_dir("lc5-kill_tree_sigkills_the_group_of_our_own_child");
+        let mut engine = spawn_engine(&dir, vec!["sleep".into(), "30".into()], "lc5_kill_tree_own_child");
+        let pid = engine.pid();
+        KillTree.kill(pid);
+        let status = engine
+            .wait_bounded(Duration::from_secs(2))
+            .expect("the engine is waited for")
+            .expect("the killed engine ends within the bound");
+        assert_eq!(status.signal(), Some(9), "SIGKILL must end the engine");
     }
 
-    // The single-process SIGKILL, on its own: a child that is a MEMBER of
-    // another group - not its leader - is missed by `kill(-pid)`, because no
-    // group carries its number, so the only thing that can end it here is the
-    // signal to the pidfd. Both children are this test's own; the group
-    // leader is ended and reaped before any assertion answers, so a failing
-    // assertion leaves no child behind.
+    // The single-process SIGKILL, on its own: a worker that left its
+    // leader's group (`setsid`, as a `vLLM` or `SGLang` worker may) is
+    // missed by `kill(-pid)`, because no group carries its number, so the
+    // only thing that can end it is the signal through the pidfd the tree
+    // read pinned (review R3, F3 - LC5-F1 keeps the rung's set). The engine
+    // and its worker are this test's own; the worker is harvested into the
+    // registry's snapshot while the leader is alive, and the handle's `Drop`
+    // ends the leader whatever the assertions answer.
     #[test]
     fn kill_tree_sigkills_a_child_through_its_pidfd_alone() {
-        let mut leader = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .expect("the group leader `sleep 30` spawns");
-        let leader_pid = leader.id();
-        let mut member = match std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(i32::try_from(leader_pid).expect("a child pid fits an i32"))
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(e) => {
-                let _ = leader.kill();
-                let _ = leader.wait();
-                panic!("a second `sleep 30` in the leader's group spawns: {e}");
+        let dir = test_dir("lc5-kill_tree_sigkills_a_child_through_its_pidfd_alone");
+        let log_name = "lc5_kill_tree_setsid_member";
+        let request = SpawnRequest::new(
+            vec!["sh".into(), "-c".into(), "setsid sleep 30 & echo $!; wait".into()],
+            dir.clone(),
+            log_name,
+        );
+        let mut engine = spawn(&request).expect("the engine spawns");
+        let leader_pid = engine.pid();
+        // The worker's pid: the script echoes it into the engine's log (the
+        // default stdout - the leader `wait`s and so holds a pipe open, and
+        // a pipe would block the read for the worker's whole life).
+        let worker_pid = wait_for_pid_in(&dir.join(format!("{log_name}.log")), Duration::from_secs(2));
+        // The harvest: the worker is the leader's child while the leader
+        // lives, so the read finds it and pins it into the snapshot the
+        // registry's kill signals.
+        engine.refresh_tree();
+        let counted = KillTree.kill_counted(leader_pid);
+        let mut worker_gone = false;
+        for _ in 0..200 {
+            if matches!(proc_state(worker_pid), None | Some('Z')) {
+                worker_gone = true;
+                break;
             }
-        };
-        let member_pid = member.id();
-        KillTree.kill(member_pid);
-        let member_status = member.wait().expect("the member is waited for");
-        let leader_alive_before_the_cleanup = std::path::Path::new(&format!("/proc/{leader_pid}")).exists();
-        let _ = leader.kill();
-        let leader_status = leader.wait().expect("the leader is waited for");
-        assert_eq!(
-            member_status.signal(),
-            Some(9),
-            "the member of another group dies by SIGKILL through its pidfd"
-        );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(engine);
+        assert!(counted, "the engine counts as killed: a live member took the signal");
         assert!(
-            leader_alive_before_the_cleanup,
-            "kill(-member_pid) hits no group: the leader is untouched"
-        );
-        assert_eq!(
-            leader_status.signal(),
-            Some(9),
-            "the cleanup ends the leader this test spawned"
+            worker_gone,
+            "the setsid worker dies through its own pidfd in the snapshot"
         );
     }
 
-    // Review M1, pure: `is_descendant` over fake parent maps - no pid, no
-    // /proc, no syscall of any kind. Our own chain answers true; a chain up
-    // to init (`1`), a pid with no parent entry at all (a gone pid, the
-    // missing `/proc` entry), and a cycle (the [`MAX_ANCESTOR_WALK`] bound)
-    // all answer false - and `false` is "warn, signal nothing".
-    #[test]
-    fn is_descendant_walks_fake_parent_maps_to_a_bounded_answer() {
-        let own = 100_u32;
-        let map = |pairs: &[(u32, u32)]| {
-            let owned: Vec<(u32, u32)> = pairs.to_vec();
-            move |pid: u32| owned.iter().find(|(child, _)| *child == pid).map(|(_, parent)| *parent)
-        };
-        assert!(is_descendant(9, own, map(&[(9, 8), (8, own)])), "9 -> 8 -> own is ours");
-        assert!(
-            !is_descendant(9, own, map(&[(9, 1)])),
-            "a chain that runs out to init is not ours"
-        );
-        assert!(
-            !is_descendant(9, own, map(&[])),
-            "a pid with no parent entry is not ours"
-        );
-        assert!(
-            !is_descendant(9, own, map(&[(9, 8), (8, 9)])),
-            "a cycle hits the walk bound and is not ours"
-        );
-    }
-
-    /// The group-leader filter of `engine_child_pids` reads the third field
-    /// after the LAST `)` of `/proc/<pid>/stat` (state, ppid, pgrp), so a
-    /// command name with `)` in it cannot shift the fields; the state is the
-    /// first field there.
+    /// The group-leader filter's reader (kept for the rule-5 fallback's
+    /// shape, rule 6): the third field after the LAST `)` of
+    /// `/proc/<pid>/stat` (state, ppid, pgrp), so a command name with `)` in
+    /// it cannot shift the fields.
     #[test]
     fn the_stat_fields_are_read_after_the_last_paren() {
         assert_eq!(pgrp_of_stat("42 (sleep) S 7 42 42 0"), Some(42));
         assert_eq!(pgrp_of_stat("43 (a) b) S 7 9 9 0"), Some(9));
         assert_eq!(pgrp_of_stat("garbage"), None);
-        assert_eq!(state_of_stat("42 (sleep) S 7 42 42 0"), Some('S'));
-        assert_eq!(state_of_stat("43 (a) Z) Z 7 9 9 0"), Some('Z'));
-        assert_eq!(state_of_stat("garbage"), None);
     }
 
-    /// A zombie - this test's own `sleep`, killed by the test and not yet
-    /// waited for - still lists as a child and still takes a signal through
-    /// its pidfd, but there is nothing left to kill: `kill_counted` must say
-    /// `false`, so the stop's reap line never reports an engine that had
-    /// already ended. Only the test's own child is ever signalled.
+    /// A zombie engine leader - the supervisor's engine exited and the test
+    /// has not reaped it - has nothing left to kill: `kill_counted` must say
+    /// `false` (rule 3: a zombie leader alone is no kill), so the stop's
+    /// reap line never reports an engine that had already ended. The engine
+    /// is this test's own, spawned through the supervisor and registered.
     #[test]
     fn a_zombie_child_counts_as_no_kill() {
-        use std::os::unix::process::CommandExt;
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .expect("the test's own `sleep 30` spawns");
-        let pid = child.id();
-        child.kill().expect("the test ends its own child");
+        let dir = test_dir("lc5-a_zombie_child_counts_as_no_kill");
+        let engine = spawn_engine(
+            &dir,
+            vec!["sh".into(), "-c".into(), "exit 0".into()],
+            "lc5_zombie_leader",
+        );
+        let pid = engine.pid();
         let mut zombie = false;
         for _ in 0..200 {
-            let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .ok()
-                .and_then(|stat| state_of_stat(&stat));
-            if state == Some('Z') {
+            if proc_state(pid) == Some('Z') {
                 zombie = true;
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(10));
         }
         let counted = KillTree.kill_counted(pid);
-        child.wait().expect("the test reaps its own child");
-        assert!(zombie, "the killed child must show as a zombie before it is waited for");
+        drop(engine);
+        assert!(zombie, "the exited leader must show as a zombie before it is reaped");
         assert!(
             !counted,
-            "a zombie has nothing left to kill: kill_counted must answer false"
+            "a zombie leader alone is no kill: kill_counted must answer false (rule 3)"
         );
     }
 
-    /// A zombie LEADER whose group still has a live worker (a Python engine
-    /// parent that crashed while its workers run on, before the server waited
-    /// on it): the leader counts as no kill, but its process group still takes
-    /// the SIGKILL, or the workers keep their GPUs. The test's own `sh` exits
-    /// at once and leaves its background `sleep` in the group it leads; only
-    /// those two processes of the test's own are ever signalled.
+    /// A zombie LEADER whose group still has a live worker (an engine parent
+    /// that exited while its workers run on, before the server waited on
+    /// it): the worker must not keep its GPUs - the registry's rung signals
+    /// the group while the zombie leader still pins it - and the engine
+    /// COUNTS as killed (rule 3: a zombie leader with a live member killed
+    /// IS a kill). The engine and its worker are this test's own, spawned
+    /// through the supervisor.
     #[test]
     fn a_zombie_leader_still_kills_its_group() {
-        use std::io::Read;
-        use std::os::unix::process::CommandExt;
-        let mut leader = std::process::Command::new("sh")
-            .args(["-c", "sleep 30 >&- 2>&- & echo $!"])
-            .process_group(0)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("the test's own `sh` spawns");
-        let pid = leader.id();
+        let dir = test_dir("lc5-a_zombie_leader_still_kills_its_group");
+        let mut request = SpawnRequest::new(
+            vec!["sh".into(), "-c".into(), "sleep 30 >&- 2>&- & echo $!".into()],
+            dir,
+            "lc5_zombie_leader_group",
+        );
+        request.stdout = Stdout::Piped;
+        let mut engine = spawn(&request).expect("the engine spawns");
+        let pid = engine.pid();
         let mut out = String::new();
-        leader
-            .stdout
-            .take()
+        engine
+            .take_stdout()
             .expect("the piped stdout")
             .read_to_string(&mut out)
             .expect("the worker's pid is printed");
         let worker: u32 = out.trim().parse().expect("the printed pid is a number");
-        let state = |p: u32| {
-            std::fs::read_to_string(format!("/proc/{p}/stat"))
-                .ok()
-                .and_then(|stat| state_of_stat(&stat))
-        };
         let mut zombie = false;
         for _ in 0..200 {
-            if state(pid) == Some('Z') {
+            if proc_state(pid) == Some('Z') {
                 zombie = true;
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(10));
         }
         let counted = KillTree.kill_counted(pid);
         let mut worker_gone = false;
         for _ in 0..200 {
-            if matches!(state(worker), None | Some('Z')) {
+            if matches!(proc_state(worker), None | Some('Z')) {
                 worker_gone = true;
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(10));
         }
-        if !worker_gone {
-            let _cleanup = rustix::process::kill_process_group(
-                rustix::process::Pid::from_raw(i32::try_from(pid).unwrap_or(i32::MAX)).expect("a non-zero pid"),
-                Signal::KILL,
-            );
-        }
-        leader.wait().expect("the test reaps its own `sh`");
-        assert!(
-            zombie,
-            "the exited leader must show as a zombie before it is waited for"
-        );
-        assert!(!counted, "a zombie leader is no kill of its own");
+        drop(engine);
+        assert!(zombie, "the exited leader must show as a zombie before it is reaped");
+        assert!(counted, "a zombie leader with a live member killed IS a kill (rule 3)");
         assert!(worker_gone, "the zombie leader's group must still take the SIGKILL");
     }
 
-    // Integrator decision (c), pure: `kill_allowed` over a fake own pid and
-    // fake parent maps - it consults no real pid and signals nothing. A
-    // server that IS pid 1 (a container entrypoint) refuses outright: the
-    // ancestor walk proves nothing there, because every process descends
-    // from pid 1 - so even a map that says `1234` is a child of `1` must
-    // answer `false`. With another own pid the answer is the
-    // [`is_descendant`] answer: own's own child is allowed, a stranger
-    // whose chain runs to init is not.
+    // Rule 6 (integrator decision 2026-12-10): the cheap guard stands in
+    // front of the registry, tested as the pure answer it is (review M3: a
+    // test through `kill_counted` passed with the guard deleted, because the
+    // registry refuses these unregistered pids anyway).
     #[test]
-    fn kill_allowed_refuses_everything_when_the_server_itself_is_pid_one() {
-        let map = |pairs: &[(u32, u32)]| {
-            let owned: Vec<(u32, u32)> = pairs.to_vec();
-            move |pid: u32| owned.iter().find(|(child, _)| *child == pid).map(|(_, parent)| *parent)
-        };
-        assert!(
-            !kill_allowed(1, 1234, map(&[(1234, 1), (1, 0)])),
-            "a server that is pid 1 refuses, whatever the map says"
-        );
-        assert!(
-            kill_allowed(500, 501, map(&[(501, 500)])),
-            "with another own pid, a live child of own is allowed"
-        );
-        assert!(
-            !kill_allowed(500, 999, map(&[(999, 7), (7, 1)])),
-            "with another own pid, a stranger under init is refused"
-        );
+    fn the_guard_refuses_0_1_the_own_pid_and_the_own_group_and_nothing_else() {
+        let (own_pid, own_group) = (4321_u32, 4300_u32);
+        for refused in [0_u32, 1, own_pid, own_group] {
+            assert!(
+                guard_refuses(refused, own_pid, own_group),
+                "{refused} must be refused: 0 is every process of the caller's permission, \
+                 1 is init, and the own pid or own group is the server itself"
+            );
+        }
+        for allowed in [2_u32, 4322, 4299, 99_999] {
+            assert!(
+                !guard_refuses(allowed, own_pid, own_group),
+                "{allowed} is no guarded pid: the registry decides it"
+            );
+        }
     }
 }

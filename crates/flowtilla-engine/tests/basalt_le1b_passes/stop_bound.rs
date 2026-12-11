@@ -8,7 +8,7 @@
 //! the cancel is set (`serve/service.py` L2108-2114).
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::helpers::{collect_all, Served};
 use flowtilla_engine::basalt::backend::session_task::{
@@ -19,6 +19,59 @@ use std::sync::Arc;
 
 /// Two slots, slot streams, the first `BDONE` held 3 s (as `stop_release.rs`).
 const LATE3: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "3"];
+
+/// The same, the first `BDONE` held until the TEST releases it, with every stdin line and the
+/// release numbered in one event log (`fake_ext.py --hold-bdone`, r1e): no timer decides the order.
+const HELD: &[&str] = &["--max-running", "2", "--continuous", "--hold-bdone"];
+
+/// The H1 test's ONE budget (r1e), under nextest's terminate-after (`.config/nextest.toml`:
+/// 4 x 30 s = 120 s): every wait of that test takes only what is left of it, so no sum of waits
+/// can run into the kill, and a miss names its step and the time spent.
+const H1_BUDGET: Duration = Duration::from_secs(100);
+
+/// One deadline for a whole test: [`Deadline::step`] and [`Deadline::event`] wait only for what
+/// is left of the budget and fail naming the step.
+struct Deadline {
+    start: Instant,
+    budget: Duration,
+}
+
+impl Deadline {
+    fn new(budget: Duration) -> Self {
+        Self {
+            start: Instant::now(),
+            budget,
+        }
+    }
+
+    /// What is left of the budget; a spent budget fails naming `step`.
+    fn left(&self, step: &str) -> Duration {
+        let spent = self.start.elapsed();
+        self.budget
+            .checked_sub(spent)
+            .unwrap_or_else(|| panic!("{step}: not done when the {:?} budget ran out ({spent:?})", self.budget))
+    }
+
+    /// Await `wait` within what is left of the budget.
+    async fn step<T>(&self, step: &str, wait: impl std::future::Future<Output = T>) -> T {
+        let left = self.left(step);
+        tokio::time::timeout(left, wait).await.unwrap_or_else(|_| {
+            panic!(
+                "{step}: not done after {:?} of the {:?} budget",
+                self.start.elapsed(),
+                self.budget
+            )
+        })
+    }
+
+    /// Poll `cond` every 50 ms within what is left of the budget.
+    async fn event(&self, step: &str, cond: impl Fn() -> bool) {
+        while !cond() {
+            self.left(step);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
 
 /// The same, the first `BDONE` held 30 s: only the engine-silence kill can end the slot first.
 const LATE30: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "30"];
@@ -157,25 +210,72 @@ async fn a_solo_sink_stop_waits_past_the_stall_bound_for_its_done() {
 /// waits for the held `BDONE` IS delivered - the release ends at the "wait" (P1214-1215) and the
 /// held prompt is freed before the late `BDONE` - and the reply's finish is `cancel`, not the
 /// stop string's (`if cancel.is_set(): finish = "cancel"`, `serve/service.py` L2274-2275).
+///
+/// H1 reads the order from ONE event log only (`fake_ext.py --hold-bdone`, r1e): the fake
+/// numbers every stdin line it receives and the held `BDONE`'s release under one lock, and
+/// the test - not a timer - releases the `BDONE`. Steps: the sink's `BSTOP 0` reaches the
+/// engine (the release now waits), the test cancels, the cancel's `PFREE 1` (prompt handle
+/// 1, this request's) reaches the engine while the `BDONE` is still held, the test releases
+/// it. The H1 proof is the wait for `PFREE 1` while the `BDONE` is held: a session that frees
+/// only after the `BDONE` never sends it then, so the hold runs into `fake_ext`'s 20 s cap and
+/// the test fails at `HOLDCAP`. Any other stall fails at the named step it stalls in, all within
+/// one [`H1_BUDGET`] (the helpers' `start`/`generate`/`unload` also keep their own 30 s bound
+/// inside their step). The closing `seq(PFREE 1) < seq(BDONE-RELEASED)` check is a sanity check
+/// of the event log itself.
 #[tokio::test]
 async fn a_cancel_during_a_batched_stop_wait_ends_cancelled() {
-    let engine = Served::tee("r1d-f2-batched", stop_at(2), LATE3);
-    let _guard = engine.start(1).await;
-    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
-    first_delta(&mut stream).await;
-    tokio::time::sleep(Duration::from_millis(500)).await; // the sink's stop is in, the release waits
+    let deadline = Deadline::new(H1_BUDGET);
+    let engine = Served::tee("r1d-f2-batched", stop_at(2), HELD);
+    let _guard = deadline.step("the engine start", engine.start(1)).await;
+    let mut stream = deadline
+        .step("the request", engine.generate(vec![97, 98, 99], 8, 1))
+        .await;
+    let first = deadline.step("the first token", stream.next()).await;
+    assert!(matches!(first, Some(GenEvent::Delta(_))), "the first token streams");
+    deadline
+        .event("BSTOP 0 (the sink's stop) before the cancel", || {
+            engine.event_seq("BSTOP 0").is_some()
+        })
+        .await;
     stream.state().cancel();
-    let ended = collect_all(&mut stream).await;
+    let finish = loop {
+        match deadline.step("the reply's end after the cancel", stream.next()).await {
+            Some(GenEvent::Done { finish_reason, .. }) => break finish_reason,
+            Some(GenEvent::Delta(_) | GenEvent::Counted { .. }) => {}
+            Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            None => panic!("the stream ended without the engine's end"),
+        }
+    };
+    // The wait also ends on the cap's `HOLDCAP`, so a session that frees late fails loudly there.
+    deadline
+        .event("PFREE 1 while the BDONE is held", || {
+            engine.event_seq("PFREE 1").is_some() || engine.event_has("HOLDCAP ")
+        })
+        .await;
     assert!(
-        engine.stdin_has("PFREE 1") && !engine.log_has("LATEBDONE"),
-        "H1: the cancel reached the waiting release: PFREE before the held BDONE"
+        !engine.event_has("HOLDCAP "),
+        "the held BDONE hit fake_ext's 20 s HOLDCAP before the test released it"
+    );
+    engine.release_bdone();
+    deadline
+        .event("BDONE-RELEASED after the test's release", || {
+            engine.event_has("BDONE-RELEASED ")
+        })
+        .await;
+    let pfree = engine.event_seq("PFREE 1").expect("the PFREE 1 event is there");
+    let released = engine
+        .event_seq("BDONE-RELEASED 0")
+        .expect("slot 0's BDONE was the held one");
+    assert!(
+        pfree < released,
+        "H1: the engine received PFREE 1 (#{pfree}) before the held BDONE went out (#{released})"
     );
     assert_eq!(
-        ended.finish,
+        finish,
         FinishReason::Cancel,
         "L2274-2275: the cancel wins over the stop"
     );
-    engine.unload().await;
+    deadline.step("the engine's unload", engine.unload()).await;
 }
 
 /// F2 solo (cells S7, S8): the solo drain ignores the cancel and ends on the held `DONE`
