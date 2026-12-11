@@ -70,14 +70,14 @@ PLANTS = [
     # Run the card read inline on the sampler thread instead of on the helper:
     # spawn_read is then never called (a dead-code warning, not an error).
     ("P-thread", "the card read runs on the sampler thread, no helper",
-     "        } else if spawn_read(&hw, &indices, &result_tx) {",
-     "        } else if { let _ = result_tx.send(hw.card_stats(&indices)); true } {"),
+     "match spawn_read(&hw, &indices) {",
+     "match { let (tx, rx) = mpsc::channel(); let _ = tx.send(hw.card_stats(&indices)); Some(rx) } {"),
     ("P-deadline", "the sampler waits for the read without a deadline",
-     "match result_rx.recv_timeout(deadline) {",
-     "match result_rx.recv_timeout(Duration::from_secs(3600)) {"),
+     "Some(rx) => match rx.recv_timeout(deadline) {",
+     "Some(rx) => match rx.recv_timeout(Duration::from_secs(3600)) {"),
     ("P-second", "the outstanding-read guard is gone, so a second read starts",
-     "let gpus = if outstanding {",
-     "let gpus = if false {"),
+     "} else if let Some(rx) = read_rx.take() {",
+     "} else if let Some(rx) = read_rx.take().filter(|_| false) {"),
     ("P-order", "now emits disk_hist before disk_read_mb (the key order breaks)",
      "    now.insert(\"disk_read_mb\".to_owned(), disk_read_mb);\n"
      "    now.insert(\"disk_hist\".to_owned(), Value::Array(state.disk_ring.clone()));",
@@ -86,6 +86,33 @@ PLANTS = [
     ("P-stop", "stop() drops the handle without joining, so the thread is detached",
      "let _ = join.join();",
      "let _ = join;"),
+    # The static read back inline on the sampler thread, with no deadline: a
+    # hung NVML blocks the sampler before its first tick, so stop() never
+    # returns. The result is adopted as before, so only the deadline is gone.
+    ("P-static", "card_static runs on the sampler thread, no deadline",
+     "let mut static_rx: Option<mpsc::Receiver<Result<StaticInfo, HwError>>> = spawn_static_read(&hw, &indices);",
+     "let mut static_rx: Option<mpsc::Receiver<Result<StaticInfo, HwError>>> = None;\n"
+     "    static_arc = Arc::new(match hw.card_static(&indices) {\n"
+     "        Ok(info) => info,\n"
+     "        Err(HwError::Unsupported | HwError::Failed(_)) => static_fallback(&host_root),\n"
+     "    });"),
+    # A clone of the read's sender is leaked, so it outlives a panicking helper
+    # thread: the sampler never sees Disconnected and the outstanding read
+    # never clears.
+    ("P-panic", "a clone of the read's sender is kept alive, so a panicking read is never seen as Disconnected",
+     "let (result_tx, result_rx) = mpsc::channel();",
+     "let (result_tx, result_rx) = mpsc::channel();\n    std::mem::forget(result_tx.clone());"),
+    # The same for the static read: a clone of its sender is kept alive for the
+    # loop, so a panicking card_static is never seen as Disconnected and every
+    # tick waits out the deadline instead of reading cards.
+    ("P-static-panic", "a clone of the static read's sender is kept alive, so a panicking static read is never seen as Disconnected",
+     "let (static_tx, static_rx) = mpsc::channel();",
+     "let (static_tx, static_rx) = mpsc::channel();\n    std::mem::forget(static_tx.clone());"),
+    # The hub latches the static block from the first sample only, so a static
+    # read that arrives after its deadline never reaches the view.
+    ("P-latch", "the static block is latched from the first sample only",
+     "if self.static_value.as_ref() != Some(&static_now) {",
+     "if self.static_value.is_none() {"),
 ]
 
 COMPILE_RE = re.compile(r"could not compile|^error\[E|^error: could not", re.M)

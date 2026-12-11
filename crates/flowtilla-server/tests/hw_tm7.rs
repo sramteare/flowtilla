@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The golden corpus root, relative to the crate (the generator writes here).
 const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/hw_tm7");
@@ -551,6 +551,170 @@ impl Hardware for BlockingHardware {
     }
 }
 
+/// A [`Hardware`] whose `card_static` blocks on a rendezvous the test holds, so
+/// a test can prove the one-off static read has a deadline: a hung NVML must
+/// not block the sampler, and `stop()` must still return. `card_stats` counts
+/// its calls and returns readable cards: no card read may start while the
+/// static read is out. As with [`BlockingHardware`], the rendezvous is a
+/// [`mpsc::SyncSender`] (so the struct stays `Send + Sync`), and a send that
+/// fails because the test has gone away lets the read return, so a failing
+/// test never wedges the helper thread.
+struct StaticBlockingHardware {
+    stats_calls: AtomicUsize,
+    release: mpsc::SyncSender<()>,
+}
+
+impl StaticBlockingHardware {
+    fn new(release: mpsc::SyncSender<()>) -> Self {
+        Self {
+            stats_calls: AtomicUsize::new(0),
+            release,
+        }
+    }
+}
+
+impl Hardware for StaticBlockingHardware {
+    fn card_count(&self) -> Result<u32, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn cards(&self) -> Result<Vec<CardReading>, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn available_ram_mib(&self) -> Result<u64, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn pid_memory_mib(&self, _pid: u32) -> Result<Option<u64>, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn pid_identity(&self, _pid: u32) -> Result<Option<PidIdentity>, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn card_stats(&self, indices: &[u32]) -> Result<Vec<CardStats>, HwError> {
+        self.stats_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(indices
+            .iter()
+            .map(|&i| CardStats {
+                index: Some(i),
+                util: Some(42),
+                ..Default::default()
+            })
+            .collect())
+    }
+    fn card_static(&self, indices: &[u32]) -> Result<StaticInfo, HwError> {
+        // The static read is hung until the test releases the rendezvous.
+        let _ = self.release.send(());
+        Ok(StaticInfo {
+            gpus: indices
+                .iter()
+                .map(|&i| GpuStatic {
+                    index: i,
+                    name: Some(format!("Test GPU {i}")),
+                    bus: None,
+                })
+                .collect(),
+            cpu_name: Some("Test CPU".to_owned()),
+            cores: Some(4),
+            threads: Some(8),
+            driver: None,
+            cuda: None,
+        })
+    }
+}
+
+/// A [`Hardware`] whose first `card_stats` panics on its helper thread and
+/// returns readable cards after, so a test can prove a panicking read is seen
+/// as Disconnected and the sampler recovers instead of reporting None cards
+/// forever.
+struct PanickingHardware {
+    calls: AtomicUsize,
+}
+
+impl Hardware for PanickingHardware {
+    fn card_count(&self) -> Result<u32, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn cards(&self) -> Result<Vec<CardReading>, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn available_ram_mib(&self) -> Result<u64, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn pid_memory_mib(&self, _pid: u32) -> Result<Option<u64>, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn pid_identity(&self, _pid: u32) -> Result<Option<PidIdentity>, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn card_stats(&self, indices: &[u32]) -> Result<Vec<CardStats>, HwError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call != 0 {
+            return Ok(indices
+                .iter()
+                .map(|&i| CardStats {
+                    index: Some(i),
+                    util: Some(77),
+                    ..Default::default()
+                })
+                .collect());
+        }
+        panic!("the first card read panics");
+    }
+    fn card_static(&self, indices: &[u32]) -> Result<StaticInfo, HwError> {
+        Ok(StaticInfo {
+            gpus: indices
+                .iter()
+                .map(|&i| GpuStatic {
+                    index: i,
+                    name: Some(format!("Test GPU {i}")),
+                    bus: None,
+                })
+                .collect(),
+            cpu_name: Some("Test CPU".to_owned()),
+            cores: Some(4),
+            threads: Some(8),
+            driver: None,
+            cuda: None,
+        })
+    }
+}
+
+/// A [`Hardware`] whose `card_static` panics on its helper thread while
+/// `card_stats` returns readable cards, so a test can prove a panicking static
+/// read clears the pending static block instead of leaving every tick waiting
+/// for a result that can never come.
+struct PanickingStaticHardware;
+
+impl Hardware for PanickingStaticHardware {
+    fn card_count(&self) -> Result<u32, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn cards(&self) -> Result<Vec<CardReading>, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn available_ram_mib(&self) -> Result<u64, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn pid_memory_mib(&self, _pid: u32) -> Result<Option<u64>, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn pid_identity(&self, _pid: u32) -> Result<Option<PidIdentity>, HwError> {
+        Err(HwError::Unsupported)
+    }
+    fn card_stats(&self, indices: &[u32]) -> Result<Vec<CardStats>, HwError> {
+        Ok(indices
+            .iter()
+            .map(|&i| CardStats {
+                index: Some(i),
+                util: Some(77),
+                ..Default::default()
+            })
+            .collect())
+    }
+    fn card_static(&self, _indices: &[u32]) -> Result<StaticInfo, HwError> {
+        panic!("the static read panics");
+    }
+}
+
 // ---------------------------------------------------------------- e. no NVML
 
 #[test]
@@ -758,4 +922,203 @@ fn hw_tm7_stop_joins_and_closes_the_sender() {
     assert!(drained_to_end, "stop() did not close the sender");
     // And it stays closed: no further sample can arrive.
     assert!(matches!(rx.recv(), Err(mpsc::RecvError)));
+}
+
+// ---------------------------------------------------------------- i. static deadline
+
+#[test]
+fn hw_tm7_static_read_deadline_and_stop() {
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(0);
+    let hw = Arc::new(StaticBlockingHardware::new(release_tx));
+    let (tx, rx) = mpsc::channel::<HwSample>();
+    let period = Duration::from_millis(20);
+    let deadline = Duration::from_millis(50);
+    let sampler = Sampler::start(
+        hw.clone(),
+        vec![0],
+        PathBuf::from("/"),
+        Box::new(Extra::default),
+        Box::new(move |s| {
+            let _ = tx.send(s);
+        }),
+        period,
+        deadline,
+    );
+    // The static read is hung: samples must still arrive, each carrying the
+    // no-card static block (no gpus, no driver, no cuda).
+    let mut saw_none_static = false;
+    let bound = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < bound && !saw_none_static {
+        let sample = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(sample) => sample,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if sample.static_info.gpus.is_empty()
+            && sample.static_info.driver.is_none()
+            && sample.static_info.cuda.is_none()
+        {
+            saw_none_static = true;
+            break;
+        }
+    }
+    // stop() must return even while the static read is hung: run it on its own
+    // thread and wait for its completion, so a hang fails the test instead of
+    // hanging it.
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let spawned = std::thread::Builder::new()
+        .name("tm7-static-stop".to_owned())
+        .spawn(move || {
+            sampler.stop();
+            let _ = done_tx.send(());
+        });
+    match spawned {
+        Ok(_) => {}
+        Err(e) => panic!("the stop thread starts: {e}"),
+    }
+    let started = Instant::now();
+    match done_rx.recv_timeout(deadline + period + Duration::from_secs(2)) {
+        Ok(()) => {}
+        Err(e) => panic!("stop() returns while the static read is hung: {e:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < deadline + period + Duration::from_secs(1),
+        "stop() returns within deadline + period + margin, took {elapsed:?}"
+    );
+    assert!(
+        saw_none_static,
+        "while the static read is hung, the samples carry the no-card static block"
+    );
+    // While the static read was out it counted as the outstanding read: no
+    // card read started.
+    assert_eq!(
+        hw.stats_calls.load(Ordering::SeqCst),
+        0,
+        "no card read starts while the static read is out"
+    );
+    // Release the hung static read so its helper thread ends.
+    match release_rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(()) => {}
+        Err(e) => panic!("the hung static read is released: {e:?}"),
+    }
+}
+
+// ---------------------------------------------------------------- j. panicking read
+
+#[test]
+fn hw_tm7_panicking_read_clears_outstanding() {
+    let hw = Arc::new(PanickingHardware {
+        calls: AtomicUsize::new(0),
+    });
+    let (tx, rx) = mpsc::channel::<HwSample>();
+    let sampler = Sampler::start(
+        hw,
+        vec![0],
+        PathBuf::from("/"),
+        Box::new(Extra::default),
+        Box::new(move |s| {
+            let _ = tx.send(s);
+        }),
+        Duration::from_millis(20),
+        Duration::from_millis(50),
+    );
+    // The first read panics on its helper thread. Within a few periods a later
+    // sample must carry real card figures: a panicking read clears the
+    // outstanding read instead of leaving every tick reporting None cards.
+    let mut seen_real = false;
+    let bound = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < bound && !seen_real {
+        let sample = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(sample) => sample,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if sample.gpus.iter().any(|g| g.util == Some(77)) {
+            seen_real = true;
+            break;
+        }
+    }
+    assert!(
+        seen_real,
+        "a panicking read clears the outstanding read: real cards arrive"
+    );
+    sampler.stop();
+}
+
+#[test]
+fn hw_tm7_panicking_static_read_still_reads_cards() {
+    let hw = Arc::new(PanickingStaticHardware);
+    let (tx, rx) = mpsc::channel::<HwSample>();
+    let sampler = Sampler::start(
+        hw,
+        vec![0],
+        PathBuf::from("/"),
+        Box::new(Extra::default),
+        Box::new(move |s| {
+            let _ = tx.send(s);
+        }),
+        Duration::from_millis(20),
+        Duration::from_millis(50),
+    );
+    // The static read panics on its helper thread. Within a few periods a
+    // later sample must carry real card figures: the panicking static read
+    // drops its only sender, the sampler sees Disconnected, clears the pending
+    // block and starts reading cards - instead of every tick waiting out the
+    // deadline for a result that can never come.
+    let mut seen_real = false;
+    let bound = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < bound && !seen_real {
+        let sample = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(sample) => sample,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if sample.gpus.iter().any(|g| g.util == Some(77)) {
+            seen_real = true;
+            break;
+        }
+    }
+    assert!(
+        seen_real,
+        "a panicking static read still reads cards: real cards arrive"
+    );
+    sampler.stop();
+}
+
+// ---------------------------------------------------------------- late static block
+
+#[test]
+fn hw_tm7_late_static_block_is_latched() {
+    let mut state = HwState::default();
+    let mut early = roll_sample(1);
+    early.static_info = Arc::new(StaticInfo {
+        gpus: Vec::new(),
+        cpu_name: Some("Test CPU".to_owned()),
+        cores: Some(4),
+        threads: Some(8),
+        driver: None,
+        cuda: None,
+    });
+    state.apply(early);
+    state.apply(roll_sample(2));
+    state.apply(roll_sample(3));
+    let Some(view) = state.view() else {
+        panic!("no view after three samples");
+    };
+    let static_gpus = view
+        .pointer("/static/gpus")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    assert_eq!(static_gpus, 1, "the late static block is not latched: {view}");
+    let hist_gpus = view
+        .pointer("/history/gpus")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    assert_eq!(
+        hist_gpus, 1,
+        "the GPU history is not rebuilt for the late static block: {view}"
+    );
+    let util = view.pointer("/history/gpus/0/util").cloned().unwrap_or(Value::Null);
+    assert_eq!(util, json!([2, 3]), "the GPU rings start at the re-latch: {view}");
 }

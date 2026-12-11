@@ -21,13 +21,16 @@
 //!
 //! # Threads
 //!
-//! One named thread `flowtilla-hw-sampler` runs the loop. Each tick's blocking
-//! card read `Hardware::card_stats` runs on a helper thread `flowtilla-hw-read`
-//! that the sampler waits for with `recv_timeout(deadline)`; a read that outlives
-//! the deadline is left to finish and no second read is started while one is
-//! out. The static block is read once at start.
+//! One named thread `flowtilla-hw-sampler` runs the loop. The one-off static
+//! read `Hardware::card_static` and each tick's blocking card read
+//! `Hardware::card_stats` each run on their own helper thread
+//! (`flowtilla-hw-static`, `flowtilla-hw-read`) that the sampler waits for with
+//! `recv_timeout(deadline)`; a read that outlives the deadline is left to
+//! finish and no second read is started while one is out. A static read that
+//! fails, times out, or never arrives falls back to the no-card block, so a
+//! hung NVML never blocks the sampler or its `stop()`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -42,6 +45,9 @@ const SAMPLER_THREAD: &str = "flowtilla-hw-sampler";
 
 /// The name of the helper thread each blocking card read runs on.
 const READ_THREAD: &str = "flowtilla-hw-read";
+
+/// The name of the helper thread the one-off static read runs on.
+const STATIC_THREAD: &str = "flowtilla-hw-static";
 
 /// How many samples each ring keeps: Python's `HISTORY` (basalt @ 0db0a4faa
 /// serve/util/telemetry.py 16).
@@ -122,7 +128,7 @@ struct GpuRings {
 pub struct HwState {
     /// The last sample as the dict Python's `record` stores in `self.now`.
     now: Option<Value>,
-    /// The static block, captured from the first applied sample.
+    /// The static block, captured from the first applied sample and replaced when a later sample carries a different one.
     static_value: Option<Value>,
     /// The static list's card indices, in order - the cards `gpu_hist` is built
     /// from (basalt @ 0db0a4faa serve/util/telemetry.py 280).
@@ -145,10 +151,14 @@ impl HwState {
     /// a card index the static list does not carry is ignored. Every ring holds
     /// at most [`HISTORY`] values. The snapshot is rebuilt here.
     pub fn apply(&mut self, sample: HwSample) {
-        if self.static_value.is_none() {
-            self.static_value = Some(static_to_value(&sample.static_info));
+        // The static block is latched from the first sample, and again when the
+        // sampler replaces it - a static read that outlived its deadline and
+        // arrived later: the card list and its GPU rings are rebuilt from it.
+        let static_now = static_to_value(&sample.static_info);
+        if self.static_value.as_ref() != Some(&static_now) {
             self.static_indices = sample.static_info.gpus.iter().map(|g| g.index).collect();
             self.gpu_rings = self.static_indices.iter().map(|_| GpuRings::default()).collect();
+            self.static_value = Some(static_now);
         }
         let s = sample_to_value(sample);
         push_r2(&mut self.tok_ring, s.get("tok_s"));
@@ -449,6 +459,22 @@ fn settle_cards(inner: Result<Vec<CardStats>, HwError>, static_arc: &Arc<StaticI
     }
 }
 
+/// The no-card static block: no cards, no driver, no CUDA, and the CPU figures
+/// from the same root the `HostReader` uses. What a static read that failed -
+/// or never arrived - reports (basalt @ 0db0a4faa serve/util/telemetry.py
+/// 287-296).
+fn static_fallback(host_root: &Path) -> StaticInfo {
+    let (cpu_name, cores, threads) = static_host(host_root);
+    StaticInfo {
+        gpus: Vec::new(),
+        cpu_name,
+        cores,
+        threads,
+        driver: None,
+        cuda: None,
+    }
+}
+
 /// Everything [`run_sampler`] needs, bundled into one value so the loop takes a
 /// single argument and `Sampler::start` can move each piece into the thread it
 /// spawns.
@@ -462,8 +488,6 @@ struct SamplerCtx {
     period: Duration,
     deadline: Duration,
     stop_rx: mpsc::Receiver<()>,
-    result_tx: mpsc::Sender<Result<Vec<CardStats>, HwError>>,
-    result_rx: mpsc::Receiver<Result<Vec<CardStats>, HwError>>,
 }
 
 /// The sampler: one named thread running the loop, stopped by [`Sampler::stop`].
@@ -481,16 +505,18 @@ impl Sampler {
     /// root, so `start` builds the reader from `host_root`), `extra` supplies
     /// speeds, `send` delivers each sample (the wiring's closure does a
     /// non-blocking `try_send`), `period` is the gap between ticks and
-    /// `deadline` how long the sampler waits for a blocking card read before
-    /// reporting the tick with `None` figures.
+    /// `deadline` how long the sampler waits for a blocking read - the one-off
+    /// static read and each tick's card read - before reporting the tick
+    /// without its figures.
     ///
     /// # Panics
     ///
     /// When the `flowtilla-hw-sampler` thread cannot start (resource
     /// exhaustion): a sampler that never ran would silently drop every hardware
     /// reading, so the start fails loudly with the OS error rather than with an
-    /// `unwrap`. A helper `flowtilla-hw-read` thread that fails to start is not
-    /// fatal: that tick reports `None` figures and the next tick tries again.
+    /// `unwrap`. A helper thread - `flowtilla-hw-static` or `flowtilla-hw-read` -
+    /// that fails to start is not fatal: the sampler reports the no-card static
+    /// block or `None` card figures and carries on.
     #[must_use]
     pub fn start(
         hw: Arc<dyn Hardware>,
@@ -502,7 +528,6 @@ impl Sampler {
         deadline: Duration,
     ) -> Sampler {
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let (result_tx, result_rx) = mpsc::channel::<Result<Vec<CardStats>, HwError>>();
         let ctx = SamplerCtx {
             hw,
             indices,
@@ -513,8 +538,6 @@ impl Sampler {
             period,
             deadline,
             stop_rx,
-            result_tx,
-            result_rx,
         };
         let spawned = std::thread::Builder::new()
             .name(SAMPLER_THREAD.to_owned())
@@ -529,7 +552,8 @@ impl Sampler {
     }
 
     /// End the loop and join the thread: the sampler stops between ticks, so
-    /// this waits at most one tick (bounded by `deadline` plus `period`). The
+    /// this waits at most one tick: `period`, plus up to two `deadline`s (the
+    /// first tick's static wait and a card read), the host read and `extra()`. The
     /// `send` closure - and the hub sender it holds - is dropped with the
     /// thread, so the reader sees the channel close.
     pub fn stop(self) {
@@ -557,62 +581,93 @@ fn run_sampler(ctx: SamplerCtx) {
         period,
         deadline,
         stop_rx,
-        result_tx,
-        result_rx,
     } = ctx;
     // The static block, read once at start (basalt @ 0db0a4faa
-    // serve/util/telemetry.py 287-296). Any failure - no NVML, or a read that
-    // failed - is Python's no-card block: no cards, no driver, and the CPU
-    // figures from the same root the HostReader uses.
-    let static_arc = Arc::new(match hw.card_static(&indices) {
-        Ok(info) => info,
-        Err(HwError::Unsupported | HwError::Failed(_)) => {
-            let (cpu_name, cores, threads) = static_host(&host_root);
-            StaticInfo {
-                gpus: Vec::new(),
-                cpu_name,
-                cores,
-                threads,
-                driver: None,
-                cuda: None,
+    // serve/util/telemetry.py 287-296), on its own helper thread under the same
+    // deadline as the card reads: a hung NVML never blocks the sampler, so
+    // `stop()` still returns. A read that fails, times out, or whose helper
+    // never delivers is Python's no-card block: no cards, no driver, and the
+    // CPU figures from the same root the HostReader uses.
+    let mut static_arc = Arc::new(static_fallback(&host_root));
+    // The static read that is still out: its own fresh channel, whose sender
+    // the helper thread owns alone, so a read that panics drops the sender and
+    // the sampler sees Disconnected instead of waiting forever. `None` once it
+    // has returned or failed; while it is out, no card read starts.
+    let mut static_rx: Option<mpsc::Receiver<Result<StaticInfo, HwError>>> = spawn_static_read(&hw, &indices);
+    // A card read that is still out: its own fresh channel, whose sender the
+    // helper thread owns alone, so a read that panics drops the sender and the
+    // sampler sees Disconnected instead of waiting forever. `None` between
+    // reads; while one is out, the next tick starts no second read and reports
+    // the same None cards.
+    let mut read_rx: Option<mpsc::Receiver<Result<Vec<CardStats>, HwError>>> = None;
+    // Only the first tick waits the deadline for the static read; later ticks
+    // just look, so a hung NVML costs one deadline, not one per tick.
+    let mut static_first = true;
+    loop {
+        // While the static read is out it counts as the outstanding read: no
+        // card read starts until it has returned, so a hung NVML never gets a
+        // second thread.
+        if let Some(rx) = static_rx.take() {
+            let waited = if static_first {
+                rx.recv_timeout(deadline)
+            } else {
+                rx.try_recv().map_err(|e| match e {
+                    mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout,
+                    mpsc::TryRecvError::Disconnected => mpsc::RecvTimeoutError::Disconnected,
+                })
+            };
+            static_first = false;
+            match waited {
+                Ok(Ok(info)) => {
+                    static_arc = Arc::new(info);
+                }
+                // The read is over without a usable result - a failed read, or
+                // a helper that ended without delivering: keep the no-card
+                // fallback.
+                Ok(Err(HwError::Unsupported | HwError::Failed(_))) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                // The deadline passed and the helper may still deliver later:
+                // keep waiting from the next tick, with the fallback meanwhile.
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    static_rx = Some(rx);
+                }
             }
         }
-    });
-    // Whether a card read is still out: while one is, the next tick starts no
-    // second read and reports the same None cards.
-    let mut outstanding = false;
-    loop {
-        let gpus = if outstanding {
-            // A read is out. Did it finish?
-            match result_rx.try_recv() {
-                Ok(inner) => {
-                    outstanding = false;
-                    settle_cards(inner, &static_arc)
-                }
-                Err(mpsc::TryRecvError::Empty) => none_cards(&static_arc),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    outstanding = false;
+        let gpus = if static_rx.is_some() {
+            // The static read is out: no card read starts and the tick reports
+            // the fallback's (empty) card list.
+            none_cards(&static_arc)
+        } else if let Some(rx) = read_rx.take() {
+            // A card read is out. Did it finish?
+            match rx.try_recv() {
+                Ok(inner) => settle_cards(inner, &static_arc),
+                Err(mpsc::TryRecvError::Empty) => {
+                    // Still out: keep its channel for the next tick.
+                    read_rx = Some(rx);
                     none_cards(&static_arc)
                 }
-            }
-        } else if spawn_read(&hw, &indices, &result_tx) {
-            outstanding = true;
-            match result_rx.recv_timeout(deadline) {
-                Ok(inner) => {
-                    outstanding = false;
-                    settle_cards(inner, &static_arc)
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => none_cards(&static_arc),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    outstanding = false;
-                    none_cards(&static_arc)
-                }
+                // The helper died without answering (a panic drops its only
+                // sender): the outstanding read is cleared.
+                Err(mpsc::TryRecvError::Disconnected) => none_cards(&static_arc),
             }
         } else {
-            // The helper thread could not start: this tick reports None figures
-            // and the next tick tries again - a transient failure never loses
-            // the sampler.
-            none_cards(&static_arc)
+            match spawn_read(&hw, &indices) {
+                Some(rx) => match rx.recv_timeout(deadline) {
+                    Ok(inner) => settle_cards(inner, &static_arc),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // The read outlives the deadline: keep its channel,
+                        // start no second read, report None cards.
+                        read_rx = Some(rx);
+                        none_cards(&static_arc)
+                    }
+                    // The helper died without answering (a panic drops its
+                    // only sender): the outstanding read is cleared.
+                    Err(mpsc::RecvTimeoutError::Disconnected) => none_cards(&static_arc),
+                },
+                // The helper thread could not start: this tick reports None
+                // figures and the next tick tries again - a transient failure
+                // never loses the sampler.
+                None => none_cards(&static_arc),
+            }
         };
 
         let host_stats = host.read(Instant::now());
@@ -634,21 +689,37 @@ fn run_sampler(ctx: SamplerCtx) {
 }
 
 /// Start one blocking card read on a `flowtilla-hw-read` helper thread that
-/// sends the answer back. `false` when the thread could not start: the caller
-/// reports the tick with `None` figures rather than losing the sampler.
-fn spawn_read(
-    hw: &Arc<dyn Hardware>,
-    indices: &[u32],
-    result_tx: &mpsc::Sender<Result<Vec<CardStats>, HwError>>,
-) -> bool {
+/// sends the answer back on its own fresh channel: the helper thread owns the
+/// only sender, so a read that panics drops it and the sampler sees
+/// Disconnected instead of waiting for a result that can never come. `None`
+/// when the thread could not start: the caller reports the tick with `None`
+/// figures rather than losing the sampler.
+fn spawn_read(hw: &Arc<dyn Hardware>, indices: &[u32]) -> Option<mpsc::Receiver<Result<Vec<CardStats>, HwError>>> {
     let hw = Arc::clone(hw);
     let indices = indices.to_vec();
-    let result_tx = result_tx.clone();
-    std::thread::Builder::new()
-        .name(READ_THREAD.to_owned())
+    let (result_tx, result_rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name(READ_THREAD.to_owned()).spawn(move || {
+        let read = hw.card_stats(&indices);
+        let _ = result_tx.send(read);
+    });
+    spawned.ok().map(|_| result_rx)
+}
+
+/// Start the one-off blocking static read on a `flowtilla-hw-static` helper
+/// thread that sends the answer back on its own fresh channel: the helper
+/// thread owns the only sender, so a read that panics drops it and the sampler
+/// sees Disconnected instead of waiting for a result that can never come.
+/// `None` when the thread could not start: the sampler reports the no-card
+/// static block rather than losing itself.
+fn spawn_static_read(hw: &Arc<dyn Hardware>, indices: &[u32]) -> Option<mpsc::Receiver<Result<StaticInfo, HwError>>> {
+    let hw = Arc::clone(hw);
+    let indices = indices.to_vec();
+    let (static_tx, static_rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name(STATIC_THREAD.to_owned())
         .spawn(move || {
-            let read = hw.card_stats(&indices);
-            let _ = result_tx.send(read);
-        })
-        .is_ok()
+            let read = hw.card_static(&indices);
+            let _ = static_tx.send(read);
+        });
+    spawned.ok().map(|_| static_rx)
 }
