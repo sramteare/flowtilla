@@ -82,6 +82,12 @@ pub(super) struct RequestSide {
     /// figure is summed with (`basalt @ 0db0a4faa serve/service.py` 2116-2121, 2543-2546:
     /// `window_tokens += n - n_pass0`, every token the pass delivered), never the core's snapshot.
     pub(super) pass_tokens: u32,
+    /// Whether this request got its first token, empty Delta or not: Python calls `_note` for
+    /// EVERY token (`basalt @ 0db0a4faa serve/service.py` 2022, 2234) and `_note` freezes
+    /// `first_token`, `prompt_ms` and `reused` at the first one (1637-1645), even while a
+    /// buffering shaper holds the text back. From here on the read figures stop moving; the
+    /// first token-carrying Delta still carries them.
+    pub(super) token_seen: bool,
     /// The FINISHED passes' windows and the tokens those passes delivered: `windows` is a finished
     /// pass `DONE`/`BDONE`'s own figure and `window_tokens` what that pass delivered
     /// ([`pass_tokens`](Self::pass_tokens)), and a pass whose DONE carries no `windows` figure

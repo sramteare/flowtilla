@@ -174,6 +174,7 @@ impl Task {
                     reused_raw: None,
                     prefill_done: None,
                     pass_tokens: 0,
+                    token_seen: false,
                     win_done: (0, 0),
                     win_run: (0, 0),
                 }),
@@ -267,6 +268,8 @@ impl Task {
                         // at the pass end (`basalt @ 0db0a4faa serve/service.py` 2116-2121,
                         // 2543-2546's `n - n_pass0`), raised here where the delivery happens.
                         req.pass_tokens = req.pass_tokens.saturating_add(1);
+                        // The request's first token freezes its read figures (TG1b-2 M2).
+                        req.token_seen = true;
                         req.win_run = (whole(windows.0), whole(windows.1));
                         // The FIRST Delta that carries a token takes the request's read figures
                         // (Python's `_note`, `basalt @ 0db0a4faa serve/service.py` 1637-1645);
@@ -333,21 +336,29 @@ impl Task {
                         match note {
                             ReadNote::Read { read, ms, .. } => {
                                 req.prefill_done = Some(whole(read));
-                                // A Read with no `ms` keeps the previous value.
+                                // A Read with no `ms` keeps the previous value, and the read
+                                // time freezes at the request's first token (Python's `_note`
+                                // takes `prompt_progress` then, `basalt @ 0db0a4faa
+                                // serve/service.py` 1637-1642). The slot row's progress above
+                                // is not `_note`'s and keeps moving.
                                 if let Some(ms) = ms {
-                                    req.read_ms = Some(ms);
+                                    if !req.token_seen {
+                                        req.read_ms = Some(ms);
+                                    }
                                 }
                             }
                             ReadNote::Cached { n } => {
                                 // Python's `pp["cache"]` is the LAST resume of the current run
                                 // (`_note_resume` overwrites it, `_reset_read` empties it per run),
-                                // so every Cached figure taken before the first token-carrying
-                                // Delta REPLACES the one before it, and that Delta takes it for
-                                // good (`basalt @ 0db0a4faa serve/service.py` 2138-2140).
+                                // so every Cached figure taken before the request's first token
+                                // REPLACES the one before it, and the first token freezes it
+                                // (`_note`, `basalt @ 0db0a4faa serve/service.py` 1643-1645,
+                                // called for every token, 2022 and 2234; 2138-2140); the first
+                                // token-carrying Delta carries it.
                                 // UNCAPPED here: the cap is the prompt's own length, which the
                                 // count may not have arrived by yet. The first Delta that
                                 // carries a token applies it (`serve/service.py` 1644-1645).
-                                if !req.sent.first_sent {
+                                if !req.token_seen {
                                     req.reused_raw = Some(whole(n));
                                 }
                             }

@@ -510,10 +510,13 @@ async fn the_batch_counted_comes_with_the_prompt_reply_and_no_cap() {
     run.unload().await;
 }
 
-/// Point B.3-B.5 and L1: the read figures ride the FIRST Delta that carries a token and no other -
-/// `prompt_ms` rounded to one decimal as Python's `round(ms, 1)`, and `reused` the LAST `RESUME`
-/// taken before that Delta (Python's `pp["cache"]` is the current run's last resume, L1), capped by
-/// the request's own prompt.
+/// Point B.3-B.5, L1 and M2: the read figures ride the FIRST Delta that carries a token and no
+/// other, but their VALUES freeze at the request's first TOKEN, empty Delta or not: Python calls
+/// `_note` for every token (`basalt @ 0db0a4faa serve/service.py` 2022, 2234) and `_note` takes
+/// `prompt_ms` (`round(ms, 1)`) and `reused` (the run's last `RESUME`, capped by the prompt) at the
+/// first one (1637-1645). Here the shaper holds pass 1's token back, so the first Delta that
+/// carries text comes in pass 2 - after pass 2's own `RESUME 3` and `PP ... 4.56` - yet it carries
+/// pass 1's figures.
 #[tokio::test]
 async fn the_first_delta_that_carries_a_token_takes_the_read_figures() {
     let plan = [
@@ -555,15 +558,15 @@ async fn the_first_delta_that_carries_a_token_takes_the_read_figures() {
     );
     assert_eq!(
         deltas[first].prompt_ms,
-        Some(4.6),
-        "the second pass's PP `ms` 4.56, rounded to one decimal as Python's round(ms, 1) does"
+        Some(10.0),
+        "the read time current at the request's FIRST token - pass 1's PP `ms` 9.99, rounded to \
+         one decimal as Python's round(ms, 1) does - not pass 2's 4.56"
     );
     assert_eq!(
         deltas[first].reused,
-        Some(3),
-        "the LAST RESUME before that Delta - the second pass's 3, the shaper having held the first \
-         pass's token back so no Delta had taken the first one's 20 yet - capped by the request's \
-         own 5-id prompt"
+        Some(5),
+        "the RESUME current at the request's FIRST token - pass 1's 20, capped by the request's \
+         own 5-id prompt - not pass 2's 3, which came after that token"
     );
     assert!(
         deltas[first + 1..]

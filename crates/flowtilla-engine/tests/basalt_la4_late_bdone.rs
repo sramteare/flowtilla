@@ -266,8 +266,8 @@ async fn a_core_waits_for_the_late_bdone_before_the_slot_is_free() {
 /// A short bounded window on the waiting stream: `true` when the window passed with nothing
 /// but the request's `Counted`. The held prompt is counted while the request still waits for a
 /// slot (TG1b-2, the engine's `PROMPT <handle> <n>` reply), so a LEADING `Counted` is skipped and
-/// the wait goes on; anything else - a Delta, an end, an error, a Done - answers `false`, and so
-/// does the deadline passing.
+/// the wait goes on; the deadline passing answers `true`; anything else - a Delta, an end, an
+/// error, a Done - answers `false`.
 async fn bounded_ish(stream: &mut GenStream) -> bool {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
     loop {
