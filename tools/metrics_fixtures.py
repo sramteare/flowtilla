@@ -1,0 +1,1255 @@
+#!/usr/bin/env python3
+"""Golden fixtures for the JSON/Prometheus /metrics assembly (lane D, TM10 corpus).
+
+The Python reference tree is taken from the environment and nowhere else: `$BASALT_REF` must
+name the basalt @ 0db0a4faa checkout (the one with `.venv/bin/python`). There is no default
+path - the tool refuses to guess one.
+
+Usage:
+    BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
+
+Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
+tool writes 28 case files plus `accept.json` into
+`crates/flowtilla-server/tests/data/metrics_tm10/`:
+
+    <NN>-<name>.json   {"name", "input", "expected", "floats"}   (that key order)
+    accept.json        {"rows": [[accept_or_null, format_or_null, wants_prometheus(...)], ...]}
+
+Every case file is written with `json.dump`'s parameters `indent=1, ensure_ascii=False,
+allow_nan=False` and NO key sorting: the key order of every mapping in `input` and `expected`
+is part of the contract (lane E compares key order), and `-0.0` stays `-0.0` (json writes it
+`-0.0`). A NaN or Inf anywhere in an expected value would make `allow_nan=False` raise, so
+the tool writes it as `null` and records it in the top-level `floats` list instead, one
+`[<JSON pointer into expected>, "NaN"|"Infinity"|"-Infinity"]` entry per value (empty list
+when there is none); the pointer escapes `~` as `~0` and `/` as `~1` (RFC 6901).
+
+What runs (the REAL functions, imported from the reference tree, never copied):
+
+  serve.service.Service.metrics        basalt @ 0db0a4faa `serve/service.py` 1196-1251,
+                                       called on a stub service object (never subclassed):
+                                       the engine block (1232-1238), the live block (1225-1231),
+                                       the state chain (1211-1222), the totals with prices
+                                       (1206-1209, basalt @ 0db0a4faa `serve/totals.py` 122-132
+                                       `totals_with_cost`), the REQUESTS_SHOWN=12 newest-first
+                                       cut of the history (1246, the constant at `serve/service.py`
+                                       79), and the hardware blocks (1239-1240, 1250).
+  serve.service.Service.prom_snapshot  basalt @ 0db0a4faa `serve/service.py` 1253-1263, the same
+                                       way: the accounting's PromStats snapshot plus
+                                       `conversation_totals` from the engine when it is a dict.
+  serve.service.Service._drop_stale_best  basalt @ 0db0a4faa `serve/service.py` 1265-1270, bound
+                                       onto the stub with `types.MethodType` so `metrics` runs it
+                                       for real (the stub engine carries no `gen`, so with
+                                       `_best_gen = 0` nothing is dropped).
+  serve.router.Router.metrics          basalt @ 0db0a4faa `serve/router.py` 793-817, called
+                                       UNBOUND on a stub router: the pool merge (803-809 - lead
+                                       state, summed queued, merged queue, summed tok_s,
+                                       `live.slots` the lead's alone), the router-queue waiting
+                                       list (810-815), and the `models`/`swap`/`startup` keys
+                                       (816-817).
+  serve.router.Router.prom_snapshot    basalt @ 0db0a4faa `serve/router.py` 819-842, called
+                                       UNBOUND: the per-replica merge of `expert_lookups`,
+                                       `accept_pos` and `conversation_totals`.
+  serve.prometheus.render_prometheus   basalt @ 0db0a4faa `serve/prometheus.py` 170-358, over
+                                       `(metrics, prom_snapshot)` pairs.
+  serve.prometheus.wants_prometheus    basalt @ 0db0a4faa `serve/prometheus.py` 79-104, for
+                                       every accept.json row.
+
+`time.time` is patched (unittest.mock.patch on the `time.time` the two modules use,
+`serve.service.time.time` and `serve.router.time.time`) to return the case's `now` for the
+whole recording, so `elapsed_s`, `waited_s` and the swap's `elapsed_s` are pinned.
+
+The stubs (module level, reusable by another tool - `import metrics_fixtures` from tools/
+works without running main):
+
+  build_service(inp)      one service stub from one service input. The stub is a plain object
+                          (not a Service): `status_lock` a fresh `threading.Lock`; `accounting`
+                          an object with `started_at`, `requests_done`, `totals`, the four
+                          `cost_*_per_million` and a `.prom` whose `.snapshot()` answers the
+                          input's `prom` (a `PromStats.snapshot()` value, basalt @ 0db0a4faa
+                          `serve/prometheus.py` 68-76: the three histograms as
+                          `[buckets, counts, sum, count]`, `finished` an object, the two draft
+                          counters); `engine` an object with `max_context`, `known_ctx`, `info`,
+                          `prefill_tok_s_mean`, `conversation`, `conversation_totals`, `asleep`
+                          (from the service input's `asleep`) and `console = None` always (the
+                          experts_map/gaps are non-goals; their keys still appear, as None);
+                          `loaded()`, `slot_stats()`, `slot_table()` (a `(rows, queue)` tuple),
+                          `load_progress()` and `_tok_s()` answer the input's values; `best`
+                          and `_best_gen = 0`; `model`; `live_reqs` a dict `{i: (st, None)}` in
+                          the input's insertion order; `history` the input's records; and
+                          `telemetry` an object whose `.snapshot()` answers the input's
+                          `{now, history, static}` - or NO `telemetry` attribute at all when the
+                          input's `telemetry` is null (basalt @ 0db0a4faa `serve/service.py`
+                          1239 falls back to `{"now": {"gpus": []}, "history": {}, "static":
+                          {"gpus": []}}` then). `Service.metrics`, `Service.prom_snapshot` and
+                          `Service._drop_stale_best` are attached with `types.MethodType`.
+  build_router(inp, services)   a stub router for the whole case input plus the built stubs of
+                          the `services` entries: `cv` a fresh `threading.Condition`, `pools`
+                          Python's `{svc: [svc, *replica stubs]}` (the input's `pools` maps a
+                          lead model to replica model names, the replicas being the service
+                          inputs under `router.replicas`), `queue` a list of turn objects
+                          (`.svc` the stub of that model, `.at`, `.holds`), `registry` an object
+                          whose `.status()` answers the input's `startup` - or `None` when the
+                          input has no `startup` key - and `models()`/`swap_status()` answering
+                          the input's `models`/`swap`.
+  run_case(inp) -> expected     pure: the input dict in, the expected dict out, `time.time`
+                          patched inside, the input never mutated. Before every call the stubs
+                          are rebuilt from the input (metrics may mutate dicts) so the calls do
+                          not leak into each other.
+
+The case file's `input` (hand-written in this tool as Python dicts, one function per case,
+each a `copy.deepcopy` of `base()` changed only in what the case is about):
+
+  now                 float; the patched `time.time`.
+  services            list of service inputs, in router.services order. A service input:
+                      `model`, `status` (dict), `live_reqs` (list of status dicts, insertion
+                      order), `history` (list of request-record dicts oldest first - the keys a
+                      real record has, basalt @ 0db0a4faa `serve/service.py` 2325-2336: id,
+                      path, slot, time, duration_s, finish, prompt_tokens, reused,
+                      output_tokens, prompt_ms, decode_tok_s, hit_rate, pcie_share, ssd_share,
+                      drafts_offered, drafts_accepted, ttft_s, draft_len), `accounting`,
+                      `loading`, `loaded`, `asleep`, `slot_stats`, `slot_table` ([rows, queue]),
+                      `load_progress`, `tok_s`, `engine` (`max_context`, `known_ctx`, `info`,
+                      `prefill_tok_s_mean`, `conversation`, `conversation_totals`), `telemetry`
+                      (`{now, history, static}` in the shape
+                      basalt @ 0db0a4faa `serve/util/telemetry.py` 373-383 `snapshot` answers -
+                      `now` without the SERIES keys and with `disk_read_mb` and `disk_hist`,
+                      `history` with `tok_s`, `prefill_tok_s_mean`, `slot_tok_s`, `gpus`;
+                      HISTORY = 60 samples, `serve/util/telemetry.py` 16 - or null = the service
+                      has no telemetry attribute), `best`, `prom`, `gpu_index`.
+  router              `pools`, `replicas`, `queue` (`[{"model", "at", "holds"}]`), `models`
+                      (a `Router.models()` value, basalt @ 0db0a4faa `serve/router.py` 756-762
+                      over `Service.model_entry`, `serve/service.py` 114-124), `swap` (a
+                      `Router.swap_status()` value, `serve/router.py` 784-791, or null), and
+                      `startup` (a `Registry.status()` value, basalt @ 0db0a4faa
+                      `serve/startup.py` 105-110) or absent (absent = registry None).
+
+The case file's `expected`:
+
+  metrics            {"<model>": Router.metrics(r, svc)} for every service in `services`
+                     (router.py 793-817, no slots, no model_queue).
+  metrics_slots      the same with `include_slots=True` (the `slots` rows from `slot_table`).
+  metrics_queue      the same with `model_queue=True` (only this model's held turns).
+  prometheus         {"all": render_prometheus([(Router.metrics(r, s, model_queue=True),
+                     Router.prom_snapshot(r, s)) for s in services]), "<model>": the same for
+                     that one service} - exactly the /metrics branch of basalt @ 0db0a4faa
+                     `serve/handler.py` 514-542 (the entries at 529, the render at 530).
+
+`accept.json` records `wants_prometheus(accept, format)` over the Accept matrix, including the
+two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
+
+  Prometheus 2.x (prometheus/prometheus v2.53.0, the default scrape_protocols):
+      application/openmetrics-text;version=1.0.0;q=0.5,application/openmetrics-text;version=0.0.1;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
+      prometheus @ v2.53.0 scrape/scrape.go 707-717 acceptHeader; config/config.go 469-482 ScrapeProtocolsHeaders, DefaultScrapeProtocols
+  Prometheus 3.x (prometheus/prometheus v3.5.0, default scrape_protocols, default escaping allow-utf-8):
+      application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
+      prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
+
+The 28 cases (NN in this order; each changes only what it is about from `base()`):
+
+  01 idle                  the base as it is: state idle
+  02 loading               loading, with a load progress
+  03 reading               busy, no first_token: state reading
+  04 generating            busy with a first_token: state generating, live.tok_s
+  05 asleep                loaded but the engine asleep: state asleep
+  06 unloaded              not loaded: state unloaded, and metrics_slots' slots are []
+  07 parallel-live-reqs    two live_reqs, one decoding, the newest still reading: state
+                           generating, the live fields from the newest
+  08 history-0             no history: requests []
+  09 history-5             five records: all five, newest first
+  10 history-20            twenty records: the REQUESTS_SHOWN=12 cut, newest first
+  11 totals-all-prices     all four prices set: the five cost keys
+  12 totals-no-prices      no prices: the cost keys all 0
+  13 info-extra-key-passthrough
+                           an engine-reported extra key passes through `**info`
+                           (basalt @ 0db0a4faa `serve/service.py` 1237): the info carries an
+                           int `spill_total` (so `expert_total`, 1233/1238) plus an injected
+                           `slot_cards` key that Python @ 0db0a4faa never produces itself -
+                           it appears in no file of that tree. The case pins only the
+                           passthrough; it does NOT mean Flowtilla must emit slot_cards.
+  14 info-spill-total-not-int
+                           a non-int `spill_total`: `expert_total` None (1238 isinstance)
+  15 no-info               info {}: the engine block without INFO words
+  16 telemetry-null        no telemetry attribute: the 1239-1240 defaults
+  17 telemetry-no-gpus     telemetry without GPUs: hardware gpus [], the series empty
+  18 telemetry-two-gpus-history
+                           telemetry with 2 GPUs and a 60-sample history, with the INFO `cards`
+                           and `cpu_l3` words: per-card expert_slots/vram_parts and cpu_ccd
+                           (basalt @ 0db0a4faa `serve/engine/console.py` 342-352 `engine_facts`,
+                           355-383 `hardware_view`)
+  19 pool-two-replicas     a pool of 2 replicas with the pooled service itself idle: the min()
+                           lead (router.py 804) is then a replica (r1, generating), so live.state,
+                           live.slots, live.load and live.phase come from r1, not the service
+                           (r1's load_progress input is non-empty - the stub answers the input
+                           verbatim - to pin that update(lead) copies the winner's load); summed
+                           queued and tok_s (only r1's rate is not None), merged queue; the prom
+                           conversation_totals merge (router.py 835-841)
+  20 router-queue-holds    router queue turns holds true and false for this model and another:
+                           model_queue on/off differ (router.py 811-813)
+  21 swap                  a swap under way: the swap key
+  22 startup               the registry present: the startup key
+  23 two-services          two services: prometheus "all" has both, the host families once
+  24 zero-edges            tok_s 0.0 and -0.0, a prom histogram with sum 0.0, an empty
+                           "finished", conversation_totals present
+  25 record-time-equals-row-started
+                           a record whose `time` equals its slot_table row's `started` float:
+                           the same float through both echoes
+  26 queue-waiter-other-model
+                           a router-queue waiter for ANOTHER model: with model_queue false it
+                           shows in EVERY model's live.queue (handler.py 542 / router.py
+                           811-813); with model_queue true only in its own
+  27 one-finished-request  idle after exactly one finished request (for TM13's llm-stats
+                           rows): one history record with fixed prompt_tokens, reused,
+                           output_tokens, prompt_ms, decode_tok_s, time; accounting
+                           totals/requests_done consistent with it (requests_done 1); the four
+                           prices distinct and non-zero, so cost_usd carries the output-token
+                           cost; now pinned
+  28 spill-and-conversation
+                           the INFO spill words (spill_experts/spill_total/spill_bytes, what
+                           spill_of pops, service.py 2670-2674) reach the engine block and the
+                           basalt_experts_spilled / basalt_experts_spilled_bytes lines
+                           (prometheus.py 227-236); the engine's conversation dict with the four
+                           keys prometheus.py 260-273 reads (parked/bytes/evictions/refused)
+                           reaches the four conversation-cache lines; a best block shaped like
+                           the one Service._note_best keeps (service.py 1272-1286) is non-empty
+
+No local paths and no pack bytes go into any output; the outputs carry only the case's own
+values.
+
+Regenerate, never edit by hand:
+    BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py
+
+Check the files on disk against a fresh generation (exit 1 and name each differing file, and
+each file the folder holds that generation would not write, by a path relative to the repo
+root, otherwise): the same command with `--check`.
+"""
+
+import argparse
+import copy
+import json
+import math
+import os
+import sys
+import threading
+import types
+from pathlib import Path
+from unittest import mock
+
+REFERENCE = "BASALT_REF"
+if not os.environ.get(REFERENCE):
+    sys.exit(
+        f"tools/metrics_fixtures.py needs the Python reference tree and {REFERENCE} is not set.\n"
+        "Point it at the basalt @ 0db0a4faa checkout (the one with .venv/bin/python) and run\n"
+        f"    {REFERENCE}/.venv/bin/python -I tools/metrics_fixtures.py"
+    )
+ROOT = Path(os.environ[REFERENCE])
+if not ROOT.is_dir():
+    sys.exit(f"{REFERENCE}={ROOT} is not a directory: it must name the Python reference tree")
+sys.path.insert(0, str(ROOT))
+
+from serve.service import Service  # noqa: E402
+from serve.router import Router  # noqa: E402
+from serve.prometheus import render_prometheus, wants_prometheus  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+OUT = REPO_ROOT / "crates/flowtilla-server/tests/data/metrics_tm10"
+
+NOW = 1765411200.0          # the patched time.time every case pins
+STARTED_AT = 1765324800.0   # the accounting's started_at, one day before NOW
+
+
+# ------------------------------------------------------------------------------------------------ the stubs
+
+class _Prom:
+    """The accounting's prom: `.snapshot()` answers the input's PromStats.snapshot() value."""
+
+    def __init__(self, snap):
+        self._snap = snap
+
+    def snapshot(self):
+        return copy.deepcopy(self._snap)
+
+
+class _Accounting:
+    """The accounting object Service.metrics and Service.prom_snapshot read (service.py 1198-1209, 1256)."""
+
+    def __init__(self, a, prom):
+        self.started_at = a["started_at"]
+        self.requests_done = a["requests_done"]
+        self.totals = dict(a["totals"])
+        self.cost_input_per_million = a["cost_input_per_million"]
+        self.cost_output_per_million = a["cost_output_per_million"]
+        self.cost_cache_write_per_million = a["cost_cache_write_per_million"]
+        self.cost_cache_hit_per_million = a["cost_cache_hit_per_million"]
+        self.prom = _Prom(prom)
+
+
+class _Engine:
+    """The engine object: the attributes Service.metrics reads, `console` always None."""
+
+    def __init__(self, e, asleep):
+        self.max_context = e["max_context"]
+        self.known_ctx = e["known_ctx"]
+        self.info = dict(e["info"])
+        self.prefill_tok_s_mean = e["prefill_tok_s_mean"]
+        self.conversation = dict(e["conversation"])
+        self.conversation_totals = e["conversation_totals"]
+        self.asleep = asleep
+        self.console = None
+
+
+class _Telemetry:
+    """The telemetry object: `.snapshot()` answers the input's {now, history, static}."""
+
+    def __init__(self, snap):
+        self._snap = snap
+
+    def snapshot(self):
+        return copy.deepcopy(self._snap)
+
+
+class _ServiceStub:
+    """A plain object with the attributes and methods the real Service.metrics/prom_snapshot
+    touch; never a Service subclass."""
+
+    def __init__(self, inp):
+        inp = copy.deepcopy(inp)
+        self.model = inp["model"]
+        self.status = dict(inp["status"])
+        self.live_reqs = {i: (dict(st), None) for i, st in enumerate(inp["live_reqs"])}
+        self.history = list(inp["history"])
+        self.accounting = _Accounting(inp["accounting"], inp["prom"])
+        self.loading = inp["loading"]
+        self.engine = _Engine(inp["engine"], inp["asleep"])
+        self.gpu_index = inp["gpu_index"]
+        self.best = {k: dict(v) for k, v in inp["best"].items()}
+        self._best_gen = 0
+        self.status_lock = threading.Lock()
+        self._slot_stats = dict(inp["slot_stats"])
+        self._slot_table = (list(inp["slot_table"][0]), list(inp["slot_table"][1]))
+        self._load_progress = inp["load_progress"]
+        self._tok_value = inp["tok_s"]
+        self._loaded = inp["loaded"]
+        if inp["telemetry"] is not None:
+            self.telemetry = _Telemetry(inp["telemetry"])
+        # the real functions, bound onto the stub (imported, never copied)
+        self.metrics = types.MethodType(Service.metrics, self)
+        self.prom_snapshot = types.MethodType(Service.prom_snapshot, self)
+        self._drop_stale_best = types.MethodType(Service._drop_stale_best, self)
+
+    def loaded(self):
+        return self._loaded
+
+    def slot_stats(self):
+        return copy.deepcopy(self._slot_stats)
+
+    def slot_table(self):
+        return (copy.deepcopy(self._slot_table[0]), copy.deepcopy(self._slot_table[1]))
+
+    def load_progress(self):
+        return copy.deepcopy(self._load_progress)
+
+    def _tok_s(self):
+        return self._tok_value
+
+
+class _RegistryStub:
+    """The registry: `.status()` answers the input's startup value (startup.py 105-110)."""
+
+    def __init__(self, status):
+        self._status = status
+
+    def status(self):
+        return copy.deepcopy(self._status)
+
+
+class _RouterStub:
+    """A plain object with what Router.metrics/prom_snapshot touch (router.py 793-842)."""
+
+    def __init__(self, pools, queue, registry, models, swap):
+        self.cv = threading.Condition()
+        self.pools = pools
+        self.queue = queue
+        self.registry = registry
+        self._models = models
+        self._swap = swap
+
+    def models(self):
+        return copy.deepcopy(self._models)
+
+    def swap_status(self):
+        return copy.deepcopy(self._swap)
+
+
+def build_service(inp):
+    """One service stub from one service input (the module docstring lists the keys)."""
+    return _ServiceStub(inp)
+
+
+def build_router(inp, services):
+    """A stub router for the whole case input plus the built stubs of the `services` entries."""
+    r = copy.deepcopy(inp["router"])
+    by_model = {s.model: s for s in services}
+    replica_stubs = [build_service(rep) for rep in r["replicas"]]
+    rep_by_model = {s.model: s for s in replica_stubs}
+    pools = {}
+    for lead_model, rep_models in r["pools"].items():
+        lead = by_model.get(lead_model)
+        if lead is None:
+            sys.exit(f"metrics_fixtures: pools names {lead_model!r}, which is not one of the services")
+        reps = []
+        for m in rep_models:
+            rep = rep_by_model.get(m)
+            if rep is None:
+                sys.exit(f"metrics_fixtures: pools names replica {m!r}, which is not one of the replicas")
+            reps.append(rep)
+        pools[lead] = [lead, *reps]
+    turns = []
+    for t in r["queue"]:
+        svc = by_model.get(t["model"]) or rep_by_model.get(t["model"])
+        if svc is None:
+            sys.exit(f"metrics_fixtures: the queue names {t['model']!r}, which is neither a service nor a replica")
+        turns.append(types.SimpleNamespace(svc=svc, at=t["at"], holds=t["holds"]))
+    registry = _RegistryStub(r["startup"]) if "startup" in r else None
+    return _RouterStub(pools, turns, registry, r["models"], r["swap"])
+
+
+def _router_call(inp, model, kwargs):
+    """Router.metrics on freshly rebuilt stubs (the calls must not leak into each other)."""
+    svcs = [build_service(s) for s in inp["services"]]
+    router = build_router(inp, svcs)
+    by_model = {s.model: s for s in svcs}
+    return Router.metrics(router, by_model[model], **kwargs)
+
+
+def _render_entries(inp, model):
+    """render_prometheus over the handler's /metrics entries (handler.py 527-530), freshly built."""
+    svcs = [build_service(s) for s in inp["services"]]
+    router = build_router(inp, svcs)
+    by_model = {s.model: s for s in svcs}
+    picked = svcs if model is None else [by_model[model]]
+    entries = [(Router.metrics(router, s, model_queue=True), Router.prom_snapshot(router, s)) for s in picked]
+    return render_prometheus(entries)
+
+
+def run_case(inp):
+    """The expected dict for one case input: metrics, metrics_slots, metrics_queue, prometheus.
+
+    Pure: the input is never mutated (the stubs copy what they take) and time.time is patched
+    inside to the case's `now`.
+    """
+    expected = {"metrics": {}, "metrics_slots": {}, "metrics_queue": {}, "prometheus": {}}
+    with mock.patch("serve.service.time.time", return_value=inp["now"]), \
+            mock.patch("serve.router.time.time", return_value=inp["now"]):
+        for s_inp in inp["services"]:
+            model = s_inp["model"]
+            expected["metrics"][model] = _router_call(inp, model, {})
+            expected["metrics_slots"][model] = _router_call(inp, model, {"include_slots": True})
+            expected["metrics_queue"][model] = _router_call(inp, model, {"model_queue": True})
+        expected["prometheus"]["all"] = _render_entries(inp, None)
+        for s_inp in inp["services"]:
+            expected["prometheus"][s_inp["model"]] = _render_entries(inp, s_inp["model"])
+    return expected
+
+
+# ------------------------------------------------------------------------------------------------ the inputs
+
+def _record(i):
+    """One finished-request record, the keys and the order of service.py 2325-2336."""
+    return {
+        "id": f"r_{i:04d}",
+        "path": "/v1/chat/completions",
+        "slot": (i - 1) % 2,
+        "time": round(NOW - (400.0 - 50.0 * i), 1),
+        "duration_s": round(38.0 + 3.5 * i, 1),
+        "finish": "stop",
+        "prompt_tokens": 512 + 64 * i,
+        "reused": 128 * i,
+        "output_tokens": 256 + 32 * i,
+        "prompt_ms": round(400.0 + 25.5 * i, 1),
+        "decode_tok_s": round(28.0 + 1.5 * i, 1),
+        "hit_rate": round(128 * i / (512 + 64 * i), 3),
+        "pcie_share": None,
+        "ssd_share": None,
+        "drafts_offered": None,
+        "drafts_accepted": None,
+        "ttft_s": round(0.42 + 0.03 * i, 2),
+        "draft_len": None,
+    }
+
+
+def _sum_totals(recs):
+    """The accounting totals of a list of records (the keys service.py 1206 sums)."""
+    return {
+        "prompt": sum(r["prompt_tokens"] for r in recs),
+        "reused": sum(r["reused"] for r in recs),
+        "written": sum(r["output_tokens"] for r in recs),
+        "prompt_ms": round(sum(r["prompt_ms"] for r in recs), 1),
+        "decode_ms": round(sum(r["output_tokens"] / r["decode_tok_s"] * 1000.0 for r in recs), 1),
+    }
+
+
+def _idle_row(i):
+    """An idle slot_table row, the keys and the order of service.py 1148-1155 (console None)."""
+    return {
+        "id": i, "n_ctx": 32768, "is_processing": False, "state": "idle", "api": None, "model": None,
+        "tok_s": 0.0, "generated": 0, "max_tokens": None, "prompt_tokens": 0, "prefill_done": 0,
+        "reused": None, "ttft_s": None, "draft_len": None, "ctx_used": 0, "drafts_offered": None,
+        "drafts_accepted": None, "started": None, "path": None, "prompt_ms": None,
+        "accept_pos": None, "accept_hist": None, "hit": None,
+    }
+
+
+def _decoding_row(tok_s, generated, started, ttft_s, prompt_tokens, reused, prompt_ms):
+    """A decoding slot_table row (service.py 1166-1175), started the record's time."""
+    return {
+        "id": 0, "n_ctx": 32768, "is_processing": True, "state": "decoding", "api": "chat",
+        "model": "model-a", "tok_s": tok_s, "generated": generated, "max_tokens": 256,
+        "prompt_tokens": prompt_tokens, "prefill_done": prompt_tokens, "reused": reused,
+        "ttft_s": ttft_s, "draft_len": None, "ctx_used": prompt_tokens + generated,
+        "drafts_offered": None, "drafts_accepted": None, "started": started,
+        "path": "/v1/chat/completions", "prompt_ms": prompt_ms,
+        "accept_pos": None, "accept_hist": None, "hit": None,
+    }
+
+
+_TTFT_BUCKETS = [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0]
+_E2E_BUCKETS = [0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0]
+_TPOT_BUCKETS = [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0]
+
+
+def _base_prom():
+    """A PromStats.snapshot() value (prometheus.py 68-76): observations 0.05/0.3/1.5 s ttft,
+    2.0/30.0 s e2e, 0.02/0.05 s tpot, three finished stops."""
+    return {
+        "ttft": (_TTFT_BUCKETS, [0, 0, 1, 1, 1, 2, 2, 3, 3, 3, 3, 3, 3], 1.85, 3),
+        "e2e": (_E2E_BUCKETS, [0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 2], 32.0, 2),
+        "tpot": (_TPOT_BUCKETS, [0, 0, 0, 1, 2, 2, 2, 2, 2, 2], 0.07, 2),
+        "finished": {"stop": 3},
+        "drafts_offered": 0,
+        "drafts_accepted": 0,
+    }
+
+
+def _base_telemetry():
+    """One GPU, three samples: the snapshot() shape of util/telemetry.py 373-383 (now without
+    the SERIES keys, with disk_read_mb and disk_hist; the history with the four keys; the
+    static from __init__ 285-296)."""
+    return {
+        "now": {
+            "gpus": [{"index": 0, "util": 42.0, "mem_used": 12000000000, "mem_total": 24000000000,
+                      "temp": 55.0, "power": 120.0, "power_limit": 200.0, "pcie_gen": 4,
+                      "pcie_gen_max": 4, "pcie_width": 16, "pcie_rx_mb": 0.0, "pcie_tx_mb": 0.0,
+                      "sm_clock": 1500, "mem_clock": 5000, "throttle": 0}],
+            "cpu": 12.5,
+            "ram_used": 8000000000,
+            "ram_total": 32000000000,
+            "cpu_cores": [12.0, 10.5, 8.0, 9.5, 11.0, 7.5, 13.0, 10.0],
+            "ram_cached": 2000000000,
+            "disk_read_mb": 0.0,
+            "disk_hist": [0.0, 0.0, 0.0],
+        },
+        "history": {
+            "tok_s": [12.0, 13.0, 14.0],
+            "prefill_tok_s_mean": [1500.0, 1500.0, 1500.0],
+            "slot_tok_s": [[12.0], [13.0], [14.0]],
+            "gpus": [{"index": 0, "util": [40.0, 41.0, 42.0], "power": [118.0, 119.0, 120.0],
+                      "temp": [54.0, 54.5, 55.0]}],
+        },
+        "static": {
+            "gpus": [{"index": 0, "name": "Test GPU", "bus": "0000:01:00.0"}],
+            "cpu_name": "Test CPU",
+            "cores": 8,
+            "threads": 16,
+            "driver": "550.54.15",
+            "cuda": "12.4",
+        },
+    }
+
+
+def _model_row(s):
+    """A Router.models() row: Service.model_entry (service.py 114-124) over this service input's
+    loading/loaded/asleep/max_context - the row must agree with the case's service state."""
+    value = "loading" if s["loading"] else "loaded" if s["loaded"] else "unloaded"
+    return {
+        "id": s["model"], "object": "model", "created": int(STARTED_AT), "owned_by": "basalt",
+        "status": {"value": value},
+        "asleep": s["asleep"] is True,
+        "meta": {"n_ctx": s["engine"]["max_context"]},
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+    }
+
+
+def base():
+    """The shared base input: model-a idle, three finished requests, one GPU, no pool, no
+    queue, no swap, no registry."""
+    recs = [_record(i) for i in (1, 2, 3)]
+    svc = {
+        "model": "model-a",
+        "status": {"busy": False, "queued": 0},
+        "live_reqs": [],
+        "history": recs,
+        "accounting": {
+            "started_at": STARTED_AT,
+            "requests_done": 3,
+            "totals": _sum_totals(recs),
+            "cost_input_per_million": 2.5,
+            "cost_output_per_million": 0.0,
+            "cost_cache_write_per_million": None,
+            "cost_cache_hit_per_million": None,
+        },
+        "loading": False,
+        "loaded": True,
+        "asleep": False,
+        "slot_stats": {"total": 2, "active": 0, "queue_depth": 0},
+        "slot_table": [[_idle_row(0), _idle_row(1)], []],
+        "load_progress": None,
+        "tok_s": 0.0,
+        "engine": {
+            "max_context": 32768,
+            "known_ctx": 0,
+            "info": {"ram_experts_mib": 2048},
+            "prefill_tok_s_mean": 1500.25,
+            "conversation": {},
+            "conversation_totals": None,
+        },
+        "telemetry": _base_telemetry(),
+        "best": {},
+        "prom": _base_prom(),
+        "gpu_index": 0,
+    }
+    return {
+        "now": NOW,
+        "services": [svc],
+        "router": {
+            "pools": {},
+            "replicas": [],
+            "queue": [],
+            "models": [_model_row(svc)],
+            "swap": None,
+        },
+    }
+
+
+def _second_service(inp, model, gpu):
+    """The base service retargeted to another model, appended to `services` and `models`."""
+    b = copy.deepcopy(inp["services"][0])
+    b["model"] = model
+    b["gpu_index"] = gpu
+    inp["services"].append(b)
+    inp["router"]["models"].append(_model_row(b))
+
+
+# ------------------------------------------------------------------------------------------------ the cases
+
+def case_01():
+    return copy.deepcopy(base())
+
+
+def case_02():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["loading"] = True
+    s["load_progress"] = {"kind": "weights", "percent": 42.5, "gib": 8.2}
+    inp["router"]["models"][0] = _model_row(s)
+    return inp
+
+
+def case_03():
+    inp = copy.deepcopy(base())
+    inp["services"][0]["status"] = {"busy": True, "started": NOW - 12.5, "prompt_tokens": 512,
+                                    "generated": 0, "queued": 0, "phase": "reading the prompt"}
+    return inp
+
+
+def case_04():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["status"] = {"busy": True, "started": NOW - 30.0, "prompt_tokens": 512, "generated": 256,
+                   "first_token": NOW - 28.0, "queued": 0, "phase": "answering"}
+    s["tok_s"] = 25.6
+    return inp
+
+
+def case_05():
+    inp = copy.deepcopy(base())
+    inp["services"][0]["asleep"] = True
+    inp["router"]["models"][0] = _model_row(inp["services"][0])
+    return inp
+
+
+def case_06():
+    inp = copy.deepcopy(base())
+    inp["services"][0]["loaded"] = False
+    inp["router"]["models"][0] = _model_row(inp["services"][0])
+    return inp
+
+
+def case_07():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["status"] = {"busy": True, "queued": 2}
+    s["live_reqs"] = [
+        {"busy": True, "started": NOW - 40.0, "prompt_tokens": 1024, "generated": 128,
+         "first_token": NOW - 38.0, "queued": 0, "phase": "answering"},
+        {"busy": True, "started": NOW - 5.0, "prompt_tokens": 256, "generated": 0,
+         "queued": 0, "phase": "reading the prompt"},
+    ]
+    s["tok_s"] = 31.4
+    s["slot_stats"] = {"total": 2, "active": 2, "queue_depth": 0}
+    return inp
+
+
+def case_08():
+    inp = copy.deepcopy(base())
+    inp["services"][0]["history"] = []
+    return inp
+
+
+def case_09():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    recs = [_record(i) for i in range(1, 6)]
+    s["history"] = recs
+    s["accounting"]["requests_done"] = 5
+    s["accounting"]["totals"] = _sum_totals(recs)
+    return inp
+
+
+def case_10():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    recs = [_record(i) for i in range(1, 21)]
+    s["history"] = recs
+    s["accounting"]["requests_done"] = 20
+    s["accounting"]["totals"] = _sum_totals(recs)
+    return inp
+
+
+def case_11():
+    inp = copy.deepcopy(base())
+    a = inp["services"][0]["accounting"]
+    a["cost_input_per_million"] = 2.5
+    a["cost_output_per_million"] = 10.0
+    a["cost_cache_write_per_million"] = 3.125
+    a["cost_cache_hit_per_million"] = 0.3125
+    return inp
+
+
+def case_12():
+    inp = copy.deepcopy(base())
+    a = inp["services"][0]["accounting"]
+    a["cost_input_per_million"] = 0.0
+    a["cost_output_per_million"] = 0.0
+    a["cost_cache_write_per_million"] = None
+    a["cost_cache_hit_per_million"] = None
+    return inp
+
+
+def case_13():
+    inp = copy.deepcopy(base())
+    # slot_cards is an injected extra key: Python @ 0db0a4faa never produces it (it appears in
+    # no file of that tree). The case pins only that **info (service.py 1237) carries an
+    # engine-reported extra key into the engine block; it does NOT mean Flowtilla must emit it.
+    inp["services"][0]["engine"]["info"] = {"spill_total": 512, "slot_cards": {"0": 8, "1": 8}}
+    return inp
+
+
+def case_14():
+    inp = copy.deepcopy(base())
+    inp["services"][0]["engine"]["info"] = {"spill_total": "512"}
+    return inp
+
+
+def case_15():
+    inp = copy.deepcopy(base())
+    inp["services"][0]["engine"]["info"] = {}
+    return inp
+
+
+def case_16():
+    inp = copy.deepcopy(base())
+    inp["services"][0]["telemetry"] = None
+    return inp
+
+
+def case_17():
+    inp = copy.deepcopy(base())
+    inp["services"][0]["telemetry"] = {
+        "now": {
+            "gpus": [],
+            "cpu": 8.0,
+            "ram_used": 5000000000,
+            "ram_total": 32000000000,
+            "cpu_cores": None,
+            "ram_cached": 1000000000,
+            "disk_read_mb": None,
+            "disk_hist": [None],
+        },
+        "history": {"tok_s": [], "prefill_tok_s_mean": [], "slot_tok_s": [], "gpus": []},
+        "static": {"gpus": [], "cpu_name": "Test CPU", "cores": 8, "threads": 16,
+                   "driver": None, "cuda": None},
+    }
+    return inp
+
+
+def case_18():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["engine"]["info"] = {
+        "ram_experts_mib": 2048,
+        "cards": "0:1:0.0/8/12.5/2048/4096;0:2:0.0/8/12.0/2048/4096",
+        "cpu_l3": "0-7,16-23;8-15,24-31",
+    }
+    s["telemetry"] = {
+        "now": {
+            "gpus": [
+                {"index": 0, "util": 42.0, "mem_used": 12000000000, "mem_total": 24000000000,
+                 "temp": 55.0, "power": 120.0, "power_limit": 200.0, "pcie_gen": 4,
+                 "pcie_gen_max": 4, "pcie_width": 16, "pcie_rx_mb": 0.0, "pcie_tx_mb": 0.0,
+                 "sm_clock": 1500, "mem_clock": 5000, "throttle": 0},
+                {"index": 1, "util": 38.0, "mem_used": 11000000000, "mem_total": 24000000000,
+                 "temp": 53.0, "power": 115.0, "power_limit": 200.0, "pcie_gen": 4,
+                 "pcie_gen_max": 4, "pcie_width": 16, "pcie_rx_mb": 0.0, "pcie_tx_mb": 0.0,
+                 "sm_clock": 1500, "mem_clock": 5000, "throttle": 0},
+            ],
+            "cpu": 20.0,
+            "ram_used": 9000000000,
+            "ram_total": 32000000000,
+            "cpu_cores": [float(i) for i in range(32)],
+            "ram_cached": 3000000000,
+            "disk_read_mb": 1.5,
+            "disk_hist": [0.0] * 60,
+        },
+        "history": {
+            "tok_s": [round(10.0 + 0.5 * i, 1) for i in range(60)],
+            "prefill_tok_s_mean": [1500.0] * 60,
+            "slot_tok_s": [[round(10.0 + 0.5 * i, 1), round(5.0 + 0.25 * i, 1)] for i in range(60)],
+            "gpus": [
+                {"index": 0, "util": [42.0] * 60, "power": [120.0] * 60, "temp": [55.0] * 60},
+                {"index": 1, "util": [38.0] * 60, "power": [115.0] * 60, "temp": [53.0] * 60},
+            ],
+        },
+        "static": {
+            "gpus": [{"index": 0, "name": "Test GPU A", "bus": "0000:01:00.0"},
+                     {"index": 1, "name": "Test GPU B", "bus": "0000:02:00.0"}],
+            "cpu_name": "Test CPU",
+            "cores": 16,
+            "threads": 32,
+            "driver": "550.54.15",
+            "cuda": "12.4",
+        },
+    }
+    return inp
+
+
+def case_19():
+    inp = copy.deepcopy(base())
+    # the pooled service stays idle, so the min() lead (router.py 804) is a replica and the
+    # merge visibly replaces the service's own live block: r1's load_progress input is
+    # non-empty (the stub answers the input verbatim) to pin that update(lead) copies the
+    # winner's load too - the real state machine never combines a load with generation
+    lead = inp["services"][0]
+    lead["engine"]["conversation_totals"] = {"restores": 2, "restored_tokens": 1024, "restored_ms": 50.0}
+    r1 = copy.deepcopy(base()["services"][0])
+    r1["model"] = "model-a-r1"
+    r1["gpu_index"] = 1
+    r1["status"] = {"busy": True, "started": NOW - 20.0, "prompt_tokens": 768, "generated": 64,
+                    "first_token": NOW - 18.0, "queued": 0, "phase": "answering"}
+    r1["tok_s"] = 4.7
+    r1["slot_stats"] = {"total": 2, "active": 1, "queue_depth": 0}
+    r1["load_progress"] = {"kind": "wake"}
+    r1["slot_table"] = [[_decoding_row(4.7, 64, NOW - 20.0, 1.8, 768, 256, 431.0), _idle_row(1)], []]
+    r1["engine"]["conversation_totals"] = {"restores": 1, "restored_tokens": 512, "restored_ms": 25.0}
+    r2 = copy.deepcopy(base()["services"][0])
+    r2["model"] = "model-a-r2"
+    r2["gpu_index"] = 2
+    r2["status"] = {"busy": True, "started": NOW - 8.0, "prompt_tokens": 256, "generated": 0,
+                    "queued": 0, "phase": "reading the prompt"}
+    r2["tok_s"] = 0.0
+    r2["slot_stats"] = {"total": 2, "active": 1, "queue_depth": 2}
+    r2["slot_table"] = [[_idle_row(0), _idle_row(1)],
+                        [{"api": "chat", "model": "model-a-r2", "prompt_tokens": 200, "waited_s": 6.0},
+                         {"api": "chat", "model": "model-a-r2", "prompt_tokens": 350, "waited_s": 3.0}]]
+    inp["router"]["pools"] = {"model-a": ["model-a-r1", "model-a-r2"]}
+    inp["router"]["replicas"] = [r1, r2]
+    return inp
+
+
+def case_20():
+    inp = copy.deepcopy(base())
+    _second_service(inp, "model-b", 1)
+    inp["router"]["queue"] = [
+        {"model": "model-a", "at": NOW - 30.0, "holds": True},
+        {"model": "model-a", "at": NOW - 20.0, "holds": False},
+        {"model": "model-b", "at": NOW - 10.0, "holds": True},
+    ]
+    return inp
+
+
+def case_21():
+    inp = copy.deepcopy(base())
+    inp["router"]["swap"] = {"from": "model-a", "to": "model-b", "phase": "loading",
+                             "elapsed_s": 3.2, "waiting": 0}
+    return inp
+
+
+def case_22():
+    inp = copy.deepcopy(base())
+    inp["router"]["startup"] = {"state": "starting", "total": 2, "checked": 1, "failed": []}
+    return inp
+
+
+def case_23():
+    inp = copy.deepcopy(base())
+    _second_service(inp, "model-b", 1)
+    return inp
+
+
+def case_24():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["status"] = {"busy": True, "started": NOW - 15.0, "prompt_tokens": 512, "generated": 64,
+                   "first_token": NOW - 14.0, "queued": 0, "phase": "answering"}
+    s["tok_s"] = -0.0
+    s["engine"]["prefill_tok_s_mean"] = 0.0
+    s["prom"] = {
+        "ttft": (_TTFT_BUCKETS, [0] * 13, 0.0, 0),
+        "e2e": (_E2E_BUCKETS, [0] * 12, 0.0, 0),
+        "tpot": (_TPOT_BUCKETS, [0] * 10, 0.0, 0),
+        "finished": {},
+        "drafts_offered": 0,
+        "drafts_accepted": 0,
+    }
+    s["engine"]["conversation_totals"] = {"restores": 2, "restored_tokens": 1024, "restored_ms": 51.5}
+    return inp
+
+
+def case_25():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    t = NOW - 30.0
+    s["status"] = {"busy": True, "started": t, "prompt_tokens": 576, "generated": 64,
+                   "first_token": t + 1.5, "queued": 0, "phase": "answering"}
+    s["tok_s"] = 28.4
+    s["slot_table"] = [[_decoding_row(28.4, 64, t, 1.5, 576, 128, 425.5), _idle_row(1)], []]
+    s["history"] = [{
+        "id": "r_0004", "path": "/v1/chat/completions", "slot": 0, "time": t,
+        "duration_s": 36.0, "finish": "stop", "prompt_tokens": 576, "reused": 128,
+        "output_tokens": 64, "prompt_ms": 425.5, "decode_tok_s": 28.4, "hit_rate": 0.222,
+        "pcie_share": None, "ssd_share": None, "drafts_offered": None, "drafts_accepted": None,
+        "ttft_s": 1.5, "draft_len": None,
+    }]
+    return inp
+
+
+def case_26():
+    inp = copy.deepcopy(base())
+    _second_service(inp, "model-b", 1)
+    inp["router"]["queue"] = [{"model": "model-b", "at": NOW - 15.0, "holds": True}]
+    return inp
+
+
+def case_27():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    rec = _record(1)
+    s["history"] = [rec]
+    s["accounting"]["requests_done"] = 1
+    s["accounting"]["totals"] = _sum_totals([rec])
+    a = s["accounting"]
+    a["cost_input_per_million"] = 2.5
+    a["cost_output_per_million"] = 10.0
+    a["cost_cache_write_per_million"] = 3.125
+    a["cost_cache_hit_per_million"] = 0.3125
+    return inp
+
+
+def case_28():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    # the three INFO words spill_of pops (service.py 2670-2674); an int spill_experts above 0
+    # makes the spill block and the two basalt_experts_spilled* lines (prometheus.py 227-236)
+    s["engine"]["info"] = {"ram_experts_mib": 2048, "spill_experts": 12, "spill_total": 512,
+                           "spill_bytes": 3221225472}
+    # the engine's conversation dict: the four keys prometheus.py 260-273 reads
+    s["engine"]["conversation"] = {"parked": 2, "bytes": 1073741824, "evictions": 1, "refused": 3}
+    # the best block Service._note_best (service.py 1272-1286) keeps from the base history:
+    # r_0003 is the fastest decode (352 output tokens >= BEST_MIN_OUT 256); no read reaches
+    # BEST_MIN_READ 4096, so there is no prefill entry
+    r3 = _record(3)
+    s["best"] = {"decode": {"tok_s": r3["decode_tok_s"], "id": r3["id"], "time": r3["time"],
+                            "output_tokens": r3["output_tokens"]}}
+    return inp
+
+
+# ------------------------------------------------------------------------------------------------ the summaries
+
+def _state(exp, model="model-a", key="metrics"):
+    return exp[key][model]["live"]["state"]
+
+
+def _costs(exp, model="model-a"):
+    t = exp["metrics"][model]["totals"]
+    return (f"cost_input_per_million={t['cost_input_per_million']}, "
+            f"cost_output_per_million={t['cost_output_per_million']}, "
+            f"cost_cache_write_per_million={t['cost_cache_write_per_million']}, "
+            f"cost_cache_hit_per_million={t['cost_cache_hit_per_million']}, "
+            f"cost_usd={t['cost_usd']}")
+
+
+def _summarize(nn, inp, exp):
+    m = exp["metrics"]["model-a"]
+    live = m["live"]
+    if nn == "01":
+        return f"state={live['state']}"
+    if nn == "02":
+        return f"state={live['state']}, load={live['load']}"
+    if nn == "03":
+        return f"state={live['state']}, elapsed_s={live['elapsed_s']}, phase={live['phase']}"
+    if nn == "04":
+        return f"state={live['state']}, tok_s={live['tok_s']}, elapsed_s={live['elapsed_s']}"
+    if nn == "05":
+        return f"state={live['state']}"
+    if nn == "06":
+        return f"state={live['state']}, metrics_slots slots={exp['metrics_slots']['model-a']['slots']}"
+    if nn == "07":
+        return (f"state={live['state']} (one decoding, the newest still reading): "
+                f"prompt_tokens={live['prompt_tokens']}, elapsed_s={live['elapsed_s']}, "
+                f"tok_s={live['tok_s']}")
+    if nn in ("08", "09", "10"):
+        reqs = m["requests"]
+        first = reqs[0]["id"] if reqs else None
+        return f"requests length {len(reqs)}" + (f", newest first: {first}" if reqs else "")
+    if nn in ("11", "12"):
+        return _costs(exp)
+    if nn == "13":
+        e = m["engine"]
+        return (f"engine slot_cards={e['slot_cards']} passed through **info; expert_total={e['expert_total']}; "
+                f"spill={e['spill']}; spill_total popped from the block")
+    if nn == "14":
+        e = m["engine"]
+        return f"expert_total={e['expert_total']} (spill_total '512' is not an int); spill={e['spill']}"
+    if nn == "15":
+        return f"engine block keys {list(m['engine'])} (info {{}})"
+    if nn == "16":
+        return (f"hardware={m['hardware']}, hardware_static={m['hardware_static']}, "
+                f"history={m['history']} (no telemetry attribute)")
+    if nn == "17":
+        return (f"hardware gpus={m['hardware']['gpus']}, ram_parts={m['hardware']['ram_parts']}, "
+                f"history={m['history']}")
+    if nn == "18":
+        hw = m["hardware"]
+        return (f"hardware gpus={[g['expert_slots'] for g in hw['gpus']]}, "
+                f"cpu_ccd={hw['cpu_ccd']}, ram_parts={hw['ram_parts']}, "
+                f"history tok_s length {len(m['history']['tok_s'])}")
+    if nn == "19":
+        own = inp["services"][0]["slot_stats"]
+        return (f"lead idle, r1 generating, r2 reading: live.state={live['state']!r} (r1's), "
+                f"live.slots={live['slots']} (r1's, the service's own is {own}), "
+                f"live.load={live['load']!r}, live.phase={live['phase']!r}, "
+                f"live.queued={live['queued']}, live.tok_s={live['tok_s']}, "
+                f"live.queue {len(live['queue'])} rows")
+    if nn == "20":
+        q = exp["metrics_queue"]["model-a"]["live"]["queue"]
+        off = m["live"]["queue"]
+        return (f"queue off: model-a {len(off)} waiters, model-b {len(exp['metrics']['model-b']['live']['queue'])}; "
+                f"on: model-a {len(q)} (its own only)")
+    if nn == "21":
+        return f"swap={m['swap']}"
+    if nn == "22":
+        return f"startup={m['startup']}"
+    if nn == "23":
+        text = exp["prometheus"]["all"]
+        samples = sum(1 for line in text.splitlines() if line.startswith("basalt_ram_used_bytes "))
+        return (f"prometheus all: model-a x{text.count('model_name=\"model-a\"')}, "
+                f"model-b x{text.count('model_name=\"model-b\"')}, "
+                f"basalt_ram_used_bytes x{samples}")
+    if nn == "24":
+        return (f"live.tok_s={live['tok_s']!r} (json keeps -0.0; prometheus '0'), "
+                f"prefill_tok_s_mean={live['prefill_tok_s_mean']}, finished empty, "
+                f"conversation_totals in prom: "
+                f"{'basalt_conversation_cache_restores_total' in exp['prometheus']['all']}")
+    if nn == "25":
+        row = exp["metrics_slots"]["model-a"]["slots"][0]
+        return f"requests[0].time={m['requests'][0]['time']} == slots[0].started={row['started']}"
+    if nn == "26":
+        a = m["live"]["queue"]
+        b = exp["metrics"]["model-b"]["live"]["queue"]
+        qa = exp["metrics_queue"]["model-a"]["live"]["queue"]
+        qb = exp["metrics_queue"]["model-b"]["live"]["queue"]
+        return (f"off: model-a queue {len(a)}, model-b queue {len(b)} (the waiter in every model); "
+                f"on: model-a {len(qa)}, model-b {len(qb)} (its own only)")
+    if nn == "27":
+        t = m["totals"]
+        return (f"requests length {len(m['requests'])}, requests_done={t['requests']}, "
+                f"totals prompt={t['prompt']}, reused={t['reused']}, written={t['written']}, "
+                f"prompt_ms={t['prompt_ms']}, decode_ms={t['decode_ms']}; {_costs(exp)}")
+    if nn == "28":
+        text = exp["prometheus"]["all"]
+        fams = ("basalt_experts_spilled{", "basalt_experts_spilled_bytes{",
+                "basalt_conversation_cache_parked{", "basalt_conversation_cache_bytes{",
+                "basalt_conversation_cache_evictions_total{", "basalt_conversation_parking_refused_total{")
+        return (f"engine spill={m['engine']['spill']}, expert_total={m['engine']['expert_total']}, "
+                f"conversation={m['conversation']}, prometheus all: "
+                f"{sum(f in text for f in fams)}/{len(fams)} families "
+                f"({', '.join(f[:-1] for f in fams if f in text)}), best={m['best']}")
+    return ""
+
+
+# ------------------------------------------------------------------------------------------------ the json
+
+def _ptr(part):
+    return str(part).replace("~", "~0").replace("/", "~1")
+
+
+def _sanitize(obj, pointer, floats):
+    """The expected with every NaN/Inf float replaced by null; each one recorded as
+    [pointer into expected, "NaN"|"Infinity"|"-Infinity"]."""
+    if isinstance(obj, dict):
+        return {k: _sanitize(v, pointer + "/" + _ptr(k), floats) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize(v, pointer + "/" + _ptr(i), floats) for i, v in enumerate(obj)]
+    if isinstance(obj, float) and (math.isnan(obj) or math.isinf(obj)):
+        floats.append([pointer, "NaN" if math.isnan(obj) else ("Infinity" if obj > 0 else "-Infinity")])
+        return None
+    return obj
+
+
+def _render(obj) -> str:
+    return json.dumps(obj, indent=1, ensure_ascii=False, allow_nan=False) + "\n"
+
+
+# The two scrape headers a stock Prometheus sends, verbatim (as Prometheus sends them).
+# prometheus @ v2.53.0 scrape/scrape.go 707-717 acceptHeader; config/config.go 469-482
+# ScrapeProtocolsHeaders, DefaultScrapeProtocols
+PROMETHEUS_2X_ACCEPT = (
+    "application/openmetrics-text;version=1.0.0;q=0.5,"
+    "application/openmetrics-text;version=0.0.1;q=0.4,"
+    "text/plain;version=0.0.4;q=0.3,*/*;q=0.2"
+)
+# prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553
+# ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
+PROMETHEUS_3X_ACCEPT = (
+    "application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,"
+    "application/openmetrics-text;version=0.0.1;q=0.5,"
+    "text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,"
+    "text/plain;version=0.0.4;q=0.3,*/*;q=0.2"
+)
+
+ACCEPT_CASES = [
+    (None, None),
+    ("", None),
+    ("application/json", None),
+    ("text/plain", None),
+    ("application/openmetrics-text", None),
+    ("text/plain;q=0", None),
+    ("application/json;q=0.5,text/plain;q=0.5", None),
+    ("application/json;q=0.9,text/plain;q=0.5", None),
+    ("text/plain;q=0.5,application/json;q=0.9", None),
+    ("application/json;q=0.5,text/plain;q=0.9", None),
+    ("text/plain;q=abc", None),
+    ("*/*", None),
+    (None, "prometheus"),
+    (None, "prom"),
+    (None, "openmetrics"),
+    (None, "PROM"),
+    (None, "json"),
+    (None, ""),
+    (PROMETHEUS_2X_ACCEPT, None),
+    (PROMETHEUS_3X_ACCEPT, None),
+]
+
+
+def build_accept():
+    """accept.json's rows: the real wants_prometheus over every accept/format pair."""
+    return {"rows": [[accept, fmt, wants_prometheus(accept, fmt)] for accept, fmt in ACCEPT_CASES]}
+
+
+CASES = [
+    ("01", "idle", case_01),
+    ("02", "loading", case_02),
+    ("03", "reading", case_03),
+    ("04", "generating", case_04),
+    ("05", "asleep", case_05),
+    ("06", "unloaded", case_06),
+    ("07", "parallel-live-reqs", case_07),
+    ("08", "history-0", case_08),
+    ("09", "history-5", case_09),
+    ("10", "history-20", case_10),
+    ("11", "totals-all-prices", case_11),
+    ("12", "totals-no-prices", case_12),
+    ("13", "info-extra-key-passthrough", case_13),
+    ("14", "info-spill-total-not-int", case_14),
+    ("15", "no-info", case_15),
+    ("16", "telemetry-null", case_16),
+    ("17", "telemetry-no-gpus", case_17),
+    ("18", "telemetry-two-gpus-history", case_18),
+    ("19", "pool-two-replicas", case_19),
+    ("20", "router-queue-holds", case_20),
+    ("21", "swap", case_21),
+    ("22", "startup", case_22),
+    ("23", "two-services", case_23),
+    ("24", "zero-edges", case_24),
+    ("25", "record-time-equals-row-started", case_25),
+    ("26", "queue-waiter-other-model", case_26),
+    ("27", "one-finished-request", case_27),
+    ("28", "spill-and-conversation", case_28),
+]
+
+
+def build_files():
+    """Every output file as text: the 28 case files plus accept.json, in order."""
+    files = {}
+    for nn, slug, build in CASES:
+        name = f"{nn}-{slug}"
+        inp = build()
+        expected = run_case(inp)
+        floats = []
+        clean = _sanitize(expected, "", floats)
+        files[f"{name}.json"] = _render({"name": name, "input": inp, "expected": clean, "floats": floats})
+    files["accept.json"] = _render(build_accept())
+    return files
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Golden fixtures for the JSON/Prometheus /metrics assembly (TM10 corpus).")
+    ap.add_argument("--check", action="store_true",
+                    help="compare the files on disk against a fresh generation, write nothing")
+    args = ap.parse_args()
+
+    files = build_files()
+    for nn, slug, _ in CASES:
+        name = f"{nn}-{slug}"
+        case = json.loads(files[f"{name}.json"])
+        print(f"{name}: {_summarize(nn, case['input'], case['expected'])}")
+
+    if args.check:
+        bad = []
+        for rel, text in files.items():
+            path = OUT / rel
+            try:
+                got = path.read_text(encoding="utf-8")
+            except OSError:
+                got = None
+            if got != text:
+                bad.append((path, "differs"))
+        if OUT.is_dir():
+            for path in sorted(OUT.iterdir()):
+                if path.name not in files:
+                    bad.append((path, "unexpected"))
+        if bad:
+            for path, why in bad:
+                print(f"{why}: {path.relative_to(REPO_ROOT)}")
+            return 1
+        print(f"check ok: {len(files)} files match a fresh generation, nothing extra in the folder")
+        return 0
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    for rel, text in files.items():
+        (OUT / rel).write_text(text, encoding="utf-8")
+    print(f"wrote {len(files)} files into {OUT.name}/")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
