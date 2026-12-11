@@ -736,8 +736,8 @@ pub struct SlotTarget {
 /// last"). The record stays with its model across a swap's ends
 /// (`Routing::test_history_stays_with_its_model`): it names the turn the
 /// request ran on and the replica that served it, and the record's engine
-/// figures - the path, the tokens, the timings - are the Basalt adapter's
-/// (phase 2).
+/// figures - the path, the tokens, the timings - arrive in `summary`, the
+/// route's report of the finished request (`records::RequestSummary`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestRecord {
     /// The turn the request ran on (T1): never reused, so the record names it
@@ -748,6 +748,20 @@ pub struct RequestRecord {
     /// What the route reported when the request ended; `None` when it reported
     /// nothing. The router never reads it.
     pub summary: Option<RequestSummary>,
+}
+
+/// The history row `records::rows` reads: implemented here, where the record
+/// stands, so `records` stays the leaf it is (naming `core::types` from there
+/// would close a module cycle with this module's own reach into `records`,
+/// which `tests/cycles.rs` refuses).
+impl crate::records::HistoryRow for RequestRecord {
+    fn turn_no(&self) -> u64 {
+        self.turn.0
+    }
+
+    fn summary(&self) -> Option<&RequestSummary> {
+        self.summary.as_ref()
+    }
 }
 
 /// What a read-only view asks for (design.md §4.1, R2.9, R5).
