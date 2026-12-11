@@ -17,9 +17,10 @@
 //! `try_wait` answers an error.
 //!
 //! A tree that cannot be ended is a failure, never a quiet log: [`end_tree`]
-//! panics naming what is left (or the `/proc` read that failed), unless the
-//! test is already panicking - then it only logs, so the first failure stays
-//! the one reported and a second panic in a drop cannot abort the process.
+//! panics naming what is left (or the `/proc` read that failed). While the
+//! test is already panicking a second panic would abort anyway, so it names
+//! the leak on stderr and aborts itself: the test's own panic message is
+//! already printed by then, and a leak fails even a `should_panic` test.
 
 use std::collections::HashMap;
 use std::fs;
@@ -62,31 +63,67 @@ pub fn become_subreaper() {
     set_child_subreaper(Some(getpid())).expect("prctl(PR_SET_CHILD_SUBREAPER) sets this process as subreaper");
 }
 
-/// The parent pid of `pid` from `/proc/<pid>/stat` (the field after the
-/// state, behind the comm); `None` once the pid is gone.
+/// The parent pid of `pid` from `/proc/<pid>/stat`; `None` once the pid is
+/// gone or its stat cannot be read (a display and test helper: the tree
+/// walk itself reads through [`ppid_in`], which tells the two apart).
 #[must_use]
 pub fn ppid_of(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_comm = &stat[stat.rfind(')')? + 1..];
-    after_comm.split_whitespace().nth(1)?.parse().ok()
+    ppid_in(Path::new("/proc"), pid).ok().flatten()
+}
+
+/// The parent pid of `pid` from `<proc>/<pid>/stat` (the field after the
+/// state, behind the comm). `Ok(None)` only when the process has ended: the
+/// stat is gone (`NotFound`) or the kernel answers `ESRCH`. Any other read
+/// error is an error, never "ended" - reading it as ended would drop a live
+/// process from the tree and hide a leak (ds-tg1d-r7 MEDIUM 1).
+///
+/// # Errors
+///
+/// A read error other than `NotFound`/`ESRCH`, or a stat line that does not
+/// parse (`InvalidData`).
+pub fn ppid_in(proc: &Path, pid: u32) -> io::Result<Option<u32>> {
+    let stat = match fs::read_to_string(proc.join(pid.to_string()).join("stat")) {
+        Ok(stat) => stat,
+        Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc_esrch()) => {
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
+    stat.rfind(')')
+        .and_then(|end| stat[end + 1..].split_whitespace().nth(1))
+        .and_then(|field| field.parse().ok())
+        .map(Some)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the stat line of {pid} has no parent field: {stat:?}"),
+            )
+        })
+}
+
+/// `ESRCH`, the errno of a `/proc/<pid>` read racing the process's exit
+/// (rustix's own constant, so no libc dependency is added).
+fn libc_esrch() -> i32 {
+    rustix::io::Errno::SRCH.raw_os_error()
 }
 
 /// One snapshot of the process table under `proc` (`/proc` itself, or a
 /// path a test names): every listed pid and its parent. A `proc` that cannot
 /// be listed is an error, never an empty table - an empty table would read
 /// as "no process left" and hide a leaked tree (ds-tg1d-r6 LOW 3). A pid
-/// whose stat is gone by the time it is read has ended and is left out.
+/// that has ended by the time its stat is read is left out; any other stat
+/// read error is an error too ([`ppid_in`]).
 ///
 /// # Errors
 ///
-/// The `read_dir` error of `proc`.
+/// The `read_dir` error of `proc`, or a [`ppid_in`] error.
 pub fn parents_in(proc: &Path) -> io::Result<HashMap<u32, u32>> {
     let mut parent_of = HashMap::new();
     for entry in fs::read_dir(proc)? {
         let Ok(pid) = entry?.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
-        if let Some(ppid) = ppid_of(pid) {
+        if let Some(ppid) = ppid_in(proc, pid)? {
             parent_of.insert(pid, ppid);
         }
     }
@@ -131,14 +168,15 @@ pub fn descendants(root: u32) -> Vec<u32> {
     tree_in(&parent_of, root)
 }
 
-/// `pid (comm)` for each pid, for a failure message; `?` for a comm already
-/// gone.
+/// `pid (comm, parent P)` for each pid, for a failure message; `?` for a
+/// comm or parent already gone.
 fn named(pids: &[u32]) -> String {
     let names: Vec<String> = pids
         .iter()
-        .map(|pid| {
+        .map(|&pid| {
             let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_else(|_| "?".to_string());
-            format!("{pid} ({})", comm.trim())
+            let parent = ppid_of(pid).map_or_else(|| "?".to_string(), |ppid| ppid.to_string());
+            format!("{pid} ({}, parent {parent})", comm.trim())
         })
         .collect();
     names.join(", ")
@@ -151,12 +189,15 @@ fn named(pids: &[u32]) -> String {
 /// own process group only, and an engine that leads its own group would stay
 /// a zombie). A killed child's own children reparent to us (we are a
 /// subreaper), so the next pass reaches them. Passes repeat until no
-/// descendant is left or `bound` passes.
+/// descendant is left or `bound` passes; then every descendant still left -
+/// all of them in our own tree, from the last snapshot - is SIGKILLed once
+/// more before the error names them, so a failed reap leaks nothing it can
+/// still reach.
 ///
 /// # Errors
 ///
-/// The descendants still left when `bound` passed, named with their comm, or
-/// the `/proc` read that failed.
+/// The descendants still left when `bound` passed, named with their comm and
+/// parent, or the `/proc` read that failed.
 pub fn reap_tree(bound: Duration) -> Result<(), String> {
     require_process_per_test();
     let me = own_pid();
@@ -178,10 +219,15 @@ pub fn reap_tree(bound: Duration) -> Result<(), String> {
             return Ok(());
         }
         if Instant::now() >= deadline {
+            let names = named(&left);
+            for &pid in &left {
+                if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+            }
             return Err(format!(
-                "descendants outlived the {} ms reap: {}",
-                bound.as_millis(),
-                named(&left)
+                "descendants outlived the {} ms reap: {names}",
+                bound.as_millis()
             ));
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -191,19 +237,23 @@ pub fn reap_tree(bound: Duration) -> Result<(), String> {
 /// A `Boot`'s drop: [`reap_tree`] within `bound`, and a tree it could not end
 /// fails the test - a panic naming what is left (ds-tg1d-r6 MEDIUM: a drop
 /// that only logged let a test that never checks the tree pass with a leaked
-/// one). While the test is already panicking it only logs: the first failure
-/// stays the one reported, and a second panic in a drop would abort the
-/// process.
+/// one). While the test is already panicking, a second panic in a drop would
+/// abort without a word, and only logging would let a `should_panic` or
+/// `catch_unwind` test pass with a leaked tree (ds-tg1d-r7 MEDIUM 2): so it
+/// names the leak on stderr and aborts the process itself. The test's own
+/// panic message was printed by the panic hook before the unwind began, so
+/// nothing is hidden, and a leak always fails.
 ///
 /// # Panics
 ///
-/// When the tree could not be ended and the thread is not already panicking.
+/// When the tree could not be ended and the thread is not already panicking
+/// (while it is, the process aborts instead).
 pub fn end_tree(bound: Duration) {
     if let Err(left) = reap_tree(bound) {
         if std::thread::panicking() {
-            eprintln!("Boot drop (while panicking): {left}");
-        } else {
-            panic!("Boot drop: {left}");
+            eprintln!("Boot drop (while panicking): {left}; aborting so the leak fails the test");
+            std::process::abort();
         }
+        panic!("Boot drop: {left}");
     }
 }

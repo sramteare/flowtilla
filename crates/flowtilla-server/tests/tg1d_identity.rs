@@ -50,6 +50,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -1234,36 +1235,69 @@ fn end_tree_fails_the_test_when_the_tree_outlives_the_bound() {
     let payload = caught.expect_err("end_tree returned although the grandchild outlived its zero bound");
     let message = payload.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(
-        message.contains(&format!("{grandchild} (sleep)")),
+        message.contains(&format!("{grandchild} (sleep,")),
         "the panic names the grandchild left: {message:?}"
     );
 }
 
-/// The other half of the rule: while the test is already panicking, a tree
-/// the drop cannot end is only logged - a second panic in a drop would abort
-/// the process and hide the first failure. The first failure's own payload
-/// must come back out of the unwind.
+/// The env flag that turns `end_tree_aborts_on_a_leak_while_panicking` into
+/// its own child scenario.
+const ABORT_CHILD: &str = "TG1D_END_TREE_ABORT_CHILD";
+
+/// ds-tg1d-r7 MEDIUM 2: while the test is already panicking, a tree the drop
+/// cannot end aborts the process - a `should_panic` or `catch_unwind` test
+/// must not pass with a leaked tree. The scenario runs in a CHILD test process
+/// (this binary again, `--exact` this test with the env flag): a guard whose
+/// drop calls `end_tree` with a zero bound while a held grandchild lives, and
+/// a panic that `catch_unwind` catches. The child must die by SIGABRT, its
+/// stderr carrying the first failure's own message and the leaked `sleep`.
 #[test]
-fn end_tree_only_logs_while_the_test_is_already_panicking() {
+fn end_tree_aborts_on_a_leak_while_panicking() {
     struct EndsOnDrop;
     impl Drop for EndsOnDrop {
         fn drop(&mut self) {
             end_tree(Duration::ZERO);
         }
     }
-    let mark = format!("tg1d-unwind-{}", own_pid());
-    let (mut shell, _grandchild) = hold_a_grandchild(&mark);
-    let caught = std::panic::catch_unwind(|| {
-        let _guard = EndsOnDrop;
-        panic!("the first failure");
-    });
+    if std::env::var_os(ABORT_CHILD).is_some() {
+        let mark = format!("tg1d-abort-{}", own_pid());
+        let (_shell, _grandchild) = hold_a_grandchild(&mark);
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = EndsOnDrop;
+            panic!("the first failure");
+        });
+        // Reached only when `end_tree` did not abort: the child then passes,
+        // and the parent below fails on its exit status.
+        return;
+    }
+    become_subreaper();
+    let exe = std::env::current_exe().expect("the test binary's own path");
+    let out = Command::new(exe)
+        .args([
+            "--exact",
+            "end_tree_aborts_on_a_leak_while_panicking",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .env(ABORT_CHILD, "1")
+        .output()
+        .expect("the test binary runs as a child");
     reap_tree(REAP_WAIT).expect("the cleanup reap ends the whole tree");
-    let _ = shell.wait();
-    let payload = caught.expect_err("the first failure unwinds");
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
-        payload.downcast_ref::<&str>(),
-        Some(&"the first failure"),
-        "the unwind carries the first failure, not the drop's"
+        out.status.signal(),
+        Some(6),
+        "the child must die by SIGABRT, not {}: {stderr}",
+        out.status
+    );
+    assert!(
+        stderr.contains("the first failure"),
+        "the child's stderr lost the first failure's message: {stderr}"
+    );
+    assert!(
+        stderr.contains("(sleep, parent"),
+        "the child's stderr does not name the leaked sleep: {stderr}"
     );
 }
 
@@ -1276,6 +1310,28 @@ fn an_unlistable_process_table_is_an_error_not_an_empty_tree() {
         parents_in(missing).is_err(),
         "listing {} answered a table instead of the error",
         missing.display()
+    );
+}
+
+/// ds-tg1d-r7 MEDIUM 1: a stat that cannot be read for any reason but the
+/// process having ended is an error, never "ended". A fake process table:
+/// pid 7 has a readable stat, pid 8 has none (it ended), and then pid 9's
+/// `stat` is a directory (EISDIR) - which must fail the whole snapshot.
+#[test]
+fn an_unreadable_stat_is_an_error_not_an_ended_process() {
+    let table = scratch("unreadable_stat");
+    fs::create_dir_all(table.join("7")).expect("pid 7's dir creates");
+    fs::write(table.join("7").join("stat"), "7 (sleep) S 1 7 7 0").expect("pid 7's stat writes");
+    fs::create_dir_all(table.join("8")).expect("pid 8's dir creates");
+    let listed = parents_in(&table).expect("a table of a live and an ended process lists");
+    assert_eq!(listed.get(&7), Some(&1), "pid 7's parent: {listed:?}");
+    assert!(!listed.contains_key(&8), "the ended pid 8 is listed: {listed:?}");
+    fs::create_dir_all(table.join("9").join("stat")).expect("pid 9's unreadable stat creates");
+    let err = parents_in(&table).expect_err("pid 9's unreadable stat read as an ended process");
+    assert_ne!(
+        err.kind(),
+        std::io::ErrorKind::NotFound,
+        "the error is the read failure, not an ended process: {err}"
     );
 }
 
