@@ -331,32 +331,6 @@ def verdict(base_figs: dict, cand_figs: dict, step_ms: float | None = None) -> t
     return all(item["ok"] for item in checks), checks
 
 
-def retry_worthy(code: int, checks: Sequence[dict]) -> bool:
-    """Whether a failed run is worth repeating.
-
-    Only a run that exited 1 with every failing row noise a re-run can clear is
-    retryable: a `decode_median` row that is not the coalesced-frames reason, or
-    a `ttft_*` row. Exit 2, a failing `failed` row, or the coalesced-frames
-    reason is a deterministic defect that a retry would only hide.
-    """
-    if code != 1:
-        return False
-    saw_failure = False
-    for check in checks:
-        if check["ok"]:
-            continue
-        saw_failure = True
-        figure = check["figure"]
-        if figure == "failed":
-            return False
-        if figure == "decode_median":
-            if check.get("detail") == PACE_REASON:
-                return False
-        elif not figure.startswith("ttft_"):
-            return False
-    return saw_failure
-
-
 def write_config(path: Path, fake_path: Path, python: str, tokens: int, step_ms: int, first_ms: int, pid_file: Path) -> Path:
     """The one-profile, one-model `--config` of one run.
 
@@ -482,25 +456,31 @@ def stop_server(child: subprocess.Popen) -> int | None:
 
     The server runs in its own session (start_new_session), so its group id is its
     pid. A child already reaped (a second call, or wait_ready's poll saw it exit)
-    is never signalled: its pid may now belong to an unrelated process.
+    is never signalled: its pid may now belong to an unrelated process. A signal
+    that interrupts the wait (a first Ctrl-C or SIGTERM) still has the group
+    SIGKILLed and the child reaped before it goes on, so no server is left behind.
     """
     if child.returncode is not None:
         return child.returncode
     group = child.pid
     try:
-        os.killpg(group, signal.SIGTERM)
-    except OSError:
-        return child.wait()
-    deadline = time.monotonic() + STOP_WAIT_S
-    while time.monotonic() < deadline:
-        if child.poll() is not None:
-            return child.returncode
-        time.sleep(POLL_S)
-    try:
-        os.killpg(group, signal.SIGKILL)
-    except OSError:
-        pass
-    return child.wait()
+        try:
+            os.killpg(group, signal.SIGTERM)
+        except OSError:
+            return child.wait()
+        deadline = time.monotonic() + STOP_WAIT_S
+        while time.monotonic() < deadline:
+            if child.poll() is not None:
+                return child.returncode
+            time.sleep(POLL_S)
+    finally:
+        if child.returncode is None:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except OSError:
+                pass
+            child.wait()
+    return child.returncode
 
 
 def stream_request(port: int, body: dict, timeout: float = REQUEST_TIMEOUT_S) -> dict:

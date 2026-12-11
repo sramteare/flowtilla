@@ -1064,6 +1064,68 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     pass
 
 
+def aa_retry_worthy(code: int, checks: list[dict]) -> bool:
+    """For the A/A end-to-end test ONLY (both sides the same binary): whether a failed run is noise.
+
+    With one binary on both sides, a decode or TTFT row past its margin can only be
+    noise, so the A/A test may run again. Never apply this to an A/B run: there a
+    FAIL beyond the margin is the result, and retrying until PASS would hide a real
+    cost. So it lives here, not in telemetry_overhead.py. Exit 2, a failing `failed`
+    row, or the coalesced-frames reason is a deterministic defect: never retried.
+    """
+    if code != 1:
+        return False
+    saw_failure = False
+    for check in checks:
+        if check["ok"]:
+            continue
+        saw_failure = True
+        figure = check["figure"]
+        if figure == "failed":
+            return False
+        if figure == "decode_median":
+            if check.get("detail") == overhead.PACE_REASON:
+                return False
+        elif not figure.startswith("ttft_"):
+            return False
+    return saw_failure
+
+
+class TestNoRetryInTheHarness(unittest.TestCase):
+    """Round 5, item 3: the harness module offers no retry a caller could loop until PASS."""
+
+    def test_the_module_has_no_retry_helper(self):
+        self.assertFalse(hasattr(overhead, "retry_worthy"))
+
+
+class TestStopServerInterrupted(unittest.TestCase):
+    """Round 5, item 1: a signal inside stop_server's wait still SIGKILLs and reaps the server."""
+
+    def test_an_interrupt_in_the_wait_still_kills_and_reaps(self):
+        from unittest import mock
+
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)",
+            ],
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            child.stdout.readline()
+            with mock.patch.object(overhead.time, "sleep", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    overhead.stop_server(child)
+            self.assertEqual(child.returncode, -signal.SIGKILL)
+        finally:
+            if child.returncode is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+            child.stdout.close()
+
+
 class TestRetryWorthy(unittest.TestCase):
     """Round 3, item 4: the A/A retry fires only on a noise-shaped failure.
 
@@ -1079,25 +1141,25 @@ class TestRetryWorthy(unittest.TestCase):
 
     def test_decode_noise_is_retryable(self):
         checks = [self.row("decode_median", False, "the decode median is at most 3% lower than the base")]
-        self.assertTrue(overhead.retry_worthy(1, checks))
+        self.assertTrue(aa_retry_worthy(1, checks))
 
     def test_ttft_noise_is_retryable(self):
-        self.assertTrue(overhead.retry_worthy(1, [self.row("ttft_median_ms", False)]))
-        self.assertTrue(overhead.retry_worthy(1, [self.row("ttft_p95_ms", False)]))
+        self.assertTrue(aa_retry_worthy(1, [self.row("ttft_median_ms", False)]))
+        self.assertTrue(aa_retry_worthy(1, [self.row("ttft_p95_ms", False)]))
 
     def test_coalesced_frames_reason_is_not_retryable(self):
         checks = [self.row("decode_median", False, overhead.PACE_REASON)]
-        self.assertFalse(overhead.retry_worthy(1, checks))
+        self.assertFalse(aa_retry_worthy(1, checks))
 
     def test_a_failed_row_is_not_retryable(self):
         checks = [self.row("failed", False, "no request may fail on either side")]
-        self.assertFalse(overhead.retry_worthy(1, checks))
+        self.assertFalse(aa_retry_worthy(1, checks))
 
     def test_exit_two_is_not_retryable(self):
-        self.assertFalse(overhead.retry_worthy(2, [self.row("decode_median", False)]))
+        self.assertFalse(aa_retry_worthy(2, [self.row("decode_median", False)]))
 
     def test_exit_zero_is_not_retryable(self):
-        self.assertFalse(overhead.retry_worthy(0, [self.row("decode_median", False)]))
+        self.assertFalse(aa_retry_worthy(0, [self.row("decode_median", False)]))
 
     def test_several_noise_rows_are_retryable_together(self):
         checks = [
@@ -1105,14 +1167,14 @@ class TestRetryWorthy(unittest.TestCase):
             self.row("ttft_median_ms", False),
             self.row("ttft_p95_ms", True),
         ]
-        self.assertTrue(overhead.retry_worthy(1, checks))
+        self.assertTrue(aa_retry_worthy(1, checks))
 
     def test_one_defect_row_blocks_the_retry(self):
         checks = [
             self.row("decode_median", False, "the decode median is at most 3% lower than the base"),
             self.row("failed", False),
         ]
-        self.assertFalse(overhead.retry_worthy(1, checks))
+        self.assertFalse(aa_retry_worthy(1, checks))
 
 
 class TestPidsTruncate(unittest.TestCase):
@@ -1338,7 +1400,7 @@ class TestEndToEnd(unittest.TestCase):
     3% margin or spike a TTFT tail between the two servers' windows; a run that
     misses the bar on noise alone is therefore repeated up to three times, with
     a pause between runs so one burst does not span two of them. A repeat happens
-    only when `retry_worthy` says the failure is noise - exit 1 with every failing
+    only when `aa_retry_worthy` says the failure is noise - exit 1 with every failing
     row a decode or TTFT figure, never a failed request or coalesced frames - so
     a deterministic defect fails at once; the test fails only when three noise
     failures run in a row.
@@ -1383,7 +1445,7 @@ class TestEndToEnd(unittest.TestCase):
             if code == 0 and "RESULT PASS" in text:
                 break
             checks = result.get("checks", []) if result else []
-            if not overhead.retry_worthy(code, checks):
+            if not aa_retry_worthy(code, checks):
                 break
         self.assertEqual(code, 0, text)
         self.assertIn("RESULT PASS", text)

@@ -74,7 +74,7 @@ decode figure, and the PB1 gate on real engines remains the final word.
 
 ## 4. Proof that it fails a plant
 
-Two plants, each a sleep added per streamed delta in the router's SSE writer, built as CANDIDATE against an unchanged
+Two plants, each a busy-wait added per streamed delta in the router's SSE writer, built as CANDIDATE against an unchanged
 BASE, at the defaults (`--step-ms 5`, 40 requests × 4 rounds, concurrency 1, 64 tokens):
 
 - **2 ms per delta** (under the step): the decode and TTFT figures stay inside the margins, so the run PASSes. This

@@ -16,18 +16,25 @@ ROOT="$(cd "$HERE/../.." && pwd)" || exit 2
 TARGET="$ROOT/crates/flowtilla-api/src/openai/sse.rs"
 PLANT_MS="${PLANT_MS:-8}"
 TMP="$ROOT/logs/tmp/tm12-plant"
-BAK="$TMP/sse.rs.bak"
+REL="crates/flowtilla-api/src/openai/sse.rs"
 mkdir -p "$TMP" || exit 2
 
 if [ ! -f "$TARGET" ]; then
   echo "PLANT FAILED: $TARGET is missing"
   exit 2
 fi
+# A run killed between the plant and the restore leaves sse.rs planted. Refuse
+# a modified sse.rs (BASE would build from it), and restore from HEAD, never
+# from a copy of the working tree.
+if [ -n "$(git -C "$ROOT" status --porcelain -- "$REL")" ]; then
+  echo "PLANT REFUSED: $REL has uncommitted changes (a planted copy from a killed run?)"
+  echo "check it, then run: git -C $ROOT checkout -- $REL"
+  exit 2
+fi
 md5_before="$(md5sum "$TARGET" | cut -d' ' -f1)"
-cp "$TARGET" "$BAK" || exit 2
 
 restore() {
-  cp "$BAK" "$TARGET"
+  git -C "$ROOT" show "HEAD:$REL" >"$TARGET"
   touch "$TARGET"
   local md5_after
   md5_after="$(md5sum "$TARGET" | cut -d' ' -f1)"
@@ -37,6 +44,9 @@ restore() {
   fi
 }
 trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 build() {
   local out="$1" name
@@ -77,5 +87,10 @@ with open(sys.argv[1], encoding="utf-8") as fh:
 decode = checks["decode_median"]
 if decode["ok"]:
     sys.exit("PLANT NOT CAUGHT: the decode_median row passed")
+if "frames coalesced" not in decode["detail"]:
+    sys.exit(f"PLANT NOT CAUGHT: decode_median failed on noise, not the pace bound ({decode['detail']})")
+ttft = checks["ttft_median_ms"]
+if ttft["ok"]:
+    sys.exit("PLANT NOT CAUGHT: the ttft_median_ms row passed")
 print(f"PLANT CAUGHT: decode_median FAIL ({decode['detail']})")
 PY
