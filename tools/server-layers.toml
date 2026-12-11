@@ -166,9 +166,12 @@ facts = []
 security = []
 
 # Telemetry (lane F): `telemetry` is the hub on its own thread, its submodules
-# the parts. `assemble` reads the parts it renders the `/metrics` answer from,
-# `hw` reads the registry, the rest are leaves; nothing here reaches a handler.
-telemetry = []
+# the parts. The hub owns the registry: the `telemetry` root reaches
+# `telemetry::registry` (its hub task holds the `Registry`), as `startup`
+# reaches its own parts. `assemble` reads the parts it renders the `/metrics`
+# answer from, `hw` reads the registry, the rest are leaves; nothing here
+# reaches a handler.
+telemetry = ["telemetry::registry"]
 "telemetry::assemble" = [
   "telemetry::hw",
   "telemetry::monitor",
