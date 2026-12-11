@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Plants for TM1's card statistics (lane F): one per assertion group, each
 # breaking what one or more tests guard. One script: copy card_stats.rs to
-# target/plants/ first, plant, run the tests, restore with cp, verify the md5
+# target/plants/tm1/ first, plant, run the tests, restore with cp, verify the md5
 # at the end. No git. The runs inside are plain cargo - the whole script is
 # meant to be run through the run guard from outside, which is why no guard
 # path, home path or logs path appears in it.
@@ -17,8 +17,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../../../../.."
 
 CS=crates/flowtilla-hw/src/card_stats.rs
-ORIG=target/plants/card_stats.rs.orig
-mkdir -p target/plants
+ORIG=target/plants/tm1/card_stats.rs.orig
+mkdir -p target/plants/tm1
 cp "$CS" "$ORIG"
 BASE_MD5=$(md5sum "$ORIG" | cut -d' ' -f1)
 NOT_CAUGHT=""
@@ -65,7 +65,7 @@ EOF
 # fail-fast a failing plant stops the run early and nextest prints "55/64 tests
 # run", which the rule's "N tests run" match cannot see.
 plant() {
-    local name=$1 log="target/plants/$1.log" rc
+    local name=$1 log="target/plants/tm1/$1.log" rc
     set +e
     cargo nextest run --retries 0 --no-fail-fast -p flowtilla-hw >"$log" 2>&1
     rc=$?
@@ -77,16 +77,16 @@ plant() {
 # The baseline: no plant, the suite green with N > 0 tests.
 echo "== baseline: no plant =="
 set +e
-cargo nextest run --retries 0 -p flowtilla-hw >target/plants/baseline.log 2>&1
+cargo nextest run --retries 0 -p flowtilla-hw >target/plants/tm1/baseline.log 2>&1
 BASE_RC=$?
 set -e
-grep -E 'Summary' target/plants/baseline.log || true
+grep -E 'Summary' target/plants/tm1/baseline.log || true
 if [ "$BASE_RC" -ne 0 ]; then echo "SCRIPT ERROR: the baseline failed (rc $BASE_RC)"; exit 2; fi
-if ! grep -qE 'Summary .* [1-9][0-9]* tests? run' target/plants/baseline.log; then
+if ! grep -qE 'Summary .* [1-9][0-9]* tests? run' target/plants/tm1/baseline.log; then
     echo "SCRIPT ERROR: the baseline ran no tests"
     exit 2
 fi
-if grep -qE '[1-9][0-9]* failed' target/plants/baseline.log; then
+if grep -qE '[1-9][0-9]* failed' target/plants/tm1/baseline.log; then
     echo "SCRIPT ERROR: the baseline has failures"
     exit 2
 fi

@@ -37,7 +37,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 src = root / "crates/flowtilla-server/src/telemetry/prom.rs"
-plants_dir = root / "target/plants"
+plants_dir = root / "target/plants/tm3"
 plants_dir.mkdir(parents=True, exist_ok=True)
 
 # (name, description, old, new) - old must occur exactly once in the file.

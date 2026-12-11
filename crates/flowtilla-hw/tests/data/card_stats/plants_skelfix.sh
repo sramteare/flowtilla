@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Plants for the MachineReader::card_stats forward (lane F skeleton fix,
-# review finding MEDIUM). One script: copy hardware.rs to target/plants/
+# Plants for the MachineReader::card_stats and card_static forwards (lane F
+# skeleton fix, review finding MEDIUM; P3/P4 cover card_static, TM1 round 6).
+# One script: copy hardware.rs to target/plants/tm1/
 # first, plant, run the tests, restore with cp, verify md5 at the end. No
 # git. The runs inside are plain cargo - the whole script is meant to be run
 # through the run guard from outside, which is why no guard path, home path
@@ -17,8 +18,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../../../../.."
 
 HW=crates/flowtilla-hw/src/hardware.rs
-ORIG=target/plants/hardware.rs.orig
-mkdir -p target/plants
+ORIG=target/plants/tm1/hardware.rs.orig
+mkdir -p target/plants/tm1
 cp "$HW" "$ORIG"
 BASE_MD5=$(md5sum "$ORIG" | cut -d' ' -f1)
 NOT_CAUGHT=""
@@ -65,7 +66,7 @@ EOF
 # fail-fast a failing plant stops the run early and nextest prints "1/2 tests
 # run", which the rule's "N tests run" match cannot see.
 plant() {
-    local name=$1 log="target/plants/skelfix_$1.log" rc
+    local name=$1 log="target/plants/tm1/skelfix_$1.log" rc
     set +e
     cargo nextest run --retries 0 --no-fail-fast -p flowtilla-hw --test card_stats_machine_reader >"$log" 2>&1
     rc=$?
@@ -77,16 +78,16 @@ plant() {
 # The baseline: no plant, the file's tests green with N > 0 tests.
 echo "== baseline: no plant =="
 set +e
-cargo nextest run --retries 0 -p flowtilla-hw --test card_stats_machine_reader >target/plants/skelfix_baseline.log 2>&1
+cargo nextest run --retries 0 -p flowtilla-hw --test card_stats_machine_reader >target/plants/tm1/skelfix_baseline.log 2>&1
 BASE_RC=$?
 set -e
-grep -E 'Summary' target/plants/skelfix_baseline.log || true
+grep -E 'Summary' target/plants/tm1/skelfix_baseline.log || true
 if [ "$BASE_RC" -ne 0 ]; then echo "SCRIPT ERROR: the baseline failed (rc $BASE_RC)"; exit 2; fi
-if ! grep -qE 'Summary .* [1-9][0-9]* tests? run' target/plants/skelfix_baseline.log; then
+if ! grep -qE 'Summary .* [1-9][0-9]* tests? run' target/plants/tm1/skelfix_baseline.log; then
     echo "SCRIPT ERROR: the baseline ran no tests"
     exit 2
 fi
-if grep -qE '[1-9][0-9]* failed' target/plants/skelfix_baseline.log; then
+if grep -qE '[1-9][0-9]* failed' target/plants/tm1/skelfix_baseline.log; then
     echo "SCRIPT ERROR: the baseline has failures"
     exit 2
 fi
@@ -101,6 +102,17 @@ edit '    fn card_stats(&self, indices: &[u32]) -> Result<Vec<crate::card_stats:
     }
 ' $'\n'
 plant p2
+
+echo "== P3: card_static forwards to the RAM reader =="
+edit '        self.card_reader.card_static(indices)' '        self.ram_reader.card_static(indices)'
+plant p3
+
+echo "== P4: remove the card_static forward =="
+edit '    fn card_static(&self, indices: &[u32]) -> Result<crate::card_stats::StaticInfo, HwError> {
+        self.card_reader.card_static(indices)
+    }
+' $'\n'
+plant p4
 
 FINAL_MD5=$(md5sum "$HW" | cut -d' ' -f1)
 echo "md5 orig   : $BASE_MD5"
