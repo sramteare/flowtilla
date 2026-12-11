@@ -15,4 +15,5 @@ flowtilla-engine = { path = "../flowtilla-engine" }
 flowtilla-router = { path = "../flowtilla-router" }
 # The Anthropic collected tool input and the Responses object keep the client's
 # key order, as Python's dicts do.
-serde_json = { version = "1", features = ["preserve_order"] }
+# float_roundtrip: Python's json round-trips floats exactly; without it a Python-written totals file drifts 1 ULP per load/save (TM4).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
