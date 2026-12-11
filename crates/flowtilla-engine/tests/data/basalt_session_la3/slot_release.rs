@@ -33,7 +33,7 @@ fn admitted_silence(silence_s: f64) -> (BatchCore, SlotBoard) {
     assert_eq!(
         out,
         vec![
-            Output::Counted { n: 5, max_new: None },
+            Output::Counted { n: 5 },
             Output::Send(Command::PMatch { handle: 1 }),
             bgen(1, 8, false)
         ],

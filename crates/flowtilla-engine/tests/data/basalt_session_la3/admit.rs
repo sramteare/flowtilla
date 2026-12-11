@@ -81,7 +81,7 @@ fn a_free_slot_with_the_tickets_turn_is_claimed_and_freed_at_the_run_5b_end() {
     assert_eq!(
         out,
         vec![
-            Output::Counted { n: 5, max_new: None },
+            Output::Counted { n: 5 },
             Output::Send(Command::PMatch { handle: 1 }),
             bgen(0, 1, false), // P1667: `left = min(1, 4096-5-8)`
         ],
@@ -125,10 +125,7 @@ fn no_free_slot_releases_the_lines_and_a_board_change_after_the_other_frees_clai
     let out = prompt_and_match(&mut core, &mut board, 2.0);
     assert_eq!(
         out,
-        vec![
-            Output::Counted { n: 5, max_new: None },
-            Output::Send(Command::PMatch { handle: 1 })
-        ]
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })]
     );
     assert!(!core.finished(), "P1622: waiting for the free slot");
     assert!(
@@ -174,10 +171,7 @@ fn a_ticket_whose_turn_has_not_come_does_not_claim() {
     let out = prompt_and_match(&mut core, &mut board, 2.0);
     assert_eq!(
         out,
-        vec![
-            Output::Counted { n: 5, max_new: None },
-            Output::Send(Command::PMatch { handle: 1 })
-        ]
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })]
     );
     assert!(!core.finished(), "no claim without the turn");
     assert!(board.busy.iter().all(|busy| !busy), "P1607: no slot taken");
@@ -214,10 +208,7 @@ fn a_cancel_wakes_the_wait_and_gives_the_ticket_and_the_place_back() {
     let out = prompt_and_match(&mut core, &mut board, 2.0);
     assert_eq!(
         out,
-        vec![
-            Output::Counted { n: 5, max_new: None },
-            Output::Send(Command::PMatch { handle: 1 })
-        ]
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })]
     );
     assert!(!core.finished());
     assert_eq!(board.admission.len(), 1, "P1599: the ticket waits");
@@ -385,10 +376,7 @@ fn a_moved_epoch_on_an_idle_held_slot_sends_the_core_attaching_again() {
     let out = prompt_and_match(&mut core, &mut board, 2.0);
     assert_eq!(
         out,
-        vec![
-            Output::Counted { n: 5, max_new: None },
-            Output::Send(Command::PMatch { handle: 1 })
-        ]
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })]
     );
     assert!(!core.finished(), "the slot is busy: the request waits with its ticket");
     board.busy[0] = false; // the other session ends: idle...

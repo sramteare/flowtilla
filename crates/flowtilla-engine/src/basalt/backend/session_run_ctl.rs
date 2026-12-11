@@ -16,7 +16,7 @@ use crate::outcome::EngineError;
 
 use super::owner_send;
 use super::session_run::{Channel, Event, Task};
-use super::session_run_live::ending_prompt_len;
+use super::session_run_live::prompt_len;
 use super::session_task::{CtlCommand, CtlOutcome, PendingCtl, SessionJob};
 use super::sleep_book::SuspendState;
 
@@ -181,11 +181,12 @@ impl Task {
 /// live of that request (TG1b-2; Python's `owners` and busy-row figures,
 /// `basalt @ 0db0a4faa serve/service.py` 1104, 1162-1167): the tag of the request
 /// the routing table puts in the slot, and - while it has a request side - the
-/// prompt read so far (the request's own `prefill_done`, or its whole prompt length
-/// once a token went out, since a request that decodes has read its prompt) and the
-/// draft windows of the finished passes beside the run in progress. A slot with no
-/// owner, or whose core is draining (`live.req` is `None`: its consumer already heard
-/// the last word), answers no owner and the default figures; this read never unwraps.
+/// prompt read so far (the request's own `prefill_done`, or its prompt length
+/// [`prompt_len`] gives once a token went out, since a request that decodes has read
+/// its prompt) and the draft windows of the finished passes beside the run in progress.
+/// A slot with no owner, or whose core is draining (`live.req` is `None`: its consumer
+/// already heard the last word), answers no owner and the default figures; this read
+/// never unwraps.
 fn slot_rows(task: &Task) -> Vec<SlotRow> {
     let board = &task.board;
     (0..board.batch)
@@ -203,7 +204,7 @@ fn slot_rows(task: &Task) -> Vec<SlotRow> {
                     req.request.tag,
                     SlotLive {
                         prefill_done: if req.sent.first_sent {
-                            Some(ending_prompt_len(&req.request))
+                            prompt_len(req)
                         } else {
                             req.prefill_done
                         },

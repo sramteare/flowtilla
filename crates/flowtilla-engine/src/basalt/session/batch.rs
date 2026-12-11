@@ -289,10 +289,10 @@ impl BatchCore {
                     self.handle = handle;
                     self.held_ok = true;
                     self.n = n;
-                    // The reply counts the prompt (P1896-1905): it carries no cut of the answer,
-                    // so `max_new` is `None` (TG1b-2). Before the take loop's outputs, so the
-                    // count reaches the producer ahead of the request's first Delta.
-                    out.push(Output::Counted { n, max_new: None });
+                    // The reply counts the prompt (P1896-1905), and the count is the prompt's own
+                    // count alone (TG1b-2). Before the take loop's outputs, so the count reaches the
+                    // producer ahead of the request's first Delta.
+                    out.push(Output::Counted { n });
                     self.enter_wait_ctl(now, None, board, out); // P1481
                 }
                 PromptReply::Err(err) => {

@@ -163,14 +163,12 @@ pub enum Output {
     Progress(ReadNote),
     /// The engine counted the prompt (TG1b-2): a solo GENT's `PT <n> <max_new>` (process.py:2084-2089) or a
     /// held prompt's `PROMPT <handle> <n>` reply (process.py:1896-1905), and - a request that carries no such
-    /// line at all - the request's own token count when it starts. `max_new` is the engine's own cut of the
-    /// answer, `None` where the line carried none (a `PROMPT` reply has no cap). The glue turns it into
-    /// [`Producer::counted_cut`](crate::generate::Producer::counted_cut).
+    /// line at all - the request's own token count when it starts. The glue turns `n` into
+    /// [`Producer::counted`](crate::generate::Producer::counted): the count carries the prompt's own count and
+    /// nothing else, the engine's cut of the answer is not part of it (TG1b-2).
     Counted {
         /// What the engine counted the prompt to be.
         n: i64,
-        /// The engine's own cut of the answer for that prompt, when it named one.
-        max_new: Option<i64>,
     },
     /// The session says the engine goes; the glue kills and restarts it (design "the core emits the silent error
     /// plus `KillEngine`").

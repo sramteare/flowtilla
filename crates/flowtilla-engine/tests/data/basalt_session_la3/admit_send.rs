@@ -69,7 +69,7 @@ fn the_bgen_names_the_slot_the_clamped_room_and_the_empty_hold() {
         assert_eq!(
             out,
             vec![
-                Output::Counted { n: 5, max_new: None },
+                Output::Counted { n: 5 },
                 Output::Send(Command::PMatch { handle: 1 }),
                 bgen(1, 17, more), // the free slot is claimed in the reply's step (P1603-1612)
             ],
@@ -97,7 +97,7 @@ fn a_refused_room_ends_the_request_with_the_tokens_it_has() {
     assert_eq!(
         out,
         vec![
-            Output::Counted { n: 5, max_new: None },
+            Output::Counted { n: 5 },
             Output::Send(Command::PMatch { handle: 1 }),
             Output::Send(Command::PFree { handle: 1 }), // the finally's PFREE (P1436-1441)
             Output::End(End::Error(SessionError::NoRoom { prompt: 5, context: 13 })),

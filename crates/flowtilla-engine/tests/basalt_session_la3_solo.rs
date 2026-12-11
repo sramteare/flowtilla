@@ -232,7 +232,7 @@ enum Exp {
     /// The engine counted the prompt (TG1b-2): a solo core answers it only for a `PT` line,
     /// which no script of this file writes - so the oracle never wants one, and a core that
     /// emits one here fails the comparison instead of dropping it.
-    Counted(i64, Option<i64>),
+    Counted(i64),
     Silent(String),
     Kill,
     Died,
@@ -249,7 +249,7 @@ fn explain(out: &[Output]) -> Vec<Exp> {
             Output::Token { id, logprobs } => Exp::Token(*id, logprobs.clone()),
             Output::Heartbeat => Exp::Heartbeat,
             Output::Progress(n) => Exp::Progress(n.clone()),
-            Output::Counted { n, max_new } => Exp::Counted(*n, *max_new),
+            Output::Counted { n } => Exp::Counted(*n),
             Output::KillEngine { .. } => Exp::Kill,
             Output::End(End::Error(SessionError::Silent(m))) => Exp::Silent(m.clone()),
             Output::End(End::Error(SessionError::Died)) => Exp::Died,

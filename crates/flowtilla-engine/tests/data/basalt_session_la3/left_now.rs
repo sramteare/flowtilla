@@ -58,7 +58,7 @@ fn admitted() -> (BatchCore, SlotBoard) {
     assert_eq!(
         out,
         vec![
-            Output::Counted { n: 5, max_new: None },
+            Output::Counted { n: 5 },
             Output::Send(Command::PMatch { handle: 1 }),
             bgen(1, 8, false)
         ],
@@ -176,10 +176,7 @@ fn a_close_in_the_slot_wait_ends_at_once_and_no_slot_is_claimed() {
     );
     assert_eq!(
         out,
-        vec![
-            Output::Counted { n: 5, max_new: None },
-            Output::Send(Command::PMatch { handle: 1 })
-        ]
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })]
     );
     // the `PMATCH` reply lands the part B wait: the one slot is busy, the loop's turn gives
     // the lines back (P1614-P1621) and suspends at the `slot_cv.wait` (P1622) sending nothing.
@@ -242,10 +239,7 @@ fn a_close_during_the_match_ends_right_after_the_reply() {
     );
     assert_eq!(
         out,
-        vec![
-            Output::Counted { n: 5, max_new: None },
-            Output::Send(Command::PMatch { handle: 1 })
-        ],
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })],
         "P1921: the `PMATCH` of `_meet`"
     );
     let out = step(&mut core, &mut board, 2.5, Input::ConsumerLeft);
@@ -342,10 +336,7 @@ fn a_cancel_during_the_solo_drain_is_recorded_by_solo_kept() {
     );
     assert_eq!(
         out,
-        vec![
-            Output::Counted { n: 5, max_new: None },
-            Output::Send(Command::PMatch { handle: 1 })
-        ],
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })],
         "the take answers with `_meet`'s PMATCH (P1452-1460, P1921)"
     );
     let mut out = step(

@@ -57,13 +57,18 @@ pub(super) struct RequestSide {
     /// The request's two one-shot events (TG1b-2), grouped: a struct holding more than three
     /// bools is the lint's own threshold, and neither flag may be an `#[allow]` away.
     pub(super) sent: Sent,
+    /// The count this request's `Counted` carried, kept when the count goes out (`act`'s Counted
+    /// arm): the prompt length a reported `reused` is capped by and a decoding slot row reports
+    /// (Python caps `reused` at the prompt's own count, `basalt @ 0db0a4faa serve/service.py`
+    /// 1644-1645). `None` while no count has gone out. Never reset at a pass boundary.
+    pub(super) counted_n: Option<u32>,
     /// The last `ReadNote::Read`'s `ms` - a Read that carries no `ms` keeps the previous value.
     /// Never reset at a pass boundary.
     pub(super) read_ms: Option<f64>,
-    /// The FIRST `ReadNote::Cached { n }` of the request, capped by the request's own prompt
-    /// length (Python's `min(int(...), len(ids))`, S2138-2140); never overwritten afterwards.
-    /// Never reset at a pass boundary.
-    pub(super) reused: Option<u32>,
+    /// The FIRST `ReadNote::Cached { n }` of the request as the engine wrote it, UNCAPPED and never
+    /// overwritten afterwards; the cap (Python's `min(int(...), len(ids))`, S2138-2140) is applied by
+    /// [`prompt_len`] at the first Delta that carries a token. Never reset at a pass boundary.
+    pub(super) reused_raw: Option<u32>,
     /// The last `ReadNote::Read`'s `read`: the prompt tokens read so far, the engine's own
     /// progress figure (`serve/service.py` 1162-1163). Never reset at a pass boundary.
     pub(super) prefill_done: Option<u32>,
@@ -279,17 +284,28 @@ fn counted(mut usage: Usage, completion_tokens: Option<u32>) -> Usage {
     usage
 }
 
-/// The request's own prompt length in tokens (TG1b-2): the `Prompt::Tokens` count, the figure
-/// Python clamps a reported `reused` by (`basalt @ 0db0a4faa serve/service.py` L2140
-/// `min(int(run_last["reused"]), len(ids))`, `ids` being the REQUEST's prompt, L1895) and the
-/// length a slot's row reports once the request stopped reading its prompt. `0` for a prompt the
-/// session holds no ids for - a text or message prompt the engine tokenizes itself.
+/// The request's own prompt length in tokens from the ids the session holds (TG1b-2): the
+/// `Prompt::Tokens` count, the figure Python clamps a reported `reused` by as a LAST resort
+/// (`basalt @ 0db0a4faa serve/service.py` L2140 `min(int(run_last["reused"]), len(ids))`, `ids` being
+/// the REQUEST's prompt, L1895). `None` for a prompt the session holds no ids for - a text or
+/// message prompt the engine tokenizes itself, whose length is the count the engine reported
+/// ([`prompt_len`]).
 #[must_use]
-pub(super) fn ending_prompt_len(request: &GenRequest) -> u32 {
+pub(super) fn ending_prompt_len(request: &GenRequest) -> Option<u32> {
     match &request.input {
-        crate::generate::Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
-        crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => 0,
+        crate::generate::Prompt::Tokens(ids) => Some(u32::try_from(ids.len()).unwrap_or(u32::MAX)),
+        crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => None,
     }
+}
+
+/// The prompt length the adapter's two figures read (TG1b-2): the count the request's `Counted`
+/// carried when there is one, else the request's own token length, else `None` - a prompt whose
+/// length nobody knows caps nothing and reports no prefill. Python caps a reported `reused` at the
+/// prompt's own count (`basalt @ 0db0a4faa serve/service.py` 1644-1645), and a text prompt's length
+/// IS the engine's count, never the `0` a session holding no ids would give.
+#[must_use]
+pub(super) fn prompt_len(req: &RequestSide) -> Option<u32> {
+    req.counted_n.or_else(|| ending_prompt_len(&req.request))
 }
 
 /// The two events a request owes exactly once, however many passes it runs (TG1b-2). Neither

@@ -1388,34 +1388,26 @@ impl Events<'_> {
                             stop_sequence: stop_sequence.clone(),
                         });
                     }
-                    Some(GenEvent::Counted {
-                        prompt_tokens,
-                        max_new_engine,
-                    }) if guard.counted.is_none() => {
+                    Some(GenEvent::Counted { prompt_tokens }) if guard.counted.is_none() => {
                         guard.counted = Some(*prompt_tokens);
                         // TG1b-2: the engine counted the prompt, so the live
-                        // figures take its count, and the cap the request runs
-                        // with is settled from it.
+                        // figures take its count. The count carries the prompt's
+                        // count and nothing else - the engine's cut of the answer
+                        // is not part of it - and the cap the request runs with is
+                        // settled from it here.
                         guard.figures.prompt_tokens.store(*prompt_tokens, Ordering::Relaxed);
                         // Python's first pass (`n_pass0 = 0`, `basalt @
-                        // 0db0a4faa serve/service.py` 1946-1965): the engine's
-                        // own cut lowers the request's cap, and an UNSET cap -
+                        // 0db0a4faa serve/service.py` 1946-1965): an UNSET cap -
                         // the clip case, `clip = unset or fit_max_tokens`
                         // (1502) - is fitted to the room left after the counted
                         // prompt. A request with no known cap keeps none.
                         //
                         // `rust_differs`: `fit_max_tokens` is engine-side config
                         // the route does not see, so a cap the client SET above
-                        // the room on an engine that gives no cut (Basalt's
-                        // batched PROMPT) is not lowered here; and a later
-                        // pass's lowering (`n_pass0 > 0`) happens inside the
-                        // engine's shaper, out of the route's sight.
+                        // the room is not lowered here; and a later pass's
+                        // settling (`n_pass0 > 0`) happens inside the engine's
+                        // shaper, out of the route's sight.
                         let mut cap = guard.cap;
-                        if let (Some(cut), Some(current)) = (*max_new_engine, cap) {
-                            if cut < current {
-                                cap = Some(cut);
-                            }
-                        }
                         if guard.cap_unset {
                             if let Some(n_ctx) = guard.n_ctx {
                                 let room = i64::try_from(n_ctx)
@@ -5326,35 +5318,6 @@ mod tests {
         );
     }
 
-    /// R3: the engine counted the prompt and gave its own cut, which is below the
-    /// cap the request runs with - Python's first pass lowers the cap to it
-    /// (`basalt @ 0db0a4faa serve/service.py` 1946-1965, `n_pass0 = 0`).
-    ///
-    /// The property: `prompt_tokens` is 100 and `max_tokens` settles at the
-    /// engine's 50, not the request's 200.
-    #[tokio::test]
-    async fn r3_an_engine_cut_below_the_cap_settles_the_cap_to_it() {
-        let (mut guard, producer) = figures_rig();
-        guard.cap = Some(200);
-        guard.cap_unset = false;
-        guard.n_ctx = None;
-        assert!(producer.counted_cut(100, Some(50)), "R3: the engine's Counted goes out");
-        assert!(
-            matches!(one_event(&mut guard).await, Some(GenEvent::Counted { .. })),
-            "R3: the route reads the Counted"
-        );
-        assert_eq!(
-            guard.figures.prompt_tokens.load(Ordering::Relaxed),
-            100,
-            "R3: the engine's count of the prompt"
-        );
-        assert_eq!(
-            guard.figures.max_tokens.load(Ordering::Relaxed),
-            50,
-            "R3: the engine's cut lowers the cap of 200"
-        );
-    }
-
     /// R4: the request left its cap unset - the clip case, `clip = unset or
     /// fit_max_tokens` (`basalt @ 0db0a4faa serve/service.py` 1502) - so once the
     /// engine counts the prompt the cap is fitted to the room the context leaves
@@ -5368,7 +5331,7 @@ mod tests {
         guard.cap = Some(4096 - 8);
         guard.cap_unset = true;
         guard.n_ctx = Some(4096);
-        assert!(producer.counted_cut(1000, None), "R4: the engine's Counted goes out");
+        assert!(producer.counted(1000), "R4: the engine's Counted goes out");
         one_event(&mut guard).await;
         assert_eq!(
             guard.figures.prompt_tokens.load(Ordering::Relaxed),
@@ -5382,11 +5345,10 @@ mod tests {
         );
     }
 
-    /// R5: the client set the cap and the engine gives no cut - Basalt's batched
-    /// PROMPT reports none - so nothing lowers it, even though the counted prompt
-    /// leaves a room BELOW the cap (`rust_differs`: `fit_max_tokens` is
-    /// engine-side config the route does not see, and only an UNSET cap is
-    /// fitted).
+    /// R5: the client set the cap, and the count carries the prompt's count and
+    /// nothing else - so nothing lowers the cap, even though the counted prompt
+    /// leaves a room BELOW it (`rust_differs`: `fit_max_tokens` is engine-side
+    /// config the route does not see, and only an UNSET cap is fitted).
     ///
     /// The property: `max_tokens` stays the 77 the request runs with, where the
     /// room `4096 - CTX_SLACK - 4050` is 38.
@@ -5396,12 +5358,12 @@ mod tests {
         guard.cap = Some(77);
         guard.cap_unset = false;
         guard.n_ctx = Some(4096);
-        assert!(producer.counted_cut(4050, None), "R5: the engine's Counted goes out");
+        assert!(producer.counted(4050), "R5: the engine's Counted goes out");
         one_event(&mut guard).await;
         assert_eq!(
             guard.figures.max_tokens.load(Ordering::Relaxed),
             77,
-            "R5: no cut and no unset cap, so the cap of 77 stands over the room of 38"
+            "R5: a count and no unset cap leave the cap of 77 over the room of 38"
         );
     }
 

@@ -16,7 +16,7 @@ use crate::generate::Delta;
 use super::owner_send;
 use super::session_map::{claimed, pass_spec_of, spec_of};
 use super::session_run::{Bound, Channel, Event, Live, RequestSide, Task};
-use super::session_run_live::{carries_a_token, ending_prompt_len, round_ms, whole, PassTally, Sent};
+use super::session_run_live::{carries_a_token, prompt_len, round_ms, whole, PassTally, Sent};
 use super::session_task::SessionRequest;
 
 impl Task {
@@ -133,7 +133,7 @@ impl Task {
         let (core, start) = self.new_core(&spec);
         // A SOLO token prompt has no engine line that counts it: the GEN head carries the ids
         // and `PT` is the text prompt's count alone (P2084), so the request's own length is the
-        // count and no engine cut rides it (TG1b-2). A batched engine's held prompt IS counted -
+        // count (TG1b-2). A batched engine's held prompt IS counted -
         // by the engine's own `PROMPT <handle> <n>` reply, which its core emits - and a prompt
         // `spec_of` refused never reached a core, so it owes no count either.
         let mut start = start;
@@ -141,7 +141,6 @@ impl Task {
             if let crate::generate::Prompt::Tokens(ids) = &request.input {
                 start.push(Output::Counted {
                     n: i64::try_from(ids.len()).unwrap_or(i64::MAX),
-                    max_new: None,
                 });
             }
         }
@@ -170,8 +169,9 @@ impl Task {
                     passes: PassTally::default(),
                     next: None,
                     sent: Sent::default(),
+                    counted_n: None,
                     read_ms: None,
-                    reused: None,
+                    reused_raw: None,
                     prefill_done: None,
                     win_done: (0, 0),
                     win_run: (0, 0),
@@ -267,7 +267,14 @@ impl Task {
                         // the empty Delta a buffering shaper hands back takes nothing.
                         if !req.sent.first_sent && carries_a_token(&delta) {
                             delta.prompt_ms = req.read_ms.map(round_ms);
-                            delta.reused = req.reused;
+                            // The engine's reused figure is capped by the prompt's own length
+                            // (Python's `min(int(s.get("prompt_tokens") or pp["cache"]), ...)`,
+                            // `basalt @ 0db0a4faa serve/service.py` 1644-1645): here the cap is
+                            // applied, once, at the first Delta that carries a token.
+                            delta.reused = match prompt_len(req) {
+                                Some(len) => req.reused_raw.map(|raw| raw.min(len)),
+                                None => req.reused_raw,
+                            };
                             req.sent.first_sent = true;
                         }
                         // A full channel is the too-slow request: `Producer::delta` raises the
@@ -306,7 +313,8 @@ impl Task {
                 // is the request's own display: R6. Its figures are the request's read state
                 // (TG1b-2): the position is the slot's progress (`basalt @ 0db0a4faa
                 // serve/service.py` 1162-1163), the `ms` what the first Delta reports, and the
-                // FIRST `RESUME` the request's `reused`, capped by its own prompt (S2138-2140).
+                // FIRST `RESUME` the request's `reused` (capped by the prompt's length at the
+                // first Delta that carries a token, S2138-2140).
                 Output::Progress(note) => {
                     let stall_at = Now(self.now().0 + self.bounds.stall);
                     if let Some(req) = self
@@ -325,8 +333,11 @@ impl Task {
                                 }
                             }
                             ReadNote::Cached { n } => {
-                                if req.reused.is_none() {
-                                    req.reused = Some(whole(n).min(ending_prompt_len(&req.request)));
+                                if req.reused_raw.is_none() {
+                                    // UNCAPPED here: the cap is the prompt's own length, which the
+                                    // count may not have arrived by yet. The first Delta that
+                                    // carries a token applies it (`serve/service.py` 1644-1645).
+                                    req.reused_raw = Some(whole(n));
                                 }
                             }
                         }
@@ -336,7 +347,7 @@ impl Task {
                 // per REQUEST - a second pass's `PT` sends no second one, and the request-level
                 // flag is what holds it, not the producer's own refusal. A negative count is
                 // not sent at all.
-                Output::Counted { n, max_new } => {
+                Output::Counted { n } => {
                     if let Some(req) = self
                         .cores
                         .get_mut(id)
@@ -345,11 +356,12 @@ impl Task {
                     {
                         if !req.sent.counted_sent && n >= 0 {
                             req.sent.counted_sent = true;
-                            // The request's own flag is what holds a second count; the
-                            // producer's refusal is not relied on (TG1b-2).
-                            let _ = req
-                                .producer
-                                .counted_cut(whole(n), max_new.and_then(|cut| u32::try_from(cut).ok()));
+                            // The count the request sent is the prompt length a reported `reused`
+                            // is capped by and a decoding slot row reports (TG1b-2). The request's
+                            // own flag is what holds a second count; the producer's refusal is not
+                            // relied on.
+                            req.counted_n = Some(whole(n));
+                            let _ = req.producer.counted(whole(n));
                         }
                     }
                 }

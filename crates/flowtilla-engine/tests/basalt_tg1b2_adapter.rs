@@ -415,8 +415,26 @@ fn tagged(ids: &[u32], max_new: u32) -> GenRequest {
     }
 }
 
+/// A TEXT request carrying [`TAG`]: the engine tokenizes it, so the only length the session ever
+/// knows of it is the count.
+fn tagged_text(max_new: u32) -> GenRequest {
+    GenRequest {
+        tag: Some(TAG),
+        ..GenRequest::text("hello".to_string(), max_new)
+    }
+}
+
+/// The first Delta of a read stream that carries text.
+fn first_text_delta(deltas: &[Delta]) -> &Delta {
+    deltas
+        .iter()
+        .find(|delta| !delta.content.is_empty())
+        .expect("one of the tokens makes a Delta that carries text")
+}
+
 /// Point A.1/A.2, solo: the `PT <n> <max_new>` line is the request's count, it goes out once and
-/// ahead of the first Delta, and a SECOND pass's `PT` sends no second one.
+/// ahead of the first Delta, and a SECOND pass's `PT` sends no second one. The count carries the
+/// PT's `n` alone - its own `max_new` does not ride it (T-d).
 #[tokio::test]
 async fn the_solo_counted_comes_once_with_the_pt_before_the_first_delta() {
     let plan = [
@@ -437,16 +455,8 @@ async fn the_solo_counted_comes_once_with_the_pt_before_the_first_delta() {
     .await;
     let mut stream = run.generate(GenRequest::text("hello".to_string(), 32)).await;
     match bounded!(stream.next()) {
-        Some(GenEvent::Counted {
-            prompt_tokens,
-            max_new_engine,
-        }) => {
+        Some(GenEvent::Counted { prompt_tokens }) => {
             assert_eq!(prompt_tokens, 7, "the PT's own n, not the request's cap");
-            assert_eq!(
-                max_new_engine,
-                Some(12),
-                "the PT's own max_new, the engine's cut of the answer"
-            );
         }
         other => panic!("the first event of the stream must be the Counted, got {other:?}"),
     }
@@ -465,8 +475,8 @@ async fn the_solo_counted_comes_once_with_the_pt_before_the_first_delta() {
     run.unload().await;
 }
 
-/// Point A.1, batch: the held prompt's `PROMPT <handle> <n>` reply counts the request, and that
-/// engine line carries no cap, so `max_new_engine` is `None`.
+/// Point A.1, batch: the held prompt's `PROMPT <handle> <n>` reply counts the request, and the
+/// count carries that `n` alone - the event has no other field for a cap of the answer.
 #[tokio::test]
 async fn the_batch_counted_comes_with_the_prompt_reply_and_no_cap() {
     let plan = [
@@ -490,15 +500,8 @@ async fn the_batch_counted_comes_with_the_prompt_reply_and_no_cap() {
     .await;
     let mut stream = run.generate(tagged(&IDS, 8)).await;
     match bounded!(stream.next()) {
-        Some(GenEvent::Counted {
-            prompt_tokens,
-            max_new_engine,
-        }) => {
+        Some(GenEvent::Counted { prompt_tokens }) => {
             assert_eq!(prompt_tokens, 5, "the PROMPT reply's own n");
-            assert_eq!(
-                max_new_engine, None,
-                "the PROMPT line carries no cut of the answer, so no engine cut rides the count"
-            );
         }
         other => panic!("the first event of the stream must be the Counted, got {other:?}"),
     }
@@ -807,5 +810,153 @@ async fn a_draining_core_slot_names_no_owner() {
         "a draining core counts nothing: its row keeps the default live figures"
     );
     std::fs::write(&hold, b"").expect("the release's BDONE comes");
+    run.unload().await;
+}
+
+/// T-d: the count event carries the prompt count and NO other field. The PT line named a cut of the
+/// answer (`PT 300 12`) and it does not ride the count: the pattern below names every field the
+/// event has, so putting one back is a compile error, and what goes out is the PT's `n` alone.
+#[tokio::test]
+async fn t_d_the_count_carries_the_prompt_count_and_no_other_field() {
+    let plan = [
+        "GENT 0|PT 300 12",
+        "GENT 0|@20 T 104",
+        "GENT 0|DONE 1 5 5.0 20.0 stop 0 0 0",
+    ]
+    .join("\n");
+    let run = Run::start(
+        "counted-fields",
+        &["--slots", "0", "--text"],
+        &plan,
+        pass_sinks(false, 0, false),
+    )
+    .await;
+    let mut stream = run.generate(GenRequest::text("hello".to_string(), 32)).await;
+    match bounded!(stream.next()) {
+        Some(GenEvent::Counted { prompt_tokens }) => {
+            assert_eq!(
+                prompt_tokens, 300,
+                "the PT's own n: the count carries the prompt and nothing else"
+            );
+        }
+        other => panic!("the first event of the stream must be the Counted, got {other:?}"),
+    }
+    let (_, more) = collect(&mut stream).await;
+    assert_eq!(
+        more, 0,
+        "the request's one Counted was the first event: no second one follows"
+    );
+    run.unload().await;
+}
+
+/// T-a: a TEXT prompt the engine counted at 300 whose `RESUME` reports 120 - the first Delta's
+/// `reused` is the 120 the engine reported. A text prompt's length IS the count it was counted at
+/// (Python caps `reused` at the prompt's own count, `basalt @ 0db0a4faa serve/service.py`
+/// 1644-1645), so the `0` a session holding no ids for it used to cap the figure at is gone.
+#[tokio::test]
+async fn t_a_a_text_prompts_resume_under_its_count_is_the_first_deltas_reused() {
+    let plan = [
+        "GENT 0|PT 300 12",
+        "GENT 0|RESUME 120",
+        "GENT 0|@20 T 104",
+        "GENT 0|DONE 1 5 5.0 20.0 stop 0 0 0",
+    ]
+    .join("\n");
+    let run = Run::start(
+        "text-reused-under",
+        &["--slots", "0", "--text"],
+        &plan,
+        pass_sinks(false, 0, false),
+    )
+    .await;
+    let mut stream = run.generate(tagged_text(32)).await;
+    let (deltas, _) = collect(&mut stream).await;
+    assert_eq!(
+        first_text_delta(&deltas).reused,
+        Some(120),
+        "the RESUME the engine reported, under the count of 300 - not the 0 of no ids"
+    );
+    run.unload().await;
+}
+
+/// T-b: the same TEXT prompt counted at 300 with a `RESUME` of 500 - the figure is capped AT the
+/// count, as Python's `min(int(s.get("prompt_tokens") or pp["cache"]), ...)` caps it
+/// (`serve/service.py` 1644-1645).
+#[tokio::test]
+async fn t_b_a_text_prompts_resume_over_its_count_is_capped_at_the_count() {
+    let plan = [
+        "GENT 0|PT 300 12",
+        "GENT 0|RESUME 500",
+        "GENT 0|@20 T 104",
+        "GENT 0|DONE 1 5 5.0 20.0 stop 0 0 0",
+    ]
+    .join("\n");
+    let run = Run::start(
+        "text-reused-over",
+        &["--slots", "0", "--text"],
+        &plan,
+        pass_sinks(false, 0, false),
+    )
+    .await;
+    let mut stream = run.generate(tagged_text(32)).await;
+    let (deltas, _) = collect(&mut stream).await;
+    assert_eq!(
+        first_text_delta(&deltas).reused,
+        Some(300),
+        "the RESUME of 500 capped at the count of 300"
+    );
+    run.unload().await;
+}
+
+/// T-c: a TEXT prompt's slot row, once the request decodes, reports the prompt length the count
+/// gave - 300 here, never the `0` of a session holding no ids for a text prompt. The engine is held
+/// after its one token, so the decoding row is under the test's hand when it is read.
+#[tokio::test]
+async fn t_c_a_text_prompts_slot_row_reports_its_count_once_decoding() {
+    let dir = scratch("text-slot-row");
+    let (hold1, hold2) = (dir.join("hold1"), dir.join("hold2"));
+    let plan = [
+        "PROMPT 0|PROMPT 1 300".to_string(),
+        "PMATCH 0|PMATCH 1 0:0 0:0".to_string(),
+        hold_line("BGEN 0", &hold1),
+        "BGEN 0|T 104".to_string(),
+        hold_line("BGEN 0", &hold2),
+        "BGEN 0|DONE 1 5 5.0 20.0 stop 0 0 0".to_string(),
+        "BGEN 0|BADM $S 1".to_string(),
+        "BGEN 0|BDONE $S 4 length 1.0 0 0 0".to_string(),
+    ]
+    .join("\n");
+    let run = Run::start(
+        "text-slot-row",
+        &["--slots", "2", "--continuous"],
+        &plan,
+        pass_sinks(false, 0, false),
+    )
+    .await;
+    let mut stream = run.generate(tagged_text(32)).await;
+    // The held prompt counted the request at 300 before the run went into the slot, and nothing has
+    // been read yet: the row names the owner and reports no prefill.
+    let row = owned_row(&run, "the request to own its slot before it reads", |live| {
+        live.prefill_done.is_none()
+    })
+    .await;
+    assert_eq!(
+        row.owner,
+        Some(TAG),
+        "the slot names the request the routing table puts in it"
+    );
+    std::fs::write(&hold1, b"").expect("the run reads its prompt and delivers its token");
+    let row = owned_row(&run, "the slot that owns the tag once decoding", |live| {
+        live.prefill_done.is_some()
+    })
+    .await;
+    assert_eq!(
+        row.live.prefill_done,
+        Some(300),
+        "a text prompt's length is the count the engine gave: 300, not the 0 of no ids"
+    );
+    std::fs::write(&hold2, b"").expect("the request ends");
+    let (_, counted) = collect(&mut stream).await;
+    assert_eq!(counted, 1, "the held prompt is counted once: {counted}");
     run.unload().await;
 }

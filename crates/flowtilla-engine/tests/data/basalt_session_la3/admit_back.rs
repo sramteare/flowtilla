@@ -24,10 +24,7 @@ fn the_claim_after_the_slot_wait_takes_the_lines_again_and_sends() {
     let out = prompt_and_match(&mut core, &mut board, 2.0);
     assert_eq!(
         out,
-        vec![
-            Output::Counted { n: 5, max_new: None },
-            Output::Send(Command::PMatch { handle: 1 })
-        ]
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })]
     );
     assert!(!core.finished(), "P1622: waiting for the free slot");
     assert!(board.ctl_free, "P1619: the wait gave the lines back");

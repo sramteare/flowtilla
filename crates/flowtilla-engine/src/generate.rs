@@ -632,11 +632,6 @@ pub enum GenEvent {
     Counted {
         /// What the engine counted the prompt to be.
         prompt_tokens: u32,
-        /// The ENGINE's own cut of the answer for the counted prompt (Basalt's
-        /// `PT <n> <max_new>`), `None` where the engine gives none; the route
-        /// settles the request's cap from it (basalt @ 0db0a4faa
-        /// `serve/service.py` 1946-1965) (TG1b-2).
-        max_new_engine: Option<u32>,
     },
 }
 
@@ -957,28 +952,14 @@ impl Producer {
         }
     }
 
-    /// Send `Counted` once, with no engine cut. Returns false and sends nothing when one was already sent, a Delta
-    /// already went out, or the request already ended.
+    /// Send `Counted` once. Returns false and sends nothing when one was already sent, a Delta already went out, or
+    /// the request already ended.
     #[must_use]
     pub fn counted(&self, prompt_tokens: u32) -> bool {
-        self.counted_cut(prompt_tokens, None)
-    }
-
-    /// Send `Counted` once with the engine's own cut of the answer (TG1b-2). Returns false and sends nothing when
-    /// one was already sent, a Delta already went out, or the request already ended.
-    #[must_use]
-    pub fn counted_cut(&self, prompt_tokens: u32, max_new_engine: Option<u32>) -> bool {
         if !self.state.count_can_send() {
             return false;
         }
-        if self
-            .tx
-            .try_send(GenEvent::Counted {
-                prompt_tokens,
-                max_new_engine,
-            })
-            .is_err()
-        {
+        if self.tx.try_send(GenEvent::Counted { prompt_tokens }).is_err() {
             return false;
         }
         self.state.note_counted_sent();
@@ -1141,7 +1122,7 @@ mod tests {
         assert!(!producer.counted(12));
         assert!(matches!(
             stream.events.try_recv(),
-            Ok(GenEvent::Counted { prompt_tokens: 11, .. })
+            Ok(GenEvent::Counted { prompt_tokens: 11 })
         ));
         assert!(matches!(
             stream.events.try_recv(),

@@ -869,7 +869,7 @@ impl Backend for ScriptedEvents {
                         GenEvent::Delta(delta) => {
                             let _ = producer.delta(delta);
                         }
-                        GenEvent::Counted { prompt_tokens, .. } => {
+                        GenEvent::Counted { prompt_tokens } => {
                             let _ = producer.counted(*prompt_tokens);
                         }
                         GenEvent::Done { .. } => producer.done_simple(FinishReason::Stop),
@@ -1276,10 +1276,7 @@ async fn a_generic_connect_failure_as_the_first_event_rides_the_stream() {
 async fn a_delta_held_before_the_count_is_the_streams_first_frame() {
     let backend = ScriptedEvents::new(vec![
         held_delta("held"),
-        GenEvent::Counted {
-            prompt_tokens: 9,
-            max_new_engine: None,
-        },
+        GenEvent::Counted { prompt_tokens: 9 },
         GenEvent::Done {
             finish_reason: FinishReason::Stop,
             usage: Usage::default(),

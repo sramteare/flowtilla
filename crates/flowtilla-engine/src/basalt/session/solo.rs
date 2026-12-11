@@ -76,9 +76,7 @@ enum SoloState {
 enum SoloLine {
     Lp(Option<Logprobs>),
     Token(i64),
-    /// `PT <n> <max_new>`: what the engine counted the text prompt to, and the cut it settled
-    /// (process.py:2084-2089).
-    Pt(i64, i64),
+    Pt(i64),
     Pp(i64, i64, Option<f64>, Option<f64>),
     Pl(i64, i64, Option<f64>),
     Resume(i64),
@@ -243,15 +241,12 @@ impl SoloCore {
                     logprobs: self.lp.take(),
                 });
             }
-            SoloLine::Pt(n, max_new) if self.kind == Kind::Text => {
+            SoloLine::Pt(n) if self.kind == Kind::Text => {
                 self.allow.on_pt(n); // the engine counted the text (P2084-2089)
                                      // The count goes out BEFORE the heartbeat of P2090: a `Delta` already sent closes
                                      // the producer's count for good (`GenState::count_can_send`), and the heartbeat
-                                     // sends one (TG1b-2).
-                out.push(Output::Counted {
-                    n,
-                    max_new: Some(max_new),
-                });
+                                     // sends one (TG1b-2). The PT's own `max_new` does not ride it.
+                out.push(Output::Counted { n });
                 out.push(Output::Heartbeat); // P2090: the heartbeat here skips the cancel check
             }
             SoloLine::Pp(read, total, ms, tok_s) => {
@@ -375,7 +370,7 @@ fn solo_line(line: L) -> SoloLine {
     match line {
         L::Logprobs(lp) => SoloLine::Lp(lp),
         L::Token(id) => SoloLine::Token(id),
-        L::Pt { n, max_new } => SoloLine::Pt(n, max_new),
+        L::Pt { n, .. } => SoloLine::Pt(n),
         L::Pp { read, total, ms, tok_s } => SoloLine::Pp(read, total, ms, tok_s),
         L::Pl {
             position, total, ms, ..
