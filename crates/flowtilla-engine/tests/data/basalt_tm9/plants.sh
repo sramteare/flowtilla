@@ -12,6 +12,11 @@
 # Round 4 also RE-ANCHORED two plants whose anchors the edits moved (same mutation): P11 (the
 # request_started call is now under `if let Some(metrics) = metrics_for(..)`) and P18 (the
 # ending's generation check moved from session_run_live.rs into `Tm9::metrics_for`).
+# P31 is round 5's (the prefix-cache hits counter: note_figures drops its `hits` argument -
+# the done-clamp test's hits assert and its read+hits assert catch it, the metrics-sum test's
+# Some(2) with them). Round 5 MOVED no plant anchor: the P3 anchor
+# `u64::from(seen.saturating_sub(reused))` still stands, once, inside the widened
+# three-argument note_figures call - nothing needed re-anchoring.
 #
 # JUDGING (integrator, 2026-12-11): every plant run is judged by judge() alone -
 # a compile failure or a run without tests is a SCRIPT ERROR (exit 2), a passing run
@@ -436,6 +441,16 @@ plant tm9_p30_respawn_zeroes_in_place "$AGG" \
 '        self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));' \
 '        self.metrics.borrow().1.reset();
         self.metrics.send_modify(|held| held.0 = generation);'
+
+# --- TM9 round 5: the prefix-cache hits counter -------------------------------------------
+
+# P31 (round 5): the aggregator DROPS the hits - `note_figures` ignores its `hits`
+# argument, so the counter stands at 0 forever. The done-clamp test must catch it: its
+# hits assert reads Some(0) against the golden's reused 2, and its read+hits assert
+# reads 4 against the golden's 6; the metrics-sum test's Some(2) fails the same way.
+plant tm9_p31_hits_dropped "$AGG" \
+    '        self.hits.fetch_add(hits, Ordering::SeqCst);' \
+    '        let _ = hits;'
 
 echo "== final: the restored tree, no plant (expected: PASS) =="
 "${RUN[@]}" > "$PLANTS/final.log" 2>&1

@@ -1,4 +1,4 @@
-//! TM9 (lane F, telemetry): the Basalt adapter's `INFO` words and the four `Metrics`
+//! TM9 (lane F, telemetry): the Basalt adapter's `INFO` words and the `Metrics`
 //! figures - the two states the engine block and the counters read.
 //!
 //! Python: `ProcessEngine.info`, the `INFO k=v ...` facts of the engine's start-up and
@@ -208,6 +208,12 @@ pub type InfoWordsCell = Arc<watch::Sender<InfoWords>>;
 pub struct MetricsAgg {
     /// The prompt tokens read since the engine came up, cache hits excluded.
     prompt: AtomicU64,
+    /// The prompt tokens served from the engine's prefix cache since the engine came
+    /// up: Python's `reused` total (`basalt @ 0db0a4faa serve/service.py` 2304-2305),
+    /// exposed as `basalt_prefix_cache_hit_tokens_total` (`serve/prometheus.py`
+    /// 189-195). Python's exposed `basalt_prompt_tokens_total` is this plus
+    /// [`Self::prompt`].
+    hits: AtomicU64,
     /// The reply tokens generated since the engine came up.
     generated: AtomicU64,
     /// The requests running now - the session task's live count, mirrored here.
@@ -256,22 +262,26 @@ impl MetricsAgg {
             });
     }
 
-    /// The figures ONE finished request adds at its ending - the prompt read and the
-    /// tokens written. Python's `finally` adds them for EVERY ending of a request the
-    /// engine took - cancel, disconnect, engine error, engine death, even with no DONE
-    /// (`serve/service.py` 2282-2309): `prompt += prompt_tokens_seen(len(ids), last)`
-    /// with `last` the request's last DONE or `{}`, `written += n`. The prompt figure
-    /// added HERE is the read - `prompt_tokens_seen(len(ids), last) - last.reused`,
-    /// the server's own `read = prompt - reused` (`serve/service.py` 1280, the
-    /// prefill-rate record's quantity); Python's `totals["prompt"]` - the counter
-    /// `/metrics` exposes (`serve/prometheus.py` 189-192) - keeps the cache hits IN,
-    /// `read = prompt - reused` being a separate figure. That is a `rust_differs`
-    /// (the [`Metrics::prompt_tokens_total`](crate::backend::Metrics::prompt_tokens_total)
-    /// doc spells both sides out). The caller computes both figures from the request's
-    /// own state ([`prompt_tokens_seen`] and the deltas the producer took), so every
-    /// ending answers the same rule.
-    pub fn note_figures(&self, prompt_read: u64, generated: u64) {
+    /// The figures ONE finished request adds at its ending - the prompt read, its cache
+    /// hits, and the tokens written. Python's `finally` adds them for EVERY ending of a
+    /// request the engine took - cancel, disconnect, engine error, engine death, even
+    /// with no DONE (`serve/service.py` 2282-2309): `prompt += prompt_tokens_seen(len(ids), last)`
+    /// with `last` the request's last DONE or `{}`, `reused += last.reused or 0`,
+    /// `written += n`. The prompt figure added HERE is the read -
+    /// `prompt_tokens_seen(len(ids), last) - last.reused`, the server's own
+    /// `read = prompt - reused` (`serve/service.py` 1280, the prefill-rate record's
+    /// quantity); `hits` is that DONE's `reused` - Python's `totals["reused"]`, the
+    /// counter `/metrics` exposes as `basalt_prefix_cache_hit_tokens_total`. Python's
+    /// exposed `basalt_prompt_tokens_total` (`serve/service.py` 2304-2305,
+    /// `serve/prometheus.py` 189-195) is the two summed:
+    /// [`Metrics::prompt_tokens_total`](crate::backend::Metrics::prompt_tokens_total) +
+    /// [`Metrics::prefix_cache_hit_tokens_total`](crate::backend::Metrics::prefix_cache_hit_tokens_total).
+    /// The caller computes the figures from the request's own state
+    /// ([`prompt_tokens_seen`] and the deltas the producer took), so every ending
+    /// answers the same rule.
+    pub fn note_figures(&self, prompt_read: u64, hits: u64, generated: u64) {
         self.prompt.fetch_add(prompt_read, Ordering::SeqCst);
+        self.hits.fetch_add(hits, Ordering::SeqCst);
         self.generated.fetch_add(generated, Ordering::SeqCst);
     }
 
@@ -290,13 +300,14 @@ impl MetricsAgg {
     /// the engine came up").
     pub fn reset(&self) {
         self.prompt.store(0, Ordering::SeqCst);
+        self.hits.store(0, Ordering::SeqCst);
         self.generated.store(0, Ordering::SeqCst);
         self.processing.store(0, Ordering::SeqCst);
         self.queued.store(0, Ordering::SeqCst);
         self.slots.store(0, Ordering::SeqCst);
     }
 
-    /// The four `Metrics` figures. `kv_used_frac` is `None`: Basalt reports no KV share
+    /// The `Metrics` figures. `kv_used_frac` is `None`: Basalt reports no KV share
     /// (`INFO` carries no KV-usage word, and the engine block reads none).
     ///
     /// `requests_processing` is Python's `slots.active` (`basalt @ 0db0a4faa
@@ -319,6 +330,9 @@ impl MetricsAgg {
         let waiting = if total > 0 && depth > 0 { depth } else { 0 };
         Metrics {
             prompt_tokens_total: self.prompt.load(Ordering::SeqCst),
+            // Basalt reports its cache hits: the counter is its own, 0 until a DONE
+            // carries a `reused`.
+            prefix_cache_hit_tokens_total: Some(self.hits.load(Ordering::SeqCst)),
             generated_tokens_total: self.generated.load(Ordering::SeqCst),
             // Python S 1078-1087: `active = max(0, min(max(1, total), running - waiting))`.
             requests_processing: started.saturating_sub(waiting).min(total.max(1)),
@@ -572,8 +586,9 @@ mod tests {
     /// TM9 round 4: ONE aggregator per process. A respawn swaps in a fresh aggregator and
     /// orphans the old; a late write from an OLD task that looked its generation's aggregator
     /// up BEFORE the respawn lands on the OLD, orphaned aggregator (the `Arc` it still holds),
-    /// never the new process's - so the new process's `metrics_snapshot()` stays at
-    /// `Metrics::default()` and the old generation is no longer live while the new one is.
+    /// never the new process's - so the new process's `metrics_snapshot()` stays at the fresh
+    /// aggregator's figures (every counter 0, the hits the fresh process reports as `Some(0)`)
+    /// and the old generation is no longer live while the new one is.
     /// This is the guard Python gets from `if self.proc is proc`
     /// (`basalt @ 0db0a4faa serve/engine/process.py` 525). The old code shared one `MetricsAgg`
     /// and zeroed it in place, so this write-after-respawn landed on the new process's
@@ -591,12 +606,17 @@ mod tests {
         cell.reset_for_spawn("engine", 2).await;
         // The late writes, through the aggregator the old task still holds.
         old.request_started();
-        old.note_figures(5, 7);
+        old.note_figures(5, 0, 7);
         old.note_queue(3, 4);
-        // The new process's figures are untouched by the old process's late writes.
+        // The new process's figures are untouched by the old process's late writes:
+        // every counter is the fresh aggregator's 0, the hits among them (a fresh
+        // Basalt process REPORTS its hits, 0 of them - the `Some(0)` of `snapshot`).
         assert_eq!(
             cell.metrics_snapshot(),
-            Metrics::default(),
+            Metrics {
+                prefix_cache_hit_tokens_total: Some(0),
+                ..Metrics::default()
+            },
             "a late write from the old process never reached the new process's counters"
         );
         assert!(

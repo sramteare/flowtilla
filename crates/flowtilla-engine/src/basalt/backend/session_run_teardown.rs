@@ -36,7 +36,8 @@ impl Task {
         let Some(metrics) = self.tm9.metrics_for(self.generation) else {
             return;
         };
-        metrics.note_figures(u64::from(not_sent_prompt_len(request)), 0);
+        // No DONE arrived (`last = {}`, service.py 2286-2288), so no cache hits either.
+        metrics.note_figures(u64::from(not_sent_prompt_len(request)), 0, 0);
     }
 
     /// The queued solo requests and any live core left at the loop's exit get the not-sent

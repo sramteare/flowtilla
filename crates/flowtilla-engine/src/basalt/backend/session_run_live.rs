@@ -162,8 +162,12 @@ impl RequestSide {
     ///   deltas the producer took, which stop at the cancel or the leaving exactly as the
     ///   reference's loop stops writing.
     ///
-    /// The Rust counters fold the first two into the prompt read (the server's own
-    /// `read = prompt - reused`, `serve/service.py` 1280). The `ending` flag is what makes
+    /// The Rust counters keep the first two APART: the read (the server's own
+    /// `read = prompt - reused`, `serve/service.py` 1280) goes to the prompt counter,
+    /// the hits (capped at the seen count, which `prompt_tokens_seen` caps at the
+    /// prompt) to the cache-hit counter - Python's exposed `basalt_prompt_tokens_total`
+    /// is the two summed (`serve/service.py` 2304-2305, `serve/prometheus.py` 189-195).
+    /// The `ending` flag is what makes
     /// "exactly once" hold where the endings overlap: a death landing on a core whose
     /// request already ended adds nothing. The same guard drops the live REQUEST count by
     /// one - the count follows requests, not cores, so a request that moves to another core
@@ -190,7 +194,13 @@ impl RequestSide {
         let seen = prompt_tokens_seen(self.ending_prompt_len(), last.as_ref());
         let reused = u32::try_from(last.as_ref().and_then(|last| last.reused).unwrap_or(0).max(0)).unwrap_or(u32::MAX);
         let generated = sink_n.unwrap_or(self.delivered);
-        metrics.note_figures(u64::from(seen.saturating_sub(reused)), u64::from(generated));
+        // The hits never exceed `seen`: `prompt_tokens_seen` caps its figure at the
+        // prompt, and a DONE's `reused` beyond that cap must not over-report.
+        metrics.note_figures(
+            u64::from(seen.saturating_sub(reused)),
+            u64::from(reused.min(seen)),
+            u64::from(generated),
+        );
         // TM9: the live REQUEST count goes down here - exactly once per request, at its
         // ending - so the count follows requests, not cores (a moved request is still one,
         // a drained core with no request is not running). The `ending` guard above is what

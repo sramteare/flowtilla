@@ -577,6 +577,11 @@ async fn basalt_tm9_metrics_sum_finished_requests() {
         "prompt read minus cache hits: (3-0) + (3-2)"
     );
     assert_eq!(
+        metrics.prefix_cache_hit_tokens_total,
+        Some(2),
+        "the second request's 2 cache hits"
+    );
+    assert_eq!(
         metrics.generated_tokens_total,
         u64::from(usage1.completion_tokens) + u64::from(usage2.completion_tokens),
         "the requests' n summed"
@@ -884,23 +889,13 @@ async fn basalt_tm9_ending_done_error_adds_its_figures() {
     served.unload().await;
 }
 
-/// The `rust_differs` marking of the clamp case's prompt figure - kept apart from
-/// [`RUST_DIFFERS`], whose entries are the reference's RAISES: here the two sides
-/// count differently on purpose, and the golden records both figures.
-const RUST_DIFFERS_PROMPT_READ: &str = "ending_done_clamp: Python's exposed prompt \
-    counter is totals[\"prompt\"], which INCLUDES the cache hits (serve/service.py \
-    2304-2305 adds prompt_tokens_seen; serve/prometheus.py 189-192 exposes it as \
-    basalt_prompt_tokens_total beside the hits); Rust's prompt_tokens_total counts \
-    the READ - the server's own read = prompt - reused quantity (serve/service.py \
-    1280). The golden records both: prompt 6, prompt_read 4";
-
 /// The DONE-driven cancel: the engine's own DONE says `finish=cancel` with `prompt_read`
 /// - the prompt the request GOT THROUGH is reused + read, capped at the prompt
 /// (`prompt_tokens_seen`, service.py 2650-2655), and the counters answer the clamped
-/// read, not the whole prompt. This is also the `rust_differs` case of the Metrics
-/// prompt counter ([`RUST_DIFFERS_PROMPT_READ`]): Python's totals keep the cache hits
-/// in, Rust counts the read - both assertions below pin that, the golden's two
-/// figures being the two sides' counts.
+/// read, not the whole prompt. The DONE's `reused` lands on the cache-hit counter, and
+/// the two sum to Python's exposed `basalt_prompt_tokens_total` - its `totals["prompt"]`
+/// keeps the hits in (service.py 2304-2305, prometheus.py 189-195): the read 4 + the
+/// hits 2 = the golden's 6.
 #[tokio::test]
 async fn basalt_tm9_ending_done_cancel_clamps_the_prompt_read() {
     let served = Served::fake(
@@ -919,7 +914,16 @@ async fn basalt_tm9_ending_done_cancel_clamps_the_prompt_read() {
         metrics.prompt_tokens_total, golden.prompt_read,
         "the clamped read is reused + prompt_read, capped at the prompt: min(10, 2 + 4) - 2"
     );
-    assert_ne!(metrics.prompt_tokens_total, golden.prompt, "{RUST_DIFFERS_PROMPT_READ}");
+    assert_eq!(
+        metrics.prefix_cache_hit_tokens_total,
+        Some(golden.reused),
+        "the hits are the DONE's reused, from the reference's _parse_done"
+    );
+    assert_eq!(
+        metrics.prompt_tokens_total + metrics.prefix_cache_hit_tokens_total.unwrap_or(0),
+        golden.prompt,
+        "read + hits is Python's totals[\"prompt\"]"
+    );
     assert_eq!(metrics.generated_tokens_total, golden.written, "nothing was written");
     assert_eq!(
         metrics.requests_processing, 0,
