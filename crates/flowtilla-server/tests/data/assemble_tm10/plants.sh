@@ -138,8 +138,8 @@ PLANTS = [
      "            Some(v) if v.is_number() && !is_int_value(v) => Value::from(v.as_f64().unwrap_or(0.0) + int_as_f64(add)),",
      "            Some(v) if v.is_number() && !is_int_value(v) => Value::from(or_int(m_live.get(\"queued\")) + add),"),
     ("P-lookups-drop", "the expert_lookups merge drops the int addends once a float appears",
-     "            merged.insert(tier.to_string(), Value::from(int_as_f64(sum) + total));",
-     "            merged.insert(tier.to_string(), Value::from(total));"),
+     "        merged.insert(tier.to_string(), total.to_value());",
+     "        merged.insert(tier.to_string(), Value::from(2.5));"),
     ("P-carryable-history", "the history records carry every field, best replay's included",
      """                && !matches!(
                     *key,
@@ -147,6 +147,21 @@ PLANTS = [
                         | "id" | "time"
                 )""",
      """                && !matches!(*key, "id" | "time")"""),
+    # Python 3.12+ sum() compensates float rounding; a plain fold differs
+    # (case 104: cpu_ccd 0.1, not 0.2).
+    ("P-sum-plain", "py_sum drops Neumaier's compensation",
+     "        f += c;\n",
+     "        f += 0.0;\n"),
+    # The first float joins the exact int total (case 106: queued 3.0).
+    ("P-sum-int-entry", "py_sum drops the int total at the first float",
+     "            Some(PyNum::Float(x)) => break int_as_f64(int_total) + x,",
+     "            Some(PyNum::Float(x)) => break *x,"),
+    # A card's infinite h2d rate is written as Infinity (case 107).
+    ("P-h2d-null", "a non-finite h2d_gbps is written as a plain null with no record",
+     """            Some(rate) => asm.put_float(&mut gpu, "h2d_gbps", &format!("{out_ptr}/h2d_gbps"), rate),""",
+     """            Some(_rate) => {
+                gpu.insert("h2d_gbps".to_string(), Value::Null);
+            }"""),
 ]
 
 COMPILE_RE = re.compile(r"could not compile|^error\[E|^error: could not", re.M)

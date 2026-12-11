@@ -524,6 +524,71 @@ fn int_as_f64(i: i64) -> f64 {
     i.to_string().parse::<f64>().unwrap_or(0.0)
 }
 
+/// A number as Python's `sum()` sees it: an `int` or a `float`.
+#[derive(Clone, Copy)]
+enum PyNum {
+    Int(i64),
+    Float(f64),
+}
+
+impl PyNum {
+    /// A JSON int is a Python `int`, any other JSON number a `float`;
+    /// `None` for anything that is not a number.
+    fn of(v: &Value) -> Option<Self> {
+        if is_int_value(v) {
+            val_int(v).map(PyNum::Int)
+        } else {
+            v.as_f64().map(PyNum::Float)
+        }
+    }
+
+    /// The sum as a JSON value: an int stays an int (a non-finite float is
+    /// `null` here; callers that must keep a hole use `put_float`).
+    fn to_value(self) -> Value {
+        match self {
+            PyNum::Int(i) => Value::from(i),
+            PyNum::Float(f) => Value::from(f),
+        }
+    }
+}
+
+/// Python's `sum(items)` (start 0) over ints and floats, exactly as `CPython`
+/// 3.12+ computes it (Python/bltinmodule.c `builtin_sum_impl`; the reference
+/// runs 3.14): the ints add exactly until the first float, which is added to
+/// the int total in one plain addition; every later addend, int or float,
+/// goes through Neumaier's compensated summation, and the compensation is
+/// added at the end when it is non-zero and finite. `None` when the int total
+/// leaves `i64` (Python goes on with an exact big int).
+fn py_sum(items: &[PyNum]) -> Option<PyNum> {
+    let mut rest = items.iter();
+    let mut int_total: i64 = 0;
+    let mut f = loop {
+        match rest.next() {
+            None => return Some(PyNum::Int(int_total)),
+            Some(PyNum::Int(x)) => int_total = int_total.checked_add(*x)?,
+            Some(PyNum::Float(x)) => break int_as_f64(int_total) + x,
+        }
+    };
+    let mut c = 0.0_f64;
+    for item in rest {
+        let x = match item {
+            PyNum::Int(i) => int_as_f64(*i),
+            PyNum::Float(x) => *x,
+        };
+        let t = f + x;
+        if f.abs() >= x.abs() {
+            c += (f - t) + x;
+        } else {
+            c += (x - t) + f;
+        }
+        f = t;
+    }
+    if c.abs() > 0.0 && c.is_finite() {
+        f += c;
+    }
+    Some(PyNum::Float(f))
+}
+
 /// `int(v or 0)`: the value as an int when truthy, 0 otherwise.
 fn or_int(v: Option<&Value>) -> i64 {
     if truthy(v) {
@@ -1617,17 +1682,17 @@ fn pool_merge(asm: &mut Assembler, input: &MetricsInput, svc: &ServiceIn, reps: 
     m_live.insert("queue".to_string(), Value::Array(queue_arr));
     // m["live"]["tok_s"] = round(sum(rates), 1) if rates else None: the
     // rates keep the floats (a NaN hole is a rate, not a missing one)
-    let mut rates: Vec<f64> = Vec::new();
+    let mut rates: Vec<PyNum> = Vec::new();
     for member in &members {
         match member.live.as_object().and_then(|o| o.get("tok_s")) {
             Some(t) if t.is_null() => {
                 if let Some(f) = member.floats.get("tok_s") {
-                    rates.push(*f);
+                    rates.push(PyNum::Float(*f));
                 }
             }
             Some(t) => {
-                if let Some(f) = t.as_f64() {
-                    rates.push(f);
+                if let Some(n) = PyNum::of(t) {
+                    rates.push(n);
                 }
             }
             None => {}
@@ -1637,44 +1702,47 @@ fn pool_merge(asm: &mut Assembler, input: &MetricsInput, svc: &ServiceIn, reps: 
     if rates.is_empty() {
         m_live.insert("tok_s".to_string(), Value::Null);
     } else {
-        let sum = rates.iter().fold(0.0, |acc, x| acc + x);
-        asm.put_float(m_live, "tok_s", "/live/tok_s", py_round1(sum));
-    }
-}
-
-/// `m["live"]["queued"] = sum(r["queued"] for r in live)`: the floats ride
-/// (a NaN hole sums to NaN, as Python's sum does), the ints stay ints, and
-/// the sum is checked - Python's ints never overflow, these must not panic.
-fn pool_queued(asm: &mut Assembler, members: &[PoolMember], m_live: &mut Map<String, Value>) {
-    let mut queued: f64 = 0.0;
-    let mut int_sum: i64 = 0;
-    let mut all_int = true;
-    for member in members {
-        match member.live.as_object().and_then(|o| o.get("queued")) {
-            Some(v) if is_int_value(v) => {
-                let added = val_int(v).unwrap_or(0);
-                if let Some(sum) = int_sum.checked_add(added) {
-                    int_sum = sum;
-                } else {
-                    all_int = false;
-                    queued += int_as_f64(added);
-                }
+        // round(sum(rates), 1): Python's round of an int is that int
+        match py_sum(&rates) {
+            Some(PyNum::Int(i)) => {
+                m_live.insert("tok_s".to_string(), Value::from(i));
             }
-            Some(v) if v.is_number() => {
-                all_int = false;
-                queued += v.as_f64().unwrap_or(0.0);
-            }
-            _ => {
-                all_int = false;
-                queued += member.floats.get("queued").copied().unwrap_or(0.0);
+            Some(PyNum::Float(f)) => asm.put_float(m_live, "tok_s", "/live/tok_s", py_round1(f)),
+            // an int total beyond i64: Python's exact big int has no JSON number here
+            None => {
+                m_live.insert("tok_s".to_string(), Value::Null);
             }
         }
     }
+}
+
+/// `m["live"]["queued"] = sum(r["queued"] for r in live)` through
+/// [`py_sum`]: ints stay ints, a float keeps the int addends (lead 3 plus a
+/// replica's 1.0 is 4.0), a NaN hole sums to NaN. A member without a number
+/// counts as 0.0 (Python would raise); an int total beyond `i64` is `null`
+/// (Python's exact big int has no JSON number here).
+fn pool_queued(asm: &mut Assembler, members: &[PoolMember], m_live: &mut Map<String, Value>) {
+    let mut items: Vec<PyNum> = Vec::with_capacity(members.len());
+    for member in members {
+        match member
+            .live
+            .as_object()
+            .and_then(|o| o.get("queued"))
+            .and_then(PyNum::of)
+        {
+            Some(n) => items.push(n),
+            None => items.push(PyNum::Float(member.floats.get("queued").copied().unwrap_or(0.0))),
+        }
+    }
     asm.nonfinite.retain(|(pointer, _)| pointer != "/live/queued");
-    if all_int {
-        m_live.insert("queued".to_string(), Value::from(int_sum));
-    } else {
-        asm.put_float(m_live, "queued", "/live/queued", queued);
+    match py_sum(&items) {
+        Some(PyNum::Int(i)) => {
+            m_live.insert("queued".to_string(), Value::from(i));
+        }
+        Some(PyNum::Float(f)) => asm.put_float(m_live, "queued", "/live/queued", f),
+        None => {
+            m_live.insert("queued".to_string(), Value::Null);
+        }
     }
 }
 
@@ -2634,13 +2702,16 @@ fn hardware_gpus(
                 None => Value::Null,
             },
         );
-        gpu.insert(
-            "h2d_gbps".to_string(),
-            match card {
-                Some(c) => c.h2d_gbps.map_or(Value::Null, Value::from),
-                None => Value::Null,
-            },
-        );
+        // the port is the last writer of h2d_gbps: drop any hole the carry
+        // recorded there first, then record a non-finite rate of the card's
+        // own, which Python writes as Infinity/NaN
+        asm.overwrite(&format!("{out_ptr}/h2d_gbps"));
+        match card.and_then(|c| c.h2d_gbps) {
+            Some(rate) => asm.put_float(&mut gpu, "h2d_gbps", &format!("{out_ptr}/h2d_gbps"), rate),
+            None => {
+                gpu.insert("h2d_gbps".to_string(), Value::Null);
+            }
+        }
         gpu.insert("vram_parts".to_string(), vram_parts(card, used));
         if let Some(c) = card {
             if let Some(peer_slots) = &c.peer_slots {
@@ -2650,7 +2721,6 @@ fn hardware_gpus(
         // the keys the port stands over in the entry: any hole the carry
         // recorded there is stale, the port is the last writer
         asm.overwrite(&format!("{out_ptr}/expert_slots"));
-        asm.overwrite(&format!("{out_ptr}/h2d_gbps"));
         asm.overwrite(&format!("{out_ptr}/vram_parts"));
         asm.overwrite(&format!("{out_ptr}/peer_slots"));
         out.push(Value::Object(gpu));
@@ -2702,23 +2772,28 @@ fn cpu_ccd(cores: Option<&Value>, l3: &[Vec<i64>]) -> Value {
     }
     let mut arr: Vec<Value> = Vec::with_capacity(l3.len());
     for group in l3 {
-        let mut vals: Vec<f64> = Vec::new();
+        let mut vals: Vec<PyNum> = Vec::new();
         for &i in group {
             let Ok(ix) = usize::try_from(i) else {
                 continue;
             };
             if ix < cores_arr.len() {
-                if let Some(f) = cores_arr[ix].as_f64() {
-                    vals.push(f);
+                if let Some(n) = PyNum::of(&cores_arr[ix]) {
+                    vals.push(n);
                 }
             }
         }
         if vals.is_empty() {
             arr.push(Value::Null);
         } else {
-            let sum = vals.iter().fold(0.0, |acc, x| acc + x);
-            let count = i64::try_from(vals.len()).unwrap_or(0);
-            arr.push(Value::from(py_round1(sum / int_as_f64(count))));
+            // round(sum(v) / len(v), 1): Python's compensated sum, then true division
+            let count = int_as_f64(i64::try_from(vals.len()).unwrap_or(0));
+            let mean = match py_sum(&vals) {
+                Some(PyNum::Int(s)) => int_as_f64(s) / count,
+                Some(PyNum::Float(s)) => s / count,
+                None => f64::NAN,
+            };
+            arr.push(Value::from(py_round1(mean)));
         }
     }
     Value::Array(arr)
@@ -3019,32 +3094,23 @@ fn merge_lookups(snap: &mut Map<String, Value>, snaps: &[Map<String, Value>]) ->
     }
     let mut merged = Map::new();
     for tier in ["vram", "peer", "ram", "ssd"] {
-        let mut sum: i64 = 0;
-        let mut total: f64 = 0.0;
-        let mut all_int = true;
+        // sum(x.get(k, 0) for x in lookups): a missing key is the int 0; a
+        // value that is not a number is skipped, as before
+        let mut items: Vec<PyNum> = Vec::with_capacity(lookups.len());
         for l in &lookups {
             match l.get(tier) {
-                Some(v) if is_int_value(v) => match sum.checked_add(val_int(v).unwrap_or(0)) {
-                    Some(s) => sum = s,
-                    None => {
-                        return Err(format!("expert_lookups/{tier}: the int addends overflow i64"));
+                None => items.push(PyNum::Int(0)),
+                Some(v) => {
+                    if let Some(n) = PyNum::of(v) {
+                        items.push(n);
                     }
-                },
-                Some(v) if v.is_number() => {
-                    all_int = false;
-                    total += v.as_f64().unwrap_or(0.0);
                 }
-                Some(_) => {
-                    all_int = false;
-                }
-                None => {}
             }
         }
-        if all_int {
-            merged.insert(tier.to_string(), Value::from(sum));
-        } else {
-            merged.insert(tier.to_string(), Value::from(int_as_f64(sum) + total));
-        }
+        let Some(total) = py_sum(&items) else {
+            return Err(format!("expert_lookups/{tier}: the int addends overflow i64"));
+        };
+        merged.insert(tier.to_string(), total.to_value());
     }
     snap.insert("expert_lookups".to_string(), Value::Object(merged));
     Ok(())
@@ -3066,27 +3132,20 @@ fn merge_accept_pos(snap: &mut Map<String, Value>, snaps: &[Map<String, Value>])
     let n = acc.iter().map(|x| x.len()).max().unwrap_or(0);
     let mut pairs: Vec<Value> = Vec::with_capacity(n);
     for j in 0..n {
-        let mut a: i64 = 0;
-        let mut o: i64 = 0;
+        let mut firsts: Vec<PyNum> = Vec::new();
+        let mut seconds: Vec<PyNum> = Vec::new();
         for x in &acc {
             if j < x.len() {
                 if let Some(pair) = x[j].as_array() {
-                    a = match a.checked_add(pair.first().and_then(val_int).unwrap_or(0)) {
-                        Some(s) => s,
-                        None => {
-                            return Err(format!("accept_pos/{j}: the position sums overflow i64"));
-                        }
-                    };
-                    o = match o.checked_add(pair.get(1).and_then(val_int).unwrap_or(0)) {
-                        Some(s) => s,
-                        None => {
-                            return Err(format!("accept_pos/{j}: the position sums overflow i64"));
-                        }
-                    };
+                    firsts.push(pair.first().and_then(PyNum::of).unwrap_or(PyNum::Int(0)));
+                    seconds.push(pair.get(1).and_then(PyNum::of).unwrap_or(PyNum::Int(0)));
                 }
             }
         }
-        pairs.push(Value::Array(vec![Value::from(a), Value::from(o)]));
+        let (Some(a), Some(o)) = (py_sum(&firsts), py_sum(&seconds)) else {
+            return Err(format!("accept_pos/{j}: the position sums overflow i64"));
+        };
+        pairs.push(Value::Array(vec![a.to_value(), o.to_value()]));
     }
     snap.insert("accept_pos".to_string(), Value::Array(pairs));
     Ok(())
@@ -3108,66 +3167,39 @@ fn merge_conversation_totals(snap: &mut Map<String, Value>, snaps: &[Map<String,
     if ct.is_empty() {
         return Ok(());
     }
-    let mut restores: i64 = 0;
-    let mut restores_f: f64 = 0.0;
-    let mut restores_int = true;
-    let mut restored_tokens: i64 = 0;
-    let mut restored_tokens_f: f64 = 0.0;
-    let mut restored_tokens_int = true;
-    let mut restored_ms: f64 = 0.0;
+    // sum(x.get(key, default) for x in ct): a missing key is the default
+    // (0 for the counts, 0.0 for restored_ms); a value that is not a number
+    // is skipped, as before
+    let mut restores: Vec<PyNum> = Vec::with_capacity(ct.len());
+    let mut restored_tokens: Vec<PyNum> = Vec::with_capacity(ct.len());
+    let mut restored_ms: Vec<PyNum> = Vec::with_capacity(ct.len());
     for c in &ct {
-        match c.get("restores") {
-            Some(v) if is_int_value(v) => match restores.checked_add(val_int(v).unwrap_or(0)) {
-                Some(s) => restores = s,
-                None => {
-                    return Err("conversation_totals/restores: the int addends overflow i64".to_string());
+        for (key, default, items) in [
+            ("restores", PyNum::Int(0), &mut restores),
+            ("restored_tokens", PyNum::Int(0), &mut restored_tokens),
+            ("restored_ms", PyNum::Float(0.0), &mut restored_ms),
+        ] {
+            match c.get(key) {
+                None => items.push(default),
+                Some(v) => {
+                    if let Some(n) = PyNum::of(v) {
+                        items.push(n);
+                    }
                 }
-            },
-            Some(v) if v.is_number() => {
-                restores_int = false;
-                restores_f += v.as_f64().unwrap_or(0.0);
             }
-            Some(_) => {
-                restores_int = false;
-            }
-            None => {}
         }
-        match c.get("restored_tokens") {
-            Some(v) if is_int_value(v) => match restored_tokens.checked_add(val_int(v).unwrap_or(0)) {
-                Some(s) => restored_tokens = s,
-                None => {
-                    return Err("conversation_totals/restored_tokens: the int addends overflow i64".to_string());
-                }
-            },
-            Some(v) if v.is_number() => {
-                restored_tokens_int = false;
-                restored_tokens_f += v.as_f64().unwrap_or(0.0);
-            }
-            Some(_) => {
-                restored_tokens_int = false;
-            }
-            None => {}
-        }
-        restored_ms += c.get("restored_ms").and_then(Value::as_f64).unwrap_or(0.0);
     }
     let mut merged = Map::new();
-    merged.insert(
-        "restores".to_string(),
-        if restores_int {
-            Value::from(restores)
-        } else {
-            Value::from(int_as_f64(restores) + restores_f)
-        },
-    );
-    merged.insert(
-        "restored_tokens".to_string(),
-        if restored_tokens_int {
-            Value::from(restored_tokens)
-        } else {
-            Value::from(int_as_f64(restored_tokens) + restored_tokens_f)
-        },
-    );
-    merged.insert("restored_ms".to_string(), Value::from(restored_ms));
+    for (key, items) in [
+        ("restores", &restores),
+        ("restored_tokens", &restored_tokens),
+        ("restored_ms", &restored_ms),
+    ] {
+        let Some(total) = py_sum(items) else {
+            return Err(format!("conversation_totals/{key}: the int addends overflow i64"));
+        };
+        merged.insert(key.to_string(), total.to_value());
+    }
     snap.insert("conversation_totals".to_string(), Value::Object(merged));
     Ok(())
 }
