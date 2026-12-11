@@ -113,6 +113,11 @@ impl Task {
             // `None` ends the reply with the ONE Done of the tallied figures.
             End::Done { last } => {
                 if let Some(engine_err) = engine_end_error(&last) {
+                    // TM9: this DONE is the request's last - the error ends the reply, and
+                    // Python's `finally` adds the figures for this ending too
+                    // (serve/service.py 2282-2309).
+                    req.last_done = Some(last);
+                    req.note_ending(None);
                     req.producer.error(engine_err);
                 } else {
                     let draining = !live.core.finished();
@@ -129,7 +134,12 @@ impl Task {
                 req.finish_between_passes();
             }
             // An error ends the request whatever pass it is in.
-            End::Error(session_error) => req.producer.error(engine_error(&session_error)),
+            End::Error(session_error) => {
+                // TM9: the error ending adds the request's figures before its terminal
+                // (serve/service.py 2282-2309's `finally` runs for every ending).
+                req.note_ending(None);
+                req.producer.error(engine_error(&session_error));
+            }
         }
         if live.core.finished() {
             // The drain is over already: a pass that goes on to another one keeps the producer
@@ -238,6 +248,9 @@ impl Task {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             if self.ctl_closed {
+                // TM9: the not-sent `Died` over the EOF still adds the figures of the
+                // request the engine took (serve/service.py 2282-2309's `finally`).
+                req.note_ending(None);
                 req.producer.error(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 });

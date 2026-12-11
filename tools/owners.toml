@@ -1324,6 +1324,11 @@ owner = "TM5"
 why = "TM5 test data: golden generators, fixtures, plant scripts"
 
 [[own]]
+glob = "crates/flowtilla-server/tests/data/hw_tm7/**"
+owner = "TM7"
+why = "TM7 test data: golden generator, goldens, plant script"
+
+[[own]]
 glob = "crates/flowtilla-server/tests/data/logs_tm6/**"
 owner = "TM6"
 why = "TM6 test data: golden generators, fixtures, plant scripts"
@@ -1485,3 +1490,15 @@ why = "the monitor page, script, stylesheet and fonts copied from Basalt serve/w
 glob = "crates/flowtilla-server/tests/web_tm5b*.rs"
 owner = "TM5"
 why = "TM5b tests: the page routes and the mounted page flow"
+
+# 2026-12-11: TM9 test data (lane F)
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_tm9/**"
+owner = "TM9"
+why = "TM9 test data: Python-generated DONE/INFO goldens and plant scripts"
+
+# 2026-12-11: TM1 NVML reader split (lane F)
+[[own]]
+glob = "crates/flowtilla-hw/src/nvml_read.rs"
+owner = "TM1"
+why = "NVML card reads for card_stats and card_static, split out of card_stats to keep the module graph acyclic (TM1)"
