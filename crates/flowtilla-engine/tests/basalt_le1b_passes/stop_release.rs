@@ -18,6 +18,18 @@ use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest};
 /// that waits for the `BDONE` (r1c2 mixed them up).
 const LATE3: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "3"];
 
+/// `LATE3` plus `--hold-bt-for-bstop` (FLAKE-LE1B-STOP r2): the fake holds its later `BT `
+/// lines until the sink's `BSTOP` is queued on its stdin, so the run ends only through the
+/// stop, whatever the load.
+const LATE3_HOLD: &[&str] = &[
+    "--max-running",
+    "2",
+    "--continuous",
+    "--late-bdone",
+    "3",
+    "--hold-bt-for-bstop",
+];
+
 /// The one-slot batched engine (the fake publishes a single slot only with an explicit
 /// `--fit`, `fake_batch.py:78-81`, r1c3): the follow-up request has no other slot to take.
 const LATE3_ONE: &[&str] = &["--max-running", "1", "--fit", "1", "--continuous", "--late-bdone", "3"];
@@ -189,11 +201,12 @@ async fn a_single_pass_stop_string_waits_for_the_bdone_on_a_batched_engine() {
             pushed: 0,
         })
     });
-    let engine = Served::tee("stop-wait-bdone", maker, LATE3);
+    let engine = Served::tee("stop-wait-bdone", maker, LATE3_HOLD);
     let _guard = engine.start(1).await;
-    // "LONGREPLY": the fake's ~55-token reply (fake_batch.py:78-82), and a cap of 48, so the
-    // sink's stop reaches the slot long before its run could end on its own (FLAKE-LE1B-STOP:
-    // the 10-token reply at cap 8 ended "length" in ~50 ms when the stop came late under load).
+    // "LONGREPLY": the fake's ~55-token reply (fake_batch.py:78-82) and a cap of 48 - the
+    // margin no longer decides the order: `--hold-bt-for-bstop` holds the fake's `BT ` lines
+    // until the sink's `BSTOP` is queued, so the run ends through the stop whatever the load
+    // (FLAKE-LE1B-STOP r2; the 10-token reply at cap 8 once ended "length" in ~50 ms under load).
     let mut stream = engine
         .generate(b"LONGREPLY".iter().map(|&b| u32::from(b)).collect(), 48, 1)
         .await;
@@ -201,6 +214,10 @@ async fn a_single_pass_stop_string_waits_for_the_bdone_on_a_batched_engine() {
     assert!(
         engine.log_has("LATEBDONE"),
         "the Done waited for the slot's BDONE: the release ran unbounded (P1254)"
+    );
+    assert!(
+        !engine.log_has("HOLDBT-CAP"),
+        "the stop arrived before the hold's 10 s cap ran out"
     );
     assert!(
         ended.usage.completion_tokens >= 4,
