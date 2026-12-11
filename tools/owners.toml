@@ -1485,3 +1485,9 @@ why = "the monitor page, script, stylesheet and fonts copied from Basalt serve/w
 glob = "crates/flowtilla-server/tests/web_tm5b*.rs"
 owner = "TM5"
 why = "TM5b tests: the page routes and the mounted page flow"
+
+# 2026-12-11: TM9 test data (lane F)
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_tm9/**"
+owner = "TM9"
+why = "TM9 test data: Python-generated DONE/INFO goldens and plant scripts"
