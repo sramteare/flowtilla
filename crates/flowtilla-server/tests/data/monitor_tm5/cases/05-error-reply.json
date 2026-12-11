@@ -1,0 +1,525 @@
+{
+ "name": "05-error-reply",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 5000.25,
+   "counter": 50.0,
+   "req": {
+    "model": "m",
+    "messages": []
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "e00000000001",
+   "code": 400,
+   "obj": {
+    "error": {
+     "message": "context too long",
+     "type": "invalid_request_error"
+    }
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000001",
+   "as": "e1"
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "e00000000001",
+   "unix": 5000.5,
+   "counter": 50.5,
+   "last_timings": null
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000001",
+   "as": "e1f"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000002",
+   "path": "/v1/chat/completions",
+   "unix": 5001.25,
+   "counter": 51.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "e00000000002",
+   "code": 404,
+   "obj": {
+    "error": "gone"
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000002",
+   "as": "e2"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000003",
+   "path": "/v1/chat/completions",
+   "unix": 5002.25,
+   "counter": 52.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "e00000000003",
+   "code": 400,
+   "obj": {}
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "e00000000003",
+   "unix": 5002.5,
+   "counter": 52.25,
+   "last_timings": null
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000003",
+   "as": "e3f"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000004",
+   "path": "/v1/chat/completions",
+   "unix": 5003.25,
+   "counter": 53.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "e00000000004",
+   "code": 400,
+   "obj": {
+    "error": {}
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000004",
+   "as": "e4"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000005",
+   "path": "/v1/chat/completions",
+   "unix": 5004.25,
+   "counter": 54.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "e00000000005",
+   "code": 500,
+   "obj": {
+    "error": {
+     "message": "",
+     "type": "server_error"
+    }
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000005",
+   "as": "e5"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000006",
+   "path": "/v1/chat/completions",
+   "unix": 5005.25,
+   "counter": 55.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "e00000000006",
+   "code": 400,
+   "obj": {
+    "error": [
+     "bad",
+     {
+      "k": 1
+     }
+    ]
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000006",
+   "as": "e6"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000007",
+   "path": "/v1/chat/completions",
+   "unix": 5006.25,
+   "counter": 56.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "e00000000007",
+   "code": 400,
+   "obj": "plain string body"
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "e00000000007",
+   "unix": 5006.5,
+   "counter": 56.25,
+   "last_timings": null
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000007",
+   "as": "e7f"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000008",
+   "path": "/v1/chat/completions",
+   "unix": 5007.25,
+   "counter": 57.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "e00000000008",
+   "code": 200,
+   "obj": {
+    "error": {
+     "message": "x"
+    },
+    "ok": true
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000008",
+   "as": "e8"
+  }
+ ],
+ "results": {
+  "e1": {
+   "id": "e00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 5000.25,
+   "finished_at": null,
+   "state": "error",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"messages\": []\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"error\": {\"message\": \"context too long\", \"type\": \"invalid_request_error\"}}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": {
+    "message": "context too long"
+   },
+   "http_status": 400,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": null
+  },
+  "e1f": {
+   "id": "e00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 5000.25,
+   "finished_at": 5000.5,
+   "state": "error",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"messages\": []\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"error\": {\"message\": \"context too long\", \"type\": \"invalid_request_error\"}}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": {
+    "message": "context too long"
+   },
+   "http_status": 400,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": 0.5,
+   "first_token_s": null
+  },
+  "e2": {
+   "id": "e00000000002",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 5001.25,
+   "finished_at": null,
+   "state": "error",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"error\": \"gone\"}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": {
+    "message": "gone"
+   },
+   "http_status": 404,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": null
+  },
+  "e3f": {
+   "id": "e00000000003",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 5002.25,
+   "finished_at": 5002.5,
+   "state": "completed",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 400,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": 0.25,
+   "first_token_s": null
+  },
+  "e4": {
+   "id": "e00000000004",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 5003.25,
+   "finished_at": null,
+   "state": "error",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"error\": {}}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": {
+    "message": "error"
+   },
+   "http_status": 400,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": null
+  },
+  "e5": {
+   "id": "e00000000005",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 5004.25,
+   "finished_at": null,
+   "state": "error",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"error\": {\"message\": \"\", \"type\": \"server_error\"}}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": {
+    "message": "server_error"
+   },
+   "http_status": 500,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": null
+  },
+  "e6": {
+   "id": "e00000000006",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 5005.25,
+   "finished_at": null,
+   "state": "error",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"error\": [\"bad\", {\"k\": 1}]}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": {
+    "message": "['bad', {'k': 1}]"
+   },
+   "http_status": 400,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": null
+  },
+  "e7f": {
+   "id": "e00000000007",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 5006.25,
+   "finished_at": 5006.5,
+   "state": "completed",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "\"plain string body\"",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 400,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": 0.25,
+   "first_token_s": null
+  },
+  "e8": {
+   "id": "e00000000008",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 5007.25,
+   "finished_at": null,
+   "state": "queued",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"error\": {\"message\": \"x\"}, \"ok\": true}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": null
+  }
+ },
+ "results_text": {
+  "e1": "{\"id\": \"e00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 5000.25, \"finished_at\": null, \"state\": \"error\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"messages\\\": []\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"error\\\": {\\\"message\\\": \\\"context too long\\\", \\\"type\\\": \\\"invalid_request_error\\\"}}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": {\"message\": \"context too long\"}, \"http_status\": 400, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}",
+  "e1f": "{\"id\": \"e00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 5000.25, \"finished_at\": 5000.5, \"state\": \"error\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"messages\\\": []\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"error\\\": {\\\"message\\\": \\\"context too long\\\", \\\"type\\\": \\\"invalid_request_error\\\"}}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": {\"message\": \"context too long\"}, \"http_status\": 400, \"usage\": {}, \"timings\": {}, \"wallclock_s\": 0.5, \"first_token_s\": null}",
+  "e2": "{\"id\": \"e00000000002\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 5001.25, \"finished_at\": null, \"state\": \"error\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"error\\\": \\\"gone\\\"}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": {\"message\": \"gone\"}, \"http_status\": 404, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}",
+  "e3f": "{\"id\": \"e00000000003\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 5002.25, \"finished_at\": 5002.5, \"state\": \"completed\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 400, \"usage\": {}, \"timings\": {}, \"wallclock_s\": 0.25, \"first_token_s\": null}",
+  "e4": "{\"id\": \"e00000000004\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 5003.25, \"finished_at\": null, \"state\": \"error\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"error\\\": {}}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": {\"message\": \"error\"}, \"http_status\": 400, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}",
+  "e5": "{\"id\": \"e00000000005\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 5004.25, \"finished_at\": null, \"state\": \"error\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"error\\\": {\\\"message\\\": \\\"\\\", \\\"type\\\": \\\"server_error\\\"}}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": {\"message\": \"server_error\"}, \"http_status\": 500, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}",
+  "e6": "{\"id\": \"e00000000006\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 5005.25, \"finished_at\": null, \"state\": \"error\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"error\\\": [\\\"bad\\\", {\\\"k\\\": 1}]}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": {\"message\": \"['bad', {'k': 1}]\"}, \"http_status\": 400, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}",
+  "e7f": "{\"id\": \"e00000000007\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 5006.25, \"finished_at\": 5006.5, \"state\": \"completed\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\\\"plain string body\\\"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 400, \"usage\": {}, \"timings\": {}, \"wallclock_s\": 0.25, \"first_token_s\": null}",
+  "e8": "{\"id\": \"e00000000008\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 5007.25, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"error\\\": {\\\"message\\\": \\\"x\\\"}, \\\"ok\\\": true}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}"
+ }
+}
