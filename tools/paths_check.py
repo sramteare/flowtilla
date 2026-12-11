@@ -106,6 +106,21 @@ PATTERNS = [
 # URL host as in `https://host/home/x`).
 _ANCHORED = frozenset({"home-path", "users-path"})
 _MIDPATH = re.compile(r"/[\w.~-]+$")
+# a real home under another root (/var/home/<name> on ostree systems,
+# /export/home, /mnt/home, /srv/home, /data/home) is never mid-path
+_HOMEROOT = re.compile(r"/(?:var|export|mnt|srv|data)$")
+# a URL host, with or without a port, right before the path is mid-path; a
+# bare host with no scheme (host.com/home/x) is not, and stays a hit
+_URLHOST = re.compile(r"://[^/\s]+$")
+
+
+def _mid_path(before: str) -> bool:
+    """True when a /home/ or /Users/ match is mid-path, given the line text
+    before it: not after a home root, and after a URL host or a slash plus a
+    non-empty segment."""
+    if _HOMEROOT.search(before):
+        return False
+    return bool(_URLHOST.search(before) or _MIDPATH.search(before))
 
 # (path, pattern name, justification). A hit is allowed only when its file path
 # AND pattern name match an entry exactly. The gate's own file carries every
@@ -230,7 +245,7 @@ def scan_repo(root: Path, username= _RUNTIME, allow=None):
                 if (path, name) in allowed:
                     continue
                 if name in _ANCHORED:
-                    found = any(not _MIDPATH.search(line[:m.start()]) for m in rx.finditer(line))
+                    found = any(not _mid_path(line[:m.start()]) for m in rx.finditer(line))
                 else:
                     found = rx.search(line) is not None
                 if found:
@@ -345,6 +360,10 @@ def self_test() -> int:
             "neg_url_home.txt": "see https://example.com/home/about\n",
             "neg_api_home.txt": "route /api/home/settings\n",
             "hit_flag_home.txt": "cc -I/home/alice/include\n",
+            "hit_var_home.txt": "path /var/home/alice/x\n",
+            "hit_export_home.txt": "path /export/home/alice/x\n",
+            "hit_mnt_home.txt": "path /mnt/home/alice/x\n",
+            "neg_url_port_home.txt": "see http://host:8080/home/alice\n",
             "hit_pathlist_home.txt": "PATH=/a:/home/alice/bin\n",
             "hit_file_url_home.txt": "open file:///home/alice/x\n",
             "hit_tilde_src.txt": "cd ~/src/x\n",
@@ -457,6 +476,16 @@ def self_test() -> int:
               "case pathlist-home: expected a home-path hit in hit_pathlist_home.txt (PATH colon)")
         check(("hit_file_url_home.txt", "home-path") in hitset,
               "case file-url-home: expected a home-path hit in hit_file_url_home.txt (file:///)")
+        # home roots are never mid-path; a URL host with a port is
+        check(("hit_var_home.txt", "home-path") in hitset,
+              "case var-home: expected a home-path hit in hit_var_home.txt (/var/home)")
+        check(("hit_export_home.txt", "home-path") in hitset,
+              "case export-home: expected a home-path hit in hit_export_home.txt (/export/home)")
+        check(("hit_mnt_home.txt", "home-path") in hitset,
+              "case mnt-home: expected a home-path hit in hit_mnt_home.txt (/mnt/home)")
+        check(not any(p == "neg_url_port_home.txt" for (p, _ln, _n, _line) in hits),
+              "case url-port-home: a URL host with a port must NOT hit "
+              "(neg_url_port_home.txt was reported)")
         # the src and projects workspace roots
         check(("hit_tilde_src.txt", "tilde-dev") in hitset,
               "case tilde-src: expected a tilde-dev hit in hit_tilde_src.txt (src root)")
