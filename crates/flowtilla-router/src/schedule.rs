@@ -1280,10 +1280,33 @@ pub fn on_turn_started(core: &mut Core, turn: TurnId, start: TurnStart) -> Vec<E
     Vec::new()
 }
 
-/// A `/slots` read saw an engine row owned by `turn` (TG1b-2,
-/// `Event::SlotSeen`): filled by TG1b-2 run (ii).
+/// A `/slots` read saw an engine row owned by `turn` (TG1b-2 run (ii),
+/// `Event::SlotSeen`): the row the engine says the request is running in becomes
+/// the request's slot, over the one [`on_turn_started`] gave it.
+///
+/// Python: `st["slot"] = owners[thread]` (`basalt @ 0db0a4faa
+/// serve/service.py` 1110-1113) - the engine's own slot table names the request
+/// it is running, and that row is what the request's record carries when it ends
+/// (2326).
+///
+/// What it takes: a turn that is in `core.turns`, of kind [`TurnKind::Request`],
+/// in state [`TurnState::Running`] and whose `live` is `Some` - its live entry's
+/// `slot` becomes the reported one.
+///
+/// What it ignores, answering nothing and changing nothing: a turn the core has
+/// never seen, one that already ended or left, any other kind or state, and a
+/// running request that never took a start - there is no live entry to write the
+/// row to, and Python's `st` does not exist for a request that never started.
 pub fn on_slot_seen(core: &mut Core, turn: TurnId, slot: u32) -> Vec<Effect> {
-    let _ = (core, turn, slot);
+    let takes = core.turns.get(&turn).is_some_and(|entry| {
+        entry.kind == TurnKind::Request && entry.live.is_some() && matches!(entry.state, TurnState::Running { .. })
+    });
+    if !takes {
+        return Vec::new();
+    }
+    if let Some(live) = core.turns.get_mut(&turn).and_then(|entry| entry.live.as_mut()) {
+        live.slot = Some(slot);
+    }
     Vec::new()
 }
 

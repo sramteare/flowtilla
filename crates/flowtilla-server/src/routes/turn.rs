@@ -926,12 +926,21 @@ async fn start_generation(
     // rather than `Some(0)`, which would read as no room.
     //
     // `rust_differs`: with no engine facts the route cannot know the context, so
-    // the cap is `null`; and Python's fit (`serve/service.py` 1623-1627) can
-    // lower the cap to the room left after the prompt, which Flowtilla's shaper
-    // does inside the engine, out of the route's sight.
+    // the cap is `null`. Python's fit (`serve/service.py` 1623-1627) lowers the
+    // cap to the room left after the prompt, and so does this route once the
+    // engine counts the prompt: the `Counted` arm of [`Events::next`] settles the
+    // live figure from the engine's own cut and, for an unset cap, from the room
+    // `n_ctx - CTX_SLACK - prompt_tokens`. What still differs is what the route
+    // cannot see - `fit_max_tokens`, engine-side config, so a cap the client SET
+    // above the room on an engine that gives no cut is not lowered, and a later
+    // pass's lowering (`n_pass0 > 0`), which happens inside the engine's shaper.
     //
     // `total = max(1, engine.batch)` (`serve/service.py` 1080).
     let facts = (shared.cfg.engine_facts)(model);
+    // TG1b-2: the context window the clip case's room is fitted against, read
+    // before `total` takes the facts (`basalt @ 0db0a4faa serve/service.py`
+    // 1499-1502).
+    let n_ctx = facts.as_ref().filter(|facts| facts.n_ctx > 0).map(|facts| facts.n_ctx);
     let max_tokens = if gen_request.max_new > 0 {
         Some(gen_request.max_new)
     } else {
@@ -957,6 +966,13 @@ async fn start_generation(
     let mut gen_request = gen_request;
     gen_request.tag = Some(turn.0);
     let mut guard = TurnGuard::new(&shared.handle, turn, replica, arrived, format.path());
+    // TG1b-2: the cap the `Counted` event settles the live figure from, whether
+    // the request left it unset (`max_new == 0`, the clip case - `basalt @
+    // 0db0a4faa serve/service.py` 1502, resolved by `prepare` at 1499-1502) and
+    // the context window that clip case is fitted against (1499-1502).
+    guard.cap = max_tokens;
+    guard.cap_unset = gen_request.max_new == 0;
+    guard.n_ctx = n_ctx;
     // A token-id prompt is counted by the client that sent it, so the engine
     // never reports a `Counted` for it ([`waits_for_count`]) - the route knows
     // the length itself. Python takes the same `ids` as given and stores their
@@ -1316,8 +1332,43 @@ impl Events<'_> {
             Events::Engine(guard) => {
                 let sub = guard.submitted.as_mut()?;
                 let event = sub.stream.next().await;
-                if matches!(event, Some(GenEvent::Delta(_))) {
+                if let Some(GenEvent::Delta(delta)) = &event {
+                    // TG1b-2: the figures a `/slots` read shows, in the order
+                    // [`TurnFigures`] names - the first token's stamp and the
+                    // engine's own prompt figures go in BEFORE `generated`
+                    // rises, and that rise is the `Release`, so a reader that
+                    // sees a token sees its stamp with it.
+                    if guard.first_token.is_none() {
+                        // Python's `st["first_token"]`, on the same first Delta
+                        // the arm below stamps (`basalt @ 0db0a4faa
+                        // serve/service.py` 2313). Never 0: 0 is what "no token
+                        // yet" reads as.
+                        let ns = UNIX_EPOCH
+                            .elapsed()
+                            .map_or(0, |since| u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+                            .max(1);
+                        guard.figures.first_token_unix_ns.store(ns, Ordering::Relaxed);
+                        // Python's `prompt_ms0` and `reused0`, `_note`
+                        // (`basalt @ 0db0a4faa serve/service.py` 1637-1645):
+                        // the engine's own prompt read time and the reused
+                        // prefix, on the first Delta that carries a token.
+                        if let Some(prompt_ms) = delta.prompt_ms {
+                            // `(ms * 10).round()`, taken through its decimal
+                            // text - the way past a float's cast and its lints
+                            // (`telemetry/monitor.rs`'s `float_slot`) - and
+                            // saturated below [`TurnFigures::UNKNOWN`]: a
+                            // figure the engine told is a figure, never the
+                            // "nobody told" one.
+                            let tenths = (prompt_ms * 10.0).round().max(0.0);
+                            let stored = tenths.to_string().parse::<u32>().unwrap_or(u32::MAX - 1);
+                            guard.figures.prompt_ms_tenths.store(stored, Ordering::Relaxed);
+                        }
+                        if let Some(reused) = delta.reused {
+                            guard.figures.reused.store(reused, Ordering::Relaxed);
+                        }
+                    }
                     guard.delivered = guard.delivered.saturating_add(1);
+                    guard.figures.generated.fetch_add(1, Ordering::Release);
                 }
                 match &event {
                     Some(GenEvent::Delta(_)) if guard.first_token.is_none() => {
@@ -1337,8 +1388,49 @@ impl Events<'_> {
                             stop_sequence: stop_sequence.clone(),
                         });
                     }
-                    Some(GenEvent::Counted { prompt_tokens, .. }) if guard.counted.is_none() => {
+                    Some(GenEvent::Counted {
+                        prompt_tokens,
+                        max_new_engine,
+                    }) if guard.counted.is_none() => {
                         guard.counted = Some(*prompt_tokens);
+                        // TG1b-2: the engine counted the prompt, so the live
+                        // figures take its count, and the cap the request runs
+                        // with is settled from it.
+                        guard.figures.prompt_tokens.store(*prompt_tokens, Ordering::Relaxed);
+                        // Python's first pass (`n_pass0 = 0`, `basalt @
+                        // 0db0a4faa serve/service.py` 1946-1965): the engine's
+                        // own cut lowers the request's cap, and an UNSET cap -
+                        // the clip case, `clip = unset or fit_max_tokens`
+                        // (1502) - is fitted to the room left after the counted
+                        // prompt. A request with no known cap keeps none.
+                        //
+                        // `rust_differs`: `fit_max_tokens` is engine-side config
+                        // the route does not see, so a cap the client SET above
+                        // the room on an engine that gives no cut (Basalt's
+                        // batched PROMPT) is not lowered here; and a later
+                        // pass's lowering (`n_pass0 > 0`) happens inside the
+                        // engine's shaper, out of the route's sight.
+                        let mut cap = guard.cap;
+                        if let (Some(cut), Some(current)) = (*max_new_engine, cap) {
+                            if cut < current {
+                                cap = Some(cut);
+                            }
+                        }
+                        if guard.cap_unset {
+                            if let Some(n_ctx) = guard.n_ctx {
+                                let room = i64::try_from(n_ctx)
+                                    .unwrap_or(i64::MAX)
+                                    .saturating_sub(CTX_SLACK)
+                                    .saturating_sub(i64::from(*prompt_tokens));
+                                if room >= 1 {
+                                    let room = u32::try_from(room).unwrap_or(u32::MAX);
+                                    cap = Some(cap.map_or(room, |current| current.min(room)));
+                                }
+                            }
+                        }
+                        if let Some(settled) = cap {
+                            guard.figures.max_tokens.store(settled, Ordering::Relaxed);
+                        }
                     }
                     Some(
                         GenEvent::Delta(_) | GenEvent::Error(_) | GenEvent::Counted { .. } | GenEvent::Done { .. },
@@ -1420,6 +1512,23 @@ pub(super) struct TurnGuard {
     /// Python's `n` (`basalt @ 0db0a4faa serve/service.py` 2285-2336): the
     /// Deltas the route read, counted as [`Events`] hands them out.
     delivered: u32,
+    /// The cap on new tokens as the route resolved it before the engine saw the
+    /// prompt: Python's `max_tokens=max_new` (`basalt @ 0db0a4faa
+    /// serve/service.py` 1855), `None` where the context leaves no room. The
+    /// `Counted` event settles the live figure from it (`serve/service.py`
+    /// 1946-1965), so the guard keeps the figure the start carried.
+    cap: Option<u32>,
+    /// Whether the request's cap was UNSET: `max_new == 0`, the clip case
+    /// (`clip = unset or fit_max_tokens`, `basalt @ 0db0a4faa
+    /// serve/service.py` 1502) that `prepare` resolves before the run (1499-
+    /// 1502). Once the engine counts the prompt the room left after it fits the
+    /// cap, and only an unset one is fitted.
+    cap_unset: bool,
+    /// The engine's context window when the facts know one (`> 0`), for that
+    /// clip case's room - Python's `ctx - CTX_SLACK`
+    /// (`basalt @ 0db0a4faa serve/service.py` 1499-1502); `None` where no facts
+    /// say, which is the `rust_differs` of a cap the route cannot fit.
+    n_ctx: Option<u64>,
     /// The request's live figures, shared with the router's live entry so a
     /// `/slots` read sees them (TG1b-2 run (ii)); updated as the events arrive.
     figures: Arc<TurnFigures>,
@@ -1444,6 +1553,9 @@ impl TurnGuard {
             counted: None,
             prompt_len: None,
             delivered: 0,
+            cap: None,
+            cap_unset: false,
+            n_ctx: None,
             figures: Arc::default(),
         }
     }
@@ -5089,5 +5201,237 @@ mod tests {
         let summaries = wait_for_summaries(&shared.handle, model, wanted.len()).await;
         let stored: Vec<&str> = summaries.iter().map(|summary| summary.path.as_str()).collect();
         assert_eq!(stored, wanted, "each record carries its route's normalized path");
+    }
+
+    // --- TG1b-2 run (ii): the guard's live figures, as a `/slots` read sees them ----
+
+    use flowtilla_engine::generate::Producer;
+
+    /// The figures rig: the router's actor over no engine, a [`TurnGuard`] that
+    /// already holds a stream, and the [`Producer`] that feeds it. [`Events::next`]
+    /// then runs over hand-drawn events exactly as the collect loop runs it, and
+    /// the guard's [`TurnFigures`] - the same `Arc` the start handed the router -
+    /// is the test's to read.
+    fn figures_rig() -> (TurnGuard, Producer) {
+        use std::collections::BTreeMap;
+
+        use flowtilla_router::api::{Config, Hooks, Setup};
+
+        let mut setup = Setup::new(Config::default());
+        let (_model, replica, generation) = setup.resident("basalt", 0, 10_000);
+        let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+        let (stream, producer) = channel();
+        let mut guard = TurnGuard::new(&handle, TurnId(7), replica, Instant::now(), "/v1/chat/completions");
+        guard.submitted = Some(Submitted { generation, stream });
+        (guard, producer)
+    }
+
+    /// One event off the guard's stream, read the way the collect loop reads it.
+    async fn one_event(guard: &mut TurnGuard) -> Option<GenEvent> {
+        let mut events = guard.events();
+        events.next().await
+    }
+
+    /// R1: the first Delta stamps the live figures - Python's `n` counts it, and
+    /// the first token's unix stamp, the engine's prompt read time in tenths of a
+    /// ms and its reused prefix all go in with it (`basalt @ 0db0a4faa
+    /// serve/service.py` 1637-1645, 2313).
+    ///
+    /// The property: `generated` is 1, `first_token_unix_ns` is not 0, `prompt_ms`
+    /// 12.34 is stored as 123 tenths and `reused` 5 as 5.
+    #[tokio::test]
+    async fn r1_the_first_delta_stamps_the_live_figures() {
+        let (mut guard, producer) = figures_rig();
+        producer
+            .delta(&Delta {
+                prompt_ms: Some(12.34),
+                reused: Some(5),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        assert!(
+            matches!(one_event(&mut guard).await, Some(GenEvent::Delta(_))),
+            "R1: the route reads the Delta it stamped"
+        );
+        assert_eq!(
+            guard.figures.generated.load(Ordering::Relaxed),
+            1,
+            "R1: Python's `n` counts the first Delta"
+        );
+        assert_ne!(
+            guard.figures.first_token_unix_ns.load(Ordering::Relaxed),
+            0,
+            "R1: the first token's stamp is never the `no token yet` 0"
+        );
+        assert_eq!(
+            guard.figures.prompt_ms_tenths.load(Ordering::Relaxed),
+            123,
+            "R1: 12.34 ms is 123 tenths of a ms"
+        );
+        assert_eq!(
+            guard.figures.reused.load(Ordering::Relaxed),
+            5,
+            "R1: the engine's reused prefix is kept as it told it"
+        );
+    }
+
+    /// R2: a later Delta raises the count only - Python's `_note` stamps
+    /// `first_token`, `prompt_ms0` and `reused0` on the FIRST token-carrying
+    /// Delta alone (`basalt @ 0db0a4faa serve/service.py` 1637-1645), while `n`
+    /// counts every one (2224-2226).
+    ///
+    /// The property: `generated` is 2 and the stamp, the tenths and the reused
+    /// count are what the first Delta left.
+    #[tokio::test]
+    async fn r2_a_later_delta_raises_the_count_only() {
+        let (mut guard, producer) = figures_rig();
+        producer
+            .delta(&Delta {
+                prompt_ms: Some(12.34),
+                reused: Some(5),
+                ..Delta::default()
+            })
+            .expect("the engine's first step reaches the stream");
+        one_event(&mut guard).await;
+        let stamp = guard.figures.first_token_unix_ns.load(Ordering::Relaxed);
+        producer
+            .delta(&Delta {
+                content: "b".to_string(),
+                ..Delta::default()
+            })
+            .expect("the engine's second step reaches the stream");
+        assert!(
+            matches!(one_event(&mut guard).await, Some(GenEvent::Delta(_))),
+            "R2: the route reads the second Delta"
+        );
+        assert_eq!(
+            guard.figures.generated.load(Ordering::Relaxed),
+            2,
+            "R2: `n` counts the second Delta too"
+        );
+        assert_eq!(
+            guard.figures.first_token_unix_ns.load(Ordering::Relaxed),
+            stamp,
+            "R2: the first token's stamp stands"
+        );
+        assert_eq!(
+            guard.figures.prompt_ms_tenths.load(Ordering::Relaxed),
+            123,
+            "R2: a Delta with no prompt read leaves the figure"
+        );
+        assert_eq!(
+            guard.figures.reused.load(Ordering::Relaxed),
+            5,
+            "R2: a Delta with no reused count leaves the figure"
+        );
+    }
+
+    /// R3: the engine counted the prompt and gave its own cut, which is below the
+    /// cap the request runs with - Python's first pass lowers the cap to it
+    /// (`basalt @ 0db0a4faa serve/service.py` 1946-1965, `n_pass0 = 0`).
+    ///
+    /// The property: `prompt_tokens` is 100 and `max_tokens` settles at the
+    /// engine's 50, not the request's 200.
+    #[tokio::test]
+    async fn r3_an_engine_cut_below_the_cap_settles_the_cap_to_it() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(200);
+        guard.cap_unset = false;
+        guard.n_ctx = None;
+        assert!(producer.counted_cut(100, Some(50)), "R3: the engine's Counted goes out");
+        assert!(
+            matches!(one_event(&mut guard).await, Some(GenEvent::Counted { .. })),
+            "R3: the route reads the Counted"
+        );
+        assert_eq!(
+            guard.figures.prompt_tokens.load(Ordering::Relaxed),
+            100,
+            "R3: the engine's count of the prompt"
+        );
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            50,
+            "R3: the engine's cut lowers the cap of 200"
+        );
+    }
+
+    /// R4: the request left its cap unset - the clip case, `clip = unset or
+    /// fit_max_tokens` (`basalt @ 0db0a4faa serve/service.py` 1502) - so once the
+    /// engine counts the prompt the cap is fitted to the room the context leaves
+    /// after it: `n_ctx - CTX_SLACK - prompt_tokens` (1499-1502).
+    ///
+    /// The property: with `n_ctx` 4096 and 1000 prompt tokens, `max_tokens`
+    /// settles at 4096 - 8 - 1000 = 3088.
+    #[tokio::test]
+    async fn r4_an_unset_cap_is_fitted_to_the_room_the_context_leaves() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(4096 - 8);
+        guard.cap_unset = true;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted_cut(1000, None), "R4: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.prompt_tokens.load(Ordering::Relaxed),
+            1000,
+            "R4: the engine's count of the prompt"
+        );
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            3088,
+            "R4: 4096 - CTX_SLACK - 1000 is the room the answer has"
+        );
+    }
+
+    /// R5: the client set the cap and the engine gives no cut - Basalt's batched
+    /// PROMPT reports none - so nothing lowers it, even though the counted prompt
+    /// leaves a room BELOW the cap (`rust_differs`: `fit_max_tokens` is
+    /// engine-side config the route does not see, and only an UNSET cap is
+    /// fitted).
+    ///
+    /// The property: `max_tokens` stays the 77 the request runs with, where the
+    /// room `4096 - CTX_SLACK - 4050` is 38.
+    #[tokio::test]
+    async fn r5_a_set_cap_with_no_engine_cut_stays_what_it_was() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(77);
+        guard.cap_unset = false;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted_cut(4050, None), "R5: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            77,
+            "R5: no cut and no unset cap, so the cap of 77 stands over the room of 38"
+        );
+    }
+
+    /// R6: a request that never reached a `Counted` - a token-id prompt the client
+    /// counted, or an engine that cannot tell - leaves the two figures nobody told
+    /// ([`TurnFigures::UNKNOWN`]), not zeros that would read as a real count.
+    ///
+    /// The property: `prompt_tokens` and `max_tokens` are both [`TurnFigures::UNKNOWN`].
+    #[tokio::test]
+    async fn r6_no_counted_leaves_the_prompt_figures_unknown() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(77);
+        guard.cap_unset = false;
+        guard.n_ctx = Some(4096);
+        producer
+            .delta(&Delta {
+                content: "a".to_string(),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.prompt_tokens.load(Ordering::Relaxed),
+            TurnFigures::UNKNOWN,
+            "R6: no Counted, so no prompt count"
+        );
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            TurnFigures::UNKNOWN,
+            "R6: no Counted, so no settled cap"
+        );
     }
 }

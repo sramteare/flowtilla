@@ -150,6 +150,12 @@ const START_REPORT_PERCENT: u64 = 35;
 /// `request_ended`, so a late start is an edge the core must ignore.
 const STALE_START_PERCENT: u64 = 20;
 
+/// How often the harness reports a `/slots` read seeing an engine row (TG1b-2
+/// run (ii), `Event::SlotSeen`): sometimes, never always, for a turn the fuzz
+/// knows - a running one or one that already ended - so the core's ignore path is
+/// drawn too, the way [`START_REPORT_PERCENT`] draws a late start.
+const SLOT_SEEN_PERCENT: u64 = 30;
+
 /// How many worker-error actions the run drew, for the summary line that proves
 /// the action is actually drawn.
 static WORKER_ERROR_DRAWS: AtomicU64 = AtomicU64::new(0);
@@ -1100,6 +1106,10 @@ impl Run {
                             // and reports it back, drawn sometimes and never
                             // always (`report_start`).
                             self.report_start(*turn);
+                            // TG1b-2 run (ii): a `/slots` read also sees the
+                            // engine's own row for the request, drawn the same
+                            // way (`report_slot_seen`).
+                            self.report_slot_seen();
                         }
                         Reply::Turn { turn } => {
                             self.answered.insert(*turn);
@@ -1145,6 +1155,26 @@ impl Run {
         };
         let start = self.start_of();
         self.due.push(Event::TurnStarted { turn: spent, start });
+    }
+
+    /// A `/slots` read's engine row for a turn the fuzz knows (TG1b-2 run (ii),
+    /// `Event::SlotSeen`): drawn sometimes and never always, for a turn this run
+    /// joined - still running, or one that already ended, which is the core's
+    /// ignore path - with a slot below 4, the range the fuzz's own starts carry
+    /// as `total`. Like [`Run::report_start`]'s reports it goes on `due`, so
+    /// [`Run::drain_due`] hands it over and the core's invariant check runs over
+    /// the live entry it writes.
+    fn report_slot_seen(&mut self) {
+        if !self.rng.chance(SLOT_SEEN_PERCENT) {
+            return;
+        }
+        let known = self.joins.len();
+        let at = self.rng.index(known);
+        let Some(turn) = self.joins.get(at).copied() else {
+            return;
+        };
+        let slot = u32::try_from(self.rng.below(4)).unwrap_or(0);
+        self.due.push(Event::SlotSeen { turn, slot });
     }
 
     /// One start the route would stamp: `total` 1..=4, a drawn clock read, the
@@ -2781,6 +2811,10 @@ fn the_fuzz_draws_every_event_variant() {
                 total: 1,
                 figures: std::sync::Arc::default(),
             },
+        },
+        Event::SlotSeen {
+            turn: TurnId(0),
+            slot: 0,
         },
         Event::ProcessExited {
             pid: 0,

@@ -662,3 +662,170 @@ fn the_live_entry_lives_only_while_the_turn_runs() {
         "T12: with the live entry gone the check is content"
     );
 }
+
+/// T13: a `/slots` read saw the engine's row for a running request, and that row
+/// is not the one the router's own table gave it (TG1b-2 run (ii)).
+///
+/// The property: the read shows the turn at the engine's row - `Some(2)`, over
+/// the `Some(0)` the router's own slot table gave it - and the other running turn
+/// keeps the slot it holds.
+///
+/// Python: `st["slot"] = owners[thread]` (`basalt @ 0db0a4faa serve/service.py`
+/// 1110-1113) - the engine's slot table names its owner, and that row is what the
+/// request runs in.
+#[test]
+fn t13_a_slot_seen_for_a_live_turn_sets_its_live_slot() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, generation) = resident(&mut driver);
+    let [a, b] = granted(&mut driver, model, replica, generation);
+    driver.step(Event::TurnStarted {
+        turn: a,
+        start: start_of(100.0, None, 4),
+    });
+    driver.step(Event::TurnStarted {
+        turn: b,
+        start: start_of(101.0, None, 4),
+    });
+    driver.step(Event::SlotSeen { turn: a, slot: 2 });
+    let row = row_of(&slots(&mut driver), replica);
+    assert_eq!(
+        shown(&row, a),
+        (true, Some(2)),
+        "T13: the engine's row is the turn's slot, over the 0 the table gave it"
+    );
+    assert_eq!(
+        shown(&row, b),
+        (true, Some(1)),
+        "T13: the other running turn keeps the slot it holds"
+    );
+}
+
+/// T14: the record the turn leaves when it ends carries the slot the read saw,
+/// not the one the route's summary said and not the sticky one.
+///
+/// The property: the stored record's `summary.slot` is `Some(3)` - the engine's
+/// row - where the summary said `None`.
+///
+/// Python: the history row's `slot` is `st["slot"]` (`basalt @ 0db0a4faa
+/// serve/service.py` 2326), which the engine's `slot_table` wrote (1110-1113).
+#[test]
+fn t14_the_record_carries_the_slot_a_read_saw_when_the_turn_ends() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, generation) = resident(&mut driver);
+    let [a, b] = granted(&mut driver, model, replica, generation);
+    driver.step(Event::TurnStarted {
+        turn: a,
+        start: start_of(100.0, None, 4),
+    });
+    driver.step(Event::TurnStarted {
+        turn: b,
+        start: start_of(101.0, None, 4),
+    });
+    driver.step(Event::SlotSeen { turn: a, slot: 3 });
+    driver.step(Event::RequestEnded {
+        turn: a,
+        replica,
+        generation,
+        summary: Some(Box::new(reported(14, None))),
+    });
+    let records = history(&driver, model);
+    assert_eq!(
+        records.len(),
+        1,
+        "T14: one record for the one request that ended: {records:?}"
+    );
+    assert_eq!(records[0].turn, a, "T14: the record names the turn that ended");
+    assert_eq!(
+        records[0].summary.as_ref().and_then(|summary| summary.slot),
+        Some(3),
+        "T14: the record carries the engine's row, not the summary's `None`"
+    );
+}
+
+/// T15: with no read to answer, the record keeps the slot the router's own table
+/// gave the turn - the sticky one, held to its end.
+///
+/// The property: the stored record's `summary.slot` is `Some(1)`, where the
+/// summary said `Some(99)`.
+///
+/// Python: `_slot_of` keeps the request's slot to its end and the row re-asks it
+/// (`basalt @ 0db0a4faa serve/service.py` 1659-1667, 2326).
+#[test]
+fn t15_without_a_slot_seen_the_record_keeps_the_sticky_slot() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, generation) = resident(&mut driver);
+    let [a, b] = granted(&mut driver, model, replica, generation);
+    driver.step(Event::TurnStarted {
+        turn: a,
+        start: start_of(100.0, None, 4),
+    });
+    driver.step(Event::TurnStarted {
+        turn: b,
+        start: start_of(101.0, None, 4),
+    });
+    driver.step(Event::RequestEnded {
+        turn: b,
+        replica,
+        generation,
+        summary: Some(Box::new(reported(15, Some(99)))),
+    });
+    let records = history(&driver, model);
+    assert_eq!(
+        records.len(),
+        1,
+        "T15: one record for the one request that ended: {records:?}"
+    );
+    assert_eq!(
+        records[0].summary.as_ref().and_then(|summary| summary.slot),
+        Some(1),
+        "T15: no read saw a row, so the sticky slot stands"
+    );
+}
+
+/// T16: a `/slots` read for a turn that cannot take a row changes nothing - an id
+/// the core never saw, one that already ended, and one that is running but never
+/// took a start (no live entry to write to).
+///
+/// The property: no entry is created for the unknown id, neither of the other two
+/// turns carries a live entry afterwards, and the turn that DID take a start still
+/// shows the slot it was given.
+#[test]
+fn t16_a_slot_seen_for_a_turn_that_cannot_take_one_changes_nothing() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, generation) = resident(&mut driver);
+    let [started, quiet, spent] = granted(&mut driver, model, replica, generation);
+    driver.step(Event::TurnStarted {
+        turn: started,
+        start: start_of(100.0, None, 4),
+    });
+    driver.step(Event::RequestEnded {
+        turn: spent,
+        replica,
+        generation,
+        summary: Some(Box::new(reported(16, None))),
+    });
+    let unknown = TurnId(9999);
+    driver.step(Event::SlotSeen { turn: unknown, slot: 3 });
+    driver.step(Event::SlotSeen { turn: spent, slot: 3 });
+    driver.step(Event::SlotSeen { turn: quiet, slot: 3 });
+    assert!(
+        !driver.core().turns.contains_key(&unknown),
+        "T16: an unknown turn's row creates no entry"
+    );
+    assert_eq!(
+        driver.core().turns.get(&spent).and_then(|entry| entry.live.clone()),
+        None,
+        "T16: a turn that ended takes no row"
+    );
+    assert_eq!(
+        driver.core().turns.get(&quiet).and_then(|entry| entry.live.clone()),
+        None,
+        "T16: a running turn that never started has no live entry to write to"
+    );
+    let row = row_of(&slots(&mut driver), replica);
+    assert_eq!(
+        shown(&row, started),
+        (true, Some(0)),
+        "T16: the turn that did take a start keeps its own slot"
+    );
+}
