@@ -206,6 +206,29 @@ plant tm10b1_p9_info_dropped "$LIFE" \
 '            info: serde_json::Map::new(),
             conversation,'
 
+# P10-P13 (the G1a-r1 round): one plant per
+# assertion of the new golden test
+# `engine_view_matches_the_python_goldens_after_every_conv_line` - each must FAIL
+# that test (the run names it), then restore + md5 check. P10's and P12's
+# mutations are the ones the brief names (P3's and P5's, re-proved against the
+# new test's assertions); P11 reverses the key order (P2 sorts it) and P13 writes
+# the non-finite float as 0.0 (P8 writes a bool).
+plant tm10b1_p10_conv_ms_float_as_int "$CONV_READ" \
+    'serde_json::Value::from(*float),' \
+    'serde_json::Value::from(*float as i64),'
+
+plant tm10b1_p11_conv_keys_reversed "$CONV_READ" \
+    '    for (key, value) in conversation {' \
+    '    for (key, value) in conversation.iter().rev() {'
+
+plant tm10b1_p12_totals_restored_ms_as_int "$CONV_READ" \
+    'serde_json::Value::from(totals.restored_ms)' \
+    'serde_json::Value::from(totals.restored_ms as i64)'
+
+plant tm10b1_p13_nonfinite_as_zero "$CONV_READ" \
+    'ConvValue::Float(_) => serde_json::Value::Null,' \
+    'ConvValue::Float(_) => serde_json::Value::from(0.0),'
+
 echo "== final: the restored tree, no plant (expected: PASS) =="
 "${RUN[@]}" > "$PLANTS/final.log" 2>&1
 rc=$?

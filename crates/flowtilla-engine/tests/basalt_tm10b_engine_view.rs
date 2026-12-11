@@ -428,3 +428,178 @@ async fn engine_view_writes_null_where_json_cannot_hold_a_float() {
         "the infinite `cache_ms` is `null` in its place"
     );
 }
+
+/// The golden document's value at an RFC 6901 pointer (0-based array indices),
+/// as the document itself holds it; `None` when the pointer does not resolve.
+fn golden_at<'a>(doc: &'a serde_json::Value, pointer: &str) -> Option<&'a serde_json::Value> {
+    let mut current = doc;
+    for segment in pointer.strip_prefix('/').unwrap_or(pointer).split('/') {
+        if let serde_json::Value::Object(map) = current {
+            current = map.get(segment)?;
+        } else if let serde_json::Value::Array(items) = current {
+            current = items.get(segment.parse::<usize>().ok()?)?;
+        } else {
+            return None;
+        }
+    }
+    Some(current)
+}
+
+/// One step's view figures: the conversation map and the totals the golden's
+/// step is compared against.
+struct SeenFigures {
+    conversation: serde_json::Map<String, serde_json::Value>,
+    totals: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// One golden step against the view's figures of that step: the conversation's
+/// keys in the golden's order, ints as ints and floats as floats, and the
+/// totals - `None` where the golden carries none, the three keys in order else.
+fn compare_step(index: usize, step: &serde_json::Value, seen: &SeenFigures) {
+    let want_conv = step
+        .get("conversation")
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or_else(|| panic!("step {index}: the golden's conversation is an object"));
+    assert_eq!(
+        want_conv.len(),
+        seen.conversation.len(),
+        "step {index}: the view's conversation carries the golden's keys and no others"
+    );
+    for ((want_key, want_value), (got_key, got_value)) in want_conv.iter().zip(seen.conversation.iter()) {
+        assert_eq!(want_key, got_key, "step {index}: the keys in the golden's order");
+        assert_eq!(
+            want_value, got_value,
+            "step {index}: the value of {want_key}, int as int and float as float"
+        );
+    }
+    let want_totals = step
+        .get("conversation_totals")
+        .unwrap_or_else(|| panic!("step {index}: the golden carries conversation_totals"));
+    if want_totals.is_null() {
+        assert_eq!(
+            seen.totals, None,
+            "step {index}: no restore came, the view's totals are None"
+        );
+    } else if let serde_json::Value::Object(want) = want_totals {
+        let got = seen
+            .totals
+            .as_ref()
+            .unwrap_or_else(|| panic!("step {index}: the totals arrived, the view carries them"));
+        assert_eq!(want.len(), got.len(), "step {index}: the totals' keys, and no others");
+        for ((want_key, want_value), (got_key, got_value)) in want.iter().zip(got.iter()) {
+            assert_eq!(want_key, got_key, "step {index}: the totals' keys in order");
+            assert_eq!(want_value, got_value, "step {index}: the total {want_key}");
+        }
+    } else {
+        panic!("step {index}: the golden's conversation_totals is null or an object, got {want_totals}");
+    }
+}
+
+/// Every `"nonfinite"` entry: the golden's value at the pointer is `null`, and
+/// the view's same place is `null` too - the non-finite float had no JSON form.
+fn compare_nonfinite(golden: &serde_json::Value, nonfinite: &[serde_json::Value], seen: &[SeenFigures]) {
+    for entry in nonfinite {
+        let pair = entry
+            .as_array()
+            .unwrap_or_else(|| panic!("each nonfinite entry is a [pointer, kind] pair"));
+        let pointer = pair
+            .first()
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("the nonfinite entry's pointer is a string"));
+        let kind = pair
+            .get(1)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("the nonfinite entry's kind is a string"));
+        assert!(
+            matches!(kind, "inf" | "-inf" | "nan"),
+            "the kind is inf, -inf or nan, got {kind}"
+        );
+        let at =
+            golden_at(golden, pointer).unwrap_or_else(|| panic!("the pointer {pointer} resolves inside the golden"));
+        assert_eq!(
+            at,
+            &serde_json::Value::Null,
+            "the golden's {pointer} is null in the non-finite float's place ({kind})"
+        );
+        // The view's same place: null too.
+        let segments: Vec<&str> = pointer.strip_prefix('/').unwrap_or(pointer).split('/').collect();
+        assert_eq!(segments.len(), 4, "the pointer {pointer} names /steps/<i>/<map>/<key>");
+        assert_eq!(segments[0], "steps", "the pointer {pointer} walks the golden's steps");
+        let index: usize = segments[1]
+            .parse()
+            .unwrap_or_else(|err| panic!("the pointer {pointer} carries the step index: {err}"));
+        let figures = &seen[index];
+        let got = match segments[2] {
+            "conversation" => figures.conversation.get(segments[3]),
+            "conversation_totals" => figures
+                .totals
+                .as_ref()
+                .unwrap_or_else(|| {
+                    panic!("step {index}: the golden's totals exist at {pointer}, so the view carries them")
+                })
+                .get(segments[3]),
+            other => panic!("the pointer {pointer} names a conversation or conversation_totals place, got {other}"),
+        };
+        assert_eq!(
+            got,
+            Some(&serde_json::Value::Null),
+            "the view's {pointer} is null too: the non-finite float ({kind}) is null in its place"
+        );
+    }
+}
+
+/// The engine view against the REAL Python's goldens (gen.py: the reference's
+/// own `conversation_facts`, basalt @ 0db0a4faa serve/engine/process.py
+/// 91-102, plus the pump's merge and totals translated verbatim from 532-541):
+/// after every one of the stub's four CONV lines, the view's `conversation`
+/// and `conversation_totals` are that step of golden.json EXACTLY - same keys
+/// in the same order, ints as ints, floats as floats (`0.0` included) - and a
+/// golden `null` whose pointer is in `"nonfinite"` is `null` in the view too.
+#[tokio::test]
+async fn engine_view_matches_the_python_goldens_after_every_conv_line() {
+    let golden_text =
+        std::fs::read_to_string(data_dir().join("golden.json")).unwrap_or_else(|err| panic!("the golden reads: {err}"));
+    let golden: serde_json::Value =
+        serde_json::from_str(&golden_text).unwrap_or_else(|err| panic!("the golden parses: {err}"));
+    let steps = golden
+        .get("steps")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or_else(|| panic!("the golden carries its steps"));
+    assert_eq!(
+        steps.len(),
+        4,
+        "the golden has the stub's four CONV lines, one step each"
+    );
+    let nonfinite = golden
+        .get("nonfinite")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or_else(|| panic!("the golden carries its nonfinite list"));
+
+    let engine = Engine::start("goldens", "view_engine.py").await;
+    // One wait per step: the figures that step's CONV line leaves behind.
+    let waits: [fn(&BasaltBackend) -> bool; 4] = [
+        |backend| backend.conversation().len() == 4,
+        |backend| backend.conversation().len() == 5,
+        |backend| backend.conversation_totals().is_some() && backend.conversation().len() == 7,
+        |backend| {
+            backend
+                .conversation()
+                .iter()
+                .any(|(key, value)| key == "cache_ms" && matches!(value, ConvValue::Float(float) if !float.is_finite()))
+        },
+    ];
+    let mut seen: Vec<SeenFigures> = Vec::new();
+    for (index, wait) in waits.into_iter().enumerate() {
+        engine.trigger(index as u64 + 1).await;
+        engine.wait_figures(wait).await;
+        let view = engine.view().await;
+        seen.push(SeenFigures {
+            conversation: view.conversation,
+            totals: view.conversation_totals,
+        });
+    }
+    for (index, step) in steps.iter().enumerate() {
+        compare_step(index, step, &seen[index]);
+    }
+    compare_nonfinite(&golden, nonfinite, &seen);
+}
