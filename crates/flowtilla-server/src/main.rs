@@ -47,6 +47,7 @@ use flowtilla_router::api::{
 use flowtilla_server::basalt_kit::{qwen4_shape_model, KitSettings};
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
+use flowtilla_server::telemetry;
 use sha2::{Digest, Sha256};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
@@ -95,6 +96,12 @@ const EAGER_ROW_POLL: Duration = Duration::from_secs(1);
 /// thread that is gone or wedged - after which the registry falls back to
 /// the direct-children walk (rule 5).
 const FORCE_KILL_BOUND: Duration = Duration::from_secs(2);
+
+/// The telemetry hub's inbox bound (TM10b-1): how many messages the inbox takes
+/// before a send drops and is counted. No TM2 test or doc names a production
+/// bound - TM2's cap 1 and cap 4 are its own drop scenarios - so this is the
+/// room one server keeps between two hub ticks.
+const TELEMETRY_CAP: usize = 1024;
 
 /// The steps of `fn main`, in the Python's order (`serve/server.py
 /// @ basalt 0db0a4faa`): telemetry, the command line, the start-up refusals
@@ -273,6 +280,20 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
             return REFUSED;
         }
     };
+    // m. the telemetry hub and the hardware sampler (TM10b-1): Python starts one
+    // sampler at server start (`serve/server.py:816 @ basalt 0db0a4faa` ->
+    // `serve/router.py:1377-1385`), every 1.0 s (`serve/util/telemetry.py:371 @
+    // basalt 0db0a4faa`). After every start-up refusal above, so no `return
+    // REFUSED` leaves a thread running, and every card reported is sampled.
+    // TM10b-2 wires `telemetry` into `app()`; this item only boots it.
+    let telemetry = telemetry::TelemetryBoot::start(
+        TELEMETRY_CAP,
+        Arc::clone(&hardware),
+        (0..card_count).collect(),
+        PathBuf::from("/"),
+        telemetry::SAMPLE_PERIOD,
+        telemetry::SAMPLE_DEADLINE,
+    );
     let api_key = cfg.api_key.clone();
     let app = routes::app(handle.clone(), cfg);
     tracing::info!("ready http://{host}:{port}/v1");
@@ -317,7 +338,13 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // future (`stop_after_first`).
     let stop = stop_factory(handle);
     let force = kill_engine_children;
-    stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await
+    let rc = stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await;
+    // The hub joins after the drain and the router stop, as Python's sampler
+    // stops with the server (`serve/server.py:816 @ basalt 0db0a4faa`): the
+    // sampler first, so no send races the hub's end. Its answer needs no action
+    // here - the server is stopping either way - so it is discarded, not logged.
+    let _ = telemetry.shutdown();
+    rc
 }
 
 /// The wait for the first stop event, in the order a tie is decided:
