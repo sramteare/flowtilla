@@ -48,6 +48,7 @@ restore() {
   md5_after="$(md5sum "$TARGET" | cut -d' ' -f1)"
   if [ "$md5_after" != "$md5_before" ]; then
     echo "RESTORE FAILED: $TARGET md5 $md5_after, expected $md5_before"
+    trap - EXIT
     exit 2
   fi
 }
