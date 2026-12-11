@@ -1,0 +1,15 @@
+processor	: 0
+vendor_id	: AuthenticAMD
+cpu family	: 25
+model name	: Test CPU First
+stepping	: 1
+cpu cores	: 16
+siblings	: 32
+
+processor	: 1
+vendor_id	: AuthenticAMD
+cpu family	: 25
+model name	: Test CPU Second
+stepping	: 1
+cpu cores	: 16
+siblings	: 32

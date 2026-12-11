@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::card_stats::CardStats;
+use crate::card_stats::{CardStats, StaticInfo};
 use crate::hardware::{CardReading, Hardware, HwError, PidIdentity};
 
 /// How many times each [`FakeHardware`] method was called, failed calls
@@ -40,6 +40,7 @@ struct Script {
     pid_memory: BTreeMap<u32, u64>,
     pid_identity: BTreeMap<u32, u64>,
     card_stats: Option<Vec<CardStats>>,
+    card_static: Option<StaticInfo>,
 }
 
 /// A [`Hardware`] that answers with whatever was scripted into it and counts
@@ -125,6 +126,11 @@ impl FakeHardware {
     /// Script the per-card statistics. `None` answers `Unsupported`.
     pub fn set_card_stats(&self, stats: Option<Vec<CardStats>>) {
         self.script().card_stats = stats;
+    }
+
+    /// Script the static machine block. `None` answers `Unsupported`.
+    pub fn set_card_static(&self, info: Option<StaticInfo>) {
+        self.script().card_static = info;
     }
 
     /// Fail the next [`Hardware::card_count`] call once.
@@ -214,6 +220,14 @@ impl Hardware for FakeHardware {
         let _ = indices;
         self.script()
             .card_stats
+            .clone()
+            .map_or_else(|| Err(HwError::Unsupported), Ok)
+    }
+
+    fn card_static(&self, indices: &[u32]) -> Result<StaticInfo, HwError> {
+        let _ = indices;
+        self.script()
+            .card_static
             .clone()
             .map_or_else(|| Err(HwError::Unsupported), Ok)
     }

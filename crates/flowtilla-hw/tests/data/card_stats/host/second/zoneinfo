@@ -1,0 +1,15 @@
+Node 0, zone      DMA
+      pages free     3983
+            min      3
+            low      400
+            high     500
+Node 0, zone     DMA32
+      pages free   998321
+            min    17344
+            low     1600
+            high    26016
+Node 0, zone    Normal
+      pages free  8293821
+            min  106496
+            low   49200
+            high  159744

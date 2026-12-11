@@ -77,6 +77,11 @@ lints = ["clippy::disallowed_types"]
 reason = "the fakes share state across tasks with a std Mutex; not router code"
 
 [[allow]]
+path = "crates/flowtilla-hw/src/card_stats.rs"
+lints = ["clippy::disallowed_types"]
+reason = "KeptCards' std Mutex guards only the kept card list; no await is held under it; its only caller is the card_stats sampler on TM7's own thread"
+
+[[allow]]
 path = "crates/flowtilla-models/src/qwen_dialect.rs"
 lints = ["clippy::struct_excessive_bools"]
 reason = "Caps: the five bools are the Python's five separate capability questions (tools, parallel tools, reasoning effort, system role, preserve reasoning); they do not form states"
