@@ -12,7 +12,9 @@ use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
 use flowtilla_engine::backend::{SlotRow, SlotTable};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, Views, RETRY_AFTER_S};
+use flowtilla_router::api::{
+    LiveTurn, ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, Views, RETRY_AFTER_S,
+};
 use futures_util::future::join_all;
 use serde_json::{json, Map, Value};
 
@@ -188,10 +190,13 @@ pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Respon
 /// nothing answers to, a `hold:x` included, is the 404 - and without a name
 /// the co-resident server lists every loaded resident, the plain one the
 /// shown model's rows untagged (R5.1-R5.4). The `(resident, replica, cards,
-/// mode)` snapshot is the core's (`views::slot_targets`); the per-slot engine
-/// rows are read outside it, per replica, from that replica's engine
-/// (`RouterHandle::engine` -> `ReplicaBackend::slots_op`, R5.4) and are built
-/// by [`python_row`] - Python's 23 idle keys in Python's order (TG1b-1).
+/// mode, live)` snapshot is the core's (`views::slot_targets`); the per-slot
+/// engine rows are read outside it, per replica, from that replica's engine
+/// (`RouterHandle::engine` -> `ReplicaBackend::slots_op`, R5.4), the replica's
+/// own started requests are placed over them by [`place_live`] (TG1b-2) and
+/// every row is built by [`python_row`] - Python's 23 keys in Python's order
+/// (TG1b-1), the five a running turn carries from the router's live entry
+/// (TG1b-2).
 ///
 /// Python: `serve/handler.py` 879-928, the rows of `serve/service.py`
 /// 1095-1182.
@@ -273,39 +278,56 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
         // R5.4: the replica's engine rows, read outside the core's snapshot.
         // A replica with no engine at all is Python's not-alive `[]`
         // (`serve/handler.py` 921-922) and stands out of the answer.
-        let slots = match answer {
+        // TG1b-2: every replica's rows go through [`place_live`], so every row
+        // the route answers carries the turn that runs in it, when one does.
+        // The busy count each branch brings is the one TG1b-1 answered with:
+        // `active(in_flight, queue_depth)` for an engine table, `in_flight` for
+        // a read that failed, timed out or is unsupported.
+        let slots: Vec<(SlotRow, Option<LiveTurn>)> = match answer {
             SlotsRead::NoEngine => continue,
             // Python: `_engine_slots` (basalt @ 0db0a4faa `serve/service.py`
             // 1089-1093) takes the engine's own slot table ONLY when its
             // length equals `total = max(1, engine.batch)`; any other length -
-            // empty, short or long - is `None`, and `slot_table` (1095-1125)
+            // empty, short or long - is `None`, and `slot_table` (1095-1180)
             // then builds every row from the router's own live requests
             // (`slot_stats`, 1078-1087): the same fallback a failed read gets,
             // without the warn, the engine having answered (ds-tg1b1-r2
             // MEDIUM). An exact table stands in its order, renumbered so row N
             // is the engine's slot N ([`engine_table`]); the requests the
-            // engine still queues take no row ([`active`]).
-            SlotsRead::Rows(table) => engine_table(table.rows, count, active(target.in_flight, table.queue_depth)),
+            // engine still queues take no row ([`active`]). Its busy flags are
+            // Python's `if owners:` (1108-1113) - kept as they are only where
+            // the engine's own view has one; [`place_live`] places the
+            // replica's live turns over the rows either way.
+            SlotsRead::Rows(table) => {
+                let running = active(target.in_flight, table.queue_depth);
+                let (rows, engine_busy) = engine_table(table.rows, count);
+                place_live(rows, engine_busy, count, running, &target.live)
+            }
             SlotsRead::Failed => {
                 tracing::warn!(replica = ?target.replica, "the engine's slots read failed");
-                fallback_rows(count, target.in_flight)
+                place_live(fallback_rows(count), false, count, target.in_flight, &target.live)
             }
             SlotsRead::TimedOut => {
                 tracing::warn!(replica = ?target.replica, "the engine's slots read timed out");
-                fallback_rows(count, target.in_flight)
+                place_live(fallback_rows(count), false, count, target.in_flight, &target.live)
             }
             // Unsupported is the normal answer of an engine with no slot
             // table: no warn, the same fallback.
-            SlotsRead::Unsupported => fallback_rows(count, target.in_flight),
+            SlotsRead::Unsupported => place_live(fallback_rows(count), false, count, target.in_flight, &target.live),
         };
-        for row in slots {
+        for (row, live) in slots {
             // `serve/service.py` 1148: the row's `n_ctx` is the ENGINE's
             // `max_context`, which the wired engine facts carry - the source
             // `/props` and `/v1/models` already read (L23, L173). While LC5 has
             // wired no facts the row falls back to the SLOT's own context: a
             // known gap until the facts land, not Python's figure.
             let n_ctx = (shared.cfg.engine_facts)(target.resident).map_or(u64::from(row.n_ctx), |facts| facts.n_ctx);
-            let mut row = python_row(&row, n_ctx);
+            // TG1b-2: `live` is the turn [`place_live`] seated on this row, if
+            // any - the five figures the engine's [`SlotRow`] cannot carry
+            // (`started`, `path`, `max_tokens`, `api`, `model`,
+            // `serve/service.py` 1148-1155) come from the router's own live
+            // entry, and every other key is the row TG1b-1 answered.
+            let mut row = python_row(&row, n_ctx, live.as_ref());
             if tagged {
                 tag_row(&mut row, &resident, &target.cards, target.gpu_mode);
             }
@@ -803,20 +825,25 @@ fn active(in_flight: u64, queue_depth: Option<u32>) -> u64 {
     in_flight.saturating_sub(queue_depth.map_or(0, u64::from))
 }
 
-/// The rows of an engine that answered its slot table: a table of exactly
-/// `count` rows stands in its order, renumbered so row N is the engine's slot
-/// N; any other length answers [`fallback_rows`] (basalt @ 0db0a4faa
-/// `serve/service.py` 1089-1093 `_engine_slots`). Python takes the engine's
-/// busy rows only when some row of its view has an owner (`if owners:`,
-/// 1108); otherwise the oldest live requests take rows 0..active
-/// (`running = live[:active]`, 1115-1116). A busy row stands for an owner
-/// here, so an exact table with no busy row gets the fallback's busy pattern:
-/// the first `min(active, count)` rows (review MEDIUM, TG1b-1 r3).
-fn engine_table(rows: Vec<SlotRow>, count: usize, active: u64) -> Vec<SlotRow> {
+/// The rows of an engine that answered its slot table, and whether the
+/// engine's own view had an owner: a table of exactly `count` rows stands in
+/// its order, renumbered so row N is the engine's slot N; any other length
+/// answers [`fallback_rows`] (basalt @ 0db0a4faa `serve/service.py`
+/// 1089-1093 `_engine_slots`).
+///
+/// TG1b-2: nothing here marks a busy row - [`place_live`] seats the replica's
+/// live turns over the rows and marks them. What comes back beside them is
+/// Python's `if owners:` (`slot_table`, 1108-1113): true only for an exact
+/// table with at least one busy row, the one case where Python keeps the
+/// engine's own view; every other case is the no-owner branch (1114-1123),
+/// which [`place_live`] reads out of the live turns and the busy count the
+/// caller brings.
+fn engine_table(rows: Vec<SlotRow>, count: usize) -> (Vec<SlotRow>, bool) {
     if rows.len() != count {
-        return fallback_rows(count, active);
+        return (fallback_rows(count), false);
     }
-    let mut rows: Vec<SlotRow> = rows
+    let engine_busy = rows.iter().any(|row| row.busy);
+    let rows: Vec<SlotRow> = rows
         .into_iter()
         .enumerate()
         .map(|(position, mut row)| {
@@ -824,39 +851,134 @@ fn engine_table(rows: Vec<SlotRow>, count: usize, active: u64) -> Vec<SlotRow> {
             row
         })
         .collect();
-    if !rows.iter().any(|row| row.busy) {
-        let busy = usize::try_from(active).unwrap_or(usize::MAX).min(count);
-        for row in rows.iter_mut().take(busy) {
-            row.busy = true;
-        }
-    }
-    rows
+    (rows, engine_busy)
 }
 
-/// The rows of a loaded replica whose engine did not answer the read (a
-/// failed, refused or timed-out read) - or answered a table of any length but
-/// `count` (ds-tg1b1-r2 MEDIUM): `count = max(1, facts.batch)` rows, ids
-/// 0..count, and the first `min(in_flight, count)` of them busy, the rest
-/// idle - Python's `slot_table` gives the oldest running requests the first
-/// rows when the engine has no slot view (basalt @ 0db0a4faa
-/// `serve/service.py` 1078-1087 `slot_stats`, 1095-1125 `slot_table`).
+/// The rows of a loaded replica whose engine did not answer the read (a failed,
+/// refused or timed-out read) - or answered a table of any length but `count`
+/// (ds-tg1b1-r2 MEDIUM): `count = max(1, facts.batch)` rows, ids 0..count, and
+/// every one of them idle.
 ///
-/// The busy count is capped at `count`: a replica with more requests in
-/// flight than its batch answers every row busy, and never more rows - the
-/// row count is Python's `total = max(1, engine.batch)`, fixed by the
-/// engine's facts and not by the load.
+/// TG1b-2: the busy rows are no longer built here. [`place_live`]'s no-owner
+/// branch marks them from the replica's live turns (basalt @ 0db0a4faa
+/// `serve/service.py` 1114-1123), against the busy count the caller brings -
+/// `in_flight` for a read that failed, `active(in_flight, queue_depth)` for an
+/// engine table of another length - and caps it at `count`: a replica with more
+/// requests in flight than its batch answers every row busy, and never more
+/// rows, the row count being Python's `total = max(1, engine.batch)`, fixed by
+/// the engine's facts and not by the load.
 ///
-/// A busy row's state is `"prefill"`: an APPROXIMATION until TG1b-2 brings the
-/// per-slot live figures (decoding/preempted) - the engine's [`SlotRow`]
-/// carries no such figure yet.
-fn fallback_rows(count: usize, in_flight: u64) -> Vec<SlotRow> {
-    let busy = usize::try_from(in_flight).unwrap_or(usize::MAX).min(count);
+/// Python's `slot_table` builds every row from the router's own live requests
+/// when the engine has no slot view (`slot_stats`, 1078-1087).
+fn fallback_rows(count: usize) -> Vec<SlotRow> {
     (0..count)
         .map(|id| SlotRow {
             id: u32::try_from(id).unwrap_or(u32::MAX),
-            busy: id < busy,
+            busy: false,
             n_ctx: 0,
             n_past: 0,
+        })
+        .collect()
+}
+
+/// Where the replica's started requests sit on its rows (TG1b-2): every answer
+/// of `GET /slots` goes through it, so every row that carries a turn answers
+/// the turn's own figures. The rows come back in their order, each with the
+/// turn it carries - the turns cloned, never borrowed out of the snapshot.
+///
+/// `engine_busy` is Python's `if owners:` (basalt @ 0db0a4faa `serve/service.py`
+/// 1108-1113) and is true ONLY for an engine table of exactly `count` rows with
+/// at least one busy row: the engine's busy flags stand and the OLDEST live
+/// turns go onto the busy rows in ascending row id, one each, as many as there
+/// are of both - the other busy rows carry no turn and stay busy, and every
+/// idle row carries none.
+///
+/// Otherwise it is Python's no-owner branch (1114-1123). `cap = min(active,
+/// count)` rows may run: the first `min(cap, live.len())` live turns are
+/// RUNNING (they arrive oldest first) and the rest are WAITING, taking no row.
+/// Each running turn sits on its OWN slot where it has one below `count`
+/// (Python's `st["slot"]`), else on the lowest index below `count` no other
+/// running turn sits on, taken in running order; those rows are busy and carry
+/// their turn. Then `cap - running.len()` more rows - the granted requests that
+/// have not started yet - are busy WITHOUT a turn, the lowest indices still
+/// free. Every other row is idle and carries none.
+///
+/// A client that disconnects does not free its row: the turn stays live, and
+/// the row with it, until the engine releases the request - up to 5 s, the
+/// route's `RELEASE_WAIT` - and an engine error ends it at once. The row
+/// follows the turn's own end, not the client's.
+///
+/// `count` is the row count the caller built its rows for; every caller's rows
+/// are exactly that many, and the figures below read against the shorter of the
+/// two so a shorter table can never be indexed past its end.
+fn place_live(
+    rows: Vec<SlotRow>,
+    engine_busy: bool,
+    count: usize,
+    active: u64,
+    live: &[LiveTurn],
+) -> Vec<(SlotRow, Option<LiveTurn>)> {
+    let total = count.min(rows.len());
+    let mut busy: Vec<bool> = rows.iter().map(|row| row.busy).collect();
+    let mut placed: Vec<Option<LiveTurn>> = vec![None; rows.len()];
+    if engine_busy {
+        // The engine's own owners, oldest live turn first, one each.
+        let mut owners: Vec<usize> = (0..total).filter(|index| rows[*index].busy).collect();
+        owners.sort_by_key(|index| rows[*index].id);
+        for (index, turn) in owners.iter().zip(live) {
+            placed[*index] = Some(turn.clone());
+        }
+    } else {
+        let cap = usize::try_from(active).unwrap_or(usize::MAX).min(total);
+        let running = live.len().min(cap);
+        // Each running turn's row, in running order: its own slot where it has
+        // one below `total` and no older running turn holds it, else the lowest
+        // index no running turn holds.
+        let mut taken = vec![false; total];
+        let mut seated: Vec<Option<usize>> = vec![None; running];
+        for (place, turn) in live.iter().take(running).enumerate() {
+            if let Some(slot) = turn.live.slot {
+                let index = usize::try_from(slot).unwrap_or(usize::MAX);
+                if index < total && !taken[index] {
+                    taken[index] = true;
+                    seated[place] = Some(index);
+                }
+            }
+        }
+        for seat in &mut seated {
+            if seat.is_some() {
+                continue;
+            }
+            if let Some(index) = (0..total).find(|index| !taken[*index]) {
+                taken[index] = true;
+                *seat = Some(index);
+            }
+        }
+        for (place, row) in seated.into_iter().enumerate() {
+            if let Some(index) = row {
+                busy[index] = true;
+                placed[index] = Some(live[place].clone());
+            }
+        }
+        // The granted requests that have not started yet: the lowest indices
+        // still free, busy and carrying no turn.
+        let mut waiting = cap.saturating_sub(running);
+        for index in 0..total {
+            if waiting == 0 {
+                break;
+            }
+            if placed[index].is_none() {
+                busy[index] = true;
+                waiting -= 1;
+            }
+        }
+    }
+    rows.into_iter()
+        .zip(busy)
+        .zip(placed)
+        .map(|((mut row, busy), turn)| {
+            row.busy = busy;
+            (row, turn)
         })
         .collect()
 }
@@ -866,32 +988,62 @@ fn fallback_rows(count: usize, in_flight: u64) -> Vec<SlotRow> {
 /// own figures, `serve/console.py` 191-205, which for a slot with no run of its
 /// own are the three `null`s `accept_pos`, `accept_hist` and `hit` stand for.
 ///
-/// Every figure is the IDLE one, which is all TG1b-1 closes: `is_processing` is
-/// the slot's `busy` and `ctx_used` the context it has already read
-/// (`n_past`, Python's `slot_view` `held`, `serve/service.py` 1150, 1157-1158).
+/// `live` is the turn [`place_live`] seated on the row, if any. With one, the
+/// busy row also answers the five figures the engine's [`SlotRow`] cannot
+/// carry, each the router's own reading of the request (basalt @ 0db0a4faa
+/// `serve/service.py` 1148-1155): `started` the route's ONE clock read of the
+/// start, the f64 as it is - never rounded, never formatted (`st["started"]`,
+/// 1853, 2327); `path` the route the request came in on (2326); `max_tokens`
+/// its cap, or `null` where it has none (1855); `api` `"anthropic"` on
+/// `/v1/messages` and `"openai"` else (1857); and `model` the served name,
+/// never the one the request asked for (1858).
+///
+/// Without one - an idle row, or a busy row carrying no turn - every key is
+/// exactly the row TG1b-1 answered: `is_processing` the slot's `busy` and
+/// `ctx_used` the context it has already read (`n_past`, Python's `slot_view`
+/// `held`, `serve/service.py` 1150, 1157-1158), and the five figures `null`.
 /// `state` is `"idle"` for a slot nothing runs in and `"prefill"` for one that
-/// does; the Python's `"decoding"` and `"preempted"` split
-/// (`serve/service.py` 1164-1177: decoding once the first token is out,
-/// `preempted` when the engine lists the slot) is TG1b-2's, which needs the
-/// per-slot live figures the engine's [`SlotRow`] does not carry yet.
+/// does, and a live turn does not change it: the Python's `"decoding"` and
+/// `"preempted"` split (`serve/service.py` 1164-1177: decoding once the first
+/// token is out, `preempted` when the engine lists the slot) needs the engine's
+/// own per-slot decode figures, which the router's live entry does not carry -
+/// run (ii)'s.
 ///
 /// `n_ctx` is the caller's - Python's row carries `self.engine.max_context`
 /// (`serve/service.py` 1148), not the slot's own context.
 ///
 /// A `card` key is never emitted: `llm-stats` 1543 reads one and Python never
 /// sends it (the tool falls back to `/metrics`' `engine.slot_cards`).
-fn python_row(row: &SlotRow, n_ctx: u64) -> Map<String, Value> {
+fn python_row(row: &SlotRow, n_ctx: u64, live: Option<&LiveTurn>) -> Map<String, Value> {
     let state = if row.busy { "prefill" } else { "idle" };
+    let (api, model, max_tokens, started, path) = match live {
+        None => (Value::Null, Value::Null, Value::Null, Value::Null, Value::Null),
+        Some(live) => {
+            let start = &live.live.start;
+            let api = if start.path == "/v1/messages" {
+                "anthropic"
+            } else {
+                "openai"
+            };
+            (
+                Value::from(api),
+                Value::from(start.model.to_string()),
+                start.max_tokens.map_or(Value::Null, Value::from),
+                Value::from(start.started_unix_s),
+                Value::from(start.path),
+            )
+        }
+    };
     let mut fields = Map::new();
     fields.insert("id".to_string(), Value::from(row.id));
     fields.insert("n_ctx".to_string(), Value::from(n_ctx));
     fields.insert("is_processing".to_string(), Value::from(row.busy));
     fields.insert("state".to_string(), Value::from(state));
-    fields.insert("api".to_string(), Value::Null);
-    fields.insert("model".to_string(), Value::Null);
+    fields.insert("api".to_string(), api);
+    fields.insert("model".to_string(), model);
     fields.insert("tok_s".to_string(), Value::from(0.0_f64));
     fields.insert("generated".to_string(), Value::from(0));
-    fields.insert("max_tokens".to_string(), Value::Null);
+    fields.insert("max_tokens".to_string(), max_tokens);
     fields.insert("prompt_tokens".to_string(), Value::from(0));
     fields.insert("prefill_done".to_string(), Value::from(0));
     fields.insert("reused".to_string(), Value::Null);
@@ -900,8 +1052,8 @@ fn python_row(row: &SlotRow, n_ctx: u64) -> Map<String, Value> {
     fields.insert("ctx_used".to_string(), Value::from(row.n_past));
     fields.insert("drafts_offered".to_string(), Value::Null);
     fields.insert("drafts_accepted".to_string(), Value::Null);
-    fields.insert("started".to_string(), Value::Null);
-    fields.insert("path".to_string(), Value::Null);
+    fields.insert("started".to_string(), started);
+    fields.insert("path".to_string(), path);
     fields.insert("prompt_ms".to_string(), Value::Null);
     fields.insert("accept_pos".to_string(), Value::Null);
     fields.insert("accept_hist".to_string(), Value::Null);
@@ -936,9 +1088,110 @@ fn tag_row(
 
 #[cfg(test)]
 mod tests {
-    use super::python_row;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
     use flowtilla_engine::backend::SlotRow;
-    use serde_json::Value;
+    use flowtilla_router::api::{Config, Hooks, LiveTurn, Reply, ReplyWaiter, Setup, TurnId, TurnStart, Views};
+    use serde_json::{Map, Value};
+
+    use super::{place_live, python_row};
+
+    /// How long a rig's command waits for the actor: the actor is in-process and
+    /// answers at once, so this bounds a hang and never a wait.
+    const BOUND: Duration = Duration::from_secs(5);
+
+    /// A table of `busy` rows, ids 0..n and no context of their own - the figures
+    /// [`place_live`] seats turns over, and nothing else.
+    fn rows(busy: &[bool]) -> Vec<SlotRow> {
+        busy.iter()
+            .enumerate()
+            .map(|(id, busy)| SlotRow {
+                id: u32::try_from(id).unwrap_or(u32::MAX),
+                busy: *busy,
+                n_ctx: 0,
+                n_past: 0,
+            })
+            .collect()
+    }
+
+    /// One command's answer, bounded by [`BOUND`].
+    async fn answered(what: &str, waiter: ReplyWaiter) -> Reply {
+        match tokio::time::timeout(BOUND, waiter).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(err)) => panic!("{what} was answered with an error: {err}"),
+            Err(elapsed) => panic!("{what} never answered within {BOUND:?}: {elapsed:?}"),
+        }
+    }
+
+    /// One replica's started requests, oldest first, as a `/slots` read sees
+    /// them.
+    ///
+    /// `TurnLive` is not on the router's public surface - `flowtilla_router::api`
+    /// carries [`LiveTurn`] and [`TurnStart`] alone, and the cross-crate gate
+    /// refuses any other `flowtilla_router::` path in this crate - so a test
+    /// cannot build a live turn by hand. It harvests them from a real
+    /// [`Reply::Slots`] instead: one resident replica, `count` joined turns, each
+    /// reported started, the core giving each the lowest slot of its own. The
+    /// test then sets the figures it is about.
+    async fn started(count: u64) -> Vec<LiveTurn> {
+        let mut setup = Setup::new(Config::default());
+        let (model, _, _) = setup.resident("A", 0, 10_000);
+        let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+        let total = u32::try_from(count).unwrap_or(u32::MAX);
+        for index in 0..total {
+            let turn = TurnId(u64::from(index) + 1);
+            let waiter = match handle.join(turn, model, true, true, None, String::new()) {
+                Ok(waiter) => waiter,
+                Err(err) => panic!("the join reaches the actor: {err}"),
+            };
+            // The grant is awaited before the start is reported: the two ride the
+            // actor's two channels, and a start that outran its grant is a start
+            // for a turn that is not running yet - one the core ignores.
+            let reply = answered("the join", waiter).await;
+            assert!(matches!(reply, Reply::Granted { .. }), "the turn is granted: {reply:?}");
+            let start = TurnStart {
+                started_unix_s: 1_700_000_000.0 + f64::from(index),
+                path: "/v1/chat/completions",
+                model: Arc::from("A"),
+                max_tokens: None,
+                total,
+            };
+            if let Err(err) = handle.turn_started(turn, start) {
+                panic!("the start reaches the actor: {err}");
+            }
+        }
+        let views = match handle.views(Views::Slots) {
+            Ok(waiter) => waiter,
+            Err(err) => panic!("the read reaches the actor: {err}"),
+        };
+        let Reply::Slots(targets) = answered("the read", views).await else {
+            panic!("a slots read answers slots");
+        };
+        targets.first().map_or_else(Vec::new, |target| target.live.clone())
+    }
+
+    /// TG1b-2 U7's expected row, built by hand from the code TG1b-1 answered
+    /// with - the 23 keys of `serve/service.py` 1148-1155 in their order, the
+    /// idle figures, and the five a live turn fills all `null`. It comes back as
+    /// both the Map and its text, so a test can compare the figures and the key
+    /// order.
+    fn tg1b1_row(id: u32, n_ctx: u64, n_past: u32, busy: bool) -> (Map<String, Value>, String) {
+        let state = if busy { "prefill" } else { "idle" };
+        let processing = if busy { "true" } else { "false" };
+        let text = format!(
+            r#"{{"id":{id},"n_ctx":{n_ctx},"is_processing":{processing},"state":"{state}","api":null,"model":null,"tok_s":0.0,"generated":0,"max_tokens":null,"prompt_tokens":0,"prefill_done":0,"reused":null,"ttft_s":null,"draft_len":null,"ctx_used":{n_past},"drafts_offered":null,"drafts_accepted":null,"started":null,"path":null,"prompt_ms":null,"accept_pos":null,"accept_hist":null,"hit":null}}"#
+        );
+        let expected = match serde_json::from_str::<Value>(&text) {
+            Ok(expected) => expected,
+            Err(err) => panic!("the expected row is JSON: {err}"),
+        };
+        let Some(fields) = expected.as_object().cloned() else {
+            panic!("the expected row is an object: {text}");
+        };
+        (fields, text)
+    }
 
     /// TG1b-1 (a): an idle row is Python's own text - the 23 keys of
     /// `serve/service.py` 1148-1155 in their order, the idle figures of
@@ -954,7 +1207,7 @@ mod tests {
             n_ctx: 4096,
             n_past: 17,
         };
-        let answer = match serde_json::to_string(&Value::Object(python_row(&row, 8192))) {
+        let answer = match serde_json::to_string(&Value::Object(python_row(&row, 8192, None))) {
             Ok(answer) => answer,
             Err(err) => panic!("the row serialises: {err}"),
         };
@@ -977,5 +1230,211 @@ mod tests {
             !fields.as_object().is_some_and(|fields| fields.contains_key("card")),
             "the row carries a `card` key Python never sends: {answer}"
         );
+    }
+
+    /// TG1b-2 U1 (rule b, sticky): a running turn sits on its OWN slot. Batch 2,
+    /// one started turn holding slot 1, one request in flight: row 1 is busy and
+    /// carries it, row 0 is idle and carries nothing (basalt @ 0db0a4faa
+    /// `serve/service.py` 1114-1123, Python's `st["slot"]`).
+    #[tokio::test]
+    async fn a_running_turn_sits_on_its_own_slot() {
+        let mut live = started(1).await;
+        live[0].live.slot = Some(1);
+        let placed = place_live(rows(&[false, false]), false, 2, 1, &live);
+        assert_eq!(placed.len(), 2, "one row per slot: {placed:?}");
+        assert!(!placed[0].0.busy, "row 0 is idle: {placed:?}");
+        assert_eq!(placed[0].1, None, "row 0 carries no turn: {placed:?}");
+        assert!(placed[1].0.busy, "row 1 is busy: {placed:?}");
+        assert_eq!(placed[1].0.id, 1, "row N is slot N: {placed:?}");
+        assert_eq!(placed[1].1, Some(live[0].clone()), "row 1 carries the turn: {placed:?}");
+    }
+
+    /// TG1b-2 U2 (rule b): more started requests than the replica may run. Batch
+    /// 4, three started turns holding slots 0, 1 and 2, two requests in flight:
+    /// only the two OLDEST take a row (`cap = min(active, count)`), the third is
+    /// WAITING and takes none, and rows 2 and 3 stay idle.
+    #[tokio::test]
+    async fn the_oldest_live_turns_take_the_rows_and_the_rest_wait() {
+        let mut live = started(3).await;
+        for (index, turn) in live.iter_mut().enumerate() {
+            turn.live.slot = Some(u32::try_from(index).unwrap_or(u32::MAX));
+        }
+        let placed = place_live(rows(&[false; 4]), false, 4, 2, &live);
+        assert!(placed[0].0.busy, "the oldest takes row 0: {placed:?}");
+        assert_eq!(
+            placed[0].1,
+            Some(live[0].clone()),
+            "row 0 carries the oldest: {placed:?}"
+        );
+        assert!(placed[1].0.busy, "the next oldest takes row 1: {placed:?}");
+        assert_eq!(placed[1].1, Some(live[1].clone()), "row 1 carries the next: {placed:?}");
+        assert!(!placed[2].0.busy, "the third waits: {placed:?}");
+        assert_eq!(placed[2].1, None, "a waiting turn takes no row: {placed:?}");
+        assert!(!placed[3].0.busy, "row 3 is idle: {placed:?}");
+        assert_eq!(placed[3].1, None, "row 3 carries no turn: {placed:?}");
+    }
+
+    /// TG1b-2 U3 (rule b): a granted request that has not started yet still takes
+    /// a row. Batch 4, one started turn holding slot 2, three requests in flight:
+    /// row 2 carries the turn, rows 0 and 1 are busy WITHOUT one (the
+    /// `cap - running` granted requests) and row 3 is idle.
+    #[tokio::test]
+    async fn granted_requests_that_have_not_started_take_rows_without_a_turn() {
+        let mut live = started(1).await;
+        live[0].live.slot = Some(2);
+        let placed = place_live(rows(&[false; 4]), false, 4, 3, &live);
+        assert!(placed[0].0.busy, "row 0 is busy: {placed:?}");
+        assert_eq!(placed[0].1, None, "row 0 carries no turn: {placed:?}");
+        assert!(placed[1].0.busy, "row 1 is busy: {placed:?}");
+        assert_eq!(placed[1].1, None, "row 1 carries no turn: {placed:?}");
+        assert!(placed[2].0.busy, "row 2 is busy: {placed:?}");
+        assert_eq!(placed[2].1, Some(live[0].clone()), "row 2 carries the turn: {placed:?}");
+        assert!(!placed[3].0.busy, "row 3 is idle: {placed:?}");
+        assert_eq!(placed[3].1, None, "row 3 carries no turn: {placed:?}");
+    }
+
+    /// TG1b-2 U4 (rule b): a started turn with no slot of its own takes the
+    /// lowest index no other running turn sits on, in running order. Batch 3,
+    /// three started turns all in flight: the oldest holds slot 1, the other two
+    /// hold none - so the second takes 0 and the third takes 2, the free indices
+    /// below `count` in running order.
+    #[tokio::test]
+    async fn a_turn_with_no_slot_takes_the_lowest_free_index() {
+        let mut live = started(3).await;
+        live[0].live.slot = Some(1);
+        live[1].live.slot = None;
+        live[2].live.slot = None;
+        let placed = place_live(rows(&[false; 3]), false, 3, 3, &live);
+        assert!(
+            placed[0].0.busy && placed[1].0.busy && placed[2].0.busy,
+            "all three run: {placed:?}"
+        );
+        assert_eq!(
+            placed[0].1,
+            Some(live[1].clone()),
+            "the second turn takes the lowest free row: {placed:?}"
+        );
+        assert_eq!(
+            placed[1].1,
+            Some(live[0].clone()),
+            "the oldest keeps its own slot: {placed:?}"
+        );
+        assert_eq!(
+            placed[2].1,
+            Some(live[2].clone()),
+            "the third takes what is left: {placed:?}"
+        );
+    }
+
+    /// TG1b-2 U5 (rule a): an engine table of exactly `count` rows with an owner
+    /// keeps the engine's busy flags, and the oldest live turns sit on the busy
+    /// rows in ascending row id - one each, as many as there are of both. Batch
+    /// 4, the engine's rows 1 and 3 busy, two started turns holding slots 0 and
+    /// 1 (which rule a never reads): the older on row 1, the newer on row 3, rows
+    /// 0 and 2 idle and carrying nothing (basalt @ 0db0a4faa `serve/service.py`
+    /// 1108-1113, Python's `if owners:`).
+    #[tokio::test]
+    async fn an_owners_table_keeps_the_engine_s_busy_rows() {
+        let live = started(2).await;
+        let placed = place_live(rows(&[false, true, false, true]), true, 4, 2, &live);
+        assert!(!placed[0].0.busy, "row 0 stays idle: {placed:?}");
+        assert_eq!(placed[0].1, None, "row 0 carries no turn: {placed:?}");
+        assert!(placed[1].0.busy, "row 1 stays busy: {placed:?}");
+        assert_eq!(
+            placed[1].1,
+            Some(live[0].clone()),
+            "the older turn takes the first busy row: {placed:?}"
+        );
+        assert!(!placed[2].0.busy, "row 2 stays idle: {placed:?}");
+        assert_eq!(placed[2].1, None, "row 2 carries no turn: {placed:?}");
+        assert!(placed[3].0.busy, "row 3 stays busy: {placed:?}");
+        assert_eq!(
+            placed[3].1,
+            Some(live[1].clone()),
+            "the newer turn takes the next busy row: {placed:?}"
+        );
+    }
+
+    /// TG1b-2 U6: a live turn fills the five figures the engine's [`SlotRow`]
+    /// cannot carry, and leaves the other 18 keys and the key order alone.
+    /// `started` is the route's f64 bit for bit - never rounded, never formatted
+    /// (basalt @ 0db0a4faa `serve/service.py` 1148-1155, 1853, 1855, 1857, 1858,
+    /// 2326-2327) - and `state` stays `"prefill"`, the `"decoding"`/`"preempted"`
+    /// split being run (ii)'s.
+    #[tokio::test]
+    async fn a_live_turn_fills_the_five_figures_the_engine_cannot_carry() {
+        let mut live = started(1).await;
+        let stamp = 1_765_000_123.456_789_f64;
+        live[0].live.start.started_unix_s = stamp;
+        live[0].live.start.path = "/v1/chat/completions";
+        live[0].live.start.model = Arc::from("A");
+        live[0].live.start.max_tokens = Some(512);
+        live[0].live.start.total = 2;
+        let row = SlotRow {
+            id: 1,
+            busy: true,
+            n_ctx: 4096,
+            n_past: 17,
+        };
+        let fields = python_row(&row, 8192, Some(&live[0]));
+        let Some(started) = fields.get("started").and_then(Value::as_f64) else {
+            panic!("the row's `started` is a number: {fields:?}");
+        };
+        assert_eq!(
+            started.to_bits(),
+            stamp.to_bits(),
+            "the stamp is the route's f64, bit for bit"
+        );
+        assert_eq!(
+            fields.get("path"),
+            Some(&Value::from("/v1/chat/completions")),
+            "{fields:?}"
+        );
+        assert_eq!(fields.get("max_tokens"), Some(&Value::from(512_u32)), "{fields:?}");
+        assert_eq!(fields.get("api"), Some(&Value::from("openai")), "{fields:?}");
+        assert_eq!(fields.get("model"), Some(&Value::from("A")), "{fields:?}");
+        assert_eq!(fields.get("state"), Some(&Value::from("prefill")), "{fields:?}");
+        assert_eq!(
+            fields.keys().collect::<Vec<_>>(),
+            python_row(&row, 8192, None).keys().collect::<Vec<_>>(),
+            "the live row keeps the 23 keys in their order"
+        );
+        // The Messages path is the Anthropic api; a turn with no cap answers
+        // `null`.
+        live[0].live.start.path = "/v1/messages";
+        live[0].live.start.max_tokens = None;
+        let fields = python_row(&row, 8192, Some(&live[0]));
+        assert_eq!(fields.get("api"), Some(&Value::from("anthropic")), "{fields:?}");
+        assert_eq!(fields.get("path"), Some(&Value::from("/v1/messages")), "{fields:?}");
+        assert_eq!(fields.get("max_tokens"), Some(&Value::Null), "{fields:?}");
+    }
+
+    /// TG1b-2 U7: a row with no live turn is the row TG1b-1 answered, byte for
+    /// byte - an idle row and a busy one carrying no turn alike. The expected row
+    /// is built by hand from the code as it stood before TG1b-2 ([`tg1b1_row`]),
+    /// so this test cannot pass on a figure TG1b-2 changed.
+    #[test]
+    fn a_row_with_no_live_turn_is_the_row_tg1b_1_answered() {
+        for busy in [false, true] {
+            let row = SlotRow {
+                id: 2,
+                busy,
+                n_ctx: 4096,
+                n_past: 17,
+            };
+            let (expected, text) = tg1b1_row(2, 8192, 17, busy);
+            let answer = python_row(&row, 8192, None);
+            assert_eq!(
+                Value::Object(answer.clone()),
+                Value::Object(expected),
+                "every key of the {} row",
+                if busy { "busy" } else { "idle" }
+            );
+            let written = match serde_json::to_string(&Value::Object(answer)) {
+                Ok(written) => written,
+                Err(err) => panic!("the row serialises: {err}"),
+            };
+            assert_eq!(written, text, "the row's text, key order included");
+        }
     }
 }

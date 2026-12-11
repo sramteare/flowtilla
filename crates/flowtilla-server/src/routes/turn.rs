@@ -1510,15 +1510,10 @@ impl TurnGuard {
     /// the finish word through [`history_finish`], the history row's word and
     /// not the API's - and Python's own word for the endings that never
     /// reached one (`basalt @ 0db0a4faa serve/service.py` 2097-2131, 2275-2280,
-    /// 2277, 2531). The slot the request landed on is the router's own
-    /// reading and never reaches the route: `None`.
-    ///
-    /// `rust_differs`: the row's `slot` stays `None`. Python's `_slot_of`
-    /// (`basalt @ 0db0a4faa serve/service.py` 1659-1667) is the server's
-    /// sticky slot assignment, and the `/slots` pairing over the history rows
-    /// (1137-1139) reads that figure; TG1b-2 fills the field from its
-    /// live-turn table (`store_ended_summary`), so until then the pairing
-    /// cannot happen.
+    /// 2277, 2531). The route passes `None` for the slot: it is the router's own
+    /// reading, and the router writes it from the turn's live entry when the
+    /// request ends (TG1b-2; Python's `_slot_of`, `basalt @ 0db0a4faa
+    /// serve/service.py` 1659-1667, 2326).
     fn record_summary(&self, no_end: NoEnd) -> RequestSummary {
         let finish = match &self.end {
             Some(end) => history_finish(end.finish_reason).to_string(),

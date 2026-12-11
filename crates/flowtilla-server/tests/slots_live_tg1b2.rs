@@ -1,0 +1,302 @@
+//! TG1b-2 run (i-b): `GET /slots` shows the router's live requests. A replica's
+//! started turns are seated on its rows and every seated row answers the five
+//! figures the engine's own slot table cannot carry: `started`, `path`,
+//! `max_tokens`, `api` and `model`.
+//!
+//! Python: `slot_table` (basalt @ 0db0a4faa `serve/service.py` 1095-1180) - the
+//! no-owner branch's `st["slot"]` (1114-1123), `st["started"]` (1853, 2327),
+//! `st["path"]` (2326), `st["max_tokens"]` (1855), `st["api"]` (1857) and
+//! `st["model"]` (1858), over the 23 keys of 1148-1155.
+//!
+//! Built like `tests/routes.rs`'s `held_slots`: a `FakeBackend` holding its
+//! generations on a `Gate` and answering an exact slot table, a server with the
+//! engine facts wired, the requests held at the gate and `/slots` read while
+//! they stand.
+
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use flowtilla_engine::backend::SlotRow;
+use flowtilla_engine::fake::{FakeBackend, FakeSlots};
+use flowtilla_engine::fake_api::Gate;
+use flowtilla_router::api::ReplicaBackend;
+use flowtilla_server::facts::Facts;
+use flowtilla_server::testing::TestServer;
+use serde_json::{json, Value};
+
+/// The wall clock as the route reads a start: unix seconds, unrounded.
+fn now_s() -> f64 {
+    UNIX_EPOCH.elapsed().map_or(0.0, |since| since.as_secs_f64())
+}
+
+/// A wait that answers `true` once `cond` holds, bounded like the read routes'
+/// own waits: 300 looks of 10 ms.
+async fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..300 {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// `count` idle rows of their own context: the exact table an engine answers.
+fn idle_rows(count: u32) -> Vec<SlotRow> {
+    (0..count)
+        .map(|id| SlotRow {
+            id,
+            busy: false,
+            n_ctx: 4096,
+            n_past: 0,
+        })
+        .collect()
+}
+
+/// One replica of model "A" whose engine holds its generations on `gate`,
+/// answers `count` idle rows and replies with `reply`, under the engine facts
+/// that make `total = max(1, batch)` the row count. `beat` bounds what a
+/// streamed answer stands for its headers while the engine is held.
+async fn held_server(
+    count: u32,
+    gate: Arc<Gate>,
+    reply: Vec<String>,
+    beat: Duration,
+) -> (TestServer, Arc<FakeBackend>) {
+    let backend = Arc::new(
+        FakeBackend::builder("A")
+            .gate_generate(Arc::clone(&gate))
+            .slots_answer(FakeSlots::Rows(idle_rows(count)))
+            .reply(reply)
+            .build(),
+    );
+    let server = match TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = Arc::new(move |_| {
+            Some(Facts {
+                batch: count,
+                ..Facts::default()
+            })
+        });
+        cfg.queue_beat = beat;
+    })
+    .await
+    {
+        Ok(server) => server,
+        Err(err) => panic!("the server starts: {err}"),
+    };
+    if let Err(err) = server.raise().await {
+        panic!("the engines start: {err}");
+    }
+    (server, backend)
+}
+
+/// `GET /slots`'s rows, or a panic naming the answer.
+async fn rows_of(server: &TestServer) -> Vec<Value> {
+    let (status, body) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "GET /slots answered: {body}");
+    let Some(rows) = body.as_array() else {
+        panic!("GET /slots answered a list: {body}");
+    };
+    rows.clone()
+}
+
+/// The body of one chat request for model "A".
+fn chat() -> Value {
+    json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]})
+}
+
+/// One request of `path` with `body`, held at the engine's gate: the task
+/// stands until the answer comes, which is what keeps the turn live.
+fn hold(server: &TestServer, path: &'static str, body: Value) -> tokio::task::JoinHandle<(u16, Value)> {
+    let driver = server.driver();
+    tokio::spawn(async move { driver.post(path, body).await })
+}
+
+/// TG1b-2 E1: one held `/v1/chat/completions` request shows on its own row -
+/// busy, with the start the route stamped (a float between the wall clock read
+/// before the POST and after the engine saw it), the path it came in on, the
+/// `openai` api, the served model's name and the request's own cap on new
+/// tokens (basalt @ 0db0a4faa `serve/service.py` 1148-1155, 1853, 1855, 1857,
+/// 1858, 2326-2327). The row beside it is idle and carries nothing.
+#[tokio::test]
+async fn a_held_request_shows_its_own_start_on_its_row() {
+    let gate = Gate::new();
+    let (server, backend) = held_server(
+        2,
+        Arc::clone(&gate),
+        vec!["answer of A".to_string()],
+        Duration::from_secs(1),
+    )
+    .await;
+    let before = now_s();
+    let mut body = chat();
+    body["max_tokens"] = json!(7);
+    let held = hold(&server, "/v1/chat/completions", body);
+    assert!(
+        wait_for(|| backend.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    let after = now_s();
+    let rows = rows_of(&server).await;
+    assert_eq!(rows.len(), 2, "max(1, batch) rows: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["id"], json!(0), "{rows:?}");
+    assert_eq!(row["is_processing"], json!(true), "{rows:?}");
+    assert_eq!(row["state"], json!("prefill"), "{rows:?}");
+    let Some(started) = row["started"].as_f64() else {
+        panic!("the row's `started` is a float: {row:?}");
+    };
+    assert!(
+        started >= before && started <= after,
+        "the start {started} stands outside the wall clock's {before}..{after}: {row:?}"
+    );
+    assert_eq!(row["path"], json!("/v1/chat/completions"), "{row:?}");
+    assert_eq!(row["api"], json!("openai"), "{row:?}");
+    assert_eq!(row["model"], json!("A"), "{row:?}");
+    assert_eq!(row["max_tokens"], json!(7), "{row:?}");
+    assert_eq!(rows[1]["is_processing"], json!(false), "{rows:?}");
+    assert_eq!(
+        rows[1]["started"],
+        Value::Null,
+        "the idle row carries no turn: {rows:?}"
+    );
+    gate.release();
+    let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
+}
+
+/// TG1b-2 E2: a held `/v1/messages` request names the Anthropic api and its own
+/// path, and a body that sets no cap answers `null` for `max_tokens`
+/// (basalt @ 0db0a4faa `serve/service.py` 1855, 1857, 2326).
+#[tokio::test]
+async fn a_held_messages_request_names_the_anthropic_api() {
+    let gate = Gate::new();
+    let (server, backend) = held_server(
+        2,
+        Arc::clone(&gate),
+        vec!["answer of A".to_string()],
+        Duration::from_secs(1),
+    )
+    .await;
+    let held = hold(&server, "/v1/messages", chat());
+    assert!(
+        wait_for(|| backend.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    let rows = rows_of(&server).await;
+    let row = &rows[0];
+    assert_eq!(row["is_processing"], json!(true), "{rows:?}");
+    assert_eq!(row["api"], json!("anthropic"), "{row:?}");
+    assert_eq!(row["path"], json!("/v1/messages"), "{row:?}");
+    assert_eq!(row["model"], json!("A"), "{row:?}");
+    assert_eq!(row["max_tokens"], Value::Null, "the body sets no cap: {row:?}");
+    gate.release();
+    let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
+}
+
+/// TG1b-2 E3: a request that has finished frees its row and the next one keeps
+/// its own - the slot is the turn's, held to its end. Batch 2, two requests
+/// held: the first is released and finishes, the second still runs, so row 0 is
+/// idle again and row 1 still carries it, with the start it had
+/// (basalt @ 0db0a4faa `serve/service.py` 1114-1123, `_slot_of` 1659-1667).
+///
+/// The second request is streamed and its answer is left unread, which is what
+/// holds its turn live past the release: the route's pump blocks on the frame
+/// channel with the stream still open, so the turn - and the row with it - stand.
+#[tokio::test]
+async fn a_finished_request_frees_its_row_and_the_next_keeps_its_own() {
+    let gate = Gate::new();
+    let reply: Vec<String> = (0..400).map(|index| format!("t{index}")).collect();
+    let (server, backend) = held_server(2, Arc::clone(&gate), reply, Duration::from_millis(50)).await;
+    let first = hold(&server, "/v1/chat/completions", chat());
+    assert!(
+        wait_for(|| backend.generating() == 1).await,
+        "the first request never reached the engine"
+    );
+    let mut body = chat();
+    body["stream"] = json!(true);
+    let second = server
+        .response(server.build_post("/v1/chat/completions", body.to_string().into_bytes(), &[]))
+        .await;
+    assert!(
+        wait_for(|| backend.generating() == 2).await,
+        "the second request never reached the engine"
+    );
+    let held = rows_of(&server).await;
+    assert_eq!(held[0]["is_processing"], json!(true), "{held:?}");
+    assert_eq!(held[1]["is_processing"], json!(true), "{held:?}");
+    let stamp = held[1]["started"].clone();
+    gate.release();
+    let ended = match tokio::time::timeout(Duration::from_secs(10), first).await {
+        Ok(ended) => ended,
+        Err(elapsed) => panic!("the first request never finished after the release: {elapsed:?}"),
+    };
+    let (status, body) = match ended {
+        Ok(ended) => ended,
+        Err(err) => panic!("the first request's task died: {err}"),
+    };
+    assert_eq!(status, 200, "the finished request is answered: {body}");
+    // The row follows the turn's own end, and the turn ends with the answer: the
+    // second request's turn stands while its stream is open and unread, so the
+    // poll waits for the first's row to free and the second's to keep it.
+    let mut rows = rows_of(&server).await;
+    for _ in 0..300 {
+        if rows[0]["is_processing"] == json!(false) && rows[1]["is_processing"] == json!(true) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        rows = rows_of(&server).await;
+    }
+    assert_eq!(
+        rows[0]["is_processing"],
+        json!(false),
+        "the finished request's row is free: {rows:?}"
+    );
+    assert_eq!(
+        rows[0]["started"],
+        Value::Null,
+        "the free row carries no turn: {rows:?}"
+    );
+    assert_eq!(
+        rows[1]["is_processing"],
+        json!(true),
+        "the running request keeps its own row: {rows:?}"
+    );
+    assert_eq!(
+        rows[1]["started"], stamp,
+        "the running request keeps its start: {rows:?}"
+    );
+    drop(second);
+}
+
+/// TG1b-2 E4: the start is the route's ONE clock read of the start, so two
+/// `/slots` reads of one held request answer the same `started`, bit for bit
+/// (basalt @ 0db0a4faa `serve/service.py` 1853, 2327).
+#[tokio::test]
+async fn one_held_request_keeps_one_start_over_two_reads() {
+    let gate = Gate::new();
+    let (server, backend) = held_server(
+        2,
+        Arc::clone(&gate),
+        vec!["answer of A".to_string()],
+        Duration::from_secs(1),
+    )
+    .await;
+    let held = hold(&server, "/v1/chat/completions", chat());
+    assert!(
+        wait_for(|| backend.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    let first = rows_of(&server).await;
+    let second = rows_of(&server).await;
+    assert!(first[0]["started"].is_number(), "the start is a float: {first:?}");
+    assert_eq!(
+        first[0]["started"], second[0]["started"],
+        "the stamp is read once: {second:?}"
+    );
+    assert_eq!(
+        first[1]["started"], second[1]["started"],
+        "the idle row stands still: {second:?}"
+    );
+    gate.release();
+    let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
+}
