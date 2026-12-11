@@ -192,10 +192,16 @@ const SOCAT_GRACE: Duration = Duration::from_secs(20);
 // The waits before the teardown must keep a share of the budget.
 const _: () = assert!(TEST_BUDGET.as_secs() > STOP_WAIT.as_secs() + SOCAT_GRACE.as_secs() + REAP_WAIT.as_secs());
 
+/// The bound of the fake's own teardown after the budget (ds-tg1c-r7 LOW:
+/// its drop joins its threads with no bound): past it the drop is left
+/// detached with a warning.
+const FAKE_JOIN_WAIT: Duration = Duration::from_secs(2);
+
 /// nextest's termination of a test (`.config/nextest.toml`: 4 periods of
-/// 30 s). The whole budget, the drop's reap included, must end inside it.
+/// 30 s). The whole budget, the fake's join and the drop's reap included,
+/// must end inside it.
 const NEXTEST_LIMIT: Duration = Duration::from_secs(120);
-const _: () = assert!(TEST_BUDGET.as_secs() + REAP_WAIT.as_secs() < NEXTEST_LIMIT.as_secs());
+const _: () = assert!(TEST_BUDGET.as_secs() + FAKE_JOIN_WAIT.as_secs() + REAP_WAIT.as_secs() < NEXTEST_LIMIT.as_secs());
 
 /// The live processes of this test's own tree: every descendant of the test
 /// process ([`descendants`]) but a zombie, which has ended and only waits to
@@ -348,6 +354,12 @@ fn answer(port: u16, req: &[u8], deadline: Instant) -> Vec<u8> {
     let Ok(mut socket) = TcpStream::connect_timeout(&addr, bound) else {
         return Vec::new();
     };
+    // The write's bound is what is left AFTER the connect (ds-tg1c-r7 MEDIUM:
+    // a slow connect must not hand the write a second full bound).
+    let bound = left();
+    if bound.is_zero() {
+        return Vec::new();
+    }
     socket.set_write_timeout(Some(bound)).expect("the write bound stands");
     socket.write_all(req).expect("the request is written");
     let mut data: Vec<u8> = Vec::new();
@@ -444,17 +456,27 @@ fn wait_loaded(boot: &mut Boot, within: Duration) {
 }
 
 /// The test's own SIGTERM to the flowtilla child it still owns (never reaped:
-/// the pid can only be ours), then the bounded wait for its exit.
+/// the pid can only be ours), then the wait for its exit; `kill` itself and
+/// the exit share the one bound `within` (ds-tg1c-r7 LOW: the `kill` run was
+/// unbounded).
 fn stop_and_wait(boot: &mut Boot, within: Duration) -> ExitStatus {
     let pid = boot.child.id();
     if let Some(status) = boot.child.try_wait().expect("try_wait the flowtilla child") {
         return status;
     }
-    Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status()
-        .expect("kill TERM on our own child");
     let deadline = Instant::now() + within;
+    let mut kill = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .spawn()
+        .expect("kill TERM on our own child");
+    while kill.try_wait().expect("try_wait the kill").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "kill -TERM did not return within {} s",
+            within.as_secs()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     loop {
         if let Some(status) = boot.child.try_wait().expect("try_wait the flowtilla child") {
             return status;
@@ -851,7 +873,17 @@ fn tool_gate() {
             .saturating_sub(REAP_WAIT),
     );
     fake.kill();
-    drop(fake);
+    let (joined_tx, joined_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(fake);
+        let _ = joined_tx.send(());
+    });
+    if joined_rx.recv_timeout(FAKE_JOIN_WAIT).is_err() {
+        eprintln!(
+            "the fake's threads did not join within {} s; left detached",
+            FAKE_JOIN_WAIT.as_secs()
+        );
+    }
 
     assert!(
         failures.is_empty(),
@@ -1063,12 +1095,20 @@ fn answer_returns_by_its_deadline_from_a_trickling_server() {
     });
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let data = answer(port, &get_request("/"), Instant::now() + Duration::from_secs(3));
-        let _ = done_tx.send(data.len());
+        let started = Instant::now();
+        let data = answer(port, &get_request("/"), started + Duration::from_secs(3));
+        let _ = done_tx.send((data.len(), started.elapsed()));
     });
+    let Ok((read, took)) = done_rx.recv_timeout(Duration::from_secs(10)) else {
+        panic!("answer() did not return within 10 s of its 3 s deadline from a trickling server");
+    };
     assert!(
-        done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
-        "answer() did not return within 10 s of its 3 s deadline from a trickling server"
+        read > 0,
+        "answer() read nothing: it gave up before the trickle, not at its deadline"
+    );
+    assert!(
+        took >= Duration::from_millis(2500) && took < Duration::from_secs(5),
+        "answer() returned after {took:?}, not near its 3 s deadline"
     );
 }
 
