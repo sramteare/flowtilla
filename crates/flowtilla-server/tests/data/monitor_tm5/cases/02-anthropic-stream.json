@@ -1,0 +1,376 @@
+{
+ "name": "02-anthropic-stream",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "a00000000001",
+   "path": "/v1/messages",
+   "unix": 2000.5,
+   "counter": 20.0,
+   "req": {
+    "stream": true,
+    "max_tokens": 64,
+    "messages": [
+     {
+      "role": "user",
+      "content": "paris?"
+     }
+    ]
+   }
+  },
+  {
+   "op": "live",
+   "m": 0,
+   "count": 1
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.0,
+   "item": "just-a-string",
+   "raw": true
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.0,
+   "item": [
+    "content_block_start",
+    {
+     "index": 0,
+     "content_block": {
+      "type": "text",
+      "text": ""
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.125,
+   "item": [
+    "content_block_delta",
+    {
+     "index": 0,
+     "delta": {
+      "type": "text_delta",
+      "text": "Hey"
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.2,
+   "item": [
+    "content_block_delta",
+    {
+     "index": 0,
+     "delta": {
+      "type": "thinking_delta",
+      "thinking": "um"
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.22,
+   "item": [
+    "content_block_delta",
+    {
+     "index": 0,
+     "delta": {
+      "type": "text_delta",
+      "text": null
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.25,
+   "item": [
+    "content_block_start",
+    {
+     "index": 1,
+     "content_block": {
+      "type": "tool_use",
+      "id": "tu_1",
+      "name": "lookup"
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.3,
+   "item": [
+    "content_block_delta",
+    {
+     "index": 1,
+     "delta": {
+      "type": "input_json_delta",
+      "partial_json": "{\"loc"
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.35,
+   "item": [
+    "content_block_delta",
+    {
+     "index": 1,
+     "delta": {
+      "type": "input_json_delta",
+      "partial_json": "ation\":\"Paris\"}"
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.36,
+   "item": {
+    "type": "x"
+   },
+   "raw": true
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.37,
+   "item": [
+    "content_block_delta",
+    {
+     "index": 0,
+     "delta": "not-a-dict"
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.5,
+   "item": [
+    "message_delta",
+    {
+     "usage": {
+      "output_tokens": 7
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "a00000000001",
+   "api": "anthropic",
+   "counter": 20.6,
+   "item": [
+    "message_delta",
+    {}
+   ]
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "mid"
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "a00000000001",
+   "code": 200,
+   "obj": {
+    "id": "msg_1",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "Hey"
+     },
+     {
+      "type": "tool_use",
+      "id": "tu_1",
+      "name": "lookup",
+      "input": {
+       "location": "Paris"
+      }
+     }
+    ],
+    "usage": {
+     "input_tokens": 5,
+     "output_tokens": 12
+    }
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "a00000000001",
+   "unix": 2001.0,
+   "counter": 20.75,
+   "last_timings": {
+    "generated": 3,
+    "decode_ms": 25.0
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "done"
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "a00000000001",
+   "as": "done_detail"
+  }
+ ],
+ "results": {
+  "mid": {
+   "requests": [
+    {
+     "id": "a00000000001",
+     "path": "/v1/messages",
+     "model": "model-a",
+     "started_at": 2000.5,
+     "finished_at": null,
+     "state": "generating",
+     "stream": true,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {
+      "output_tokens": 7
+     },
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": 0.125
+    }
+   ],
+   "in_flight": 1
+  },
+  "done": {
+   "requests": [
+    {
+     "id": "a00000000001",
+     "path": "/v1/messages",
+     "model": "model-a",
+     "started_at": 2000.5,
+     "finished_at": 2001.0,
+     "state": "completed",
+     "stream": true,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": 200,
+     "usage": {
+      "input_tokens": 5,
+      "output_tokens": 12
+     },
+     "timings": {
+      "generated": 3,
+      "decode_ms": 25.0
+     },
+     "wallclock_s": 0.75,
+     "first_token_s": 0.125
+    }
+   ],
+   "in_flight": 1
+  },
+  "done_detail": {
+   "id": "a00000000001",
+   "path": "/v1/messages",
+   "model": "model-a",
+   "started_at": 2000.5,
+   "finished_at": 2001.0,
+   "state": "completed",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"stream\": true,\n  \"max_tokens\": 64,\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"paris?\"\n    }\n  ]\n}",
+   "input_truncated": false,
+   "output": "Hey",
+   "output_truncated": false,
+   "reasoning": "um",
+   "reasoning_truncated": false,
+   "response": "{\"id\": \"msg_1\", \"type\": \"message\", \"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"Hey\"}, {\"type\": \"tool_use\", \"id\": \"tu_1\", \"name\": \"lookup\", \"input\": {\"location\": \"Paris\"}}], \"usage\": {\"input_tokens\": 5, \"output_tokens\": 12}}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [
+    {
+     "id": "tu_1",
+     "name": "lookup",
+     "arguments": "{\"location\":\"Paris\"}"
+    }
+   ],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {
+    "input_tokens": 5,
+    "output_tokens": 12
+   },
+   "timings": {
+    "generated": 3,
+    "decode_ms": 25.0,
+    "predicted_per_second": 120.0
+   },
+   "wallclock_s": 0.75,
+   "first_token_s": 0.125
+  }
+ },
+ "results_text": {
+  "mid": "{\"requests\": [{\"id\": \"a00000000001\", \"path\": \"/v1/messages\", \"model\": \"model-a\", \"started_at\": 2000.5, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {\"output_tokens\": 7}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": 0.125}], \"in_flight\": 1}",
+  "done": "{\"requests\": [{\"id\": \"a00000000001\", \"path\": \"/v1/messages\", \"model\": \"model-a\", \"started_at\": 2000.5, \"finished_at\": 2001.0, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"input_tokens\": 5, \"output_tokens\": 12}, \"timings\": {\"generated\": 3, \"decode_ms\": 25.0}, \"wallclock_s\": 0.75, \"first_token_s\": 0.125}], \"in_flight\": 1}",
+  "done_detail": "{\"id\": \"a00000000001\", \"path\": \"/v1/messages\", \"model\": \"model-a\", \"started_at\": 2000.5, \"finished_at\": 2001.0, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"stream\\\": true,\\n  \\\"max_tokens\\\": 64,\\n  \\\"messages\\\": [\\n    {\\n      \\\"role\\\": \\\"user\\\",\\n      \\\"content\\\": \\\"paris?\\\"\\n    }\\n  ]\\n}\", \"input_truncated\": false, \"output\": \"Hey\", \"output_truncated\": false, \"reasoning\": \"um\", \"reasoning_truncated\": false, \"response\": \"{\\\"id\\\": \\\"msg_1\\\", \\\"type\\\": \\\"message\\\", \\\"role\\\": \\\"assistant\\\", \\\"content\\\": [{\\\"type\\\": \\\"text\\\", \\\"text\\\": \\\"Hey\\\"}, {\\\"type\\\": \\\"tool_use\\\", \\\"id\\\": \\\"tu_1\\\", \\\"name\\\": \\\"lookup\\\", \\\"input\\\": {\\\"location\\\": \\\"Paris\\\"}}], \\\"usage\\\": {\\\"input_tokens\\\": 5, \\\"output_tokens\\\": 12}}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [{\"id\": \"tu_1\", \"name\": \"lookup\", \"arguments\": \"{\\\"location\\\":\\\"Paris\\\"}\"}], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"input_tokens\": 5, \"output_tokens\": 12}, \"timings\": {\"generated\": 3, \"decode_ms\": 25.0, \"predicted_per_second\": 120.0}, \"wallclock_s\": 0.75, \"first_token_s\": 0.125}"
+ }
+}
