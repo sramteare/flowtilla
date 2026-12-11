@@ -630,12 +630,13 @@ fn residents_of(cards: &Value) -> Value {
 
 /// The checks the gate runs: each field's path, and the driver field whose
 /// recorded error covers it.
-const CHECKED: [(&str, &str); 5] = [
+const CHECKED: [(&str, &str); 6] = [
     ("engine", "engine"),
     ("info.model", "info"),
     ("info.ctx", "info"),
     ("cards", "cards"),
     ("counters", "counters"),
+    ("slots", "slots"),
 ];
 
 /// The golden's `known_gaps` entries by field (review LOW): an entry without
