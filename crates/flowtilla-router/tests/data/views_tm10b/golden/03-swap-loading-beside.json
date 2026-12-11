@@ -1,0 +1,36 @@
+{
+ "name": "03-swap-loading-beside",
+ "input": {
+  "now": 1765411200.0,
+  "models": [
+   {
+    "name": "model-a",
+    "gpu": 0,
+    "pool": null
+   },
+   {
+    "name": "model-b",
+    "gpu": 1,
+    "pool": null
+   }
+  ],
+  "queue": [],
+  "swap": {
+   "svc": "model-b",
+   "from": null,
+   "phase": "loading",
+   "since": 1765411198.0
+  }
+ },
+ "input_floats": [],
+ "expected": {
+  "swap": {
+   "from": null,
+   "to": "model-b",
+   "phase": "loading",
+   "elapsed_s": 2.0,
+   "waiting": 0
+  }
+ },
+ "floats": []
+}

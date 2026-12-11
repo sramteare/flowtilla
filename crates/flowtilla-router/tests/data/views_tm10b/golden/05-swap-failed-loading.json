@@ -1,0 +1,37 @@
+{
+ "name": "05-swap-failed-loading",
+ "note": "the same for the half after the olds are out (router.py 1662-1665 set the phase, 1666-1697 left it): the word is the phase itself",
+ "input": {
+  "now": 1765411200.0,
+  "models": [
+   {
+    "name": "model-a",
+    "gpu": 0,
+    "pool": null
+   },
+   {
+    "name": "model-b",
+    "gpu": 1,
+    "pool": null
+   }
+  ],
+  "queue": [],
+  "swap": {
+   "svc": "model-b",
+   "from": "model-a",
+   "phase": "loading",
+   "since": 1765411198.5
+  }
+ },
+ "input_floats": [],
+ "expected": {
+  "swap": {
+   "from": "model-a",
+   "to": "model-b",
+   "phase": "loading",
+   "elapsed_s": 1.5,
+   "waiting": 0
+  }
+ },
+ "floats": []
+}
