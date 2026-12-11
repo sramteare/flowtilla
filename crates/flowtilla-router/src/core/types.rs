@@ -364,6 +364,9 @@ pub struct Turn {
     pub session: Option<SessionKey>,
     /// Its prompt prefix, cut to `POOL_PREFIX_CHARS` (T1, P2).
     pub prefix: String,
+    /// Its live entry once the route reported the start (TG1b-2): `None`
+    /// before, and after the turn's own end.
+    pub live: Option<TurnLive>,
 }
 
 /// Where a hold is (R2.1): `booked -> draining -> resident`, and the three
@@ -718,8 +721,51 @@ pub struct CardRow {
     pub last_error: Option<String>,
 }
 
+/// A granted request's start as the route stamped it (TG1b-2): carried by
+/// [`Event::TurnStarted`] and kept on the turn's [`TurnLive`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnStart {
+    /// The route's ONE clock read of the start, unix seconds, unrounded: the
+    /// record's `time` (TM8's `TurnGuard::started`), so a `/slots` row's
+    /// `started` equals it exactly (Python `st["started"]`, basalt @
+    /// 0db0a4faa `serve/service.py` 1853, 2327).
+    pub started_unix_s: f64,
+    /// The route the request came in on: the record's `path` (2326).
+    pub path: &'static str,
+    /// The served model's name, never the one the request asked for: Python's
+    /// `model=request_ctx.model or self.model` (1858), set from
+    /// `self.svc.model` (`serve/handler.py` 817).
+    pub model: std::sync::Arc<str>,
+    /// The request's cap on new tokens; `None` where it has none ("the rest
+    /// of the context"). Python's `max_tokens=max_new` (1855).
+    pub max_tokens: Option<u32>,
+    /// The replica's slot count: Python's `total = max(1, engine.batch)`
+    /// (1080, 1661).
+    pub total: u32,
+}
+
+/// A started request's live entry on its turn (TG1b-2): its start and the
+/// sticky slot the core gave it (Python's `_slot_of`, basalt @ 0db0a4faa
+/// `serve/service.py` 1659-1667); the turn's own end drops it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnLive {
+    /// The start the route reported.
+    pub start: TurnStart,
+    /// The slot it holds to its end; `None` while every slot is taken.
+    pub slot: Option<u32>,
+}
+
+/// One running request of a replica as a `/slots` read sees it (TG1b-2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveTurn {
+    /// The turn.
+    pub turn: TurnId,
+    /// Its live entry.
+    pub live: TurnLive,
+}
+
 /// One replica a `/slots` read has to ask for its rows (R5, R5.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SlotTarget {
     /// The resident it belongs to.
     pub resident: ModelId,
@@ -732,6 +778,9 @@ pub struct SlotTarget {
     /// The replica's in-flight count, `Core::in_flight` (the count the pool
     /// choice reads), 0 when absent.
     pub in_flight: u64,
+    /// The replica's started requests, oldest first (started, then turn id),
+    /// from the same snapshot as `in_flight` (TG1b-2).
+    pub live: Vec<LiveTurn>,
 }
 
 /// One finished request's record in its model's history (rule F3's `requests`
@@ -1243,6 +1292,14 @@ pub enum Event {
         generation: Generation,
         /// Boxed so the event does not grow; stored, never read.
         summary: Option<Box<RequestSummary>>,
+    },
+    /// The route stamped a granted request's start (TG1b-2): the core keeps
+    /// it on the turn's live entry. A turn it no longer runs is ignored.
+    TurnStarted {
+        /// The turn.
+        turn: TurnId,
+        /// The start.
+        start: TurnStart,
     },
     /// A process was observed gone (design.md §4.1).
     ProcessExited {

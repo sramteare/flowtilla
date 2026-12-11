@@ -103,6 +103,7 @@ fn running(
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     turn

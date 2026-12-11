@@ -115,6 +115,7 @@ fn running(
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     turn
@@ -284,6 +285,7 @@ fn a_preload_turns_request_ended_stores_no_record() {
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     let effects = driver.step(Event::RequestEnded {

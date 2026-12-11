@@ -224,6 +224,7 @@ fn slot_row(core: &Core, resident: ModelId, replica: ReplicaId, pooled: bool) ->
         cards: entry.cards.clone(),
         gpu_mode,
         in_flight: core.in_flight.get(&replica).copied().unwrap_or(0),
+        live: Vec::new(),
     })
 }
 

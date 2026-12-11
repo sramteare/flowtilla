@@ -56,7 +56,7 @@ use crate::core::state::{Core, Tombstone};
 use crate::core::transitions::{may_end_model, replica_carries_op, replica_pid, turn_is_terminal};
 use crate::core::types::{
     Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
-    ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
+    ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnStart, TurnState, Unload,
 };
 use crate::records::RequestSummary;
 
@@ -368,6 +368,7 @@ pub fn on_preload(core: &mut Core, preload: Preload, now: Instant) -> Vec<Effect
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     core.queue.push_back(preload.turn);
@@ -1186,6 +1187,13 @@ pub fn on_request_ended(
         return effects;
     }
     on_leave(core, turn, summary, now)
+}
+
+/// A granted request's start (TG1b-2, `Event::TurnStarted`): filled by
+/// TG1b-2 run (i).
+pub fn on_turn_started(core: &mut Core, turn: TurnId, start: TurnStart) -> Vec<Effect> {
+    let _ = (core, turn, start);
+    Vec::new()
 }
 
 /// Attach `summary` to the turn's record where one already stands - only where

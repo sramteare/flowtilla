@@ -27,7 +27,7 @@ use flowtilla_engine::generate::{
 use flowtilla_engine::outcome::{EngineError, ENGINE_ERROR_KIND};
 use flowtilla_router::api::{
     figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, summary_of, Generation, ModelId,
-    Outcome, ReplicaId, Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnId,
+    Outcome, ReplicaId, Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnId, TurnStart,
 };
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
@@ -912,6 +912,21 @@ async fn start_generation(
     format: &dyn Format,
     arrived: Instant,
 ) -> Result<(Answer, TurnGuard), Refusal> {
+    // TG1b-2's live entry: Python's `max_tokens=max_new` (basalt @ 0db0a4faa
+    // `serve/service.py` 1855; 0 is "the rest of the context" here) and
+    // `total = max(1, engine.batch)` (1080).
+    let max_tokens = (gen_request.max_new > 0).then_some(gen_request.max_new);
+    let total = (shared.cfg.engine_facts)(model).map_or(1, |facts| facts.batch.max(1));
+    // The served name, as the answer names itself ([`answer_meta`]): Python's
+    // `request_ctx.model = self.svc.model` (`serve/handler.py` 817).
+    let served: Arc<str> = Arc::from(
+        shared
+            .cfg
+            .models
+            .iter()
+            .find(|(known, _)| *known == model)
+            .map_or("", |(_, name)| name.as_str()),
+    );
     let mut guard = TurnGuard::new(&shared.handle, turn, replica, arrived, format.path());
     // A token-id prompt is counted by the client that sent it, so the engine
     // never reports a `Counted` for it ([`waits_for_count`]) - the route knows
@@ -924,7 +939,7 @@ async fn start_generation(
     };
     match start_generation_inner(shared, turn, replica, model, gen_request, format).await {
         Ok((answer, stream)) => {
-            guard.started(answer.generation, stream);
+            guard.started(answer.generation, stream, served, max_tokens, total);
             Ok((answer, guard))
         }
         // The guard goes out of scope here: its `Drop` sends the
@@ -1404,10 +1419,30 @@ impl TurnGuard {
     /// record's start stands - Python sets `busy` and `started` when the
     /// prompt goes to the engine (`basalt @ 0db0a4faa serve/service.py`
     /// 1852-1853, 2459-2460).
-    fn started(&mut self, generation: Generation, stream: GenStream) {
+    fn started(
+        &mut self,
+        generation: Generation,
+        stream: GenStream,
+        model: Arc<str>,
+        max_tokens: Option<u32>,
+        total: u32,
+    ) {
         self.submitted = Some(Submitted { generation, stream });
         self.started_unix_s = UNIX_EPOCH.elapsed().map_or(0.0, |since| since.as_secs_f64());
         self.started = Some(Instant::now());
+        // TG1b-2: the router's live slot table takes the same stamp,
+        // unrounded, so a `/slots` row's `started` equals the record's `time`
+        // exactly; the report channel never drops or waits.
+        let _ = self.handle.turn_started(
+            self.turn,
+            TurnStart {
+                started_unix_s: self.started_unix_s,
+                path: self.path,
+                model,
+                max_tokens,
+                total,
+            },
+        );
     }
 
     /// Where this turn's events come from: the engine's stream under the lease,
