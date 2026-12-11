@@ -34,9 +34,15 @@ free of caches.
 The golden holds, per field, Python Basalt's parsed value for the same state
 (one loaded model, alias `m`, no requests), and a `known_gaps` list: fields
 where Flowtilla is known to differ today, each with the plan item that closes
-it. The test FAILS on any difference not in `known_gaps`, and also FAILS when
-a field in `known_gaps` now matches - so the list shrinks as the items land.
-An unpinned golden value (`null`, "needs a Python capture") is not compared.
+it and Flowtilla's CURRENT value (`flowtilla`). The test FAILS on any
+difference not in `known_gaps`; on a gap field that now matches Python (the
+list shrinks as the items land); on a gap field that is neither its pinned
+value nor Python's; on a driver error; and on a key missing from the driver's
+output or from the golden. An unpinned golden value (`null`, "needs a Python
+capture") keeps the pin rule alone. `cards` is pinned and compared as the
+sorted residents of all cards (the card numbers are the host's). The driver
+runs bounded by `DRIVER_WAIT`
+(60 s): on the deadline it is killed and the test fails inside nextest's limit.
 
 ## The golden's Python values
 

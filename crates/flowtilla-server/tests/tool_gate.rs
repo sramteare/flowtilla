@@ -55,6 +55,10 @@ const LOAD_WAIT: Duration = Duration::from_secs(30);
 /// The bound of one raw socket read: no request of the gate may go quiet for
 /// longer than the server's own queue beat plus the fake's answer.
 const READ_WAIT: Duration = Duration::from_secs(20);
+/// The bound of the driver run (`python3 drive.py`): well under nextest's
+/// 120 s termination (`.config/nextest.toml`: 4 periods of 30 s), so a hung
+/// server fails the test here, where the Boot's drop still ends the tree.
+const DRIVER_WAIT: Duration = Duration::from_secs(60);
 
 /// The repo root's `tests/tool_gate/`: the driver and the golden live beside
 /// each other, outside every crate (`CARGO_MANIFEST_DIR` is the server crate).
@@ -444,12 +448,24 @@ fn stop_and_wait(boot: &mut Boot) -> ExitStatus {
     }
 }
 
+/// A float's bits with `-0.0` read as `0.0` (Python: `-0.0 == 0.0`), so the
+/// comparison stays a bits comparison (no float `==`, lint-clean).
+fn zero_normalised_bits(f: f64) -> u64 {
+    if f.abs().to_bits() == 0 {
+        0
+    } else {
+        f.to_bits()
+    }
+}
+
 /// The comparison rule: two integers compare exactly (ds-tg1c LOW 2: through
-/// `f64` two counters above 2^53 that differ would read as equal); any other
-/// pair of numbers compares by value (Python's `0` and `0.0` are the same
-/// figure to the tool's parsers - the bits comparison keeps the lint-clean, no
-/// float `-`); objects key by key, arrays element by element; everything else
-/// is Rust's own equality.
+/// `f64` two counters above 2^53 that differ would read as equal); two floats
+/// compare by their bits (the lint-clean, no float `-`); an integer and a
+/// float are equal only when the float is that integer written as a float
+/// (Python's `0` and `0.0`), compared as text with no `f64` round trip of the
+/// integer (review LOW 4); `-0.0` equals `0.0` and `0`, as Python compares
+/// them (ds-tg1c-r4 LOW); objects key by key, arrays element by element;
+/// everything else is Rust's own equality.
 fn values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => {
@@ -457,8 +473,12 @@ fn values_equal(a: &Value, b: &Value) -> bool {
                 p == q
             } else if let (Some(p), Some(q)) = (x.as_u64(), y.as_u64()) {
                 p == q
+            } else if x.is_f64() && y.is_f64() {
+                x.as_f64().map(zero_normalised_bits) == y.as_f64().map(zero_normalised_bits)
             } else {
-                x.as_f64().map(f64::to_bits) == y.as_f64().map(f64::to_bits)
+                let (int, float) = if x.is_f64() { (y, x) } else { (x, y) };
+                format!("{int}.0") == float.to_string()
+                    || (int.as_u64() == Some(0) && float.as_f64().map(zero_normalised_bits) == Some(0))
             }
         }
         (Value::Array(xs), Value::Array(ys)) => {
@@ -483,38 +503,134 @@ fn error_of(value: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// One field's comparison, with the golden's `known_gaps` rules: a gap that
-/// now matches fails, so the list shrinks as the closing items land; an
-/// unpinned golden value (`null`, "needs a Python capture") is not compared;
-/// and a difference outside `known_gaps` fails. Every line names the field
-/// and both values.
+/// The standard skip line of a test that needs an operator-provided path
+/// (the Q13 rule, `docs/morning-questions.md` 13): printed, never a silent pass.
+const SKIP_LINE: &str = "skipped: FLOWTILLA_TOOLS_DIR is not set";
+
+/// The tools dir from `FLOWTILLA_TOOLS_DIR`, or [`SKIP_LINE`] when it is
+/// unset or blank.
+fn tools_dir(var: Option<String>) -> Result<PathBuf, &'static str> {
+    match var {
+        Some(dir) if !dir.trim().is_empty() => Ok(PathBuf::from(dir)),
+        _ => Err(SKIP_LINE),
+    }
+}
+
+/// Run the driver bounded (review M1): its streams go to files in the scratch
+/// dir (no pipe can fill), the child is polled against `within`, and on the
+/// deadline it is killed and reaped and the test fails naming the bound -
+/// inside nextest's limit, so the Boot's drop still ends the tree.
+fn run_driver(cmd: &mut Command, dir: &Path, within: Duration) -> (ExitStatus, String, String) {
+    let out_path = dir.join("driver.out");
+    let err_path = dir.join("driver.err");
+    let out = fs::File::create(&out_path).expect("the driver's stdout file opens");
+    let err = fs::File::create(&err_path).expect("the driver's stderr file opens");
+    let mut child = cmd
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
+        .spawn()
+        .expect("python3 runs the tool gate driver");
+    let deadline = Instant::now() + within;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait the driver") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "drive.py did not finish within {} s and was killed: stderr:\n{}",
+                within.as_secs(),
+                fs::read_to_string(&err_path).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    (
+        status,
+        fs::read_to_string(&out_path).unwrap_or_default(),
+        fs::read_to_string(&err_path).unwrap_or_default(),
+    )
+}
+
+/// The host-independent part of the `cards` map: the sorted residents of
+/// every card. The card numbers and their count are the host's (the gate runs
+/// on any machine), so the pin and the comparison use this projection.
+fn residents_of(cards: &Value) -> Value {
+    let mut names: Vec<String> = cards
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+        .filter_map(|card| card.get("residents").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    names.sort();
+    names.dedup();
+    Value::from(names)
+}
+
+/// The value at a dotted `path` (`info.ctx`) of `root`, or `None` when any
+/// key on the way is missing: a missing key is a failure, never a null match
+/// (review LOW 5).
+fn at<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split('.').try_fold(root, |value, key| value.get(key))
+}
+
+/// One field's comparison, with the golden's `known_gaps` rules (review M2):
+/// every gap pins Flowtilla's CURRENT value (`flowtilla`), and a gap field
+/// passes only while it still equals that pin. It fails when it now matches
+/// Python (the closing item landed - shrink the list), when it is neither the
+/// pin nor Python's (a third value), and on a driver error. An unpinned Python
+/// value (`null`, "needs a Python capture") keeps the pin rule alone (LOW 3).
+/// A field outside `known_gaps` must equal Python's, and a key missing from
+/// the driver's output or from the golden fails (LOW 5). Every line names the
+/// field and the values.
 fn check(
     failures: &mut Vec<String>,
     gaps: &BTreeMap<&str, &Value>,
     path: &str,
-    got: &Value,
-    want: &Value,
+    got: Option<&Value>,
+    want: Option<&Value>,
     err: Option<&str>,
 ) {
+    if let Some(msg) = err {
+        failures.push(format!("driver error at {path}: {msg}"));
+        return;
+    }
+    let Some(got) = got else {
+        failures.push(format!("field {path} is missing from the driver's output"));
+        return;
+    };
+    let Some(want) = want else {
+        failures.push(format!("field {path} is missing from the golden"));
+        return;
+    };
     if let Some(gap) = gaps.get(path) {
         let closes = gap.get("closes").and_then(Value::as_str).unwrap_or("an unplanned item");
-        if want.is_null() {
-            println!("skip   {path}: the golden pins no Python value (needs a Python capture; closes: {closes})");
-        } else if let Some(msg) = err {
-            println!("gap    {path}: the driver recorded an error ({msg}); python={want} (closes: {closes})");
-        } else if values_equal(got, want) {
+        let Some(pinned) = gap.get("flowtilla") else {
+            failures.push(format!(
+                "known_gaps field {path} pins no current flowtilla value (closes: {closes})"
+            ));
+            return;
+        };
+        if !want.is_null() && values_equal(got, want) {
             failures.push(format!(
                 "known_gaps field {path} now matches (python={want}, flowtilla={got}): \
                  the item that closes it ({closes}) has landed - shrink known_gaps"
             ));
+        } else if values_equal(got, pinned) {
+            println!("gap    {path}: flowtilla={got} (pinned), python={want} (closes: {closes})");
         } else {
-            println!("gap    {path}: flowtilla={got}, python={want} (closes: {closes})");
+            failures.push(format!(
+                "known_gaps field {path} changed to a third value: flowtilla={got}, pinned={pinned}, \
+                 python={want} (closes: {closes})"
+            ));
         }
         return;
     }
-    if let Some(msg) = err {
-        failures.push(format!("driver error at {path}: {msg}"));
-    } else if values_equal(got, want) {
+    if values_equal(got, want) {
         println!("match  {path}: {got}");
     } else {
         failures.push(format!(
@@ -527,10 +643,10 @@ fn check(
 /// it, and compare every parsed field with Python Basalt's golden.
 #[test]
 fn tool_gate() {
-    let tools_dir = match std::env::var("FLOWTILLA_TOOLS_DIR") {
-        Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-        _ => {
-            println!("skipped: FLOWTILLA_TOOLS_DIR is not set");
+    let tools_dir = match tools_dir(std::env::var("FLOWTILLA_TOOLS_DIR").ok()) {
+        Ok(dir) => dir,
+        Err(skip) => {
+            println!("{skip}");
             return;
         }
     };
@@ -550,22 +666,21 @@ fn tool_gate() {
     // The driver: the tool's own parsing, run with `python3 -I` against the
     // port; the tool file is read from the tools dir, never copied.
     let driver = gate_dir().join("drive.py");
-    let driver_out = Command::new("python3")
-        .arg("-I")
-        .arg(&driver)
-        .arg("--tools-dir")
-        .arg(&tools_dir)
-        .arg("--port")
-        .arg(boot.port.to_string())
-        .current_dir(&dir)
-        .output()
-        .expect("python3 runs the tool gate driver");
-    let stdout = String::from_utf8_lossy(&driver_out.stdout).into_owned();
+    let (status, stdout, stderr) = run_driver(
+        Command::new("python3")
+            .arg("-I")
+            .arg(&driver)
+            .arg("--tools-dir")
+            .arg(&tools_dir)
+            .arg("--port")
+            .arg(boot.port.to_string())
+            .current_dir(&dir),
+        &dir,
+        DRIVER_WAIT,
+    );
     assert!(
-        driver_out.status.success(),
-        "drive.py exited with {:?}, not 0:\nstdout:\n{stdout}\nstderr:\n{}",
-        driver_out.status,
-        String::from_utf8_lossy(&driver_out.stderr)
+        status.success(),
+        "drive.py exited with {status:?}, not 0:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let got: Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|e| panic!("drive.py's answer is not one JSON object ({e}):\n{stdout}"));
@@ -578,7 +693,7 @@ fn tool_gate() {
         .unwrap_or_else(|e| panic!("{} is not valid JSON: {e}", golden_path.display()));
     let fields = golden
         .get("fields")
-        .and_then(Value::as_object)
+        .filter(|fields| fields.is_object())
         .expect("the golden holds a fields object");
     let gaps: BTreeMap<&str, &Value> = golden
         .get("known_gaps")
@@ -589,61 +704,46 @@ fn tool_gate() {
         .collect();
     assert!(!gaps.is_empty(), "the golden's known_gaps is empty or malformed");
 
-    let null = Value::Null;
-    let info = got.get("info").unwrap_or(&null);
     let mut failures: Vec<String> = Vec::new();
-    check(
-        &mut failures,
-        &gaps,
-        "engine",
-        got.get("engine").unwrap_or(&null),
-        &fields["engine"],
-        error_of(got.get("engine").unwrap_or(&null)),
-    );
-    check(
-        &mut failures,
-        &gaps,
-        "info.model",
-        info.get("model").unwrap_or(&null),
-        &fields["info"]["model"],
-        error_of(info),
-    );
-    check(
-        &mut failures,
-        &gaps,
-        "info.ctx",
-        info.get("ctx").unwrap_or(&null),
-        &fields["info"]["ctx"],
-        error_of(info),
-    );
-    check(
-        &mut failures,
-        &gaps,
-        "cards",
-        got.get("cards").unwrap_or(&null),
-        &fields["cards"],
-        error_of(got.get("cards").unwrap_or(&null)),
-    );
-    check(
-        &mut failures,
-        &gaps,
-        "counters",
-        got.get("counters").unwrap_or(&null),
-        &fields["counters"],
-        error_of(got.get("counters").unwrap_or(&null)),
-    );
+    for (path, field) in [
+        ("engine", "engine"),
+        ("info.model", "info"),
+        ("info.ctx", "info"),
+        ("cards", "cards"),
+        ("counters", "counters"),
+    ] {
+        // `cards` is compared as its host-independent projection.
+        let got_value = at(&got, path).map(|value| {
+            if path == "cards" {
+                residents_of(value)
+            } else {
+                value.clone()
+            }
+        });
+        check(
+            &mut failures,
+            &gaps,
+            path,
+            got_value.as_ref(),
+            at(fields, path),
+            at(&got, field).and_then(error_of),
+        );
+    }
 
-    // The end: our own SIGTERM to the child we own, the clean exit, then the
-    // fake ends and no live process is left in this test's own tree.
+    // The end: our own SIGTERM to the child we own and the clean exit; then no
+    // live process may be left in this test's own tree WHILE THE FAKE STILL
+    // SERVES (ds-tg1c-r4 MEDIUM: checked after the fake closed, a socat the
+    // server leaked could exit only because its upstream hung up); then the
+    // fake ends.
     let status = stop_and_wait(&mut boot);
     assert!(
         status.success(),
         "flowtilla ended by our SIGTERM with {status}, not success: {}",
         boot.tails()
     );
+    assert_tree_ended();
     fake.kill();
     drop(fake);
-    assert_tree_ended();
 
     assert!(
         failures.is_empty(),
@@ -675,4 +775,92 @@ fn numbers_compare_exactly_and_ints_equal_floats_by_value() {
         "0 and 0.0 are one figure to the tool"
     );
     assert!(values_equal(&json!(7), &json!(7)), "an integer equals itself");
+    assert!(
+        values_equal(&json!(3), &json!(3.0)),
+        "3 and 3.0 are one figure to the tool"
+    );
+    assert!(!values_equal(&json!(7), &json!(7.5)), "7 and 7.5 differ");
+    assert!(
+        !values_equal(&json!(9_007_199_254_740_993_u64), &json!(9_007_199_254_740_992.0)),
+        "an integer above 2^53 and the float next to it differ (no f64 round trip)"
+    );
+    assert!(
+        values_equal(&json!(-0.0), &json!(0.0)),
+        "-0.0 and 0.0 are equal, as in Python"
+    );
+    assert!(
+        values_equal(&json!(0), &json!(-0.0)),
+        "0 and -0.0 are equal, as in Python"
+    );
+}
+
+/// The known_gaps rules of [`check`] (review LOW 7), each on its own value.
+#[test]
+fn check_applies_the_known_gaps_rules() {
+    let gap = json!({"field": "f", "closes": "X", "flowtilla": {}});
+    let err_gap = json!({"field": "e", "closes": "X", "flowtilla": {"error": "E: x"}});
+    let gaps: BTreeMap<&str, &Value> = BTreeMap::from([("f", &gap), ("e", &err_gap)]);
+    let python = json!({"a": 0});
+    let run = |path: &str, got: Option<&Value>, want: Option<&Value>, err: Option<&str>| {
+        let mut failures = Vec::new();
+        check(&mut failures, &gaps, path, got, want, err);
+        failures
+    };
+    assert!(
+        run("f", Some(&json!({})), Some(&python), None).is_empty(),
+        "a gap still at its pinned value passes"
+    );
+    assert_eq!(
+        run("f", Some(&python), Some(&python), None).len(),
+        1,
+        "a gap that now matches Python fails"
+    );
+    assert_eq!(
+        run("f", Some(&json!({"a": 1})), Some(&python), None).len(),
+        1,
+        "a gap at a third value fails"
+    );
+    assert_eq!(
+        run("e", Some(&json!({"error": "E: x"})), Some(&python), Some("E: x")).len(),
+        1,
+        "a driver error inside a gap fails, even one equal to the pin"
+    );
+    assert!(
+        run("f", Some(&json!({})), Some(&Value::Null), None).is_empty(),
+        "an unpinned Python value keeps the pin rule: the pin passes"
+    );
+    assert_eq!(
+        run("f", Some(&json!(5)), Some(&Value::Null), None).len(),
+        1,
+        "an unpinned Python value keeps the pin rule: another value fails"
+    );
+    assert!(
+        run("g", Some(&json!(1)), Some(&json!(1)), None).is_empty(),
+        "outside the gaps, equal passes"
+    );
+    assert_eq!(
+        run("g", Some(&json!(2)), Some(&json!(1)), None).len(),
+        1,
+        "outside the gaps, a difference fails"
+    );
+    assert_eq!(
+        run("g", None, Some(&json!(1)), None).len(),
+        1,
+        "a key missing from the driver's output fails"
+    );
+    assert_eq!(
+        run("g", Some(&json!(1)), None, None).len(),
+        1,
+        "a key missing from the golden fails"
+    );
+}
+
+/// The skip line (review LOW 7, the Q13 rule): an unset or blank
+/// `FLOWTILLA_TOOLS_DIR` answers the standard printed line, a set one the dir.
+#[test]
+fn an_unset_tools_dir_answers_the_standard_skip_line() {
+    assert_eq!(SKIP_LINE, "skipped: FLOWTILLA_TOOLS_DIR is not set");
+    assert_eq!(tools_dir(None), Err(SKIP_LINE));
+    assert_eq!(tools_dir(Some("  ".to_string())), Err(SKIP_LINE));
+    assert_eq!(tools_dir(Some("tools".to_string())), Ok(PathBuf::from("tools")));
 }
