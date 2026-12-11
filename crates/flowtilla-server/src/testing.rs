@@ -439,18 +439,12 @@ impl TestServer {
 
 /// The config every test server starts from with `adjust`'s changes, and the
 /// router state built from it through the router's public API (closing task
-/// C1): the fixed `/slots` row the read routes serve, and the co-residency
-/// the config asks for.
+/// C1): the co-residency the config asks for. The `/slots` rows are the engine's
+/// own now (TG1b-1: the route reads `ReplicaBackend::slots_op`), and the fake
+/// engine implements no `Backend::slots`, so a test that reads rows gets the
+/// route's one idle row.
 fn configured(adjust: impl FnOnce(&mut ServerConfig)) -> (ServerConfig, Setup) {
-    let fake_rows: crate::routes::SlotRows = Arc::new(|_replica| {
-        vec![json!({
-            "id": 0, "n_ctx": 4096, "state": "idle", "model": Value::Null, "is_processing": false,
-        })]
-    });
-    let mut cfg = ServerConfig {
-        slot_rows: fake_rows,
-        ..TestServer::base_config()
-    };
+    let mut cfg = TestServer::base_config();
     adjust(&mut cfg);
     let setup = Setup::new(Config {
         co_resident: cfg.co_resident,

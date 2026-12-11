@@ -44,14 +44,6 @@ mod status;
 mod turn;
 mod util;
 
-/// How the `/slots` read gets one replica's per-slot engine rows (rule R5.4:
-/// the (resident, replica, cards, mode) snapshot comes from the owner, the
-/// engine rows from each replica outside it). `crates/flowtilla-engine`'s
-/// `Backend` trait has no row query yet (task 12d's engine HTTP session), so
-/// the seam is this closure: production answers empty rows until it lands, a
-/// test hands a fixed fake row.
-pub type SlotRows = Arc<dyn Fn(flowtilla_router::api::ReplicaId) -> Vec<serde_json::Value> + Send + Sync>;
-
 /// What the routes need beyond the router handle: the configured models and
 /// their never-reused ids (assigned with the `Core` by the start-up wiring),
 /// the key, the origin policy and the body bound of every router answer.
@@ -114,8 +106,6 @@ pub struct ServerConfig {
     /// The `/v1/models` row's `created`: the server's start, in unix seconds
     /// (Python `int(svc.started_at)`).
     pub created: u64,
-    /// The per-replica engine rows of `/slots` (see [`SlotRows`]).
-    pub slot_rows: SlotRows,
     /// The `--gbnf-grammar` option: whether a request may carry its own GBNF
     /// `grammar`. Off by default, as in the Python (`serve/config.py:792`); a
     /// request's grammar is then the 400 "start the server with
@@ -127,15 +117,16 @@ pub struct ServerConfig {
     /// flowtilla-models; a model with none answers those routes 503.
     pub model_text: std::collections::BTreeMap<ModelId, Arc<dyn crate::model_text::ModelText>>,
     /// Each model's engine facts ([`crate::facts::Facts`]): what `/props` and
-    /// `/v1/status` add beyond the core's books. `None` for a model is "no
-    /// facts" and both routes answer as without them; the default answers `None`
-    /// for every model - LC5 fills it, as it fills `slot_rows`.
+    /// `/v1/status` add beyond the core's books, and what `/slots` reads its
+    /// rows' `n_ctx` from (`serve/service.py` 1148: the engine's
+    /// `max_context`). `None` for a model is "no facts" and every route answers
+    /// as without them; the default answers `None` for every model - LC5 fills
+    /// it, and `/slots` falls back to the slot's own context until then.
     pub engine_facts: crate::facts::EngineFacts,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        let empty_rows: SlotRows = Arc::new(|_replica| Vec::new());
         let no_facts: crate::facts::EngineFacts = Arc::new(|_model| None);
         Self {
             models: Vec::new(),
@@ -152,7 +143,6 @@ impl Default for ServerConfig {
             register_wait: REGISTER_WAIT_S,
             queue_beat: QUEUE_BEAT_S,
             created: 0,
-            slot_rows: empty_rows,
             gbnf_grammar: false,
             model_text: std::collections::BTreeMap::new(),
             engine_facts: no_facts,

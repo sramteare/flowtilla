@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::backend::{Ready, SlotRow};
+use crate::backend::{Ready, SlotTable};
 use crate::generate::{channel, GenRequest, GenStream, Lease};
 use crate::outcome::{EngineError, EngineResult};
 
@@ -153,7 +153,7 @@ impl BasaltBackend {
     /// or it died mid-handshake) is a timeout, not a hang.
     ///
     /// [`Backend::slots`]: crate::backend::Backend::slots
-    pub(super) async fn slots_engine(&self) -> EngineResult<Vec<SlotRow>> {
+    pub(super) async fn slots_engine(&self) -> EngineResult<SlotTable> {
         let running = match self.state() {
             RunState::Running { generation, .. } => generation.0,
             RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
