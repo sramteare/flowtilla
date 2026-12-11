@@ -473,6 +473,18 @@ impl Boot {
     /// duplicates, so a later `Drop` can signal exactly what the record still
     /// matches instead of discovering targets at drop time.
     fn record_engine(&mut self) {
+        // Only while the server is provably the same live process: our own
+        // unreaped child (`owns`), or - the setsid case - a pid that still
+        // leads the session recorded at boot. Otherwise its pid may be a
+        // stranger's, and nothing is recorded.
+        let alive = if self.owns {
+            self.child.try_wait().is_ok_and(|status| status.is_none())
+        } else {
+            self.session_sid.is_some_and(|sid| sid_of(self.pid) == Some(sid))
+        };
+        if !alive {
+            return;
+        }
         let mut fresh = record_children(self.pid, is_socat);
         if let Some(sid) = self.session_sid {
             let exes = session_exes();
@@ -666,6 +678,9 @@ fn payload_of(answer: &[u8]) -> Vec<u8> {
 async fn wait_health(boot: &mut Boot) {
     let deadline = tokio::time::Instant::now() + BOOT_WAIT;
     loop {
+        // Record on EVERY poll, not only on success: whatever the server has
+        // spawned so far is recorded before any assert below can fail.
+        boot.record_engine();
         if boot.owns {
             let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
             assert!(
@@ -702,6 +717,9 @@ async fn wait_health(boot: &mut Boot) {
 async fn wait_loaded(boot: &mut Boot) {
     let deadline = tokio::time::Instant::now() + BOOT_WAIT;
     loop {
+        // Record on EVERY poll, not only on success: an engine spawned while
+        // the load never finishes is recorded before the bound's assert fails.
+        boot.record_engine();
         let body = raw(boot.port, request("GET", "/metrics")).await;
         if payload_of(&body)
             .windows(b"\"loaded\"".len())
@@ -1322,7 +1340,15 @@ async fn identity_drop_kills_the_recorded_engine_of_an_early_server_death() {
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let left = loop {
-        let left: Vec<u32> = engine.iter().copied().filter(|pid| !gone(*pid)).collect();
+        // The pre-kill snapshot AND every socat still forwarding to the fake's
+        // port (the fake still holds it): an engine spawned after the snapshot
+        // is checked too.
+        let mut left: Vec<u32> = engine.iter().copied().filter(|pid| !gone(*pid)).collect();
+        for pid in socats_forwarding(fake.port) {
+            if !gone(pid) && !left.contains(&pid) {
+                left.push(pid);
+            }
+        }
         if left.is_empty() || tokio::time::Instant::now() >= deadline {
             break left;
         }
@@ -1334,4 +1360,50 @@ async fn identity_drop_kills_the_recorded_engine_of_an_early_server_death() {
     );
     fake.kill();
     drop(fake);
+}
+
+/// DeepSeek MEDIUM on TG1d (round 5): an engine spawned while the load never
+/// finishes must not outlive the run. The fake engine stays loading (its
+/// `/health` answers 503 every time), so `wait_loaded` never sees `loaded` and
+/// fails after its bound; the run is in its own task, so the failure drops the
+/// Boot there. `wait_health` is NOT called: only the per-poll record of
+/// `wait_loaded` can catch the socat. The server's PATH has no `setpriv`, so
+/// no PDEATHSIG ends the socat with the server: only Drop's record can.
+/// Flowtilla's own ready bound is 900 s, so it does not end the socat first.
+#[tokio::test(flavor = "multi_thread")]
+async fn identity_drop_kills_the_engine_of_a_load_that_never_finishes() {
+    require_program("socat", "install it (apt install socat)");
+    let dir = scratch("load_never_finishes");
+    let loading = vec![Step::Send(engine_fixture("health_loading.resp"))];
+    let fake = start(vec![Route::get("/health", vec![loading])]);
+    let server_path = dir.join("server_path");
+    fs::create_dir_all(&server_path).expect("the server PATH dir creates");
+    for tool in ["socat", "bash"] {
+        let target = which(tool).unwrap_or_else(|| panic!("{tool} is on PATH"));
+        std::os::unix::fs::symlink(&target, server_path.join(tool)).expect("a tool symlink creates");
+    }
+    let fake_port = fake.port;
+    let run = tokio::spawn(async move {
+        let mut boot = Boot::start_with_path(&dir, fake_port, false, Some(&server_path));
+        wait_loaded(&mut boot).await;
+    });
+    let outcome = run.await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let left = loop {
+        let left = socats_forwarding(fake.port);
+        if left.is_empty() || tokio::time::Instant::now() >= deadline {
+            break left;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    fake.kill();
+    drop(fake);
+    assert!(
+        outcome.is_err(),
+        "the load never finished, so wait_loaded must fail its bound"
+    );
+    assert!(
+        left.is_empty(),
+        "the engine socat {left:?} outlived a load that never finished: Drop must signal what the polls recorded"
+    );
 }
