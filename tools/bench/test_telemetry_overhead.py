@@ -377,8 +377,8 @@ class TestParseSseLines(unittest.TestCase):
 
     LINES = [
         sse_frame({"role": "assistant"}),
-        sse_frame({"content": "hel"}),
-        sse_frame({"content": "lo"}),
+        sse_frame({"content": "good"}),
+        sse_frame({"content": "bye"}),
         sse_frame({}, finish="stop", usage={"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}),
         "data: [DONE]",
     ]
@@ -389,7 +389,7 @@ class TestParseSseLines(unittest.TestCase):
         self.assertEqual(parsed["t_first"], 100.5)
         self.assertEqual(parsed["t_last"], 100.9)
         self.assertEqual(parsed["content_frames"], 2)
-        self.assertEqual(parsed["content"], "hello")
+        self.assertEqual(parsed["content"], "goodbye")
         self.assertEqual(parsed["completion_tokens"], 2)
         self.assertTrue(parsed["done"])
 
@@ -778,6 +778,82 @@ class TestTerminateIgnoresSecondSignal(unittest.TestCase):
         finally:
             signal.signal(signal.SIGTERM, previous_term)
             signal.signal(signal.SIGINT, previous_int)
+
+
+class TestInterruptIgnoresSecondSignal(unittest.TestCase):
+    """Round 4, N1: a second Ctrl-C during the cleanup must not raise again.
+
+    `main` installs `_interrupt` for SIGINT; like `_terminate` it sets SIGTERM and
+    SIGINT to SIG_IGN before raising, so the cleanup's SIGKILL escalation and
+    `child.wait()` run to the end.
+    """
+
+    def test_interrupt_sets_sigterm_and_sigint_to_ignore(self):
+        previous_term = signal.getsignal(signal.SIGTERM)
+        previous_int = signal.getsignal(signal.SIGINT)
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                overhead._interrupt(signal.SIGINT, None)
+            self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+            self.assertIs(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+        finally:
+            signal.signal(signal.SIGTERM, previous_term)
+            signal.signal(signal.SIGINT, previous_int)
+
+    def test_main_installs_interrupt_for_sigint_and_restores_it(self):
+        from unittest import mock
+
+        work = SCRATCH / "main-sigint"
+        seen = []
+
+        def fake_run_side(side, *rest):
+            seen.append(signal.getsignal(signal.SIGINT))
+            raise overhead.SideFailed(side, "stub side", [])
+
+        previous_int = signal.getsignal(signal.SIGINT)
+        try:
+            with mock.patch.object(overhead, "run_side", fake_run_side), contextlib.redirect_stdout(io.StringIO()):
+                code = overhead.main(
+                    ["--base", sys.executable, "--candidate", sys.executable, "--work", str(work), "--rounds", "2"]
+                )
+            self.assertEqual(code, 2)
+            self.assertEqual(seen, [overhead._interrupt])
+            self.assertIs(signal.getsignal(signal.SIGINT), previous_int)
+        finally:
+            signal.signal(signal.SIGINT, previous_int)
+            shutil.rmtree(work, ignore_errors=True)
+
+
+class TestStopServerReaped(unittest.TestCase):
+    """Round 4, N2: a reaped server is never signalled (its pid may be reused)."""
+
+    def test_a_reaped_server_is_never_signalled(self):
+        from unittest import mock
+
+        child = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        child.wait()
+        with mock.patch.object(overhead.os, "killpg") as killpg, mock.patch.object(overhead.os, "getpgid") as getpgid:
+            self.assertEqual(overhead.stop_server(child), 0)
+        killpg.assert_not_called()
+        getpgid.assert_not_called()
+
+
+class TestFreshRunDir(unittest.TestCase):
+    """Round 4, N3: a reused --work drops the old fake.pid before the server starts."""
+
+    def test_a_stale_fake_pid_is_removed(self):
+        work = SCRATCH / "fresh-run-dir"
+        shutil.rmtree(work, ignore_errors=True)
+        try:
+            stale = work / "base-1" / "fake.pid"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("4242\n", encoding="utf-8")
+            run_dir = overhead.fresh_run_dir(work, "base", 1)
+            self.assertEqual(run_dir, work / "base-1")
+            self.assertTrue(run_dir.is_dir())
+            self.assertFalse(stale.exists())
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 class TestPidRecordFailure(unittest.TestCase):

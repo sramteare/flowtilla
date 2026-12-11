@@ -465,12 +465,28 @@ def wait_ready(child: subprocess.Popen, port: int) -> tuple[bool, str]:
     return False, f"/health never answered a loaded model within {READY_WAIT_S:.0f} s (last: {last})"
 
 
+def fresh_run_dir(work: Path, side: str, round_no: int) -> Path:
+    """The run's folder, with no fake.pid left from an earlier run in a reused --work.
+
+    A stale fake.pid would be recorded in the fresh pids.jsonl if the new fake died
+    before writing its own, and the doc tells users to stop those pids by hand.
+    """
+    run_dir = work / f"{side}-{round_no}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "fake.pid").unlink(missing_ok=True)
+    return run_dir
+
+
 def stop_server(child: subprocess.Popen) -> int | None:
-    """SIGTERM the process group this harness started, then SIGKILL it past the bound."""
-    try:
-        group = os.getpgid(child.pid)
-    except OSError:
-        group = child.pid
+    """SIGTERM the process group this harness started, then SIGKILL it past the bound.
+
+    The server runs in its own session (start_new_session), so its group id is its
+    pid. A child already reaped (a second call, or wait_ready's poll saw it exit)
+    is never signalled: its pid may now belong to an unrelated process.
+    """
+    if child.returncode is not None:
+        return child.returncode
+    group = child.pid
     try:
         os.killpg(group, signal.SIGTERM)
     except OSError:
@@ -609,8 +625,7 @@ def run_side(
     fake_path: Path,
 ) -> tuple[list[dict], dict]:
     """One run of one side: the config, the server, the load, the stop."""
-    run_dir = work / f"{side}-{round_no}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = fresh_run_dir(work, side, round_no)
     cache = run_dir / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     config_path = write_config(
@@ -771,6 +786,17 @@ def _terminate(signum, frame) -> None:
     raise SystemExit(143)
 
 
+def _interrupt(signum, frame) -> None:
+    """Ctrl-C ends the run as KeyboardInterrupt (exit 130), guarded like _terminate.
+
+    SIGTERM and SIGINT go to SIG_IGN before the raise, so a second Ctrl-C while the
+    cleanup runs cannot skip the SIGKILL escalation and child.wait() in stop_server.
+    """
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """The run: the interleaved rounds, the figures, the verdict, the output."""
     args = parse_args(argv)
@@ -805,6 +831,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     previous_term = signal.getsignal(signal.SIGTERM)
     previous_int = signal.getsignal(signal.SIGINT)
     signal.signal(signal.SIGTERM, _terminate)
+    signal.signal(signal.SIGINT, _interrupt)
     try:
         for round_no in range(1, args.rounds + 1):
             round_sides = order[(round_no - 1) * 2 : round_no * 2]

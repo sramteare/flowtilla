@@ -81,6 +81,10 @@ BASE, at the defaults (`--step-ms 5`, 40 requests × 4 rounds, concurrency 1, 64
   is the bound in section 3, and is why the proof plant costs more than the step.
 - **8 ms per delta** (over the step): FAIL, exit 1.
 
+To reproduce: `bash tools/bench/plant_per_delta.sh` builds BASE and the planted CANDIDATE from the working tree,
+restores `sse.rs` byte for byte before the run, and exits 0 only when the harness FAILs the plant on its decode row
+(`PLANT_MS=2` gives the plant under the step, which PASSes, so the script then exits 1).
+
 | figure | BASE | CANDIDATE (8 ms plant) | change | allowed | |
 |---|---|---|---|---|---|
 | decode median (tok/s) | 196.76 | 7877.45 | +3903.64% | -3.00% | FAIL (frames coalesced) |
