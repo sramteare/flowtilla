@@ -461,12 +461,14 @@ impl Format for ResponsesFormat {
     /// (`serve/prompt.py` 136-162) holds a death to raise inside the replay
     /// (`serve/handler.py` 1226-1230) and re-raises a refusal (400 with the
     /// `input` param, 1175-1177) or a failure (500, 851-853) before the
-    /// headers; the table's Start cell carries each. The turn driver has no
-    /// `primed` wait of its own: it commits a stream's headers once the engine
-    /// call returns (or on a queue beat), without waiting for the first event,
-    /// so an engine error that arrives as the first stream event (not from the
-    /// call) is answered after them. That gap is the driver's, filed for
-    /// lane D (LD0).
+    /// headers; the table's Start cell carries each. The turn driver has the
+    /// same wait (`Format::primed`) and makes the same split by the Python class
+    /// of the engine's first event before this table is asked
+    /// (`turn::raised_as_value_error`): a count-time refusal - a `ValueError` -
+    /// is answered as a real status, and a death is held to ride the stream
+    /// exactly as this table's `Hold` cell holds the call's own death. Only what
+    /// the wait cannot see - an error behind the beat's bound, or an error of a
+    /// format that does not prime - answers after the headers.
     fn start_error(&self, error: &EngineError) -> StartError {
         error_map::start_error(Route::Responses, error)
     }
@@ -722,6 +724,17 @@ mod tests {
     };
     use serde_json::Map;
 
+    /// Python re-raises a `ValueError` out of `primed` unconditionally
+    /// (`serve/prompt.py` 154-157, `serve/handler.py` 851-853), so no start
+    /// answer of this table may `Hold` one: both `ValueError` families - the
+    /// refused 4xx and the failed ERR - are refusals, and only the death (no
+    /// `ValueError`) holds. The driver's seam refuses whatever a table said;
+    /// this pins that the seam is not needed on this route's own words.
+    #[test]
+    fn the_start_table_holds_no_value_error() {
+        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
+        super::super::error_map::assert_start_refuses_value_errors(|error| Format::start_error(&format, error));
+    }
     /// Python's idle beat (`serve/handler.py` 1206-1219) as the writer
     /// repeats it: a tick inside the 15 s is the bare SSE comment, a tick
     /// past it is the `response.in_progress` event that starts the quiet
