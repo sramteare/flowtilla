@@ -172,7 +172,7 @@ security = []
 # reaches its own parts. `assemble` reads the parts it renders the `/metrics`
 # answer from, `hw` reads the registry, the rest are leaves; nothing here
 # reaches a handler.
-telemetry = ["telemetry::registry"]
+telemetry = ["telemetry::hw", "telemetry::registry"]
 "telemetry::assemble" = [
   "telemetry::hw",
   "telemetry::monitor",
