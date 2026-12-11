@@ -56,7 +56,7 @@ use std::time::Duration;
 
 use fake::{load, start, Fake, Resp, Route, Step};
 use flowtilla_config::cli::parse_server_cli;
-use proc_guard::{record_children, signal_if_same, Recorded};
+use proc_guard::{become_subreaper, descendants, own_pid, ppid_of, reap_tree};
 use serde_json::json;
 
 /// The bound of waiting for the binary to boot (`/health` 200, model
@@ -68,7 +68,7 @@ const READ_WAIT: Duration = Duration::from_secs(20);
 /// forked forwarders closing with the dropped connections).
 const SOCAT_GRACE: Duration = Duration::from_secs(20);
 /// The bound of the Drop liveness poll in
-/// `drop_signals_nothing_when_session_sid_absent`: a SIGKILLed stranger ends
+/// `drop_never_signals_outside_the_test_tree`: a SIGKILLed stranger ends
 /// within milliseconds of the signal, a never-signalled `sleep 60` never
 /// ends, so the poll separates the two with room to spare.
 const DROP_PROBE_WAIT: Duration = Duration::from_secs(5);
@@ -231,9 +231,9 @@ fn session_exes() -> (Option<PathBuf>, Option<PathBuf>) {
     )
 }
 
-/// True when `/proc/<pid>/exe` is one of `exes`: the filter both
-/// `record_engine` and the session TERM apply, so a signal never
-/// reaches a session member that is not one of ours.
+/// True when `/proc/<pid>/exe` is one of `exes`: the filter the session
+/// TERM applies, so a signal never reaches a session member that is not
+/// one of ours.
 fn exe_is_one_of(pid: u32, exes: &(Option<PathBuf>, Option<PathBuf>)) -> bool {
     let Some(exe) = proc_exe(pid) else {
         return false;
@@ -296,11 +296,6 @@ fn find_server_pid(port: u16) -> Option<u32> {
     None
 }
 
-/// True when `/proc/<pid>/cmdline` names `socat`.
-fn is_socat(pid: u32) -> bool {
-    proc_cmdline(pid).is_some_and(|words| words.first().is_some_and(|w| w.ends_with("socat")))
-}
-
 /// Every live `socat` forwarding to `fake_port` (this run's own port, so a
 /// match is always this test's own child or one it failed to end).
 fn socats_forwarding(fake_port: u16) -> Vec<u32> {
@@ -339,22 +334,6 @@ struct Boot {
     pid: u32,
     /// true when `child` IS the flowtilla process and we reap it.
     owns: bool,
-    /// The session id recorded ONCE at boot, right after the pid was found
-    /// and verified, and only when `sid == pid` (the setsid'd server leads
-    /// its own session). `None` when no such session was confirmed: then
-    /// `record_engine` records NO session member - never a drop-time
-    /// `sid_of`, which would record session 0 (the kernel threads) once the
-    /// server died and a stranger's whole session once the pid was reused.
-    session_sid: Option<u32>,
-    /// The engine processes recorded WHILE the server was alive (right after
-    /// `wait_health` and again right after `wait_loaded` succeed): each a pid
-    /// plus its `/proc/<pid>/stat` start time, appended with no duplicates.
-    /// `Drop` signals only these, re-checking the start time, whatever state
-    /// the server is in - the drop-time discovery (children_of / session_pids
-    /// walked and signalled at drop) is gone, because it found its targets
-    /// only while the server was still alive to point at them, and a
-    /// discover-then-kill in one step can hit a reused pid.
-    recorded: Vec<Recorded>,
     port: u16,
     out_log: PathBuf,
     err_log: PathBuf,
@@ -373,9 +352,12 @@ impl Boot {
     /// the server's PATH; a PATH without it takes the documented bare-argv
     /// path (one `NO_PDEATHSIG_WARNING`, the start never fails for it), so an
     /// early server death really orphans the engine socat - the orphan the
-    /// recorded-list Drop must end. Used by the early-server-death test;
+    /// tree-reaping Drop must end. Used by the early-server-death test;
     /// every other boot passes `None` and keeps the inherited PATH.
     fn start_with_path(dir: &Path, fake_port: u16, with_setsid: bool, path: Option<&Path>) -> Self {
+        // This test process becomes a child subreaper BEFORE the server
+        // spawns, so every orphan of the server stays in our tree for Drop.
+        become_subreaper();
         let config = write_config(dir, fake_port);
         let port = free_port();
         let cache = dir.join("cache");
@@ -413,8 +395,6 @@ impl Boot {
             child,
             pid: 0,
             owns: !with_setsid,
-            session_sid: None,
-            recorded: Vec::new(),
             port,
             out_log,
             err_log,
@@ -433,7 +413,6 @@ impl Boot {
                 if let Some(pid) = find_server_pid(self.port) {
                     self.pid = pid;
                     self.owns = self.child.id() == pid;
-                    self.record_session();
                     return self;
                 }
             } else if proc_cmdline(self.child.id()).is_some_and(|words| {
@@ -442,7 +421,6 @@ impl Boot {
                     .is_some_and(|w| Path::new(w.as_str()).file_name().is_some_and(|n| n == "basalt"))
             }) {
                 self.pid = self.child.id();
-                self.record_session();
                 return self;
             }
             assert!(
@@ -453,53 +431,6 @@ impl Boot {
                 self.tails()
             );
             std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    /// Record the session id ONCE, right after the pid was found and
-    /// verified, and only when the pid leads its own session (`sid == pid`,
-    /// the setsid'd server's mark). Anything else records `None`, and
-    /// `Drop`'s session cleanup then signals nothing at all.
-    fn record_session(&mut self) {
-        if sid_of(self.pid) == Some(self.pid) {
-            self.session_sid = Some(self.pid);
-        }
-    }
-
-    /// Record the engine processes WHILE the server is ALIVE: its `socat`
-    /// engine children, and - for the setsid case whose session was confirmed
-    /// at boot - the recorded session's members whose exe is one of ours. Each
-    /// is recorded as pid + start time and appended to `recorded` with no
-    /// duplicates, so a later `Drop` can signal exactly what the record still
-    /// matches instead of discovering targets at drop time.
-    fn record_engine(&mut self) {
-        // Only while the server is provably the same live process: our own
-        // unreaped child (`owns`), or - the setsid case - a pid that still
-        // leads the session recorded at boot. Otherwise its pid may be a
-        // stranger's, and nothing is recorded.
-        let alive = if self.owns {
-            self.child.try_wait().is_ok_and(|status| status.is_none())
-        } else {
-            self.session_sid.is_some_and(|sid| sid_of(self.pid) == Some(sid))
-        };
-        if !alive {
-            return;
-        }
-        let mut fresh = record_children(self.pid, is_socat);
-        if let Some(sid) = self.session_sid {
-            let exes = session_exes();
-            for pid in session_pids(sid) {
-                if pid != self.pid && exe_is_one_of(pid, &exes) {
-                    if let Some(rec) = proc_guard::record(pid) {
-                        fresh.push(rec);
-                    }
-                }
-            }
-        }
-        for rec in fresh {
-            if !self.recorded.iter().any(|old| old.pid == rec.pid) {
-                self.recorded.push(rec);
-            }
         }
     }
 
@@ -514,111 +445,110 @@ impl Boot {
 
 impl Drop for Boot {
     fn drop(&mut self) {
-        // The recorded engine processes, whatever state the server is in: each
-        // signal re-checks the recorded start time, so a reused pid is never
-        // signalled. The record was made WHILE the server was alive, so this
-        // still ends the engine socat when the server died early and was
-        // already reaped - the case the old discover-then-kill-at-drop-time
-        // skipped (children_of of a reaped server finds nothing), orphaning it.
-        for rec in &self.recorded {
-            signal_if_same(rec, "-9");
+        // The whole tree of THIS test process, whatever state the server is
+        // in: nextest runs each test in its own process, and the Boot's start
+        // made it a child subreaper, so the server, its engine socat and every
+        // orphan of theirs are in it. `reap_tree` SIGKILLs and reaps it until
+        // none is left - no recorded list, no port sweep, and nothing outside
+        // our own tree is ever signalled.
+        let left = reap_tree();
+        if !left.is_empty() {
+            eprintln!(
+                "Boot drop: descendants {left:?} outlived the {} s reap",
+                proc_guard::REAP_WAIT.as_secs()
+            );
         }
-        // The server itself, while it is still OUR unreaped child: once reaped
-        // its pid is free for reuse and nothing is signalled by it.
-        let running = self.child.try_wait().is_ok_and(|status| status.is_none());
-        if running {
-            signal("-9", self.child.id());
-        }
-        let _ = self.child.wait();
+        // `reap_tree` reaped our child as well; this only settles std's handle.
+        let _ = self.child.try_wait();
     }
 }
 
-/// Drop's safety rule as a unit check: a Boot whose session sid was NEVER
-/// recorded signals NOTHING of any session at drop - in particular not the
-/// drop-time `sid_of(pid)` session. The stranger is a setsid'd `sleep` that
-/// leads its own session (asserted below), standing in for a server whose
-/// boot never confirmed a session: a drop-time `sid_of` lookup would signal
-/// its whole session, the recorded-sid rule says signal nothing when the sid
-/// was never recorded, so the stranger must still be alive after the Boot
-/// drops.
+/// Every live process whose argv[0] is `mark` (a zombie's cmdline is empty,
+/// so a dead one never matches).
+fn marked(mark: &str) -> Vec<u32> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if proc_cmdline(pid).is_some_and(|words| words.first().is_some_and(|w| w.as_str() == mark)) {
+            found.push(pid);
+        }
+    }
+    found
+}
+
+/// The one process marked `mark`, waited for up to `BOOT_WAIT`.
+fn wait_marked(mark: &str) -> u32 {
+    let deadline = std::time::Instant::now() + BOOT_WAIT;
+    loop {
+        if let [pid] = marked(mark)[..] {
+            return pid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no process marked {mark} appeared within {} s",
+            BOOT_WAIT.as_secs()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Drop's tree rule as a unit check: Drop reaps only THIS test process's
+/// own tree, never a process outside it. The stranger is a `sleep` orphaned
+/// BEFORE this process became a subreaper, so it reparented outside our tree
+/// (to init or an outer subreaper); its argv[0] is a marker naming this
+/// process. The Boot under check carries the stranger's pid as its server pid
+/// and an already-reaped child: Drop must leave the stranger running.
 #[test]
-fn drop_signals_nothing_when_session_sid_absent() {
-    require_program("setsid", "util-linux's setsid launches the stranger's session");
-    let dir = scratch("drop_no_sid");
+fn drop_never_signals_outside_the_test_tree() {
+    require_program("bash", "bash's exec -a names the stranger");
+    let dir = scratch("drop_outside_tree");
     let out_log = dir.join("stranger.out.log");
     let err_log = dir.join("stranger.err.log");
     fs::write(&out_log, "").expect("the out log writes");
     fs::write(&err_log, "").expect("the err log writes");
-    // The stranger: setsid'd, so it leads its own session; `sleep 60`
-    // outlives the Boot and the check.
-    let mut stranger = Command::new("setsid")
-        .args(["sleep", "60"])
+    let mark = format!("tg1d-stranger-{}", own_pid());
+    let mut parent = Command::new("bash")
+        .args(["-c", "exec -a \"$1\" sleep 60 & exit 0", "bash", &mark])
         .spawn()
-        .expect("the stranger spawns");
-    let deadline = std::time::Instant::now() + BOOT_WAIT;
-    loop {
-        if proc_cmdline(stranger.id()).is_some_and(|words| {
-            words
-                .first()
-                .is_some_and(|w| Path::new(w.as_str()).file_name().is_some_and(|n| n == "sleep"))
-        }) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the setsid'd stranger never appeared as `sleep` within {} s",
-            BOOT_WAIT.as_secs()
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(
-        sid_of(stranger.id()),
-        Some(stranger.id()),
-        "the stranger must lead its own session for this check to bite"
+        .expect("the stranger's parent spawns");
+    parent.wait().expect("the stranger's parent exits");
+    let stranger = wait_marked(&mark);
+    assert!(
+        !descendants(own_pid()).contains(&stranger),
+        "the stranger {stranger} is still in our tree: it must be orphaned outside it for this check to bite"
     );
-    // A quick-exiting child: Boot's `child`, already reaped when the Boot
-    // drops, so Drop's own-child branch has nothing to signal either.
+    become_subreaper();
     let true_bin = which("true").expect("coreutils' true is on PATH");
     let mut reaped = Command::new(true_bin).spawn().expect("the reaped child spawns");
     reaped.wait().expect("the reaped child exits");
-    // The Boot under check: the stranger's pid, the session sid NEVER
-    // recorded, the recorded engine list EMPTY - so Drop has nothing to
-    // signal (it looks only at `recorded` and the child) and the stranger
-    // must survive.
     let boot = Boot {
         child: reaped,
-        pid: stranger.id(),
+        pid: stranger,
         owns: false,
-        session_sid: None,
-        recorded: Vec::new(),
         port: 0,
         out_log,
         err_log,
     };
     drop(boot);
-    // The rule: nothing was signalled - the stranger leads its session and
-    // must still be running (a drop-time `sid_of` would have SIGKILLed it).
-    // A SIGKILLed child lingers as a ZOMBIE for a moment before waitpid can
-    // reap it, so the liveness probe is a BOUNDED POLL of the reap check,
-    // not a single shot: under the rule the stranger (`sleep 60`) never
-    // ends and the poll runs to its bound; under a drop-time session
-    // signal the stranger ends within milliseconds and the poll catches it.
     let deadline = std::time::Instant::now() + DROP_PROBE_WAIT;
-    let ended = loop {
-        let status = stranger.try_wait().expect("try_wait the stranger");
-        if status.is_some() || std::time::Instant::now() >= deadline {
-            break status;
+    let alive = loop {
+        let alive = marked(&mark).contains(&stranger);
+        if !alive || std::time::Instant::now() >= deadline {
+            break alive;
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    // Our own clean-up: the marked stranger, by pid.
+    signal("-9", stranger);
     assert!(
-        ended.is_none(),
-        "Drop signalled the stranger's session although no session sid was recorded: the stranger ended with {ended:?}"
+        alive,
+        "Drop signalled the stranger {stranger}, which is outside the test's tree"
     );
-    // Our own clean-up: the stranger is ours to end (a pid we spawned, by
-    // pid, never by name).
-    signal("-9", stranger.id());
-    let _ = stranger.wait();
 }
 
 /// One hand-written HTTP/1.1 request with `Connection: close`.
@@ -678,9 +608,6 @@ fn payload_of(answer: &[u8]) -> Vec<u8> {
 async fn wait_health(boot: &mut Boot) {
     let deadline = tokio::time::Instant::now() + BOOT_WAIT;
     loop {
-        // Record on EVERY poll, not only on success: whatever the server has
-        // spawned so far is recorded before any assert below can fail.
-        boot.record_engine();
         if boot.owns {
             let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
             assert!(
@@ -691,9 +618,6 @@ async fn wait_health(boot: &mut Boot) {
         }
         let answer = raw(boot.port, request("GET", "/health")).await;
         if status_of(&answer) == Some(200) {
-            // The server is alive and answering: record its engine socat now,
-            // while the child list is unambiguously its own.
-            boot.record_engine();
             return;
         }
         assert!(
@@ -717,17 +641,11 @@ async fn wait_health(boot: &mut Boot) {
 async fn wait_loaded(boot: &mut Boot) {
     let deadline = tokio::time::Instant::now() + BOOT_WAIT;
     loop {
-        // Record on EVERY poll, not only on success: an engine spawned while
-        // the load never finishes is recorded before the bound's assert fails.
-        boot.record_engine();
         let body = raw(boot.port, request("GET", "/metrics")).await;
         if payload_of(&body)
             .windows(b"\"loaded\"".len())
             .any(|w| w == b"\"loaded\"")
         {
-            // The model is loaded and its socat child is alive: record again,
-            // appending any pid not already recorded.
-            boot.record_engine();
             return;
         }
         assert!(
@@ -1180,8 +1098,7 @@ async fn identity_session_term_ends_server_and_engine() {
     );
     assert!(!engine.is_empty(), "the loaded model runs no socat engine child");
     // The session TERM, pid by pid from /proc (stop_session's `pkill -TERM
-    // -s <sid>` without pkill), filtered exactly as `record_engine` filters
-    // the session members it records: only members whose `/proc/<pid>/exe` is
+    // -s <sid>` without pkill), filtered by exe: only members whose `/proc/<pid>/exe` is
     // the test's flowtilla binary or the engine program (socat) are signalled.
     let members = session_pids(sid);
     assert!(
@@ -1238,57 +1155,101 @@ async fn identity_session_term_ends_server_and_engine() {
     );
 }
 
-/// The proc_guard rule as a unit check: `signal_if_same` signals ONLY while
-/// the pid's start time still equals the recorded one. The sleeper is a
-/// `sleep 30` this test owns: a `Recorded` whose start is one tick off (the
-/// pid-reuse case) must be refused and the sleeper must survive, and the
-/// real record signals the still-same sleeper, which then ends (reaped here).
+/// The subreaper rule as a unit check: a grandchild orphaned by its
+/// parent's exit reparents to THIS test process (not init), so `reap_tree`
+/// ends it.
 #[test]
-fn proc_guard_signals_only_the_recorded_start_time() {
-    let dir = scratch("proc_guard");
-    let out_log = dir.join("sleeper.out.log");
-    let mut sleeper = Command::new("sleep")
-        .arg("30")
-        .stdout(fs::File::create(&out_log).expect("the sleeper's stdout opens"))
+fn reap_tree_ends_a_reparented_grandchild() {
+    let mark = format!("tg1d-orphan-{}", own_pid());
+    become_subreaper();
+    let mut parent = Command::new("bash")
+        .args(["-c", "exec -a \"$1\" sleep 60 & exit 0", "bash", &mark])
         .spawn()
-        .expect("the sleeper spawns");
-    let rec = proc_guard::record(sleeper.id()).expect("the live sleeper records");
-    let reused = proc_guard::Recorded {
-        pid: rec.pid,
-        start: rec.start + 1,
-    };
-    assert!(
-        !proc_guard::signal_if_same(&reused, "-9"),
-        "signal_if_same signalled a pid whose start time no longer matches the record"
+        .expect("the orphan's parent spawns");
+    parent.wait().expect("the orphan's parent exits");
+    let orphan = wait_marked(&mark);
+    assert_eq!(
+        ppid_of(orphan),
+        Some(own_pid()),
+        "the orphan {orphan} did not reparent to the subreaper test process"
     );
-    let state = |pid: u32| -> Option<String> {
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let after_comm = &stat[stat.rfind(')')? + 1..];
-        after_comm.split_whitespace().next().map(str::to_owned)
-    };
+    let left = reap_tree();
+    assert!(left.is_empty(), "reap_tree left {left:?}");
+    assert!(
+        marked(&mark).is_empty(),
+        "the reparented orphan {orphan} outlived reap_tree"
+    );
+}
+
+/// A process spawned AFTER its parent died (the late-socat case): the outer
+/// shell exits at once, and its backgrounded subshell spawns the marked
+/// `sleep` 0.3 s later as ITS child - a grandchild of ours. `reap_tree` still
+/// ends it: the subshell reparented to us, and once a pass kills it, the
+/// sleep reparents to us for the next pass.
+#[test]
+fn reap_tree_ends_a_process_spawned_after_its_parent_died() {
+    let mark = format!("tg1d-late-{}", own_pid());
+    become_subreaper();
+    let mut outer = Command::new("bash")
+        .args([
+            "-c",
+            "( sleep 0.3; exec -a \"$1\" sleep 60 & wait ) & exit 0",
+            "bash",
+            &mark,
+        ])
+        .spawn()
+        .expect("the outer shell spawns");
+    outer.wait().expect("the outer shell exits");
+    let late = wait_marked(&mark);
     assert_ne!(
-        state(sleeper.id()).as_deref(),
-        Some("Z"),
-        "the stale-record signal ended the sleeper {}: signal_if_same must compare the start time",
-        sleeper.id()
+        ppid_of(late),
+        Some(own_pid()),
+        "the late sleep {late} must be a grandchild (its subshell's child) for this check to bite"
+    );
+    let left = reap_tree();
+    assert!(left.is_empty(), "reap_tree left {left:?}");
+    assert!(
+        marked(&mark).is_empty(),
+        "the late-spawned process {late} outlived reap_tree"
+    );
+}
+
+/// The one-test-per-process guard: outside nextest's process-per-test mode
+/// `proc_guard` refuses. This test runs ANOTHER test of this binary as a
+/// plain libtest child with `NEXTEST_EXECUTION_MODE` removed: that test must
+/// fail on the guard's message before it spawns anything.
+#[test]
+fn proc_guard_refuses_outside_process_per_test() {
+    let exe = std::env::current_exe().expect("the test binary's own path");
+    let out = Command::new(exe)
+        .args([
+            "--exact",
+            "reap_tree_ends_a_reparented_grandchild",
+            "--test-threads",
+            "1",
+        ])
+        .env_remove("NEXTEST_EXECUTION_MODE")
+        .output()
+        .expect("the test binary runs as a child");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        proc_guard::signal_if_same(&rec, "-9"),
-        "signal_if_same refused the real record of the still-same sleeper"
+        !out.status.success() && text.contains("proc_guard needs one test per process"),
+        "the guard did not refuse outside process-per-test: {}\n{text}",
+        out.status
     );
-    sleeper.wait().expect("the signalled sleeper is reaped");
 }
 
 /// DeepSeek's MEDIUM on TG1d: a run whose server died early must not orphan
-/// the engine socat. The Boot records the server's socat children WHILE the
-/// server is alive (right after `wait_health` succeeds and again right after
-/// `wait_loaded` succeeds), and Drop signals exactly what still matches the
-/// record, whatever state the server is in. This test kills and reaps the
-/// server itself before the Boot drops: the old Drop discovered its kill
-/// targets AT DROP TIME (children_of the server, skipped once the server was
-/// reaped) and left the socat running.
+/// the engine socat. This test kills and reaps the server itself before the
+/// Boot drops, on a PATH without `setpriv` (no PDEATHSIG): the socat is then
+/// an orphan, reparented to this subreaper test process, and Drop's
+/// `reap_tree` must end it.
 #[tokio::test(flavor = "multi_thread")]
-async fn identity_drop_kills_the_recorded_engine_of_an_early_server_death() {
+async fn identity_drop_kills_the_orphaned_engine_of_an_early_server_death() {
     require_program("socat", "install it (apt install socat)");
     let dir = scratch("early_server_death");
     let fake = start(vec![health_route()]);
@@ -1329,6 +1290,10 @@ async fn identity_drop_kills_the_recorded_engine_of_an_early_server_death() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     drop(boot);
+    // Drop killed AND reaped the test's whole tree: nothing is left in it,
+    // not even a zombie of an engine that leads its own process group.
+    let tree = descendants(own_pid());
+    assert!(tree.is_empty(), "the test's tree still holds {tree:?} after Drop");
     // Every noted socat gone within 5 s, polled from /proc: a live process is
     // NOT gone; a zombie (state Z, already dead) or an absent /proc entry is.
     let gone = |pid: u32| -> bool {
@@ -1356,7 +1321,7 @@ async fn identity_drop_kills_the_recorded_engine_of_an_early_server_death() {
     };
     assert!(
         left.is_empty(),
-        "the engine socat {left:?} outlived the server that died early: Drop must signal what the record still matches"
+        "the engine socat {left:?} outlived the server that died early: Drop must reap the test's whole tree"
     );
     fake.kill();
     drop(fake);
@@ -1366,9 +1331,8 @@ async fn identity_drop_kills_the_recorded_engine_of_an_early_server_death() {
 /// finishes must not outlive the run. The fake engine stays loading (its
 /// `/health` answers 503 every time), so `wait_loaded` never sees `loaded` and
 /// fails after its bound; the run is in its own task, so the failure drops the
-/// Boot there. `wait_health` is NOT called: only the per-poll record of
-/// `wait_loaded` can catch the socat. The server's PATH has no `setpriv`, so
-/// no PDEATHSIG ends the socat with the server: only Drop's record can.
+/// Boot there. The server's PATH has no `setpriv`, so no PDEATHSIG ends the
+/// socat with the server: only Drop's `reap_tree` of the test's own tree can.
 /// Flowtilla's own ready bound is 900 s, so it does not end the socat first.
 #[tokio::test(flavor = "multi_thread")]
 async fn identity_drop_kills_the_engine_of_a_load_that_never_finishes() {
@@ -1388,6 +1352,8 @@ async fn identity_drop_kills_the_engine_of_a_load_that_never_finishes() {
         wait_loaded(&mut boot).await;
     });
     let outcome = run.await;
+    // Drop killed AND reaped the test's whole tree: nothing is left in it.
+    let tree = descendants(own_pid());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let left = loop {
         let left = socats_forwarding(fake.port);
@@ -1398,12 +1364,13 @@ async fn identity_drop_kills_the_engine_of_a_load_that_never_finishes() {
     };
     fake.kill();
     drop(fake);
+    assert!(tree.is_empty(), "the test's tree still holds {tree:?} after Drop");
     assert!(
         outcome.is_err(),
         "the load never finished, so wait_loaded must fail its bound"
     );
     assert!(
         left.is_empty(),
-        "the engine socat {left:?} outlived a load that never finished: Drop must signal what the polls recorded"
+        "the engine socat {left:?} outlived a load that never finished: Drop must reap the test's whole tree"
     );
 }
