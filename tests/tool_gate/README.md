@@ -40,10 +40,12 @@ difference not in `known_gaps`; on a gap field that now matches Python (the
 list shrinks as the items land); on a gap field that is neither its pinned
 value nor Python's; on a driver error; and on a key missing from the driver's
 output or from the golden. An unpinned golden value (`null`, "needs a Python
-capture") keeps the pin rule alone. `cards` is pinned and compared as the
-sorted residents of all cards (the card numbers are the host's). The driver
-runs bounded by `DRIVER_WAIT`
-(60 s): on the deadline it is killed and the test fails inside nextest's limit.
+capture") keeps the pin rule alone. `cards` is pinned and compared, on both
+sides, as the sorted residents of all cards (the card numbers are the host's).
+Every `known_gaps` key must name a checked path, and every checked path whose
+golden is `null` must carry a gap. The whole test runs under ONE 100 s budget
+(`TEST_BUDGET`, under nextest's 120 s): the boot, the load and the driver draw
+on it less the teardown's reserve, so the Boot's drop always runs.
 
 ## The golden's Python values
 
@@ -54,7 +56,7 @@ Python Basalt at `basalt-live-main 0db0a4faa`, as `llm-stats` parses it:
 | `engine` | `"basalt"` | `serve/handler.py` 559-568: `/health` 200 carries `"service": "basalt"` (L567); `llm-stats`' `detect()` returns `"basalt"` on it | `"basalt"` - `/health` carries `service: "basalt"` since TG1a | none (must match) |
 | `info.model` | `"m"` | `serve/handler.py` 586-589: `/v1/models` lists `router.models()` (`serve/router.py` 756), whose rows are `Service.model_entry()` (`serve/service.py` 114-127): `"id": self.model`, the configured alias - `m` here | `"m"` - the same alias | none (must match) |
 | `info.ctx` | the model's `max_context` - **needs a Python capture** | `serve/service.py` 120-121: `meta.n_ctx` = `engine.max_context or known_ctx or configured_ctx`; `llm-stats` reads it from `/v1/models` (`serve/handler.py` 586-589) or `/props`' `default_generation_settings.n_ctx` (`serve/handler.py` 945-980) | `null` - no engine facts in this build | LC5 facts (`max_context`/`n_ctx`) |
-| `cards` | the machine's card map - **needs a Python capture** | `serve/handler.py` 607 answers `router.card_state()` (`serve/router.py` 1297): every card of the server, its residents and holder | machine-dependent; not compared while unpinned | TG1, the card view's parity |
+| `cards` | the machine's card map - **needs a Python capture** | `serve/handler.py` 607 answers `router.card_state()` (`serve/router.py` 1297): every card of the server, its residents and holder | pinned as the sorted residents of all cards (the card numbers are the host's) | TG1, the card view's parity |
 | `counters` | the seven zeros below | `serve/handler.py` 542 answers `router.metrics(shown)`; `serve/service.py` 1206 builds `totals` from the accounting (L252: `prompt`/`reused`/`written`/`prompt_ms`/`decode_ms` all `0` with no request), 1225 builds `live` from `slot_stats()` (1078-1087: `active` 0, `queue_depth` 0); `llm-stats`' `basalt_counters()` maps them | `{}` - `/metrics` carries no `totals`/`live` blocks yet | TG1b, the `/metrics` `engine`/`live`/`totals`/`requests` blocks (and the `/slots` rows) |
 | `slots` | `max(1, engine.batch)` rows of 23 keys each, every figure the idle one - **needs a Python capture** | `serve/handler.py` 879-940 answers `slot_table()[0]`; `serve/service.py` 1080, 1086 give the row count (`max(1, engine.batch)`), 1148-1155 the row's keys and their idle figures, `serve/console.py` 191-205 the three console `null`s; `llm-stats` reads the rows at 258-264, 960-1000, 1024-1140, 1580-1625 | TG1b-1's one idle row (`id` 0, `state` `"idle"`, every figure the idle one), untagged, in one `null` group - and its `n_ctx` is `0` while no engine facts are wired | LC5's engine facts (`n_ctx` = `max_context`, `serve/service.py` 1148) and a Python capture of the rows |
 

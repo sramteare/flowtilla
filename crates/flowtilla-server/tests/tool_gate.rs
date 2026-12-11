@@ -11,9 +11,10 @@
 //! README: `tests/tool_gate/README.md`).
 //!
 //! The golden's `known_gaps` lists the fields Flowtilla is known to differ on
-//! today, each with the plan item that closes it. A gap that now matches
-//! fails, so the list shrinks as the items land; an unpinned golden value
-//! (`null`, "needs a Python capture") is not compared.
+//! today, each with the plan item that closes it and Flowtilla's current
+//! value. A gap that now matches Python fails (the list shrinks as the items
+//! land), and so does one that is neither its pin nor Python's; an unpinned
+//! golden value (`null`, "needs a Python capture") keeps the pin rule.
 //!
 //! The rules of the run are the boot tests': no `/tmp` (every file lives under
 //! `logs/tmp/tool-gate`), free ports from binding `127.0.0.1:0`, every wait
@@ -47,18 +48,19 @@ use fake::{load, start, Resp, Route, Step};
 use proc_guard::{become_subreaper, descendants, end_tree, own_pid, REAP_WAIT};
 use serde_json::{json, Value};
 
-/// The bound of waiting for the binary to boot (`/health` 200) and of waiting
-/// for it to exit after our own SIGTERM.
-const BOOT_WAIT: Duration = Duration::from_secs(30);
-/// The bound of the eager load becoming visible (`/metrics` says `loaded`).
-const LOAD_WAIT: Duration = Duration::from_secs(30);
+/// The budget of the whole gate test, from the boot to the end of its
+/// teardown: ONE deadline, 100 s under nextest's 120 s termination
+/// (`.config/nextest.toml`: 4 periods of 30 s), so the Boot's drop always
+/// runs (ds-tg1c-r5 M2: separate bounds added up to ~170 s). The boot, the
+/// load and the driver draw on it less the teardown's reserve; the stop gets
+/// [`STOP_WAIT`], the tree check what is left less the drop's `REAP_WAIT`.
+const TEST_BUDGET: Duration = Duration::from_secs(100);
+/// The bound of the server's exit after our own SIGTERM (part of the
+/// teardown's reserve).
+const STOP_WAIT: Duration = Duration::from_secs(20);
 /// The bound of one raw socket read: no request of the gate may go quiet for
 /// longer than the server's own queue beat plus the fake's answer.
 const READ_WAIT: Duration = Duration::from_secs(20);
-/// The bound of the driver run (`python3 drive.py`): well under nextest's
-/// 120 s termination (`.config/nextest.toml`: 4 periods of 30 s), so a hung
-/// server fails the test here, where the Boot's drop still ends the tree.
-const DRIVER_WAIT: Duration = Duration::from_secs(60);
 
 /// The repo root's `tests/tool_gate/`: the driver and the golden live beside
 /// each other, outside every crate (`CARGO_MANIFEST_DIR` is the server crate).
@@ -187,6 +189,9 @@ fn tail(path: &Path) -> String {
 /// connections).
 const SOCAT_GRACE: Duration = Duration::from_secs(20);
 
+// The waits before the teardown must keep a share of the budget.
+const _: () = assert!(TEST_BUDGET.as_secs() > STOP_WAIT.as_secs() + SOCAT_GRACE.as_secs() + REAP_WAIT.as_secs());
+
 /// The live processes of this test's own tree: every descendant of the test
 /// process ([`descendants`]) but a zombie, which has ended and only waits to
 /// be reaped (`/proc/<pid>/stat` state `Z`, or `X` while it goes away).
@@ -215,13 +220,13 @@ fn live_tree() -> Vec<u32> {
         .collect()
 }
 
-/// The end-of-test orphan check: once the server has stopped and the fake
-/// ended, no live process is left in this test's own tree within
-/// [`SOCAT_GRACE`]. The test process is a child subreaper ([`Boot::start`]),
+/// The end-of-test orphan check: once the server has stopped (the fake still
+/// serving), no live process is left in this test's own tree within `within`
+/// (the caller's share of the budget). The test process is a child subreaper ([`Boot::start`]),
 /// so an engine the server failed to end is still ours to see here, whatever
 /// its parent was; nothing outside our tree is looked at.
-fn assert_tree_ended() {
-    let deadline = Instant::now() + SOCAT_GRACE;
+fn assert_tree_ended(within: Duration) {
+    let deadline = Instant::now() + within;
     let left = loop {
         let left = live_tree();
         if left.is_empty() || Instant::now() >= deadline {
@@ -232,7 +237,7 @@ fn assert_tree_ended() {
     assert!(
         left.is_empty(),
         "processes {left:?} of this test's own tree are still alive {} s after the server stopped",
-        SOCAT_GRACE.as_secs()
+        within.as_secs()
     );
 }
 
@@ -368,8 +373,8 @@ fn payload_of(answer: &[u8]) -> Vec<u8> {
 /// Poll `GET /health` until it answers 200: the server only leaves the
 /// start-up 503 once its registration has shown a model - here the eager load
 /// having run. A binary that died is said so with its log tails.
-fn wait_health(boot: &mut Boot) {
-    let deadline = Instant::now() + BOOT_WAIT;
+fn wait_health(boot: &mut Boot, within: Duration) {
+    let deadline = Instant::now() + within;
     loop {
         let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
         assert!(
@@ -384,7 +389,7 @@ fn wait_health(boot: &mut Boot) {
         assert!(
             Instant::now() < deadline,
             "GET /health never answered 200 within {} s (last: {status:?}): {}",
-            BOOT_WAIT.as_secs(),
+            within.as_secs(),
             boot.tails()
         );
         std::thread::sleep(Duration::from_millis(100));
@@ -395,8 +400,8 @@ fn wait_health(boot: &mut Boot) {
 /// `model_statuses` figure, rule R5.6): the eager load has finished, and the
 /// golden's state (one loaded model, no requests) is the state the tool
 /// parses.
-fn wait_loaded(boot: &mut Boot) {
-    let deadline = Instant::now() + LOAD_WAIT;
+fn wait_loaded(boot: &mut Boot, within: Duration) {
+    let deadline = Instant::now() + within;
     loop {
         let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
         assert!(
@@ -414,7 +419,7 @@ fn wait_loaded(boot: &mut Boot) {
         assert!(
             Instant::now() < deadline,
             "GET /metrics never showed the model loaded within {} s (last body: {}): {}",
-            LOAD_WAIT.as_secs(),
+            within.as_secs(),
             String::from_utf8_lossy(&payload_of(&body)),
             boot.tails()
         );
@@ -424,7 +429,7 @@ fn wait_loaded(boot: &mut Boot) {
 
 /// The test's own SIGTERM to the flowtilla child it still owns (never reaped:
 /// the pid can only be ours), then the bounded wait for its exit.
-fn stop_and_wait(boot: &mut Boot) -> ExitStatus {
+fn stop_and_wait(boot: &mut Boot, within: Duration) -> ExitStatus {
     let pid = boot.child.id();
     if let Some(status) = boot.child.try_wait().expect("try_wait the flowtilla child") {
         return status;
@@ -433,7 +438,7 @@ fn stop_and_wait(boot: &mut Boot) -> ExitStatus {
         .args(["-TERM", &pid.to_string()])
         .status()
         .expect("kill TERM on our own child");
-    let deadline = Instant::now() + BOOT_WAIT;
+    let deadline = Instant::now() + within;
     loop {
         if let Some(status) = boot.child.try_wait().expect("try_wait the flowtilla child") {
             return status;
@@ -441,7 +446,7 @@ fn stop_and_wait(boot: &mut Boot) -> ExitStatus {
         assert!(
             Instant::now() < deadline,
             "flowtilla did not exit within {} s of our SIGTERM: {}",
-            BOOT_WAIT.as_secs(),
+            within.as_secs(),
             boot.tails()
         );
         std::thread::sleep(Duration::from_millis(50));
@@ -461,9 +466,10 @@ fn zero_normalised_bits(f: f64) -> u64 {
 /// The comparison rule: two integers compare exactly (ds-tg1c LOW 2: through
 /// `f64` two counters above 2^53 that differ would read as equal); two floats
 /// compare by their bits (the lint-clean, no float `-`); an integer and a
-/// float are equal only when the float is that integer written as a float
-/// (Python's `0` and `0.0`), compared as text with no `f64` round trip of the
-/// integer (review LOW 4); `-0.0` equals `0.0` and `0`, as Python compares
+/// float are equal only when the float is a whole number whose exact decimal
+/// digits are the integer's (Python's `0` and `0.0`, `10**18` and `1e18`),
+/// with no `f64` round trip of the integer (review LOW 4, ds-tg1c-r5 LOW);
+/// `-0.0` equals `0.0` and `0`, as Python compares
 /// them (ds-tg1c-r4 LOW); objects key by key, arrays element by element;
 /// everything else is Rust's own equality.
 fn values_equal(a: &Value, b: &Value) -> bool {
@@ -477,8 +483,13 @@ fn values_equal(a: &Value, b: &Value) -> bool {
                 x.as_f64().map(zero_normalised_bits) == y.as_f64().map(zero_normalised_bits)
             } else {
                 let (int, float) = if x.is_f64() { (y, x) } else { (x, y) };
-                format!("{int}.0") == float.to_string()
-                    || (int.as_u64() == Some(0) && float.as_f64().map(zero_normalised_bits) == Some(0))
+                float.as_f64().is_some_and(|f| {
+                    if zero_normalised_bits(f) == 0 {
+                        int.as_u64() == Some(0)
+                    } else {
+                        f.fract().abs().to_bits() == 0 && format!("{f:.0}") == int.to_string()
+                    }
+                })
             }
         }
         (Value::Array(xs), Value::Array(ys)) => {
@@ -571,6 +582,49 @@ fn residents_of(cards: &Value) -> Value {
     Value::from(names)
 }
 
+/// The checks the gate runs: each field's path, and the driver field whose
+/// recorded error covers it.
+const CHECKED: [(&str, &str); 6] = [
+    ("engine", "engine"),
+    ("info.model", "info"),
+    ("info.ctx", "info"),
+    ("cards", "cards"),
+    ("counters", "counters"),
+    ("slots", "slots"),
+];
+
+/// The golden's `known_gaps` against the checks (ds-tg1c-r5 M1): every gap
+/// must name a path the gate checks - a wrongly keyed gap would be ignored - and
+/// every checked path whose Python value is `null` (unpinned) must carry a
+/// gap - without one `null == null` would pass and the pin would be lost.
+fn gap_rule_failures(gaps: &BTreeMap<&str, &Value>, fields: &Value) -> Vec<String> {
+    let mut failures = Vec::new();
+    for key in gaps.keys() {
+        if !CHECKED.iter().any(|(path, _)| path == key) {
+            failures.push(format!("known_gaps names {key}, which the gate never checks"));
+        }
+    }
+    for (path, _) in CHECKED {
+        if at(fields, path).is_some_and(Value::is_null) && !gaps.contains_key(path) {
+            failures.push(format!(
+                "field {path} has no Python value in the golden and no known_gaps entry"
+            ));
+        }
+    }
+    failures
+}
+
+/// A checked value as the gate compares it: `cards` on either side as the
+/// sorted residents of all cards (the card numbers are the host's), every
+/// other field as it is; a `null` stays `null` (an unpinned golden).
+fn compared(path: &str, value: &Value) -> Value {
+    if path == "cards" && !value.is_null() {
+        residents_of(value)
+    } else {
+        value.clone()
+    }
+}
+
 /// The value at a dotted `path` (`info.ctx`) of `root`, or `None` when any
 /// key on the way is missing: a missing key is a failure, never a null match
 /// (review LOW 5).
@@ -652,11 +706,17 @@ fn tool_gate() {
     };
     require_socat();
     let started = Instant::now();
+    // ONE deadline for the whole test (ds-tg1c-r5 M2): the boot, the load and
+    // the driver draw on it less the teardown's reserve (the stop's STOP_WAIT,
+    // the tree check's SOCAT_GRACE, the drop's REAP_WAIT).
+    let deadline = started + TEST_BUDGET;
+    let waits_end = started + TEST_BUDGET.saturating_sub(STOP_WAIT + SOCAT_GRACE + REAP_WAIT);
+    let left = || waits_end.saturating_duration_since(Instant::now());
     let dir = scratch("tool_gate");
     let fake = start(vec![health_route()]);
     let mut boot = Boot::start(&dir, fake.port);
-    wait_health(&mut boot);
-    wait_loaded(&mut boot);
+    wait_health(&mut boot, left());
+    wait_loaded(&mut boot, left());
     println!(
         "flowtilla is up on port {} (booted in {:?})",
         boot.port,
@@ -676,7 +736,7 @@ fn tool_gate() {
             .arg(boot.port.to_string())
             .current_dir(&dir),
         &dir,
-        DRIVER_WAIT,
+        left(),
     );
     assert!(
         status.success(),
@@ -703,30 +763,18 @@ fn tool_gate() {
         .filter_map(|gap| gap.get("field").and_then(Value::as_str).map(|f| (f, gap)))
         .collect();
     assert!(!gaps.is_empty(), "the golden's known_gaps is empty or malformed");
+    let mut failures = gap_rule_failures(&gaps, fields);
 
-    let mut failures: Vec<String> = Vec::new();
-    for (path, field) in [
-        ("engine", "engine"),
-        ("info.model", "info"),
-        ("info.ctx", "info"),
-        ("cards", "cards"),
-        ("counters", "counters"),
-        ("slots", "slots"),
-    ] {
-        // `cards` is compared as its host-independent projection.
-        let got_value = at(&got, path).map(|value| {
-            if path == "cards" {
-                residents_of(value)
-            } else {
-                value.clone()
-            }
-        });
+    for (path, field) in CHECKED {
+        // `cards` is compared as its host-independent projection, on both sides.
+        let got_value = at(&got, path).map(|value| compared(path, value));
+        let want_value = at(fields, path).map(|value| compared(path, value));
         check(
             &mut failures,
             &gaps,
             path,
             got_value.as_ref(),
-            at(fields, path),
+            want_value.as_ref(),
             at(&got, field).and_then(error_of),
         );
     }
@@ -736,13 +784,17 @@ fn tool_gate() {
     // SERVES (ds-tg1c-r4 MEDIUM: checked after the fake closed, a socat the
     // server leaked could exit only because its upstream hung up); then the
     // fake ends.
-    let status = stop_and_wait(&mut boot);
+    let status = stop_and_wait(&mut boot, STOP_WAIT);
     assert!(
         status.success(),
         "flowtilla ended by our SIGTERM with {status}, not success: {}",
         boot.tails()
     );
-    assert_tree_ended();
+    assert_tree_ended(
+        deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(REAP_WAIT),
+    );
     fake.kill();
     drop(fake);
 
@@ -793,6 +845,11 @@ fn numbers_compare_exactly_and_ints_equal_floats_by_value() {
         values_equal(&json!(0), &json!(-0.0)),
         "0 and -0.0 are equal, as in Python"
     );
+    assert!(
+        values_equal(&json!(1_000_000_000_000_000_000_u64), &json!(1e18)),
+        "10**18 and 1e18 are equal, as in Python"
+    );
+    assert!(!values_equal(&json!(7), &json!(7.25)), "7 and 7.25 differ");
 }
 
 /// The known_gaps rules of [`check`] (review LOW 7), each on its own value.
@@ -825,6 +882,32 @@ fn check_applies_the_known_gaps_rules() {
         run("e", Some(&json!({"error": "E: x"})), Some(&python), Some("E: x")).len(),
         1,
         "a driver error inside a gap fails, even one equal to the pin"
+    );
+    assert_eq!(
+        run(
+            "e",
+            Some(&json!({"error": "E: x"})),
+            Some(&Value::Null),
+            error_of(&json!({"error": "E: x"}))
+        )
+        .len(),
+        1,
+        "an error-shaped value equal to the pin is a driver error, and fails"
+    );
+    let null_gap = json!({"field": "n", "closes": "X", "flowtilla": null});
+    let null_gaps: BTreeMap<&str, &Value> = BTreeMap::from([("n", &null_gap)]);
+    let mut failures = Vec::new();
+    check(
+        &mut failures,
+        &null_gaps,
+        "n",
+        Some(&Value::Null),
+        Some(&Value::Null),
+        None,
+    );
+    assert!(
+        failures.is_empty(),
+        "got null, pin null, golden null passes: {failures:?}"
     );
     assert!(
         run("f", Some(&json!({})), Some(&Value::Null), None).is_empty(),
@@ -864,4 +947,51 @@ fn an_unset_tools_dir_answers_the_standard_skip_line() {
     assert_eq!(tools_dir(None), Err(SKIP_LINE));
     assert_eq!(tools_dir(Some("  ".to_string())), Err(SKIP_LINE));
     assert_eq!(tools_dir(Some("tools".to_string())), Ok(PathBuf::from("tools")));
+}
+
+/// ds-tg1c-r5 M1: a gap that names no checked path fails, and a checked path
+/// with a null golden and no gap fails.
+#[test]
+fn every_gap_names_a_checked_path_and_every_null_golden_has_a_gap() {
+    let ctx_gap = json!({"field": "info.ctx", "closes": "X", "flowtilla": null});
+    let fields = json!({"engine": "basalt", "info": {"model": "m", "ctx": null}, "cards": null, "counters": {}});
+    let cards_gap = json!({"field": "cards", "closes": "X", "flowtilla": ["m"]});
+    let good: BTreeMap<&str, &Value> = BTreeMap::from([("info.ctx", &ctx_gap), ("cards", &cards_gap)]);
+    assert!(gap_rule_failures(&good, &fields).is_empty(), "matched gaps pass");
+    let misspelled_gap = json!({"field": "info.ctxx", "closes": "X", "flowtilla": null});
+    let misspelled: BTreeMap<&str, &Value> = BTreeMap::from([
+        ("info.ctx", &ctx_gap),
+        ("cards", &cards_gap),
+        ("info.ctxx", &misspelled_gap),
+    ]);
+    assert_eq!(
+        gap_rule_failures(&misspelled, &fields).len(),
+        1,
+        "a misspelled gap key fails"
+    );
+    let missing: BTreeMap<&str, &Value> = BTreeMap::from([("cards", &cards_gap)]);
+    assert_eq!(
+        gap_rule_failures(&missing, &fields).len(),
+        1,
+        "a null golden without a gap fails"
+    );
+}
+
+/// The skip path prints its line (review LOW 7, the Q13 rule): this binary's
+/// own gate test, run as a child with FLOWTILLA_TOOLS_DIR removed, passes and
+/// prints the standard skip line.
+#[test]
+fn the_skip_path_prints_its_line() {
+    let exe = std::env::current_exe().expect("the test binary's own path");
+    let out = Command::new(exe)
+        .args(["--exact", "tool_gate", "--nocapture", "--test-threads", "1"])
+        .env_remove("FLOWTILLA_TOOLS_DIR")
+        .output()
+        .expect("the test binary runs as a child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains(SKIP_LINE),
+        "the skipped gate must pass and print {SKIP_LINE:?}: {}\n{stdout}",
+        out.status
+    );
 }
