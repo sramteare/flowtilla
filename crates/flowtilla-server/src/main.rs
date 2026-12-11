@@ -89,6 +89,13 @@ const STOP_FILING_RETRY: Duration = Duration::from_millis(100);
 /// @ basalt 0db0a4faa`).
 const EAGER_ROW_POLL: Duration = Duration::from_secs(1);
 
+/// The bound [`kill_engine_children`] gives the engine registry to answer
+/// (LC5-F1, rule 6): the registry's owner thread signals and answers in
+/// microseconds; the bound stands in for one that never answers - an owner
+/// thread that is gone or wedged - after which the registry falls back to
+/// the direct-children walk (rule 5).
+const FORCE_KILL_BOUND: Duration = Duration::from_secs(2);
+
 /// The steps of `fn main`, in the Python's order (`serve/server.py
 /// @ basalt 0db0a4faa`): telemetry, the command line, the start-up refusals
 /// this build still holds, then everything below inside one multi-thread
@@ -863,22 +870,30 @@ fn stop_factory(
 /// holds (`serve/server.py:891-894 @ basalt 0db0a4faa`: `proc.kill()`) and
 /// its `lifeline.reap()` (897-899). The Python kills through the `Popen`
 /// handles it holds; those handles sit inside the backends here, out of
-/// reach of `main` (followup LC5-F1), so the pass takes the engines from
-/// `/proc` instead: THIS process's direct children that lead their own
-/// process group ([`startup::engine_child_pids`]) - every engine is spawned
-/// with `process_group(0)` (`flowtilla-engine/src/process/spawn.rs`), a stray
-/// helper child normally is not. Each goes through
-/// [`startup::KillTree::kill_counted`] (the pidfd pin, the descendant and
-/// pid-1 guards), and the answer is whether a kill TOOK EFFECT - a child
-/// already gone or refused counts for nothing. This does NOT rely on the
-/// spawn's `setpriv --pdeathsig` prefix: pdeathsig fires when the SPAWNING
-/// THREAD exits, so it is a backstop alone.
+/// reach of `main`, so LC5-F1 (integrator decision 2026-12-10) gives the
+/// pass the engines through the registry instead of the `/proc` guess:
+/// [`flowtilla_engine::process::registry::kill_all`] ends exactly the
+/// engines the supervisor spawned - a reparented or daemonized worker is
+/// never missed (its leader's registry entry carries the tree), and a
+/// non-engine child in its own group is never killed (it registered
+/// nothing). The report's counts are logged; the answer is whether a kill
+/// TOOK EFFECT - an engine already gone or refused counts for nothing. When
+/// the registry's owner thread is unreachable the registry falls back to
+/// this server's direct children that lead their own process group (rule 5)
+/// and says so in the report. This does NOT rely on the spawn's
+/// `setpriv --pdeathsig` prefix: pdeathsig fires when the SPAWNING THREAD
+/// exits, so it is a backstop alone.
 fn kill_engine_children() -> bool {
-    let mut killed = false;
-    for pid in startup::engine_child_pids() {
-        killed |= startup::KillTree.kill_counted(pid);
-    }
-    killed
+    let report = flowtilla_engine::process::registry::kill_all(FORCE_KILL_BOUND);
+    tracing::warn!(
+        "the forced stop ended {} of the {} registered engine(s), {} pid(s) refused: {:?} \
+         (`serve/server.py:891-899 @ basalt 0db0a4faa`)",
+        report.killed,
+        report.engines,
+        report.refused.len(),
+        report.refused
+    );
+    report.killed > 0
 }
 
 /// The drain bound's deadline once the router stop has ended at
@@ -913,6 +928,18 @@ fn first_card(settings: Option<&ModelSettings>) -> u32 {
         .unwrap_or(0)
 }
 
+/// `multi`, the Python's own (`basalt @ 0db0a4faa, serve/server.py:607`
+/// `multi = len(settings) > 1`): more than one configured model. Its other
+/// share (`:773` `multi or len(configs) > 1`) is one model's own placements,
+/// and this build refuses an entry that carries any (the refusal in
+/// [`book_models`]), so the count stands at one here.
+/// `PL1b`: the placements share joins `multi` here once PL1 books them - the
+/// EXPANDED placement count (an `any`/`all` shape expands to several), not
+/// `placements.len()`.
+fn config_multi(settings: &[ModelSettings]) -> bool {
+    settings.len() > 1
+}
+
 /// Step g: the router's books for every configured model, in the file's order:
 /// the cold model on its first `--gpu` card, its full launch spec, its
 /// backend logging under `log_dir` - the Basalt engine ([`basalt_backend`],
@@ -929,6 +956,9 @@ fn book_models(
     settings: &[ModelSettings],
     log_dir: &Path,
 ) -> Result<(), String> {
+    // `multi`, the Python's own: [`config_multi`] computes it off the whole
+    // config (the `:607`/`:773` shares and the PL1b note are there).
+    let multi = config_multi(settings);
     for (index, spec) in loaded.models.iter().enumerate() {
         // An entry's "placements" are one argument set each (`ModelSettings::
         // variants`); the Python books one Service per placement
@@ -947,7 +977,7 @@ fn book_models(
         let (model, replica) = setup.model(&spec.name, card, Vec::new());
         setup.launch_spec(model, LaunchSpec::from_model_spec(spec));
         let backend = match spec.backend {
-            BackendKind::Basalt => basalt_backend(spec, settings.get(index), log_dir, replica.0)?,
+            BackendKind::Basalt => basalt_backend(spec, settings.get(index), log_dir, replica.0, multi)?,
             BackendKind::OpenAiChild => {
                 // `load_config_file_with_profiles` refuses an `openai_child`
                 // entry without a profile, so this is the one case the loader
@@ -983,7 +1013,11 @@ const HEX_DIGITS: [char; 16] = [
 /// assembles for it (`basalt @ 0db0a4faa, serve/server.py:419-500`) - the
 /// engine binary the command line names, the start-up shaping kit, the launch
 /// options, and the [`ServedBasalt`] that attaches every started process to
-/// the model's replica through the kit's sinks.
+/// the model's replica through the kit's sinks. `multi` is the Python's own
+/// (`serve/server.py:607`, `:773`); only the `:607` share is computed today
+/// (see [`config_multi`]), read off the whole config by `book_models`: it
+/// decides whether lazy loading drops this model's sidecar vision
+/// ([`basalt_vision`], task `LC5c`).
 ///
 /// # Errors
 ///
@@ -994,6 +1028,7 @@ fn basalt_backend(
     model: Option<&ModelSettings>,
     log_dir: &Path,
     replica: u64,
+    multi: bool,
 ) -> Result<Arc<dyn ReplicaBackend>, String> {
     // 1. The engine binary. The config file refuses `server.engine-bin`
     // (`flowtilla-config/src/schema.rs`: "engine-bin is set by basalt serve";
@@ -1028,15 +1063,15 @@ fn basalt_backend(
     // "on"` and `a.gbnf_grammar == "on"` are off unless said so). `debug` is
     // the server's `--debug` switch (`server.py:403`, `:411`), which the
     // merged words carry as the one word. `vision` is the model's `--vision`
-    // mode (`build_model` 444-449). `known` stays `None` until the
-    // `--list-flags` probe lands (a later step; `serve/config.py:36-46`
-    // `engine_flags_of`).
+    // mode after lazy loading's drop - [`basalt_vision`] decides it. `known`
+    // stays `None` until the `--list-flags` probe lands (a later step;
+    // `serve/config.py:36-46` `engine_flags_of`).
     let opts = BasaltOptions {
         grammar: grammar_on(model),
         more_samplers: model.is_some_and(|m| m.get("--more-samplers") == Some("on")),
         gbnf_grammar: model.is_some_and(|m| m.get("--gbnf-grammar") == Some("on")),
         debug: model.is_some_and(|m| m.has("--debug")),
-        vision: vision_of(model, spec.launch.vision.as_deref()),
+        vision: basalt_vision(spec, model, multi),
         cache_dir: basalt_cache_dir(&|key| std::env::var(key).ok(), &spec.entry.path)
             .map_err(|err| format!("--config: model {}: {err}", spec.name))?,
     };
@@ -1046,6 +1081,32 @@ fn basalt_backend(
     let (backend, inbox) = BasaltBackend::new(engine_bin, log_dir.to_path_buf(), spec.name.clone(), None, opts);
     let served = ServedBasalt::new(backend, inbox, replica, shaper_sinks(Arc::new(kit)));
     Ok(Arc::new(served) as Arc<dyn ReplicaBackend>)
+}
+
+/// The vision a Basalt model launches: the model's `--vision` mode
+/// (`build_model` 444-449) after lazy loading's drop ([`lazy_vision`],
+/// `serve/server.py:441-442`). The drop is the ONE warning line the Python
+/// prints (`serve/server.py:374`, its words verbatim), naming the model the
+/// way [`basalt_backend`]'s refusals do; the warning is the only side effect.
+/// `--lazy` is read off THIS model's merged words, the way the Python reads
+/// `a.lazy` off the merged settings: it is a server option, not one of a model
+/// entry's (`MODEL_OPTIONS`, `flowtilla-config/src/schema.rs`), and the merge
+/// puts the file's server words and the command line's into every model's
+/// words (`flowtilla-config/src/cli.rs` `model_settings`/`merge_once`), so
+/// every model's `lazy()` answers the same.
+fn basalt_vision(spec: &ModelSpec, model: Option<&ModelSettings>, multi: bool) -> Vision {
+    let (vision, sidecar_dropped) = lazy_vision(
+        vision_of(model, spec.launch.vision.as_deref()),
+        model.is_some_and(ModelSettings::lazy),
+        multi,
+    );
+    if sidecar_dropped {
+        tracing::warn!(
+            "model {}: lazy loading drops a sidecar image encoder, vision off; --vision dynamic stays on",
+            spec.name
+        );
+    }
+    vision
 }
 
 /// Whether the server's grammar switch is on for a model's merged words: the
@@ -1130,6 +1191,25 @@ fn launch_vision(vision: Option<&str>) -> Vision {
         Some("dynamic") => Vision::InEngine,
         Some(_) => Vision::Sidecar,
     }
+}
+
+/// The vision a model launches and whether its sidecar was dropped for it
+/// (task `LC5c`; `basalt @ 0db0a4faa, serve/server.py:369-375`
+/// `drop_sidecar_vision`: "Only a sidecar encoder holds VRAM before the first
+/// request; `dynamic` encodes inside the engine, which the request loads first
+/// anyway", called from `:441-442` `if a.lazy and not multi:
+/// drop_sidecar_vision(cfg)`). A [`Vision::Sidecar`] under lazy loading of a
+/// SINGLE model becomes [`Vision::Off`] and the drop is reported; everything
+/// else stands unchanged, `--vision dynamic` ([`Vision::InEngine`]) included.
+/// `multi` is the Python's own - more than one configured model (`:607`
+/// `multi = len(settings) > 1`) or more than one placement of this model
+/// (`:773` `multi or len(configs) > 1`) - where a sidecar stays because another
+/// model or placement may hold the card the encoder wants.
+fn lazy_vision(vision: Vision, lazy: bool, multi: bool) -> (Vision, bool) {
+    if vision == Vision::Sidecar && lazy && !multi {
+        return (Vision::Off, true);
+    }
+    (vision, false)
 }
 
 /// The platform cache dir, read through `var` the way
@@ -1355,9 +1435,10 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        basalt_cache_dir, book_models, cache_root, drain_deadline, eager_outcome, first_card, first_event, first_of,
-        grammar_on, kill_engine_children, stop_after_first, stop_step, vision_of, Act, Duration, EagerRow, First,
-        Future, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
+        basalt_cache_dir, basalt_vision, book_models, cache_root, config_multi, drain_deadline, eager_outcome,
+        first_card, first_event, first_of, grammar_on, kill_engine_children, lazy_vision, stop_after_first, stop_step,
+        vision_of, Act, Duration, EagerRow, First, Future, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC,
+        BOOT_ERROR_WAIT, DRAIN_GRACE,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -1452,6 +1533,150 @@ mod tests {
     fn no_vision_word_is_off() -> Result<(), String> {
         let merged = settings(&[])?;
         assert!(matches!(vision_of(Some(&merged), None), Vision::Off), "default off");
+        Ok(())
+    }
+
+    /// The helper's table, task `LC5c`: a sidecar under lazy loading of a
+    /// SINGLE model is dropped (`basalt @ 0db0a4faa, serve/server.py:441-442`
+    /// `if a.lazy and not multi: drop_sidecar_vision(cfg)`, whose words are at
+    /// `:369-375`: "Only a sidecar encoder holds VRAM before the first
+    /// request").
+    #[test]
+    fn a_lazy_single_model_drops_its_sidecar_vision() {
+        assert_eq!(
+            lazy_vision(Vision::Sidecar, true, false),
+            (Vision::Off, true),
+            "the sidecar is dropped and the drop reported"
+        );
+    }
+
+    /// `multi` keeps the sidecar: more than one configured model
+    /// (`serve/server.py:607` `multi = len(settings) > 1`) or more than one
+    /// placement of this model (`:773` `multi or len(configs) > 1`), where
+    /// another model or placement may hold the card the encoder wants.
+    #[test]
+    fn a_lazy_model_among_several_keeps_its_sidecar_vision() {
+        assert_eq!(
+            lazy_vision(Vision::Sidecar, true, true),
+            (Vision::Sidecar, false),
+            "multi keeps the sidecar"
+        );
+    }
+
+    /// Eager loading keeps the sidecar: the first request is not the load, so
+    /// the encoder holds its VRAM from the start either way.
+    #[test]
+    fn an_eager_model_keeps_its_sidecar_vision() {
+        assert_eq!(
+            lazy_vision(Vision::Sidecar, false, false),
+            (Vision::Sidecar, false),
+            "one eager model keeps its sidecar"
+        );
+        assert_eq!(
+            lazy_vision(Vision::Sidecar, false, true),
+            (Vision::Sidecar, false),
+            "several eager models keep theirs"
+        );
+    }
+
+    /// `--vision dynamic` stays on under lazy loading: the engine encodes
+    /// inside itself, "which the request loads first anyway"
+    /// (`serve/server.py:370-371`).
+    #[test]
+    fn lazy_keeps_dynamic_vision() {
+        assert_eq!(
+            lazy_vision(Vision::InEngine, true, false),
+            (Vision::InEngine, false),
+            "dynamic is not a sidecar"
+        );
+        assert_eq!(
+            lazy_vision(Vision::InEngine, true, true),
+            (Vision::InEngine, false),
+            "and stays on among several models"
+        );
+    }
+
+    /// No vision stays no vision, and never counts as a drop:
+    /// `drop_sidecar_vision` returns before its line when the mode is off or
+    /// dynamic (`serve/server.py:372-373`).
+    #[test]
+    fn lazy_leaves_vision_off_alone() {
+        assert_eq!(
+            lazy_vision(Vision::Off, true, false),
+            (Vision::Off, false),
+            "lazy, single"
+        );
+        assert_eq!(lazy_vision(Vision::Off, false, false), (Vision::Off, false), "eager");
+        assert_eq!(lazy_vision(Vision::Off, true, true), (Vision::Off, false), "multi");
+    }
+
+    /// The integrator's case (`serve/server.py:441` `if a.lazy and not
+    /// multi`): a lazy model with TWO placements keeps its sidecar, because the
+    /// placements count is `multi` too (`:773` `multi or len(configs) > 1`).
+    /// This build refuses an entry that carries placements at boot (task
+    /// `LC5b`; plan row PL1 books them - `a_basalt_entry_with_placements_is_refused` below),
+    /// so the placements share of `multi` is tested here as the flag it is and
+    /// the model count's share through `two_lazy_models_keep_their_sidecar_vision`
+    /// below.
+    #[test]
+    fn a_lazy_model_with_two_placements_keeps_its_sidecar_vision() {
+        assert_eq!(
+            lazy_vision(Vision::Sidecar, true, true),
+            (Vision::Sidecar, false),
+            "two placements of one lazy model are multi, so its sidecar stays"
+        );
+    }
+
+    /// The OTHER share of `multi`, through [`config_multi`] - the function
+    /// `book_models` uses: two lazy models in one config each keep their
+    /// sidecar.
+    ///
+    /// `basalt_backend` itself is not called here: it builds the kit and
+    /// creates the model's cache dir. So this calls the two functions
+    /// `basalt_backend` and `book_models` use - [`config_multi`] and
+    /// [`basalt_vision`] - over the same words: the config file, the merge,
+    /// and the models' own `--lazy` and `--vision`.
+    #[test]
+    fn two_lazy_models_keep_their_sidecar_vision() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/one.basalt", "backend": "basalt", "vision": "1"},
+                                  {"model": "packs/two.basalt", "backend": "basalt", "vision": "1"}]}"#;
+        let (loaded, path) = write_config(text, "lc5c_two_lazy.json")?;
+        let words = ["--config".to_string(), path.display().to_string(), "--lazy".to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        assert_eq!(settings.len(), 2, "the config's two entries merge into two settings");
+        let multi = config_multi(&settings);
+        for (index, model) in settings.iter().enumerate() {
+            let name = &loaded.models[index].name;
+            let vision = basalt_vision(&loaded.models[index], Some(model), multi);
+            assert_eq!(
+                vision,
+                Vision::Sidecar,
+                "model {name} keeps its sidecar under --lazy with two models: {vision:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// ONE lazy sidecar model's vision decision, through [`basalt_vision`]
+    /// over the model's merged words: `--lazy` with `"vision": "1"` is a
+    /// sidecar under lazy loading of a single model, so it launches
+    /// [`Vision::Off`].
+    ///
+    /// `basalt_backend` itself is not called here: it builds the kit and
+    /// creates the model's cache dir. So this calls the two functions
+    /// `basalt_backend` and `book_models` use - [`config_multi`] and
+    /// [`basalt_vision`] - over the config file, the merge and the command
+    /// line's words.
+    #[test]
+    fn a_lazy_sidecar_model_launches_without_vision() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/one.basalt", "backend": "basalt", "vision": "1"}]}"#;
+        let (loaded, path) = write_config(text, "lc5c_one_lazy.json")?;
+        let words = ["--config".to_string(), path.display().to_string(), "--lazy".to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let vision = basalt_vision(&loaded.models[0], settings.first(), config_multi(&settings));
+        assert_eq!(vision, Vision::Off, "the sidecar is dropped: {vision:?}");
         Ok(())
     }
 
@@ -2907,46 +3132,56 @@ mod tests {
         Some((phase, rc, armed, served, act))
     }
 
-    /// The PRODUCTION force pass, run for real on the one child this test
-    /// spawned: it SIGKILLs this process's direct children
-    /// (`serve/server.py:891-894 @ basalt 0db0a4faa`: `proc.kill()`, the
-    /// engines run in a process group of their own, as the pass's own
-    /// `process_group(0)` child here does), each through `KillTree`'s pidfd
-    /// path with its guards. Nothing else is ever signalled: the pids come
-    /// from `/proc/<own pid>/task/*/children`, and `nextest` runs every test
-    /// in a process of its own, so this process has no child but this test's
-    /// own sleeper.
+    /// The PRODUCTION force pass, run for real on the one engine this test
+    /// spawned: LC5-F1 (integrator decision 2026-12-10) - the pass ends the
+    /// engines the supervisor spawned through the engine registry
+    /// (`flowtilla_engine::process::registry::kill_all`), so the engine here
+    /// is spawned through the supervisor and registered, and the pass
+    /// SIGKILLs it (`serve/server.py:891-894 @ basalt 0db0a4faa`:
+    /// `proc.kill()`, the engine runs in a process group of its own, as the
+    /// supervisor's spawn does). A second child of this test - a bare
+    /// `sleep 30` in a process group of its own, registered nowhere - is a
+    /// non-engine child that looks engine-shaped: the pass must leave it
+    /// alone (P3: selection is by provenance, not by pgid), and the test
+    /// ends it itself below. `nextest` runs every test in a process of its
+    /// own, so this process has no child but this test's own.
     #[test]
     fn the_production_force_pass_sigkills_the_child_this_test_spawned() -> Result<(), String> {
         use std::os::unix::process::{CommandExt, ExitStatusExt};
-        let mut sleeper = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .map_err(|err| format!("`sleep 30` spawns: {err}"))?;
-        let pid = sleeper.id();
-        // A second child of this test in the TEST's own process group: not
-        // an engine (engines lead their own group), so the pass must leave
-        // it alone. The test ends it itself below.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5f1_force_pass");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|err| format!("the scratch dir creates: {err}"))?;
+        let mut engine = flowtilla_engine::process::spawn::spawn(&flowtilla_engine::process::spawn::SpawnRequest::new(
+            vec!["sleep".to_string(), "30".to_string()],
+            dir,
+            "lc5f1_force_pass",
+        ))
+        .map_err(|err| format!("the engine spawns: {err}"))?;
+        let pid = engine.pid();
+        // A second child of this test in a process group of its own but
+        // registered nowhere: not an engine, so the pass must leave it alone.
+        // The test ends it itself below.
         let mut helper = std::process::Command::new("sleep")
             .arg("30")
+            .process_group(0)
             .spawn()
             .map_err(|err| format!("the helper `sleep 30` spawns: {err}"))?;
         let listed = flowtilla_server::startup::direct_child_pids();
         assert!(
             listed.contains(&pid),
-            "`/proc/{}/task/*/children` must list this test's own child {pid}, it read {listed:?}",
+            "`/proc/{}/task/*/children` must list this test's own engine {pid}, it read {listed:?}",
             std::process::id()
         );
         let ended = kill_engine_children();
         assert!(ended, "the pass must report the engine it found");
-        let status = sleeper
-            .wait()
-            .map_err(|err| format!("the sleeper this test spawned is waited for: {err}"))?;
+        let status = engine
+            .wait_bounded(Duration::from_secs(2))
+            .map_err(|err| format!("the engine this test spawned is waited for: {err}"))?
+            .ok_or_else(|| "the killed engine must end within the bound".to_string())?;
         assert_eq!(
             status.signal(),
             Some(9),
-            "the production pass must SIGKILL the direct child"
+            "the production pass must SIGKILL the registered engine"
         );
         // A SIGKILL is not reaped at once: watch the helper for 300 ms, so a
         // kill the pass sent it has time to show.
@@ -2970,7 +3205,7 @@ mod tests {
             .map_err(|err| format!("the helper is waited for: {err}"))?;
         assert!(
             helper_alive,
-            "the pass killed a child that does not lead its own process group: only engines may be killed"
+            "the pass killed a child the supervisor never spawned: only engines may be killed"
         );
         Ok(())
     }

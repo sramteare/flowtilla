@@ -424,6 +424,21 @@ step_typos() {
   typos
 }
 
+# paths -- public-path gate: no tracked file may carry a home-directory path of
+# a developer machine (a tilde-relative checkout or local tool directory, one
+# spelled through the home environment variable, an absolute per-user home
+# directory), the local guard script, or the machine's username; the exact
+# patterns are in the python3 checker (stdlib only, tools/paths_check.py).
+# --self-test runs the checker's fixtures first, then the gate runs over the
+# tracked files. Both must pass.
+step_paths() {
+  require python3 "install python3 (https://www.python.org)" || return 1
+  local rc=0
+  python3 "$ROOT/tools/paths_check.py" --self-test || rc=1
+  python3 "$ROOT/tools/paths_check.py" || rc=1
+  return $rc
+}
+
 step_taplo() {
   require taplo "cargo install taplo-cli --locked" || return 1
   taplo fmt --check
@@ -784,7 +799,7 @@ self_test_runner() {
 
 # ----------------------------------------------------------------- main ----
 
-FAST_STEPS=(fmt clippy deny deps cycles machete typos taplo allows owners dup test doctest)
+FAST_STEPS=(fmt clippy deny deps cycles machete typos paths taplo allows owners dup test doctest)
 SLOW_STEPS=(deny-fetch miri mutants fuzz loom coverage)
 ALL_STEPS=("${FAST_STEPS[@]}" "${SLOW_STEPS[@]}" versions)
 
@@ -792,7 +807,7 @@ usage() {
   cat <<'USAGE'
 usage: tools/check.sh [fast|slow|all|versions] [--only STEP]...
 
-  fast      fmt clippy deny deps cycles machete typos taplo allows owners dup test doctest   (default)
+  fast      fmt clippy deny deps cycles machete typos paths taplo allows owners dup test doctest   (default)
   slow      deny-fetch miri mutants fuzz loom coverage
   all       fast + slow
   versions  write tools/versions.txt with one version line per tool

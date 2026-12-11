@@ -49,8 +49,9 @@ use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use rustix::fd::OwnedFd;
@@ -58,7 +59,7 @@ use rustix::io::Errno;
 use rustix::process::{waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 use crate::process::tree;
-use crate::process::{deadline, logs, signal};
+use crate::process::{deadline, logs, registry, signal};
 
 /// How long a bounded wait checks the child between polls: every wait has a
 /// bound (plan §7.5), and a poll every 25 ms keeps them without a thread.
@@ -394,6 +395,39 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     // workers a moment after it starts, so [`Supervised::refresh_tree`] and
     // the throttled [`Supervised::observe`] fill this in.
     let members = tree::read_members(pid).unwrap_or_default();
+    // LC5-F1, rule 2 (integrator decision 2026-12-10): the registry takes the
+    // engine BEFORE `spawn` returns to its caller - a dup of the leader pin
+    // and the member snapshot - so the forced stop and `KillTree` act on
+    // exactly the engines the supervisor spawned. Rule 4: an engine that
+    // registers after a `kill_all` began is SIGKILLed at registration and the
+    // registration answers so; the spawn then reaps the child it already
+    // ended within a bound and answers the stopping error.
+    let registry_pin = signal::open(pid).ok();
+    // The fallback's record of engine leaders (review round 3): taken while
+    // the child is certainly unreaped, dropped by the reap that frees it.
+    registry::record_leader(pid);
+    // The leader's "reaped" flag, shared with its registry entry: every reap
+    // of this leader sets it under the reap/kill gate
+    // ([`registry::gated_reap`], review M1), so the registry never signals
+    // the leader's number or group after the reap.
+    let gate_reaped: registry::Reaped = Arc::new(AtomicBool::new(false));
+    if registry::register(pid, registry_pin, members.clone(), Arc::clone(&gate_reaped)).is_err() {
+        let until = deadline(Instant::now(), DROP_REAP);
+        loop {
+            match registry::gated_reap(pid, &gate_reaped, || child.try_wait()) {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => {}
+            }
+            if Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(WAIT_POLL);
+        }
+        return Err(io::Error::other(format!(
+            "the server is stopping: the engine {pid} registered after the forced kill \
+             began and was ended at registration"
+        )));
+    }
     Ok(Supervised {
         pid,
         child,
@@ -402,6 +436,7 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
         log_path,
         warnings,
         reaped: None,
+        gate_reaped,
         group_killed_on_exit: false,
         leader,
         members,
@@ -492,6 +527,10 @@ pub struct Supervised {
     log_path: PathBuf,
     warnings: Vec<String>,
     reaped: Option<ExitStatus>,
+    /// The leader's "reaped" flag its registry entry shares: set under the
+    /// reap/kill gate by every reap of the leader ([`registry::gated_reap`],
+    /// review M1).
+    gate_reaped: registry::Reaped,
     /// Set by [`Supervised::reap`] when the group `KILL` it sent at the
     /// leader's exit reached a process other than the leader: the group
     /// outlived it, so the stop ladder answers
@@ -634,7 +673,7 @@ impl Supervised {
     /// zombie, whose pid cannot be reused) is the last word on the engine, so
     /// neither the merge nor the prune runs after the reap.
     fn merge_tree(&mut self) {
-        if self.reaped.is_some() {
+        if self.leader_reaped() {
             return;
         }
         // The prune rides on a read that answered: when the tree could not be
@@ -650,6 +689,20 @@ impl Supervised {
             }
         }
         self.members.retain(|member| !tree::gone_for_good(member));
+        // LC5-F1, rule 2 (integrator decision 2026-12-10): the registry's
+        // copy of the tree follows the handle's - every refresh sends the
+        // merged snapshot, so a kill after this point reaches the workers the
+        // read found. The send is best-effort: an unreachable owner leaves the
+        // registry to its rule-5 fallback.
+        registry::update(self.pid, self.members.clone());
+    }
+
+    /// True once the leader's number is no longer the engine's: the handle
+    /// has a status, or the shared flag says a reap under the reap/kill gate
+    /// took it or failed (ECHILD: not ours to wait for, its number free) -
+    /// review round 2. Nothing is read or sent by the number after that.
+    fn leader_reaped(&self) -> bool {
+        self.reaped.is_some() || self.gate_reaped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// One rung's signal to the engine, through [`signal::rung`]: the leader
@@ -660,7 +713,7 @@ impl Supervised {
         signal::rung(
             self.leader.as_ref(),
             self.pid,
-            self.reaped.is_some(),
+            self.leader_reaped(),
             &self.members,
             signal,
         )
@@ -800,8 +853,26 @@ impl Supervised {
             // falls back to the plain `try_wait` the poll was.
             Some(Err(_)) | None => {}
         }
-        let status = self.child.try_wait()?;
+        // The reap runs under the reap/kill gate and sets the leader's flag
+        // there (review M1): a registry kill queued at this moment either
+        // signals before the reap or sees the flag and sends nothing by the
+        // number - never a group signal after the reap.
+        let status = match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
+            Ok(status) => status,
+            Err(err) => {
+                // Not ours to wait for any more: the entry goes too.
+                registry::deregister(self.pid);
+                return Err(err);
+            }
+        };
         self.reaped = status;
+        // LC5-F1, rule 2 (integrator decision 2026-12-10): once reaped - its
+        // exit scan and group `KILL` above have run - the registry need not
+        // carry the engine any more and it leaves `live_leaders`. A leader
+        // still running (the ECHILD fallback's `None`) stays registered.
+        if status.is_some() {
+            registry::deregister(self.pid);
+        }
         Ok(status)
     }
 
@@ -879,9 +950,14 @@ impl Drop for Supervised {
     fn drop(&mut self) {
         self.refresh_tree();
         let _ = self.rung(Signal::KILL);
+        // LC5-F1, rule 2 (integrator decision 2026-12-10): the handle's own
+        // cleanup has just signalled the engine, so the registry need not
+        // carry it any more - the bounded reap below ends it, and the forced
+        // stop no longer has an engine of the supervisor's to find here.
+        registry::deregister(self.pid);
         let until = deadline(Instant::now(), DROP_REAP);
         loop {
-            match self.child.try_wait() {
+            match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
                 Ok(Some(status)) => {
                     self.reaped = Some(status);
                     return;
@@ -1024,6 +1100,46 @@ mod tests {
         assert!(
             !waitid_falls_through(Errno::INVAL),
             "EINVAL: not known to have exited yet - the next poll retries the waitid"
+        );
+    }
+
+    /// Review M (round 2): once the shared "reaped" flag is set - a reap
+    /// under the gate that failed (ECHILD) sets it without a status - the
+    /// handle must treat the leader's number as no longer the engine's: no
+    /// tree read by that number. The stand-in leader forks a worker 0.5 s
+    /// after the flag is set; a refresh after that must not take it in.
+    #[test]
+    fn a_set_reaped_flag_stops_the_tree_read_by_number() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("lc5f1-flag-{}", std::process::id()));
+        let req = SpawnRequest::new(
+            vec!["sh".into(), "-c".into(), "sleep 0.5; sleep 30 & wait".into()],
+            dir.clone(),
+            "flag.log",
+        );
+        let mut handle = match spawn(&req) {
+            Ok(handle) => handle,
+            Err(e) => panic!("the stand-in spawns: {e}"),
+        };
+        let pids = |handle: &Supervised| handle.members().iter().map(|member| member.pid).collect::<Vec<u32>>();
+        let before = pids(&handle);
+        handle.gate_reaped.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1200));
+        handle.refresh_tree();
+        let flagged = pids(&handle);
+        // Cleared before the drop, so `Drop` still ends the whole group.
+        handle.gate_reaped.store(false, Ordering::SeqCst);
+        handle.refresh_tree();
+        let control = pids(&handle);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            control.iter().any(|pid| !before.contains(pid)),
+            "the control read finds the late worker once the flag is clear: {before:?} -> {control:?}"
+        );
+        assert!(
+            flagged.iter().all(|pid| before.contains(pid)),
+            "a tree read by number ran with the reaped flag set: {before:?} -> {flagged:?}"
         );
     }
 }

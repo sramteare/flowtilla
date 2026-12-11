@@ -15,6 +15,13 @@ LE1b r1d adds `--late-done S`: the FIRST solo `DONE ` line that ends a STOPped
 run (finish word `cancel`) is held S seconds, marking `LATEDONE` in the `--log`
 file before it goes out - the solo twin of `--late-bdone`. Without the option
 nothing changes.
+LE1b r1e adds `--hold-bdone` (needs `--log`): the FIRST `BDONE ` line is held until
+the TEST creates `<log>.release` - no timer decides the order - and one event log,
+`<log>.events`, numbers every stdin line the fake receives (logged as the fake's
+reader takes it, before the fake handles it) and the release (`BDONE-RELEASED
+<slot>`, after a `HOLDCAP <slot>` when the 20 s safety cap let it go instead)
+under one lock: one total order. A session that frees only after the BDONE runs
+into the cap and fails at its loud `HOLDCAP` line (`stop_bound.rs` H1 test).
 """
 import runpy
 import sys
@@ -40,6 +47,9 @@ if "--late-done" in sys.argv:
     del sys.argv[_at:_at + 2]
 else:
     late_done = 0.0
+hold_bdone = "--hold-bdone" in sys.argv
+if hold_bdone:
+    sys.argv.remove("--hold-bdone")
 one_slot = "--fit" in sys.argv and int(sys.argv[sys.argv.index("--fit") + 1]) == 1
 log_path = sys.argv[sys.argv.index("--log") + 1] if "--log" in sys.argv else None
 FAKE = Path(__file__).resolve().parent / "../../../../conformance/fake-engine/fake_batch.py"
@@ -49,6 +59,58 @@ _lock = threading.Lock()                                              # writes o
 _sent = [False]                                                       # the late BDONE was held
 _sent_done = [False]                                                  # the late solo DONE was held
 _pending = []                                                         # its thread, joined on a normal end
+HOLD_CAP_S = 20.0                                                     # --hold-bdone's safety cap
+_seq = [0]                                                            # the event log's last number
+
+
+def _event(text):
+    """Append `<seq> <text>` to `<log>.events`. The caller holds `_lock`: one total order."""
+    _seq[0] += 1
+    with open(log_path + ".events", "a") as f:
+        f.write(f"{_seq[0]} {text}\n")
+        f.flush()
+
+
+class _Lines:
+    """The fake's stdin bytes (`fake_batch.py` reads `sys.stdin.buffer.readline()` in its
+    reader thread): each line is an event as the reader takes it, before the fake handles it."""
+
+    def __init__(self, raw):
+        self._raw = raw
+
+    def readline(self):
+        line = self._raw.readline()
+        if line:
+            with _lock:
+                _event(line.decode("utf-8", "replace").rstrip("\n"))
+        return line
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+
+class _Stdin:
+    """`sys.stdin` under `--hold-bdone`: its `buffer` is the logging `_Lines`."""
+
+    def __init__(self, real):
+        self.buffer = _Lines(real.buffer)
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _hold_until_release(line, slot):
+    release = Path(log_path + ".release")
+    end = time.monotonic() + HOLD_CAP_S
+    while not release.exists() and time.monotonic() < end:
+        time.sleep(0.02)
+    with _lock:
+        if not release.exists():
+            _event(f"HOLDCAP {slot}")
+        _event(f"BDONE-RELEASED {slot}")
+        _real.write(line)
+        _real.flush()
 
 
 def _hold(line, slot, wait=None, marker="LATEBDONE"):
@@ -68,6 +130,12 @@ class Proxy:
             if one_slot and s.startswith("INFO engine=0.0.1") and " batch_slots=" not in s:
                 s = "INFO engine=0.0.1 batch_slots=1" + s[len("INFO engine=0.0.1"):]
                 return _real.write(s)
+            if hold_bdone and s.startswith("BDONE ") and not _sent[0]:
+                _sent[0] = True
+                t = threading.Thread(target=_hold_until_release, args=(s, s.split()[1]), daemon=True)
+                _pending.append(t)
+                t.start()
+                return len(s)
             if late > 0 and s.startswith("BDONE ") and not _sent[0]:
                 _sent[0] = True
                 t = threading.Thread(target=_hold, args=(s, s.split()[1]), daemon=True)
@@ -93,6 +161,8 @@ class Proxy:
 # The fake's QUIT end is os._exit(0): a BDONE still held then dies with the process, as the
 # daemon thread of the in-fake extension did - the wrapper adds no line the fake would not print.
 sys.stdout = Proxy()
+if hold_bdone:
+    sys.stdin = _Stdin(sys.stdin)
 try:
     runpy.run_path(str(FAKE), run_name="__main__")
 finally:
