@@ -715,12 +715,15 @@ async fn monitor_tm5_shared_rings_are_visited_once() {
 /// oneshot a separate OS thread fills in - the shape of a real hub answering
 /// over its channel (std locks are banned, so the rings live behind an
 /// actor). The other ids and the list answer at once.
-struct SlowHub;
+struct SlowHub {
+    received: Arc<tokio::sync::Notify>,
+}
 
 impl MonitorHub for SlowHub {
     fn gather(&self, request_id: Option<String>) -> BoxFuture<'_, Option<Value>> {
         match request_id.as_deref() {
             Some("slow") => {
+                self.received.notify_one();
                 let (reply_tx, reply_rx) = oneshot::channel();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -748,28 +751,39 @@ impl MonitorHub for SlowHub {
 async fn a_slow_hub_does_not_stall_another_request() {
     let setup = Setup::new(Config::default());
     let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
-    let app = app(MonitorState::new(handle, ServerConfig::default(), Arc::new(SlowHub)));
+    let received = Arc::new(tokio::sync::Notify::new());
+    let app = app(MonitorState::new(
+        handle,
+        ServerConfig::default(),
+        Arc::new(SlowHub {
+            received: Arc::clone(&received),
+        }),
+    ));
 
-    let slow_app = app.clone();
-    let slow = tokio::spawn(async move { call(&slow_app, Method::GET, "/api/monitor?id=slow").await });
-    // Hand the runtime over once so A reaches the hub.
-    tokio::task::yield_now().await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let slow_app = app.clone();
+        let slow = tokio::spawn(async move { call(&slow_app, Method::GET, "/api/monitor?id=slow").await });
+        // A has reached the hub, so A is in flight when B starts.
+        received.notified().await;
 
-    let started = std::time::Instant::now();
-    let (status, body) = call(&app, Method::GET, "/api/monitor").await;
-    let elapsed = started.elapsed();
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        elapsed < std::time::Duration::from_millis(250),
-        "the second request waited {elapsed:?} behind the hub's slow answer"
-    );
-    assert!(
-        !slow.is_finished(),
-        "the slow request had already finished when the second one started: \
-         the handler blocked the worker inside the hub"
-    );
+        let started = std::time::Instant::now();
+        let (status, body) = call(&app, Method::GET, "/api/monitor").await;
+        let elapsed = started.elapsed();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "the second request waited {elapsed:?} behind the hub's slow answer"
+        );
+        assert!(
+            !slow.is_finished(),
+            "the slow request had already finished when the second one started: \
+                 the handler blocked the worker inside the hub"
+        );
 
-    let (status, body) = slow.await.expect("slow request joined");
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).expect("JSON")["id"], "slow");
+        let (status, body) = slow.await.expect("slow request joined");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(serde_json::from_str::<Value>(&body).expect("JSON")["id"], "slow");
+    })
+    .await
+    .expect("the test finished within 5 s: a stuck hub fails, it does not hang");
 }

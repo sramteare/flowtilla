@@ -236,6 +236,10 @@ impl SharedRingsHub {
 
     /// Every distinct ring's records (`serve/monitor.py` 312-322, 330-341), a
     /// replica's shared ring visited once.
+    ///
+    /// CPU work bounded by `RECORDS` x the distinct rings: it runs on the
+    /// hub's own thread (or a blocking task), never directly on a runtime
+    /// worker - the async `MonitorHub` that TM10 mounts calls it from there.
     #[must_use]
     pub fn gather(&self, request_id: Option<&str>) -> Option<Value> {
         let views: Vec<Model<'_>> = distinct_models(&self.models)
