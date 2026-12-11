@@ -864,7 +864,8 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
                 retry_after_secs(error).filter(|_| retry),
             ));
         }
-        Reply::Turn { .. }
+        Reply::Telemetry(_)
+        | Reply::Turn { .. }
         | Reply::Preloaded { .. }
         | Reply::Unloaded { .. }
         | Reply::Reserved { .. }
@@ -874,7 +875,6 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
         | Reply::Slots(_)
         | Reply::Metrics(_)
         | Reply::History(_)
-        | Reply::Telemetry(_)
         | Reply::Stopped => {
             let error = Error::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
