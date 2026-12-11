@@ -308,14 +308,15 @@ edit '        let list = kept.get_or_insert_with(|| {
         let list = kept.get_or_insert_with(Vec::new);'
 plant p21
 
-# P22 (round 7, item 1b): a sample reads by index instead of by kept identity -
-# identify(index) runs again at each sample, so after NVML renumbers its devices
-# over a lost GPU the live device under the dead card's index is read into the
-# dead card's place, where Basalt's kept pair (telemetry.py 279) shows every
-# figure None (telemetry.py 329-331).
+# P22 (round 7, item 1b; re-anchored in round 9 to the Option-identity sample):
+# a sample reads by index instead of by kept identity - identify(index) runs
+# again at each sample, so after NVML renumbers its devices over a lost GPU the
+# live device under the dead card's index is read into the dead card's place,
+# where Basalt's kept pair (telemetry.py 279) shows every figure None
+# (telemetry.py 329-331).
 echo "== P22: a sample reads by index, not by kept identity =="
-edit '            .map(|(index, id)| match read(id) {' \
-     '            .map(|(index, _id)| match identify(*index).and_then(|now| read(&now)) {'
+edit '            .map(|(index, id)| match read(*index, id.as_deref()) {' \
+     '            .map(|(index, _id)| match identify(*index).and_then(|now| read(*index, now.as_deref())) {'
 plant p22
 
 # P23 (round 7, item 3): the `cpu cores` sum without the u64 widening - a corrupt
@@ -337,6 +338,16 @@ echo "== P24: the sample filters on the raw indices again =="
 edit '            .filter(|(index, _)| wanted.contains(index))' \
      '            .filter(|(index, _)| indices.contains(index))'
 plant p24
+
+# P25 (round 9, item 1): the build drops a card that opened but has no readable
+# identity - it keeps only Some(Some(_)) - where Basalt keeps every card whose
+# handle opened (telemetry.py 80-83, 92-93, 279 never ask NVML for a UUID), so
+# a vGPU/MIG/restricted-container card would be dropped forever here.
+# a_card_without_a_readable_uuid_is_kept_and_sampled_by_index fails.
+echo "== P25: the build drops a card without a readable identity =="
+edit '                .filter_map(|index| identify(index).map(|id| (index, id)))' \
+     '                .filter_map(|index| identify(index).and_then(|id| id.map(|id| (index, Some(id)))))'
+plant p25
 
 FINAL_MD5=$(md5sum "$CS" | cut -d' ' -f1)
 echo "md5 orig  : $BASE_MD5"
