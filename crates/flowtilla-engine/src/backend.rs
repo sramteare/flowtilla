@@ -223,11 +223,15 @@ impl LaunchSpec {
     /// engine words and the card settings its entry gave, and the numbering its
     /// profile chose (`docs/design.md` §5.6).
     ///
-    /// [`LaunchSpec::cards`], [`LaunchSpec::port`], [`LaunchSpec::alias`] and
-    /// [`LaunchSpec::free_vram_mib`] stay empty or `None`: the router owns
-    /// them — the placement picks the cards, the router assigns the port and
-    /// the alias, and the free MiB per card comes from its hardware snapshot
-    /// (`docs/design.md` §5.6, `docs/plan.md` §3).
+    /// [`LaunchSpec::cards`] and [`LaunchSpec::free_vram_mib`] stay empty: the
+    /// router owns them — the placement picks the cards, and the free MiB per
+    /// card comes from its hardware snapshot (`docs/design.md` §5.6,
+    /// `docs/plan.md` §3). [`LaunchSpec::port`] and [`LaunchSpec::alias`] stay
+    /// `None` here too, but they are the BACKEND's and not the router's: the
+    /// `openai_child` adapter fills both at launch (`plan_launch` picks the
+    /// port and renders `{port}` from it, and `{alias}` from the spec's own
+    /// alias, else the model's name), which is why a profile may write either
+    /// word.
     ///
     /// Python: no counterpart — `serve/` drives Basalt alone and in code, so a
     /// model is just its entry and the words are built at the call
