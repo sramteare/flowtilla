@@ -729,6 +729,9 @@ pub struct SlotTarget {
     pub cards: Cards,
     /// How its cards work together (R5.4).
     pub gpu_mode: Option<GpuMode>,
+    /// The replica's in-flight count, `Core::in_flight` (the count the pool
+    /// choice reads), 0 when absent.
+    pub in_flight: u64,
 }
 
 /// One finished request's record in its model's history (rule F3's `requests`
