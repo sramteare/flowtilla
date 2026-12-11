@@ -8,10 +8,12 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::cell::Cell;
+use std::fs;
+use std::path::Path;
 
 use flowtilla_hw::card_stats::{
-    card_list, dedupe_indices, kb_per_s_to_mb_per_s, milliwatts_to_watts, sample_cards, throttle_names, CardStats,
-    GpuStatic, KeptCards, StaticInfo,
+    card_list, cpu_count_cores, dedupe_indices, kb_per_s_to_mb_per_s, milliwatts_to_watts, sample_cards,
+    throttle_names, CardStats, GpuStatic, KeptCards, StaticInfo,
 };
 use flowtilla_hw::fake::FakeHardware;
 use flowtilla_hw::hardware::{Hardware, HwError};
@@ -231,34 +233,49 @@ fn a_card_that_failed_at_start_never_appears_in_a_sample() {
     );
 }
 
-/// The kept list through [`KeptCards`]: a card that opened when the list was
-/// built and fails on a later sample stays in every sample with its index and
-/// every other key `None`. Basalt keeps `self.gpus` between samples (telemetry.py
-/// 279) and its `sample` reads each kept card alone, a read that raised giving
-/// `r = {}` (telemetry.py 326-331) - so the open failure that would have dropped
-/// the card at build time only empties its figures once the card is kept. The
-/// sample number is what the scripted `open` reads to fail one card later on.
+/// The id a scripted `identify` gives card `n`: the identity `KeptCards` keeps
+/// is the NVML UUID, named `GPU-<n>` in these tests.
+fn gpu_id(index: u32) -> String {
+    format!("GPU-{index}")
+}
+
+/// The scripted `read` of the kept-card tests: answers `full_card(n)` for the
+/// id `GPU-<n>`.
+fn read_gpu(id: &str) -> Option<CardStats> {
+    let digits = id.strip_prefix("GPU-")?;
+    digits.parse::<u32>().ok().map(full_card)
+}
+
+/// The kept list through [`KeptCards`]: a card that was identified when the
+/// list was built and fails its read on a later sample stays in every sample
+/// with its index and every other key `None`. Basalt keeps `self.gpus` between
+/// samples (telemetry.py 279) and its `sample` reads each kept card alone, a
+/// read that raised giving `r = {}` (telemetry.py 326-331) - so the read
+/// failure that would have dropped the card at build time only empties its
+/// figures once the card is kept. The sample number is what the scripted
+/// `read` reads to fail one card later on.
 #[test]
 fn kept_cards_keep_a_card_that_dies_later_with_none_keys() {
     let kept = KeptCards::default();
     let sample_number = Cell::new(1u32);
-    let open = |index: u32| {
-        if sample_number.get() >= 2 && index == 1 {
+    let identify = |index: u32| Some(gpu_id(index));
+    let read = |id: &str| {
+        if id == "GPU-1" && sample_number.get() >= 2 {
             None
         } else {
-            Some(full_card(index))
+            read_gpu(id)
         }
     };
-    // The first call builds the list: all three cards open.
-    let first = kept.sample(&[0, 1, 2], open);
+    // The first call builds the list: all three cards identify.
+    let first = kept.sample(&[0, 1, 2], identify, read);
     assert_eq!(
         first,
         vec![full_card(0), full_card(1), full_card(2)],
         "the first sample is the list just built"
     );
-    // Card 1 dies: the kept list keeps it, its read failing gives None keys.
+    // Card 1's reads start failing: the kept list keeps it, None keys.
     sample_number.set(2);
-    let second = kept.sample(&[0, 1, 2], open);
+    let second = kept.sample(&[0, 1, 2], identify, read);
     assert_eq!(second.len(), 3, "the card that died stays in the sample");
     assert_eq!(
         second[1],
@@ -272,26 +289,26 @@ fn kept_cards_keep_a_card_that_dies_later_with_none_keys() {
     assert_eq!(second[2], full_card(2), "the healthy cards read as usual");
 }
 
-/// A card that failed when the list was first built is not in it, so it never
-/// appears in a later sample either: Basalt's `if g.ok()` filters it out at
-/// start-up (telemetry.py 279) and `sample` iterates only the kept list
-/// (telemetry.py 326) - a card that would open later is not added back. Through
-/// [`KeptCards`] the same holds across the two `sample` calls, the second one
-/// taking the stored list and not rebuilding it.
+/// A card that could not be identified when the list was first built is not in
+/// it, so it never appears in a later sample either: Basalt's `if g.ok()`
+/// filters it out at start-up (telemetry.py 279) and `sample` iterates only the
+/// kept list (telemetry.py 326) - a card that would open later is not added
+/// back. Through [`KeptCards`] the same holds across the `sample` calls, later
+/// ones taking the stored list and never rebuilding it.
 #[test]
 fn kept_cards_leave_out_a_card_that_failed_at_the_first_build() {
     let kept = KeptCards::default();
     let sample_number = Cell::new(1u32);
-    let open = |index: u32| {
-        if sample_number.get() == 1 && index == 1 {
+    let identify = |index: u32| {
+        if index == 1 && sample_number.get() == 1 {
             None
         } else {
-            Some(full_card(index))
+            Some(gpu_id(index))
         }
     };
-    let first = kept.sample(&[0, 1], open);
+    let first = kept.sample(&[0, 1], identify, read_gpu);
     sample_number.set(2);
-    let second = kept.sample(&[0, 1], open);
+    let second = kept.sample(&[0, 1], identify, read_gpu);
     assert_eq!(
         first.iter().map(|card| card.index).collect::<Vec<_>>(),
         vec![Some(0)],
@@ -300,10 +317,186 @@ fn kept_cards_leave_out_a_card_that_failed_at_the_first_build() {
     assert_eq!(
         second.iter().map(|card| card.index).collect::<Vec<_>>(),
         vec![Some(0)],
-        "the card that opens later is not added to the kept list"
+        "the card that identifies later is not added to the kept list"
     );
     assert_eq!(first, vec![full_card(0)]);
     assert_eq!(second, vec![full_card(0)], "the kept card reads as usual");
+}
+
+/// The kept list is built once and never rebuilt (telemetry.py 279's
+/// `self.gpus`, sampled only at 324-331): a call listing the indices in another
+/// order must neither reorder the kept list nor bring back a card the first
+/// build dropped, and a card whose reads fail now keeps its index with every
+/// figure `None` (telemetry.py 329-331's `r = {}` over the kept pair). Basalt
+/// samples `self.gpus` in build order whatever a later call would have listed,
+/// so the kept order survives here too.
+#[test]
+fn kept_cards_never_rebuild_on_a_different_order() {
+    let kept = KeptCards::default();
+    let gpu1_dead = Cell::new(false);
+    let identify = |index: u32| Some(gpu_id(index));
+    let read = |id: &str| {
+        if id == "GPU-1" && gpu1_dead.get() {
+            None
+        } else {
+            read_gpu(id)
+        }
+    };
+    let first = kept.sample(&[0, 1, 2], identify, read);
+    assert_eq!(
+        first,
+        vec![full_card(0), full_card(1), full_card(2)],
+        "the first sample is the list just built"
+    );
+    gpu1_dead.set(true);
+    let second = kept.sample(&[2, 1, 0], identify, read);
+    assert_eq!(
+        second.iter().map(|card| card.index).collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(2)],
+        "the kept order survives a call listing another order"
+    );
+    assert_eq!(second[0], full_card(0), "the healthy cards read as usual");
+    assert_eq!(
+        second[1],
+        CardStats {
+            index: Some(1),
+            ..CardStats::default()
+        },
+        "the dead card keeps its index with every figure None"
+    );
+    assert_eq!(second[2], full_card(2), "the healthy cards read as usual");
+}
+
+/// A later call may list a subset of the indices: the sample is the kept cards
+/// whose index is listed, in kept order, and nothing else - the kept list is
+/// not rebuilt from the subset (telemetry.py 279 builds `self.gpus` once,
+/// telemetry.py 324-331 only reads the kept pairs), so the call still answers
+/// the dead card with its index and every figure `None`, exactly once.
+#[test]
+fn kept_cards_never_rebuild_on_a_subset() {
+    let kept = KeptCards::default();
+    let gpu1_dead = Cell::new(false);
+    let identify = |index: u32| Some(gpu_id(index));
+    let read = |id: &str| {
+        if id == "GPU-1" && gpu1_dead.get() {
+            None
+        } else {
+            read_gpu(id)
+        }
+    };
+    let first = kept.sample(&[0, 1, 2], identify, read);
+    assert_eq!(first.len(), 3, "the first sample is the list just built");
+    gpu1_dead.set(true);
+    let second = kept.sample(&[1], identify, read);
+    assert_eq!(
+        second,
+        vec![CardStats {
+            index: Some(1),
+            ..CardStats::default()
+        }],
+        "a subset call samples its kept card alone, with every figure None"
+    );
+}
+
+/// An empty index list still samples card 0 on every call: `dedupe_indices`
+/// turns `[]` into `[0]` - Basalt's `gpu_indices or [0]` (telemetry.py 279) -
+/// so the kept list holds card 0, and the sample's "the caller lists it"
+/// filter must run against that deduped list, not the raw call list: filtering
+/// on the empty raw list would keep the kept card 0 out of every sample, even
+/// though it is exactly the card the empty list names.
+#[test]
+fn kept_cards_with_no_indices_sample_card_zero() {
+    let kept = KeptCards::default();
+    let identify = |index: u32| Some(gpu_id(index));
+    let first = kept.sample(&[], identify, read_gpu);
+    assert_eq!(
+        first,
+        vec![full_card(0)],
+        "an empty index list samples card 0, the dedupe's implicit one"
+    );
+    let second = kept.sample(&[], identify, read_gpu);
+    assert_eq!(
+        second,
+        vec![full_card(0)],
+        "a later empty call samples the kept card 0 too"
+    );
+}
+
+/// A card that could not be identified at the first build is dropped forever
+/// (telemetry.py 279's `if g.ok()` filter, applied once when `self.gpus` is
+/// built): a later call listing it - alone or together with the kept card -
+/// must not add it back, even though it would identify now. A rebuild would.
+#[test]
+fn a_card_dropped_at_the_first_build_never_returns() {
+    let kept = KeptCards::default();
+    let sample_number = Cell::new(1u32);
+    let identify = |index: u32| {
+        if index == 1 && sample_number.get() == 1 {
+            None
+        } else {
+            Some(gpu_id(index))
+        }
+    };
+    let first = kept.sample(&[0, 1], identify, read_gpu);
+    sample_number.set(2);
+    let second = kept.sample(&[1, 0], identify, read_gpu);
+    let third = kept.sample(&[1], identify, read_gpu);
+    assert_eq!(first, vec![full_card(0)], "the drop happens at the build");
+    assert_eq!(
+        second,
+        vec![full_card(0)],
+        "the card that dropped at the build does not return when it identifies now"
+    );
+    assert_eq!(third, Vec::new(), "nor when it is the only one listed");
+}
+
+/// The kept pair's identity, not its index, is what a sample reads: if NVML
+/// renumbers its devices after a GPU is lost, the index NVML now answers is a
+/// different card's, while Basalt's kept `(index, handle)` pair (telemetry.py
+/// 279) still names the dead card, whose read raises - and `sample` then shows
+/// the dead card's index with every figure `None` (telemetry.py 329-331). So
+/// the renumbered device must not take the dead card's place in the answer, and
+/// the id the dead card kept must not be swapped for the index's new one.
+#[test]
+fn a_renumbered_device_does_not_take_a_dead_cards_place() {
+    let kept = KeptCards::default();
+    let sample_number = Cell::new(1u32);
+    let read_gpu2 = Cell::new(false);
+    let identify = |index: u32| {
+        match index {
+            // After the first sample GPU-1 is gone and NVML answers index 1
+            // with the device that kept its UUID as GPU-2.
+            1 if sample_number.get() >= 2 => Some(gpu_id(2)),
+            _ => Some(gpu_id(index)),
+        }
+    };
+    let read = |id: &str| {
+        if id == "GPU-2" {
+            read_gpu2.set(true);
+        }
+        if id == "GPU-1" && sample_number.get() >= 2 {
+            None
+        } else {
+            read_gpu(id)
+        }
+    };
+    let first = kept.sample(&[0, 1], identify, read);
+    assert_eq!(first, vec![full_card(0), full_card(1)], "both cards live at the build");
+    sample_number.set(2);
+    let second = kept.sample(&[0, 1], identify, read);
+    assert_eq!(second[0], full_card(0), "the live card reads as usual");
+    assert_eq!(
+        second[1],
+        CardStats {
+            index: Some(1),
+            ..CardStats::default()
+        },
+        "index 1 still names the dead card, with every figure None"
+    );
+    assert!(
+        !read_gpu2.get(),
+        "the sample reads kept identities, never the index's new one"
+    );
 }
 
 /// The throttle words: the bits Basalt lists (`THROTTLE_REASONS`, telemetry.py
@@ -421,4 +614,35 @@ fn static_info_has_basalts_keys() {
     assert_eq!(index, 0, "\"index\" is the NVML index (telemetry.py 289)");
     assert_eq!(name, None, "\"name\" is g.name() (telemetry.py 289)");
     assert_eq!(bus, None, "\"bus\" is g.bus_id() (telemetry.py 289)");
+}
+
+/// A corrupt cpuinfo whose `cpu cores` sum passes `u32::MAX` must not overflow:
+/// two `physical id` blocks each claim 4294967295 cores, and psutil's method #2
+/// sums them per `physical id` (psutil 7.2.2 psutil/_pslinux.py 594-602) - in
+/// Python a sum cannot overflow, so the only question for the u32 answer is that
+/// the sampler survives; a figure that does not fit a u32 is the `None` the
+/// caller keeps, never a panic that takes the sampler down (the figure is
+/// `Option` here: unreadable is `None`, never a crash). The fixture root has no
+/// `cpu[0-9]*/topology` files, so the topology method finds nothing and the sum
+/// method is the one taken.
+///
+/// Python: `psutil.cpu_count(logical=False)` (psutil 7.2.2 psutil/_pslinux.py
+/// 564-602) behind Basalt's `cores` (basalt @ 0db0a4faa serve/util/telemetry.py
+/// 292).
+#[test]
+fn cpu_count_cores_does_not_overflow_on_a_corrupt_cpuinfo() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("card_stats-cores_overflow");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("proc")).expect("the scratch dir");
+    fs::write(
+        dir.join("proc").join("cpuinfo"),
+        "processor\t: 0\nphysical id\t: 0\ncpu cores\t: 4294967295\n\n\
+         processor\t: 1\nphysical id\t: 1\ncpu cores\t: 4294967295\n\n",
+    )
+    .expect("the fixture");
+    assert_eq!(
+        cpu_count_cores(&dir),
+        None,
+        "a sum past u32::MAX is no answer, never a panic"
+    );
 }

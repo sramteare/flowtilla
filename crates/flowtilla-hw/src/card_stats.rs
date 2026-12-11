@@ -16,7 +16,7 @@
 //! telemetry. Each NVML field is read alone, so one field that fails does not
 //! take the others with it, and a card that cannot be read at all keeps its
 //! place in the list with its index set and its failed fields `None`
-//! ([`card_list`]).
+//! ([`KeptCards::sample`]).
 //!
 //! The NVML entry points live in the crate's private `nvml_read` module, not
 //! here: they reach the cards through the crate's own handle, and keeping them
@@ -180,7 +180,8 @@ pub fn dedupe_indices(indices: &[u32]) -> Vec<u32> {
 /// listed index filling `index`, even when every figure inside is `None`
 /// because the card's reads failed (telemetry.py 329-331). So one bad card
 /// never fails the list, and a card that cannot be opened is not listed at
-/// all. Every sample then reads the kept cards with [`sample_cards`].
+/// all. The list Basalt then keeps and samples is [`KeptCards::sample`]'s;
+/// this function is the build half on its own.
 #[must_use]
 pub fn card_list(indices: &[u32], read: impl Fn(u32) -> Option<CardStats>) -> Vec<CardStats> {
     dedupe_indices(indices)
@@ -199,9 +200,9 @@ pub fn card_list(indices: &[u32], read: impl Fn(u32) -> Option<CardStats>) -> Ve
 /// index with every `GPU_KEYS` figure `None` (telemetry.py 329-331's `r.get`
 /// over the empty dict). `read` answers one index's figures; `None` - the card
 /// cannot be opened or read now - gives `{index, every figure None}`, and the
-/// card stays in the sample. The kept cards come from [`card_list`], which
-/// sets their indices; a card without one reads as index 0, as `gpu_indices or
-/// [0]` does (telemetry.py 279).
+/// card stays in the sample. The kept cards stand in for [`KeptCards`]' kept
+/// pairs; [`card_list`] sets the indices. A card without one reads as index 0,
+/// as `gpu_indices or [0]` does (telemetry.py 279).
 #[must_use]
 pub fn sample_cards(kept: &[CardStats], read: impl Fn(u32) -> Option<CardStats>) -> Vec<CardStats> {
     kept.iter()
@@ -223,35 +224,66 @@ pub fn sample_cards(kept: &[CardStats], read: impl Fn(u32) -> Option<CardStats>)
 
 /// The card list Basalt builds once when its sampler starts and then keeps:
 /// `Telemetry.__init__`'s `self.gpus` (basalt @ 0db0a4faa
-/// serve/util/telemetry.py 279) is built there and never rebuilt, and every
-/// later `sample` reads that kept list alone (telemetry.py 324-331), so a card
-/// that opened at the build and cannot be opened now stays in the sample with
-/// its index and every figure `None` instead of dropping out. The first
-/// [`KeptCards::sample`] call builds the list, the later ones sample it.
+/// serve/util/telemetry.py 279) is built there once, as `(index, device
+/// handle)` pairs, and never rebuilt; every later `sample` reads that kept
+/// list alone (telemetry.py 324-331), so a card identified at the build whose
+/// read fails now stays in the sample with its index and every figure `None`
+/// (telemetry.py 329-331's `r = {}` over the kept pair) instead of dropping
+/// out, and a card the build dropped never joins it. The kept pair's identity
+/// is the card itself, and it is what every sample reads: NVML can renumber
+/// its devices after a GPU is lost, but `self.gpus` still names the dead
+/// card's handle, and the sample shows that index with every figure `None` -
+/// never the live device NVML now answers under the freed index.
+/// `nvml_wrapper::Device` borrows the `Nvml` handle, so a handle cannot be
+/// stored; the kept identity is the card's NVML UUID string instead, read
+/// back with `device_by_uuid`. A kept pair is `(index, identity)`, and the
+/// index is never used to look a card up again after the build.
 #[allow(clippy::disallowed_types)] // the reason is the lint-allows.toml entry for this file
 #[derive(Debug, Default)]
-pub struct KeptCards(std::sync::Mutex<Option<(Vec<u32>, Vec<CardStats>)>>);
+pub struct KeptCards(std::sync::Mutex<Option<Vec<(u32, String)>>>);
 
 impl KeptCards {
-    /// One sample: the indices are the ones the caller lists every time, so the
-    /// first call - and any call listing other indices - builds the list with
-    /// [`card_list`] and keeps it together with the indices it was built from,
-    /// while every later call with the same indices reads the kept list with
-    /// [`sample_cards`] (basalt @ 0db0a4faa serve/util/telemetry.py 279,
-    /// 324-331). `open` answers one index's figures, `None` when its handle
-    /// cannot be opened; it is called once per kept card, never for a card the
-    /// build dropped.
+    /// One sample. The first call builds the list and the list is never built
+    /// again: it identifies every index of [`dedupe_indices`] with `identify`
+    /// (the index's NVML UUID) and keeps the `Some` pairs; a card whose
+    /// `identify` answers `None` is dropped forever, as Basalt's `if g.ok()`
+    /// drops it when `self.gpus` is built (telemetry.py 279). Every call, the
+    /// first included, then takes the kept pairs whose index the caller lists
+    /// (in kept order) and reads each kept identity with `read` alone - the
+    /// index is not used to look a card up, so a device NVML renumbered after
+    /// a GPU was lost cannot take a dead card's place. `Some(stats)` from
+    /// `read` gets the kept index; `None` - the card cannot be read now -
+    /// gives the card its index with every figure `None` (telemetry.py
+    /// 324-331). `identify` is called once per deduped index at the build,
+    /// `read` once per included kept card and never for a dropped one.
     #[must_use]
-    pub fn sample(&self, indices: &[u32], open: impl Fn(u32) -> Option<CardStats>) -> Vec<CardStats> {
+    pub fn sample(
+        &self,
+        indices: &[u32],
+        identify: impl Fn(u32) -> Option<String>,
+        read: impl Fn(&str) -> Option<CardStats>,
+    ) -> Vec<CardStats> {
         let mut kept = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if kept.as_ref().is_none_or(|(stored, _)| stored != indices) {
-            let list = card_list(indices, &open);
-            *kept = Some((indices.to_vec(), list.clone()));
-            list
-        } else {
-            kept.as_ref()
-                .map_or_else(Vec::new, |(_, list)| sample_cards(list, &open))
-        }
+        let list = kept.get_or_insert_with(|| {
+            dedupe_indices(indices)
+                .into_iter()
+                .filter_map(|index| identify(index).map(|id| (index, id)))
+                .collect()
+        });
+        let wanted = dedupe_indices(indices);
+        list.iter()
+            .filter(|(index, _)| wanted.contains(index))
+            .map(|(index, id)| match read(id) {
+                Some(mut stats) => {
+                    stats.index = Some(*index);
+                    stats
+                }
+                None => CardStats {
+                    index: Some(*index),
+                    ..CardStats::default()
+                },
+            })
+            .collect()
     }
 }
 
@@ -873,12 +905,13 @@ pub fn cpu_count_cores(root: impl AsRef<Path>) -> Option<u32> {
             }
         }
     }
-    let total: u32 = mapping.values().sum();
-    if total != 0 {
-        Some(total)
-    } else {
-        None
-    }
+    // A corrupt cpuinfo can claim a near-`u32::MAX` `cpu cores` for several
+    // `physical id`s, and Python's sum is unbounded because Python ints cannot
+    // overflow (psutil 7.2.2 psutil/_pslinux.py 600-602): sum in u64 here, and
+    // a figure that does not fit the u32 answer is `None`, never a wrap or a
+    // panic that takes the sampler down.
+    let total: u64 = mapping.values().copied().map(u64::from).sum();
+    u32::try_from(total).ok().filter(|total| *total != 0)
 }
 
 /// The existing `<root>/sys/devices/system/cpu/cpu<digits>/topology/<file>`

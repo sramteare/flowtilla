@@ -1,0 +1,146 @@
+{
+  "totals_tm4_files/after_adds.json": {
+    "since": 150,
+    "requests": 8,
+    "prompt": 1500,
+    "reused": 350,
+    "written": 60,
+    "prompt_ms": 16.0,
+    "decode_ms": 7.75
+  },
+  "totals_tm4_files/float_roundtrip.json": {
+    "since": 1700000000.1234567,
+    "requests": 7,
+    "prompt": 123456789,
+    "reused": 0.30000000000000004,
+    "written": 0.3333333333333333,
+    "prompt_ms": 0.30000000000000004,
+    "decode_ms": 0.3333333333333333,
+    "cost_input_per_million": 1e+16,
+    "cost_output_per_million": 0.30000000000000004,
+    "cost_cache_write_per_million": 1.2345678901234568e+18,
+    "cost_cache_hit_per_million": 0.3333333333333333
+  },
+  "totals_tm4_files/float_roundtrip_ulp_a.json": {
+    "since": 1700000000.5,
+    "requests": 7,
+    "prompt": 123456789,
+    "reused": 250,
+    "written": 40,
+    "prompt_ms": 941013.5113054549,
+    "decode_ms": 0.3333333333333333
+  },
+  "totals_tm4_files/float_roundtrip_ulp_b.json": {
+    "since": 1700000000.5,
+    "requests": 7,
+    "prompt": 123456789,
+    "reused": 250,
+    "written": 40,
+    "prompt_ms": 0.49649365599282835,
+    "decode_ms": 976976.1560529061
+  },
+  "totals_tm4_files/float_shapes.json": {
+    "since": 1e+21,
+    "requests": 0.5,
+    "prompt": 1e+16,
+    "reused": 1e-05,
+    "written": 1.2345678901234567e+19,
+    "prompt_ms": 100.0,
+    "decode_ms": -0.0
+  },
+  "totals_tm4_files/fresh.json": {
+    "since": 1234567890,
+    "requests": 0,
+    "prompt": 0,
+    "reused": 0,
+    "written": 0,
+    "prompt_ms": 0,
+    "decode_ms": 0
+  },
+  "totals_tm4_files/null_cache.json": {
+    "since": 5,
+    "requests": 0,
+    "prompt": 0,
+    "reused": 0,
+    "written": 0,
+    "prompt_ms": 0,
+    "decode_ms": 0,
+    "cost_cache_write_per_million": null,
+    "cost_cache_hit_per_million": null
+  },
+  "totals_tm4_files/rewrite_extra_keys.json": {
+    "since": 1,
+    "requests": 2,
+    "prompt": 9,
+    "reused": 0,
+    "written": 0,
+    "prompt_ms": 0,
+    "decode_ms": 0,
+    "cost_input_per_million": 1.5,
+    "cost_usd": 7.5
+  },
+  "totals_tm4_files/rewrite_neg_zero.json": {
+    "since": 3,
+    "requests": 0,
+    "prompt": 0,
+    "reused": -0.5,
+    "written": 0,
+    "prompt_ms": 0,
+    "decode_ms": -0.0
+  },
+  "totals_tm4_files/saved_nan_live_only.json": {
+    "since": 500,
+    "requests": 1,
+    "prompt": 2,
+    "reused": 3,
+    "written": 4,
+    "prompt_ms": 1.5,
+    "decode_ms": 2.5
+  },
+  "totals_tm4_files/saved_nan_pipeline.json": {
+    "since": 500,
+    "requests": 1,
+    "prompt": 2,
+    "reused": 10,
+    "written": 4,
+    "prompt_ms": 1.5,
+    "decode_ms": 5.0
+  },
+  "totals_tm4_files/unicode_since.json": {
+    "since": "h\u00e9llo \ud83d\ude00 \" \\ \n \t \u0007",
+    "requests": 0,
+    "prompt": 0,
+    "reused": 0,
+    "written": 0,
+    "prompt_ms": 0,
+    "decode_ms": 0
+  },
+  "totals_tm4_route_readback/app.totals.json": {
+    "since": 1796975525,
+    "requests": 0,
+    "prompt": 0,
+    "reused": 0,
+    "written": 0,
+    "prompt_ms": 0.0,
+    "decode_ms": 0.0,
+    "cost_input_per_million": 1.5,
+    "cost_output_per_million": 0,
+    "cost_cache_write_per_million": null,
+    "cost_cache_hit_per_million": null,
+    "cost_usd": 0.0
+  },
+  "totals_tm4_route_readback/app.totals.prev.json": {
+    "since": 1,
+    "requests": 0,
+    "prompt": 3,
+    "reused": 0,
+    "written": 0,
+    "prompt_ms": 0.0,
+    "decode_ms": 0.0,
+    "cost_input_per_million": 1.5,
+    "cost_output_per_million": 0,
+    "cost_cache_write_per_million": null,
+    "cost_cache_hit_per_million": null,
+    "cost_usd": 0.0
+  }
+}

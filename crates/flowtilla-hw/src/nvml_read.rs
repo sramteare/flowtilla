@@ -60,29 +60,39 @@ pub(crate) fn read_card(device: &nvml_wrapper::Device<'_>) -> crate::card_stats:
 }
 
 /// The `Hardware::card_stats` body for NVML: [`crate::card_stats::KeptCards::sample`]
-/// over [`read_card`], each listed index opened through the crate's own NVML
-/// handle ([`crate::nvml::Nvml::lib`]) and read alone. The card list is kept
-/// between samples in the `Nvml`'s [`crate::card_stats::KeptCards`], as Basalt
-/// keeps `self.gpus` from `Telemetry.__init__` and samples only it (basalt @
-/// 0db0a4faa serve/util/telemetry.py 279, 324-331): the first call builds the
-/// list with [`crate::card_stats::card_list`], dropping a card whose handle
-/// cannot be opened, and every later call reads the kept cards with
-/// [`crate::card_stats::sample_cards`], so a card that opened at the build and
-/// fails now keeps its index with every figure `None`.
+/// over [`read_card`]. The crate's `Nvml` hardware type - this reader's only
+/// caller - hands over its NVML handle and its kept-cards state, so this module
+/// names no type of the `nvml` module (plain text on purpose: naming it here
+/// would make `nvml` and `nvml_read` reference each other). The build of the
+/// first call identifies each listed index by the card's NVML UUID
+/// (`device_by_index` then `uuid`) and drops a card whose device will not
+/// identify; every sample then reads the kept UUIDs with `device_by_uuid`, so
+/// the index is never used to look a card up again and a device NVML renumbered
+/// after a GPU was lost cannot take a dead card's place. The kept pairs live in
+/// the [`crate::card_stats::KeptCards`], as Basalt keeps `self.gpus` from
+/// `Telemetry.__init__` and samples only it (basalt @ 0db0a4faa
+/// serve/util/telemetry.py 279, 324-331): a kept card that cannot be read now
+/// keeps its index with every figure `None`.
 ///
 /// This reader cannot fail: no index list makes it fail, because Basalt's
 /// sampler catches every reading failure per card and keeps the card, and its
 /// card list drops a card whose handle will not open (telemetry.py 74-88,
-/// 206-208, 279, 329-331), which is what [`crate::card_stats::card_list`] and
-/// [`read_card`] do here. The `Result` is `Hardware::card_stats`'s own, and
-/// [`crate::nvml::Nvml`]'s hook wraps this answer in `Ok`, as its `card_static`
-/// hook wraps [`read_nvml_static`]'s.
+/// 206-208, 279, 329-331), which is what [`crate::card_stats::KeptCards::sample`]
+/// and [`read_card`] do here. The `Result` is `Hardware::card_stats`'s own, and
+/// the `Nvml` hardware type's hook wraps this answer in `Ok`, as its
+/// `card_static` hook wraps [`read_nvml_static`]'s.
 #[cfg(feature = "nvml")]
 #[must_use]
-pub fn read_nvml(nvml: &crate::nvml::Nvml, indices: &[u32]) -> Vec<crate::card_stats::CardStats> {
-    nvml.kept().sample(indices, |index| {
-        nvml.lib().device_by_index(index).ok().map(|device| read_card(&device))
-    })
+pub fn read_nvml(
+    lib: &nvml_wrapper::Nvml,
+    kept: &crate::card_stats::KeptCards,
+    indices: &[u32],
+) -> Vec<crate::card_stats::CardStats> {
+    kept.sample(
+        indices,
+        |index| lib.device_by_index(index).ok().and_then(|device| device.uuid().ok()),
+        |uuid| lib.device_by_uuid(uuid).ok().map(|device| read_card(&device)),
+    )
 }
 
 /// The static block for NVML, read once (basalt @ 0db0a4faa
@@ -98,7 +108,7 @@ pub fn read_nvml(nvml: &crate::nvml::Nvml, indices: &[u32]) -> Vec<crate::card_s
 /// signature: the handle stays inside the crate.
 #[cfg(feature = "nvml")]
 #[must_use]
-pub fn read_nvml_static(nvml: &crate::nvml::Nvml, indices: &[u32]) -> crate::card_stats::StaticInfo {
+pub fn read_nvml_static(lib: &nvml_wrapper::Nvml, indices: &[u32]) -> crate::card_stats::StaticInfo {
     // The indices deduped keeping the first occurrence, an empty list meaning
     // [0] (telemetry.py 279), as [`crate::card_stats::card_list`] does - the
     // one dedupe function.
@@ -108,7 +118,7 @@ pub fn read_nvml_static(nvml: &crate::nvml::Nvml, indices: &[u32]) -> crate::car
     // 95-104, 131-139, 288-290).
     let mut gpus = Vec::new();
     for index in order {
-        let Ok(device) = nvml.lib().device_by_index(index) else {
+        let Ok(device) = lib.device_by_index(index) else {
             continue;
         };
         gpus.push(crate::card_stats::GpuStatic {
@@ -125,12 +135,12 @@ pub fn read_nvml_static(nvml: &crate::nvml::Nvml, indices: &[u32]) -> crate::car
     let driver = if gpus.is_empty() {
         None
     } else {
-        nvml.lib().sys_driver_version().ok()
+        lib.sys_driver_version().ok()
     };
     let cuda = if gpus.is_empty() {
         None
     } else {
-        nvml.lib().sys_cuda_driver_version().ok().map(|version| {
+        lib.sys_cuda_driver_version().ok().map(|version| {
             format!(
                 "{}.{}",
                 nvml_wrapper::cuda_driver_version_major(version),
