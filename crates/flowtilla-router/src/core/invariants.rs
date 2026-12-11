@@ -49,6 +49,13 @@ pub enum Violation {
         /// The turn.
         turn: TurnId,
     },
+    /// A turn that is not `Running` still carries a live entry (TG1b-2): the
+    /// turn's own end (`on_leave`) takes it in the same step it frees the slot,
+    /// so a stale entry would hold a slot no request runs in.
+    LiveOnTurnNotRunning {
+        /// The turn.
+        turn: TurnId,
+    },
     /// I2: a hold's state and its place in `residents` disagree.
     ///
     /// Python: `check_invariants` item 2.
@@ -525,6 +532,9 @@ fn check_ops(core: &Core) -> Result<(), Violation> {
 /// The Rust-only turn and pid rules.
 fn check_turns_and_pids(core: &Core) -> Result<(), Violation> {
     for (turn_id, turn) in &core.turns {
+        if turn.live.is_some() && !matches!(turn.state, TurnState::Running { .. }) {
+            return Err(Violation::LiveOnTurnNotRunning { turn: *turn_id });
+        }
         if let TurnState::Running { replica, generation } = &turn.state {
             let state = core.replicas.get(replica).map(|r| &r.state);
             if !matches!(state, Some(ReplicaState::Resident { .. })) {

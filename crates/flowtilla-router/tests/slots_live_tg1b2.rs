@@ -16,10 +16,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use flowtilla_router::api::RequestSummary;
+use flowtilla_router::core::invariants::Violation;
 use flowtilla_router::core::state::{Config, Core, Model, Placement, Replica};
 use flowtilla_router::core::types::{
     Effect, Event, Generation, LiveTurn, ModelId, Need, ReplicaId, ReplicaState, Reply, SlotTarget, Turn, TurnId,
-    TurnKind, TurnStart, TurnState, Views,
+    TurnKind, TurnLive, TurnStart, TurnState, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -611,5 +612,51 @@ fn t11_slots_are_per_replica() {
         row_of(&rows, replicas[1]).live.len(),
         1,
         "T11: the second replica lists only its own turn"
+    );
+}
+
+/// T12: a turn's live entry only lives while the turn runs (TG1b-2): the turn's
+/// own end (`schedule::on_leave`) takes the entry in the same step it frees the
+/// slot, so a turn that is not `Running` and carries one is the stale entry the
+/// invariant names - a slot no request runs in.
+///
+/// The property: a `Left` turn with a live entry fails the check with
+/// [`Violation::LiveOnTurnNotRunning`], and with the entry taken the check is
+/// content.
+#[test]
+fn the_live_entry_lives_only_while_the_turn_runs() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, generation) = resident(&mut driver);
+    let [_running] = granted(&mut driver, model, replica, generation);
+    let turn = driver.core_mut().next_turn();
+    driver.core_mut().turns.insert(
+        turn,
+        Turn {
+            model,
+            kind: TurnKind::Request,
+            holds: false,
+            own_generation: false,
+            state: TurnState::Left,
+            error: None,
+            session: None,
+            prefix: String::new(),
+            live: Some(TurnLive {
+                start: start_of(100.0, None, 4),
+                slot: Some(0),
+            }),
+        },
+    );
+    assert_eq!(
+        flowtilla_router::core::invariants::check(driver.core()),
+        Err(Violation::LiveOnTurnNotRunning { turn }),
+        "T12: a turn that is not Running carries no live entry"
+    );
+    if let Some(entry) = driver.core_mut().turns.get_mut(&turn) {
+        entry.live = None;
+    }
+    assert_eq!(
+        flowtilla_router::core::invariants::check(driver.core()),
+        Ok(()),
+        "T12: with the live entry gone the check is content"
     );
 }

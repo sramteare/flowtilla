@@ -903,6 +903,15 @@ fn fallback_rows(count: usize) -> Vec<SlotRow> {
 /// have not started yet - are busy WITHOUT a turn, the lowest indices still
 /// free. Every other row is idle and carries none.
 ///
+/// `rust_differs`: Python's `slot_table` no-owner branch (basalt @ 0db0a4faa
+/// `serve/service.py` 1118-1123) builds `taken` from the RUNNING requests only,
+/// so when every slot is held by live requests and `active` is less than the
+/// live count, it can give a running request whose slot is `None` an index a
+/// WAITING request holds - and it STORES that (`st["slot"]` is mutated), which
+/// later becomes that request's record slot (2326). Rust gives that request the
+/// same row for the answer only and does not store it; the record keeps the
+/// router's sticky slot.
+///
 /// A client that disconnects does not free its row: the turn stays live, and
 /// the row with it, until the engine releases the request - up to 5 s, the
 /// route's `RELEASE_WAIT` - and an engine error ends it at once. The row
