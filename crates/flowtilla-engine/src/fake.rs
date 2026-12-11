@@ -25,7 +25,8 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SlotRow, SpawnReport, Spawned,
+    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SlotRow, SlotTable,
+    SpawnReport, Spawned,
 };
 use crate::capabilities::Capabilities;
 use crate::fake_api::{FakeLog, FaultInjector, FaultOp, Gate, LogEvent, GATE_WAIT_S};
@@ -66,6 +67,8 @@ struct Config {
     count: FakeCount,
     /// The scripted answer of `Backend::slots` (TG1b-1 round 2, hook 2).
     slots_answer: FakeSlots,
+    /// The queue depth `Backend::slot_table` reports (TG1b-1 round 4).
+    queue_depth: Option<u32>,
 }
 
 /// What the fake's `Backend::slots` answers (TG1b-1 round 2, hook 2): the
@@ -208,6 +211,7 @@ impl FakeBackend {
                 reply: default_reply(model),
                 count: FakeCount::default(),
                 slots_answer: FakeSlots::Unsupported,
+                queue_depth: None,
             },
             log: None,
             faults: None,
@@ -810,6 +814,14 @@ impl Backend for FakeBackend {
         }
     }
 
+    /// The scripted slot table (TG1b-1 round 4): the rows `slots` answers,
+    /// with the builder's queue depth.
+    fn slot_table(&self) -> impl Future<Output = EngineResult<SlotTable>> + Send {
+        let queue_depth = self.cfg.queue_depth;
+        let rows = self.slots();
+        async move { rows.await.map(|rows| SlotTable { rows, queue_depth }) }
+    }
+
     /// Python: the worker's wait for its child: the fake's `exited` resolves
     /// as soon as the process is gone (died by itself, killed, or ended),
     /// once per process; a new start makes the next call wait again.
@@ -1201,6 +1213,15 @@ impl FakeBackendBuilder {
     #[must_use]
     pub fn slots_answer(mut self, answer: FakeSlots) -> Self {
         self.cfg.slots_answer = answer;
+        self
+    }
+
+    /// The queue depth `Backend::slot_table` reports beside the scripted
+    /// rows (TG1b-1 round 4). The default is `None`: an engine that reports
+    /// no queue depth.
+    #[must_use]
+    pub fn queue_depth(mut self, depth: Option<u32>) -> Self {
+        self.cfg.queue_depth = depth;
         self
     }
 
