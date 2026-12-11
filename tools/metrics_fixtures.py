@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 31 case files plus `accept.json` into
+tool writes 33 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 31 cases (NN in this order; each changes only what it is about from `base()`):
+The 33 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -295,6 +295,12 @@ The 31 cases (NN in this order; each changes only what it is about from `base()`
                            read replaces the best and a slower one does not; a decode faster
                            than the best with 255 output tokens (< BEST_MIN_OUT) does not
                            replace it. best: decode r_0007, prefill r_0006 at 5120.0
+  32 best-read-min-inclusive
+                           one read of exactly BEST_MIN_READ 4096 new tokens and no faster
+                           one: the prefill best IS that read (`>=` at service.py 1281)
+  33 best-read-cap-inclusive
+                           one read at exactly BEST_MAX_READ_TOK_S, 200000.0 tok/s: the
+                           prefill best IS that read (`<=` at service.py 1285)
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -1169,6 +1175,35 @@ def case_31():
     return inp
 
 
+def _one_read_case(fields):
+    """The base history plus one record r_0004 with the given read figures (cases 32 and 33)."""
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    recs = [_record(i) for i in (1, 2, 3)]
+    rec = _record(4)
+    rec.update(fields)
+    rec["hit_rate"] = round(rec["reused"] / rec["prompt_tokens"], 3)
+    recs.append(rec)
+    s["history"] = recs
+    s["accounting"]["requests_done"] = len(recs)
+    s["accounting"]["totals"] = _sum_totals(recs)
+    return inp
+
+
+def case_32():
+    # BEST_MIN_READ is inclusive (service.py 1281, `read >= BEST_MIN_READ`): r_0004 reads
+    # exactly 4096 new tokens (4224 - 128) in 1000 ms, 4096.0 tok/s, and no later read beats
+    # it, so the prefill best IS r_0004; a `>` would leave no prefill entry at all
+    return _one_read_case({"prompt_tokens": 4224, "reused": 128, "prompt_ms": 1000.0})
+
+
+def case_33():
+    # BEST_MAX_READ_TOK_S is inclusive (service.py 1285, `rate <= BEST_MAX_READ_TOK_S`):
+    # r_0004 reads 20000 new tokens in 100 ms, exactly 200000.0 tok/s, so the prefill best IS
+    # r_0004 at the cap; a `<` would leave no prefill entry at all
+    return _one_read_case({"prompt_tokens": 20000, "reused": 0, "prompt_ms": 100.0})
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -1303,6 +1338,8 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
                 f"{exp['metrics']['model-a']['best']} - the real _drop_stale_best cleared it")
     if nn == "31":
         return f"best={exp['metrics']['model-a']['best']} (the real _note_best over 8 records)"
+    if nn in ("32", "33"):
+        return f"prefill best={exp['metrics']['model-a']['best'].get('prefill')} (the boundary read)"
     return ""
 
 
@@ -1407,6 +1444,8 @@ CASES = [
     ("29", "nan-and-inf", case_29),
     ("30", "engine-restart-clears-best", case_30),
     ("31", "best-prefill-and-cap", case_31),
+    ("32", "best-read-min-inclusive", case_32),
+    ("33", "best-read-cap-inclusive", case_33),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -1427,7 +1466,7 @@ NOTES = {
 
 
 def build_files():
-    """Every output file as text: the 31 case files plus accept.json, in order."""
+    """Every output file as text: the 33 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
