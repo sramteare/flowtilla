@@ -1,0 +1,9 @@
+{
+  "since": 150,
+  "requests": 8,
+  "prompt": 1500,
+  "reused": 350,
+  "written": 60,
+  "prompt_ms": 16.0,
+  "decode_ms": 7.75
+}
