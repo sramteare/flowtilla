@@ -925,15 +925,21 @@ async fn start_generation(
     // shaper does; a room of 0 or below, or one that does not fit, is `None`
     // rather than `Some(0)`, which would read as no room.
     //
+    // The `Counted` arm of [`Events::next`] then settles the live figure exactly
+    // as Python's `PromptText.settle` does (`serve/prompt.py` 100-111, called at
+    // `serve/engine/process.py` 1432, shown by `serve/service.py` 1946-1965):
+    // the clip case - `clip = unset or fit_max_tokens` (`serve/service.py`
+    // 1502; `serve/handler.py` 1422, 1515) - fits the cap to the room the
+    // counted prompt leaves, and a cap the client set stands where the clip does
+    // not run, because Python refuses an over-long cap (its `overflow_error`)
+    // rather than lowering it. `fit_max_tokens` is a per-model server flag
+    // (`--fit-max-tokens`, `serve/server.py` 501 -> `serve/service.py` 210)
+    // Flowtilla cannot configure yet (a filed followup), so the facts carry
+    // Python's default, `false`.
+    //
     // `rust_differs`: with no engine facts the route cannot know the context, so
-    // the cap is `null`. Python's fit (`serve/service.py` 1623-1627) lowers the
-    // cap to the room left after the prompt, and so does this route once the
-    // engine counts the prompt: the `Counted` arm of [`Events::next`] settles the
-    // live figure from the engine's own cut and, for an unset cap, from the room
-    // `n_ctx - CTX_SLACK - prompt_tokens`. What still differs is what the route
-    // cannot see - `fit_max_tokens`, engine-side config, so a cap the client SET
-    // above the room on an engine that gives no cut is not lowered, and a later
-    // pass's lowering (`n_pass0 > 0`), which happens inside the engine's shaper.
+    // the cap is `null`; Python's fit (`serve/service.py` 1623-1627) always has
+    // the context to hand.
     //
     // `total = max(1, engine.batch)` (`serve/service.py` 1080).
     let facts = (shared.cfg.engine_facts)(model);
@@ -941,6 +947,11 @@ async fn start_generation(
     // before `total` takes the facts (`basalt @ 0db0a4faa serve/service.py`
     // 1499-1502).
     let n_ctx = facts.as_ref().filter(|facts| facts.n_ctx > 0).map(|facts| facts.n_ctx);
+    // TG1b-2: the model's `fit_max_tokens` - the clip case's other half
+    // (`clip = unset or fit_max_tokens`, `basalt @ 0db0a4faa serve/service.py`
+    // 1502) - read from the same facts before `total` takes them; `false` where
+    // no facts say (Python's default until Flowtilla can configure it).
+    let fit_max_tokens = facts.as_ref().is_some_and(|facts| facts.fit_max_tokens);
     let max_tokens = if gen_request.max_new > 0 {
         Some(gen_request.max_new)
     } else {
@@ -968,10 +979,12 @@ async fn start_generation(
     let mut guard = TurnGuard::new(&shared.handle, turn, replica, arrived, format.path());
     // TG1b-2: the cap the `Counted` event settles the live figure from, whether
     // the request left it unset (`max_new == 0`, the clip case - `basalt @
-    // 0db0a4faa serve/service.py` 1502, resolved by `prepare` at 1499-1502) and
-    // the context window that clip case is fitted against (1499-1502).
+    // 0db0a4faa serve/service.py` 1502, resolved by `prepare` at 1499-1502), the
+    // model's `fit_max_tokens` - the clip case's other half (1502), from the
+    // same facts, `false` where the facts say nothing - and the context window
+    // that clip case is fitted against (1499-1502).
     guard.cap = max_tokens;
-    guard.cap_unset = gen_request.max_new == 0;
+    guard.clip = gen_request.max_new == 0 || fit_max_tokens;
     guard.n_ctx = n_ctx;
     // A token-id prompt is counted by the client that sent it, so the engine
     // never reports a `Counted` for it ([`waits_for_count`]) - the route knows
@@ -1396,24 +1409,33 @@ impl Events<'_> {
                         // is not part of it - and the cap the request runs with is
                         // settled from it here.
                         guard.figures.prompt_tokens.store(*prompt_tokens, Ordering::Relaxed);
-                        // Python's first pass (`n_pass0 = 0`, `basalt @
-                        // 0db0a4faa serve/service.py` 1946-1965): an UNSET cap -
-                        // the clip case, `clip = unset or fit_max_tokens`
-                        // (1502) - is fitted to the room left after the counted
-                        // prompt. A request with no known cap keeps none.
+                        // Python's `PromptText.settle` (basalt @ 0db0a4faa
+                        // `serve/prompt.py` 100-111), which the batched glue calls
+                        // at `serve/engine/process.py` 1432 (solo engines settle
+                        // the same way) and `serve/service.py` 1946-1965 then
+                        // shows: the cap settles once the engine counted the
+                        // prompt exactly. `clip = unset or fit_max_tokens`
+                        // (`serve/service.py` 1502; `serve/handler.py` 1422,
+                        // 1515), so only the clip case - an unset cap, or one the
+                        // model's `fit_max_tokens` flag clips (`serve/server.py`
+                        // 501 -> `serve/service.py` 210) - is fitted to the room
+                        // `room = ctx - CTX_SLACK - n`. A cap the client SET where
+                        // the clip does not run keeps standing: a cap above the
+                        // room is the engine's overflow refusal
+                        // (`overflow_error`), not a lowering. A room below 1 is
+                        // Python's `room_error`, which refuses that request: the
+                        // settle never runs on it, and the cap stands.
                         //
-                        // `rust_differs`: `fit_max_tokens` is engine-side config
-                        // the route does not see, so a cap the client SET above
-                        // the room is not lowered here; and a later pass's
-                        // settling (`n_pass0 > 0`) happens inside the engine's
-                        // shaper, out of the route's sight.
+                        // Later passes never re-settle: Python sets `pt_settled`
+                        // once per request (`serve/service.py` 1900, 1946-1947),
+                        // and its `st` rewrite at 1973-1975 reads only the first
+                        // pass's `PromptText` - later passes run on a token list
+                        // (2258, `serve/prompt.py` 60-61).
                         let mut cap = guard.cap;
-                        if guard.cap_unset {
+                        if guard.clip {
                             if let Some(n_ctx) = guard.n_ctx {
-                                let room = i64::try_from(n_ctx)
-                                    .unwrap_or(i64::MAX)
-                                    .saturating_sub(CTX_SLACK)
-                                    .saturating_sub(i64::from(*prompt_tokens));
+                                let room =
+                                    i64::try_from(n_ctx).unwrap_or(i64::MAX) - CTX_SLACK - i64::from(*prompt_tokens);
                                 if room >= 1 {
                                     let room = u32::try_from(room).unwrap_or(u32::MAX);
                                     cap = Some(cap.map_or(room, |current| current.min(room)));
@@ -1510,12 +1532,17 @@ pub(super) struct TurnGuard {
     /// `Counted` event settles the live figure from it (`serve/service.py`
     /// 1946-1965), so the guard keeps the figure the start carried.
     cap: Option<u32>,
-    /// Whether the request's cap was UNSET: `max_new == 0`, the clip case
-    /// (`clip = unset or fit_max_tokens`, `basalt @ 0db0a4faa
-    /// serve/service.py` 1502) that `prepare` resolves before the run (1499-
-    /// 1502). Once the engine counts the prompt the room left after it fits the
-    /// cap, and only an unset one is fitted.
-    cap_unset: bool,
+    /// Whether the clip case runs: the request's cap was UNSET (`max_new == 0`)
+    /// or the model's `fit_max_tokens` (`crate::facts::Facts::fit_max_tokens`,
+    /// Python's per-model `--fit-max-tokens`, `basalt @ 0db0a4faa
+    /// serve/server.py` 501 -> `serve/service.py` 210) asks it - `clip = unset
+    /// or fit_max_tokens` (`basalt @ 0db0a4faa serve/service.py` 1502) that
+    /// `prepare` resolves before the run (1499-1502). Once the engine counts the
+    /// prompt the room left after it fits the cap, on the unset one and on the
+    /// `fit_max_tokens` one alike: `true` clips a cap the client SET to the room
+    /// too. `fit_max_tokens` is `false`, Python's default, until Flowtilla can
+    /// configure it (a filed followup), so the route clips only an unset cap.
+    clip: bool,
     /// The engine's context window when the facts know one (`> 0`), for that
     /// clip case's room - Python's `ctx - CTX_SLACK`
     /// (`basalt @ 0db0a4faa serve/service.py` 1499-1502); `None` where no facts
@@ -1546,7 +1573,7 @@ impl TurnGuard {
             prompt_len: None,
             delivered: 0,
             cap: None,
-            cap_unset: false,
+            clip: false,
             n_ctx: None,
             figures: Arc::default(),
         }
@@ -5318,6 +5345,29 @@ mod tests {
         );
     }
 
+    /// R3: the client set the cap and the model does not clip - `fit_max_tokens`
+    /// false, Python's default (`clip = unset or fit_max_tokens`, `basalt @
+    /// 0db0a4faa serve/service.py` 1502) - so the cap stands whatever the room
+    /// is: Python's non-clip rule, where a cap above the room is the engine's
+    /// overflow refusal (`overflow_error`), not a lowering.
+    ///
+    /// The property: `max_tokens` stays the 200 the request runs with, where the
+    /// room `4096 - CTX_SLACK - 3990` is 98.
+    #[tokio::test]
+    async fn r3_a_set_cap_without_clip_is_not_lowered() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(200);
+        guard.clip = false;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted(3990), "R3: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            200,
+            "R3: a set cap without the clip stays 200 over the room of 98"
+        );
+    }
+
     /// R4: the request left its cap unset - the clip case, `clip = unset or
     /// fit_max_tokens` (`basalt @ 0db0a4faa serve/service.py` 1502) - so once the
     /// engine counts the prompt the cap is fitted to the room the context leaves
@@ -5329,7 +5379,7 @@ mod tests {
     async fn r4_an_unset_cap_is_fitted_to_the_room_the_context_leaves() {
         let (mut guard, producer) = figures_rig();
         guard.cap = Some(4096 - 8);
-        guard.cap_unset = true;
+        guard.clip = true;
         guard.n_ctx = Some(4096);
         assert!(producer.counted(1000), "R4: the engine's Counted goes out");
         one_event(&mut guard).await;
@@ -5345,10 +5395,12 @@ mod tests {
         );
     }
 
-    /// R5: the client set the cap, and the count carries the prompt's count and
-    /// nothing else - so nothing lowers the cap, even though the counted prompt
-    /// leaves a room BELOW it (`rust_differs`: `fit_max_tokens` is engine-side
-    /// config the route does not see, and only an UNSET cap is fitted).
+    /// R5: the client set the cap and the model does not clip, and the count
+    /// carries the prompt's count and nothing else - so nothing lowers the cap,
+    /// even though the counted prompt leaves a room BELOW it: Python's non-clip
+    /// rule, `clip = unset or fit_max_tokens` (`basalt @ 0db0a4faa
+    /// serve/service.py` 1502) with `fit_max_tokens` false (its default), where
+    /// a cap above the room is the engine's overflow refusal, not a lowering.
     ///
     /// The property: `max_tokens` stays the 77 the request runs with, where the
     /// room `4096 - CTX_SLACK - 4050` is 38.
@@ -5356,7 +5408,7 @@ mod tests {
     async fn r5_a_set_cap_with_no_engine_cut_stays_what_it_was() {
         let (mut guard, producer) = figures_rig();
         guard.cap = Some(77);
-        guard.cap_unset = false;
+        guard.clip = false;
         guard.n_ctx = Some(4096);
         assert!(producer.counted(4050), "R5: the engine's Counted goes out");
         one_event(&mut guard).await;
@@ -5376,7 +5428,7 @@ mod tests {
     async fn r6_no_counted_leaves_the_prompt_figures_unknown() {
         let (mut guard, producer) = figures_rig();
         guard.cap = Some(77);
-        guard.cap_unset = false;
+        guard.clip = false;
         guard.n_ctx = Some(4096);
         producer
             .delta(&Delta {
@@ -5394,6 +5446,52 @@ mod tests {
             guard.figures.max_tokens.load(Ordering::Relaxed),
             TurnFigures::UNKNOWN,
             "R6: no Counted, so no settled cap"
+        );
+    }
+
+    /// R7: the model's facts ask `fit_max_tokens` (`--fit-max-tokens`,
+    /// `basalt @ 0db0a4faa serve/server.py` 501 -> `serve/service.py` 210), so
+    /// the clip case runs on a cap the client SET too
+    /// (`clip = unset or fit_max_tokens`, `serve/service.py` 1502): the cap
+    /// clips to the room `PromptText.settle` leaves (`serve/prompt.py` 100-111).
+    ///
+    /// The property: `max_tokens` settles at the room `4096 - CTX_SLACK - 3990`
+    /// = 98, under the 200 the request ran with.
+    #[tokio::test]
+    async fn r7_fit_max_tokens_clips_a_set_cap_to_the_room() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(200);
+        guard.clip = true;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted(3990), "R7: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            98,
+            "R7: 4096 - CTX_SLACK - 3990 is the room the clip fits the 200 to"
+        );
+    }
+
+    /// R8: the clip case where the counted prompt leaves a room below 1 -
+    /// Python's `room_error` (`serve/prompt.py` 100-111), which refuses that
+    /// request: the settle never runs on it, so nothing is lowered and the
+    /// start's cap stands.
+    ///
+    /// The property: with `n_ctx` 4096 and 4090 prompt tokens the room is -2,
+    /// and `max_tokens` stays the 4088 the start resolved (`n_ctx - CTX_SLACK`,
+    /// `serve/service.py` 1499-1502).
+    #[tokio::test]
+    async fn r8_a_room_below_one_leaves_the_cap() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(4096 - 8);
+        guard.clip = true;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted(4090), "R8: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            4096 - 8,
+            "R8: a room of -2 refuses the request in Python: the start's cap stands"
         );
     }
 }
