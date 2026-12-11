@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 30 case files plus `accept.json` into
+tool writes 31 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 30 cases (NN in this order; each changes only what it is about from `base()`):
+The 31 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -288,6 +288,13 @@ The 30 cases (NN in this order; each changes only what it is about from `base()`
                            _note_best), the engine's gen has advanced to 2 past _best_gen, and
                            metrics' best comes out {} through the real _drop_stale_best
                            (service.py 1269-1270)
+  31 best-prefill-and-cap
+                           the real _note_best's prefill branch and its cap (service.py
+                           1272-1286, 81-83): a read of exactly BEST_MIN_READ 4096 new tokens
+                           is kept, a read over BEST_MAX_READ_TOK_S is not a record, a faster
+                           read replaces the best and a slower one does not; a decode faster
+                           than the best with 255 output tokens (< BEST_MIN_OUT) does not
+                           replace it. best: decode r_0007, prefill r_0006 at 5120.0
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -1012,6 +1019,10 @@ def case_22():
         {"name": "model-a", "file": "model-a", "state": "ready", "model": "model-a"},
         {"name": "model-b", "file": "model-b", "state": "starting", "max_context": 32768},
     ]
+    # model-a's engine has no max_context yet, so model_entry's n_ctx falls back to known_ctx
+    # (service.py 120-121)
+    inp["services"][0]["engine"]["max_context"] = None
+    inp["services"][0]["engine"]["known_ctx"] = 16384
     return inp
 
 
@@ -1121,6 +1132,40 @@ def case_30():
     # since advanced to 2, and metrics' best comes out {} through the real _drop_stale_best.
     s["engine"]["gen"] = 2
     s["best_gen"] = 1
+    return inp
+
+
+def case_31():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    # _note_best's prefill branch and its cap (service.py 1272-1286; BEST_MIN_OUT 256,
+    # BEST_MIN_READ 4096, BEST_MAX_READ_TOK_S 200000 at service.py 81-83), noted oldest first
+    # after the base history:
+    #   r_0004 reads exactly 4096 new tokens (4224 - 128) in 1000 ms: 4096.0 tok/s, the first
+    #          prefill best (BEST_MIN_READ is inclusive)
+    #   r_0005 reads 16384 in 50 ms: 327680.0 tok/s, over the cap, so it is not a record
+    #   r_0006 reads 8192 in 1600 ms: 5120.0 tok/s, faster, so it replaces r_0004
+    #   r_0007 reads 6144 in 3000 ms: 2048.0 tok/s, slower, so r_0006 stays
+    #   r_0001 to r_0007 keep _record's decode figures (all >= 256 output tokens), so the
+    #          decode best is the fastest of them, r_0007 at 38.5 tok/s
+    #   r_0008 decodes at 99.0 tok/s, faster than r_0007, but has 255 output tokens
+    #          (< BEST_MIN_OUT), so the decode best stays r_0007
+    edits = {
+        4: {"prompt_tokens": 4224, "reused": 128, "prompt_ms": 1000.0},
+        5: {"prompt_tokens": 16384, "reused": 0, "prompt_ms": 50.0},
+        6: {"prompt_tokens": 8192, "reused": 0, "prompt_ms": 1600.0},
+        7: {"prompt_tokens": 6144, "reused": 0, "prompt_ms": 3000.0},
+        8: {"output_tokens": 255, "decode_tok_s": 99.0},
+    }
+    recs = [_record(i) for i in (1, 2, 3)]
+    for i, fields in edits.items():
+        rec = _record(i)
+        rec.update(fields)
+        rec["hit_rate"] = round(rec["reused"] / rec["prompt_tokens"], 3)
+        recs.append(rec)
+    s["history"] = recs
+    s["accounting"]["requests_done"] = len(recs)
+    s["accounting"]["totals"] = _sum_totals(recs)
     return inp
 
 
@@ -1256,6 +1301,8 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
         return (f"best before the restart: {stub.best} (the real _note_best over the history, under gen "
                 f"{stub._best_gen}); after the engine's gen advanced to {inp['services'][0]['engine']['gen']}: "
                 f"{exp['metrics']['model-a']['best']} - the real _drop_stale_best cleared it")
+    if nn == "31":
+        return f"best={exp['metrics']['model-a']['best']} (the real _note_best over 8 records)"
     return ""
 
 
@@ -1359,6 +1406,7 @@ CASES = [
     ("28", "spill-and-conversation", case_28),
     ("29", "nan-and-inf", case_29),
     ("30", "engine-restart-clears-best", case_30),
+    ("31", "best-prefill-and-cap", case_31),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -1379,7 +1427,7 @@ NOTES = {
 
 
 def build_files():
-    """Every output file as text: the 30 case files plus accept.json, in order."""
+    """Every output file as text: the 31 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
