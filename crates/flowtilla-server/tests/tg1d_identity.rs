@@ -1343,9 +1343,16 @@ fn an_unreadable_stat_is_an_error_not_an_ended_process() {
 /// The positive control (ds-tg1d-r9 MEDIUM): every round first sees the
 /// marked sleeper alive in our tree, then lets its parent exit through a go
 /// file. Even rounds wait until the sleeper is reparented to us before
-/// `end_tree` - so the reparent path is certainly exercised, and counted; odd
-/// rounds call `end_tree` at once, racing the parent's exit. No sleeper may
-/// survive any round, and at least one round must have run reparented.
+/// `end_tree`, so the reparent path is certainly exercised; odd rounds call
+/// `end_tree` at once, which mostly ends the sleeper while its parent is
+/// still ours and only sometimes meets the reparent mid-way. No sleeper may
+/// survive any round. The closing count restates the even rounds' own
+/// assert: it names the path the test exists for, it cannot fail alone.
+///
+/// Every round ends its tree through [`RoundEnd`] even when an assert fails
+/// first (review MEDIUM, TG1d r10), and the parent's wait for its go file is
+/// bounded (3000 tries of 10 ms, then `exit 3`), so a failed round leaves no
+/// bash forking `sleep` forever and no 60 s sleeper behind.
 #[test]
 fn end_tree_leaves_no_child_of_a_parent_that_exits_right_after_forking() {
     become_subreaper();
@@ -1354,10 +1361,11 @@ fn end_tree_leaves_no_child_of_a_parent_that_exits_right_after_forking() {
     for round in 0..50 {
         let mark = format!("tg1d-race-{}-{round}", own_pid());
         let go = dir.join(format!("go-{round}")).to_string_lossy().into_owned();
+        let round_end = RoundEnd;
         let mut parent = Command::new("bash")
             .args([
                 "-c",
-                "(exec -a \"$1\" sleep 60) & while [ ! -e \"$2\" ]; do sleep 0.01; done; exit 0",
+                "(exec -a \"$1\" sleep 60) & n=0; while [ ! -e \"$2\" ]; do n=$((n + 1)); [ \"$n\" -ge 3000 ] && exit 3; sleep 0.01; done; exit 0",
                 "bash",
                 &mark,
                 &go,
@@ -1383,7 +1391,7 @@ fn end_tree_leaves_no_child_of_a_parent_that_exits_right_after_forking() {
         if ppid_of(sleeper) == Some(own_pid()) {
             reparented_rounds += 1;
         }
-        end_tree(REAP_WAIT);
+        drop(round_end);
         let _ = parent.wait();
         let left = marked(&mark);
         assert!(left.is_empty(), "round {round}: the sleeper {left:?} outlived end_tree");
@@ -1392,6 +1400,17 @@ fn end_tree_leaves_no_child_of_a_parent_that_exits_right_after_forking() {
         reparented_rounds >= 1,
         "no round ran end_tree with the sleeper reparented to us: the path was never exercised"
     );
+}
+
+/// Ends this test's tree when dropped: at the end of a fork-race round, and
+/// on the unwind of an assert that failed before it (`end_tree` reports a
+/// leak by panicking, or by aborting while the test already panics).
+struct RoundEnd;
+
+impl Drop for RoundEnd {
+    fn drop(&mut self) {
+        end_tree(REAP_WAIT);
+    }
 }
 
 /// The one-test-per-process guard: outside nextest's process-per-test mode
