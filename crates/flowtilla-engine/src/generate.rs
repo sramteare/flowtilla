@@ -163,12 +163,20 @@ pub struct ChatMessage {
     pub tool_call_id: Option<String>,
     /// The tool's name (a tool turn).
     pub name: Option<String>,
+    /// The thinking an earlier assistant turn echoed back: Python's
+    /// `reasoning_content` message key (basalt @ 0db0a4faa serve/frontend.py
+    /// 690-695, 803-817; serve/api/responses.py 175-208). `None` = the key is
+    /// absent; `Some("")` is kept, because an Anthropic empty thinking block
+    /// sets it to "" in Python (frontend.py 816-817) and templates test
+    /// `reasoning_content is string`.
+    pub reasoning_content: Option<String>,
 }
 
 impl ChatMessage {
     /// A message with only its role and content: `role` and `content` have no
     /// honest default (a message without both is nothing), and the tool words
-    /// start empty - no calls made, no call answered, no tool named.
+    /// start empty - no calls made, no call answered, no tool named, and no
+    /// echoed thinking.
     #[must_use]
     pub const fn new(role: Role, content: Vec<ContentPart>) -> Self {
         Self {
@@ -177,6 +185,7 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            reasoning_content: None,
         }
     }
 }
@@ -1114,6 +1123,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            reasoning_content: None,
         };
         assert_eq!(built, literal);
         assert_eq!(built.role, Role::User);

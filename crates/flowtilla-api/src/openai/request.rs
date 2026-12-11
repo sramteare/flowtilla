@@ -779,6 +779,7 @@ fn messages_to_chat(fields: &Map<String, Value>) -> Result<(Vec<ChatMessage>, bo
                 None
             },
             name: message.get("name").and_then(Value::as_str).map(String::from),
+            reasoning_content: None,
         });
     }
     // `_order_chat_tool_results` (`serve/frontend.py` 631-657): a complete run
