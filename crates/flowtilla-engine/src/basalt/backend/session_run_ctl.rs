@@ -37,12 +37,10 @@ impl Task {
                 // control lines the request was not sent, and it must not create a core or
                 // write GEN/PROMPT to a dead door.
                 if self.ctl_closed {
-                    // TM9: the engine took this request - Python's `busy=True` is set before
-                    // `engine.generate` (serve/service.py 1852, 1925) and the not-sent raise
-                    // is inside it (process.py 2024) - so the `finally` (2282-2309) adds the
-                    // figures for this ending: the whole prompt (`last = {}`, no DONE),
-                    // nothing written. No core ran: no live count moved, only the figures.
-                    self.note_not_sent(&request);
+                    // TM9: no figures - Python restarts the engine in `ensure_loaded` or
+                    // clears `busy` on a failed restart (`basalt @ 0db0a4faa serve/service.py`
+                    // 1882-1884); the death-between race cannot be told apart here, and a
+                    // retry on the new session would count the prompt twice.
                     request.producer.error(EngineError::Died {
                         note: super::session_task::NOT_SENT.to_string(),
                     });
@@ -200,8 +198,9 @@ fn slot_rows(board: &crate::basalt::session::SlotBoard, slot_context: Option<i64
 
 /// The board's queue depth (`queue_depth`: the waiting requests plus the
 /// admission queue, P1941-1944) as the trait's count (TG1b-1): never negative -
-/// a negative board figure reads 0.
-fn depth_of(raw: i64) -> u32 {
+/// a negative board figure reads 0. Shared with `session_run_steps`, which mirrors
+/// the board into the metrics cell on every step.
+pub(super) fn depth_of(raw: i64) -> u32 {
     u32::try_from(raw.max(0)).unwrap_or(u32::MAX)
 }
 

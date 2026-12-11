@@ -16,6 +16,7 @@ use crate::generate::Delta;
 use super::owner_send;
 use super::session_map::{claimed, pass_spec_of, spec_of};
 use super::session_run::{Bound, Channel, Event, Live, RequestSide, Task};
+use super::session_run_ctl::depth_of;
 use super::session_run_live::PassTally;
 use super::session_task::SessionRequest;
 
@@ -124,6 +125,17 @@ impl Task {
             Some(words) => match pass_spec_of(&request, &words) {
                 Ok(spec) => spec,
                 Err(error) => {
+                    // TM9: the not-sent figures belong to THIS arm and not to the `spec_of`
+                    // arm above: a refusal from the sink's first-pass words is after the
+                    // turn - Python had set `busy` (`basalt @ 0db0a4faa serve/service.py`
+                    // 1852) and passed `ensure_loaded` (1868-1884) - so its `finally`
+                    // (2282-2309) adds them: the whole prompt (`last = {}`, no DONE),
+                    // nothing written. (`spec_of` refuses a message list before the turn:
+                    // no figures there. Today this arm is the safety net - `pass_spec_of`
+                    // refuses only a message list, which `spec_of` refuses first - so the
+                    // figures are unreachable, and a message list's own prompt length is 0
+                    // (no ids); no test can tell this arm's refusal from `spec_of`'s.)
+                    self.note_not_sent(&request);
                     producer.error(error);
                     producer.end();
                     return;
@@ -232,7 +244,7 @@ impl Task {
         // Every board change happens inside a core's step (the one `core.step` caller), so
         // the mirror is exact between steps, where `metrics()` reads.
         self.tm9.metrics.note_queue(
-            u32::try_from(self.board.queue_depth().max(0)).unwrap_or(u32::MAX),
+            depth_of(self.board.queue_depth()),
             u32::try_from(self.board.batch).unwrap_or(u32::MAX),
         );
     }
@@ -263,7 +275,9 @@ impl Task {
                         // TM9: the deltas the producer took are the request's written count -
                         // Python's `n` in the `finally` (service.py 2306) - and a delta the
                         // producer refuses (cancelled, left, too slow) was never written.
-                        req.delivered += u32::from(req.producer.delta(&delta).is_ok());
+                        req.delivered = req
+                            .delivered
+                            .saturating_add(u32::from(req.producer.delta(&delta).is_ok()));
                         // A sink stop is NOT a client cancel: raising the producer's cancel bit
                         // here would make `Producer::delta` (generate.rs 820) refuse the tail the
                         // `finish` releases at the end. The task remembers the stop and

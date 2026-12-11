@@ -38,7 +38,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::backend::SlotTable;
 use crate::basalt::session::Now;
 use crate::basalt::wire::Logprobs;
-use crate::generate::{Delta, FinishReason, GenRequest, Prompt, Producer};
+use crate::generate::{Delta, FinishReason, GenRequest, Producer, Prompt};
 use crate::outcome::EngineError;
 
 mod pass_words;

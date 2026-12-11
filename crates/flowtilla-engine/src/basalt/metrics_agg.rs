@@ -303,18 +303,25 @@ impl MetricsAgg {
     /// serve/service.py` 1078-1087), computed HERE at read time: `max(0, min(max(1,
     /// total), running - waiting))` - the started requests ([`Self::request_started`])
     /// minus the ones waiting for the engine or a free slot ([`Self::note_queue`],
-    /// `queue_depth`), capped at the slot count. Counting at placement alone would count
-    /// a request still waiting for admission (before `board.admission.arrive()`,
-    /// `batch_end.rs`) as processing, and nothing would cap the count at the slots.
+    /// `queue_depth`), capped at the slot count. The waiting count is subtracted ONLY for
+    /// a batched engine with a nonzero depth: Python S 1084 is `waiting = depth() if
+    /// total and depth else 0`, so a SOLO engine (total == 0) subtracts nothing - its board
+    /// depth is ignored. Counting at placement alone would count a request still waiting for
+    /// admission (before `board.admission.arrive()`, `batch_end.rs`) as processing, and
+    /// nothing would cap the count at the slots.
     #[must_use]
     pub fn snapshot(&self) -> Metrics {
         let started = self.processing.load(Ordering::SeqCst);
-        let queued = self.queued.load(Ordering::SeqCst);
-        let slots = self.slots.load(Ordering::SeqCst);
+        let depth = self.queued.load(Ordering::SeqCst);
+        let total = self.slots.load(Ordering::SeqCst);
+        // Python S 1084: `waiting = depth() if total and depth else 0` - a solo engine
+        // (total == 0) subtracts nothing; a batched engine with a nonzero depth subtracts it.
+        let waiting = if total > 0 && depth > 0 { depth } else { 0 };
         Metrics {
             prompt_tokens_total: self.prompt.load(Ordering::SeqCst),
             generated_tokens_total: self.generated.load(Ordering::SeqCst),
-            requests_processing: started.saturating_sub(queued).min(slots.max(1)),
+            // Python S 1078-1087: `active = max(0, min(max(1, total), running - waiting))`.
+            requests_processing: started.saturating_sub(waiting).min(total.max(1)),
             kv_used_frac: None,
         }
     }
@@ -486,4 +493,43 @@ pub(super) fn prompt_tokens_seen(prompt_tokens: u32, last: Option<&crate::basalt
     let reused = u32::try_from(last.reused.unwrap_or(0).max(0)).unwrap_or(u32::MAX);
     let read = u32::try_from(read.max(0)).unwrap_or(u32::MAX);
     prompt_tokens.min(reused.saturating_add(read))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MetricsAgg;
+
+    /// Item C (TM9 round 3b): a SOLO engine - `batch` 0, so Python's `total == 0` -
+    /// ignores the board's queue depth. `basalt @ 0db0a4faa serve/service.py` 1084 is
+    /// `waiting = depth() if total and depth else 0`: with `total == 0` the waiting count
+    /// is 0 and the depth is never subtracted, so a solo engine's `active` is its running
+    /// request capped at `max(1, total)` = 1. A read-time formula that subtracted the
+    /// depth unconditionally read a solo engine with one waiting request (started 1,
+    /// depth 1) as 0 instead of 1.
+    #[test]
+    fn a_solo_engine_ignores_the_queue_depth() {
+        let m = MetricsAgg::new();
+        m.request_started(); // one request running
+        m.note_queue(1, 0); // board depth 1, but a SOLO engine: slots (total) == 0
+        assert_eq!(
+            m.snapshot().requests_processing, 1,
+            "a solo engine subtracts nothing (service.py 1084 `waiting = depth() if total and depth else 0`): the depth is ignored, the running request is the count"
+        );
+    }
+
+    /// Round 3's P-sat guard: the live count's decrement clamps at zero - the backstop
+    /// under the ending's generation check for the one window the check cannot close
+    /// (the check passing and the respawn's `reset_for_spawn` landing before this
+    /// decrement): a late end on a fresh count reads 0, where a plain decrement panics
+    /// the debug build here instead of clamping.
+    #[test]
+    fn the_late_end_clamps_the_fresh_count_at_zero() {
+        let m = MetricsAgg::new();
+        m.request_ended();
+        assert_eq!(
+            m.snapshot().requests_processing,
+            0,
+            "the late end clamped at zero instead of wrapping the fresh count"
+        );
+    }
 }

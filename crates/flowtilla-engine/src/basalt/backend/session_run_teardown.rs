@@ -10,10 +10,11 @@ use std::sync::atomic::Ordering;
 
 use tokio::sync::mpsc;
 
+use crate::generate::GenRequest;
 use crate::outcome::EngineError;
 
 use super::session_run::{Bound, Task};
-use super::session_task::{not_sent_prompt_len, SessionJob, SessionRequest, NOT_SENT};
+use super::session_task::{not_sent_prompt_len, SessionJob, NOT_SENT};
 
 impl Task {
     /// The loop's exit over a closed engine (the `events` channel ended, or its request
@@ -21,25 +22,25 @@ impl Task {
     /// request channel and the solo queue, all with the not-sent `Died`.
     pub(super) fn abandon(&mut self, requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
         self.end_queued();
-        self.drain_requests(requests);
+        Self::drain_requests(requests);
     }
 
-    /// TM9: the figures a NOT-SENT refusal adds - the request the engine took and
-    /// refused before a core ran. Python's `busy=True` is set BEFORE `engine.generate`
-    /// (`basalt @ 0db0a4faa serve/service.py` 1852, the generate at 1925), so the
-    /// `finally` (2282-2309) adds them for this ending too: the whole prompt
+    /// TM9: the figures a NOT-SENT ending adds - a request the engine took and refused
+    /// before a core ran. They belong ONLY where Python had already set `busy`
+    /// (`basalt @ 0db0a4faa serve/service.py` 1852) AND passed `ensure_loaded` (1868-1884):
+    /// there the `finally` (2282-2309) adds them for this ending too - the whole prompt
     /// (`prompt_tokens_seen(len(ids), last)` over `last = {}` - no DONE arrived,
     /// 2286-2288) and nothing written. No core ran, so no live count moved: only the
     /// figures. The generation guard is the one `note_ending` runs (Python's
     /// `if self.proc is proc`, process.py 525): an ending that lands after a respawn
     /// adds nothing to the new process's figures.
-    pub(super) fn note_not_sent(&self, request: &SessionRequest) {
+    pub(super) fn note_not_sent(&self, request: &GenRequest) {
         if self.tm9.generation.load(Ordering::SeqCst) != self.generation {
             return;
         }
         self.tm9
             .metrics
-            .note_figures(u64::from(not_sent_prompt_len(&request.request)), 0);
+            .note_figures(u64::from(not_sent_prompt_len(request)), 0);
     }
 
     /// The queued solo requests and any live core left at the loop's exit get the not-sent
@@ -51,11 +52,11 @@ impl Task {
             self.end_core(id);
         }
         while let Some(request) = self.solo_q.pop_front() {
-            // TM9: the queued request was taken by the engine and never sent - its figures
-            // land before its terminal (busy was set before `engine.generate`, service.py
-            // 1852; the not-sent raise is inside generate, process.py 2024 /
-            // `_take_control`'s, P1355-1357).
-            self.note_not_sent(&request);
+            // TM9: no figures - Python's fifo waiter (`basalt @ 0db0a4faa
+            // serve/service.py` 1826) has no `busy` yet (1852 comes after it), so the
+            // `finally` (2282-2309) has nothing to add; a failed restart clears busy
+            // (1882-1884). `rust_differs`: Python serves this request after a restart -
+            // this port ends the task and refuses it with the not-sent `Died`.
             request.producer.error(EngineError::Died {
                 note: NOT_SENT.to_string(),
             });
@@ -65,15 +66,19 @@ impl Task {
 
     /// Close and drain the request channel: a `SessionJob::Request` that was submitted but
     /// never reached a core was not sent (P2020,2024); the slot-table reads and control commands
-    /// answer their own receivers and are dropped with the task.
-    pub(super) fn drain_requests(&mut self, requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
+    /// answer their own receivers and are dropped with the task. An associated function: the
+    /// drain ends the buffered requests and adds NOTHING to the task's figures - the request
+    /// never reached the task, Python's fifo waiter (`basalt @ 0db0a4faa serve/service.py`
+    /// 1826) has no `busy` yet (1852 comes after it; a failed restart clears busy,
+    /// 1882-1884), so the `finally` (2282-2309) has nothing to add.
+    pub(super) fn drain_requests(requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
         requests.close();
         while let Ok(job) = requests.try_recv() {
             if let SessionJob::Request(request) = job {
-                // TM9: the buffered request was taken by the engine and never sent - its
-                // figures land before its terminal (busy was set before `engine.generate`,
-                // service.py 1852; the not-sent raise is inside generate, process.py 2024).
-                self.note_not_sent(&request);
+                // TM9: no figures - the request never reached the task: Python's fifo
+                // waiter (`basalt @ 0db0a4faa serve/service.py` 1826) has no `busy` yet
+                // (1852 comes after it; a failed restart clears busy, 1882-1884), so the
+                // `finally` (2282-2309) has nothing to add.
                 request.producer.error(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 });

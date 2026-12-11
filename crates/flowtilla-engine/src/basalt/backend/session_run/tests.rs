@@ -1,12 +1,14 @@
-//! Unit tests for the [`Task`]'s NOT-SENT figures (TM9 round 3, item 3): the requests the
-//! engine took but never sent - refused over closed control lines ([`Task::ctl_job`]) or
-//! drained at the task's exit ([`Task::drain_requests`]) - add their figures exactly once
-//! (Python's `finally`, `basalt @ 0db0a4faa serve/service.py` 2282-2309: `busy=True` was
-//! set before `engine.generate`, 1852, so `prompt += prompt_tokens_seen(len(ids), {})` over
-//! an empty `last` and `written += 0`). The queued-solo-request site
+//! Unit tests for the requests the engine took but never sent (TM9 round 3, item 3, as
+//! corrected): the not-sent figures belong ONLY where Python had already set `busy`
+//! (`basalt @ 0db0a4faa serve/service.py` 1852) AND passed `ensure_loaded` (1868-1884). The
+//! two task-exit windows here - a request refused over closed control lines
+//! ([`Task::ctl_job`]'s `ctl_closed` arm) and one drained at the exit
+//! ([`Task::drain_requests`]) - had NOT passed those points: a request over closed lines is
+//! one Python would restart the engine for in `ensure_loaded` (or clear `busy` on a failed
+//! restart, 1882-1884), and a drained request never reached the task at all. Neither adds
+//! figures; both still end the request with the not-sent `Died`. The queued-solo site
 //! ([`Task::end_queued`](super::session_run_teardown)) is covered end to end by
-//! `basalt_tm9_not_sent_request_adds_its_figures` in `tests/basalt_tm9.rs`; these two sites
-//! are the task's exit windows, which a stub engine cannot reach deterministically.
+//! `basalt_tm9_queued_request_of_a_dead_engine_adds_no_figures` in `tests/basalt_tm9.rs`.
 
 use super::*;
 
@@ -56,11 +58,14 @@ fn cell_of_generation() -> Tm9Cell {
     tm9
 }
 
-/// The refusal over closed control lines ([`Task::ctl_job`]'s `ctl_closed` arm) adds the
-/// not-sent figures: the whole prompt (`last = {}`, no DONE - service.py 2286-2288,
-/// 2304-2305), nothing written, and no live count moved (no core ran).
+/// The refusal over closed control lines ([`Task::ctl_job`]'s `ctl_closed` arm) adds NO
+/// figures: Python restarts the engine in `ensure_loaded` before the request is sent, or
+/// clears `busy` on a failed restart (`basalt @ 0db0a4faa serve/service.py` 1882-1884), so
+/// the `finally` (2282-2309) never runs for this ending here; the death-between race cannot
+/// be told apart at this site, and a retry on the new session would count the prompt twice.
+/// The request still ends with the not-sent `Died`, and no live count moved (no core ran).
 #[tokio::test]
-async fn the_not_sent_refusal_over_closed_lines_adds_its_figures() {
+async fn the_not_sent_refusal_over_closed_lines_adds_no_figures() {
     let tm9 = cell_of_generation();
     let mut task = task_of(&tm9);
     task.ctl_closed = true;
@@ -80,8 +85,8 @@ async fn the_not_sent_refusal_over_closed_lines_adds_its_figures() {
     );
     let metrics = tm9.metrics.snapshot();
     assert_eq!(
-        metrics.prompt_tokens_total, 3,
-        "the whole prompt of a request never sent (service.py 2304-2305 over an empty last)"
+        metrics.prompt_tokens_total, 0,
+        "the refusal adds no prompt figure: Python restarts the engine here (service.py 1882-1884) or clears busy, and a retry on the new session would count twice"
     );
     assert_eq!(metrics.generated_tokens_total, 0, "nothing was written");
     assert_eq!(
@@ -90,13 +95,13 @@ async fn the_not_sent_refusal_over_closed_lines_adds_its_figures() {
     );
 }
 
-/// The request drained at the task's exit ([`Task::drain_requests`]) adds the not-sent
-/// figures: submitted but never reached a core - the same `finally` figures (service.py
-/// 2282-2309).
+/// The request drained at the task's exit ([`Task::drain_requests`]) adds NO figures: it
+/// never reached the task, so Python never set `busy` for it
+/// (`basalt @ 0db0a4faa serve/service.py` 1852 comes after the 1826 fifo acquire), and its
+/// `finally` (2282-2309) has nothing to add. It still ends with the not-sent `Died`.
 #[tokio::test]
-async fn the_drained_request_of_an_ended_task_adds_its_figures() {
+async fn the_drained_request_of_an_ended_task_adds_no_figures() {
     let tm9 = cell_of_generation();
-    let mut task = task_of(&tm9);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (mut stream, producer) = channel();
     let request = SessionRequest {
@@ -106,9 +111,10 @@ async fn the_drained_request_of_an_ended_task_adds_its_figures() {
         },
         producer,
     };
-    tx.send(SessionJob::Request(Box::new(request)))
-        .expect("the receiver is live until the drain");
-    task.drain_requests(&mut rx);
+    // The receiver `rx` is alive until `drain_requests` takes it, so the send
+    // cannot fail; the assertions below catch a lost request.
+    let _ = tx.send(SessionJob::Request(Box::new(request)));
+    Task::drain_requests(&mut rx);
     let end = stream.next().await;
     assert!(
         matches!(end, Some(GenEvent::Error(_))),
@@ -116,8 +122,8 @@ async fn the_drained_request_of_an_ended_task_adds_its_figures() {
     );
     let metrics = tm9.metrics.snapshot();
     assert_eq!(
-        metrics.prompt_tokens_total, 1,
-        "the whole prompt of a request never sent"
+        metrics.prompt_tokens_total, 0,
+        "the drained request was never taken: busy was never set (service.py 1852 after the 1826 acquire), so no figure lands"
     );
     assert_eq!(metrics.generated_tokens_total, 0, "nothing was written");
     assert_eq!(

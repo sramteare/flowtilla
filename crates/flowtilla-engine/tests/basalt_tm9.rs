@@ -368,10 +368,7 @@ impl Bounded {
             .spawn_session_with(lines, &ready, REPLICA, plain_sinks(), bounds)
             .unwrap_or_else(|| panic!("the task attaches to the running process"));
         assert_eq!(handle.generation(), 1, "the task owns generation 1");
-        Self {
-            backend,
-            _guard: guard,
-        }
+        Self { backend, _guard: guard }
     }
 
     /// Hand a tokens-prompt request to the engine and take its stream.
@@ -842,7 +839,10 @@ async fn basalt_tm9_ending_stall_adds_its_figures() {
         metrics.generated_tokens_total, 1,
         "the stall ending added the one token the loop wrote (service.py 2306's n)"
     );
-    assert_eq!(metrics.requests_processing, 0, "the stalled request is no longer running");
+    assert_eq!(
+        metrics.requests_processing, 0,
+        "the stalled request is no longer running"
+    );
     served.unload().await;
 }
 
@@ -855,7 +855,12 @@ async fn basalt_tm9_ending_stall_adds_its_figures() {
 /// `prompt_tokens_seen` returns it unclamped) and 0 written.
 #[tokio::test]
 async fn basalt_tm9_ending_done_error_adds_its_figures() {
-    let served = Served::fake("ending_done_error", stub_bin("doneerr_engine.sh"), Vec::new(), plain_sinks());
+    let served = Served::fake(
+        "ending_done_error",
+        stub_bin("doneerr_engine.sh"),
+        Vec::new(),
+        plain_sinks(),
+    );
     let _guard = served.start(1).await;
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
     let terminal = terminal_of(&mut stream).await;
@@ -872,7 +877,10 @@ async fn basalt_tm9_ending_done_error_adds_its_figures() {
         metrics.generated_tokens_total, 0,
         "the engine-error DONE added nothing written (no token preceded it)"
     );
-    assert_eq!(metrics.requests_processing, 0, "the errored request is no longer running");
+    assert_eq!(
+        metrics.requests_processing, 0,
+        "the errored request is no longer running"
+    );
     served.unload().await;
 }
 
@@ -1676,34 +1684,41 @@ async fn basalt_tm9_multipass_ending_reads_the_first_pass_reused() {
     served.unload().await;
 }
 
-/// The request the engine took but never sent adds its figures (TM9 item 3): Python's
-/// `busy=True` is set BEFORE `engine.generate` (`basalt @ 0db0a4faa serve/service.py`
-/// 1852, the generate at 1925), so its `finally` (2282-2309) adds the figures for
-/// EVERY ending of a taken request - including the not-sent `EngineDied` that
-/// generate's own `alive()` check raises (process.py 2024): the whole prompt
-/// (`last = {}`, no DONE arrived) and nothing written. B queued behind A on the solo
-/// control line when the engine died: it was never sent, and `end_queued` ends it with
-/// the not-sent `Died` - the figures land exactly once, before its terminal.
+/// The queued request of a dead engine adds NO figures (TM9 item 3, as corrected): the
+/// not-sent figures belong ONLY where Python had already set `busy`
+/// (`basalt @ 0db0a4faa serve/service.py` 1852) AND passed `ensure_loaded` (1868-1884). B
+/// queued behind A on the solo control line when the engine died, but Python's fifo waiter
+/// (1826) had not set `busy` for it yet - its `finally` (2282-2309) has nothing to add.
+/// `rust_differs`: Python serves such a request after a restart (`ensure_loaded` restarts
+/// the dead engine inline); this port ends the task and refuses the queued request with the
+/// not-sent `Died` instead. A - the request in flight - still ends through its death, adding
+/// its own figures (the whole prompt over an empty `last`, its one written token).
 #[tokio::test]
-async fn basalt_tm9_not_sent_request_adds_its_figures() {
+async fn basalt_tm9_queued_request_of_a_dead_engine_adds_no_figures() {
     let served = Served::fake("notsent", stub_bin("notsent_engine.sh"), Vec::new(), plain_sinks());
     let _guard = served.start(1).await;
     // A: the request in flight - one token, then the engine dies 0.6 s later.
     let mut a = served.generate(vec![97, 98, 99], 5, 1).await;
     let first = bounded!(a.next());
-    assert!(matches!(first, Some(GenEvent::Delta(_))), "A decoded its token: {first:?}");
+    assert!(
+        matches!(first, Some(GenEvent::Delta(_))),
+        "A decoded its token: {first:?}"
+    );
     // B: queued behind A (the solo line is A's) - the engine dies while B waits.
     let mut b = served.generate(vec![113], 300, 1).await;
     // A's death terminal: A's core saw the EOF and ended, its figures already in.
     let a_end = bounded!(a.next());
-    assert!(matches!(a_end, Some(GenEvent::Error(_))), "A ended with the engine's death: {a_end:?}");
-    // B's terminal: the not-sent Died of end_queued - its figures land before it.
+    assert!(
+        matches!(a_end, Some(GenEvent::Error(_))),
+        "A ended with the engine's death: {a_end:?}"
+    );
+    // B's terminal: the not-sent Died of end_queued - but NO figures land for it.
     let b_end = bounded!(b.next());
     assert!(matches!(b_end, Some(GenEvent::Error(_))), "B was never sent: {b_end:?}");
     let metrics = settled_metrics(&served).await;
     assert_eq!(
-        metrics.prompt_tokens_total, 4,
-        "A's prompt (3, the death ending) + B's whole prompt (1, the not-sent ending: service.py 2304-2305's prompt_tokens_seen over an empty last)"
+        metrics.prompt_tokens_total, 3,
+        "A's prompt (3, the death ending) alone: B was still at Python's fifo waiter (service.py 1826), before busy (1852), so its ending adds nothing"
     );
     assert_eq!(
         metrics.generated_tokens_total, 1,

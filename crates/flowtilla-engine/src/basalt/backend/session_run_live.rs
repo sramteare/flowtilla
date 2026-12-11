@@ -231,6 +231,26 @@ impl RequestSide {
     }
 }
 
+/// The backstop (TM9 round 3 item 6): every start has an end. A request side dropped while
+/// its ending is unrecorded would leak the request's figures and its place in the live
+/// count - the `debug_assert` fails the tests (and every debug build) at the offending
+/// drop; a release build pays nothing. The test
+/// `a_request_side_dropped_without_its_ending_fails_the_backstop` (below) IS the drop that
+/// skips the ending.
+impl Drop for RequestSide {
+    fn drop(&mut self) {
+        // Silent while the thread is already unwinding: a second panic inside a
+        // destructor aborts the process (SIGABRT) and would mask the first failure -
+        // the P20 plant run showed exactly that (the admission test asserted first,
+        // then this assert, then the abort). The backstop is for the clean run: a
+        // live request dropped without its ending recorded fails the test right there.
+        debug_assert!(
+            self.ending || std::thread::panicking(),
+            "a live request was dropped without its ending recorded"
+        );
+    }
+}
+
 /// The silence bound a live request runs under ([`SilenceBounds`](super::session_task::SilenceBounds),
 /// R3b concern 3): the deadline lives in the variant, and
 /// [`Task::wake`](Task::wake) sleeps to it like to a core's own deadline.
@@ -305,8 +325,10 @@ impl PassTally {
         }
     }
 
-    /// Whether `reused0` replaces the last DONE's figures (S2291 `if reused0 is not None and
-    /// last.get("reused") is not None`).
+    /// Whether `reused0` replaces the figures of the LAST NOTED pass - the Done event's own
+    /// `cached`/`prompt_ms` (S2291-2294): both callers run only where that pass's DONE ended
+    /// the request, so there it IS the final line. The ENDING's replacement reads the final
+    /// line's own `reused` instead ([`effective_last`](Self::effective_last)).
     fn replaced(&self) -> bool {
         self.reused0.is_some() && self.last_reused.is_some()
     }
@@ -315,13 +337,16 @@ impl PassTally {
     /// `basalt @ 0db0a4faa serve/service.py` 2291-2292): the request's last DONE as
     /// the engine wrote it, with `reused` REPLACED by `reused0` - the first pass's
     /// value, clamped by the prompt's length (S2138-2140) - when the replacement
-    /// holds. `prompt_tokens_seen`' cancel clamp and the totals' `reused` both read
+    /// holds: S2291's guard reads THIS line's own `reused`, not the last noted pass's,
+    /// because the final DONE of an error ending never reaches `note` (the engine-error
+    /// arm of `session_run_passes`) and the tally's `last_reused` would be stale.
+    /// `prompt_tokens_seen`' cancel clamp and the totals' `reused` both read
     /// the replaced figure, so a multi-pass request's prompt figure is the
     /// reference's for the same script. `prompt_ms`' replacement (S2293-2294)
     /// touches no figure the counters read, so it is not ported here.
     pub(super) fn effective_last(&self, last: Option<&crate::basalt::wire::Last>) -> Option<crate::basalt::wire::Last> {
         let mut last = last.cloned()?;
-        if self.replaced() {
+        if self.reused0.is_some() && last.reused.is_some() {
             if let Some(reused0) = self.reused0 {
                 last.reused = Some(i64::from(reused0));
             }
@@ -372,8 +397,10 @@ fn counted(mut usage: Usage, completion_tokens: Option<u32>) -> Usage {
 
 #[cfg(test)]
 mod tests {
-    use super::PassTally;
-    use crate::generate::{Timings, Usage};
+    use super::{Bound, PassTally, RequestSide};
+    use crate::basalt::backend::session_task::ByteSink;
+    use crate::basalt::metrics_agg::new_cell;
+    use crate::generate::{channel, GenRequest, Timings, Usage};
 
     fn usage(prompt: u32, completion: u32, cached: u32) -> Usage {
         Usage {
@@ -492,5 +519,74 @@ mod tests {
         );
         assert_eq!(none.usage_at(0), usage(3, 8, 0), "nothing was ever reported");
         assert_eq!(none.timings().prompt_ms, 0.0);
+    }
+
+    /// Round 3 item 7 (basalt @ 0db0a4faa serve/service.py 2291): the ending's replacement
+    /// reads the FINAL DONE's own `reused` - an error DONE that never reached `note` (the
+    /// engine-error arm of `session_run_passes`) leaves the tally's `last_reused` at the
+    /// previous pass's value, and the final line here carries no `reused` field at all, so
+    /// nothing is replaced and the totals book 0 (S2305 `last.get("reused") or 0`).
+    #[test]
+    fn the_replacement_reads_the_final_dones_own_reused() {
+        let mut tally = PassTally::default();
+        // The first pass ended with a DONE reporting `reused=2`: the tally's `reused0`.
+        tally.note(
+            &usage(10, 2, 0),
+            &Timings {
+                prompt_ms: 5.0,
+                generate_ms: 20.0,
+            },
+            Some(2),
+            Some(5.0),
+        );
+        // The final DONE says `error` and carries no `reused` field (the line stops before
+        // process.py 756's nine): the engine-error arm notes no pass with it.
+        let final_done = crate::basalt::wire::Last {
+            finish: Some("error".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            tally.effective_last(Some(&final_done)).and_then(|last| last.reused),
+            None,
+            "S2291 checks the FINAL DONE's own `reused`: a field the final line never carried is not replaced in"
+        );
+        // The multi-pass replacement still holds when the final line carries its own.
+        let with_reused = crate::basalt::wire::Last {
+            finish: Some("cancel".to_string()),
+            reused: Some(7),
+            ..Default::default()
+        };
+        assert_eq!(
+            tally.effective_last(Some(&with_reused)).and_then(|last| last.reused),
+            Some(2),
+            "the first pass's `reused0` replaces the final line's own when it carries one"
+        );
+    }
+
+    /// Round 3 item 6's backstop: `RequestSide`'s `Drop` fails a debug build when a request
+    /// side is dropped while its ending is unrecorded - every start has an end. This test IS
+    /// the drop that skips the ending: the backstop's own proof that it bites. Remove the
+    /// `Drop` impl and this test fails without panicking (the `#[should_panic]` unmet).
+    #[should_panic(expected = "a live request was dropped without its ending recorded")]
+    #[test]
+    fn a_request_side_dropped_without_its_ending_fails_the_backstop() {
+        let (_stream, producer) = channel();
+        let req = RequestSide {
+            sink: Box::new(ByteSink::new()),
+            producer,
+            stop_delivered: 0,
+            bound: Bound::Over,
+            stalled: false,
+            sink_stop: false,
+            request: GenRequest::text(String::new(), 5),
+            passes: PassTally::default(),
+            tm9: new_cell(),
+            generation: 0,
+            delivered: 0,
+            last_done: None,
+            ending: false,
+            next: None,
+        };
+        drop(req);
     }
 }

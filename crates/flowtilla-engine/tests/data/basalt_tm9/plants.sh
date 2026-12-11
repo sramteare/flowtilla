@@ -1,18 +1,43 @@
 #!/usr/bin/env bash
 # TM9 plants (lane F, telemetry): one plant per new or changed assertion. Commit 1's
 # three plants guard tests/basalt_tm9_hooks.rs; TM9's P1-P5 guard tests/basalt_tm9.rs
-# (P3/P4 retargeted in round 2: item 1 replaced `note_done` with `note_figures`, so
-# the plants now break the code that exists); the per-field plants are brief-r1's
-# startup-fixture drops (quant / kv / slot_cards / spill_total - the `engine=`
-# override plant is skipped, per the round-2 brief); P10-P15 are round 2's new
-# assertions (the cancel ending's figures, the request count's start, the VRAM
-# merge, the restart merge, the stale-process word guard, the multi-pass `reused0`).
+# (P3/P4 retargeted in round 2); the per-field plants are brief-r1's startup-fixture
+# drops (quant / kv / slot_cards / spill_total - the `engine=` override plant is
+# skipped, per the round-2 brief); P10-P15 are round 2's new assertions; P16-P26 are
+# round 3's (the item-4 reachable endings, the generation guards, the live count's
+# clamp and read-time formula, the restart save/drop, the not-sent sites item B
+# corrected, the item-6 backstop and the item-7a replacement basis).
+#
+# JUDGING (integrator, 2026-12-11): every plant run is judged by judge() alone -
+# a compile failure or a run without tests is a SCRIPT ERROR (exit 2), a passing run
+# is NOT CAUGHT (exit 1 at the end), and a failing run counts only if it names a
+# failing test. Snapshots: each source is copied to target/plants/<name>.orig FRESH
+# at the plant's start; a snapshot already present at the script's start is a STALE
+# snapshot (exit 2, never restored from); every restore is followed by a touch (a cp
+# keeps the older mtime and cargo may then skip the rebuild); every snapshot is
+# deleted at the end of a clean run. The anchor must apply exactly once and must
+# change the file's md5, else SCRIPT ERROR.
+#
+# NOT PLANTABLE (said, not faked - the round-3 report carries the full reasoning):
+# - item 4's sites end_core, the next-pass spec error, finish_between_passes and
+#   move_next_pass-over-a-closed-engine: no test reaches them (the report's item-4
+#   table), so removing their note_ending calls catches nothing. P16/P17 are the two
+#   item-4 sites a test DOES reach.
+# - P-gen-start (request_started's generation check): no test takes a request under a
+#   generation mismatch - a respawned backend replaces the task, an orphaned task is
+#   sent no requests, and the in-crate harness runs no loop (a started request would
+#   trip the item-6 backstop when the task drops).
+# - P-notsent at drain_requests: the site is an associated function (no task state to
+#   reach); adding figures there is a signature change, and the in-crate test calls
+#   it directly - the plant would fail to COMPILE (a SCRIPT ERROR), never be caught.
+# - P-notsent at the steps.rs first-pass arm: the arm is unreachable (spec_of refuses
+#   a message list first; pass_spec_of refuses only those), so removing its figures
+#   changes nothing observable - item B's ruling.
 #
 # One script: check the tree passes as it stands (a plant left on by an interrupted
 # run fails this check before any baseline is recorded), then per plant: copy the
-# file to target/plants/<name>.orig (a FRESH baseline - a stale .orig from an earlier
-# run must never overwrite the file), plant, run the tm9 tests with plain cargo
-# nextest and see them FAIL, restore with cp, verify the md5 at the end. No git.
+# file to target/plants/<name>.orig, plant, run the tm9 tests with plain cargo
+# nextest and judge them, restore with cp, verify the md5 at the end. No git.
 # The script holds no guard, no choom, no absolute path: the caller runs the whole
 # script through the guard and the memory cap.
 set -uo pipefail
@@ -25,23 +50,62 @@ LIFE=crates/flowtilla-engine/src/basalt/backend/life.rs
 LIVE=crates/flowtilla-engine/src/basalt/backend/session_run_live.rs
 STEPS=crates/flowtilla-engine/src/basalt/backend/session_run_steps.rs
 SLEEP=crates/flowtilla-engine/src/basalt/backend/sleep.rs
+BOUNDS=crates/flowtilla-engine/src/basalt/backend/session_run_bounds.rs
+PASSES=crates/flowtilla-engine/src/basalt/backend/session_run_passes.rs
+TEARDOWN=crates/flowtilla-engine/src/basalt/backend/session_run_teardown.rs
+CTL=crates/flowtilla-engine/src/basalt/backend/session_run_ctl.rs
 PLANTS=target/plants
 mkdir -p "$PLANTS"
 fail=0
+NOT_CAUGHT=""
+CUR_FILE=""
+CUR_ORIG=""
 
-echo "== baseline: the tree as it stands (expected: PASS) =="
-if ! cargo nextest run --retries 0 -p flowtilla-engine -E 'test(/basalt_tm9/)'; then
-    echo "baseline: the tree does NOT pass - a plant may be left on;"
-    echo "restore it (target/plants/*.orig, or the editor) before rerunning"
-    exit 1
-fi
+# The whole suite the plants are judged against: the two e2e files plus the in-crate
+# tests (the flipped not-sent tests, the solo and clamp count tests, the backstop and
+# the replacement-basis tests all live in the crate).
+RUN=(cargo nextest run --retries 0 -p flowtilla-engine --lib basalt --test basalt_tm9 --test basalt_tm9_hooks)
+
+# A snapshot left by an earlier run is older than the working file: never restore
+# from it, never overwrite it - stop and say so.
+for stale in "$PLANTS"/*.orig; do
+    if [ -e "$stale" ]; then
+        echo "SCRIPT ERROR: stale snapshot $stale; compare it with the source and delete it"
+        exit 2
+    fi
+done
+
+# Restore the file the current plant is on, from THIS run's snapshot, and touch it:
+# a cp keeps the snapshot's older mtime, and cargo may then skip the rebuild and
+# test the planted build.
+restore() {
+    if [ -n "$CUR_FILE" ] && [ -e "$CUR_ORIG" ]; then
+        cp "$CUR_ORIG" "$CUR_FILE"
+        touch "$CUR_FILE"
+    fi
+}
+
+# The judging rule, in one function: $1 plant name, $2 the run's log, $3 cargo's
+# exit code. A compile failure or a run without tests is a SCRIPT ERROR (exit 2);
+# a passing run is NOT CAUGHT (counted, exit 1 at the end); a failing run counts
+# only with a named failing test.
+judge() {
+    if grep -qE 'could not compile|^error\[E|^error: could not' "$2"; then echo "SCRIPT ERROR: $1 did not compile"; restore; exit 2; fi
+    if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$2" || grep -q 'no tests to run' "$2"; then echo "SCRIPT ERROR: $1 ran no tests"; restore; exit 2; fi
+    if [ "$3" -eq 0 ]; then echo "$1 NOT CAUGHT"; NOT_CAUGHT="$NOT_CAUGHT $1"; return; fi
+    if ! grep -qE '^\s+FAIL \[' "$2"; then echo "SCRIPT ERROR: $1 failed with no named test"; restore; exit 2; fi
+    echo "$1 caught by:"; grep -E '^\s+FAIL \[' "$2" | sort -u
+}
 
 plant() { # $1 name, $2 file, $3 old, $4 new
     local name=$1 file=$2 old=$3 new=$4
     local orig=$PLANTS/$name.orig
-    local before after
+    local log=$PLANTS/$name.log
+    local before after rc
     before=$(md5sum "$file" | cut -d' ' -f1)
     cp "$file" "$orig"
+    CUR_FILE=$file
+    CUR_ORIG=$orig
     if ! python3 -c '
 import sys
 path, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -51,27 +115,49 @@ if n != 1:
     sys.exit("the plant target occurs %d times, expected exactly 1" % n)
 open(path, "w").write(text.replace(old, new, 1))
 ' "$file" "$old" "$new"; then
-        echo "PLANT $name: ABORT - the plant did not apply"
-        cp "$orig" "$file"
-        fail=1
-        return
+        echo "SCRIPT ERROR: $name anchor did not apply exactly once"
+        restore
+        exit 2
     fi
-    echo "== PLANT $name: $file; running the tm9 tests (expected: FAIL) =="
-    if cargo nextest run --retries 0 -p flowtilla-engine -E 'test(/basalt_tm9/)'; then
-        echo "PLANT $name: UNEXPECTED - the tests passed with the plant"
-        fail=1
-    else
-        echo "PLANT $name: the tests failed, as expected"
-    fi
-    cp "$orig" "$file"
     after=$(md5sum "$file" | cut -d' ' -f1)
     if [ "$before" = "$after" ]; then
-        echo "PLANT $name: restored, md5 $after"
-    else
+        echo "SCRIPT ERROR: $name changed nothing"
+        restore
+        exit 2
+    fi
+    echo "== PLANT $name: $file; running the suite (expected: FAIL) =="
+    "${RUN[@]}" > "$log" 2>&1
+    rc=$?
+    judge "$name" "$log" "$rc"
+    restore
+    after=$(md5sum "$file" | cut -d' ' -f1)
+    if [ "$before" != "$after" ]; then
         echo "PLANT $name: MD5 MISMATCH ($before -> $after)"
         fail=1
+    else
+        echo "PLANT $name: restored, md5 $after"
     fi
 }
+
+echo "== baseline: the tree as it stands (expected: PASS) =="
+"${RUN[@]}" > "$PLANTS/baseline.log" 2>&1
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "baseline: the tree does NOT pass (exit $rc) - a plant may be left on;"
+    echo "restore it (target/plants/*.orig, or the editor) before rerunning"
+    grep -E 'Summary|^\s+FAIL \[' "$PLANTS/baseline.log" | sort -u
+    exit 1
+fi
+if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$PLANTS/baseline.log"; then
+    echo "SCRIPT ERROR: baseline ran no tests"
+    exit 2
+fi
+if grep -qE '^\s+FAIL \[' "$PLANTS/baseline.log"; then
+    echo "baseline: the tree has failing tests - a plant may be left on"
+    grep -E '^\s+FAIL \[' "$PLANTS/baseline.log" | sort -u
+    exit 1
+fi
+grep -E 'Summary' "$PLANTS/baseline.log"
 
 # --- Commit 1: the trait default and the ServedBasalt delegation ------------------------
 
@@ -182,15 +268,18 @@ plant tm9_p12_vram_no_merge "$SLEEP" \
     'self.tm9.info.send_modify(|info| info.note_vram(figures));' \
     ''
 
-# P13: the respawn WIPES the words (pre-fix behaviour) - the restart merge test
-# fails: between the restart and the new INFO nothing answers, and the merge loses
-# the old keys.
+# P13 (retargeted to item 2's save-and-rebuild): the respawn WIPES the words instead
+# of saving them apart - the restart merge loses the old keys: the test's after-READY
+# section compares the merge against the golden's `merged` (the old keys are in it)
+# and fails.
 plant tm9_p13_restart_wipes "$AGG" \
-    '    pub fn reset(&mut self, version: serde_json::Value) {
+'    pub fn reset(&mut self, version: serde_json::Value) {
+        self.saved = Some((std::mem::take(&mut self.words), self.saw_info));
+        self.saw_info = false;
         self.spawn_engine = None;
         self.set_version(version);
     }' \
-    '    pub fn reset(&mut self, version: serde_json::Value) {
+'    pub fn reset(&mut self, version: serde_json::Value) {
         self.words = WordMap::new();
         self.saw_info = false;
         self.spawn_engine = None;
@@ -201,10 +290,10 @@ plant tm9_p13_restart_wipes "$AGG" \
 # process.py 525) - the stale-generation test fails: the old process's line lands on
 # the new one's map.
 plant tm9_p14_stale_no_proc_check "$AGG" \
-    '        if tm9.generation.load(Ordering::SeqCst) != generation {
+'        if tm9.generation.load(Ordering::SeqCst) != generation {
             continue;
         }' \
-    ''
+''
 
 # P15: the multi-pass ending reads the LAST pass's raw `reused` instead of the
 # first pass's `reused0` (the item-7 bug) - the multi-pass test fails.
@@ -212,19 +301,136 @@ plant tm9_p15_multipass_last_reused "$LIVE" \
     'let last = self.passes.effective_last(self.last_done.as_ref());' \
     'let last = self.last_done.clone();'
 
+# --- TM9 round 3: one plant per new or changed assertion --------------------------------
+
+# P16 (item 4's stall site): the stalled stream's ending adds nothing - the stall,
+# cancel and disconnect tests fail together (their stubs never answer a STOP with a
+# DONE, so the ending lands on the silence bound).
+plant tm9_p16_stall_ending_adds_nothing "$BOUNDS" \
+'        req.note_ending(None);
+        req.producer.error(EngineError::TimedOut {' \
+'        req.producer.error(EngineError::TimedOut {'
+
+# P17 (item 4's engine-error DONE site): the error DONE's ending adds nothing - the
+# done-error test fails (its figures are 0 against the golden read).
+plant tm9_p17_done_error_ending_adds_nothing "$PASSES" \
+'                    req.last_done = Some(last);
+                    req.note_ending(None);' \
+'                    req.last_done = Some(last);'
+
+# P18 (P-gen-count): note_ending loses the generation check (Python's
+# `if self.proc is proc`, process.py 525) - the late ending after a respawn adds its
+# figures to the NEW process: the late-ending test fails on prompt/generated.
+plant tm9_p18_ending_generation_check "$LIVE" \
+'        if self.tm9.generation.load(Ordering::SeqCst) != self.generation {
+            return;
+        }' \
+''
+
+# P19 (P-sat): the live count's decrement is plain instead of saturating - the
+# clamp test fails (the debug build panics on the zeroed count instead of clamping).
+plant tm9_p19_plain_decrement "$AGG" \
+'        self.processing
+            .update(Ordering::SeqCst, Ordering::SeqCst, |current: u32| {
+                current.saturating_sub(1)
+            });' \
+'        self.processing.fetch_sub(1, Ordering::SeqCst);'
+
+# P20 (P-active): the count goes back to the PLACEMENT count, ignoring the queue
+# depth and the cap (the pre-item-1 behaviour: "nothing caps the count at the slot
+# count") - the admission test fails: with the two requests placed, the raw count
+# reads 2 where Python's running - waiting reads 1. A depth-only variant (subtract
+# nothing, keep the cap) is masked here: the ONE-slot clamp pins the count at 1
+# either way, so the plant restores the whole placement count.
+plant tm9_p20_active_ignores_depth "$AGG" \
+    'requests_processing: started.saturating_sub(waiting).min(total.max(1)),' \
+    'requests_processing: started,'
+
+# P21 (P-solo-guard): the waiting count loses Python's `total and` guard (S 1084) -
+# the solo test fails: a solo engine (total 0) subtracts its depth and reads 0.
+plant tm9_p21_solo_guard "$AGG" \
+    'let waiting = if total > 0 && depth > 0 { depth } else { 0 };' \
+    'let waiting = if depth > 0 { depth } else { 0 };'
+
+# P22 (P-restart-fail): drop_saved keeps the save - a failed start's stray merge
+# brings the old words back: the restart window test's failed-start section fails.
+plant tm9_p22_restart_fail_keeps "$AGG" \
+'    pub fn drop_saved(&mut self) {
+        self.saved = None;
+    }' \
+'    pub fn drop_saved(&mut self) {
+        // The save stands: the failed start keeps the old words.
+    }'
+
+# P23 (P-notsent, ctl_closed): the figures go BACK into the refusal over closed
+# control lines - the flipped in-crate test fails (prompt 3 against 0): Python
+# restarts the engine there (service.py 1882-1884) and a retry on the new session
+# would count the prompt twice.
+plant tm9_p23_notsent_ctl_closed "$CTL" \
+'                    // retry on the new session would count the prompt twice.
+                    request.producer.error(EngineError::Died {' \
+'                    // retry on the new session would count the prompt twice.
+                    self.note_not_sent(&request.request);
+                    request.producer.error(EngineError::Died {'
+
+# P24 (P-notsent, end_queued): the figures go BACK into the queued request's not-sent
+# ending - the flipped e2e test fails (the total reads the queued prompt against the
+# death ending alone): Python's fifo waiter (service.py 1826) has no busy yet.
+plant tm9_p24_notsent_end_queued "$TEARDOWN" \
+'            // this port ends the task and refuses it with the not-sent `Died`.
+            request.producer.error(EngineError::Died {' \
+'            // this port ends the task and refuses it with the not-sent `Died`.
+            self.note_not_sent(&request.request);
+            request.producer.error(EngineError::Died {'
+
+# P25 (P-drop): the item-6 backstop is removed - the should-panic test fails without
+# panicking: a request side dropped without its ending recorded goes unnoticed. (The
+# backstop carries a `std::thread::panicking()` guard - silent while the thread is
+# already unwinding, so a failing test's first panic is not masked by a destructor
+# abort; the P20 run is what showed that.)
+plant tm9_p25_drop_backstop "$LIVE" \
+'impl Drop for RequestSide {
+    fn drop(&mut self) {
+        // Silent while the thread is already unwinding: a second panic inside a
+        // destructor aborts the process (SIGABRT) and would mask the first failure -
+        // the P20 plant run showed exactly that (the admission test asserted first,
+        // then this assert, then the abort). The backstop is for the clean run: a
+        // live request dropped without its ending recorded fails the test right there.
+        debug_assert!(
+            self.ending || std::thread::panicking(),
+            "a live request was dropped without its ending recorded"
+        );
+    }
+}' \
+''
+
+# P26 (item 7a): the ending's replacement reads the LAST NOTED pass's `reused` again
+# (the pre-fix basis) - the replacement-basis test fails: an error DONE without a
+# `reused` field takes the previous pass's `reused0` instead of standing as written.
+plant tm9_p26_reused0_basis "$LIVE" \
+    'if self.reused0.is_some() && last.reused.is_some() {' \
+    'if self.replaced() {'
+
 echo "== final: the restored tree, no plant (expected: PASS) =="
-if cargo nextest run --retries 0 -p flowtilla-engine -E 'test(/basalt_tm9/)'; then
-    echo "final: green"
-else
+"${RUN[@]}" > "$PLANTS/final.log" 2>&1
+rc=$?
+grep -E 'Summary' "$PLANTS/final.log"
+if [ "$rc" -ne 0 ]; then
     echo "final: the restored tree does NOT pass"
     fail=1
+else
+    echo "final: green"
 fi
 
 echo "---- md5s at the end ----"
-md5sum "$BACKEND" "$SERVED" "$AGG" "$LIFE" "$LIVE" "$STEPS" "$SLEEP"
-if [ "$fail" = 0 ]; then
-    echo "PLANTS OK"
-else
+md5sum "$BACKEND" "$SERVED" "$AGG" "$LIFE" "$LIVE" "$STEPS" "$SLEEP" "$BOUNDS" "$PASSES" "$TEARDOWN" "$CTL"
+
+if [ "$fail" != 0 ] || [ -n "$NOT_CAUGHT" ]; then
+    if [ -n "$NOT_CAUGHT" ]; then
+        echo "PLANTS FAILED: not caught:$NOT_CAUGHT"
+    fi
     echo "PLANTS FAILED"
     exit 1
 fi
+rm -f "$PLANTS"/*.orig
+echo "PLANTS OK"

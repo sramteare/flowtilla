@@ -19,6 +19,18 @@ INFO (P331-333 - no BUILD.json beside a test's engine, so `None`, P333),
 `engine=` overwrite at READY (P438-439). Only the reference's public `info_facts` is
 called; the dict operations around it are the statements the reference runs, in the
 order a real start runs them.
+
+Beside those, three derived files, each driven by the reference's own functions where
+one exists: `endings.json` (the scripted endings' `finally` figures, through the
+reference's `_parse_done` P750-767 and its public `prompt_tokens_seen` S2650-2655),
+`vram.json` (through the reference's own `_vram_command` P833-860) and `restart.json`
+(the merge over two starts). Three figures have NO entry point to drive; there the
+reference's own statements run inline, in their own order (basalt @ 0db0a4faa): the
+reused0 booking and replacement and the totals loop live inside
+`Service.generate` (S2138-2140, S2291-2292, S2304-2309 - driving `generate` needs a
+live engine and a request stream), the restart merge is inside
+`ProcessEngine.restart` (P748 - `restart` spawns the new engine), and `written` is
+S2306's run-time count `n`, which no DONE line carries.
 """
 
 import json
@@ -187,6 +199,10 @@ def multi_pass_case(name, prompt_len, first_reused, done_line, written):
 # token delivered), an engine error (no DONE, nothing delivered), the engine's death
 # (no DONE, one token delivered), the DONE that says a cancel mid-read (the clamp),
 # and the two-pass request whose last DONE's `reused` the first pass's replaces.
+# The two DONE lines are the stubs' own, verbatim (clamp_engine.sh, and
+# twopass_reused_engine.sh's second pass): the engine's pump hands them to
+# `_parse_done` whole, `DONE` included (P1143-1144), and `first_reused` is the
+# first pass's DONE's `reused` field (twopass's first pass carries `reused=2`).
 ENDING_CASES = [
     ending_case("ending_cancel", 3, None, 1),
     ending_case("ending_disconnect", 3, None, 1),
@@ -195,14 +211,14 @@ ENDING_CASES = [
     ending_case(
         "ending_done_clamp",
         10,
-        {"finish": "cancel", "prompt_read": 4, "reused": 2},
+        "DONE 0 10 5.0 0.0 cancel 0 0 2 0 0 0 0 0 4",
         0,
     ),
     multi_pass_case(
         "ending_multipass_reused0",
         10,
         2,
-        {"finish": "cancel", "prompt_read": 4, "reused": 7},
+        "DONE 1 10 5.0 20.0 cancel 0 0 7 0 0 0 0 0 4",
         1,
     ),
 ]

@@ -38,11 +38,7 @@
  {
   "name": "ending_done_clamp",
   "prompt_len": 10,
-  "done": {
-   "finish": "cancel",
-   "prompt_read": 4,
-   "reused": 2
-  },
+  "done": "DONE 0 10 5.0 0.0 cancel 0 0 2 0 0 0 0 0 4",
   "written": 0,
   "prompt": 6,
   "reused": 2,
@@ -52,11 +48,7 @@
   "name": "ending_multipass_reused0",
   "prompt_len": 10,
   "first_reused": 2,
-  "done": {
-   "finish": "cancel",
-   "prompt_read": 4,
-   "reused": 7
-  },
+  "done": "DONE 1 10 5.0 20.0 cancel 0 0 7 0 0 0 0 0 4",
   "written": 1,
   "prompt": 6,
   "reused": 2,

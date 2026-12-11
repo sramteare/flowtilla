@@ -19,6 +19,7 @@ use crate::process::spawn::{SpawnRequest, Stdin, Stdout};
 use crate::process::stop::StopBounds;
 
 use crate::basalt::argv::{self, BasaltLaunch};
+use crate::basalt::metrics_agg::InfoWords;
 
 use super::conv::ConvFigures;
 use super::life::BasaltBackend;
@@ -52,16 +53,12 @@ fn fingerprint_of(argv: &[String], env: &[(String, String)]) -> String {
 }
 
 impl BasaltBackend {
-    /// The body of [`Backend::start`]: the atomic claim (one start ever
-    /// reaches a fork, as `openai_child`'s (M2)), the argv of ONE replica
-    /// (pool cards are R5), the owner thread that forks, `on_spawn` as soon
-    /// as the pid exists, the READY handshake, and `STATS` after READY.
-    pub(super) async fn start_engine(
-        &self,
-        spec: &LaunchSpec,
-        generation: Generation,
-        on_spawn: SpawnReport,
-    ) -> EngineResult<Ready> {
+    /// The atomic claim of [`BasaltBackend::start_engine`]: one
+    /// `send_if_modified` moves a startable state to `Starting` and hands the
+    /// replaced state back as `prior` (what a failed start gives back); a busy
+    /// state answers by the state itself. The generation is claimed in the same
+    /// step - a reused generation gives `prior` back at once.
+    fn claim_start(&self, generation: Generation) -> EngineResult<RunState> {
         // The claim is one `send_if_modified`: the replaced state goes to
         // `prior` (what a failed start gives back), and a busy state answers
         // by the state itself below.
@@ -88,6 +85,20 @@ impl BasaltBackend {
                 generation.0
             )));
         }
+        Ok(prior)
+    }
+
+    /// The body of [`Backend::start`]: the atomic claim (one start ever
+    /// reaches a fork, as `openai_child`'s (M2)), the argv of ONE replica
+    /// (pool cards are R5), the owner thread that forks, `on_spawn` as soon
+    /// as the pid exists, the READY handshake, and `STATS` after READY.
+    pub(super) async fn start_engine(
+        &self,
+        spec: &LaunchSpec,
+        generation: Generation,
+        on_spawn: SpawnReport,
+    ) -> EngineResult<Ready> {
+        let prior = self.claim_start(generation)?;
         let launches = argv::launch(spec, &self.engine_bin, self.known.as_ref(), &self.opts);
         let Some(only) = launches.into_iter().next() else {
             self.run.send(prior).ok();
@@ -204,9 +215,9 @@ impl BasaltBackend {
                 // dropped and the old words are lost with the failed process (P719's
                 // save is a local of the failed `restart`).
                 if result.is_ok() {
-                    self.tm9.info.send_modify(|words| words.merge_saved());
+                    self.tm9.info.send_modify(InfoWords::merge_saved);
                 } else {
-                    self.tm9.info.send_modify(|words| words.drop_saved());
+                    self.tm9.info.send_modify(InfoWords::drop_saved);
                 }
                 result
             }
@@ -217,11 +228,11 @@ impl BasaltBackend {
                 // then end the child it just forked and refuse the start.
                 owner::startfail::flush_unparsed(&self.log_path(), &no_context.unparsed);
                 drop(no_context);
-                self.tm9.info.send_modify(|words| words.drop_saved());
+                self.tm9.info.send_modify(InfoWords::drop_saved);
                 Err(self.zero_ready_failure(&mut guard, bounds).await)
             }
             Err(fail) => {
-                self.tm9.info.send_modify(|words| words.drop_saved());
+                self.tm9.info.send_modify(InfoWords::drop_saved);
                 Err(self.start_failure(fail, &mut guard, bounds).await)
             }
         }
