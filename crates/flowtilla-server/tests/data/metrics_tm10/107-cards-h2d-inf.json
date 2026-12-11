@@ -1,5 +1,6 @@
 {
  "name": "107-cards-h2d-inf",
+ "note": "the \"inf\" h2d rate is an injected shape, not a figure taken from a Basalt run; Flowtilla serves other engines' figures too, so the case pins float(\"inf\") (serve/engine/console.py 305) and the Infinity token",
  "input": {
   "now": 1765411200.0,
   "services": [
