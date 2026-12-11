@@ -10,8 +10,10 @@ line that carries any of those.
 It reads the tracked files with `git ls-files -z` (cwd = repo root) and skips
 a file that contains a NUL byte in its first 8 KiB (binary). For every line it
 reports one `path:line: <pattern name>: <the line, stripped, cut to 160>` hit
-for each pattern the line matches. A hit is suppressed only when its (path,
-pattern name) pair appears in ALLOW below (exact match on both).
+for each pattern the line matches. A hit is suppressed only by an ALLOW entry
+below whose path and pattern name match exactly and whose substring is in the
+line; an ALLOW entry that suppresses nothing is reported as a `stale-allow`
+hit, and a stderr note says how many entries matched.
 
 Patterns (module-level PATTERNS, plus the run-time username one):
   tilde-dev    the `dev` or `ws` workspace root under the home dir spelled with
@@ -33,16 +35,16 @@ Patterns (module-level PATTERNS, plus the run-time username one):
                A username that is a generic account name (GENERIC_USERNAMES) or
                shorter than 3 characters is matched only as `~<name>`, with a
                note, because as a word or a path segment it is ordinary text.
-  home-path and users-path are skipped when mid-path: when the text before the
-  match ends with a slash and a non-empty segment (`/api/home/x`, a URL host
-  `https://host/home/x`). A flag (`-I/home/x`), a PATH-list colon, `file:///`
-  and a line start are not mid-path.
+  home-path and users-path match anywhere in a line, whatever precedes the
+  path (a URL, an API route, a flag): the rule fails closed, and a real false
+  positive goes into ALLOW as a reviewed line entry.
 
 usage:
   tools/paths_check.py            # the gate (what check.sh runs)
   tools/paths_check.py --self-test  # run the built-in fixtures and exit
 
-Exit 0 with no output when clean, 1 on a hit, 2 on a git failure.
+Exit 0 with nothing on stdout when clean, 1 on a hit (a stale ALLOW entry
+included), 2 on a git failure.
 stdlib only.
 """
 
@@ -101,42 +103,33 @@ PATTERNS = [
     ("run-guarded", re.compile(r"""logs/run-guarded""")),
 ]
 
-# home-path and users-path skip a match that is mid-path: the text before it
-# on the line ends with a slash and a non-empty segment (`/api/home/x`, or a
-# URL host as in `https://host/home/x`).
-_ANCHORED = frozenset({"home-path", "users-path"})
-_MIDPATH = re.compile(r"/[\w.~-]+$")
-# a real home under another root (/var/home/<name> on ostree systems,
-# /export/home, /mnt/home, /srv/home, /data/home) is never mid-path
-_HOMEROOT = re.compile(r"/(?:var|export|mnt|srv|data)$")
-# a URL host, with or without a port, right before the path is mid-path; a
-# bare host with no scheme (host.com/home/x) is not, and stays a hit
-_URLHOST = re.compile(r"://[^/\s]+$")
-
-
-def _mid_path(before: str) -> bool:
-    """True when a /home/ or /Users/ match is mid-path, given the line text
-    before it: not after a home root, and after a URL host or a slash plus a
-    non-empty segment."""
-    if _HOMEROOT.search(before):
-        return False
-    return bool(_URLHOST.search(before) or _MIDPATH.search(before))
-
-# (path, pattern name, justification). A hit is allowed only when its file path
-# AND pattern name match an entry exactly. The gate's own file carries every
-# pattern by nature (its regexes, docstring and self-test fixtures), so once it
-# is committed the gate would flag it; the entries below allowlist exactly the
+# (path, pattern name, line substring, reason). A hit is allowed only when its
+# file path and pattern name match an entry exactly AND the line contains the
+# entry's substring. An empty substring matches every line of the file: it is
+# used only for the gate's own file, which carries every pattern by nature (its
+# regexes, docstring and self-test fixtures); those entries list exactly the
 # pattern names that hit in that file's own text (see file_pattern_names and the
-# self-allowlist self-test case). The username pattern is never allowlisted.
-ALLOW: list[tuple[str, str, str]] = [
-    ("tools/paths_check.py", "tilde-dev", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "tilde-local", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "home-dev", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "home-py", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "home-path", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "users-path", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "run-guarded", "the gate's own patterns and self-test fixtures"),
+# self-allowlist self-test case). Any other entry is a reviewed false positive
+# with a non-empty substring. An entry that suppresses no hit is stale and is
+# reported as a `stale-allow` hit, so the list cannot rot. The username pattern
+# is never allowlisted.
+ALLOW: list[tuple[str, str, str, str]] = [
+    ("tools/paths_check.py", "tilde-dev", "", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "tilde-local", "", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "home-dev", "", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "home-py", "", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "home-path", "", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "users-path", "", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "run-guarded", "", "the gate's own patterns and self-test fixtures"),
 ]
+
+
+def _allow_index(allow, path: str, name: str, line: str) -> int | None:
+    """The index of the first ALLOW entry that suppresses this hit, or None."""
+    for i, (p, n, sub, _why) in enumerate(allow):
+        if p == path and n == name and sub in line:
+            return i
+    return None
 
 # Sentinel: "read the username from `id -un` at run time". The self-test injects
 # a made-up username instead (scan_repo's `username` parameter); the real run
@@ -202,13 +195,13 @@ def git_ls_files(root: Path) -> list[bytes] | None:
 def scan_repo(root: Path, username= _RUNTIME, allow=None):
     """Scan the tracked files of the repo at `root`.
 
-    Returns (hits, git_failed). Each hit is (path, lineno, name, line).
+    Returns (hits, git_failed). Each hit is (path, lineno, name, line); a stale
+    ALLOW entry is a hit (path, 0, "stale-allow", <description>).
     `username` defaults to the run-time sentinel (read from `id -un`); the
     self-test injects a made-up one. `allow` defaults to the module ALLOW.
     """
     if allow is None:
         allow = ALLOW
-    allowed = {(p, n) for (p, n, _j) in allow}
     paths = git_ls_files(root)
     if paths is None:
         return [], True
@@ -230,6 +223,7 @@ def scan_repo(root: Path, username= _RUNTIME, allow=None):
             pats.append(("username", username_regex(username, generic=True)))
         else:
             pats.append(("username", username_regex(username)))
+    used: set[int] = set()
     hits = []
     for raw in paths:
         path = raw.decode("utf-8", "replace")
@@ -242,14 +236,16 @@ def scan_repo(root: Path, username= _RUNTIME, allow=None):
         text = data.decode("utf-8", "replace")
         for lineno, line in enumerate(text.splitlines(), 1):
             for name, rx in pats:
-                if (path, name) in allowed:
+                if not rx.search(line):
                     continue
-                if name in _ANCHORED:
-                    found = any(not _mid_path(line[:m.start()]) for m in rx.finditer(line))
-                else:
-                    found = rx.search(line) is not None
-                if found:
+                idx = _allow_index(allow, path, name, line)
+                if idx is None:
                     hits.append((path, lineno, name, line))
+                else:
+                    used.add(idx)
+    for i, (p, n, sub, _why) in enumerate(allow):
+        if i not in used:
+            hits.append((p, 0, "stale-allow", f"ALLOW entry ({n}, {sub!r}) suppressed no hit"))
     return hits, False
 
 
@@ -263,6 +259,8 @@ def main(argv) -> int:
         return 2
     for path, lineno, name, line in hits:
         print(f"{path}:{lineno}: {name}: {line.strip()[:160]}")
+    stale = sum(1 for h in hits if h[2] == "stale-allow")
+    print(f"note: {len(ALLOW) - stale} of {len(ALLOW)} ALLOW entries matched", file=sys.stderr)
     return 1 if hits else 0
 
 
@@ -357,13 +355,14 @@ def self_test() -> int:
             "neg_home_cache.txt": "cache at $HOME/.cache/flowtilla\n",
             "neg_runner.txt": "path /home/runner/work/x\n",
             "neg_home_user_x.txt": "path /home/user/x\n",
-            "neg_url_home.txt": "see https://example.com/home/about\n",
-            "neg_api_home.txt": "route /api/home/settings\n",
+            "hit_url_home.txt": "see https://example.com/home/about\n",
+            "allowed_api_home.txt": "route /api/home/settings\n",
+            "hit_note_home.txt": "see note://x/home/alice\n",
             "hit_flag_home.txt": "cc -I/home/alice/include\n",
             "hit_var_home.txt": "path /var/home/alice/x\n",
             "hit_export_home.txt": "path /export/home/alice/x\n",
             "hit_mnt_home.txt": "path /mnt/home/alice/x\n",
-            "neg_url_port_home.txt": "see http://host:8080/home/alice\n",
+            "hit_url_port_home.txt": "see http://host:8080/home/alice\n",
             "hit_pathlist_home.txt": "PATH=/a:/home/alice/bin\n",
             "hit_file_url_home.txt": "open file:///home/alice/x\n",
             "hit_tilde_src.txt": "cd ~/src/x\n",
@@ -378,7 +377,11 @@ def self_test() -> int:
         _git(repo, "commit", "-q", "-m", "self-test fixtures")
         (repo / "untracked.txt").write_text("~/dev/z\n")
 
-        allow = [("allow_one.txt", "tilde-dev", "self-test: prove the allowlist suppresses a hit")]
+        allow = [
+            ("allow_one.txt", "tilde-dev", "", "self-test: prove the allowlist suppresses a hit"),
+            ("allowed_api_home.txt", "home-path", "/api/home/settings",
+             "self-test: a reviewed false positive, allowed by its line"),
+        ]
         hits, git_failed = scan_repo(repo, username="zz-test-user", allow=allow)
         if git_failed:
             failures.append("case setup: `git ls-files` failed on the throwaway repo")
@@ -462,30 +465,34 @@ def self_test() -> int:
         check(not any(p == "neg_home_user_x.txt" for (p, _ln, _n, _line) in hits),
               "case neg-home-user-x: the user placeholder home must NOT hit "
               "(neg_home_user_x.txt was reported)")
-        check(not any(p == "neg_url_home.txt" for (p, _ln, _n, _line) in hits),
-              "case neg-url-home: a /home/ segment inside a URL must NOT hit "
-              "(neg_url_home.txt was reported)")
-        check(not any(p == "neg_api_home.txt" for (p, _ln, _n, _line) in hits),
-              "case neg-api-home: a /home/ segment inside an API route must NOT hit "
-              "(neg_api_home.txt was reported)")
+        # no mid-path exemption: a /home/<name> in a URL is a hit; a reviewed
+        # false positive is allowed only through an ALLOW line entry
+        check(("hit_url_home.txt", "home-path") in hitset,
+              "case url-home: expected a home-path hit in hit_url_home.txt (a URL path)")
+        check(("hit_note_home.txt", "home-path") in hitset,
+              "case note-home: expected a home-path hit in hit_note_home.txt (any scheme)")
+        check(not any(p == "allowed_api_home.txt" for (p, _ln, _n, _line) in hits),
+              "case allow-line: the ALLOW line entry for allowed_api_home.txt must suppress "
+              "its hit (allowed_api_home.txt was reported)")
+        check(not any(n == "stale-allow" for (_p, _ln, n, _line) in hits),
+              "case allow-used: every self-test ALLOW entry suppresses a hit, so none is stale")
 
-        # mid-path rule: a flag, a PATH-list colon and file:/// are not mid-path
+        # a flag, a PATH-list colon and file:/// are hits
         check(("hit_flag_home.txt", "home-path") in hitset,
               "case flag-home: expected a home-path hit in hit_flag_home.txt (-I flag)")
         check(("hit_pathlist_home.txt", "home-path") in hitset,
               "case pathlist-home: expected a home-path hit in hit_pathlist_home.txt (PATH colon)")
         check(("hit_file_url_home.txt", "home-path") in hitset,
               "case file-url-home: expected a home-path hit in hit_file_url_home.txt (file:///)")
-        # home roots are never mid-path; a URL host with a port is
+        # homes under other roots and a URL with a port are hits
         check(("hit_var_home.txt", "home-path") in hitset,
               "case var-home: expected a home-path hit in hit_var_home.txt (/var/home)")
         check(("hit_export_home.txt", "home-path") in hitset,
               "case export-home: expected a home-path hit in hit_export_home.txt (/export/home)")
         check(("hit_mnt_home.txt", "home-path") in hitset,
               "case mnt-home: expected a home-path hit in hit_mnt_home.txt (/mnt/home)")
-        check(not any(p == "neg_url_port_home.txt" for (p, _ln, _n, _line) in hits),
-              "case url-port-home: a URL host with a port must NOT hit "
-              "(neg_url_port_home.txt was reported)")
+        check(("hit_url_port_home.txt", "home-path") in hitset,
+              "case url-port-home: expected a home-path hit in hit_url_port_home.txt")
         # the src and projects workspace roots
         check(("hit_tilde_src.txt", "tilde-dev") in hitset,
               "case tilde-src: expected a tilde-dev hit in hit_tilde_src.txt (src root)")
@@ -496,7 +503,7 @@ def self_test() -> int:
         # own text trips must be allowlisted, and the username pattern never is
         own_path = REPO_DEFAULT / "tools" / "paths_check.py"
         own_names = file_pattern_names(own_path.read_text(encoding="utf-8"))
-        allowed_own = {n for (p, n, _j) in ALLOW if p == "tools/paths_check.py"}
+        allowed_own = {n for (p, n, _s, _j) in ALLOW if p == "tools/paths_check.py"}
         check(own_names <= allowed_own,
               f"case self-allowlist: the gate's own file trips patterns that ALLOW does "
               f"not cover: {sorted(own_names - allowed_own)}")
@@ -520,6 +527,13 @@ def self_test() -> int:
         hits_data, _ = scan_repo(repo, username="data", allow=allow)
         check(("data_home.txt", "username") in {(p, n) for (p, _ln, n, _line) in hits_data},
               "case data-home: expected a username hit for /home/data/x (plain name data)")
+
+        # an ALLOW entry that suppresses nothing is reported as stale
+        stale_allow = allow + [("allow_one.txt", "tilde-dev", "no such line", "self-test: stale")]
+        hits_stale, _ = scan_repo(repo, username="zz-test-user", allow=stale_allow)
+        check(("allow_one.txt", "stale-allow") in {(p, n) for (p, _ln, n, _line) in hits_stale},
+              "case allow-stale: an ALLOW entry that suppresses no hit must be reported "
+              "as stale-allow")
 
         rc, out = _id_un_subprocess_case(REPO_DEFAULT, tmp)
         check(rc == 1,
