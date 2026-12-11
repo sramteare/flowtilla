@@ -1491,3 +1491,9 @@ why = "TM5b tests: the page routes and the mounted page flow"
 glob = "crates/flowtilla-engine/tests/data/basalt_tm9/**"
 owner = "TM9"
 why = "TM9 test data: Python-generated DONE/INFO goldens and plant scripts"
+
+# 2026-12-11: TM1 NVML reader split (lane F)
+[[own]]
+glob = "crates/flowtilla-hw/src/nvml_read.rs"
+owner = "TM1"
+why = "NVML card reads for card_stats and card_static, split out of card_stats to keep the module graph acyclic (TM1)"
