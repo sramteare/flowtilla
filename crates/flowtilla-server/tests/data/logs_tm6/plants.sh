@@ -40,13 +40,18 @@
 #   P10 the disconnect path is gone     routes eight_streams_hold_the_slots_and_a_ninth_is_refused
 #   P11 the stop signal is ignored      routes stream_ends_when_the_stop_signal_flips
 #   P12 a full ring channel is not counted ring a_full_ring_channel_drops_and_counts
-#   P13 the tail never yields           tail  tail_yields_between_passes_on_a_current_thread_runtime
+#   P13 the tail never yields (+ add_blocking made droppable, else the planted
+#       worker-thread panic hides the starvation) tail tail_yields_between_passes_on_a_current_thread_runtime
 #   P14 the entry stamp is not rounded  ring  add_rounds_the_entry_timestamp_to_three_decimals
 #   P15 the JSON separators are compact routes api_logs_and_sse_frame_bytes_match_python
 #   P16 the layer sends DEBUG/TRACE     layer events_become_srv_lines_in_the_sink
 #   P17 a FULL command channel ends the stream routes a_stream_stays_open_while_the_ring_channel_is_full
 #   P18 snapshot() answers the default on a full channel ring snapshot_answers_the_real_instance_id_while_the_channel_is_full
 #   P19 the frame send has no timeout   routes a_client_that_stops_reading_gives_its_slot_back
+#   P20 the old (t*1000).round()/1000   ring   the_stamp_rounding_matches_python_round
+#   P21 no stop/closed check in the Full retry routes a_stream_stuck_on_a_full_channel_gives_its_slot_back_when_the_client_leaves
+#   P22 a dropped snapshot reply answers the default routes a_ring_task_dying_with_a_queued_snapshot_ends_the_stream
+#   P23 the tail drops on a full channel     ring a_3000_line_append_enters_the_ring_whole
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
@@ -196,7 +201,7 @@ plant P12 "$TL" "$TL_SNAP" "$RING" \
     's/self\.dropped\.fetch_add\(1, Ordering::Relaxed\);/self.dropped.fetch_add(0, Ordering::Relaxed);/' || bad=1
 plant P13 "$TL" "$TL_SNAP" "$TAIL" \
     logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime \
-    's/let pass_path = path\.clone\(\);.*?partial = next_partial;/let read = tail_step(\&path, \&mut pos, \&mut partial, \&ring, \&src, skip.as_ref());/s; s/tokio::task::yield_now\(\)\.await;//' || bad=1
+    's/let pass_path = path\.clone\(\);.*?partial = next_partial;/let read = tail_step(\&path, \&mut pos, \&mut partial, \&ring, \&src, skip.as_ref());/s; s/tokio::task::yield_now\(\)\.await;//; s/        let _ = self\.cmd\.blocking_send\(cmd\);/        match self.cmd.try_send(cmd) {\n            Err(mpsc::error::TrySendError::Full(_)) => {\n                self.dropped.fetch_add(1, Ordering::Relaxed);\n            }\n            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}\n        }/' || bad=1
 plant P14 "$TL" "$TL_SNAP" "$RING" \
     logs_tm6_add_rounds_the_entry_timestamp_to_three_decimals \
     's/now: py_round3\(now\),/now,/' || bad=1
@@ -208,13 +213,25 @@ plant P16 "$TL" "$TL_SNAP" "$LAYER" \
     's/tracing::Level::DEBUG \| tracing::Level::TRACE => return,/tracing::Level::DEBUG | tracing::Level::TRACE => format!("[server] {message}"),/' || bad=1
 plant P17 "$RL" "$RL_SNAP" "$ROUTES" \
     logs_tm6_a_stream_stays_open_while_the_ring_channel_is_full \
-    's/                SnapshotReply::Full => \{\n                    tokio::time::sleep\(poll\)\.await;\n                \}/                SnapshotReply::Full => return,/' || bad=1
+    's/                SnapshotReply::Full => \{\n                    if frames\.is_closed\(\) \|\| \*stop\.borrow\(\) \{\n                        return;\n                    \}\n                    tokio::time::sleep\(poll\)\.await;\n                \}/                SnapshotReply::Full => return,/' || bad=1
 plant P18 "$TL" "$TL_SNAP" "$RING" \
     logs_tm6_snapshot_answers_the_real_instance_id_while_the_channel_is_full \
     's/        let \(reply, answer\) = oneshot::channel\(\);\n        let _ = self\n            \.cmd\n            \.send\(RingCmd::Snapshot \{\n                after,\n                limit,\n                instance: instance\.map\(str::to_string\),\n                reply,\n            \}\)\n            \.await;\n        answer\.await\.unwrap_or_default\(\)/        let (reply, answer) = oneshot::channel();\n        let full = self\n            .cmd\n            .try_send(RingCmd::Snapshot {\n                after,\n                limit,\n                instance: instance.map(str::to_string),\n                reply,\n            })\n            .is_err();\n        if full {\n            return Snapshot::default();\n        }\n        answer.await.unwrap_or_default()/' || bad=1
 plant P19 "$RL" "$RL_SNAP" "$ROUTES" \
     logs_tm6_a_client_that_stops_reading_gives_its_slot_back \
     's/match frames\.send_timeout\(frame, LOG_STREAM_WRITE_TIMEOUT\)\.await \{/match frames.send(frame).await \{/; s/            Err\(mpsc::error::SendTimeoutError::Closed\(_\) \| mpsc::error::SendTimeoutError::Timeout\(_\)\) => break,/            Err(mpsc::error::SendError(_)) => break,/' || bad=1
+plant P20 "$TL" "$TL_SNAP" "$RING" \
+    logs_tm6_the_stamp_rounding_matches_python_round \
+    's/format!\("\{t:\.3\}"\)\.parse::<f64>\(\)\.unwrap_or\(t\)/(t * 1000.0).round() \/ 1000.0/' || bad=1
+plant P21 "$RL" "$RL_SNAP" "$ROUTES" \
+    logs_tm6_a_stream_stuck_on_a_full_channel_gives_its_slot_back_when_the_client_leaves \
+    's/                    if frames\.is_closed\(\) \|\| \*stop\.borrow\(\) \{\n                        return;\n                    \}\n//' || bad=1
+plant P22 "$RL" "$RL_SNAP" "$ROUTES" \
+    logs_tm6_a_ring_task_dying_with_a_queued_snapshot_ends_the_stream \
+    's/                SnapshotReply::Queued\(answer\) => match answer\.await \{\n                    Ok\(data\) => break data,\n                    Err\(_\) => return,\n                \},/                SnapshotReply::Queued(answer) => break answer.await.unwrap_or_default(),/' || bad=1
+plant P23 "$TL" "$TL_SNAP" "$RING" \
+    logs_tm6_a_3000_line_append_enters_the_ring_whole \
+    's/ring\.add_blocking\(src, \&text, unix_now\(\)\);/ring.add(src, \&text, unix_now());/' || bad=1
 
 echo "== md5 check"
 ok=1

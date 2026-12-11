@@ -152,12 +152,16 @@ fn py_dumps(value: &serde_json::Value) -> String {
 /// non-numeric are the `ValueError` the callers hand back as their default
 /// or their 400.
 ///
-/// `rust_differs`: Python's `int()` also accepts any Unicode decimal digit - a
-/// fullwidth `3` (U+FF13) parses as 3 - but `char::to_digit` is ASCII-only:
-/// it computes `c - '0'` and rejects anything that does not land below the
-/// radix. A correct Unicode decimal-digit table is out of scope here, so a
-/// non-ASCII digit is a `ValueError`, exactly like any other non-numeric
-/// character.
+/// `rust_differs`: Python's `int()` also accepts any Unicode decimal digit -
+/// `int("١٢")` (Arabic-Indic) and `int("１２")` (fullwidth) are both 12 -
+/// but std offers no decimal VALUE for a non-ASCII digit: `char::to_digit`
+/// is ASCII-only (it computes `c - '0'` and rejects what does not land below
+/// the radix), and `char::is_numeric` only flags a char as numeric (`١`,
+/// U+0661, is numeric yet maps nowhere). Accepting those digits needs a
+/// Unicode decimal-digit table, and no dependency is added for a query
+/// parameter, so a non-ASCII digit is a `ValueError`, exactly like any other
+/// non-numeric character (pinned by
+/// `logs_tm6_py_int_is_ascii_only_rust_differs`).
 fn py_int(text: &str) -> Option<i64> {
     let body = text.trim_matches(py_isspace);
     let (negated, digits) = match body.strip_prefix('-') {
@@ -381,11 +385,25 @@ async fn log_stream_task(job: StreamJob) {
         // backpressure, not the end of the stream - the ring task drains
         // it, so wait one poll period and ask again (the Python's loop runs
         // until `log_stop` whatever the load, api/logs.py 25-41). Only a
-        // gone ring task ends the stream.
+        // gone ring task ends the stream. The retry loop re-checks what the
+        // loop head checks: a retry that slept through a set stop signal or
+        // a gone body would hold this stream's slot while the channel stays
+        // full, and the loop head is never reached again.
         let data = loop {
             match logs.snapshot_reply(after, limit, instance.as_deref()) {
-                SnapshotReply::Queued(answer) => break answer.await.unwrap_or_default(),
+                // L2: a dropped reply is the ring task dying AFTER taking
+                // the read - the end of the conversation, exactly as
+                // `Closed` is. The default snapshot (`instance_id ""`,
+                // `next` 0) would go out as the initial frame and read as
+                // a ring reset the Python never sends.
+                SnapshotReply::Queued(answer) => match answer.await {
+                    Ok(data) => break data,
+                    Err(_) => return,
+                },
                 SnapshotReply::Full => {
+                    if frames.is_closed() || *stop.borrow() {
+                        return;
+                    }
                     tokio::time::sleep(poll).await;
                 }
                 SnapshotReply::Closed => return,

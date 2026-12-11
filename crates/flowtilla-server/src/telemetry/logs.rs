@@ -250,6 +250,26 @@ impl LogRing {
         }
     }
 
+    /// [`LogRing::add`] for a caller that runs on tokio's blocking pool
+    /// (the tail): a command that does not fit the bounded channel WAITS
+    /// for room instead of being dropped, so a large append loses nothing -
+    /// the Python's `add` appends under its lock and keeps every line
+    /// (logbuf.py 30-42). The dropping `try_send` of [`LogRing::add`]
+    /// exists only because the tracing layer calls it from wherever its
+    /// event was recorded and may not block there; a blocking-pool caller
+    /// has no such constraint. Panics on a runtime worker thread (tokio's
+    /// `blocking_send` rule): call it only from a blocking context, as the
+    /// tail's `spawn_blocking` passes do. A gone ring task answers as
+    /// `add`'s `Closed` arm: nothing left to queue.
+    pub fn add_blocking(&self, src: &str, text: &str, now: f64) {
+        let cmd = RingCmd::Add {
+            source: src.to_string(),
+            text: text.to_string(),
+            now: py_round3(now),
+        };
+        let _ = self.cmd.blocking_send(cmd);
+    }
+
     /// The `add` commands dropped because the command channel was full
     /// ([`CMD_CHANNEL_CAPACITY`]) - the backpressure of the async ring, with
     /// no Python counterpart. Distinct from `Snapshot::dropped`, which
@@ -823,18 +843,15 @@ fn unix_now() -> f64 {
 /// [`LogRing::add`] runs every `now` through it, so a tail line and a tracing
 /// line carry the same rounded stamp the Python's `add` gives its lines.
 ///
-/// `rust_differs`: Python's `round(x, 3)` rounds the exact decimal value of
-/// `x` half-even; `(t * 1000).round() / 1000` rounds half away from zero,
-/// and the product is not exact, so the two differ on an exact tie at the
-/// fourth decimal: `round(0.0625, 3)` is Python's `0.062`, while this gives
-/// `0.063` (`0.0625 * 1000` is exactly `62.5`, which `.round()` sends away
-/// from zero; pinned by
-/// `logs_tm6_the_stamp_rounding_differs_from_python_on_an_exact_tie`). The
-/// shared Python-float module (`flowtilla_models::pyfmt`) has no rounding
-/// function to reuse, and a clock reading (`time.time()`) does not land on
-/// such a tie in practice, so the ring's stamps carry this rounding.
+/// Python's `round(x, 3)` rounds the EXACT decimal value of `x` half-even.
+/// Rust's fixed-precision formatting does the same (it rounds the value's
+/// exact decimal expansion), so formatting `t` to three places and parsing
+/// the result back is `CPython`'s rounding, ties included:
+/// `round(0.0625, 3)` is `0.062` and so is this. `parse` of Rust's own
+/// formatted float cannot fail; `unwrap_or(t)` only keeps the function
+/// total. Pinned by `logs_tm6_the_stamp_rounding_matches_python_round`.
 fn py_round3(t: f64) -> f64 {
-    (t * 1000.0).round() / 1000.0
+    format!("{t:.3}").parse::<f64>().unwrap_or(t)
 }
 
 /// `tail_file` (basalt @ 0db0a4faa `serve/util/logbuf.py` 141-172) as a
@@ -937,7 +954,10 @@ fn tail_step(
         if skip.is_some_and(|f| f(&text)) {
             continue;
         }
-        ring.add(src, &text, unix_now());
+        // This pass runs on the blocking pool, so a full command channel
+        // WAITS instead of dropping: a >2048-line append in one 1 MiB read
+        // must land whole, as Python's lock-held `add` keeps it.
+        ring.add_blocking(src, &text, unix_now());
     }
     true
 }

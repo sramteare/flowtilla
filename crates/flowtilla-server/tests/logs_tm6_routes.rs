@@ -762,3 +762,112 @@ async fn logs_tm6_api_logs_and_sse_frame_bytes_match_python() {
     let expected = g["cases"]["mixed_snap_none_l500"]["bytes"].as_str().expect("bytes");
     assert_eq!(data, expected, "the SSE frame's data bytes");
 }
+
+/// LOW L1: while the ring's command channel stays FULL the producer retries
+/// in its own inner loop, never reaching the loop-head checks - so the
+/// retry itself must end the task when the stop signal is set or the body
+/// is gone, or a stopped server / gone client keeps its slot behind a full
+/// channel forever. Eight streams on a ring task that never runs (the
+/// channel stays full): one client goes away, and within 2 s a ninth
+/// stream is accepted; the newcomer's own stream stays open on the full
+/// channel, as `logs_tm6_a_stream_stays_open_while_the_ring_channel_is_full`
+/// pins it.
+#[tokio::test]
+async fn logs_tm6_a_stream_stuck_on_a_full_channel_gives_its_slot_back_when_the_client_leaves() {
+    let (ring, _task) = LogRing::with_instance("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+    // The ring task has NOT run: the command channel fills and stays full.
+    for i in 0..CMD_CHANNEL_CAPACITY + 10 {
+        ring.add("srv", &format!("[server] line {i}"), 1.0);
+    }
+    let app = app_fast(ring.clone());
+    let mut held = Vec::new();
+    for _ in 0..MAX_LOG_STREAMS {
+        let (status, _ct, stream) = drive_stream(app.clone(), "/api/logs/stream").await;
+        assert_eq!(status, StatusCode::OK);
+        held.push(stream);
+    }
+    let (status, _body) = drive_json(app.clone(), "/api/logs/stream").await;
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "eight slots are held by producers stuck on the full channel"
+    );
+    // Settle first: every producer must already be INSIDE the full-channel
+    // retry loop (past its loop-head checks) before the client goes away -
+    // that is the state L1 is about.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(held.remove(0));
+    let started = Instant::now();
+    let mut accepted = None;
+    while started.elapsed() < Duration::from_secs(2) {
+        let (status, _ct, stream) = drive_stream(app.clone(), "/api/logs/stream").await;
+        if status == StatusCode::OK {
+            accepted = Some(stream);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut stream = accepted.expect("the gone client's slot came back despite the full channel");
+    let during = tokio::time::timeout(Duration::from_millis(300), stream.try_next()).await;
+    assert!(
+        during.is_err(),
+        "the newcomer's stream ended while the channel was full"
+    );
+}
+
+/// LOW L2: a snapshot read already QUEUED in the command channel, whose
+/// ring task dies before answering, must end the stream - a dropped reply
+/// is the end of the conversation exactly as `SnapshotReply::Closed` is.
+/// The old `unwrap_or_default()` answered the initial frame with the
+/// default snapshot (`instance_id ""`, `next` 0), which the client reads
+/// as a ring reset the Python never sends. Construction (single-threaded):
+/// the ring task parks in `recv`, the stream's producer then queues its
+/// snapshot (the channel is empty), and only then is the ring task
+/// aborted - the cancel is observed before its next poll, so it dies with
+/// the queued command and the `oneshot` sender inside it.
+#[tokio::test]
+async fn logs_tm6_a_ring_task_dying_with_a_queued_snapshot_ends_the_stream() {
+    let (ring, task) = LogRing::with_instance("cccccccccccccccccccccccccccccccc");
+    let ring_handle = tokio::spawn(task.run());
+    // The ring task takes its one poll and parks in `recv` (the only
+    // current-thread poll it gets before the abort below).
+    tokio::task::yield_now().await;
+    let (_status, _ct, mut stream) = drive_stream(app_fast(ring.clone()), "/api/logs/stream").await;
+    // The abort cancels the parked ring task; its queued command and the
+    // reply sender inside it die with it.
+    ring_handle.abort();
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.try_next())
+        .await
+        .expect("the stream ends inside the deadline");
+    match ended {
+        Ok(None) => {}
+        Ok(Some(bytes)) => panic!(
+            "the stream sent a frame instead of ending: {}",
+            String::from_utf8_lossy(&bytes)
+        ),
+        Err(error) => panic!("the stream errored instead of ending: {error}"),
+    }
+}
+
+/// The `rust_differs` of `py_int` pinned: Python's `int()` reads Unicode
+/// decimal digits - `int("١٢")` and `int("１２")` are both 12 - while
+/// `py_int` takes only ASCII digits (std gives no decimal value for a
+/// non-ASCII digit, and no dependency is added for a query parameter). So
+/// `after=١٢` is the `ValueError` that stands for ABSENT (the answer is
+/// byte-identical to no `after` at all), and the stream's `limit=１２` is
+/// the 400 that Python, reading 12, would never answer.
+#[tokio::test]
+async fn logs_tm6_py_int_is_ascii_only_rust_differs() {
+    let ring = replay(&gold(), "overflow").await;
+    let (status, body) = drive_json(app_on(ring.clone()), "/api/logs?after=١٢").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status0, body0) = drive_json(app_on(ring.clone()), "/api/logs").await;
+    assert_eq!(status0, StatusCode::OK);
+    assert_eq!(body, body0, "a Unicode-digit `after` is the ValueError default");
+    let (status, _body) = drive_json(app_on(ring), "/api/logs/stream?limit=１２").await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "Python's int(\"１２\") = 12 would stream 12 lines"
+    );
+}
