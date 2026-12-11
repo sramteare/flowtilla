@@ -204,7 +204,10 @@ fn shown(core: &Core) -> Option<ModelId> {
 /// loaded (rule R5.3). Its `cards` are the replica's own cards plus its
 /// encoder's, `None` where unknown, shown as `null` (rule R5.4); its `gpu_mode`
 /// is `"pool"` for a several-replica model, else the gpu-mode of the placement
-/// the replica stands on, else `None` (the HTTP layer's `"single"`, rule R5.4).
+/// the replica stands on, else `None` (the HTTP layer's `"single"`, rule R5.4);
+/// its `in_flight` is the replica's count in `Core::in_flight`, 0 when absent -
+/// the figure the `/slots` read's engine fallback answers with (TG1b-1 round 2,
+/// review M2).
 fn slot_row(core: &Core, resident: ModelId, replica: ReplicaId, pooled: bool) -> Option<SlotTarget> {
     let entry = core.replicas.get(&replica)?;
     let crate::core::types::ReplicaState::Resident { placement, .. } = entry.state else {
@@ -220,6 +223,7 @@ fn slot_row(core: &Core, resident: ModelId, replica: ReplicaId, pooled: bool) ->
         replica,
         cards: entry.cards.clone(),
         gpu_mode,
+        in_flight: core.in_flight.get(&replica).copied().unwrap_or(0),
     })
 }
 
