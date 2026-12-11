@@ -64,6 +64,29 @@
 # repo is public, so this script calls plain `cargo nextest run` and names no
 # local path; the operator runs the whole script through the run guard. git
 # is never used to undo a plant.
+#
+# Judging (round 5 rule). Every plant run is captured to
+# target/plants/<plant>.log and judged by ONE `judge` function, given the
+# log and the cargo exit code:
+#   - the build failed (the log contains `could not compile`, a line
+#     starting `error[E`, or `error: could not`): "SCRIPT ERROR: <plant>
+#     did not compile", restore, exit 2.
+#   - no tests ran (no `Summary ... N tests run` line with N > 0, or the
+#     log says "no tests to run"): "SCRIPT ERROR: <plant> ran no tests",
+#     restore, exit 2.
+#   - the tests passed (exit 0): "<plant> NOT CAUGHT", counted.
+#   - otherwise the plant is caught only if the log has at least one
+#     `    FAIL [ ... ]` line (a named failing test): "<plant> caught by:"
+#     followed by those FAIL lines. A nonzero exit with no FAIL line is a
+#     SCRIPT ERROR: restore, exit 2.
+#   - the anchor did not match: a sed that changes nothing (the file's md5
+#     is unchanged after the plant): "SCRIPT ERROR: <plant> sed matched
+#     nothing", restore, exit 2. It is never "caught".
+# A baseline runs every run_* once, unplanted, into
+# target/plants/base-<name>.log first; each must exit 0 and show N > 0
+# tests run, or the script prints a SCRIPT ERROR and exits 2. At the end
+# the script restores every file and checks each md5 against its starting
+# value, then exits 1 if any plant was NOT CAUGHT and 0 if all were caught.
 set -u
 
 D=$(cd "$(dirname "$0")" && pwd)
@@ -133,142 +156,158 @@ run_kind() {
         a_preload_turns_request_ended_stores_no_record
 }
 
+restore() {
+    cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
+    cp "$PLANTS/schedule.rs.tm8.orig" "$SCHEDULE"
+    cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
+    cp "$PLANTS/chat.rs.tm8_path.orig" "$CHAT"
+}
+
+judge() { # $1 plant name, $2 log file, $3 cargo exit code
+    if grep -qE 'could not compile|^error\[E|^error: could not' "$2"; then echo "SCRIPT ERROR: $1 did not compile"; restore; exit 2; fi
+    if ! grep -qE 'Summary .* [1-9][0-9]* tests? run' "$2" || grep -q 'no tests to run' "$2"; then echo "SCRIPT ERROR: $1 ran no tests"; restore; exit 2; fi
+    if [ "$3" -eq 0 ]; then echo "$1 NOT CAUGHT"; NOT_CAUGHT="$NOT_CAUGHT $1"; return; fi
+    if ! grep -qE '^\s+FAIL \[' "$2"; then echo "SCRIPT ERROR: $1 failed with no named test"; restore; exit 2; fi
+    echo "$1 caught by:"; grep -E '^\s+FAIL \[' "$2" | sort -u
+}
+
+NOT_CAUGHT=""
+
+# Baseline: every run_* once, unplanted. Each must exit 0 and show N > 0
+# tests run; anything else is a SCRIPT ERROR and exits 2.
+baseline() { # $1 log suffix, $2 run function
+    "$2" > "$PLANTS/base-$1.log" 2>&1
+    if [ $? -ne 0 ]; then
+        echo "SCRIPT ERROR: baseline $2 exited nonzero"
+        restore
+        exit 2
+    fi
+    if ! grep -qE 'Summary .* [1-9][0-9]* tests? run' "$PLANTS/base-$1.log" || grep -q 'no tests to run' "$PLANTS/base-$1.log"; then
+        echo "SCRIPT ERROR: baseline $2 ran no tests"
+        restore
+        exit 2
+    fi
+    grep -E 'Summary .* [0-9]+ tests? run' "$PLANTS/base-$1.log" | sed "s/^/  baseline $2: /"
+}
+
+echo "== baseline: every run_* once, unplanted =="
+baseline rows run_rows
+baseline store run_store
+baseline server run_server
+baseline path run_path
+baseline counted run_counted
+baseline nodone run_nodone
+baseline done_usage run_done_usage
+baseline stale run_stale
+baseline dup run_dup
+baseline kind run_kind
+
 echo "== P1: duration rounded to 2 places =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i "s/duration_s: py_round((times.ended - times.started).as_secs_f64(), 1)/duration_s: py_round((times.ended - times.started).as_secs_f64(), 2)/" "$RECORDS"
-if run_rows; then
-    echo "P1: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P1: the tests FAILED as expected"
-fi
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P1 sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p1.log" 2>&1; judge P1 "$PLANTS/p1.log" $?
 cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
 
 echo "== P2: rows oldest first =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i "s/^        \.rev()$//" "$RECORDS"
-if run_rows; then
-    echo "P2: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P2: the tests FAILED as expected"
-fi
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P2 sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p2.log" 2>&1; judge P2 "$PLANTS/p2.log" $?
 cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
 
 echo "== P3: the record's ttft measured from arrived =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i "s/\.map(|first| py_round((first - times.started).as_secs_f64(), 2)),/.map(|first| py_round((first - times.arrived).as_secs_f64(), 2)),/" "$RECORDS"
-if run_rows; then
-    echo "P3: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P3: the tests FAILED as expected"
-fi
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P3 sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p3.log" 2>&1; judge P3 "$PLANTS/p3.log" $?
 cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
 
 echo "== P4: the route passes None again =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
 sed -i "s/request_ended(self.turn, self.replica, sub.generation, Some(summary))/request_ended(self.turn, self.replica, sub.generation, None)/" "$TURN"
 sed -i "s/request_ended(turn, replica, sub.generation, Some(summary))/request_ended(turn, replica, sub.generation, None)/" "$TURN"
-if run_server; then
-    echo "P4: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P4: the tests FAILED as expected"
-fi
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P4 sed matched nothing"; restore; exit 2; }
+run_server > "$PLANTS/p4.log" 2>&1; judge P4 "$PLANTS/p4.log" $?
 cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
 
 echo "== P5: decode_tok_s without the n and guard =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i "s/summary.output_tokens != 0 && generated != 0 && decode_ms != 0.0/generated != 0 \&\& decode_ms != 0.0/" "$RECORDS"
-if run_rows; then
-    echo "P5: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P5: the tests FAILED as expected"
-fi
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P5 sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p5.log" 2>&1; judge P5 "$PLANTS/p5.log" $?
 cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
 
 echo "== P-stale: store_ended_summary drops the lease check =="
+B=$(md5sum "$SCHEDULE" | cut -d" " -f1)
 sed -i '/^    if kind != TurnKind::Request {$/,/^    if failed {$/ s/^    if running {$/    if false {/' "$SCHEDULE"
-if run_stale; then
-    echo "P-stale: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-stale: the tests FAILED as expected"
-fi
+[ "$(md5sum "$SCHEDULE" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-stale sed matched nothing"; restore; exit 2; }
+run_stale > "$PLANTS/p-stale.log" 2>&1; judge P-stale "$PLANTS/p-stale.log" $?
 cp "$PLANTS/schedule.rs.tm8.orig" "$SCHEDULE"
 
 echo "== P-dup: attach_or_push_record attaches unconditionally =="
+B=$(md5sum "$SCHEDULE" | cut -d" " -f1)
 sed -i 's/records\[at\]\.summary\.is_none()/true/' "$SCHEDULE"
-if run_dup; then
-    echo "P-dup: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-dup: the tests FAILED as expected"
-fi
+[ "$(md5sum "$SCHEDULE" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-dup sed matched nothing"; restore; exit 2; }
+run_dup > "$PLANTS/p-dup.log" 2>&1; judge P-dup "$PLANTS/p-dup.log" $?
 cp "$PLANTS/schedule.rs.tm8.orig" "$SCHEDULE"
 
 echo "== P-kind: store_ended_summary drops the kind check =="
+B=$(md5sum "$SCHEDULE" | cut -d" " -f1)
 sed -i 's/^    if kind != TurnKind::Request {$/    if false {/' "$SCHEDULE"
-if run_kind; then
-    echo "P-kind: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-kind: the tests FAILED as expected"
-fi
+[ "$(md5sum "$SCHEDULE" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-kind sed matched nothing"; restore; exit 2; }
+run_kind > "$PLANTS/p-kind.log" 2>&1; judge P-kind "$PLANTS/p-kind.log" $?
 cp "$PLANTS/schedule.rs.tm8.orig" "$SCHEDULE"
 
 echo "== P-finish: Cancel maps to the API's word =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i 's/FinishReason::Cancel => "cancel",/FinishReason::Cancel => "stop",/' "$RECORDS"
-if run_rows; then
-    echo "P-finish: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-finish: the tests FAILED as expected"
-fi
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-finish sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p-finish.log" 2>&1; judge P-finish "$PLANTS/p-finish.log" $?
 cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
 
 echo "== P-path: path() returns route() =="
+B=$(md5sum "$CHAT" | cut -d" " -f1)
 sed -i 's|^        "/v1/chat/completions"$|        self.route()|' "$CHAT"
-if run_path; then
-    echo "P-path: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-path: the tests FAILED as expected"
-fi
+[ "$(md5sum "$CHAT" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-path sed matched nothing"; restore; exit 2; }
+run_path > "$PLANTS/p-path.log" 2>&1; judge P-path "$PLANTS/p-path.log" $?
 cp "$PLANTS/chat.rs.tm8_path.orig" "$CHAT"
 
 echo "== P-seen: the min drops the reused tokens =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i 's/prompt_tokens.min(reused.unwrap_or(0).saturating_add(read))/prompt_tokens.min(read)/' "$RECORDS"
-if run_rows; then
-    echo "P-seen: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-seen: the tests FAILED as expected"
-fi
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-seen sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p-seen.log" 2>&1; judge P-seen "$PLANTS/p-seen.log" $?
 cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
 
 echo "== P-round: py_round rounds with an f64 round =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i 's|let text = format!("{value:.digits$}");|let scale = 10f64.powi(digits as i32); let text = format!("{}", (value * scale).round() / scale);|' "$RECORDS"
-if run_rows; then
-    echo "P-round: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-round: the tests FAILED as expected"
-fi
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-round sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p-round.log" 2>&1; judge P-round "$PLANTS/p-round.log" $?
 cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
 
 echo "== P-counted: the events drop the Counted prompt count =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
 sed -i 's/guard.counted = Some(\*prompt_tokens);/guard.counted = None;/' "$TURN"
-if run_counted; then
-    echo "P-counted: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-counted: the tests FAILED as expected"
-fi
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-counted sed matched nothing"; restore; exit 2; }
+run_counted > "$PLANTS/p-counted.log" 2>&1; judge P-counted "$PLANTS/p-counted.log" $?
 cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
 
 echo "== Round 3 - one plant per new or changed assertion =="
 
 echo "== P-nodone: the no-Done branch defaults to 1, not 0 =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
 sed -i 's/prompt_tokens_seen(self.counted.unwrap_or(0), &finish, None, None),/prompt_tokens_seen(self.counted.unwrap_or(1), \&finish, None, None),/' "$TURN"
-if run_nodone; then
-    echo "P-nodone: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-nodone: the tests FAILED as expected"
-fi
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-nodone sed matched nothing"; restore; exit 2; }
+run_nodone > "$PLANTS/p-nodone.log" 2>&1; judge P-nodone "$PLANTS/p-nodone.log" $?
 cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
 
 echo "== P-done: the with-Done branch reads the Counted default, not the Done's usage =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
 sed -i 's/prompt_tokens_seen(end.usage.prompt_tokens, &finish, Some(end.usage.cached_tokens), None),/prompt_tokens_seen(self.counted.unwrap_or(0), \&finish, Some(end.usage.cached_tokens), None),/' "$TURN"
-if run_done_usage; then
-    echo "P-done: the tests PASSED - the plant did not break the assertion (BUG)"
-else
-    echo "P-done: the tests FAILED as expected"
-fi
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-done sed matched nothing"; restore; exit 2; }
+run_done_usage > "$PLANTS/p-done.log" 2>&1; judge P-done "$PLANTS/p-done.log" $?
 cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
 
 AFTER_RECORDS=$(md5sum "$RECORDS" | cut -d" " -f1)
@@ -288,3 +327,5 @@ echo "  records:  $AFTER_RECORDS"
 echo "  schedule: $AFTER_SCHEDULE"
 echo "  turn:     $AFTER_TURN"
 echo "  chat:     $AFTER_CHAT"
+[ -n "$NOT_CAUGHT" ] && { echo "NOT CAUGHT:$NOT_CAUGHT"; exit 1; }
+exit 0
