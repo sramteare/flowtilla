@@ -48,6 +48,7 @@
 #   P18 snapshot() answers the default on a full channel ring snapshot_answers_the_real_instance_id_while_the_channel_is_full
 #   P19 the frame send has no timeout   routes a_client_that_stops_reading_gives_its_slot_back
 #   P20 the tail skips a file's head when it first appears tail tail_waits_for_a_missing_file
+#   P21 the tail stops after its first pass that read  tail  tail_yields_between_passes_on_a_current_thread_runtime
 #
 # CONTROL (not a plant, never counted toward the caught total, judged by its
 # own rule "compiled, N > 0, 0 failed = OK"):
@@ -97,6 +98,28 @@ restore_one() { # $1 file, $2 snapshot
 restore_all() {
     restore_one "$TL" "$TL_SNAP"
     restore_one "$RL" "$RL_SNAP"
+}
+
+# Failure-path helper for the control's exit-2 paths: restore BOTH sources
+# from this run's snapshots and md5-check them against their starting values,
+# printing the result, so an early exit leaves the tree clean and says so.
+restore_all_and_check() {
+    restore_all
+    local f start now ok=1
+    for f in "$TL" "$RL"; do
+        if [ "$f" = "$TL" ]; then start=$TL_START; else start=$RL_START; fi
+        now=$(md5sum "$f" | cut -d' ' -f1)
+        echo "  $f $now"
+        if [ "$start" != "$now" ]; then
+            echo "  MISMATCH vs starting md5 $start"
+            ok=0
+        fi
+    done
+    if [ "$ok" -eq 1 ]; then
+        echo "  md5 check: both files match their starting values"
+    else
+        echo "  md5 check: FAILED"
+    fi
 }
 
 NOT_CAUGHT=0
@@ -237,6 +260,14 @@ plant P19 "$RL" "$RL_SNAP" "$ROUTES" \
 plant P20 "$TL" "$TL_SNAP" "$TAIL" \
     logs_tm6_tail_waits_for_a_missing_file \
     's/    let size = size\.len\(\);\n/    let size = size.len();\n    if *pos == 0 {\n        *pos = size;\n    }\n/' || bad=1
+# P21: the tail stops after its first pass that read: `yield_now` in
+# tail_file's `if read` branch becomes `break`, so a tail that reads one pass
+# and stops must be caught by the yield test's exact-baseline asserts (newest
+# id == base + total, newest line starts with "blob-end"). Other handshake
+# tests fail under it too; only the named test counts as catching it.
+plant P21 "$TL" "$TL_SNAP" "$TAIL" \
+    logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime \
+    's/            tokio::task::yield_now\(\)\.await;/            break;/' || bad=1
 
 # P-late-probe is a CONTROL, not a bug plant: it inserts a 300 ms sleep as the
 # FIRST line of tail_file's body so the tail takes its start position 300 ms
@@ -263,7 +294,7 @@ perl -0pi -e 's/    let mut pos = std::fs::metadata\(&path\)\.map_or\(0, \|m\| m
 cafter=$(md5sum "$TL" | cut -d' ' -f1)
 if [ "$cbefore" = "$cafter" ]; then
     echo "SCRIPT ERROR: P-late-probe anchor did not match ($TL unchanged)"
-    restore_all
+    restore_all_and_check
     exit 2
 fi
 cargo nextest run --retries 0 -p flowtilla-server -E "$TAIL and not test(=logs_tm6_tail_waits_for_a_missing_file)" >"$clog" 2>&1
@@ -271,16 +302,19 @@ ccode=$?
 restore_one "$TL" "$TL_SNAP"
 if grep -qE 'could not compile|^error\[E|^error: could not' "$clog"; then
     echo "SCRIPT ERROR: P-late-probe (control) did not compile"
+    restore_all_and_check
     exit 2
 fi
 if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$clog" || grep -q 'no tests to run' "$clog"; then
     echo "SCRIPT ERROR: P-late-probe (control) ran no tests"
+    restore_all_and_check
     exit 2
 fi
 cn=$(sed -n 's/.*Summary .*[^0-9]\([0-9]\+\) tests\? run.*/\1/p' "$clog" | head -1)
 if [ "$ccode" -ne 0 ]; then
     echo "SCRIPT ERROR: P-late-probe (control) FAILED - the handshake did not defeat the 300 ms delay"
     grep -E '^[[:space:]]+FAIL \[' "$clog" | sort -u
+    restore_all_and_check
     exit 2
 fi
 echo "P-late-probe NOT CAUGHT (control, as expected): $cn tail tests run, 0 failed under the 300 ms delay"

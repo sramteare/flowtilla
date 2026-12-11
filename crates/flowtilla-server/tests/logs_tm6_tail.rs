@@ -236,6 +236,13 @@ async fn logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime() {
     // start position; the 20 MiB blob below is appended after that, so it is
     // followed in full (in ~20 one-MiB passes, the reads the ticker must see).
     let tail = spawn_tail_ready(ring.clone(), path.clone(), None).await;
+    // The exact baseline: `blob-start` arrives only after the tail has read
+    // every marker appended before it (the file is read in order and the ring
+    // task handles commands in order), so `base` is the newest id right after
+    // the markers - the blob's first line takes id base + 1.
+    append(&path, b"blob-start\n");
+    wait_for(&ring, "blob-start").await;
+    let base = ring.since(0, 1).await.1;
     // The ticker: every time this runtime schedules it, it counts one tick.
     let ticks = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
@@ -246,25 +253,43 @@ async fn logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime() {
             tokio::task::yield_now().await;
         }
     });
-    // 20 MiB of 16 KiB lines.
+    // 20 MiB of 16 KiB lines whose LAST line is distinct ("blob-end..."), so
+    // the newest ring entry identifies the end of the append.
     let mut line = vec![b'x'; 16 * 1024 - 1];
     line.push(b'\n');
+    let mut last_line = Vec::from(&b"blob-end"[..]);
+    last_line.resize(16 * 1024 - 1, b'x');
+    last_line.push(b'\n');
+    let total = (20 * 1024 * 1024) / line.len();
     let mut blob = Vec::with_capacity(20 * 1024 * 1024);
-    while blob.len() < 20 * 1024 * 1024 {
+    for _ in 0..total - 1 {
         blob.extend_from_slice(&line);
     }
-    let total = blob.len() / line.len();
+    blob.extend_from_slice(&last_line);
     append(&path, &blob);
-    // Wait for the tail to consume the whole append: the ring's id counter
-    // rises to the line count.
-    // Ring ids also count the handshake marker lines, so this stops k lines early; harmless for n >= 20.
-    let want = i64::try_from(total).expect("the line count fits");
+    // Wait for the whole append to arrive: the id counter must rise from
+    // `base` by exactly `total`.
+    let want = base + i64::try_from(total).expect("the line count fits");
     for _ in 0..1000 {
         if ring.since(0, 1).await.1 >= want {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    let got = ring.since(0, 1).await.1;
+    assert_eq!(
+        got, want,
+        "the ring's newest id is {got}, expected {want} (base {base} + {total} lines): the whole 20 MiB append must have arrived, nothing more"
+    );
+    // Ring capacity (2000) is above `total`, so the newest entry is still in
+    // the ring; read ONLY it, by id, so a smaller capacity could not skew it.
+    let newest = ring.since(want - 1, 1).await.0;
+    let newest = newest.last().expect("the newest ring entry is present");
+    let preview: String = newest.msg.chars().take(32).collect();
+    assert!(
+        newest.msg.starts_with("blob-end"),
+        "the newest ring entry {preview:?} is not the blob's last line"
+    );
     stop.store(true, Ordering::Relaxed);
     let n = ticks.load(Ordering::Relaxed);
     let _ = ticker.await;
