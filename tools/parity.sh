@@ -80,8 +80,8 @@
 # usage: tools/parity.sh [--builds DIR] [--repo DIR] [--out DIR] [--trees "a b"]
 #                        [--self-test]
 #
-#   --builds DIR   reference builds root (default $PARITY_BUILDS or
-#                  a directory of Basalt checkouts; holds basalt-<tree>/serve/tests)
+#   --builds DIR   reference builds root, a directory of Basalt checkouts holding
+#                  basalt-<tree>/serve/tests (required: this or $PARITY_BUILDS)
 #   --repo DIR     the Rust workspace root (default the repo of this script)
 #   --out DIR      where router.csv and summary.md go (default <repo>/docs/parity)
 #   --trees "a b"  tree names under basalt-<name> (default the three §1a trees)
@@ -97,7 +97,7 @@ export LC_ALL=C
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 cd "$ROOT" || exit 1
 
-BUILDS="${PARITY_BUILDS:-$HOME/dev/basalt-builds}"
+BUILDS="${PARITY_BUILDS:-}"
 REPO="$ROOT"
 OUT="$ROOT/docs/parity"
 SELF_TEST=0
@@ -133,6 +133,11 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$SELF_TEST" = 0 ] && [ -z "$BUILDS" ]; then
+  echo "error: set PARITY_BUILDS or pass --builds DIR" >&2
+  exit 2
+fi
 
 # ------------------------------------------------------------------ trees ----
 
