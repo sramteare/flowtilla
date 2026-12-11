@@ -2,6 +2,16 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## TM10b-1 SwapHalf (lane A, 2026-12-11)
+
+- `schedule/fail.rs` `cleanup_opened`'s Failing->Failing branch (the `answered` keep and the `during` carry-over) and
+  a standing `Failing { during: Unloading }` are unreachable at the event level today: every entry into `Failing`
+  releases the target's load claims (`release_load_claims`), a standing `Failing` swap is held by its cleanup op
+  (`FailingSwapIdle`), and `Unloading` has no `Resident` target. Kept as defensive (it matches Python if a second
+  end ever opens). Its 3 plants (always-`Loading` at the `fail_swap` and `cleanup_opened` writes, `answered=false`
+  in `cleanup_opened`) are uncaught by construction (`tests/swap_half_tm10b.rs`). Revisit if a path ever opens a
+  second end on a `Failing` swap.
+
 ## IR-11 GenEvent::Counted (2026-12-09, agent review)
 
 - `tests/basalt_la4_fix_la4_fb1_solo_die.rs` `terminal()` returns any non-Delta event, so a Basalt engine that
