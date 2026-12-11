@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 50 case files plus `accept.json` into
+tool writes 53 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 50 cases (NN in this order; each changes only what it is about from `base()`):
+The 53 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -358,6 +358,14 @@ The 50 cases (NN in this order; each changes only what it is about from `base()`
   50 totals-cost-single-division
                            the cost sums its three terms before one division by 1e6 (dividing
                            each term gives 34.3636, not 34.3635); injected totals
+  51 totals-cost-term-order-a
+                           the cost sums ((A + B) + C): adding C before B gives 0.7218, not
+                           0.7219; injected totals
+  52 totals-cost-term-order-b
+                           grouping B + C first gives 0.6345, not 0.6344; injected totals
+  53 totals-cost-term-order-c
+                           distributing the write price gives 1.1751, not 1.175; injected
+                           totals
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -1529,6 +1537,34 @@ def case_50():
         (2.5, 10.0, 2.5, 2.5))
 
 
+def _cost_order_case(given, reused, written, write, hit, out):
+    """Injected totals whose rounded cost depends on the order of the three cost terms
+    (cases 51-53). A = new prompt tokens * write price, B = reused * hit price, C = written *
+    output price; Python sums ((A + B) + C) / 1e6 (serve/totals.py 118-119)."""
+    return _priced_totals_case(
+        {"prompt": given, "reused": reused, "written": written, "prompt_ms": 100.0,
+         "decode_ms": 1000.0},
+        (1.0, out, write, hit))
+
+
+def case_51():
+    # ((A + B) + C) / 1e6 gives 0.7219; adding C before B, (A + C) + B, gives 0.7218.
+    # Injected totals.
+    return _cost_order_case(5691004, 1803596, 494099, 0.035, 0.27, 0.2)
+
+
+def case_52():
+    # ((A + B) + C) / 1e6 gives 0.6344; grouping B + C first, (B + C) + A, gives 0.6345.
+    # Injected totals.
+    return _cost_order_case(4123101, 2942875, 454136, 0.15, 0.14, 0.1)
+
+
+def case_53():
+    # ((A + B) + C) / 1e6 gives 1.175; distributing the write price, given * write -
+    # reused * write + B + C, gives 1.1751. Injected totals.
+    return _cost_order_case(9090701, 1456541, 200543, 0.1, 0.2, 0.6)
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -1684,7 +1720,7 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
                 f"output {t['cost_output_per_million']}")
     if nn in ("47", "48"):
         return f"prefill best={exp['metrics']['model-a']['best'].get('prefill')}"
-    if nn in ("49", "50"):
+    if nn in ("49", "50", "51", "52", "53"):
         return f"cost_usd={exp['metrics']['model-a']['totals']['cost_usd']}"
     return ""
 
@@ -1809,6 +1845,9 @@ CASES = [
     ("48", "best-prefill-rate-operation-order", case_48),
     ("49", "totals-cost-operation-order", case_49),
     ("50", "totals-cost-single-division", case_50),
+    ("51", "totals-cost-term-order-a", case_51),
+    ("52", "totals-cost-term-order-b", case_52),
+    ("53", "totals-cost-term-order-c", case_53),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -1852,11 +1891,17 @@ NOTES = {
            "(serve/totals.py 118-119) on these floats"),
     "50": ("the accounting totals are injected; the case pins that the cost's three terms are "
            "summed before the one division by 1e6 (serve/totals.py 118-119)"),
+    "51": ("the accounting totals are injected; the case pins the cost's term order "
+           "((A + B) + C) / 1e6 (serve/totals.py 118-119) against (A + C) + B"),
+    "52": ("the accounting totals are injected; the case pins the cost's term order "
+           "((A + B) + C) / 1e6 (serve/totals.py 118-119) against (B + C) + A"),
+    "53": ("the accounting totals are injected; the case pins (given - held) * write as one "
+           "term (serve/totals.py 118) against given * write - held * write"),
 }
 
 
 def build_files():
-    """Every output file as text: the 50 case files plus accept.json, in order."""
+    """Every output file as text: the 53 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
