@@ -38,7 +38,7 @@ const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/metrics_tm10
 
 /// The corpus is fixed: exactly this many case files and accept rows, so a
 /// moved, shrunk or grown corpus fails instead of checking less.
-const CASE_COUNT: usize = 102;
+const CASE_COUNT: usize = 106;
 const ACCEPT_ROW_COUNT: usize = 28;
 
 fn read(path: &Path) -> String {
