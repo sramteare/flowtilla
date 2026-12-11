@@ -22,8 +22,8 @@ path, nothing lane D's corpus needs:
 
     {"now": <float>,
      "models": [{"name": <str>, "gpu": <int>, "pool": null | [<str>, ...],
-                 "status": <dict>, "slot_stats": <dict>, "load_progress": <dict|null>,
-                 "tok_s": <float>, "loading": <bool>}],
+                 "status": <dict>, "slot_stats": <dict>, "tok_s": <float>,
+                 "loading": null | "weights" | "wake", "load_status": <dict>}],
      "queue": [{"model": <str>, "at": <float>, "holds": <bool>}],
      "swap": null | {"svc": <str>, "from": <str|null>, "phase": <str>, "since": <float>,
                      "failed": <bool>}}
@@ -34,10 +34,13 @@ carries `"pool": null`. `swap.svc` names the model being loaded, `swap.from` the
 (`null` for a load beside). `queue` is the router's waiting queue in order, `at` the turn's
 `Turn.at` (basalt @ 0db0a4faa `serve/router.py` 255-262).
 
-A model may carry its own live figures - `"status"`, `"slot_stats"`, `"load_progress"`, `"tok_s"`,
-`"loading"` - over the corpus base, so a pool member stands at its own figures (case 09); a model
-without them stands at the base every other case uses. A case may carry a `"note"` inside its
-`input`, for a note the neutral input itself has to carry.
+A model may carry its own live figures - `"status"`, `"slot_stats"`, `"tok_s"`, `"loading"`,
+`"load_status"` - over the corpus base, so a pool member stands at its own figures (case 09); a
+model without them stands at the base every other case uses. `"loading"` is `null` (not loading)
+or a `load_kind` word, `"weights"` or `"wake"`; a `"weights"` load also carries `"load_status"`,
+the engine's `{"percent", "gib"}`. A loading member's `load` is then the REAL
+`Service.load_progress` (basalt @ 0db0a4faa serve/service.py 444-448) bound onto its stub. A case
+may carry a `"note"` inside its `input`, for a note the neutral input itself has to carry.
 
 A neutral `swap` carries `"failed": true|false`: Python's swap dict has no such field and
 swap_status never reads it (basalt @ 0db0a4faa `serve/router.py` 784-790: the phase is never
@@ -77,6 +80,13 @@ What runs (the REAL functions, imported from the reference tree, never copied):
                                     (build_router, lane D): the three attributes basalt @
                                     0db0a4faa `serve/router.py` 257-261 sets on a real turn, and
                                     the only ones 784-817 reads.
+  serve.service.Service.load_progress
+                                    basalt @ 0db0a4faa `serve/service.py` 444-448, bound onto each
+                                    loading pool member's stub with `types.MethodType` - a member
+                                    whose neutral `"loading"` is `"weights"` or `"wake"`: `None`
+                                    when not loading, else `{"kind": load_kind}` plus the engine's
+                                    `load_status` for `"weights"`. `"weights"` | `"wake"` are the
+                                    `load_kind` words the Rust `LoadKind::as_str` answers.
 
 `time.time` is patched (`unittest.mock.patch` on the `time.time` the two modules use,
 `serve.service.time.time` and `serve.router.time.time`) to return the case's `now` for the whole
@@ -124,6 +134,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import metrics_fixtures  # noqa: E402  (lane D: imported, never edited)
 from serve.router import Router  # noqa: E402
+from serve.service import Service  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT = REPO_ROOT / "crates/flowtilla-router/tests/data/views_tm10b/golden"
@@ -147,7 +158,7 @@ def _service(model, template):
     s = copy.deepcopy(template)
     s["model"] = model["name"]
     s["gpu_index"] = model["gpu"]
-    for key in ("status", "slot_stats", "load_progress", "tok_s", "loading"):
+    for key in ("status", "slot_stats", "tok_s", "loading"):
         if key in model:
             s[key] = model[key]
     return s
@@ -186,6 +197,29 @@ def _metrics_input(case):
     return inp
 
 
+def _bind_load_progress(case, router, services):
+    """For each pool member the neutral input marks loading, bind the REAL
+    `Service.load_progress` (basalt @ 0db0a4faa `serve/service.py` 444-448) onto its stub and set
+    exactly the attributes that function reads: `loading = True`, `load_kind` = the word, and the
+    engine's `load_status` - the input's `{percent, gib}` for a `"weights"` load, `{}` for a wake
+    (448 spreads it only when `load_kind == "weights"`). A member the input leaves unloading keeps
+    lane D's stub, whose `load_progress` answers the base's null. `load_progress` reads nothing
+    else, so nothing else is set."""
+    by_name = {s.model: s for s in services}
+    for group in router.pools.values():
+        for stub in group:
+            by_name[stub.model] = stub
+    for m in case["models"]:
+        kind = m.get("loading")
+        if kind is None:
+            continue
+        stub = by_name[m["name"]]
+        stub.loading = True
+        stub.load_kind = kind
+        stub.engine.load_status = m.get("load_status", {})
+        stub.load_progress = types.MethodType(Service.load_progress, stub)
+
+
 def _stub(case):
     """The stub router of one neutral case, with the REAL `Router.swap_status` bound onto it.
 
@@ -203,6 +237,7 @@ def _stub(case):
         "phase": swap["phase"], "since": swap["since"],
     }
     router.swap_status = types.MethodType(Router.swap_status, router)
+    _bind_load_progress(case, router, services)
     return router, by_model
 
 
@@ -329,9 +364,13 @@ def case_09():
     `replicas` is one row per member in `self.pools[svc]` order, each carrying its own `gpu_index`
     and the member's own `state`, `queued`, `tok_s` and `load` (router.py 796-802, the member's
     `live` block, basalt @ 0db0a4faa `serve/service.py` 1225-1231): the lead generates with a
-    tok_s, rep-1 loads weights, rep-2 idles with a queue depth, so the rows differ by their state
-    and not by their card alone. The merged lead block the same call builds (router.py 805-809)
-    takes the best member's state, the summed queued and the summed tok_s. The router view (Rust
+    tok_s, rep-1 loads `"weights"` and rep-2 is a waking member `"wake"`, so the rows differ by
+    their state and not by their card alone. A member's `load` is the REAL `Service.load_progress`
+    (basalt @ 0db0a4faa `serve/service.py` 444-448) bound onto its stub: `"weights"` | `"wake"`
+    are both Python's `load_kind` words and the Rust `LoadKind::as_str` words; a `"weights"` load
+    carries the engine's `percent`/`gib` from the input's `load_status`, a `"wake"` carries no
+    figures. The merged lead block the same call builds (router.py 805-809) takes the best
+    member's state, the summed queued and the summed tok_s. The router view (Rust
     `Views::Telemetry`) carries the order, gpu, generation and load kind; the per-member live
     fields come from each replica's service and are compared by TM10b-2's live-input test against
     this golden."""
@@ -340,14 +379,17 @@ def case_09():
                               status={"busy": True, "queued": 0, "first_token": 128,
                                       "started": NOW - 9.0},
                               tok_s=18.5),
-                       _model("rep-1", 0, loading=True,
-                              load_progress={"kind": "weights", "percent": 42.0, "gib": 14.5}),
-                       _model("rep-2", 1,
+                       _model("rep-1", 0, loading="weights",
+                              load_status={"percent": 42.0, "gib": 14.5}),
+                       _model("rep-2", 1, loading="wake",
                               slot_stats={"total": 2, "active": 0, "queue_depth": 3})],
             "queue": [], "swap": None,
             "note": "the router view (Rust `Views::Telemetry`) carries the order, gpu, generation "
-                    "and load kind; the per-member live fields come from each replica's service "
-                    "and are compared by TM10b-2's live-input test against this golden"}
+                    "and load kind; each member's `load` is the real Service.load_progress "
+                    "(basalt @ 0db0a4faa serve/service.py 444-448), where \"weights\" | \"wake\" "
+                    "are Python's `load_kind` words and the Rust `LoadKind::as_str` words; the "
+                    "per-member live fields come from each replica's service and are compared by "
+                    "TM10b-2's live-input test against this golden"}
 
 
 # (number, slug, note, the neutral input, the capture)
