@@ -158,9 +158,11 @@ async fn logs_tm6_tail_rereads_from_zero_when_the_file_shrinks() {
     File::create(&path).expect("the fixture truncates");
     append(&path, b"after rotate\n");
     wait_for(&ring, "after rotate").await;
-    // The whole new file reads from 0: "after rotate" arrived exactly as
-    // the first line of the rewritten file (the old lines stay out).
-    wait_still_gone(&ring, "first line").await;
+    // The reread from 0 is shown by "after rotate" arriving at all: it sits
+    // at offset 0 of a file shorter than the tail's old position, so a tail
+    // that did not reset its position would sit past the end and never see
+    // it. ("first line" predates the tail and is never read either way, so
+    // asserting it stays out would check nothing.)
     task.abort();
 }
 
@@ -191,10 +193,6 @@ async fn logs_tm6_tail_waits_for_a_missing_file() {
     .await;
     assert!(!path.exists(), "the probe ran with the file absent");
     let task = tokio::spawn(tail);
-    // In the honest build the probe already ran in the poll above; this lets
-    // even a late-starting probe (the P-late-probe control delays it 300 ms)
-    // take its position while the file is still absent, before any append.
-    tokio::time::sleep(Duration::from_millis(1000)).await;
     append(&path, b"head one\nhead two\n");
     wait_for(&ring, "head one").await;
     wait_for(&ring, "head two").await;

@@ -52,10 +52,13 @@
 # CONTROL (not a plant, never counted toward the caught total, judged by its
 # own rule "compiled, N > 0, 0 failed = OK"):
 #   P-late-probe  tail_file takes its start position 300 ms late  tail
+#     (handshake tests only; the missing-file test is excluded from the
+#     control run - see the control's header above the run)
 #     Under the old fixed-sleep spawn this made every append-after-spawn test
-#     lose its lines (the RED run); with the marker handshake every tail test
-#     PASSES, so the control is EXPECTED to be NOT caught. It is a guard that
-#     the handshake really defeats a late start probe, not a bug detector.
+#     lose its lines (the RED run); with the marker handshake every handshake
+#     test PASSES, so the control is EXPECTED to be NOT caught. It is a guard
+#     that the handshake really defeats a late start probe, not a bug
+#     detector.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
@@ -237,12 +240,22 @@ plant P20 "$TL" "$TL_SNAP" "$TAIL" \
 
 # P-late-probe is a CONTROL, not a bug plant: it inserts a 300 ms sleep as the
 # FIRST line of tail_file's body so the tail takes its start position 300 ms
-# late. Every append-after-spawn tail test must still PASS under it, because
-# spawn_tail_ready keeps appending the marker until the tail (post-probe)
-# echoes it. Judged ONLY by "compiled, N > 0 tests run, 0 failed = OK"; its
-# outcome NEVER counts toward the caught total and never sets `bad`. If a test
-# fails under it the handshake is not defeating a late start probe -> the fix
-# is wrong, so that is a SCRIPT ERROR (exit 2), never "caught".
+# late. It covers the HANDSHAKE tests - the ones that spawn the tail and wait
+# on the marker via spawn_tail_ready:
+# tail_ignores_content_that_predates_it, tail_appends_only_complete_lines,
+# tail_rereads_from_zero_when_the_file_shrinks,
+# tail_strips_cr_replaces_bad_bytes_and_skips_by_predicate,
+# tail_yields_between_passes_on_a_current_thread_runtime - each must still
+# PASS under the delay, because spawn_tail_ready keeps appending the marker
+# until the tail (post-probe) echoes it. The missing-file test is EXCLUDED:
+# under this control its manual poll reaches only the 300 ms sleep, not the
+# probe, so the control cannot prove "the probe saw no file" for it; that test
+# proves its own property by its manual poll in the honest build instead (and
+# catches P20 that way). Judged ONLY by "compiled, N > 0 tests run, 0 failed =
+# OK"; its outcome NEVER counts toward the caught total and never sets `bad`.
+# If a covered test fails under it the handshake is not defeating a late start
+# probe -> the fix is wrong, so that is a SCRIPT ERROR (exit 2), never
+# "caught".
 echo "== P-late-probe (control, expected NOT CAUGHT)"
 clog="$PLANTS/plant_P-late-probe.log"
 cbefore=$(md5sum "$TL" | cut -d' ' -f1)
@@ -253,7 +266,7 @@ if [ "$cbefore" = "$cafter" ]; then
     restore_all
     exit 2
 fi
-cargo nextest run --retries 0 -p flowtilla-server -E "$TAIL" >"$clog" 2>&1
+cargo nextest run --retries 0 -p flowtilla-server -E "$TAIL and not test(=logs_tm6_tail_waits_for_a_missing_file)" >"$clog" 2>&1
 ccode=$?
 restore_one "$TL" "$TL_SNAP"
 if grep -qE 'could not compile|^error\[E|^error: could not' "$clog"; then
