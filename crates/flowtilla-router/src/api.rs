@@ -18,7 +18,7 @@
 //!   [`Cards`], [`ModelStatus`], [`ModelValue`], [`RequestRecord`],
 //!   [`RequestSummary`], [`SleepResult`], [`OpResult`], [`Outcome`], and the
 //!   router's own `/metrics` figures [`TelemetryView`], [`ModelView`], [`LoadKind`],
-//!   [`ReplicaView`], [`QueuedTurn`], [`SwapView`], [`SwapPhase`]) and the
+//!   [`ReplicaView`], [`QueuedTurn`], [`SwapView`], [`SwapPhase`], [`SwapHalf`]) and the
 //!   ids that name what they answer about ([`ModelId`], [`ReplicaId`],
 //!   [`Generation`], [`TurnId`], [`Card`], [`PlacementId`]): what a command's
 //!   answer and a read-only view are made of;
@@ -54,8 +54,8 @@ pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RE
 pub use crate::core::state::Config;
 pub use crate::core::types::{
     Card, Cards, Generation, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, OpResult, Outcome, PlacementId,
-    QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer, SleepResult, SwapPhase,
-    SwapView, TelemetryView, TurnId, Views,
+    QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer, SleepResult, SwapHalf,
+    SwapPhase, SwapView, TelemetryView, TurnId, Views,
 };
 pub use crate::ram_store::serialize_ledger;
 pub use crate::records::{

@@ -6,7 +6,7 @@
 use flowtilla_router::core::state::{Config, Core};
 use flowtilla_router::core::types::{
     Generation, HoldId, HoldState, IdSource, Load, ModelId, OpId, OpResult, Outcome, Preload, ReplicaId, Reply,
-    ReserveAnswer, SleepResult, Swap, SwapPhase, TurnId, Unload,
+    ReserveAnswer, SleepResult, Swap, SwapHalf, SwapPhase, TurnId, Unload,
 };
 
 /// Python: adapted: `serve/router.py` L129-136 gives every turn a fresh id and
@@ -232,6 +232,7 @@ fn m7_a_swap_can_fail_and_keep_its_error() {
         phase: SwapPhase::Failing {
             error: error.clone(),
             answered: false,
+            during: SwapHalf::Unloading,
         },
         since: std::time::Instant::now(),
         waiting: 0,
@@ -243,7 +244,14 @@ fn m7_a_swap_can_fail_and_keep_its_error() {
     let unloading = SwapPhase::Unloading;
     let loading = SwapPhase::Loading;
     assert_ne!(unloading, loading);
-    assert_ne!(loading, SwapPhase::Failing { error, answered: false });
+    assert_ne!(
+        loading,
+        SwapPhase::Failing {
+            error,
+            answered: false,
+            during: SwapHalf::Loading,
+        }
+    );
 }
 
 /// Python: adapted: R3.2's `cache.add(svc, held)` needs the MiB a park held,

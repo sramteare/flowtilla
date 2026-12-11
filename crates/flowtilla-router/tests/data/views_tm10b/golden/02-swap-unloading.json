@@ -1,0 +1,52 @@
+{
+ "name": "02-swap-unloading",
+ "input": {
+  "now": 1765411200.0,
+  "models": [
+   {
+    "name": "model-a",
+    "gpu": 0,
+    "pool": null
+   },
+   {
+    "name": "model-b",
+    "gpu": 1,
+    "pool": null
+   }
+  ],
+  "queue": [
+   {
+    "model": "model-a",
+    "at": 1765411170.0,
+    "holds": true
+   },
+   {
+    "model": "model-b",
+    "at": 1765411180.0,
+    "holds": false
+   },
+   {
+    "model": "model-a",
+    "at": 1765411190.0,
+    "holds": true
+   }
+  ],
+  "swap": {
+   "svc": "model-b",
+   "from": "model-a",
+   "phase": "unloading",
+   "since": 1765411195.5
+  }
+ },
+ "input_floats": [],
+ "expected": {
+  "swap": {
+   "from": "model-a",
+   "to": "model-b",
+   "phase": "unloading",
+   "elapsed_s": 4.5,
+   "waiting": 3
+  }
+ },
+ "floats": []
+}

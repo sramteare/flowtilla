@@ -1,0 +1,57 @@
+{
+ "name": "09-pool-replicas",
+ "note": "metrics(lead)[\"replicas\"]: one row per pool member in `self.pools[svc]` order (basalt @ 0db0a4faa serve/router.py 796-802), each with its own gpu_index",
+ "input": {
+  "now": 1765411200.0,
+  "models": [
+   {
+    "name": "model-a",
+    "gpu": 2,
+    "pool": [
+     "model-a",
+     "rep-1",
+     "rep-2"
+    ]
+   },
+   {
+    "name": "rep-1",
+    "gpu": 0,
+    "pool": null
+   },
+   {
+    "name": "rep-2",
+    "gpu": 1,
+    "pool": null
+   }
+  ],
+  "queue": [],
+  "swap": null
+ },
+ "input_floats": [],
+ "expected": {
+  "replicas": [
+   {
+    "gpu": 2,
+    "state": "idle",
+    "queued": 0,
+    "tok_s": null,
+    "load": null
+   },
+   {
+    "gpu": 0,
+    "state": "idle",
+    "queued": 0,
+    "tok_s": null,
+    "load": null
+   },
+   {
+    "gpu": 1,
+    "state": "idle",
+    "queued": 0,
+    "tok_s": null,
+    "load": null
+   }
+  ]
+ },
+ "floats": []
+}
