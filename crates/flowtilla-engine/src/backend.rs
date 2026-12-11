@@ -223,11 +223,15 @@ impl LaunchSpec {
     /// engine words and the card settings its entry gave, and the numbering its
     /// profile chose (`docs/design.md` §5.6).
     ///
-    /// [`LaunchSpec::cards`], [`LaunchSpec::port`], [`LaunchSpec::alias`] and
-    /// [`LaunchSpec::free_vram_mib`] stay empty or `None`: the router owns
-    /// them — the placement picks the cards, the router assigns the port and
-    /// the alias, and the free MiB per card comes from its hardware snapshot
-    /// (`docs/design.md` §5.6, `docs/plan.md` §3).
+    /// [`LaunchSpec::cards`] and [`LaunchSpec::free_vram_mib`] stay empty: the
+    /// router owns them — the placement picks the cards, and the free MiB per
+    /// card comes from its hardware snapshot (`docs/design.md` §5.6,
+    /// `docs/plan.md` §3). [`LaunchSpec::port`] and [`LaunchSpec::alias`] stay
+    /// `None` here too, but they are the BACKEND's and not the router's: the
+    /// `openai_child` adapter fills both at launch (`plan_launch` picks the
+    /// port and renders `{port}` from it, and `{alias}` from the spec's own
+    /// alias, else the model's name), which is why a profile may write either
+    /// word.
     ///
     /// Python: no counterpart — `serve/` drives Basalt alone and in code, so a
     /// model is just its entry and the words are built at the call
@@ -338,6 +342,20 @@ pub struct SlotRow {
     pub n_ctx: u32,
     /// The tokens of its context already read.
     pub n_past: u32,
+}
+
+/// The engine's slot table and its queue depth, read together (TG1b-1): one
+/// snapshot, so the rows and the depth cannot disagree.
+///
+/// Python: `slot_stats` reads the engine's `queue_depth()` beside its slot
+/// view (basalt @ 0db0a4faa `serve/service.py` 1078-1087). `queue_depth` is
+/// `None` for an engine that reports none.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SlotTable {
+    /// One row per slot the engine opened.
+    pub rows: Vec<SlotRow>,
+    /// The requests waiting in the engine for a slot, when it reports them.
+    pub queue_depth: Option<u32>,
 }
 
 /// What one engine's counters say.
@@ -549,6 +567,20 @@ pub trait Backend: Send + Sync + 'static {
     /// (`docs/plan.md` §4). The default answers [`EngineError::Unsupported`].
     fn slots(&self) -> impl Future<Output = EngineResult<Vec<SlotRow>>> + Send {
         std::future::ready(Err(EngineError::Unsupported("slots")))
+    }
+
+    /// The engine's slot table with its queue depth, from one read (TG1b-1).
+    ///
+    /// The default is [`Backend::slots`] with no queue depth, so a backend
+    /// that does not override it answers exactly as before.
+    fn slot_table(&self) -> impl Future<Output = EngineResult<SlotTable>> + Send {
+        let rows = self.slots();
+        async move {
+            rows.await.map(|rows| SlotTable {
+                rows,
+                queue_depth: None,
+            })
+        }
     }
 
     /// The engine's counters: what it has served and what runs in it.

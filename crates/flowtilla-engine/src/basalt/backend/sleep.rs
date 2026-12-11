@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use crate::backend::Parked;
 use crate::basalt::suspend::CheckpointDriver;
-use crate::outcome::{EngineError, EngineResult, ShortCard};
+use crate::outcome::{EngineError, EngineResult, ShortCard, ENGINE_ERROR_KIND};
 
 use super::life::BasaltBackend;
 use super::session_task::{CtlOutcome, NOT_SENT};
@@ -268,7 +268,7 @@ fn short_cards(parked: &[(u32, u64)], free: &[(u32, u64)]) -> Vec<ShortCard> {
 pub(super) fn refusal(why: String) -> EngineError {
     EngineError::Failed {
         status: None,
-        kind: "engine_error".to_string(),
+        kind: ENGINE_ERROR_KIND.to_string(),
         message: why,
     }
 }

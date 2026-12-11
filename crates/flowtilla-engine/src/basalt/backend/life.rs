@@ -23,7 +23,8 @@ use std::sync::mpsc::Sender;
 use tokio::sync::watch;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow, SpawnReport,
+    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable,
+    SpawnReport,
 };
 use crate::basalt::backend::session_task::SessionHandle;
 use crate::basalt::metrics_agg::{new_cell, Tm9Cell};
@@ -399,6 +400,13 @@ impl Backend for BasaltBackend {
     /// back over its channel - one row per slot it opened, the `/slots`
     /// view's figures the board keeps.
     fn slots(&self) -> impl Future<Output = EngineResult<Vec<SlotRow>>> + Send {
+        let table = self.slots_engine();
+        async move { table.await.map(|table| table.rows) }
+    }
+
+    /// The slot table with the board's queue depth (TG1b-1): the same board
+    /// read as `slots`, one snapshot.
+    fn slot_table(&self) -> impl Future<Output = EngineResult<SlotTable>> + Send {
         self.slots_engine()
     }
 

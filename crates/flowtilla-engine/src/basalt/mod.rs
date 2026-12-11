@@ -4,7 +4,9 @@
 pub mod argv;
 pub mod backend;
 pub mod metrics_agg;
+pub mod pack;
 pub mod probe;
+pub mod render;
 pub mod sampling;
 pub mod served;
 pub mod session;

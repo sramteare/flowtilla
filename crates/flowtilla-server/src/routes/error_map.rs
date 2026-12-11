@@ -362,6 +362,47 @@ pub(super) fn running() -> Stopping {
     std::sync::Arc::new(|| false)
 }
 
+/// The `ValueError` families a count can raise: the refused 4xx and the
+/// failed Basalt ERR line, every one of them re-raised by `primed` before
+/// the headers (`serve/prompt.py` 154-157).
+#[cfg(test)]
+pub(super) fn value_errors() -> Vec<flowtilla_engine::outcome::EngineError> {
+    use flowtilla_engine::outcome::EngineError;
+
+    vec![
+        EngineError::Failed {
+            status: None,
+            kind: "engine_error".to_string(),
+            message: "the engine failed this request".to_string(),
+        },
+        EngineError::Failed {
+            status: Some(400),
+            kind: "context_length_exceeded".to_string(),
+            message: "the prompt is too large".to_string(),
+        },
+        EngineError::Failed {
+            status: Some(500),
+            kind: "server_error".to_string(),
+            message: "cuda error".to_string(),
+        },
+    ]
+}
+
+/// Every `ValueError` family a start answer must refuse: the route's table
+/// is asked about each one and no answer may be `Hold`, the re-raise out of
+/// `primed` does not consult a table.
+#[cfg(test)]
+pub(super) fn assert_start_refuses_value_errors(
+    mut ask: impl FnMut(&flowtilla_engine::outcome::EngineError) -> StartError,
+) {
+    for error in value_errors() {
+        assert!(
+            matches!(ask(&error), StartError::Refuse(_)),
+            "{error}: the count's refusal is refused, never held"
+        );
+    }
+}
+
 /// The cell of one `(route, phase, cause)`: the answer as data, with its
 /// Python line.
 #[must_use]

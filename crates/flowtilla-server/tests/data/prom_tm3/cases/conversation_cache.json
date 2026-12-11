@@ -1,0 +1,119 @@
+{
+ "entries": [
+  [
+   {
+    "engine": {
+     "model": "M",
+     "max_context": 4096
+    },
+    "live": {
+     "state": "idle"
+    },
+    "totals": {},
+    "conversation": {
+     "parked": 6,
+     "bytes": 13314398618,
+     "evictions": 3,
+     "refused": 942
+    }
+   },
+   {
+    "ttft": [
+     [
+      0.01,
+      0.025,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "e2e": [
+     [
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0,
+      120.0,
+      300.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "tpot": [
+     [
+      0.002,
+      0.005,
+      0.01,
+      0.02,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "finished": {},
+    "drafts_offered": 0,
+    "drafts_accepted": 0
+   }
+  ]
+ ],
+ "expected": "# HELP basalt_requests_running Number of requests currently running.\n# TYPE basalt_requests_running gauge\nbasalt_requests_running{model_name=\"M\"} 0\n# HELP basalt_requests_waiting Number of requests waiting to be processed.\n# TYPE basalt_requests_waiting gauge\nbasalt_requests_waiting{model_name=\"M\"} 0\n# HELP basalt_prompt_tokens_total Number of prefill tokens processed.\n# TYPE basalt_prompt_tokens_total counter\nbasalt_prompt_tokens_total{model_name=\"M\"} 0\n# HELP basalt_generation_tokens_total Number of generation tokens processed.\n# TYPE basalt_generation_tokens_total counter\nbasalt_generation_tokens_total{model_name=\"M\"} 0\n# HELP basalt_prefix_cache_hit_tokens_total Number of prefix cache hit tokens.\n# TYPE basalt_prefix_cache_hit_tokens_total counter\nbasalt_prefix_cache_hit_tokens_total{model_name=\"M\"} 0\n# HELP basalt_prefix_cache_query_tokens_total Number of prefix cache queried tokens.\n# TYPE basalt_prefix_cache_query_tokens_total counter\nbasalt_prefix_cache_query_tokens_total{model_name=\"M\"} 0\n# HELP basalt_draft_tokens_total Total number of speculative draft tokens proposed.\n# TYPE basalt_draft_tokens_total counter\nbasalt_draft_tokens_total{model_name=\"M\"} 0\n# HELP basalt_draft_tokens_accepted_total Total number of speculative draft tokens accepted.\n# TYPE basalt_draft_tokens_accepted_total counter\nbasalt_draft_tokens_accepted_total{model_name=\"M\"} 0\n# HELP basalt_time_to_first_token_seconds Histogram of time to first token in seconds.\n# TYPE basalt_time_to_first_token_seconds histogram\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"0.01\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"0.025\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"0.05\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"0.1\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"0.25\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"0.5\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"1\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"2.5\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"5\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"10\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"30\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"60\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"M\",le=\"+Inf\"} 0\nbasalt_time_to_first_token_seconds_sum{model_name=\"M\"} 0\nbasalt_time_to_first_token_seconds_count{model_name=\"M\"} 0\n# HELP basalt_request_duration_seconds Histogram of end to end request latency in seconds.\n# TYPE basalt_request_duration_seconds histogram\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"0.1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"0.25\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"0.5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"2.5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"10\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"30\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"60\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"120\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"300\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"M\",le=\"+Inf\"} 0\nbasalt_request_duration_seconds_sum{model_name=\"M\"} 0\nbasalt_request_duration_seconds_count{model_name=\"M\"} 0\n# HELP basalt_time_per_output_token_seconds Histogram of time per output token in seconds.\n# TYPE basalt_time_per_output_token_seconds histogram\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"0.002\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"0.005\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"0.01\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"0.02\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"0.05\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"0.1\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"0.25\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"0.5\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"1\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"M\",le=\"+Inf\"} 0\nbasalt_time_per_output_token_seconds_sum{model_name=\"M\"} 0\nbasalt_time_per_output_token_seconds_count{model_name=\"M\"} 0\n# HELP basalt_model_state Current model state (1 for active state).\n# TYPE basalt_model_state gauge\nbasalt_model_state{model_name=\"M\",state=\"idle\"} 1\nbasalt_model_state{model_name=\"M\",state=\"reading\"} 0\nbasalt_model_state{model_name=\"M\",state=\"generating\"} 0\nbasalt_model_state{model_name=\"M\",state=\"loading\"} 0\nbasalt_model_state{model_name=\"M\",state=\"asleep\"} 0\nbasalt_model_state{model_name=\"M\",state=\"unloaded\"} 0\n# HELP basalt_decode_tokens_per_second Current live decode throughput in tokens per second.\n# TYPE basalt_decode_tokens_per_second gauge\nbasalt_decode_tokens_per_second{model_name=\"M\"} 0\n# HELP basalt_prefill_tokens_per_second Current live prefill throughput in tokens per second.\n# TYPE basalt_prefill_tokens_per_second gauge\nbasalt_prefill_tokens_per_second{model_name=\"M\"} 0\n# HELP basalt_max_context_tokens Configured maximum context length in tokens.\n# TYPE basalt_max_context_tokens gauge\nbasalt_max_context_tokens{model_name=\"M\"} 4096\n# HELP basalt_prompt_seconds_total Total time spent in prompt processing in seconds.\n# TYPE basalt_prompt_seconds_total counter\nbasalt_prompt_seconds_total{model_name=\"M\"} 0\n# HELP basalt_decode_seconds_total Total time spent in token generation in seconds.\n# TYPE basalt_decode_seconds_total counter\nbasalt_decode_seconds_total{model_name=\"M\"} 0\n# HELP basalt_conversation_cache_parked Number of conversations currently parked in the conversation cache.\n# TYPE basalt_conversation_cache_parked gauge\nbasalt_conversation_cache_parked{model_name=\"M\"} 6\n# HELP basalt_conversation_cache_bytes Bytes currently held in the conversation cache.\n# TYPE basalt_conversation_cache_bytes gauge\nbasalt_conversation_cache_bytes{model_name=\"M\"} 13314398618\n# HELP basalt_conversation_cache_evictions_total Conversations evicted from the conversation cache since the engine started.\n# TYPE basalt_conversation_cache_evictions_total counter\nbasalt_conversation_cache_evictions_total{model_name=\"M\"} 3\n# HELP basalt_conversation_parking_refused_total Conversation-cache parkings refused by RAM admission since the engine started.\n# TYPE basalt_conversation_parking_refused_total counter\nbasalt_conversation_parking_refused_total{model_name=\"M\"} 942\n"
+}

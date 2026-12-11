@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::backend::SlotRow;
+use crate::backend::SlotTable;
 use crate::basalt::session::Now;
 use crate::basalt::wire::Logprobs;
 use crate::generate::{Delta, FinishReason, GenRequest, Prompt, Producer};
@@ -252,8 +252,9 @@ pub enum SessionJob {
     Request(Box<SessionRequest>),
     /// A `VRAM`/`SLEEP`/`WAKE` command and where its answer goes.
     Ctl(CtlCommand),
-    /// The board's slot rows and where the read goes (R6, `Backend::slots`).
-    Slots(oneshot::Sender<Vec<SlotRow>>),
+    /// The board's slot rows with its queue depth and where the read goes
+    /// (R6, `Backend::slots`; TG1b-1 `Backend::slot_table`).
+    Slots(oneshot::Sender<SlotTable>),
 }
 
 /// One control-line command for the session task: Python's `_vram_command`
@@ -382,7 +383,7 @@ impl SessionHandle {
     ///
     /// # Errors
     /// [`EngineError::Died`] with [`NOT_SENT`]: the task ended with its engine process.
-    pub(super) fn slots(&self) -> Result<oneshot::Receiver<Vec<SlotRow>>, EngineError> {
+    pub(super) fn slots(&self) -> Result<oneshot::Receiver<SlotTable>, EngineError> {
         let (reply, answered) = oneshot::channel();
         self.tx
             .send(SessionJob::Slots(reply))
