@@ -8,15 +8,20 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::fs::{File, OpenOptions};
+use std::future::Future;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flowtilla_server::telemetry::logs::{tail_file, LogRing};
+use flowtilla_server::telemetry::logs::{tail_file, LogRing, Skip};
 
 const SRC: &str = "eng";
+
+/// The handshake marker `spawn_tail_ready` appends until the tail shows it;
+/// `msgs` filters every one of these lines out, so tests see only their own.
+const READY: &str = "tail-ready-marker";
 
 fn fixture(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
@@ -37,7 +42,19 @@ fn append(path: &PathBuf, bytes: &[u8]) {
 }
 
 async fn msgs(ring: &LogRing) -> Vec<String> {
-    ring.since(0, 10_000).await.0.into_iter().map(|e| e.msg).collect()
+    ring.since(0, 10_000)
+        .await
+        .0
+        .into_iter()
+        .filter(|e| e.msg != READY)
+        .map(|e| e.msg)
+        .collect()
+}
+
+/// The raw ring, handshake markers included: `true` once the tail has echoed
+/// the marker, proving it took its start position and is following.
+async fn ready_seen(ring: &LogRing) -> bool {
+    ring.since(0, 10_000).await.0.iter().any(|e| e.msg == READY)
 }
 
 /// Wait up to 20 s for `want` to appear among the ring's messages - a
@@ -61,13 +78,34 @@ async fn wait_still_gone(ring: &LogRing, gone: &str) {
     }
 }
 
-/// Spawn the tail and let it run a few poll periods first, so its start
-/// position (the end of the file, or 0 when there is none) is taken before
-/// the fixture moves.
+/// Spawn the tail and wait until it has provably taken its start position:
+/// append the marker line every poll until the ring shows it. A line that
+/// arrived was appended after the tail's start probe, so everything appended
+/// later arrives too. This is bounded by the condition, not by a fixed sleep,
+/// so a loaded machine cannot lose the fixture's lines to the start-position
+/// race (a tail started at the file's end, logbuf.py 145-147, silently skips
+/// whatever it appended before that probe).
+async fn spawn_tail_ready(ring: Arc<LogRing>, path: PathBuf, skip: Option<Skip>) -> tokio::task::JoinHandle<()> {
+    let task = tokio::spawn(tail_file(
+        ring.clone(),
+        path.clone(),
+        SRC.to_string(),
+        Duration::from_millis(10),
+        skip,
+    ));
+    for _ in 0..1000 {
+        append(&path, format!("{READY}\n").as_bytes());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if ready_seen(&ring).await {
+            return task;
+        }
+    }
+    panic!("the tail never took its start position: marker {READY:?} never arrived");
+}
+
+/// Spawn the tail (no skip filter) and wait for the start-position handshake.
 async fn spawn_tail(ring: Arc<LogRing>, path: PathBuf) -> tokio::task::JoinHandle<()> {
-    let task = tokio::spawn(tail_file(ring, path, SRC.to_string(), Duration::from_millis(10), None));
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    task
+    spawn_tail_ready(ring, path, None).await
 }
 
 /// The tail starts at the END of the file: content written before it
@@ -120,27 +158,46 @@ async fn logs_tm6_tail_rereads_from_zero_when_the_file_shrinks() {
     File::create(&path).expect("the fixture truncates");
     append(&path, b"after rotate\n");
     wait_for(&ring, "after rotate").await;
-    // The whole new file reads from 0: "after rotate" arrived exactly as
-    // the first line of the rewritten file (the old lines stay out).
-    wait_still_gone(&ring, "first line").await;
+    // The reread from 0 is shown by "after rotate" arriving at all: it sits
+    // at offset 0 of a file shorter than the tail's old position, so a tail
+    // that did not reset its position would sit past the end and never see
+    // it. ("first line" predates the tail and is never read either way, so
+    // asserting it stays out would check nothing.)
     task.abort();
 }
 
-/// A file that does not exist yet is waited for: the first size probe that
-/// fails is not an exit, and the file that lands later is followed from
-/// then on (logbuf.py 145-147, 168-170 - a fresh file is read from 0, its
-/// pre-existing head included, as in the Python).
+/// A file that does not exist yet is waited for, and a file that appears
+/// later is read from 0, head included (logbuf.py 145-147, 168-170). The
+/// file is absent when the tail's first size probe runs: the probe is the
+/// synchronous statement before the future's first await, so polling the
+/// future once by hand runs it while the file still does not exist, and the
+/// fixture is only created afterwards, by this test's own append.
 #[tokio::test(flavor = "multi_thread")]
 async fn logs_tm6_tail_waits_for_a_missing_file() {
     let path = fixture("missing");
+    assert!(!path.exists(), "the fixture starts absent");
     let (ring, ring_task) = LogRing::new();
     tokio::spawn(ring_task.run());
-    let task = spawn_tail(ring.clone(), path.clone()).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(msgs(&ring).await.is_empty(), "nothing to read yet");
-    append(&path, b"late one\nlate two\n");
+    let mut tail = Box::pin(tail_file(
+        ring.clone(),
+        path.clone(),
+        SRC.to_string(),
+        Duration::from_millis(10),
+        None,
+    ));
+    // One poll by hand: the first size probe runs synchronously in it, while the file is still absent.
+    std::future::poll_fn(|cx| {
+        let _ = tail.as_mut().poll(cx);
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert!(!path.exists(), "the probe ran with the file absent");
+    let task = tokio::spawn(tail);
+    append(&path, b"head one\nhead two\n");
+    wait_for(&ring, "head one").await;
+    wait_for(&ring, "head two").await;
+    append(&path, b"late one\n");
     wait_for(&ring, "late one").await;
-    wait_for(&ring, "late two").await;
     task.abort();
 }
 
@@ -152,14 +209,8 @@ async fn logs_tm6_tail_strips_cr_replaces_bad_bytes_and_skips_by_predicate() {
     let path = fixture("skip");
     let (ring, ring_task) = LogRing::new();
     tokio::spawn(ring_task.run());
-    let skip: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(|line: &str| line.contains("SECRET"));
-    let task = tokio::spawn(tail_file(
-        ring.clone(),
-        path.clone(),
-        SRC.to_string(),
-        Duration::from_millis(10),
-        Some(skip),
-    ));
+    let skip: Skip = Arc::new(|line: &str| line.contains("SECRET"));
+    let task = spawn_tail_ready(ring.clone(), path.clone(), Some(skip)).await;
     append(&path, b"crlf line\r\nSECRET hush\nvisible\n\xFF broken\n");
     wait_for(&ring, "crlf line").await;
     wait_for(&ring, "visible").await;
@@ -181,16 +232,17 @@ async fn logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime() {
     let path = fixture("yield");
     let (ring, ring_task) = LogRing::new();
     tokio::spawn(ring_task.run());
-    // The file does not exist yet, so the tail's start position is 0 and the
-    // whole append is read from the front.
-    let tail = tokio::spawn(tail_file(
-        ring.clone(),
-        path.clone(),
-        SRC.to_string(),
-        Duration::from_millis(10),
-        None,
-    ));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The handshake marker creates the file and proves the tail took its
+    // start position; the 20 MiB blob below is appended after that, so it is
+    // followed in full (in ~20 one-MiB passes, the reads the ticker must see).
+    let tail = spawn_tail_ready(ring.clone(), path.clone(), None).await;
+    // The exact baseline: `blob-start` arrives only after the tail has read
+    // every marker appended before it (the file is read in order and the ring
+    // task handles commands in order), so `base` is the newest id right after
+    // the markers - the blob's first line takes id base + 1.
+    append(&path, b"blob-start\n");
+    wait_for(&ring, "blob-start").await;
+    let base = ring.since(0, 1).await.1;
     // The ticker: every time this runtime schedules it, it counts one tick.
     let ticks = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
@@ -201,18 +253,23 @@ async fn logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime() {
             tokio::task::yield_now().await;
         }
     });
-    // 20 MiB of 16 KiB lines.
+    // 20 MiB of 16 KiB lines whose LAST line is distinct ("blob-end..."), so
+    // the newest ring entry identifies the end of the append.
     let mut line = vec![b'x'; 16 * 1024 - 1];
     line.push(b'\n');
+    let mut last_line = Vec::from(&b"blob-end"[..]);
+    last_line.resize(16 * 1024 - 1, b'x');
+    last_line.push(b'\n');
+    let total = (20 * 1024 * 1024) / line.len();
     let mut blob = Vec::with_capacity(20 * 1024 * 1024);
-    while blob.len() < 20 * 1024 * 1024 {
+    for _ in 0..total - 1 {
         blob.extend_from_slice(&line);
     }
-    let total = blob.len() / line.len();
+    blob.extend_from_slice(&last_line);
     append(&path, &blob);
-    // Wait for the tail to consume the whole append: the ring's id counter
-    // rises to the line count.
-    let want = i64::try_from(total).expect("the line count fits");
+    // Wait for the whole append to arrive: the id counter must rise from
+    // `base` by exactly `total`.
+    let want = base + i64::try_from(total).expect("the line count fits");
     for _ in 0..1000 {
         if ring.since(0, 1).await.1 >= want {
             break;
@@ -221,6 +278,20 @@ async fn logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime() {
     }
     stop.store(true, Ordering::Relaxed);
     let n = ticks.load(Ordering::Relaxed);
+    let got = ring.since(0, 1).await.1;
+    assert_eq!(
+        got, want,
+        "the ring's newest id is {got}, expected {want} (base {base} + {total} lines): the whole 20 MiB append must have arrived, nothing more"
+    );
+    // Ring capacity (2000) is above `total`, so the newest entry is still in
+    // the ring; read ONLY it, by id, so a smaller capacity could not skew it.
+    let newest = ring.since(want - 1, 1).await.0;
+    let newest = newest.last().expect("the newest ring entry is present");
+    let preview: String = newest.msg.chars().take(32).collect();
+    assert!(
+        newest.msg.starts_with("blob-end"),
+        "the newest ring entry {preview:?} is not the blob's last line"
+    );
     let _ = ticker.await;
     tail.abort();
     assert!(
