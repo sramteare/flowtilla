@@ -188,10 +188,10 @@ impl Hardware for Nvml {
     }
 
     fn card_stats(&self, indices: &[u32]) -> Result<Vec<crate::card_stats::CardStats>, HwError> {
-        Ok(crate::nvml_read::read_nvml(self, indices))
+        Ok(crate::nvml_read::read_nvml(self.lib(), self.kept(), indices))
     }
 
     fn card_static(&self, indices: &[u32]) -> Result<crate::card_stats::StaticInfo, HwError> {
-        Ok(crate::nvml_read::read_nvml_static(self, indices))
+        Ok(crate::nvml_read::read_nvml_static(self.lib(), indices))
     }
 }
