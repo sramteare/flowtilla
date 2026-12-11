@@ -9,19 +9,23 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 28 case files plus `accept.json` into
+tool writes 29 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
-    <NN>-<name>.json   {"name", "input", "expected", "floats"}   (that key order)
+    <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
+                       order; a case file may carry an optional top-level "note" right after
+                       "name" - only case 13 does today)
     accept.json        {"rows": [[accept_or_null, format_or_null, wants_prometheus(...)], ...]}
 
 Every case file is written with `json.dump`'s parameters `indent=1, ensure_ascii=False,
 allow_nan=False` and NO key sorting: the key order of every mapping in `input` and `expected`
 is part of the contract (lane E compares key order), and `-0.0` stays `-0.0` (json writes it
-`-0.0`). A NaN or Inf anywhere in an expected value would make `allow_nan=False` raise, so
-the tool writes it as `null` and records it in the top-level `floats` list instead, one
-`[<JSON pointer into expected>, "NaN"|"Infinity"|"-Infinity"]` entry per value (empty list
-when there is none); the pointer escapes `~` as `~0` and `/` as `~1` (RFC 6901).
+`-0.0`). A NaN or Inf anywhere would make `allow_nan=False` raise, so `input` and `expected`
+are each sanitized the same way: the value is written as `null` and recorded in the matching
+top-level list - `input_floats` for the input side, `floats` for the expected side - one
+`[<JSON pointer into that side>, "NaN"|"Infinity"|"-Infinity"]` entry per value; both lists
+are always present, empty when there is none. The pointer escapes `~` as `~0` and `/` as
+`~1` (RFC 6901).
 
 What runs (the REAL functions, imported from the reference tree, never copied):
 
@@ -144,7 +148,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 28 cases (NN in this order; each changes only what it is about from `base()`):
+The 29 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -165,7 +169,9 @@ The 28 cases (NN in this order; each changes only what it is about from `base()`
                            int `spill_total` (so `expert_total`, 1233/1238) plus an injected
                            `slot_cards` key that Python @ 0db0a4faa never produces itself -
                            it appears in no file of that tree. The case pins only the
-                           passthrough; it does NOT mean Flowtilla must emit slot_cards.
+                           passthrough; it does NOT mean Flowtilla must emit slot_cards. The
+                           case file carries the optional top-level "note" saying so (the only
+                           case that does).
   14 info-spill-total-not-int
                            a non-int `spill_total`: `expert_total` None (1238 isinstance)
   15 no-info               info {}: the engine block without INFO words
@@ -180,16 +186,20 @@ The 28 cases (NN in this order; each changes only what it is about from `base()`
                            lead (router.py 804) is then a replica (r1, generating), so live.state,
                            live.slots, live.load and live.phase come from r1, not the service
                            (r1's load_progress input is non-empty - the stub answers the input
-                           verbatim - to pin that update(lead) copies the winner's load); summed
-                           queued and tok_s (only r1's rate is not None), merged queue; the prom
+                           verbatim - to pin that update(lead) copies the winner's load); both
+                           replicas generate with different non-zero tok_s and a non-zero
+                           slot_stats queue_depth, so the summed tok_s and queued (router.py
+                           806, 809) differ from the max; merged queue; the prom
                            conversation_totals merge (router.py 835-841)
   20 router-queue-holds    router queue turns holds true and false for this model and another:
                            model_queue on/off differ (router.py 811-813)
   21 swap                  a swap under way: the swap key
   22 startup               the registry present: the startup key
   23 two-services          two services: prometheus "all" has both, the host families once
-  24 zero-edges            tok_s 0.0 and -0.0, a prom histogram with sum 0.0, an empty
-                           "finished", conversation_totals present
+  24 zero-edges            tok_s -0.0 and engine prefill_tok_s_mean -0.0: json keeps -0.0 in
+                           both, prometheus prints "0" for both (the "or 0.0" turns -0.0 into
+                           0.0 and _num's v == 0 branch prints "0"); a prom histogram with sum
+                           0.0, an empty "finished", conversation_totals present
   25 record-time-equals-row-started
                            a record whose `time` equals its slot_table row's `started` float:
                            the same float through both echoes
@@ -211,6 +221,13 @@ The 28 cases (NN in this order; each changes only what it is about from `base()`
                            keys prometheus.py 260-273 reads (parked/bytes/evictions/refused)
                            reaches the four conversation-cache lines; a best block shaped like
                            the one Service._note_best keeps (service.py 1272-1286) is non-empty
+  29 nan-and-inf           NaN in the service's tok_s (state generating, service.py 1229), +Inf
+                           in the engine's prefill_tok_s_mean (1231) and -Inf in one telemetry
+                           GPU gauge (power, the hardware block render_prometheus prints): the
+                           expected carries all three and the Prometheus text shows them NaN,
+                           +Inf and -Inf (prometheus.py 122-125, the three _num branches); json
+                           writes them null and records the pointers in floats (expected side)
+                           and input_floats (input side)
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -847,7 +864,10 @@ def case_19():
     # the pooled service stays idle, so the min() lead (router.py 804) is a replica and the
     # merge visibly replaces the service's own live block: r1's load_progress input is
     # non-empty (the stub answers the input verbatim) to pin that update(lead) copies the
-    # winner's load too - the real state machine never combines a load with generation
+    # winner's load too - the real state machine never combines a load with generation.
+    # Both replicas generate with different non-zero tok_s and a non-zero queue_depth, so the
+    # summed tok_s/queued (router.py 806, 809) differ from the max; a live.tok_s is only read
+    # in the generating state (service.py 1229), so r2 generates too.
     lead = inp["services"][0]
     lead["engine"]["conversation_totals"] = {"restores": 2, "restored_tokens": 1024, "restored_ms": 50.0}
     r1 = copy.deepcopy(base()["services"][0])
@@ -856,18 +876,19 @@ def case_19():
     r1["status"] = {"busy": True, "started": NOW - 20.0, "prompt_tokens": 768, "generated": 64,
                     "first_token": NOW - 18.0, "queued": 0, "phase": "answering"}
     r1["tok_s"] = 4.7
-    r1["slot_stats"] = {"total": 2, "active": 1, "queue_depth": 0}
+    r1["slot_stats"] = {"total": 2, "active": 1, "queue_depth": 1}
     r1["load_progress"] = {"kind": "wake"}
-    r1["slot_table"] = [[_decoding_row(4.7, 64, NOW - 20.0, 1.8, 768, 256, 431.0), _idle_row(1)], []]
+    r1["slot_table"] = [[_decoding_row(4.7, 64, NOW - 20.0, 1.8, 768, 256, 431.0), _idle_row(1)],
+                        [{"api": "chat", "model": "model-a-r1", "prompt_tokens": 300, "waited_s": 4.0}]]
     r1["engine"]["conversation_totals"] = {"restores": 1, "restored_tokens": 512, "restored_ms": 25.0}
     r2 = copy.deepcopy(base()["services"][0])
     r2["model"] = "model-a-r2"
     r2["gpu_index"] = 2
-    r2["status"] = {"busy": True, "started": NOW - 8.0, "prompt_tokens": 256, "generated": 0,
-                    "queued": 0, "phase": "reading the prompt"}
-    r2["tok_s"] = 0.0
+    r2["status"] = {"busy": True, "started": NOW - 8.0, "prompt_tokens": 256, "generated": 96,
+                    "first_token": NOW - 6.0, "queued": 0, "phase": "answering"}
+    r2["tok_s"] = 3.1
     r2["slot_stats"] = {"total": 2, "active": 1, "queue_depth": 2}
-    r2["slot_table"] = [[_idle_row(0), _idle_row(1)],
+    r2["slot_table"] = [[_decoding_row(3.1, 96, NOW - 8.0, 2.0, 256, 64, 158.0), _idle_row(1)],
                         [{"api": "chat", "model": "model-a-r2", "prompt_tokens": 200, "waited_s": 6.0},
                          {"api": "chat", "model": "model-a-r2", "prompt_tokens": 350, "waited_s": 3.0}]]
     inp["router"]["pools"] = {"model-a": ["model-a-r1", "model-a-r2"]}
@@ -911,7 +932,9 @@ def case_24():
     s["status"] = {"busy": True, "started": NOW - 15.0, "prompt_tokens": 512, "generated": 64,
                    "first_token": NOW - 14.0, "queued": 0, "phase": "answering"}
     s["tok_s"] = -0.0
-    s["engine"]["prefill_tok_s_mean"] = 0.0
+    # -0.0 here too: json keeps it -0.0 in live.prefill_tok_s_mean, prometheus prints "0"
+    # (render's "or 0.0" turns -0.0 into 0.0 and _num's v == 0 branch prints "0")
+    s["engine"]["prefill_tok_s_mean"] = -0.0
     s["prom"] = {
         "ttft": (_TTFT_BUCKETS, [0] * 13, 0.0, 0),
         "e2e": (_E2E_BUCKETS, [0] * 12, 0.0, 0),
@@ -982,6 +1005,22 @@ def case_28():
     return inp
 
 
+def case_29():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    # generating so live.tok_s and live.prefill_tok_s_mean are read at all (service.py 1229,
+    # 1231); round(nan, 1) stays nan, and the three values reach _num (prometheus.py 122-125),
+    # which prints NaN, +Inf and -Inf. The JSON side cannot hold them (allow_nan=False): the
+    # tool writes null and records the pointers in floats (expected) and input_floats (input).
+    s["status"] = {"busy": True, "started": NOW - 30.0, "prompt_tokens": 512, "generated": 64,
+                   "first_token": NOW - 28.0, "queued": 0, "phase": "answering"}
+    s["tok_s"] = math.nan
+    s["engine"]["prefill_tok_s_mean"] = math.inf
+    # a GPU value in the telemetry snapshot that render_prometheus prints (the host/GPU block)
+    s["telemetry"]["now"]["gpus"][0]["power"] = -math.inf
+    return inp
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -997,7 +1036,7 @@ def _costs(exp, model="model-a"):
             f"cost_usd={t['cost_usd']}")
 
 
-def _summarize(nn, inp, exp):
+def _summarize(nn, inp, exp, floats=None, input_floats=None):
     m = exp["metrics"]["model-a"]
     live = m["live"]
     if nn == "01":
@@ -1044,10 +1083,16 @@ def _summarize(nn, inp, exp):
                 f"history tok_s length {len(m['history']['tok_s'])}")
     if nn == "19":
         own = inp["services"][0]["slot_stats"]
-        return (f"lead idle, r1 generating, r2 reading: live.state={live['state']!r} (r1's), "
+        reps = m["replicas"]
+        queueds = [r["queued"] for r in reps]
+        rates = [r["tok_s"] for r in reps if r["tok_s"] is not None]
+        return (f"lead idle, r1 and r2 generating (r1 the min() lead): live.state={live['state']!r} (r1's), "
                 f"live.slots={live['slots']} (r1's, the service's own is {own}), "
                 f"live.load={live['load']!r}, live.phase={live['phase']!r}, "
-                f"live.queued={live['queued']}, live.tok_s={live['tok_s']}, "
+                f"live.queued={live['queued']} (summed {'+'.join(str(q) for q in queueds)}, "
+                f"the max would be {max(queueds)}), "
+                f"live.tok_s={live['tok_s']} (summed {'+'.join(str(t) for t in rates)}, "
+                f"the max would be {max(rates)}), "
                 f"live.queue {len(live['queue'])} rows")
     if nn == "20":
         q = exp["metrics_queue"]["model-a"]["live"]["queue"]
@@ -1065,10 +1110,13 @@ def _summarize(nn, inp, exp):
                 f"model-b x{text.count('model_name=\"model-b\"')}, "
                 f"basalt_ram_used_bytes x{samples}")
     if nn == "24":
-        return (f"live.tok_s={live['tok_s']!r} (json keeps -0.0; prometheus '0'), "
-                f"prefill_tok_s_mean={live['prefill_tok_s_mean']}, finished empty, "
-                f"conversation_totals in prom: "
-                f"{'basalt_conversation_cache_restores_total' in exp['prometheus']['all']}")
+        text = exp["prometheus"]["all"]
+        lines = [ln for ln in text.splitlines()
+                 if ln.startswith(("basalt_decode_tokens_per_second", "basalt_prefill_tokens_per_second"))]
+        return (f"json keeps -0.0: live.tok_s={live['tok_s']!r}, prefill_tok_s_mean={live['prefill_tok_s_mean']!r}; "
+                f"prometheus prints {' and '.join(lines)} "
+                f"(the 'or 0.0' turns -0.0 into 0.0 and _num's v == 0 branch prints '0'), finished empty, "
+                f"conversation_totals in prom: {'basalt_conversation_cache_restores_total' in text}")
     if nn == "25":
         row = exp["metrics_slots"]["model-a"]["slots"][0]
         return f"requests[0].time={m['requests'][0]['time']} == slots[0].started={row['started']}"
@@ -1093,6 +1141,11 @@ def _summarize(nn, inp, exp):
                 f"conversation={m['conversation']}, prometheus all: "
                 f"{sum(f in text for f in fams)}/{len(fams)} families "
                 f"({', '.join(f[:-1] for f in fams if f in text)}), best={m['best']}")
+    if nn == "29":
+        text = exp["prometheus"]["all"]
+        lines = [ln for ln in text.splitlines()
+                 if not ln.startswith("#") and ln.rsplit(" ", 1)[-1] in ("NaN", "+Inf", "-Inf")]
+        return (f"prometheus text {lines}; floats={floats}; input_floats={input_floats}")
     return ""
 
 
@@ -1103,8 +1156,8 @@ def _ptr(part):
 
 
 def _sanitize(obj, pointer, floats):
-    """The expected with every NaN/Inf float replaced by null; each one recorded as
-    [pointer into expected, "NaN"|"Infinity"|"-Infinity"]."""
+    """One side of a case file (input or expected) with every NaN/Inf float replaced by null;
+    each one recorded as [pointer into that side, "NaN"|"Infinity"|"-Infinity"]."""
     if isinstance(obj, dict):
         return {k: _sanitize(v, pointer + "/" + _ptr(k), floats) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -1194,19 +1247,33 @@ CASES = [
     ("26", "queue-waiter-other-model", case_26),
     ("27", "one-finished-request", case_27),
     ("28", "spill-and-conversation", case_28),
+    ("29", "nan-and-inf", case_29),
 ]
+
+# A case file may carry a top-level "note" right after "name" (only case 13 has one).
+NOTES = {
+    "13": ("slot_cards is an injected extra INFO key: Python @ 0db0a4faa never produces it; "
+           "this case only shows that **info passes extra keys through"),
+}
 
 
 def build_files():
-    """Every output file as text: the 28 case files plus accept.json, in order."""
+    """Every output file as text: the 29 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
         inp = build()
         expected = run_case(inp)
+        input_floats = []
         floats = []
+        clean_inp = _sanitize(inp, "", input_floats)
         clean = _sanitize(expected, "", floats)
-        files[f"{name}.json"] = _render({"name": name, "input": inp, "expected": clean, "floats": floats})
+        doc = {"name": name}
+        if nn in NOTES:
+            doc["note"] = NOTES[nn]
+        doc.update({"input": clean_inp, "input_floats": input_floats,
+                    "expected": clean, "floats": floats})
+        files[f"{name}.json"] = _render(doc)
     files["accept.json"] = _render(build_accept())
     return files
 
@@ -1221,7 +1288,7 @@ def main() -> int:
     for nn, slug, _ in CASES:
         name = f"{nn}-{slug}"
         case = json.loads(files[f"{name}.json"])
-        print(f"{name}: {_summarize(nn, case['input'], case['expected'])}")
+        print(f"{name}: {_summarize(nn, case['input'], case['expected'], case['floats'], case['input_floats'])}")
 
     if args.check:
         bad = []

@@ -399,6 +399,7 @@
    "swap": null
   }
  },
+ "input_floats": [],
  "expected": {
   "metrics": {
    "model-a": {

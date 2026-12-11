@@ -163,7 +163,7 @@
      "info": {
       "ram_experts_mib": 2048
      },
-     "prefill_tok_s_mean": 0.0,
+     "prefill_tok_s_mean": -0.0,
      "conversation": {},
      "conversation_totals": {
       "restores": 2,
@@ -401,6 +401,7 @@
    "swap": null
   }
  },
+ "input_floats": [],
  "expected": {
   "metrics": {
    "model-a": {
@@ -426,7 +427,7 @@
      "elapsed_s": 15.0,
      "tok_s": -0.0,
      "phase": "answering",
-     "prefill_tok_s_mean": 0.0
+     "prefill_tok_s_mean": -0.0
     },
     "requests": [
      {
@@ -706,7 +707,7 @@
      "elapsed_s": 15.0,
      "tok_s": -0.0,
      "phase": "answering",
-     "prefill_tok_s_mean": 0.0
+     "prefill_tok_s_mean": -0.0
     },
     "requests": [
      {
@@ -934,7 +935,7 @@
      "elapsed_s": 15.0,
      "tok_s": -0.0,
      "phase": "answering",
-     "prefill_tok_s_mean": 0.0
+     "prefill_tok_s_mean": -0.0
     },
     "requests": [
      {
