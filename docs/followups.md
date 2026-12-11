@@ -463,3 +463,5 @@ Test dependencies
 - A pack whose `chat_template.jinja` is not UTF-8 boots as Qwen here (the bytes become `None`); Python's `.decode("utf-8")` raises and refuses that model.
 - `tests/pk2_pack_boot/support.rs` `Boot`: the doc promises a guard that ends the child if the test ends first, but `Boot` has no `Drop` (every test calls `wait` straight after `start` today).
 - Effort hook: main.rs builds no RenderModel on this base; the Qwen4 `qwen4_effort_hook` (LE4d) is wired once the LE4d render path is merged.
+- `tests/pk2_pack_boot.rs` live-folder test: it checks the refusal line contains `model lf`; matching `for model lf:` would be stricter.
+- main.rs: the boot `tracing::error!` wraps the row failure, so the line reads "the eager start-up load failed (the eager start-up load failed for model lf: ...)".
