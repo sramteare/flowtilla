@@ -37,10 +37,13 @@ const BODY_CAP: u64 = 64 * 1024 * 1024;
 /// a foreign gate can take it in between and the child exits refusing its
 /// bind - the scenario then retries on a fresh port.
 const MAX_ATTEMPTS: u32 = 4;
-/// The bind-refusal texts a taken port leaves in the server log, one per
-/// engine family: the Python/socat `Address already in use`, the Rust
-/// `is in use` (flowtilla's own bind-first refusal), the Node `EADDRINUSE`.
-const TAKEN_PORT_LINES: [&str; 3] = ["Address already in use", "is in use", "EADDRINUSE"];
+/// The bind-refusal texts a taken port leaves in the server log, the real
+/// forms only, one per engine family: the Python/socat `Address already in
+/// use` and its `Errno 98`, the Rust `is in use (--port` (flowtilla's own
+/// bind-first refusal, `port <N> is in use (--port <N>)`), the Node
+/// `EADDRINUSE`. A bare `is in use` matches nothing here: a target that says
+/// `device is in use` did not find its port taken.
+const TAKEN_PORT_LINES: [&str; 4] = ["Address already in use", "Errno 98", "is in use (--port", "EADDRINUSE"];
 
 #[derive(Clone, Copy)]
 struct Bounds {

@@ -1,7 +1,9 @@
 //! The port-race tests of the shared spawn helper (`support/boot_port.rs`,
 //! the 2026-12-11 race): the helper's first candidate is a port the test
-//! HOLDS bound - the concurrent gate of the race, in the flesh - and a
-//! child that exits for any other reason must come back un-retried.
+//! HOLDS bound - the concurrent gate of the race, in the flesh - a child that
+//! exits for any other reason must come back un-retried, a healthy child must
+//! come back as soon as it is ready (T5), and a child saying some OTHER
+//! `... is in use` text must come back un-retried too (T6).
 //!
 //! The rig is the boot rig's: the same in-process fake (the engine crate's
 //! `tests/fake_openai/fake.rs`, shared through `#[path]`), the same
@@ -263,6 +265,26 @@ fn wait_health_200(port: u16) {
     }
 }
 
+/// Poll the fake until it has seen at least one request, and hand back every
+/// request it saw (bounded). The wait is a poll because the rig's health
+/// probes reach the fake through the eager first load, which starts AFTER the
+/// child's ready line - and the helper hands a ready child back at once, so
+/// the probes are not in the fake's log yet when the call returns.
+fn wait_fake_saw_a_request(fake: &fake::Fake) -> Vec<fake::Seen> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let seen = fake.requests();
+        if !seen.is_empty() {
+            return seen;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the fake never saw a request: the rig never reached it"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// (T1) The first candidate port is held bound by the test: the child
 /// spawned on it is refused (`port <N> is in use`) and exits, so the helper
 /// must retry on the next candidate - and the child it hands back serves
@@ -321,9 +343,10 @@ fn the_taken_first_port_is_retried_and_the_child_serves_on_the_second() {
     }
     // The fake saw the rig's health probes; every field of what it saw is
     // read here, the way `tool_gate.rs` reads them (no part of the shared
-    // fake may read dead in this binary).
-    let seen = fake.requests();
-    assert!(!seen.is_empty(), "the fake saw no request: the rig never reached it");
+    // fake may read dead in this binary). The probes are waited for: they
+    // reach the fake through the eager first load, which starts after the
+    // child's ready line.
+    let seen = wait_fake_saw_a_request(&fake);
     for request in &seen {
         let _ = (
             &request.method,
@@ -399,5 +422,138 @@ fn a_child_that_exits_for_another_reason_is_returned_not_retried() {
     }
     // The child exited on its own and the helper's exit watch reaped it:
     // nothing of this test is left to end.
+    let _ = child.wait();
+}
+
+/// The boot rig's `flowtilla` spawn on `port`: the binary with the one-profile
+/// `--config`, its streams in `out_log`/`err_log`, `RUST_LOG=info` so the
+/// ready line reaches the stderr log - the way T1 spawns a healthy child.
+fn flowtilla_on(
+    dir: &Path,
+    config: &Path,
+    cache: &Path,
+    out_log: &Path,
+    err_log: &Path,
+    port: u16,
+) -> boot_port::Spawned {
+    let out = or_panic("the stdout log opens", fs::File::create(out_log));
+    let err = or_panic("the stderr log opens", fs::File::create(err_log));
+    let child = or_panic(
+        "the flowtilla binary spawns",
+        Command::new(env!("CARGO_BIN_EXE_flowtilla"))
+            .arg("--config")
+            .arg(config)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .current_dir(dir)
+            .env("XDG_CACHE_HOME", cache)
+            .env("RUST_LOG", "info")
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err))
+            .spawn(),
+    );
+    boot_port::Spawned {
+        child,
+        err_log: err_log.to_path_buf(),
+    }
+}
+
+/// (T5) A HEALTHY child costs no part of the bound: the helper hands it back
+/// the moment its ready line for this port lands in the stderr log - in well
+/// under the helper's `REFUSAL_WAIT` bound - and the child it hands back serves
+/// `/health` 200 on the returned port, alive. (The bound is 3 s; a watch that
+/// waited it out on every spawn would take three times as long as this
+/// assertion allows.)
+#[test]
+fn a_healthy_child_is_handed_back_well_under_the_bound() {
+    require_socat();
+    let dir = scratch("a_healthy_child_is_handed_back_well_under_the_bound");
+    let fake = start(vec![health_route()]);
+    let config = write_config(&dir, fake.port);
+    let cache = dir.join("cache");
+    or_panic("the cache dir creates", fs::create_dir_all(&cache));
+    let out_log = dir.join("flowtilla.out.log");
+    let err_log = dir.join("flowtilla.err.log");
+    let started = Instant::now();
+    let (mut child, port) = boot_port::spawn_on_fresh_port(
+        |port| flowtilla_on(&dir, &config, &cache, &out_log, &err_log, port),
+        boot_port::fresh_ports(),
+    );
+    let handed_back = started.elapsed();
+    assert!(
+        handed_back < Duration::from_secs(2),
+        "a healthy child must be handed back as soon as its ready line is in \
+         the stderr log, never after the whole bound: the call took {} ms",
+        handed_back.as_millis()
+    );
+    wait_health_200(port);
+    match child.try_wait() {
+        Ok(None) => {}
+        other => panic!("the child serving /health on {port} must still be running: {other:?}"),
+    }
+    let err_text = or_panic("the stderr log reads", fs::read_to_string(&err_log));
+    assert!(
+        err_text.contains(&format!("ready http://127.0.0.1:{port}/")),
+        "the child's stderr log must carry its ready line for port {port}: {err_text}"
+    );
+    end_of_test(&mut child, fake.port);
+}
+
+/// (T6) A child whose stderr says some OTHER `... is in use` text - an `sh -c`
+/// child writing `device is in use` and exiting 1 - is handed back as it is,
+/// never retried: exactly one spawn. The taken-port texts are the real forms
+/// only, so a bare `is in use` matches nothing here.
+#[test]
+fn a_child_saying_another_is_in_use_text_is_returned_not_retried() {
+    let dir = scratch("a_child_saying_another_is_in_use_text_is_returned_not_retried");
+    // One line per spawn: the test counts them.
+    let spawns = dir.join("spawns.log");
+    let _ = fs::remove_file(&spawns);
+    let err_log = dir.join("child.err.log");
+    let (mut child, _port) = boot_port::spawn_on_fresh_port(
+        |port| {
+            let mut log = or_panic(
+                "the spawn log opens",
+                std::fs::OpenOptions::new().create(true).append(true).open(&spawns),
+            );
+            or_panic("the spawn line writes", writeln!(log, "spawn {port}"));
+            let err = or_panic("the stderr log opens", fs::File::create(&err_log));
+            let child = or_panic(
+                "the sh child spawns",
+                Command::new("sh")
+                    .arg("-c")
+                    .arg("echo 'device is in use' >&2; exit 1")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::from(err))
+                    .spawn(),
+            );
+            boot_port::Spawned {
+                child,
+                err_log: err_log.clone(),
+            }
+        },
+        boot_port::fresh_ports(),
+    );
+    let lines = or_panic("the spawn log reads", fs::read_to_string(&spawns));
+    assert_eq!(
+        lines.lines().count(),
+        1,
+        "a child saying `device is in use` did not find its port taken: \
+         exactly one spawn, never a retry: {lines}"
+    );
+    let text = or_panic("the child's stderr log reads", fs::read_to_string(&err_log));
+    assert!(
+        text.contains("device is in use"),
+        "the child must have said the other `is in use` text: {text}"
+    );
+    match child.try_wait() {
+        Ok(Some(_)) => {}
+        other => panic!("the helper must hand the exited child back, not retry it: {other:?}"),
+    }
+    // The child exited on its own and the helper's watch reaped it: nothing of
+    // this test is left to end.
     let _ = child.wait();
 }
