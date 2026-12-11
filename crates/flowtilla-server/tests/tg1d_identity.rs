@@ -43,6 +43,8 @@
 
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
+#[path = "support/proc_guard.rs"]
+mod proc_guard;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -54,6 +56,7 @@ use std::time::Duration;
 
 use fake::{load, start, Fake, Resp, Route, Step};
 use flowtilla_config::cli::parse_server_cli;
+use proc_guard::{record_children, signal_if_same, Recorded};
 use serde_json::json;
 
 /// The bound of waiting for the binary to boot (`/health` 200, model
@@ -229,7 +232,7 @@ fn session_exes() -> (Option<PathBuf>, Option<PathBuf>) {
 }
 
 /// True when `/proc/<pid>/exe` is one of `exes`: the filter both
-/// `kill_recorded_session` and the session TERM apply, so a signal never
+/// `record_engine` and the session TERM apply, so a signal never
 /// reaches a session member that is not one of ours.
 fn exe_is_one_of(pid: u32, exes: &(Option<PathBuf>, Option<PathBuf>)) -> bool {
     let Some(exe) = proc_exe(pid) else {
@@ -293,30 +296,6 @@ fn find_server_pid(port: u16) -> Option<u32> {
     None
 }
 
-/// The pids whose parent is `pid` (our own children, from `/proc`).
-fn children_of(pid: u32) -> Vec<u32> {
-    let mut kids = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return kids;
-    };
-    for entry in entries.flatten() {
-        let Ok(candidate) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        let Ok(stat) = fs::read_to_string(format!("/proc/{candidate}/stat")) else {
-            continue;
-        };
-        let Some(close) = stat.rfind(')') else { continue };
-        let Some(parent) = stat[close + 1..].split_whitespace().nth(1) else {
-            continue;
-        };
-        if parent.parse::<u32>() == Ok(pid) {
-            kids.push(candidate);
-        }
-    }
-    kids
-}
-
 /// True when `/proc/<pid>/cmdline` names `socat`.
 fn is_socat(pid: u32) -> bool {
     proc_cmdline(pid).is_some_and(|words| words.first().is_some_and(|w| w.ends_with("socat")))
@@ -362,11 +341,20 @@ struct Boot {
     owns: bool,
     /// The session id recorded ONCE at boot, right after the pid was found
     /// and verified, and only when `sid == pid` (the setsid'd server leads
-    /// its own session). `None` when no such session was confirmed: `Drop`
-    /// then signals NO session - never a drop-time `sid_of`, which would
-    /// signal session 0 (the kernel threads) once the server died and a
-    /// stranger's whole session once the pid was reused.
+    /// its own session). `None` when no such session was confirmed: then
+    /// `record_engine` records NO session member - never a drop-time
+    /// `sid_of`, which would record session 0 (the kernel threads) once the
+    /// server died and a stranger's whole session once the pid was reused.
     session_sid: Option<u32>,
+    /// The engine processes recorded WHILE the server was alive (right after
+    /// `wait_health` and again right after `wait_loaded` succeed): each a pid
+    /// plus its `/proc/<pid>/stat` start time, appended with no duplicates.
+    /// `Drop` signals only these, re-checking the start time, whatever state
+    /// the server is in - the drop-time discovery (children_of / session_pids
+    /// walked and signalled at drop) is gone, because it found its targets
+    /// only while the server was still alive to point at them, and a
+    /// discover-then-kill in one step can hit a reused pid.
+    recorded: Vec<Recorded>,
     port: u16,
     out_log: PathBuf,
     err_log: PathBuf,
@@ -377,6 +365,17 @@ impl Boot {
     /// `with_setsid` runs it under `setsid`, so the launcher (then flowtilla)
     /// leads its own session, the way `llm-serve` launches servers.
     fn start(dir: &Path, fake_port: u16, with_setsid: bool) -> Self {
+        Self::start_with_path(dir, fake_port, with_setsid, None)
+    }
+
+    /// `start` with the server's `PATH` replaced by `path`. The engine is
+    /// spawned through `setpriv --pdeathsig TERM` only when `setpriv` is on
+    /// the server's PATH; a PATH without it takes the documented bare-argv
+    /// path (one `NO_PDEATHSIG_WARNING`, the start never fails for it), so an
+    /// early server death really orphans the engine socat - the orphan the
+    /// recorded-list Drop must end. Used by the early-server-death test;
+    /// every other boot passes `None` and keeps the inherited PATH.
+    fn start_with_path(dir: &Path, fake_port: u16, with_setsid: bool, path: Option<&Path>) -> Self {
         let config = write_config(dir, fake_port);
         let port = free_port();
         let cache = dir.join("cache");
@@ -392,6 +391,9 @@ impl Boot {
         } else {
             Command::new(launcher_path())
         };
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
         let child = cmd
             .arg(env!("CARGO_BIN_EXE_flowtilla"))
             .arg("--config")
@@ -412,6 +414,7 @@ impl Boot {
             pid: 0,
             owns: !with_setsid,
             session_sid: None,
+            recorded: Vec::new(),
             port,
             out_log,
             err_log,
@@ -463,6 +466,31 @@ impl Boot {
         }
     }
 
+    /// Record the engine processes WHILE the server is ALIVE: its `socat`
+    /// engine children, and - for the setsid case whose session was confirmed
+    /// at boot - the recorded session's members whose exe is one of ours. Each
+    /// is recorded as pid + start time and appended to `recorded` with no
+    /// duplicates, so a later `Drop` can signal exactly what the record still
+    /// matches instead of discovering targets at drop time.
+    fn record_engine(&mut self) {
+        let mut fresh = record_children(self.pid, is_socat);
+        if let Some(sid) = self.session_sid {
+            let exes = session_exes();
+            for pid in session_pids(sid) {
+                if pid != self.pid && exe_is_one_of(pid, &exes) {
+                    if let Some(rec) = proc_guard::record(pid) {
+                        fresh.push(rec);
+                    }
+                }
+            }
+        }
+        for rec in fresh {
+            if !self.recorded.iter().any(|old| old.pid == rec.pid) {
+                self.recorded.push(rec);
+            }
+        }
+    }
+
     fn tails(&self) -> String {
         format!(
             "stdout tail:\n{}\nstderr tail:\n{}",
@@ -474,64 +502,22 @@ impl Boot {
 
 impl Drop for Boot {
     fn drop(&mut self) {
-        if self.pid != 0 {
-            if self.owns {
-                // `self.pid` is our own child; while `try_wait` still says
-                // running it is UNREAPED, so the pid cannot have been reused
-                // and its children are unambiguously ours to end. Once it is
-                // reaped (`finish`, `wait_health`'s exit check) the pid is
-                // free for reuse and nothing is signalled by it. Under
-                // `!owns` (the setsid fork case) `self.pid` is a grandchild
-                // we never reaped: had it died and the pid been reused,
-                // `children_of` would hand back a STRANGER's children and
-                // their socat ones would be SIGKILLed - so `!owns` relies on
-                // `kill_recorded_session`'s recorded-sid + exe filter alone
-                // (the engine socat is a session member and its exe matches).
-                let unreaped = self.child.try_wait().is_ok_and(|status| status.is_none());
-                if unreaped {
-                    for kid in children_of(self.pid) {
-                        if is_socat(kid) {
-                            signal("-9", kid);
-                        }
-                    }
-                }
-            } else {
-                self.kill_recorded_session();
-            }
+        // The recorded engine processes, whatever state the server is in: each
+        // signal re-checks the recorded start time, so a reused pid is never
+        // signalled. The record was made WHILE the server was alive, so this
+        // still ends the engine socat when the server died early and was
+        // already reaped - the case the old discover-then-kill-at-drop-time
+        // skipped (children_of of a reaped server finds nothing), orphaning it.
+        for rec in &self.recorded {
+            signal_if_same(rec, "-9");
         }
+        // The server itself, while it is still OUR unreaped child: once reaped
+        // its pid is free for reuse and nothing is signalled by it.
         let running = self.child.try_wait().is_ok_and(|status| status.is_none());
         if running {
             signal("-9", self.child.id());
         }
         let _ = self.child.wait();
-    }
-}
-
-impl Boot {
-    /// End the recorded session's leftovers, pid by pid: ONLY members of the
-    /// sid recorded once at boot whose `/proc/<pid>/exe` is the test's own
-    /// binary or the engine program (socat). When no sid was recorded (the
-    /// setsid launch never led a confirmed session), NOTHING is signalled
-    /// and the skip is noted in the test output: a drop-time `sid_of` would
-    /// signal session 0 (the kernel threads) when the server already died
-    /// and a stranger's whole session (a user shell, the production router)
-    /// when the pid was reused, so the recorded sid is the only safe key,
-    /// and the exe match keeps the signal off every session member that is
-    /// not one of ours.
-    fn kill_recorded_session(&self) {
-        let Some(sid) = self.session_sid else {
-            eprintln!(
-                "note: Boot {} dropped without a recorded session id (no setsid'd session was confirmed at boot); signalling nothing",
-                self.pid
-            );
-            return;
-        };
-        let exes = session_exes();
-        for pid in session_pids(sid) {
-            if exe_is_one_of(pid, &exes) {
-                signal("-9", pid);
-            }
-        }
     }
 }
 
@@ -584,12 +570,15 @@ fn drop_signals_nothing_when_session_sid_absent() {
     let mut reaped = Command::new(true_bin).spawn().expect("the reaped child spawns");
     reaped.wait().expect("the reaped child exits");
     // The Boot under check: the stranger's pid, the session sid NEVER
-    // recorded, `owns` false so Drop's session branch runs.
+    // recorded, the recorded engine list EMPTY - so Drop has nothing to
+    // signal (it looks only at `recorded` and the child) and the stranger
+    // must survive.
     let boot = Boot {
         child: reaped,
         pid: stranger.id(),
         owns: false,
         session_sid: None,
+        recorded: Vec::new(),
         port: 0,
         out_log,
         err_log,
@@ -687,6 +676,9 @@ async fn wait_health(boot: &mut Boot) {
         }
         let answer = raw(boot.port, request("GET", "/health")).await;
         if status_of(&answer) == Some(200) {
+            // The server is alive and answering: record its engine socat now,
+            // while the child list is unambiguously its own.
+            boot.record_engine();
             return;
         }
         assert!(
@@ -715,6 +707,9 @@ async fn wait_loaded(boot: &mut Boot) {
             .windows(b"\"loaded\"".len())
             .any(|w| w == b"\"loaded\"")
         {
+            // The model is loaded and its socat child is alive: record again,
+            // appending any pid not already recorded.
+            boot.record_engine();
             return;
         }
         assert!(
@@ -1167,9 +1162,9 @@ async fn identity_session_term_ends_server_and_engine() {
     );
     assert!(!engine.is_empty(), "the loaded model runs no socat engine child");
     // The session TERM, pid by pid from /proc (stop_session's `pkill -TERM
-    // -s <sid>` without pkill), filtered exactly as `kill_recorded_session`
-    // filters its own signals: only members whose `/proc/<pid>/exe` is the
-    // test's flowtilla binary or the engine program (socat) are signalled.
+    // -s <sid>` without pkill), filtered exactly as `record_engine` filters
+    // the session members it records: only members whose `/proc/<pid>/exe` is
+    // the test's flowtilla binary or the engine program (socat) are signalled.
     let members = session_pids(sid);
     assert!(
         members.contains(&boot.pid),
@@ -1223,4 +1218,120 @@ async fn identity_session_term_ends_server_and_engine() {
         left.is_empty(),
         "socat processes {left:?} outlived the session TERM of the server session {sid}"
     );
+}
+
+/// The proc_guard rule as a unit check: `signal_if_same` signals ONLY while
+/// the pid's start time still equals the recorded one. The sleeper is a
+/// `sleep 30` this test owns: a `Recorded` whose start is one tick off (the
+/// pid-reuse case) must be refused and the sleeper must survive, and the
+/// real record signals the still-same sleeper, which then ends (reaped here).
+#[test]
+fn proc_guard_signals_only_the_recorded_start_time() {
+    let dir = scratch("proc_guard");
+    let out_log = dir.join("sleeper.out.log");
+    let mut sleeper = Command::new("sleep")
+        .arg("30")
+        .stdout(fs::File::create(&out_log).expect("the sleeper's stdout opens"))
+        .spawn()
+        .expect("the sleeper spawns");
+    let rec = proc_guard::record(sleeper.id()).expect("the live sleeper records");
+    let reused = proc_guard::Recorded {
+        pid: rec.pid,
+        start: rec.start + 1,
+    };
+    assert!(
+        !proc_guard::signal_if_same(&reused, "-9"),
+        "signal_if_same signalled a pid whose start time no longer matches the record"
+    );
+    let state = |pid: u32| -> Option<String> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after_comm = &stat[stat.rfind(')')? + 1..];
+        after_comm.split_whitespace().next().map(str::to_owned)
+    };
+    assert_ne!(
+        state(sleeper.id()).as_deref(),
+        Some("Z"),
+        "the stale-record signal ended the sleeper {}: signal_if_same must compare the start time",
+        sleeper.id()
+    );
+    assert!(
+        proc_guard::signal_if_same(&rec, "-9"),
+        "signal_if_same refused the real record of the still-same sleeper"
+    );
+    sleeper.wait().expect("the signalled sleeper is reaped");
+}
+
+/// DeepSeek's MEDIUM on TG1d: a run whose server died early must not orphan
+/// the engine socat. The Boot records the server's socat children WHILE the
+/// server is alive (right after `wait_health` succeeds and again right after
+/// `wait_loaded` succeeds), and Drop signals exactly what still matches the
+/// record, whatever state the server is in. This test kills and reaps the
+/// server itself before the Boot drops: the old Drop discovered its kill
+/// targets AT DROP TIME (children_of the server, skipped once the server was
+/// reaped) and left the socat running.
+#[tokio::test(flavor = "multi_thread")]
+async fn identity_drop_kills_the_recorded_engine_of_an_early_server_death() {
+    require_program("socat", "install it (apt install socat)");
+    let dir = scratch("early_server_death");
+    let fake = start(vec![health_route()]);
+    // The server's PATH: `socat` and `bash` (the launcher's shebang needs it)
+    // but NOT `setpriv`, so the engine spawns on the bare-argv path WITHOUT
+    // `--pdeathsig TERM`. With setpriv on PATH the kernel would end the socat
+    // with the server (PDEATHSIG) and the orphan this test pins would never
+    // be observable on this box.
+    let server_path = dir.join("server_path");
+    fs::create_dir_all(&server_path).expect("the server PATH dir creates");
+    for tool in ["socat", "bash"] {
+        let target = which(tool).unwrap_or_else(|| panic!("{tool} is on PATH"));
+        std::os::unix::fs::symlink(&target, server_path.join(tool)).expect("the {tool} symlink creates");
+    }
+    let mut boot = Boot::start_with_path(&dir, fake.port, false, Some(&server_path));
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    let engine = socats_forwarding(fake.port);
+    assert!(
+        !engine.is_empty(),
+        "the loaded model runs no socat engine child: {}",
+        boot.tails()
+    );
+    // The early server death: our own SIGKILL to the server, then reap it, so
+    // its pid is free and a drop-time discovery (the old rule) finds nothing.
+    signal("-9", boot.pid);
+    let deadline = tokio::time::Instant::now() + BOOT_WAIT;
+    loop {
+        if boot.child.try_wait().expect("try_wait the flowtilla child").is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the SIGKILLed server did not exit within {} s: {}",
+            BOOT_WAIT.as_secs(),
+            boot.tails()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(boot);
+    // Every noted socat gone within 5 s, polled from /proc: a live process is
+    // NOT gone; a zombie (state Z, already dead) or an absent /proc entry is.
+    let gone = |pid: u32| -> bool {
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return true;
+        };
+        let Some(close) = stat.rfind(')') else { return true };
+        stat[close + 1..].split_whitespace().next() == Some("Z")
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let left = loop {
+        let left: Vec<u32> = engine.iter().copied().filter(|pid| !gone(*pid)).collect();
+        if left.is_empty() || tokio::time::Instant::now() >= deadline {
+            break left;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        left.is_empty(),
+        "the engine socat {left:?} outlived the server that died early: Drop must signal what the record still matches"
+    );
+    fake.kill();
+    drop(fake);
 }
