@@ -11,6 +11,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,9 +19,14 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{header, Method};
 use axum::Router;
-use flowtilla_engine::backend::{Generation as EngineGeneration, LaunchSpec, SpawnReport};
+use flowtilla_engine::backend::{
+    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+};
+use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
+use flowtilla_engine::generate::{channel, FinishReason, GenRequest, GenStream, Lease as EngineLease, Timings, Usage};
+use flowtilla_engine::outcome::{EngineError, EngineResult};
 use flowtilla_hw::hardware::{CardReading, Snapshot};
 use flowtilla_router::api::{
     Checked, Config, Hooks, ModelId, RegistryCtl, ReplicaBackend, RouterHandle, Setup, SlotEntry, StartupView,
@@ -285,6 +291,170 @@ async fn a_finished_registration_with_nothing_shown_answers_health_200() {
 
 // ------------------------------------------------------ the streamed refusal ----
 
+/// The words of a `generate` that ran out its bound, as the fake engine's own
+/// gate timeout names it (`flowtilla_engine::fake`, `op: "generate"` and the
+/// gate's 10 s default) - the failure the two rows below arm.
+const GATE_TIMEOUT: EngineError = EngineError::TimedOut {
+    op: "generate",
+    after_s: 10,
+};
+
+/// A `FakeBackend` whose generation holds on a gate, and says about the prompt
+/// count whatever the row asks: `counted` makes it `Counted` and then the
+/// tokens, and only then the gate's failure; not counted makes the failure the
+/// generation's **first** event.
+///
+/// The driver primes a streamed answer on a text prompt: it reads the engine's
+/// first event before the headers go out (`routes::turn`'s `Format::primed`), and
+/// re-raises only a Python `ValueError` from that read
+/// (`routes::turn`'s `raised_as_value_error`, `serve/prompt.py` 154-160) - so an
+/// engine error that is not one arrives as this generation's first event and is
+/// held to the stream, while the count in front of it ends the wait and sends the
+/// headers on its own. The fake cannot say this itself: its count is spoken only
+/// after its `generate` gate opens, which is why the row that wants the count
+/// first needs an engine of its own. The lifecycle rides the fake behind it (the
+/// books, the start, `generating`) and only `generate` is its own.
+struct GatedReply {
+    inner: Arc<FakeBackend>,
+    gate: Arc<Gate>,
+    /// Whether the generation counts its prompt before it holds.
+    counted: bool,
+}
+
+impl GatedReply {
+    fn new(model: &str, gate: Arc<Gate>, counted: bool) -> Arc<Self> {
+        Arc::new(Self {
+            inner: FakeBackend::builder(model).build().into(),
+            gate,
+            counted,
+        })
+    }
+
+    /// The requests inside the engine (`SwapEngine.generating`), which a held
+    /// reply is one of: the fake counts a request before it waits its gate.
+    fn generating(&self) -> usize {
+        self.inner.generating()
+    }
+}
+
+impl Backend for GatedReply {
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: EngineGeneration,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        self.inner.start(spec, generation, on_spawn)
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.unload()
+    }
+
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.park(fits)
+    }
+
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake(free_mib)
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.evict()
+    }
+
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.sleep(fits)
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake_from_sleep()
+    }
+
+    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.vram(reserve_mib)
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        self.inner.exited()
+    }
+
+    fn generate(
+        &self,
+        _lease: EngineLease,
+        _request: GenRequest,
+    ) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let gate = Arc::clone(&self.gate);
+        let counted = self.counted;
+        let running = Arc::clone(&self.inner);
+        async move {
+            running.begin_generate();
+            let (stream, producer) = channel();
+            tokio::spawn(async move {
+                if counted {
+                    // The count the engine can tell, then the hold: the driver's
+                    // `primed` wait ends here, the headers go out, and what the
+                    // gate answers with rides the stream.
+                    let _ = producer.counted(3);
+                    if gate.wait().await.is_err() {
+                        producer.error(GATE_TIMEOUT);
+                    } else {
+                        for token in ["a", "n", "s"] {
+                            if producer.token(token).is_err() {
+                                break;
+                            }
+                        }
+                        producer.done(
+                            FinishReason::Stop,
+                            Usage {
+                                prompt_tokens: 3,
+                                completion_tokens: 3,
+                                cached_tokens: 0,
+                                reasoning_tokens: 0,
+                            },
+                            Timings::default(),
+                        );
+                    }
+                } else {
+                    // No count, so nothing stands between the request and the
+                    // failure: the engine's first event is the failure itself,
+                    // and there is no gate to hold it behind.
+                    producer.error(GATE_TIMEOUT);
+                }
+                running.end_generate();
+                producer.end();
+            });
+            Ok(stream)
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn death_note(&self) -> Option<String> {
+        self.inner.death_note()
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        self.inner.weights_bytes()
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        self.inner.launch_fingerprint()
+    }
+}
+
+/// The chat stream's own error frame - the `data: ` line of the two-key error
+/// object `AnswerWriter::failed` writes for an error that rides the stream
+/// (`routes::turn`'s pump, `serve/handler.py` 1131-1136), with the event's
+/// closing blank line. The sibling row below names the death of the engine's
+/// `generate` bound, which `flowtilla-api`'s death arm words with `_died`'s
+/// restart hint.
+fn died_frame(message: &str) -> String {
+    format!("data: {{\"error\": {{\"type\": \"server_error\", \"message\": \"{message}\"}}}}\n\n")
+}
+
 /// The streamed `/v1/chat/completions` of the row below, built the way
 /// `tests/refusals.rs` builds its in-process requests - that row runs its own
 /// app, so it drives it directly instead of through `TestServer`.
@@ -332,7 +502,13 @@ fn stream_request(model: &str) -> Request<Body> {
 #[tokio::test]
 async fn a_stream_whose_grant_times_out_carries_the_refusal_body() {
     let gate = Gate::new();
-    let a = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    // A's engine counts its prompt and then holds on the gate. The count is what
+    // lets A's stream commit its head: the driver primes a streamed answer on the
+    // engine's first event (`routes::turn`'s `Format::primed`), so a reply that
+    // says nothing through that wait - the plain gated fake - would have its head
+    // held to the beat's bound instead of going out on the grant, which is what
+    // this row's ordering is built on.
+    let a = GatedReply::new("A", Arc::clone(&gate), true);
     let b = Arc::new(FakeBackend::builder("B").build());
     let mut setup = Setup::new(Config::default());
     // A: resident and current, its fake engine wired - a request on it is
@@ -425,4 +601,96 @@ async fn a_stream_whose_grant_times_out_carries_the_refusal_body() {
         "the held request ended its own stream: {}",
         String::from_utf8_lossy(&drained)
     );
+}
+
+/// The same engine failure with **nothing before it**: the generation's first
+/// event is the failure. Python's `primed` re-raises only a `ValueError` before
+/// a stream's headers go out and holds every other exception to raise inside the
+/// replay (`basalt @ 0db0a4faa, serve/prompt.py` 154-160), and an engine that ran
+/// out its bound is `EngineSilent` - an `EngineDied` subclass, a `RuntimeError`
+/// (`serve/engine/errors.py` 53 over 24), not a `ValueError`. So the headers go
+/// out and the death rides the stream: 200, the opening chunk, the error frame
+/// worded by `_died` with the restart hint (`serve/handler.py` 1131-1133) and the
+/// `data: [DONE]` terminator - which is what `routes::turn`'s
+/// `raised_as_value_error` gives the driver to do, and what the chat route's
+/// refusing `Format::start_error` no longer does to it.
+///
+/// The row above is this same failure with the engine's count in front of it,
+/// and the count is the only difference there either: it ends the wait, the
+/// headers go out on it, and the failure rides the stream from there. The beat
+/// stands at 30 s in both, so nothing but the engine's first event commits the
+/// headers. The `ValueError` half of the same rule - the count's own refusal
+/// answered before the headers on all three priming routes - is
+/// `tests/turn_ld0b_primed.rs`.
+#[tokio::test]
+async fn an_engine_death_that_arrives_as_the_first_event_rides_the_stream() {
+    let gate = Gate::new();
+    let a = GatedReply::new("A", Arc::clone(&gate), false);
+    let mut setup = Setup::new(Config::default());
+    let (a_model, a_replica, a_generation) = setup.resident("A", 0, 10_000);
+    let handle = setup.spawn(
+        BTreeMap::from([(a_replica, Arc::clone(&a) as Arc<dyn ReplicaBackend>)]),
+        None,
+        Hooks::logging(),
+    );
+    handle.hw(machine_snapshot(1)).expect("the reading reaches the actor");
+    let report: SpawnReport = Box::new(|_spawned| {});
+    Arc::clone(&a)
+        .start_op(
+            LaunchSpec::new("A", "/packs/A.basalt"),
+            EngineGeneration(a_generation.0),
+            report,
+        )
+        .await
+        .map_err(|err| err.to_string())
+        .expect("A's engine stands up");
+    let app = app(
+        handle.clone(),
+        ServerConfig {
+            models: vec![(a_model, "A".to_string())],
+            card_count: 1,
+            control_wait: Duration::from_secs(1),
+            // Far above the moment the failure arrives, so it is the driver's
+            // wait that reads it and not a beat that had already committed.
+            queue_beat: Duration::from_secs(30),
+            ..ServerConfig::default()
+        },
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(10), app.oneshot(stream_request("A")))
+        .await
+        .expect("the stream arrives within its bound")
+        .expect("the answer");
+    let status = answer.status().as_u16();
+    let content_type = answer
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("<none>")
+        .to_string();
+    let bytes = tokio::time::timeout(
+        Duration::from_secs(10),
+        axum::body::to_bytes(answer.into_body(), 8 << 20),
+    )
+    .await
+    .expect("the streamed body reads within its bound")
+    .expect("the streamed body");
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    assert_eq!(status, 200, "the held death is the stream's, not a status: {text}");
+    assert_eq!(content_type, "text/event-stream", "the headers went out: {text}");
+    // The opening chunk first, then the death as the writer's own failure frame,
+    // then the terminator: the shape of the same death mid-stream, which is what
+    // Python's replay raises it into.
+    let frame = died_frame(&format!("{GATE_TIMEOUT}; the next request restarts it"));
+    let opening = text
+        .find("chat.completion.chunk")
+        .expect("the answer opened with its first chunk");
+    let death = text
+        .find(frame.as_str())
+        .expect("the stream's error frame, worded by `_died`");
+    assert!(opening < death, "the opening came before the death it carries: {text}");
+    assert!(
+        text.ends_with("data: [DONE]\n\n"),
+        "the format's own terminator ends the stream: {text}"
+    );
+    gate.release();
 }

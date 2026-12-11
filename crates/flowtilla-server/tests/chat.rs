@@ -57,6 +57,30 @@ async fn raised(models: &[&str], backends: Vec<Arc<dyn ReplicaBackend>>) -> Test
     server
 }
 
+/// The queue beat a case whose engine is held on a gate runs under.
+///
+/// A streamed answer whose format primes reads the engine's prompt count before
+/// its headers go out (`routes::turn`'s `Format::primed`), waiting at most the
+/// beat left since the request's birth - and the fake engine speaks its count
+/// only **after** its `generate` gate opens (`flowtilla_engine::fake`), so the
+/// count cannot come before a gated generation and the wait can only run out on
+/// its bound. The beat is what the wait costs such a case, so the case shortens
+/// it: a second is far longer than a resident model's grant takes to land on any
+/// box - the headers still go out on the driver's own wait and not on the beat
+/// path's comment - and far shorter than the 10 s beat these cases would
+/// otherwise stand.
+const GATED_BEAT: Duration = Duration::from_secs(1);
+
+/// [`raised`] with every model under [`GATED_BEAT`], for a case that holds its
+/// engine on a gate.
+async fn raised_gated(models: &[&str], backends: Vec<Arc<dyn ReplicaBackend>>) -> TestServer {
+    let server = TestServer::start_with(models, backends, |cfg| cfg.queue_beat = GATED_BEAT)
+        .await
+        .expect("server");
+    server.raise().await.expect("the engines start");
+    server
+}
+
 /// Python: adapted: `serve/tests/test_router.py::Routing::test_every_api_routes_by_name`
 /// - a request's tokens are the answer, joined, with the engine's own finish
 /// reason; the Python asks every API and both models, this pins the OpenAI
@@ -163,7 +187,11 @@ async fn an_unknown_model_is_a_404() {
 async fn a_client_that_leaves_gives_its_place_up() {
     let gate = Gate::new();
     let backend = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
-    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    // The reply is held on a gate, so the prompt count a primed stream waits for
+    // never arrives either: the case runs under the short beat that bounds that
+    // wait ([`GATED_BEAT`]) so the disconnect it drives is a mid-stream one and
+    // not a wait of the full default beat for headers that are already owed.
+    let server = raised_gated(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
     let mut request = chat("A");
     request["stream"] = json!(true);
     let req = server.build_post("/v1/chat/completions", request.to_string().into_bytes(), &[]);
@@ -832,7 +860,11 @@ async fn a_granted_request_is_left_exactly_once() {
     use futures_util::StreamExt;
     let gate = Gate::new();
     let backend = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
-    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    // The engine is held on a gate, so its prompt count - what a primed stream
+    // waits for before its headers - cannot arrive either: the case runs under
+    // the short beat that bounds that wait ([`GATED_BEAT`]) instead of the
+    // default one it would else stand.
+    let server = raised_gated(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
     let req = server.build_post(
         "/v1/chat/completions",
         chat_with("A", &[("stream", json!(true))]).to_string().into_bytes(),
@@ -1035,12 +1067,17 @@ async fn the_session_header_pins_the_replica_of_a_pool() {
     let gate = Gate::new();
     let first = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
     let second = Arc::new(FakeBackend::builder("A").build());
-    let server = TestServer::start_pool(
+    // The held turns are held on a gate, so no primed stream on the gated
+    // replica can be answered its prompt count: the pool runs under the short
+    // beat that bounds that wait ([`GATED_BEAT`]) so each held request's headers
+    // arrive on it, which is what the pin below is read from.
+    let server = TestServer::start_pool_with(
         "A",
         vec![
             Arc::clone(&first) as Arc<dyn ReplicaBackend>,
             Arc::clone(&second) as Arc<dyn ReplicaBackend>,
         ],
+        |cfg| cfg.queue_beat = GATED_BEAT,
     )
     .await
     .expect("server");
@@ -1491,7 +1528,7 @@ impl Backend for PromptSpy {
                                 .iter()
                                 .filter_map(|part| match part {
                                     ContentPart::Text(text) => Some(text.as_str()),
-                                    ContentPart::Image { .. } => None,
+                                    ContentPart::Image { .. } | ContentPart::Video { .. } => None,
                                 })
                                 .collect::<String>()
                         })
