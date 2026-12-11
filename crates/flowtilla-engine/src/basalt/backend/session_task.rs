@@ -35,11 +35,14 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::backend::SlotRow;
+use crate::backend::SlotTable;
 use crate::basalt::session::Now;
 use crate::basalt::wire::Logprobs;
 use crate::generate::{Delta, FinishReason, GenRequest, Producer};
 use crate::outcome::EngineError;
+
+mod pass_words;
+pub use pass_words::PassWords;
 
 /// The per-request silence bounds the task holds its cores to (R3b concern 3, the integrator's
 /// rule at `docs/followups.md:102`: every adapter bounds engine silence itself).
@@ -103,19 +106,41 @@ pub trait TokenSink: Send {
         false
     }
 
+    /// This sink's words to REPLACE the request's own for pass 1: asked of a fresh sink right
+    /// after the maker made it, BEFORE the session sends the first GEN. `Some` must carry
+    /// `prompt: None` (pass 1 is the request's own prompt); `None` - the default - keeps the
+    /// request's words. The session task asks it (`LE1b` r1b wires that caller; r1a ships the
+    /// hook and the session calls neither hook yet).
+    fn first_pass(&mut self) -> Option<PassWords> {
+        None
+    }
+
+    /// A pass ended; `engine` is that pass's own finish. The session task asks this BEFORE
+    /// [`TokenSink::finish`] (`LE1b` r1b wires that caller; r1a ships the hook): `Some` runs
+    /// another GEN with these words - `prompt: Some`, the whole prompt so far - instead of
+    /// ending the reply, and `finish` comes only after the LAST pass. `None` - the default -
+    /// ends it here, as a single-pass reply always did.
+    fn next_pass(&mut self, engine: FinishReason) -> Option<PassWords> {
+        let _ = engine;
+        None
+    }
+
     /// The reply ended; `engine` is the engine's own finish (`Cancel` also when the sink's stop
     /// request cancelled it). Returns the [`SinkEnd`]: the last Delta (whatever the sink still
-    /// holds), the finish the request reports, the sink's reasoning count and the stop string.
+    /// holds), the finish the request reports, the sink's reasoning count, the stop string and
+    /// the sink's own n (IR-12: `completion_tokens`, `None` where the sink does not count).
     fn finish(&mut self, engine: FinishReason) -> SinkEnd;
 }
 
-/// Everything the reply says at its end (IR-1 / IR-2): the last [`Delta`], the finish the
-/// request reports, and the two figures the engine's `DONE` line does not carry but the Python's
-/// `done` dict does: the sink's reasoning token count - `thinking_n`, answered as
+/// Everything the reply says at its end (IR-1 / IR-2 / IR-12): the last [`Delta`], the finish
+/// the request reports, and the figures the engine's `DONE` line does not carry in Python's
+/// shape but the `done` dict does: the sink's reasoning token count - `thinking_n`, answered as
 /// `done["reasoning_tokens"]` (`basalt @ 0db0a4faa, serve/service.py` 2011, 2381; the Responses
-/// route's `output_tokens_details.reasoning_tokens`, `serve/api/responses.py` 622-625) - and the
+/// route's `output_tokens_details.reasoning_tokens`, `serve/api/responses.py` 622-625) - , the
 /// stop string that ended the reply (`done["stop_sequence"]`, `serve/service.py` 2383, read by
-/// `serve/api/anthropic.py` 96-98).
+/// `serve/api/anthropic.py` 96-98), and the sink's own n (`done["completion_tokens"]`, S2381 /
+/// S2633 - the raw loop's stop-id rule of S2494-2497, which the engine's `generated` does not
+/// follow).
 #[derive(Debug)]
 pub struct SinkEnd {
     /// The last Delta: whatever the sink still holds.
@@ -127,6 +152,12 @@ pub struct SinkEnd {
     /// The stop string that ended the reply; `None` when something else ended it (a `ByteSink`
     /// matches no stop strings: none).
     pub stop_sequence: Option<String>,
+    /// The sink's own n (Python's `usage.completion_tokens`, `basalt @ 0db0a4faa,
+    /// serve/service.py` S2002 chat / S2494-2497 raw: the chat loop's `n += 1` sits
+    /// before the stop-id test and the plain stop keeps it, the raw loop breaks on the
+    /// end token before `n += 1`); `None` = the sink does not count, the backend keeps
+    /// the engine's own count.
+    pub completion_tokens: Option<u32>,
 }
 
 /// The test sink: a token id below 256 is that byte of text, every other id is ignored, and the
@@ -184,6 +215,8 @@ impl TokenSink for ByteSink {
             // No parser counts reasoning and no matcher hits a stop string here.
             reasoning_tokens: 0,
             stop_sequence: None,
+            // The test sink counts nothing: the backend keeps the engine's own count.
+            completion_tokens: None,
         }
     }
 }
@@ -204,8 +237,9 @@ pub enum SessionJob {
     Request(Box<SessionRequest>),
     /// A `VRAM`/`SLEEP`/`WAKE` command and where its answer goes.
     Ctl(CtlCommand),
-    /// The board's slot rows and where the read goes (R6, `Backend::slots`).
-    Slots(oneshot::Sender<Vec<SlotRow>>),
+    /// The board's slot rows with its queue depth and where the read goes
+    /// (R6, `Backend::slots`; TG1b-1 `Backend::slot_table`).
+    Slots(oneshot::Sender<SlotTable>),
 }
 
 /// One control-line command for the session task: Python's `_vram_command`
@@ -248,13 +282,21 @@ pub(super) struct PendingCtl {
 }
 
 /// What the session knows about the engine and the request when it makes a request's sink.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Not `Copy` since `LE1b` r1a: `prompt_ids` is shared by [`std::sync::Arc`], not copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SinkFacts {
     /// The engine's context (`Ready::max_context`).
     pub max_context: u32,
     /// The prompt's token count when the request's input is ids (`Prompt::Tokens`); 0 for a text
     /// prompt.
     pub prompt_len: u32,
+    /// The prompt's token ids when the session has them: `Prompt::Tokens` today, LE4's rendered
+    /// ids later; `None` for a text prompt.
+    pub prompt_ids: Option<std::sync::Arc<[u32]>>,
+    /// The engine runs a batch: the session's own `!self.solo`. Python skips the reasoning ban
+    /// on a batched engine (`basalt @ 0db0a4faa, serve/service.py` 2241: one bias map serves
+    /// every slot of the batch).
+    pub batched: bool,
 }
 
 /// A per-request sink maker: "the wiring supplies" the sink (design decision 4) and the session
@@ -326,7 +368,7 @@ impl SessionHandle {
     ///
     /// # Errors
     /// [`EngineError::Died`] with [`NOT_SENT`]: the task ended with its engine process.
-    pub(super) fn slots(&self) -> Result<oneshot::Receiver<Vec<SlotRow>>, EngineError> {
+    pub(super) fn slots(&self) -> Result<oneshot::Receiver<SlotTable>, EngineError> {
         let (reply, answered) = oneshot::channel();
         self.tx
             .send(SessionJob::Slots(reply))
@@ -341,3 +383,6 @@ impl SessionHandle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

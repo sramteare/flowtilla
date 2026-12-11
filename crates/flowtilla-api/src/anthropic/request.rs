@@ -20,24 +20,22 @@
 //! `crates/flowtilla-server` and in the sibling `anthropic` halves (LD2-LD5),
 //! which call these.
 //!
-//! Two content kinds are refused rather than carried, at the point `_parts_of`
-//! would have handled them ([`refuse_documents`] and [`refuse_video`]), in a
-//! message's blocks, in a tool result's content and in the `system`:
+//! A document block is refused rather than carried, at the point `_parts_of`
+//! would have expanded it ([`refuse_documents`]), in a message's blocks, in a
+//! tool result's content and in the `system`:
 //!
 //! * a document block, which Python expands through basalt @ 0db0a4faa
 //!   `serve/api/documents.py` 52-70 `expand_documents` - a URL or path source read
 //!   under the request's image policy, a PDF parsed into its text layer with a
 //!   scan's main image beside it. That is the image encoder's work, and LC1's
-//!   [`parts_of`] drops a document rather than guessing at it;
-//! * a video part, which Python keeps as a `_video_item` (basalt @ 0db0a4faa
-//!   `serve/frontend.py` 164-166 `_has_image` counts `VIDEO_PARTS`, 205-215 and
-//!   236-237 build and append the item) - its source and the `fps`/`max_frames`
-//!   the part asks for.
+//!   [`parts_of`] drops a document rather than guessing at it, so the request
+//!   answers `document content blocks are not supported yet`.
 //!
-//! P0a's [`ContentPart`] is text and image, so dropping either in silence would send
-//! the model a prompt without the media it was given; the request answers
-//! `document content blocks are not supported yet` or
-//! `video content parts are not supported yet` instead.
+//! A video part is carried: `_has_image` (164-166) counts `VIDEO_PARTS`, so a
+//! content holding one goes down `_parts_of`'s item path, which becomes a
+//! [`ContentPart::Video`] through [`parts_of`] - its source and the
+//! `fps`/`max_frames` the part asks for (basalt @ 0db0a4faa `serve/frontend.py`
+//! 182-215 `_video_source`/`_video_item`).
 //!
 //! The chat body's own checks are LC1's: [`tool_choice_of`] (which already takes
 //! Anthropic's `{"type": "any"}` and `{"type": "tool", "name": N}`),
@@ -69,19 +67,13 @@ const BILLING_HEADER: &str = "x-anthropic-billing-header:";
 /// `IMAGE_PARTS + VIDEO_PARTS` (basalt @ 0db0a4faa serve/frontend.py 105-106), the parts `_has_image`
 /// (164-166) counts as media: a content holding one goes down `_parts_of`'s item
 /// path, where each part stays its own item instead of being joined into text. The
-/// three video kinds are refused by [`refuse_video`] before this is reached, so only
-/// the image ones ever get here.
+/// image kinds become [`ContentPart::Image`] and the video kinds [`ContentPart::Video`].
 const MEDIA_KINDS: [&str; 6] = ["image_url", "input_image", "image", "video_url", "input_video", "video"];
 
 /// `DOCUMENT_PARTS` (basalt @ 0db0a4faa serve/api/documents.py 25): the block types
 /// `_parts_of` expands through `expand_documents` (56-70) into their text and page
 /// images. Refused here, not expanded - see [`refuse_documents`].
 const DOCUMENT_KINDS: [&str; 3] = ["document", "file", "input_file"];
-
-/// `VIDEO_PARTS` (basalt @ 0db0a4faa serve/frontend.py 106): the block types `_parts_of`
-/// keeps as a video item (236-237 with `_video_item`, 205-215). Refused here, not dropped -
-/// see [`refuse_video`].
-const VIDEO_KINDS: [&str; 3] = ["video_url", "input_video", "video"];
 
 /// `_tool_list`'s `shape` for the Anthropic shape (`wrapper` is None,
 /// basalt @ 0db0a4faa serve/frontend.py 621-623): the sentence every tools refusal names.
@@ -636,8 +628,9 @@ fn blocks_of(
             // 811-813: a tool result is a tool message answering that call.
             Some("tool_result") => results.push(tool_message(block)?),
             // 801-802: text, input_text, no type, an image, a video and a document
-            // part are content parts; a video and a document are both refused by
-            // [`content_parts`], by [`refuse_video`] and [`refuse_documents`].
+            // part are content parts; a video part becomes a [`ContentPart::Video`]
+            // through [`content_parts`] and a document is refused by
+            // [`refuse_documents`].
             // `file` and `input_file` are the Chat Completions and Responses
             // spellings of that same block (`DOCUMENT_PARTS`,
             // serve/api/documents.py 25), which Python's line 801 does not name and
@@ -657,8 +650,8 @@ fn blocks_of(
 /// A block the Python's first `if` (basalt @ 0db0a4faa serve/frontend.py 801) takes as a content
 /// part: `type` `text`, `input_text`, `document`, one of `IMAGE_PARTS` or
 /// `VIDEO_PARTS`, or no `type` at all. A `type` that is not a string is none of
-/// them, and the chain of `if`s drops it. A `document` block and a video part both
-/// reach [`content_parts`], which refuses them.
+/// them, and the chain of `if`s drops it. A `document` block reaches
+/// [`content_parts`], which refuses it; a video part becomes a [`ContentPart::Video`].
 fn texty(block: &Value) -> bool {
     match block.get("type") {
         None | Some(Value::Null) => true,
@@ -703,9 +696,8 @@ fn tool_call_of(block: &Value) -> Result<ToolCall, String> {
 ///
 /// # Errors
 ///
-/// `content must be a string, list, or object`, `document content blocks are not
-/// supported yet` and `video content parts are not supported yet`, from
-/// [`content_parts`].
+/// `content must be a string, list, or object` and `document content blocks are
+/// not supported yet`, from [`content_parts`].
 fn tool_message(block: &Value) -> Result<ChatMessage, String> {
     Ok(ChatMessage {
         role: Role::Tool,
@@ -756,9 +748,9 @@ fn message_role(message: &Value) -> Result<Role, String> {
 /// wraps - goes the way `_has_image` (164-166) sends it: with an image part it is
 /// its items, each part on its own, and without one `_text_of` (86-101) joins
 /// every text part into the one string the template reads. A list holding a video
-/// part goes down the item path too - `_has_image` counts `VIDEO_PARTS` (106) - and
-/// carries a `_video_item` (205-215), which the frozen part cannot hold, so such a
-/// content is refused rather than sent without its video.
+/// part goes down the item path too - `_has_image` counts `VIDEO_PARTS` (106) -
+/// and carries a [`ContentPart::Video`] through [`parts_of`] - its source and the
+/// `fps`/`max_frames` the part asks for (205-215).
 ///
 /// A document block is refused, where `_parts_of` (228-229) would have expanded
 /// it: see [`refuse_documents`].
@@ -766,8 +758,7 @@ fn message_role(message: &Value) -> Result<Role, String> {
 /// # Errors
 ///
 /// `content must be a string, list, or object`, `content text must be a
-/// string`, `document content blocks are not supported yet` and
-/// `video content parts are not supported yet`.
+/// string` and `document content blocks are not supported yet`.
 fn content_parts(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
     let Some(content) = content.filter(|value| !value.is_null()) else {
         // `_parts_of(None)` is `_text_of(None)`, the empty string: one empty text
@@ -785,7 +776,6 @@ fn content_parts(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
         }
     };
     refuse_documents(&blocks)?;
-    refuse_video(&blocks)?;
     let parts = parts_of(Some(&Value::Array(blocks.clone())))?;
     if blocks.iter().any(carries_media) {
         return Ok(parts);
@@ -825,38 +815,9 @@ fn refuse_documents(blocks: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
-/// A block whose `type` is one of `VIDEO_PARTS` (basalt @ 0db0a4faa
-/// serve/frontend.py 106): `video_url`, `input_video` and `video`.
-fn is_video(block: &Value) -> bool {
-    match block.get("type").and_then(Value::as_str) {
-        Some(kind) => VIDEO_KINDS.contains(&kind),
-        None => false,
-    }
-}
-
-/// `_parts_of`'s video branch (basalt @ 0db0a4faa serve/frontend.py 236-237) and the
-/// refusal in place of it, at the same check position as [`refuse_documents`].
-///
-/// Python keeps a video part: `_has_image` (164-166) counts `VIDEO_PARTS`, so a content
-/// holding one goes down the item path, which appends `_video_item(part)` (205-215) - its
-/// source and the `fps`/`max_frames` the part asks for. P0a's [`ContentPart`] is text and
-/// image, so LC1's [`parts_of`] drops the item in silence and the model would be sent a
-/// prompt without the video it was given; a request carrying one is therefore refused here,
-/// in a message's blocks, in a tool result's content and in the `system`.
-///
-/// # Errors
-///
-/// `video content parts are not supported yet`.
-fn refuse_video(blocks: &[Value]) -> Result<(), String> {
-    if blocks.iter().any(is_video) {
-        return Err("video content parts are not supported yet".to_string());
-    }
-    Ok(())
-}
-
 /// A content block that is an image or a video part (`IMAGE_PARTS +
 /// VIDEO_PARTS`, basalt @ 0db0a4faa serve/frontend.py 105-106) - `_has_image` (164-166).
-/// A video part is refused by [`refuse_video`] before this runs.
+/// A video part becomes a [`ContentPart::Video`] through [`parts_of`].
 fn carries_media(block: &Value) -> bool {
     match block.get("type").and_then(Value::as_str) {
         Some(kind) => MEDIA_KINDS.contains(&kind),

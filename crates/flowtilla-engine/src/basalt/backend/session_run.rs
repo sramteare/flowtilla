@@ -15,16 +15,19 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 use crate::backend::Ready;
-use crate::basalt::session::{Core, EngineFacts, Now, SlotBoard};
-use crate::generate::{GenState, Producer};
+use crate::basalt::session::{EngineFacts, Now, SlotBoard};
+use crate::generate::GenState;
 
 use super::conv::ConvFiguresCell;
 use super::lines::{Lines, RoutedLine};
 use super::owner;
 use super::session_map::facts_of;
+// The live request and its silence bound live in [`session_run_live`](super::session_run_live)
+// (the 400-line rule) and are re-exported here, where every sibling already reads them.
+pub(super) use super::session_run_live::{Bound, Live, RequestSide};
 use super::session_run_mark::Mark;
 use super::session_run_side;
-use super::session_task::{PendingCtl, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker, TokenSink};
+use super::session_task::{PendingCtl, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker};
 use super::sleep_book::SuspendState;
 
 /// How often one event may settle the world before the task goes back to its queue: every round
@@ -124,50 +127,6 @@ async fn pump(rx: mpsc::UnboundedReceiver<RoutedLine>, which: Channel, tx: mpsc:
         }
     }
     let _ = tx.send(Event::Closed(which));
-}
-
-/// One live request: its core, the sink its tokens travel through, and its producer.
-pub(super) struct Live {
-    pub(super) core: Box<dyn Core + Send>,
-    pub(super) sink: Box<dyn TokenSink>,
-    pub(super) producer: Producer,
-    /// The stops already handed to this core (the bits of
-    /// [`session_run_watch`](super::session_run_watch)): its `Input::Cancel` and its
-    /// `Input::ConsumerLeft` are each delivered once, the cancel first when both come.
-    pub(super) stop_delivered: u8,
-    /// The request's place in the silence bounds (R3b concern 3).
-    pub(super) bound: Bound,
-    /// The bound ran out and ended the stream: the core's own `End` is then swallowed, the
-    /// stream has spoken its last word already.
-    pub(super) stalled: bool,
-    /// The sink asked to stop the engine (`wants_stop` in `act`): not a client cancel - the
-    /// cancel bit stays down so the `finish` tail still reaches the stream. `deliver_stops`
-    /// (where this flag is read) hands the core its `Input::Cancel`; the stop lives inside
-    /// the task, so the outside watch `undelivered` neither sees it nor needs to.
-    pub(super) sink_stop: bool,
-}
-
-/// The silence bound a live request runs under ([`SilenceBounds`], R3b concern 3): the
-/// deadline lives in the variant, and [`Task::wake`](Task::wake) sleeps to it like to a
-/// core's own deadline.
-pub(super) enum Bound {
-    /// The run was written and nothing of it has come back: the first token is due at `at`.
-    First { at: Now },
-    /// The run speaks: no gap between two of its outputs may pass `stall`, so the next one
-    /// is due at `at` - and every output pushes `at` forward again.
-    Stall { at: Now },
-    /// The run ended, or its bound ran out.
-    Over,
-}
-
-impl Bound {
-    /// The deadline this bound watches, if it watches one.
-    pub(super) fn deadline(&self) -> Option<Now> {
-        match self {
-            Self::First { at } | Self::Stall { at } => Some(*at),
-            Self::Over => None,
-        }
-    }
 }
 
 /// One engine line as the task's forwarders hand it over.
@@ -328,13 +287,18 @@ impl Task {
     /// Every request [`stop_wake`] should hold an ear for: its shared [`GenState`] and the
     /// stop bits already delivered to its core (a queued solo request has received none).
     /// A request whose every raised stop is delivered leaves the set - else the delivered
-    /// flag would re-arm the watch until the core ends, and the loop would spin.
+    /// flag would re-arm the watch until the core ends. A core whose request side is gone
+    /// (`LE1b` r1c F1) has no ear owed: its consumer has already heard the last word.
     fn stopped_states(&self) -> Vec<(Arc<GenState>, u8)> {
         let mut states: Vec<_> = self
             .cores
             .iter()
             .flatten()
-            .map(|live| (Arc::clone(live.producer.state()), live.stop_delivered))
+            .filter_map(|live| {
+                live.req
+                    .as_ref()
+                    .map(|req| (Arc::clone(req.producer.state()), req.stop_delivered))
+            })
             .collect();
         states.extend(
             self.solo_q
@@ -387,12 +351,17 @@ pub(super) async fn stop_wake(watched: Vec<(Arc<GenState>, u8)>) {
     }
 }
 
-/// The stop `state` carries that `delivered` does not cover yet. A delivered leaving covers
-/// a pending cancel too - its `Input::ConsumerLeft` is the stronger input, and delivering a
-/// `Cancel` after it would re-arm this watch forever.
+/// The stop `state` carries that `delivered` does not cover yet. A hang-up owes BOTH bits
+/// (`LE1b` r1c4, M1): Python's disconnect is `cancel.set()` THEN `close()` (handler.py
+/// 376-385, 1128-1130), so the core needs the `Input::Cancel` before its `Input::ConsumerLeft`.
+/// Even when a sink stop's earlier `ConsumerLeft` already set the leaving bit, the missing
+/// `Cancel` still owes a wake. The two wake conditions must stay in step with
+/// `deliver_stops`' inputs: a state the watch calls undelivered but `deliver_stops` delivers
+/// nothing for would resolve `stop_wake` forever and the biased `select!` spin on it.
 fn undelivered(state: &GenState, delivered: u8) -> bool {
     if state.consumer_left() {
-        delivered & crate::generate::STOP_LEFT == 0
+        delivered & (crate::generate::STOP_CANCEL | crate::generate::STOP_LEFT)
+            != crate::generate::STOP_CANCEL | crate::generate::STOP_LEFT
     } else {
         state.cancelled() && delivered & crate::generate::STOP_CANCEL == 0
     }

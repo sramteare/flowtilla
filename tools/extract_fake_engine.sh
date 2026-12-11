@@ -1,7 +1,11 @@
 #!/bin/bash
 # Re-extract conformance/fake-engine/fake_batch.py from the Python reference's FAKE_BATCH string.
 set -eu
-REF=${REF:-$HOME/dev/basalt-builds/basalt-slots-live}
+REF=${REF:-}
+if [ -z "$REF" ]; then
+  echo "usage: REF=<Basalt checkout> tools/extract_fake_engine.sh" >&2
+  exit 2
+fi
 cd "$(dirname "$0")/.."
 "$REF/.venv/bin/python" -I - "$REF/serve/tests/test_parallel.py" <<'PY'
 import ast, pathlib, sys

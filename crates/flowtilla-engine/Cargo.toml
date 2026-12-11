@@ -33,6 +33,10 @@ rustix = { version = "1.1", default-features = false, features = [
   "process",
 ] }
 
+# The pack reader's section digests (PK1a, basalt @ 0db0a4faa tools/model_file.py 29): sha2 is
+# already in Cargo.lock through flowtilla-models and flowtilla-router (integrator 2026-12-10).
+sha2 = "0.10"
+
 [dev-dependencies]
 #  for the gate bound's real-clock test.
 tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }

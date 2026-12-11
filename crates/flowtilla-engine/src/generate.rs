@@ -17,9 +17,10 @@
 //! `close()` on an exhausted generator raises no `GeneratorExit`. Either way
 //! the engine side reports the end once, through [`GenEvent`].
 //!
-//! This module depends on nothing but [`crate::outcome`] and
-//! `flowtilla_config::sampling` (the [`SamplingValue`] of [`Sampling::extra`],
-//! the config's own typed sampling value), so [`crate::backend`] can build on
+//! This module depends on nothing but [`crate::outcome`], `serde_json` (the
+//! raw [`ContentPart::Video`] options) and `flowtilla_config::sampling` (the
+//! [`SamplingValue`] of [`Sampling::extra`], the config's own typed sampling
+//! value), so [`crate::backend`] can build on
 //! it without the two modules forming a cycle
 //! (`crates/flowtilla-workspace-checks/tests/cycles.rs`). For the same reason
 //! [`Lease`] carries the replica and the generation as plain `u64`: the
@@ -115,8 +116,8 @@ pub enum Role {
 ///
 /// Python: the items of `_parts_of` (`serve/frontend.py` L206-216): a string
 /// without images is text, else its list of text, image and video items; the
-/// video and document items are the API layer's to expand (phase 3), so the
-/// frozen part is text and image.
+/// document item is the API layer's to expand (phase 3), so the frozen part
+/// is text, image and video (IR-13).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentPart {
     /// A text part.
@@ -126,6 +127,21 @@ pub enum ContentPart {
     Image {
         /// The image's URL.
         url: String,
+    },
+    /// A video part (basalt @ 0db0a4faa serve/frontend.py 106-107 `VIDEO_PARTS` / `VIDEO_OPTIONS`, 182-215
+    /// `_video_source` / `_video_item`): its source and the client's own sampling options exactly as sent.
+    /// Validation (`fps` above 0 and at most 60, `max_frames` a whole number from 4 to 768, no video in a
+    /// system or tool turn - serve/service.py 1455-1464, whose messages repeat the raw value's repr) is the
+    /// server's: `flowtilla-server`'s `routes/media.rs` (`MV1a` step 3b), where the no-vision, reads-no-video
+    /// and video-state refusals run only on facts the server holds. This type only carries the values
+    /// unchanged.
+    Video {
+        /// `_video_source`: a data: URL, an http(s) URL or a local path; "" when the part names none.
+        url: String,
+        /// `fps` as the client sent it, raw.
+        fps: Option<serde_json::Value>,
+        /// `max_frames` as the client sent it, raw.
+        max_frames: Option<serde_json::Value>,
     },
 }
 

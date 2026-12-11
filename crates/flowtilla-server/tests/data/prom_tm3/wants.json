@@ -1,0 +1,115 @@
+{
+ "cases": [
+  {
+   "accept": null,
+   "format": null,
+   "expected": false
+  },
+  {
+   "accept": "*/*",
+   "format": null,
+   "expected": false
+  },
+  {
+   "accept": "text/plain",
+   "format": null,
+   "expected": true
+  },
+  {
+   "accept": "application/json",
+   "format": null,
+   "expected": false
+  },
+  {
+   "accept": "text/plain;q=0.5, application/json",
+   "format": null,
+   "expected": false
+  },
+  {
+   "accept": "application/json;q=0.5, text/plain;q=0.5",
+   "format": null,
+   "expected": true
+  },
+  {
+   "accept": "application/openmetrics-text; version=1.0.0",
+   "format": null,
+   "expected": true
+  },
+  {
+   "accept": "text/plain;q=0",
+   "format": null,
+   "expected": false
+  },
+  {
+   "accept": "text/plain;q=abc",
+   "format": null,
+   "expected": false
+  },
+  {
+   "accept": "TEXT/PLAIN",
+   "format": null,
+   "expected": true
+  },
+  {
+   "accept": "text/plain;q=1_0",
+   "format": null,
+   "expected": true
+  },
+  {
+   "accept": "text/plain;q= 0.5",
+   "format": null,
+   "expected": true
+  },
+  {
+   "accept": "text/plain;q=nan",
+   "format": null,
+   "expected": false
+  },
+  {
+   "accept": "text/plain;q=+0.5",
+   "format": null,
+   "expected": true
+  },
+  {
+   "accept": null,
+   "format": "prometheus",
+   "expected": true
+  },
+  {
+   "accept": null,
+   "format": "prom",
+   "expected": true
+  },
+  {
+   "accept": null,
+   "format": "openmetrics",
+   "expected": true
+  },
+  {
+   "accept": null,
+   "format": "PROM",
+   "expected": true
+  },
+  {
+   "accept": null,
+   "format": "json",
+   "expected": false
+  },
+  {
+   "accept": "application/json",
+   "format": "prometheus",
+   "expected": true
+  },
+  {
+   "accept": "application/openmetrics-text;version=1.0.0,application/openmetrics-text;version=0.0.1;q=0.75,text/plain;version=0.0.4;q=0.5,*/*;q=0.1",
+   "format": null,
+   "expected": true
+  },
+  {
+   "accept": "application/openmetrics-text;version=1.0.0;escaping=allow-utf-8,application/openmetrics-text;version=0.0.1;q=0.9,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.8,text/plain;version=0.0.4;q=0.7,*/*;q=0.1",
+   "format": null,
+   "expected": true
+  }
+ ],
+ "content_type": "text/plain; version=0.0.4; charset=utf-8"
+}

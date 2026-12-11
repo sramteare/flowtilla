@@ -1,0 +1,335 @@
+//! The Basalt adapter's chat render (`LE4b`): a [`GenRequest`] to the
+//! [`EncodedPrompt`] the engine's text path takes, Python's `Service.prepare`
+//! TEXT path (basalt @ 0db0a4faa, serve/service.py 1487-1504: `render_text`,
+//! the tail of S1491, the `max_new`/`clip` of S1499-1502) over
+//! `PromptText` (serve/prompt.py 33-53).
+//!
+//! The inputs come from the request alone: the messages as the frontend's
+//! message dicts (serve/frontend.py 676-720: `role`, `content` as text or
+//! parts, `tool_calls` with their arguments as a mapping, the results in call
+//! order; [`messages`]), the tools as the dicts the routes hand `prepare`
+//! (serve/frontend.py 713), `tool_choice` through `forced_call`
+//! (serve/frontend.py 1013-1035) with the model's own opening, and the thinking
+//! words `template_args` builds (serve/service.py 1344-1349).
+//!
+//! Two of the route's inputs are not this render's:
+//! - media: Python's text path runs only `if not media` (serve/service.py
+//!   1521-1522); a request with images goes the media path, so the caller
+//!   routes it before `render`. `render` renders an image part as the
+//!   encoder's image item and never refuses it.
+//! - `reasoning_content`: `openai_to_messages` keeps a non-empty one
+//!   (serve/frontend.py 688-693), but `ChatMessage` has no such field, so an
+//!   echoed earlier thinking never reaches the template (a follow-up).
+
+use std::sync::Arc;
+
+use serde_json::{json, Map, Value};
+
+use flowtilla_models::bpe::Bpe;
+use flowtilla_models::jinja::{ChatTemplate, TemplateError};
+use flowtilla_models::parse::forced_call;
+use flowtilla_models::qwen4_encoding::{self, EncodeOptions};
+
+use crate::generate::{GenRequest, Prompt, ToolChoice, ToolSpec};
+use crate::outcome::EngineError;
+use crate::shaping::CTX_SLACK;
+
+mod messages;
+
+use messages::messages_json;
+
+/// One model's chat render, built once at start-up by `LC5b` beside its
+/// [`ShapeModel`](crate::shaping::ShapeModel).
+#[derive(Debug)]
+pub struct RenderModel {
+    /// The model's template: the Qwen4 segment encoder (basalt @ 0db0a4faa,
+    /// serve/models/qwen4.py 35-58, carried here as its keyword options) or a
+    /// Jinja chat template (serve/frontend.py 68-71).
+    pub template: RenderTemplate,
+    /// The same leaked tokenizer as ShapeModel.tok.
+    pub tok: &'static Bpe,
+    /// The dialect's no-think lead: the text between a no-thinking prompt and
+    /// a forced call's opening (basalt @ 0db0a4faa, serve/models/__init__.py
+    /// 26; the Qwen family's is ""). Python's dialect attribute is spelled
+    /// `no_think` + `_lead`; the `typos` checker reads the joined name as a
+    /// misspelling, so this port writes it apart, as `ShapeDialect` does.
+    pub no_think_lead: String,
+    /// The dialect's `forced_opening`: the opening of a forced call's text (the
+    /// Qwen family: `CALL_START + "\n<function=NAME>\n"` or `CALL_START +
+    /// "\n"`, basalt @ 0db0a4faa, serve/models/qwen.py 38-39).
+    pub forced_opening: fn(Option<&str>) -> String,
+    /// The config's fit-max-tokens: with it on, every prompt clips
+    /// (serve/service.py 1502: `clip=unset or self.fit_max_tokens`).
+    pub fit_max_tokens: bool,
+    /// The dialect's `effort_level`: the frontend's level (minimal, low,
+    /// medium, high, max) as this model's template takes it (basalt @
+    /// 0db0a4faa, serve/service.py 1344-1349 `template_args`; the Qwen4 dialect
+    /// is `flowtilla_models::qwen4_dialect::effort_level`, serve/models/qwen4.py
+    /// 129-133; the base dialect maps high/max to xhigh, serve/models/__init__.py
+    /// 53-57). An `Err` is the dialect's `ValueError`, a 400. The server's
+    /// default effort is not applied here: the API fills it, normalized, before
+    /// the request reaches the engine (flowtilla-api `openai/request.rs`,
+    /// `effort_kind`).
+    pub effort_level: fn(&str) -> Result<String, String>,
+    /// Whether effort `minimal` is thinking off: the dialect has no `minimal`
+    /// level, so `minimal_off` maps it to `enable_thinking: False` and drops the
+    /// effort (basalt @ 0db0a4faa, serve/service.py 1391-1395,
+    /// `not self.dialect.minimal_effort`, serve/models/__init__.py 38).
+    pub minimal_off: bool,
+}
+
+/// The model's chat template, as [`RenderModel::template`] carries it.
+#[derive(Debug)]
+pub enum RenderTemplate {
+    /// The Qwen4 segment encoder's keyword options (the request's
+    /// `enable_thinking`/`reasoning_effort` override them per request).
+    Qwen4(EncodeOptions),
+    /// A compiled Jinja chat template.
+    Jinja(ChatTemplate),
+}
+
+/// Python's `PromptText` (basalt @ 0db0a4faa, serve/prompt.py 33-53),
+/// engine-internal: the rendered prompt's pieces and the ids the engine's text
+/// path tokenizes.
+#[derive(Debug)]
+pub struct EncodedPrompt {
+    /// `PromptText.body` (S36): the rendered prompt, the tail apart.
+    pub body: String,
+    /// `PromptText.plain` (S38): the spans of `body` where special-token text
+    /// stays plain text, UTF-8 byte offsets as `render_spans` returns them.
+    pub plain: Vec<(usize, usize)>,
+    /// `PromptText.cuts` (S39): the offsets of `body` where tokenizing starts
+    /// afresh (the encoder's segment ends), UTF-8 byte offsets.
+    pub cuts: Vec<usize>,
+    /// `PromptText.tail` (S37): the forced opening of a call with thinking
+    /// off, encoded on its own like the engine does.
+    pub tail: String,
+    /// `PromptText.clip` (S40): `max_new` is a cap - cut to the room the
+    /// context leaves.
+    pub clip: bool,
+    /// `PromptText.ids()` (S45-53): the body encoded with its plain spans and
+    /// cuts, then the tail encoded on its own. A Jinja template whose Bpe does
+    /// not match Python's ids is LE4's later concern: render still returns
+    /// them.
+    pub ids: Arc<[u32]>,
+}
+
+/// One request's render: [`EncodedPrompt`] and the answer cap `prepare`
+/// settles (serve/service.py 1499-1504). A request that is not
+/// [`Prompt::Messages`] is refused - the caller only renders messages.
+///
+/// # Errors
+///
+/// [`EngineError::Failed`] with 400 for a non-message prompt, a `tool_choice`
+/// `forced_call` refuses and a template that raises its request error; 500 for
+/// a template failure and a tokenizer refusal.
+pub fn render(model: &RenderModel, req: &GenRequest, max_context: u32) -> Result<(EncodedPrompt, u32), EngineError> {
+    // A Jinja template reads a message's content as text, so several text parts
+    // go as the one joined string `TextParts` is (serve/frontend.py 75-102);
+    // the Qwen4 encoder consumes the per-part list instead (serve/models/qwen4.py
+    // 41-42), so only the Jinja kind joins.
+    let join_text = matches!(model.template, RenderTemplate::Jinja(_));
+    let messages = match &req.input {
+        Prompt::Messages(msgs) => messages_json(msgs, join_text).map_err(request_error)?,
+        Prompt::Text(_) | Prompt::Tokens(_) => return Err(not_a_message_prompt(&req.input)),
+    };
+    // tool_choice -> force with the model's own opening; the tools the template
+    // reads are the ones forced_call hands back, as every route passes them to
+    // prepare (basalt @ 0db0a4faa, serve/handler.py 1091-1109).
+    let opening = |name: &str| (model.forced_opening)(if name.is_empty() { None } else { Some(name) });
+    let (tools, force) = forced_call(
+        &choice_json(&req.tool_choice),
+        tools_json(&req.tools).as_ref().unwrap_or(&Value::Null),
+        Some(&opening),
+    )
+    .map_err(|e| request_error(e.to_string()))?;
+
+    // template_args (basalt @ 0db0a4faa, serve/service.py 1344-1349):
+    // minimal_off first (1391-1395), then a non-empty effort through the
+    // dialect's effort_level. The server's default effort is already in the
+    // request (the API applies that half of `thinking_kwargs`). This seam
+    // writes enable_thinking only when thinking is off.
+    let mut thinking = req.reasoning.thinking;
+    let mut effort = req.reasoning.effort.clone().filter(|e| !e.is_empty());
+    if model.minimal_off && effort.as_deref() == Some("minimal") {
+        thinking = false;
+        effort = None;
+    }
+    let effort = effort
+        .map(|e| (model.effort_level)(&e))
+        .transpose()
+        .map_err(request_error)?;
+    let (body, plain, cuts) = match &model.template {
+        RenderTemplate::Qwen4(base) => {
+            let rendered = qwen4_encoding::render_spans(
+                &messages,
+                tools.as_ref(),
+                &EncodeOptions {
+                    add_generation_prompt: base.add_generation_prompt,
+                    // enable_thinking false when thinking is off, the effort
+                    // above; an on request names no switch.
+                    enable_thinking: if thinking { None } else { Some(false) },
+                    reasoning_effort: effort.clone(),
+                    preserve_thinking: base.preserve_thinking,
+                },
+            )
+            .map_err(|e| request_error(e.to_string()))?;
+            (rendered.prompt, rendered.plain, rendered.cuts)
+        }
+        RenderTemplate::Jinja(template) => {
+            let mut kwargs = Map::new();
+            if !thinking {
+                kwargs.insert("enable_thinking".to_string(), json!(false));
+            }
+            if let Some(eff) = &effort {
+                kwargs.insert("reasoning_effort".to_string(), json!(eff));
+            }
+            let text = template
+                .render(&messages, tools.as_ref(), true, &kwargs)
+                .map_err(|e| match e {
+                    TemplateError::Request(message) => request_error(message),
+                    TemplateError::Template(message) => EngineError::Failed {
+                        status: Some(500),
+                        kind: "server_error".to_string(),
+                        message,
+                    },
+                })?;
+            (text, Vec::new(), Vec::new())
+        }
+    };
+
+    // S1491: the tail is the no-think lead plus the forced opening, only with
+    // thinking off and a force; with thinking on the run writes the opening
+    // after the thinking.
+    let tail = match (&force, thinking) {
+        (Some(force), false) => format!("{}{force}", model.no_think_lead),
+        _ => String::new(),
+    };
+
+    // S1492-1498: no context means the engine has not said READY, so there is
+    // nothing to plan with; Python raises EngineStarting here, unconditionally
+    // (before the `unset` branch), and the API answers that 503.
+    if max_context == 0 {
+        return Err(engine_starting());
+    }
+
+    // S1499-1502: an unset max_new (0 here: the request's "the rest of the
+    // context") takes the room the context leaves; clip is unset or the
+    // config's fit_max_tokens.
+    let unset = req.max_new == 0;
+    let max_new = if unset {
+        u32::try_from(i64::from(max_context) - CTX_SLACK).unwrap_or(0)
+    } else {
+        req.max_new
+    };
+    let clip = unset || model.fit_max_tokens;
+
+    // prompt.py 45-53: the body with its plain spans and cuts, then the tail on
+    // its own - never the two texts joined.
+    let mut ids = model
+        .tok
+        .encode(&body, true, &plain, &cuts)
+        .map_err(|e| engine_error(e.to_string()))?;
+    if !tail.is_empty() {
+        ids.extend(
+            model
+                .tok
+                .encode(&tail, true, &[], &[])
+                .map_err(|e| engine_error(e.to_string()))?,
+        );
+    }
+
+    Ok((
+        EncodedPrompt {
+            body,
+            plain,
+            cuts,
+            tail,
+            clip,
+            ids: Arc::from(ids),
+        },
+        max_new,
+    ))
+}
+
+/// The refusal of a prompt the adapter does not render (serve/service.py
+/// 1472: `prepare` takes messages; a text or token prompt never reaches it).
+fn not_a_message_prompt(prompt: &Prompt) -> EngineError {
+    let kind = match prompt {
+        Prompt::Text(_) => "a text prompt",
+        Prompt::Tokens(_) => "a token prompt",
+        Prompt::Messages(_) => "a message prompt",
+    };
+    request_error(format!("the Basalt render takes message prompts only, not {kind}"))
+}
+
+/// The request's `tool_choice` as the JSON `forced_call` reads it
+/// (`tool_choice_of`, basalt @ 0db0a4faa, serve/frontend.py 987-1011; the
+/// shaping seam maps it the same way, shaping/sink/config.rs 146-155).
+fn choice_json(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Auto => json!("auto"),
+        ToolChoice::None => json!("none"),
+        ToolChoice::Required => json!("required"),
+        ToolChoice::Named(name) => json!({"type": "function", "function": {"name": name}}),
+    }
+}
+
+/// The request's tools as the dicts the template reads: the `OpenAI` wrapper
+/// unwrapped, as every route hands them to `prepare` (basalt @ 0db0a4faa,
+/// serve/frontend.py 713), `parameters_json` parsed - an unparsable one is
+/// `{}`. Empty means no tools (`None`, serve/frontend.py 713: `or None`).
+fn tools_json(tools: &[ToolSpec]) -> Option<Value> {
+    if tools.is_empty() {
+        return None;
+    }
+    Some(Value::Array(tools.iter().map(tool_json).collect()))
+}
+
+/// One tool as the flat dict the route passes: `name`, then `description` when
+/// the request named one, then `parameters` - the key order the encoder's
+/// `json.dumps` of the re-wrapped tool prints (serve/models/qwen4.py 541-572).
+fn tool_json(tool: &ToolSpec) -> Value {
+    let mut map = Map::new();
+    map.insert("name".to_string(), json!(tool.name));
+    if let Some(description) = &tool.description {
+        map.insert("description".to_string(), json!(description));
+    }
+    map.insert(
+        "parameters".to_string(),
+        serde_json::from_str(&tool.parameters_json).unwrap_or_else(|_| json!({})),
+    );
+    Value::Object(map)
+}
+
+/// A request the model refuses: the 400 the routes answer it with
+/// (serve/frontend.py 1013-1035's `ValueError` and the encoder's request errors).
+fn request_error(message: String) -> EngineError {
+    EngineError::Failed {
+        status: Some(400),
+        kind: "invalid_request_error".to_string(),
+        message,
+    }
+}
+
+/// A failure that is not the request's fault: the 500 of a template that
+/// fails on its own and of a tokenizer that refuses text.
+fn engine_error(message: String) -> EngineError {
+    EngineError::Failed {
+        status: Some(500),
+        kind: "server_error".to_string(),
+        message,
+    }
+}
+
+/// Python's `EngineStarting` (basalt @ 0db0a4faa, serve/service.py 1493-1498):
+/// the engine has not said READY, so there is no context size to plan with, and
+/// `handler.py:874` answers it a bare 503 `server_error`. The API maps a
+/// `Failed` 503 to exactly that (crates/flowtilla-api/src/errors.rs 363-378).
+fn engine_starting() -> EngineError {
+    EngineError::Failed {
+        status: Some(503),
+        kind: "server_error".to_string(),
+        message: "the engine is starting (a minute or two); try again shortly".to_string(),
+    }
+}
