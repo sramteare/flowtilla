@@ -190,6 +190,23 @@ pub fn figures_of_done(
     }
 }
 
+/// The figures of a request that ended without the engine's `Done`: the prompt
+/// count it learned, Python's `n` (the tokens already consumed), and no `Done`
+/// figures (`last = {}`; `basalt @ 0db0a4faa serve/service.py` 2285-2336 - the
+/// row's `reused`, `prompt_ms` and the `generated` behind `decode_tok_s` all
+/// read `last`, which is empty when no `DONE` line arrived).
+#[must_use]
+pub fn figures_without_done(prompt_tokens_seen: u32, output_tokens: u32) -> Figures {
+    Figures {
+        prompt_tokens_seen,
+        reused: None,
+        output_tokens,
+        prompt_ms: None,
+        decode_ms: None,
+        generated: None,
+    }
+}
+
 /// One finished request's summary, from what the route already holds when the
 /// request ends.
 ///

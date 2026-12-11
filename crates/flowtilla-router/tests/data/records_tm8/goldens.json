@@ -465,6 +465,84 @@
     "ttft_s": 9876.55,
     "draft_len": 12.35
    }
+  },
+  {
+   "name": "no_done_disconnect",
+   "locals": {
+    "requests_done": 11,
+    "path": "/v1/chat/completions",
+    "slot": 2,
+    "started": 1700000000.0,
+    "now_done": 1700000001.5,
+    "finish": "disconnect",
+    "seen": 13,
+    "n": 3,
+    "last": {},
+    "hit_rate": null,
+    "pcie_share": null,
+    "ssd_share": null,
+    "ttft": 0.25,
+    "dl": null
+   },
+   "row": {
+    "id": "r_0011",
+    "path": "/v1/chat/completions",
+    "slot": 2,
+    "time": 1700000000.0,
+    "duration_s": 1.5,
+    "finish": "disconnect",
+    "prompt_tokens": 13,
+    "reused": null,
+    "output_tokens": 3,
+    "prompt_ms": null,
+    "decode_tok_s": null,
+    "hit_rate": null,
+    "pcie_share": null,
+    "ssd_share": null,
+    "drafts_offered": null,
+    "drafts_accepted": null,
+    "ttft_s": 0.25,
+    "draft_len": null
+   }
+  },
+  {
+   "name": "no_done_error",
+   "locals": {
+    "requests_done": 12,
+    "path": "/v1/chat/completions",
+    "slot": 1,
+    "started": 1700000000.0,
+    "now_done": 1700000000.75,
+    "finish": "error",
+    "seen": 6,
+    "n": 0,
+    "last": {},
+    "hit_rate": null,
+    "pcie_share": null,
+    "ssd_share": null,
+    "ttft": null,
+    "dl": null
+   },
+   "row": {
+    "id": "r_0012",
+    "path": "/v1/chat/completions",
+    "slot": 1,
+    "time": 1700000000.0,
+    "duration_s": 0.8,
+    "finish": "error",
+    "prompt_tokens": 6,
+    "reused": null,
+    "output_tokens": 0,
+    "prompt_ms": null,
+    "decode_tok_s": null,
+    "hit_rate": null,
+    "pcie_share": null,
+    "ssd_share": null,
+    "drafts_offered": null,
+    "drafts_accepted": null,
+    "ttft_s": null,
+    "draft_len": null
+   }
   }
  ],
  "requests_view": {

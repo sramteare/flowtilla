@@ -376,6 +376,48 @@ CASES = [
         9876.545,
         12.345,
     ),
+    # The request ended with NO `DONE` line: the request's `finally` takes
+    # `last = {}` (serve/service.py 2285-2289 - `last` is the empty dict when
+    # no DONE arrived) and Python's own finish word (2275-2280: the client's
+    # `GeneratorExit` names it "disconnect", the engine's failure "error").
+    # `seen` is the reference's own `prompt_tokens_seen(len(ids), {})`: with
+    # an empty `last` the cancel-mid-read min cannot fire, so it answers the
+    # prompt's own count (2302, 2650-2655). The row's `reused`, `prompt_ms`
+    # and `decode_tok_s` all read `last` and stay None (2329-2331).
+    # Three tokens had gone out: `n` 3.
+    (
+        "no_done_disconnect",
+        "/v1/chat/completions",
+        2,
+        1_700_000_000.0,
+        1_700_000_001.5,
+        "disconnect",
+        prompt_tokens_seen(13, {}),
+        3,
+        {},
+        None,
+        None,
+        None,
+        0.25,
+        None,
+    ),
+    # The engine failed the request before any token: `n` 0, finish "error".
+    (
+        "no_done_error",
+        "/v1/chat/completions",
+        1,
+        1_700_000_000.0,
+        1_700_000_000.75,
+        "error",
+        prompt_tokens_seen(6, {}),
+        0,
+        {},
+        None,
+        None,
+        None,
+        None,
+        None,
+    ),
 ]
 
 

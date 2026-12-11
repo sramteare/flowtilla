@@ -79,6 +79,22 @@
 #       against the Python literal's key order (`serve/service.py`
 #       2325-2336). `row_matches_every_golden` fails on the serialized text.
 #
+# Round 7 - one plant per new or changed assertion:
+#
+#   P-err-trail  turn.rs's `end_now` drops the `NoEnd::Disconnect` clause of
+#       the trailing-`Done` read, so it waits the read again after an engine
+#       `Error`. The server test
+#       `an_engine_error_answers_without_waiting_for_a_trailing_done` fails:
+#       the collect waits the full `TRAIL_READ` for a `Done` the failed
+#       engine never sends.
+#   P-nodone-map  records.rs's `figures_without_done` stores 0 instead of
+#       Python's `n` (`serve/service.py` 2285-2336). `row_matches_every_
+#       golden` fails: the `no_done_disconnect` case reads 0 where the
+#       Python row carries 3.
+#   (Round 7 moved two anchors: P-trail now plants the `&& matches!(no_end,
+#   NoEnd::Disconnect)` condition, and P-n plants the `self.delivered`
+#   argument `record_summary`'s no-`Done` arm hands to `figures_without_done`.)
+#
 # Each plant: copy the file to target/plants/tm8/<name>.orig first, apply
 # with sed, run the test, restore with cp, `touch` the restored file (a cp
 # keeps the snapshot's older mtime and cargo may then skip the rebuild), and
@@ -180,6 +196,11 @@ run_keeps_n() {
     cargo nextest run -p flowtilla-server --lib keeps_n
 }
 
+run_err_trail() {
+    cargo nextest run -p flowtilla-server --lib \
+        an_engine_error_answers_without_waiting_for_a_trailing_done
+}
+
 run_stale() {
     cargo nextest run -p flowtilla-router --test records_tm8_store \
         a_stale_generation_request_ended_stores_nothing_until_the_real_end_stores_the_one_record
@@ -244,6 +265,7 @@ baseline counted run_counted
 baseline nodone run_nodone
 baseline done_usage run_done_usage
 baseline keeps_n run_keeps_n
+baseline err_trail run_err_trail
 baseline stale run_stale
 baseline dup run_dup
 baseline kind run_kind
@@ -360,14 +382,14 @@ echo "== Round 6 - one plant per new or changed assertion =="
 
 echo "== P-n: the no-Done branch stores 0, not the guard's delivered n =="
 B=$(md5sum "$TURN" | cut -d" " -f1)
-sed -i 's/output_tokens: self.delivered,/output_tokens: 0,/' "$TURN"
+sed -i 's/^                self\.delivered,$/                0,/' "$TURN"
 [ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-n sed matched nothing"; restore; exit 2; }
 run_keeps_n > "$PLANTS/p-n.log" 2>&1; judge P-n "$PLANTS/p-n.log" $?
 restore
 
 echo "== P-trail: end_now skips the trailing-Done read =="
 B=$(md5sum "$TURN" | cut -d" " -f1)
-sed -i 's/if self.end.is_none() && released {/if false \&\& self.end.is_none() \&\& released {/' "$TURN"
+sed -i 's/if self.end.is_none() && released && matches!(no_end, NoEnd::Disconnect) {/if false \&\& self.end.is_none() \&\& released \&\& matches!(no_end, NoEnd::Disconnect) {/' "$TURN"
 [ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-trail sed matched nothing"; restore; exit 2; }
 run_keeps_n > "$PLANTS/p-trail.log" 2>&1; judge P-trail "$PLANTS/p-trail.log" $?
 restore
@@ -391,6 +413,22 @@ B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i -z 's#row.insert("slot".to_string(), summary.slot.map_or(Value::Null, Value::from));\n    row.insert("time".to_string(), Value::from(summary.started_unix_s));#row.insert("time".to_string(), Value::from(summary.started_unix_s));\n    row.insert("slot".to_string(), summary.slot.map_or(Value::Null, Value::from));#' "$RECORDS"
 [ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-keyorder sed matched nothing"; restore; exit 2; }
 run_rows > "$PLANTS/p-keyorder.log" 2>&1; judge P-keyorder "$PLANTS/p-keyorder.log" $?
+restore
+
+echo "== Round 7 - one plant per new or changed assertion =="
+
+echo "== P-err-trail: end_now reads the trailing Done after an engine Error too =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
+sed -i 's/if self.end.is_none() && released && matches!(no_end, NoEnd::Disconnect) {/if self.end.is_none() \&\& released {/' "$TURN"
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-err-trail sed matched nothing"; restore; exit 2; }
+run_err_trail > "$PLANTS/p-err-trail.log" 2>&1; judge P-err-trail "$PLANTS/p-err-trail.log" $?
+restore
+
+echo "== P-nodone-map: figures_without_done stores 0, not Python's n =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
+sed -i -z 's/        reused: None,\n        output_tokens,/        reused: None,\n        output_tokens: 0,/' "$RECORDS"
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-nodone-map sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p-nodone-map.log" 2>&1; judge P-nodone-map "$PLANTS/p-nodone-map.log" $?
 restore
 
 AFTER_RECORDS=$(md5sum "$RECORDS" | cut -d" " -f1)
