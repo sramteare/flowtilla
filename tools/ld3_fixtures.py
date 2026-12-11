@@ -467,7 +467,7 @@ def error_of(exc):
 # The IR-6 mark ("thinking off") is gone: LD-IR6 records `thinking` per case and the Responses mapper
 # sets `ReasoningSpec.thinking` from it, so an effort that means off now compares normally.
 DIFFERS_IR3 = "IR-3 reasoning_content not carried"
-DIFFERS_PART = "deliberate refusal: the engine has no file or video part"
+DIFFERS_PART = "deliberate refusal: the engine has no file part"
 DIFFERS_SAMPLERS = "more-samplers gate (known gap, LC5 config)"
 
 MORE_SAMPLERS_TAIL = ": start the server with --more-samplers on"
@@ -538,19 +538,22 @@ def _item_kind(item):
 
 
 def _is_unfreezable(part):
-    """True for a part the engine's [`ContentPart`] cannot carry: a video, or an `input_file` with bytes or a URL."""
-    kind = part.get("type")
-    if kind in frontend.VIDEO_PARTS:
-        return True
-    return kind == "input_file" and bool(part.get("file_data") or part.get("file_url"))
+    """True for a part the engine's [`ContentPart`] cannot carry: an `input_file` with bytes or a URL.
+
+    A video part is NOT unfreezable now that IR-13 has landed: the engine carries a
+    `ContentPart::Video`, so a video part is compared, not refused (MV1a's video step)."""
+    if part.get("type") == "input_file":
+        return bool(part.get("file_data") or part.get("file_url"))
+    return False
 
 
 def _carries_unfreezable_part(req):
-    """True when the request names a content part the engine's [`ContentPart`] cannot carry: a video, or an
-    `input_file` with its bytes or a URL.
+    """True when the request names a content part the engine's [`ContentPart`] cannot carry: an `input_file`
+    with its bytes or a URL.
 
-    The Python keeps both - a video as a video item (serve/frontend.py 231-233) and a document expanded to its text
-    and page images (serve/api/documents.py 52-70) - and the Rust refuses them, so the case is marked.
+    The Python expands a document to its text and page images (serve/api/documents.py 52-70) and the Rust
+    refuses it, so the case is marked. A video is no longer marked: the engine carries it as a
+    `ContentPart::Video`, so the case compares rather than being a deliberate divergence.
 
     Only the content `input_messages` actually reads is scanned, and only where it reads parts: the `instructions`
     when it is a list, a message item's `content` when it is a list, and a tool result's `output` when it is a list

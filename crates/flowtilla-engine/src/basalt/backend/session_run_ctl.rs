@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use crate::backend::SlotRow;
+use crate::backend::{SlotRow, SlotTable};
 use crate::basalt::session::Now;
 
 use crate::basalt::wire;
@@ -74,7 +74,14 @@ impl Task {
             // The slot table read (R6): the board answers as it stands - the
             // `/slots` view never waits on the run, it reports it.
             SessionJob::Slots(reply) => {
-                let _ = reply.send(slot_rows(&self.board, self.facts.slot_context));
+                // Python counts the engine's queue only for a batch engine
+                // (`waiting = depth() if total and depth else 0`, S1083-1084):
+                // a solo session's board also counts control-line waiters, so
+                // it reports no depth, the trait default (lane A review).
+                let _ = reply.send(SlotTable {
+                    rows: slot_rows(&self.board, self.facts.slot_context),
+                    queue_depth: (self.board.batch > 0).then(|| depth_of(self.board.queue_depth())),
+                });
             }
         }
     }
@@ -179,6 +186,13 @@ fn slot_rows(board: &crate::basalt::session::SlotBoard, slot_context: Option<i64
         .collect()
 }
 
+/// The board's queue depth (`queue_depth`: the waiting requests plus the
+/// admission queue, P1941-1944) as the trait's count (TG1b-1): never negative -
+/// a negative board figure reads 0.
+fn depth_of(raw: i64) -> u32 {
+    u32::try_from(raw.max(0)).unwrap_or(u32::MAX)
+}
+
 /// One control line as `_vram_command` reads it (P847-861): the `VRAM k=v` line is
 /// the answer, the `ERR` line the refusal in the engine's text (a default when it
 /// wrote none), anything else a line the loop reads past.
@@ -196,4 +210,19 @@ fn ctl_answer(line: &str, what: &str) -> Option<CtlOutcome> {
         }));
     }
     None
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::depth_of;
+
+    /// TG1b-1: the board's queue depth as the trait's count, never negative.
+    /// (A solo session sends no depth at all - S1084 - which the Slots arm's
+    /// batch gate decides, not this conversion.)
+    #[test]
+    fn the_queue_depth_is_never_negative() {
+        assert_eq!(depth_of(3), 3, "a depth of 3");
+        assert_eq!(depth_of(0), 0, "no queue");
+        assert_eq!(depth_of(-1), 0, "a negative board figure reads 0");
+    }
 }

@@ -157,7 +157,7 @@
 //! # `maya` (gap: a config file, not flags; and no installed binary)
 //! - `maya --gpus {cards} --config <file> --host <h> --port <p>` is how a
 //!   model starts (`maya.py:8317` `--config`, `:8284` `--port`, `:8285`
-//!   `--host`; the launch at `~/.local/bin/llm-serve:1477-1481`). `argv[0]`
+//!   `--host`; the launch at llm-serve (inference-engines @ f13840d, bin/llm-serve 1477-1481)). `argv[0]`
 //!   is `maya`, not `python maya.py`: Maya runs from its checkout with its
 //!   venv's python and the profile schema has no cwd, so `maya` must be a
 //!   launcher named `maya` on PATH that runs the checkout's venv python on

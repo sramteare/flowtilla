@@ -22,6 +22,12 @@ flowtilla-engine = { path = "../flowtilla-engine" }
 flowtilla-models = { path = "../flowtilla-models" }
 flowtilla-router = { path = "../flowtilla-router" }
 flowtilla-api = { path = "../flowtilla-api" }
+# Task LC5b step 2: the Basalt models' interim cache dir is named by the
+# sha256 of the model path (`serve/engine/modelfile.py:30-32` @ basalt
+# 0db0a4faa names its own the same way). EXACTLY the version flowtilla-router
+# already carries, so the lock keeps one sha2 (0.10.9) and no crate is added
+# to the workspace.
+sha2 = "0.10"
 axum = "0.8"
 # Task LC5: `rt-multi-thread` for the binary's runtime, `signal` for the
 # SIGINT/SIGTERM shutdown (`tokio::signal::unix`).
@@ -33,7 +39,8 @@ tokio = { version = "1", features = [
   "sync",
   "signal",
 ] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# float_roundtrip: Python's json round-trips floats exactly; without it a Python-written totals file drifts 1 ULP per load/save (TM4).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 # Task LC5 (plan §12 item 5): `startup.rs`'s `KillTree` ends a process with
 # SIGKILL through `flowtilla_engine::process::signal`'s safe rustix wrappers
 # and names `rustix::process::Signal` itself. EXACTLY the version and features

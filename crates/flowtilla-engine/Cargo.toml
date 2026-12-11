@@ -18,7 +18,8 @@ tokio = { version = "1", features = ["sync", "time", "rt", "macros", "net"] }
 # integrator accepted on 2026-12-07 (tiny, MIT, same maintainer as hyper).
 # `bytes` comes with LB3's own diff: an ignore entry for it would collide with
 # the `bytes` identifiers in fake.rs (machete_ignores stale check).
-serde_json = "1"
+# float_roundtrip: Python's json round-trips floats exactly; without it a Python-written totals file drifts 1 ULP per load/save (TM4).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 hyper = { version = "1", features = ["client", "http1"] }
 # hyper 1's tokio IO glue (TokioIo), which hyper itself no longer ships.
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
@@ -31,6 +32,10 @@ rustix = { version = "1.1", default-features = false, features = [
   "std",
   "process",
 ] }
+
+# The pack reader's section digests (PK1a, basalt @ 0db0a4faa tools/model_file.py 29): sha2 is
+# already in Cargo.lock through flowtilla-models and flowtilla-router (integrator 2026-12-10).
+sha2 = "0.10"
 
 [dev-dependencies]
 #  for the gate bound's real-clock test.
