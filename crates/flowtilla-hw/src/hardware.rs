@@ -276,4 +276,8 @@ impl<C: Hardware, R: Hardware> Hardware for MachineReader<C, R> {
     fn pid_identity(&self, pid: u32) -> Result<Option<PidIdentity>, HwError> {
         self.ram_reader.pid_identity(pid)
     }
+
+    fn card_stats(&self, indices: &[u32]) -> Result<Vec<crate::card_stats::CardStats>, HwError> {
+        self.card_reader.card_stats(indices)
+    }
 }

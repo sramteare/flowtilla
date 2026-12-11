@@ -16,15 +16,17 @@
 //! router state, no socket. The HTTP that surrounds it - reading the body, the
 //! status line, the SSE frames - stays in the server's route, which calls these.
 //!
-//! Two content parts are refused where the Python carries them, because the
-//! frozen [`ContentPart`] holds text and images only and this translation reads
-//! no file: an `input_file`, which the Python expands to the document text and
-//! the page images (`expand_documents`, basalt @ 0db0a4faa `serve/api/documents.py`
-//! 52-70, called from `serve/frontend.py` 224-225), and a video, which it keeps
-//! as a video item (`serve/frontend.py` 231-233). Each answers that its parts are
+//! One content part is refused where the Python carries it, because the frozen
+//! [`ContentPart`] holds text, images and videos and this translation reads no
+//! file: an `input_file`, which the Python expands to the document text and the
+//! page images (`expand_documents`, basalt @ 0db0a4faa `serve/api/documents.py`
+//! 52-70, called from `serve/frontend.py` 224-225). It answers that its parts are
 //! not supported yet, rather than a part silently gone from a question that was
 //! asked of it. An `input_file` with neither bytes nor a URL is still the
-//! Python's own refusal, which is a port and not a divergence.
+//! Python's own refusal, which is a port and not a divergence. A video part is
+//! carried as a [`ContentPart::Video`], its source and the `fps`/`max_frames` the
+//! part asks for (basalt @ 0db0a4faa `serve/api/responses.py` 98-103,
+//! `serve/frontend.py` 182-215).
 //!
 //! The chat-body validation is shared with LC1's `openai::request` (the layer
 //! table carries `responses::request = ["errors", "openai::request"]`): the
@@ -44,7 +46,7 @@ use serde_json::{json, Map, Value};
 use crate::errors::py_string;
 use crate::openai::request::{
     budget_tokens, check_format, effort_kind, grammar_of, py_repr, require_grammar, sampling_of, stop_of,
-    tool_choice_of, truthy, with_defaults, ChatDefaults,
+    tool_choice_of, truthy, video_option, with_defaults, ChatDefaults,
 };
 
 /// Our own reasoning replay strings; others' are ignored
@@ -269,8 +271,8 @@ pub fn responses_request(
     // 1285-1287: stop_strings, which names `stop`.
     let stop = stop_of(fields).map_err(|e| ResponsesError::refuse(e, Some("stop"), None))?;
     // The Python's last check before the engine call (basalt @ 0db0a4faa
-    // `serve/handler.py` 1288-1296): a video or a document part is refused here,
-    // after every check the route runs before it, so a request that is bad in some
+    // `serve/handler.py` 1288-1296): a document part is refused here, after
+    // every check the route runs before it, so a request that is bad in some
     // other way is told about that first - the part alone does not get its turn.
     if let Some(error) = unfreezable {
         return Err(error);
@@ -946,8 +948,8 @@ fn call_arguments(raw: Option<&Value>, param: &str) -> Result<Value, ResponsesEr
 ///
 /// # Errors
 ///
-/// The [`responses_content`] refusals for a list or an unusable output; the document
-/// and video parts the frozen [`ContentPart`] cannot carry go to `pending`.
+/// The [`responses_content`] refusals for a list or an unusable output; the
+/// document part the frozen [`ContentPart`] cannot carry goes to `pending`.
 fn tool_output(
     item: &Map<String, Value>,
     param: &str,
@@ -989,12 +991,12 @@ fn tool_output(
 /// carries its text, and an image, a video or a file part is checked for a URL
 /// or bytes this stateless server can read. LC1's `parts_of` cannot stand in
 /// for it - it knows only the chat part types and skips the rest silently,
-/// where the Python refuses each - so the shapes are translated here and the
-/// parts the frozen [`ContentPart`] cannot carry (a document, a video) are
-/// refused, not dropped: the Python expands a document to its text and page
-/// images (basalt @ 0db0a4faa `serve/api/documents.py` 52-70) and keeps a video
-/// as a video item, and neither can be frozen into a part, so a request that
-/// names one is told so instead of losing it.
+/// where the Python refuses each - so the shapes are translated here, an image
+/// and a video become a [`ContentPart`] and the part the frozen [`ContentPart`]
+/// cannot carry (a document) is refused, not dropped: the Python expands a
+/// document to its text and page images (basalt @ 0db0a4faa
+/// `serve/api/documents.py` 52-70), which cannot be frozen into a part, so a
+/// request that names one is told so instead of losing it.
 ///
 /// # Errors
 ///
@@ -1041,8 +1043,8 @@ fn responses_content(
 /// [`responses_request`] to raise once the checks the route runs before the engine
 /// call have all passed.
 ///
-/// The Python accepts a video or a document part where it is sent - `input_messages`
-/// keeps it and the template renders it later (basalt @ 0db0a4faa
+/// The Python accepts a document part where it is sent - `input_messages` keeps
+/// it and the template renders it later (basalt @ 0db0a4faa
 /// `serve/handler.py` 1245-1246, with the engine call at 1294-1296) - so a refusal
 /// of the part must not jump ahead of a refusal of anything the route checks first.
 /// Recording the first one and raising it at the end keeps that order, and keeps the
@@ -1141,12 +1143,18 @@ fn content_part(
                     Some("unsupported_parameter"),
                 ));
             }
-            // A video: the Python keeps it as a video item (`_video_item`,
-            // basalt @ 0db0a4faa `serve/frontend.py` 231-233) and answers the
-            // request. The frozen part carries text and images only, so it is
-            // refused rather than dropped, as the `input_file` above is - and
-            // recorded, not raised, for the same reason.
-            record_unfreezable(pending, "video content parts are not supported yet", param);
+            // A video: `_content` (basalt @ 0db0a4faa `serve/api/responses.py`
+            // 98-103) rebuilds the part as `{"fps"?, "max_frames"? (only a key the
+            // request carries), "type": "input_video", "video_url": <the string>}`
+            // and hands it to `_parts_of`, whose `_video_item` (basalt @ 0db0a4faa
+            // `serve/frontend.py` 216-241) reads the source and the sampling off that
+            // one part - so the only holder is the part itself, and a `fps`/`max_frames`
+            // is kept iff the request carried the key with a non-null value.
+            out.push(ContentPart::Video {
+                url: url.to_string(),
+                fps: video_option(&[part], "fps"),
+                max_frames: video_option(&[part], "max_frames"),
+            });
         }
         other => {
             let kind = part.get("type").unwrap_or(&Value::Null);
@@ -1324,10 +1332,14 @@ fn late_system_to_user(messages: &mut [ChatMessage]) {
     }
 }
 
-/// Whether a message's content is text only (no image), the Python's
+/// Whether a message's content is text only (no image, no video), the Python's
 /// `isinstance(content, str)` for what `_parts_of` returns.
 fn is_text_content(content: &[ContentPart]) -> bool {
-    !content.iter().any(|part| matches!(part, ContentPart::Image { .. }))
+    // Video like image: `_parts_of` returns a list for a video part too, so a
+    // message carrying one is no `str` either.
+    !content
+        .iter()
+        .any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Video { .. }))
 }
 
 /// A message's text: its text parts joined, as `_text_of` joins them.
@@ -1337,7 +1349,9 @@ fn messages_text(message: &ChatMessage) -> String {
         .iter()
         .map(|part| match part {
             ContentPart::Text(text) => text.as_str(),
-            ContentPart::Image { .. } => "",
+            // Video like image: `_text_of` keeps only the text parts, so a
+            // video part joins the run as no text.
+            ContentPart::Image { .. } | ContentPart::Video { .. } => "",
         })
         .collect()
 }

@@ -285,14 +285,22 @@ fn image_parts_carry_their_source() {
     );
 }
 
-/// Python: `_parts_of` - video and document parts are phase 3 (P0a's
-/// `ContentPart` is text and image only) and are skipped here.
+/// Python: `_parts_of` - a video part becomes a `_video_item` (basalt @
+/// 0db0a4faa `serve/frontend.py` 216-241): its source and the `fps`/`max_frames`
+/// the part asks for, here neither, carried as [`ContentPart::Video`].
 #[test]
-fn video_parts_carry_no_frozen_part() {
+fn video_parts_carry_a_video_part() {
     let req = chat(json!({"messages": [{"role": "user", "content": [
         {"type": "video_url", "video_url": "http://v/x.mp4"},
     ]}]}));
-    assert_eq!(request_messages(&req)[0].content, Vec::new());
+    assert_eq!(
+        request_messages(&req)[0].content,
+        vec![ContentPart::Video {
+            url: "http://v/x.mp4".to_string(),
+            fps: None,
+            max_frames: None,
+        }]
+    );
 }
 
 /// Python: `_text_of` - `input_text` is a text part's type too.

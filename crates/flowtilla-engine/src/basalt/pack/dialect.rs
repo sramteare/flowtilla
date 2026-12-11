@@ -1,0 +1,126 @@
+//! The dialect a pack's architecture and chat template pick (basalt @ 0db0a4faa
+//! `serve/models/__init__.py` 84-118 `dialect_for`): the two ported dialects, the known-but-
+//! unported architectures that refuse that model only, and Python's refusal for an
+//! architecture nothing knows.
+
+use std::fmt::Write as _;
+
+use flowtilla_models::jinja::ChatTemplate;
+use serde_json::{json, Value};
+
+use super::errors::PackError;
+
+/// The chat dialect a pack renders with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialectKind {
+    /// The plain chat-template dialect (basalt @ 0db0a4faa `serve/models/qwen.py` `Qwen`).
+    Qwen,
+    /// Qwen4's dialect (basalt @ 0db0a4faa `serve/models/qwen4.py` `Qwen4`).
+    Qwen4,
+}
+
+/// The architectures Python has a dialect for but this build has not ported yet
+/// (basalt @ 0db0a4faa `serve/models/__init__.py` 89-107): one of them refuses that model
+/// only, never the start (condition 3) - MF2 ports them.
+const NOT_PORTED: [&str; 8] = [
+    "deepseek41",
+    "gemma4",
+    "ernie55",
+    "glm5next",
+    "glm5-next",
+    "hy4flash",
+    "hy_v4_flash",
+    "inkling2",
+];
+
+/// The architectures that take the plain dialect when no Qwen4 signal is present
+/// (basalt @ 0db0a4faa `serve/models/__init__.py` 109: `("qwen4exp", "qwen35", "qwen35moe",
+/// None)`).
+const QWEN_ARCHS: [&str; 3] = ["qwen4exp", "qwen35", "qwen35moe"];
+
+/// The protocol value that names Qwen4's chat (basalt @ 0db0a4faa `serve/models/qwen4.py` 16
+/// `QWEN4_PROTOCOL`).
+const QWEN4_PROTOCOL: &str = "qwen4";
+
+/// The dialect of a model file's architecture (basalt @ 0db0a4faa `serve/models/__init__.py`
+/// 84-118 `dialect_for`, the ported dialects): Qwen4 when the pack's `protocol` is `qwen4` or
+/// its `template` renders `[{"role": "user", "content": "x"}]` with `enable_thinking` false
+/// ending with `<think></think>` (basalt @ 0db0a4faa `serve/models/qwen4.py` 136-142
+/// `is_qwen4_template`); the Qwen architectures (`qwen4exp`, `qwen35`, `qwen35moe`, and `None`,
+/// the mock engine's pack-less start) otherwise; a known-but-unported architecture answers
+/// [`PackError::NotPorted`], naming it (it refuses that model only, never the start -
+/// condition 3); any other answers Python's `no dialect for architecture 'x'`, with Python's
+/// repr quoting.
+///
+/// # Errors
+///
+/// [`PackError::NotPorted`] for an unported architecture, [`PackError::NoDialect`] for an
+/// unknown one.
+pub fn dialect_for(
+    arch: Option<&str>,
+    template: Option<&str>,
+    protocol: Option<&str>,
+) -> Result<DialectKind, PackError> {
+    if let Some(arch) = arch {
+        if NOT_PORTED.contains(&arch) {
+            return Err(PackError::NotPorted { arch: arch.to_string() });
+        }
+        if !QWEN_ARCHS.contains(&arch) {
+            return Err(PackError::NoDialect { arch: py_repr(arch) });
+        }
+    }
+    let qwen4 = protocol == Some(QWEN4_PROTOCOL) || template.is_some_and(is_qwen4_template);
+    Ok(if qwen4 { DialectKind::Qwen4 } else { DialectKind::Qwen })
+}
+
+/// A template that writes thinking off as `<think></think>` (Qwen4's; Qwen3.5's writes it with
+/// newlines, which the check refuses): render `[{"role": "user", "content": "x"}]` with
+/// `enable_thinking` false through [`ChatTemplate`] - whose `render` mirrors Python's
+/// `ChatTemplate.render` (basalt @ 0db0a4faa `serve/frontend.py` 68-71), `add_generation_prompt`
+/// true being its default - and look at the ending. A template that cannot render this is not
+/// Qwen4's (basalt @ 0db0a4faa `serve/models/qwen4.py` 136-142 catches every exception).
+fn is_qwen4_template(source: &str) -> bool {
+    let Ok(template) = ChatTemplate::new(source) else {
+        return false;
+    };
+    let messages = json!([{"role": "user", "content": "x"}]);
+    let mut kwargs = serde_json::Map::new();
+    kwargs.insert("enable_thinking".to_string(), Value::Bool(false));
+    match template.render(&messages, None, true, &kwargs) {
+        Ok(prompt) => prompt.ends_with("<think></think>"),
+        Err(_) => false,
+    }
+}
+
+/// Python's `repr` of a string, as `f"no dialect for architecture {arch!r}"` writes it
+/// (basalt @ 0db0a4faa `serve/models/__init__.py` 118): single quotes, unless the text holds a
+/// single quote and no double quote, then double quotes; the backslash and the chosen quote
+/// escaped, the control characters by name, everything else as it is (Python also escapes
+/// unprintable non-ASCII as `\xNN`/`\uXXXX`/`\UNNNNNNNN`; an architecture never carries one).
+fn py_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::new();
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            _ if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}

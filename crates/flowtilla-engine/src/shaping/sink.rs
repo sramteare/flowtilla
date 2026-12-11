@@ -4,14 +4,16 @@
 //! token ids into [`Delta`]s exactly the way the Python's run loop turns the
 //! Shaper's events into chunks (`basalt @ 0db0a4faa, serve/api/openai.py
 //! 125-145` for the event-to-chunk mapping, `serve/service.py` S2094-2386 for
-//! the loop this single-pass sink flattens).
+//! the loop it drives).
 //!
-//! The sink is a SINGLE-PASS driver: the GEN was built from the request, so
-//! the plan `begin_pass` hands back is not applied (`LE1b` wires the multi-pass
-//! prompt extension), `Action::SoftStop` is ignored (no `stop_soon` door on
-//! this seam yet: `LE1b`), and a `Next::Continue` from `end_pass` closes the
-//! reply with `"length"` - Python's no-room close keeps the finish at length
-//! (`basalt @ 0db0a4faa, serve/service.py 2191-2192` and `2221-2222`).
+//! The sink drives the Shaper's passes (`LE1b` r2): `first_pass` hands the session pass 1's
+//! [`PassPlan`](crate::shaping::shaper::PassPlan) - or nothing when that plan answers the
+//! request's own words, so a single-pass request stays byte-identical on the wire - and
+//! `next_pass` runs `end_pass` and answers with the next pass's words on `Next::Continue`
+//! (S2258's `prompt + seg + extra`). What stays single-pass: `Action::SoftStop` is ignored
+//! (no `stop_soon` door yet: `LE1b`), a `Continue` the session cannot run - a text prompt,
+//! where it holds no ids - closes the reply at `"length"` (S2191-2192, S2221-2222), and an
+//! `end_pass` the hooks already took is never taken twice.
 //!
 //! The LA8 precondition rides on every path: every event the Shaper hands
 //! back - `Shaper::new`'s opening, each `Step.events`, `end_pass`'s extras
@@ -23,16 +25,17 @@ use std::sync::Arc;
 
 use flowtilla_models::parse::Event;
 
-use crate::basalt::backend::session_task::{SinkEnd, SinkFacts, SinkMaker, TokenSink};
+use crate::basalt::backend::session_task::{PassWords, SinkEnd, SinkFacts, SinkMaker, TokenSink};
 use crate::basalt::wire::Logprobs;
 use crate::generate::{Delta, FinishReason, GenRequest};
 use crate::shaping::close::ShapeEncode;
 use crate::shaping::detok::ShapeTok;
 use crate::shaping::parse_seam::{PState, ShapeParser};
-use crate::shaping::shaper::{Action, Next, Shaper, Step};
+use crate::shaping::shaper::{Action, Next, PassPlan, Shaper, Step};
 
 mod config;
 mod deltas;
+mod passes;
 mod raw;
 
 // The kit type `config::request_shape` reads, exported from here so the module
@@ -40,10 +43,14 @@ mod raw;
 pub use config::ShapeModel;
 use config::{request_shape, RequestShape};
 use deltas::CallStream;
+use passes::{end_of_pass, pass_words};
 use raw::RawSink;
 
 /// The shaped variant's state: the Shaper, the opening events held until the
-/// first `push` (or `finish`), the stop flag and the tool-call index table.
+/// first `push` (or `finish`), the stop flag and the tool-call index table - plus the
+/// `LE1b` r2 pass state the session's loop drives: pass 1's plan and the request's own
+/// words, the facts the continuations are built from, the ids and the prompt each pass
+/// extends, and the `end_pass` the hooks already took.
 struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> {
     shaper: Shaper<'static, T, P>,
     /// `Shaper::new`'s opening events: the forced call's announced opening,
@@ -51,11 +58,33 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     /// token, S1771-1773).
     opening: Vec<Event>,
     opening_out: bool,
-    /// the sink asked the engine to STOP (a real driver stops feeding after
-    /// `EndPass`; the engine's later tokens are dropped here).
+    /// the sink asked the engine to STOP (a real driver stops feeding after `EndPass`;
+    /// the engine's later tokens are dropped here). Per pass: a continuation clears it,
+    /// as the session clears its own `sink_stop`.
     stop_asked: bool,
     /// the openai.py 131-144 `streamed`/`calls` tables behind the Delta map.
     calls: CallStream,
+    /// Pass 1's plan: the `begin_pass` of S1910-1930 `for_request` ran; the session takes
+    /// it from `first_pass` (`LE1b` r2), a driver that asks no pass never sees it.
+    plan: PassPlan,
+    /// The request's own words (`PassWords::of_request`): a plan answering them
+    /// changes nothing on the wire, so `first_pass` leaves the request alone.
+    own: PassWords,
+    /// `SinkFacts.prompt_ids`: S2258's `prompt`. None for a text prompt, where the sink has
+    /// nothing to extend and the reply ends as the single-pass one does (LE4 brings ids).
+    prompt_ids: Option<Vec<u32>>,
+    /// `SinkFacts.batched`: the reasoning ban is skipped on a batched engine (S2241).
+    batched: bool,
+    /// This pass's generated ids as pushed (S2258's `seg`; the stop id never enters).
+    pass_ids: Vec<u32>,
+    /// The prompt the running pass extends (S2257's `len(prompt)`): `prompt_ids`
+    /// for pass 2, then the extension itself for pass 3 and on.
+    running: Option<Vec<u32>>,
+    /// `end_pass`'s `Next` once `next_pass` took it: `finish` never takes it twice.
+    ended: Option<Next>,
+    /// An ended pass's extra events, held for the next Delta (S2236-2237: the driver yields
+    /// them before its next request, S2254-2256 even when a stop hit ends the reply).
+    held: Vec<Event>,
 }
 
 /// The request's path: the shaped reply or the raw completion (step 3). Both
@@ -75,8 +104,8 @@ pub struct ShaperSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: Shap
 impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> ShaperSink<T, P> {
     /// The sink of one request: its `ShapeConfig` from [`request_shape`],
     /// the model's parser built `(thinking, tools, true)` and the Shaper it
-    /// feeds, then `begin_pass` - whose plan a single-pass sink does not apply
-    /// (the GEN was built from the request; `LE1b` runs the extra passes).
+    /// feeds, then `begin_pass` - pass 1's plan, which `first_pass` hands the session
+    /// (`LE1b` r2) and a driver that asks no pass never sees.
     #[must_use]
     pub fn for_request(model: &ShapeModel<T, P>, req: &GenRequest, facts: &SinkFacts) -> Self {
         if req.reasoning.raw {
@@ -90,13 +119,15 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 )))),
             };
         }
-        let RequestShape { cfg, tools } = request_shape(model, req, *facts);
+        let RequestShape { cfg, tools } = request_shape(model, req, facts);
         // S1719: `Service.run`'s parser flag `stream_tools` defaults to True;
         // IR-9 carries the request's own word (S1719 default, the routes'
         // `bool(req.get("stream"))`: serve/api/openai.py 106, serve/api/anthropic.py 47).
         let parser = (model.parser)(cfg.thinking, tools.as_ref(), req.stream_tools);
         let (mut shaper, opening) = Shaper::new(cfg, model.dialect.clone(), model.tok, model.marks.clone(), parser);
-        let _plan = shaper.begin_pass();
+        // S1910-1930: pass 1's plan. `LE1b` r2's `first_pass` is where the session takes
+        // it; a driver that asks no pass still gets its pass state from this call.
+        let plan = shaper.begin_pass();
         Self {
             inner: Some(Inner::Shaped(Box::new(ShapedSink {
                 shaper,
@@ -104,6 +135,14 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 opening_out: false,
                 stop_asked: false,
                 calls: CallStream::new(),
+                plan,
+                own: PassWords::of_request(req),
+                prompt_ids: facts.prompt_ids.as_deref().map(<[u32]>::to_vec),
+                batched: facts.batched,
+                pass_ids: Vec::new(),
+                running: None,
+                ended: None,
+                held: Vec::new(),
             }))),
         }
     }
@@ -127,10 +166,11 @@ fn no_step() -> Step {
     }
 }
 
-/// The `DoneInfo`'s `thinking_n` (an `i64`, S2382) as the [`SinkEnd`]'s `u32`:
-/// clamped at 0 and `u32::MAX` (the count only grows in Python's loop; a
-/// bound outside the `u32` is carried to the bound, never wrapped).
-fn reasoning_u32(n: i64) -> u32 {
+/// The `DoneInfo`'s `thinking_n` (an `i64`, S2382) and `completion_tokens` (the
+/// loop's own `n`, S2381/S2633) as the [`SinkEnd`]'s `u32`: clamped at 0 and
+/// `u32::MAX` (the counts only grow in Python's loop; a bound outside the `u32`
+/// is carried to the bound, never wrapped).
+fn count_u32(n: i64) -> u32 {
     u32::try_from(n.clamp(0, i64::from(u32::MAX))).unwrap_or(u32::MAX)
 }
 
@@ -149,11 +189,18 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                     return Delta::default();
                 }
                 let step = s.shaper.on_token(id).unwrap_or_else(|_| no_step());
+                // S2258's `seg`, as the Shaper counts it: the stop id never enters
+                // (S2004-2005), so it never enters the next pass's prompt either.
+                if !s.shaper.dialect.stop_ids.contains(&id) {
+                    s.pass_ids.push(id);
+                }
                 let mut events = Vec::new();
                 if !s.opening_out {
                     events.append(&mut s.opening);
                     s.opening_out = true;
                 }
+                // The ended pass's extras go out ahead of this pass's tokens (S2236-2237).
+                events.append(&mut s.held);
                 events.extend(step.events);
                 if step.action == Action::EndPass {
                     s.stop_asked = true;
@@ -184,6 +231,61 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
         }
     }
 
+    /// `LE1b` r2: pass 1's words are the Shaper's own plan (S1910-1930, run at
+    /// `for_request`); a plan answering the request's own words changes nothing on the wire,
+    /// so a single-pass request stays byte-identical. The session drops a `Some` prompt
+    /// anyway: pass 1 IS the request's prompt.
+    fn first_pass(&mut self) -> Option<PassWords> {
+        let Some(Inner::Shaped(s)) = self.inner.as_mut() else {
+            return None;
+        };
+        // A text prompt is a pass this sink could never continue (the session holds no ids for
+        // it; LE4 brings the rendered ones), so it keeps the request's own words and cap, as
+        // before r2: a budget's cap would stop pass 1 with no answer and no way to go on.
+        s.prompt_ids.as_ref()?;
+        let words = pass_words(&s.plan, s.batched, None);
+        (words != s.own).then_some(words)
+    }
+
+    /// `LE1b` r2: a pass ended. Run the Shaper's `end_pass` under the same drained /
+    /// cancelled rule `finish` uses, hold its extras for the next Delta (S2236-2237), and
+    /// answer with the next pass's words on `Next::Continue`: S2258's `prompt + seg + extra`,
+    /// then `begin_pass` for the new cap, ban and offsets. `None` ends the reply here.
+    fn next_pass(&mut self, engine: FinishReason) -> Option<PassWords> {
+        let Some(Inner::Shaped(s)) = self.inner.as_mut() else {
+            return None;
+        };
+        let (extras, next) = end_of_pass(&mut s.shaper, engine, s.stop_asked);
+        s.held.extend(extras);
+        let words = match &next {
+            // A text prompt: the session holds no ids to extend (LE4 brings the rendered
+            // ones), so the reply ends here as the single-pass sink ends it.
+            Next::Continue { .. } if s.prompt_ids.is_none() => None,
+            Next::Continue { extra_ids } => {
+                // S2257-2258: the prompt this pass extends - the session's ids for pass 2,
+                // the running prompt for pass 3 and on - plus what the pass generated and
+                // the close.
+                let mut prompt = s.running.take().or_else(|| s.prompt_ids.clone()).unwrap_or_default();
+                prompt.extend_from_slice(&s.pass_ids);
+                prompt.extend_from_slice(extra_ids);
+                // S1910-1930: the next pass's own plan, and a fresh pass state - the stop
+                // ask of the pass that just ended belongs to it alone.
+                let plan = s.shaper.begin_pass();
+                s.running = Some(prompt.clone());
+                s.pass_ids.clear();
+                s.stop_asked = false;
+                Some(pass_words(&plan, s.batched, Some(prompt)))
+            }
+            Next::Done => None,
+        };
+        // `ended` keeps the `Next` ONLY when the reply ends here: a `Some` answer hands the
+        // session a pass that has not run yet, and the `finish` of a reply cancelled between
+        // the two must take the `end_pass` of the pass that IS current - a stale `Continue`
+        // would close a cancelled reply at length instead of `cancel` (S2274-2275).
+        s.ended = if words.is_some() { None } else { Some(next) };
+        words
+    }
+
     fn finish(&mut self, engine: FinishReason) -> SinkEnd {
         let Some(inner) = self.inner.take() else {
             return SinkEnd {
@@ -191,6 +293,9 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 finish: engine,
                 reasoning_tokens: 0,
                 stop_sequence: None,
+                // A sink that already finished has no count left to hand over: the
+                // backend keeps the engine's own count.
+                completion_tokens: None,
             };
         };
         match inner {
@@ -198,7 +303,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 // IR-1: the matcher's hit string, None on a stop-id end
                 // (service.py 2635-2636); the raw path counts no reasoning
                 // (S2633-2634: its `done` carries no `reasoning_tokens`).
-                let (tail, hit, stop_sequence) = r.finish();
+                let (tail, hit, stop_sequence, n) = r.finish();
                 let delta = Delta {
                     content: tail,
                     ..Delta::default()
@@ -208,6 +313,9 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                     finish: if hit { FinishReason::Stop } else { engine },
                     reasoning_tokens: 0,
                     stop_sequence,
+                    // IR-12: the raw sink's own n (S2633's `done["completion_tokens"]`,
+                    // the count of S2494-2498 that never took the end token).
+                    completion_tokens: Some(count_u32(n)),
                 }
             }
             Inner::Shaped(s) => {
@@ -223,30 +331,34 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                         finish: FinishReason::Error,
                         reasoning_tokens: 0,
                         stop_sequence: None,
+                        // IR-12: the n so far (Python raises before its `done`, S2131-2138;
+                        // the Shaper's `n` of S1980 is what the loop had counted).
+                        completion_tokens: Some(count_u32(s.shaper.n)),
                     };
                 }
-                // The engine ended on its own (Stop or Length) and the sink
-                // did not ask for a stop: `drained`. A sink stop is NOT a
-                // client cancel: `cancelled` needs the engine's Cancel and no
-                // ask of the sink's own.
-                let drained = matches!(engine, FinishReason::Stop | FinishReason::Length) && !s.stop_asked;
-                let cancelled = engine == FinishReason::Cancel && !s.stop_asked;
-                let (extras, next) = s
-                    .shaper
-                    .end_pass(drained, cancelled)
-                    .unwrap_or_else(|_| (Vec::new(), Next::Done));
-                let continue_gap = matches!(next, Next::Continue { .. });
+                // `LE1b` r2: when the session asked `next_pass`, that call already took this
+                // pass's `end_pass` - its `Next` is in `ended`, its extras in `held`. Only a
+                // sink nothing asked about the passes reaches the `end_pass` of its own.
+                let (extras, next) = match s.ended.take() {
+                    Some(taken) => (Vec::new(), taken),
+                    None => end_of_pass(&mut s.shaper, engine, s.stop_asked),
+                };
+                // The `Continue` of a pass this sink cannot continue - a text prompt, where
+                // the session holds no ids (LE4 brings them) - still closes at length
+                // (S2191-2192 / S2221-2222); one the session DID run ends on its last pass.
+                let continue_gap = matches!(next, Next::Continue { .. }) && s.prompt_ids.is_none();
                 let (fin_events, done) = s.shaper.finish();
                 let mut delta = Delta::default();
                 if !s.opening_out {
                     s.calls.apply(std::mem::take(&mut s.opening), &mut delta);
                 }
+                // The ended pass's held extras, ahead of the finish's own (S2236-2256).
+                s.calls.apply(std::mem::take(&mut s.held), &mut delta);
                 s.calls.apply(extras, &mut delta);
                 s.calls.apply(fin_events, &mut delta);
                 let reason = if continue_gap {
-                    // The single-pass sink cannot run the next pass: Python's
-                    // no-room close keeps the finish at length (S2191-2192 /
-                    // S2221-2222). LE1b turns this into the wrap-up pass.
+                    // A pass the sink cannot run: Python's no-room close keeps the finish at
+                    // length (S2191-2192 / S2221-2222).
                     FinishReason::Length
                 } else if done.ends_on_tool_calls() {
                     FinishReason::ToolCalls
@@ -260,11 +372,15 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 // IR-1 / IR-2: the `DoneInfo`'s `thinking_n` and `stop_sequence`
                 // (S2381-2383) ride on the `SinkEnd` on every path, the
                 // Continue->Length one included (the `done` is read whole).
+                // IR-12: so does its `completion_tokens` - the Shaper's `n`
+                // (S2381), already with the stop token counted (S1980/S2002) and
+                // the taking-back decrements applied (S1984/S1989/S1997).
                 SinkEnd {
                     delta,
                     finish: reason,
-                    reasoning_tokens: reasoning_u32(done.reasoning_tokens),
+                    reasoning_tokens: count_u32(done.reasoning_tokens),
                     stop_sequence: done.stop_sequence,
+                    completion_tokens: Some(count_u32(done.completion_tokens)),
                 }
             }
         }

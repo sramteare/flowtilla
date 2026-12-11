@@ -9,16 +9,14 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::basalt::session::batch::BatchCore;
-use crate::basalt::session::solo::SoloCore;
-use crate::basalt::session::{Core, End, Input, Now, Output};
+use crate::basalt::session::{Input, Now, Output};
 use crate::basalt::wire::{Command, EngineLine};
 use crate::generate::Delta;
 
 use super::owner_send;
-use super::session_map::{claimed, cost_of, engine_end_error, engine_error, spec_of};
-use super::session_run::{Bound, Channel, Event, Live, Task, SETTLE_ROUNDS};
-use super::session_run_mark::Mark;
+use super::session_map::{claimed, pass_spec_of, spec_of};
+use super::session_run::{Bound, Channel, Event, Live, RequestSide, Task};
+use super::session_run_live::PassTally;
 use super::session_task::SessionRequest;
 
 impl Task {
@@ -82,7 +80,29 @@ impl Task {
     /// first outputs (the held prompt, or the solo `GEN`/`GENI`/`GENT` head, P2034-2047).
     pub(super) async fn start(&mut self, request: SessionRequest) {
         let SessionRequest { request, producer } = request;
-        let spec = match spec_of(&request) {
+        // The sink is made BEFORE the core (LE1b r1b): its `first_pass` words may REPLACE the
+        // request's own for the first GEN (session_task.rs 109-116), and the `SinkFacts` it is
+        // made from do not depend on the core. What the session knows when it makes the sink:
+        // the engine's READY context (`EngineFacts::max_context`, the `i64::from(ready.max_context)`
+        // of session_map.rs 44) and the prompt's token count when the input is ids.
+        let facts = super::session_task::SinkFacts {
+            max_context: u32::try_from(self.facts.max_context).unwrap_or(u32::MAX),
+            prompt_len: match &request.input {
+                crate::generate::Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
+                crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => 0,
+            },
+            // The ids the session holds today are the request's own `Prompt::Tokens` (LE4's
+            // rendered ids come later); a text prompt leaves them None.
+            prompt_ids: match &request.input {
+                crate::generate::Prompt::Tokens(ids) => Some(std::sync::Arc::from(ids.as_slice())),
+                crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => None,
+            },
+            // The session's own batch answer (S2241: a batched engine skips the reasoning ban).
+            batched: !self.solo,
+        };
+        // A request `spec_of` refuses (a message list) ends before its sink is made: the maker
+        // runs for accepted requests only (the sink maker's contract, review finding 3).
+        let own_spec = match spec_of(&request) {
             Ok(spec) => spec,
             Err(error) => {
                 producer.error(error);
@@ -90,13 +110,27 @@ impl Task {
                 return;
             }
         };
-        let (core, start) = if self.solo {
-            let (core, start) = SoloCore::start(&spec, &self.facts, self.now());
-            (Box::new(core) as Box<dyn Core + Send>, start)
-        } else {
-            let (core, start) = BatchCore::start(&spec, &self.facts, self.now());
-            (Box::new(core) as Box<dyn Core + Send>, start)
+        let mut sink = (self.sinks)(&request, &facts);
+        // The sink's first pass words (`LE1b`, `LE1b` r1c F3): pass 1 is the request's own
+        // prompt, so a `Some` prompt in the words is dropped and ONLY that - the cap, the ban,
+        // the reply and the grammar marks of the pass are kept (`PassWords.prompt: None`,
+        // session_task.rs 110-112).
+        let words = sink.first_pass().map(|mut words| {
+            words.prompt = None;
+            words
+        });
+        let spec = match words {
+            None => own_spec,
+            Some(words) => match pass_spec_of(&request, &words) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    producer.error(error);
+                    producer.end();
+                    return;
+                }
+            },
         };
+        let (core, start) = self.new_core(&spec);
         // A core's place is its id for its whole life: a free place is taken, else the table grows.
         let free = self.cores.iter().position(Option::is_none);
         let id = free.unwrap_or_else(|| {
@@ -108,25 +142,20 @@ impl Task {
         // `silence` budget P2050 starting when the request is written - not at the submit,
         // which on a solo engine may have waited in the queue for another run).
         let first = Now(self.now().0 + self.bounds.first_token);
-        // What the session knows when it makes this request's sink: the engine's READY context
-        // (`EngineFacts::max_context`, the `i64::from(ready.max_context)` of session_map.rs 43)
-        // and the prompt's token count when the input is ids.
-        let facts = super::session_task::SinkFacts {
-            max_context: u32::try_from(self.facts.max_context).unwrap_or(u32::MAX),
-            prompt_len: match &request.input {
-                crate::generate::Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
-                crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => 0,
-            },
-        };
         if let Some(empty) = self.cores.get_mut(id) {
             *empty = Some(Live {
                 core,
-                sink: (self.sinks)(&request, &facts),
-                producer,
-                stop_delivered: 0,
-                bound: Bound::First { at: first },
-                stalled: false,
-                sink_stop: false,
+                req: Some(RequestSide {
+                    sink,
+                    producer,
+                    stop_delivered: 0,
+                    bound: Bound::First { at: first },
+                    stalled: false,
+                    sink_stop: false,
+                    request,
+                    passes: PassTally::default(),
+                    next: None,
+                }),
             });
         }
         self.act(id, start).await;
@@ -179,8 +208,9 @@ impl Task {
             .and_then(Option::as_ref)
             .is_some_and(|live| live.core.finished())
         {
-            self.drop_core(id);
-            self.pump_solo().await;
+            // The drain is over: the request either goes (`drop_core`) or, between two of its
+            // passes, starts the next one here (`LE1b` r1b, `session_run_passes`).
+            self.end_pass_or_drop(id).await;
         }
     }
 
@@ -191,22 +221,31 @@ impl Task {
                 Output::Send(cmd) => self.send(id, cmd).await,
                 Output::Token { id: token, logprobs } => {
                     // The run speaks: the first-token bound is spent, and from now the gap
-                    // between two outputs carries the stall bound (R3b concern 3).
+                    // between two outputs carries the stall bound (R3b concern 3). A core whose
+                    // request side is gone (`LE1b` r1c F1) delivers nothing: its consumer heard
+                    // the last word at the pass's END, and the lines it still reads belong to
+                    // the drain alone.
                     let stall_at = Now(self.now().0 + self.bounds.stall);
-                    if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
-                        live.bound = Bound::Stall { at: stall_at };
-                        let delta = live.sink.push(u32::try_from(token).unwrap_or(u32::MAX), logprobs);
+                    if let Some(req) = self
+                        .cores
+                        .get_mut(id)
+                        .and_then(Option::as_mut)
+                        .and_then(|live| live.req.as_mut())
+                    {
+                        req.bound = Bound::Stall { at: stall_at };
+                        let delta = req.sink.push(u32::try_from(token).unwrap_or(u32::MAX), logprobs);
                         // A full channel is the too-slow request: `Producer::delta` raises the
                         // cancel itself, the stop watch hands it to the core as `Input::Cancel`,
                         // and the request ends on the engine's own `DONE` behind the STOP.
-                        live.producer.delta(&delta).ok();
+                        req.producer.delta(&delta).ok();
                         // A sink stop is NOT a client cancel: raising the producer's cancel bit
                         // here would make `Producer::delta` (generate.rs 820) refuse the tail the
                         // `finish` releases at the end. The task remembers the stop and
-                        // `deliver_stops` hands the core the one `Input::Cancel` - the same input
-                        // a client cancel reaches it as.
-                        if live.sink.wants_stop() {
-                            live.sink_stop = true;
+                        // `deliver_stops` hands the core the one `Input::ConsumerLeft` - the
+                        // generator's close, r1c3's input - not the `Input::Cancel` a client
+                        // cancel reaches it as.
+                        if req.sink.wants_stop() {
+                            req.sink_stop = true;
                         }
                     }
                 }
@@ -214,11 +253,16 @@ impl Task {
                 // stream's keepalive, an empty Delta. The read-progress note is the request's
                 // own display: R6.
                 Output::Heartbeat => {
-                    if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
+                    if let Some(req) = self
+                        .cores
+                        .get_mut(id)
+                        .and_then(Option::as_mut)
+                        .and_then(|live| live.req.as_mut())
+                    {
                         // The keepalive goes to the CONSUMER; it is not engine liveness - the
                         // core emits it precisely because the engine went quiet - so the stall
                         // bound is not pushed forward by it.
-                        live.producer.delta(&Delta::default()).ok();
+                        req.producer.delta(&Delta::default()).ok();
                     }
                 }
                 // The read-progress note is the engine's own note of a window that came: it
@@ -226,15 +270,20 @@ impl Task {
                 // is the request's own display: R6.
                 Output::Progress(_) => {
                     let stall_at = Now(self.now().0 + self.bounds.stall);
-                    if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
-                        live.bound = Bound::Stall { at: stall_at };
+                    if let Some(req) = self
+                        .cores
+                        .get_mut(id)
+                        .and_then(Option::as_mut)
+                        .and_then(|live| live.req.as_mut())
+                    {
+                        req.bound = Bound::Stall { at: stall_at };
                     }
                 }
                 // `_mark_silent` + `_kill_silent` (P2165-2180): the reason is stored as the
                 // silent note BEFORE the kill (P2172) and the engine goes at once, through
                 // the BARE KILL - no QUIT and no TERM for an engine that lost step.
                 Output::KillEngine { reason } => owner_send::kill_silent(&self.door, reason),
-                Output::End(end) => self.finish(id, end),
+                Output::End(end) => self.finish(id, end).await,
             }
         }
     }
@@ -261,55 +310,24 @@ impl Task {
         owner_send::request_write_bytes(&self.door, &bytes).await;
     }
 
-    /// The `End`: the sink's last text, then the request's end on its own stream - and the engine
-    /// has released the request, so [`Producer::end`](crate::generate::Producer::end) goes
-    /// whatever ended it. The core STAYS: its `finally` still reads lines, and [`Task::step`] drops
-    /// it when it reports `finished()` (design "keep stepping a core after its End until
-    /// `finished()`").
-    fn finish(&mut self, id: usize, end: End) {
-        let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) else {
-            return;
-        };
-        live.bound = Bound::Over;
-        // A stalled stream already said its last word (the `TimedOut`); the core's drain may
-        // still see the engine's own end, and that is the second terminal event the producer
-        // would refuse anyway - here it is simply nothing.
-        if live.stalled {
-            return;
-        }
-        match end {
-            End::Done { last } => {
-                // IR-1/2/9 r2: `basalt @ 0db0a4faa, serve/service.py 2130-2137` raises
-                // `EngineError` when the last DONE says "error" or "room" - the request ends
-                // with the Error terminal and no Done event, no sink `finish`, no tail.
-                if let Some(engine_err) = engine_end_error(&last) {
-                    live.producer.error(engine_err);
-                } else {
-                    let (engine_finish, usage, timings) = cost_of(&last);
-                    let end = live.sink.finish(engine_finish);
-                    live.producer.delta(&end.delta).ok();
-                    // IR-2: the engine's DONE line has no reasoning count - the sink's
-                    // `thinking_n` fills the usage (S2011/S2381).
-                    let mut usage = usage;
-                    usage.reasoning_tokens = end.reasoning_tokens;
-                    // IR-1: the stop string that ended the reply rides on the Done (S2383).
-                    live.producer
-                        .done_stopped(end.finish, usage, timings, end.stop_sequence);
-                }
-            }
-            End::Error(session_error) => live.producer.error(engine_error(&session_error)),
-        }
-        live.producer.end();
-    }
+    // The `End` itself - the pass loop's decision at the pass's END - lives in
+    // [`session_run_passes`](super::session_run_passes) with the rest of the loop (400-line
+    // rule, `LE1b` r1c).
 
-    /// The core is gone, and with it its slot's ownership, its place in the prompt line and the
-    /// control lines. The lines go back in the core's own `finally` before its end; clearing here
-    /// is the guard, not the release.
-    fn drop_core(&mut self, id: usize) {
+    /// The core is gone, and with it every claim it held. The lines go back in the core's own
+    /// `finally` before its end; clearing here is the guard, not the release.
+    pub(super) fn drop_core(&mut self, id: usize) {
         if self.cores.get(id).and_then(Option::as_ref).is_none() {
             return;
         }
         self.cores[id] = None;
+        self.release_claims(id);
+    }
+
+    /// What one core held on the routing tables: its place in the prompt line, the slots whose
+    /// lines it read, the control lines. The pass loop clears these between two passes of the
+    /// SAME request (`LE1b` r1b): the new core claims them again with its own writes.
+    pub(super) fn release_claims(&mut self, id: usize) {
         self.prompt_q.retain(|&waiter| waiter != id);
         for slot_owner in &mut self.slot_owner {
             if *slot_owner == Some(id) {
@@ -318,64 +336,6 @@ impl Task {
         }
         if self.ctl_owner == Some(id) {
             self.ctl_owner = None;
-        }
-    }
-
-    /// The control lines go to their holder and nowhere else (`_control` reads `self.lines` under
-    /// the `self.ctl` lock, P1070-1164); a line that came while nobody held them waits for the
-    /// next holder, exactly as it waits in `self.lines`. On a solo engine the holder is the one
-    /// live core: the inline solo path (P2034-2163) reads the single queue with the engine doing
-    /// one request at a time, so there is no `self.ctl` hand-off to model.
-    async fn drain_ctl(&mut self) {
-        while let Some(id) = self.ctl_holder() {
-            let Some(text) = self.pending_ctl.pop_front() else {
-                break;
-            };
-            self.step(id, Input::Ctl(EngineLine::parse(&text))).await;
-        }
-    }
-
-    /// Whose the control lines are this moment: the board's holder on a batched engine, the
-    /// single live core on a solo one.
-    fn ctl_holder(&self) -> Option<usize> {
-        if self.solo {
-            self.live().first().copied()
-        } else {
-            self.ctl_owner
-        }
-    }
-
-    /// Whether this core reads a slot queue: it is the `slot_thread` of at least one slot
-    /// (`slot_owner`, P2000-2007), so its stream reads that slot's `self.slot_q[slot]`
-    /// (P1749) and its EOF comes from that queue's `None` (P574-583), not the control EOF.
-    fn reads_slot(&self, id: usize) -> bool {
-        self.slot_owner.contains(&Some(id))
-    }
-
-    /// The next core waiting for a held-prompt reply, forgetting the ones that went away.
-    fn next_prompt(&mut self) -> Option<usize> {
-        while let Some(id) = self.prompt_q.pop_front() {
-            if self.cores.get(id).and_then(Option::as_ref).is_some() {
-                return Some(id);
-            }
-        }
-        None
-    }
-
-    /// What one event may have unlocked: the control lines their holder has not read yet, and the
-    /// board's `notify_all()` - every move of the shared board is looked at by every core (the
-    /// free-slot wait P1622, the room wait P1711 and the line-taking loop P1355). Both can move
-    /// the other, so they run until the world stands still.
-    pub(super) async fn settle(&mut self) {
-        for _ in 0..SETTLE_ROUNDS {
-            self.drain_ctl().await;
-            if Mark::of(&self.board) == self.marker {
-                break;
-            }
-            self.marker = Mark::of(&self.board);
-            for id in self.live() {
-                self.step(id, Input::BoardChanged).await;
-            }
         }
     }
 }

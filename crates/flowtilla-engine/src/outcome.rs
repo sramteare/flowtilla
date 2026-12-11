@@ -13,6 +13,10 @@ use std::fmt;
 /// method (`serve/engine/process.py`).
 pub type EngineResult<T> = Result<T, EngineError>;
 
+/// The kind of Python's `EngineError(ValueError)` - an engine ERR line or a
+/// refused control command (`basalt` @ `0db0a4faa` `serve/engine/errors.py` 57).
+pub const ENGINE_ERROR_KIND: &str = "engine_error";
+
 /// Why a backend operation failed.
 ///
 /// Python: the error classes of `serve/engine/errors.py` the router catches.

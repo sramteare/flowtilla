@@ -32,15 +32,16 @@
 #     §3), so axum/tokio/... use inside it is a crate-level fact, not an edge.
 #
 # Intended direction (the point of this table): the HTTP HANDLERS are
-# routes::{cards,chat,control,status}; the SHARED HELPERS they sit on are the
-# `routes` root (shared handle + model-name helpers), `routes::body` (every
-# response is built through it) and `routes::gates` (the request gates), with
-# `security` (the Host/Origin name sets) a leaf below them. Handlers reach the
-# shared helpers (their ancestor `routes`, and the explicit body/gates/security
-# siblings); shared helpers never reach a handler and no handler reaches another
-# handler. The edges below are exactly the code's, and every runtime edge obeys
-# handler -> helper (see the per-entry notes and the C5 report): there is NO
-# handler -> handler or helper -> handler edge in the tree.
+# routes::{cards,chat,control,logs,monitor,pricing,status}; the SHARED HELPERS
+# they sit on are the `routes` root (shared handle + model-name helpers),
+# `routes::body` (every response is built through it) and `routes::gates` (the
+# request gates), with `security` (the Host/Origin name sets) a leaf below
+# them. Handlers reach the shared helpers (their ancestor `routes`, and the
+# explicit body/gates/security siblings); shared helpers never reach a handler
+# and no handler reaches another handler. The edges below are exactly the
+# code's, and every runtime edge obeys handler -> helper (see the per-entry
+# notes and the C5 report): there is NO handler -> handler or helper ->
+# handler edge in the tree.
 #
 # The two edges that are not a plain handler -> shared-helper, and why each
 # stands (both are TEST-support wiring, so they add no runtime dependency and
@@ -149,8 +150,9 @@ routes = ["security", "model_text", "facts"]
 # reaches `body` for the answers it builds and `security` for the body cap's size
 # text (both helper -> helper), and the `routes` root up-navigationally for the
 # `Shared` handle its helpers take. It reaches no handler and no gates: a route
-# gates its own request before it hands the turn over.
-"routes::turn" = ["routes::body", "security"]
+# gates its own request before it hands the turn over. Its one reach into
+# `media` is the image check `start_generation_inner` runs at the call.
+"routes::turn" = ["routes::body", "routes::media", "security"]
 
 # `model_text` is the per-model tokenizer/chat-template port the three text
 # routes read: a leaf like `security` - the port trait, reaching no other module.
