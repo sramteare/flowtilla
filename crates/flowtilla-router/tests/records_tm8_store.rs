@@ -206,6 +206,9 @@ fn a_stale_generation_request_ended_stores_nothing_until_the_real_end_stores_the
     assert_eq!(records.len(), 1, "the real end stores exactly one record: {records:?}");
     assert_eq!(records[0].turn, turn, "the record names the turn");
     assert_eq!(records[0].replica, replica, "the record names the replica");
+    // TG1b-2: the router writes the record's slot from the turn's live entry; no
+    // TurnStarted came here, so the stored slot is None.
+    let real = RequestSummary { slot: None, ..real };
     assert_eq!(
         records[0].summary.as_ref(),
         Some(&real),
@@ -376,6 +379,9 @@ fn a_request_ended_twice_stores_one_record() {
     });
     let records = history(&driver, model);
     assert_eq!(records.len(), 1, "one record for one request: {records:?}");
+    // TG1b-2: the router writes the record's slot from the turn's live entry; no
+    // TurnStarted came here, so the stored slot is None.
+    let first = RequestSummary { slot: None, ..first };
     assert_eq!(
         records[0].summary.as_ref(),
         Some(&first),

@@ -56,7 +56,7 @@ use crate::core::state::{Core, Tombstone};
 use crate::core::transitions::{may_end_model, replica_carries_op, replica_pid, turn_is_terminal};
 use crate::core::types::{
     Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
-    ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnStart, TurnState, Unload,
+    ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnLive, TurnStart, TurnState, Unload,
 };
 use crate::records::RequestSummary;
 
@@ -242,6 +242,20 @@ pub fn on_leave(core: &mut Core, turn: TurnId, summary: Option<Box<RequestSummar
         record(core, turn, now, UNKNOWN_MODEL, TurnKind::Request);
         return vec![spent(turn, "was reported before its join arrived")];
     };
+    // The record's slot is read from the live entry in the same step, before the
+    // turn leaves (TG1b-2): the route's start is the only place a slot comes
+    // from, so the summary's own `slot` is overwritten here with what the live
+    // entry held - `None` where no `TurnStarted` came, because Python never
+    // assigned a slot to a request that never started
+    // (`basalt @ 0db0a4faa serve/service.py` 1659-1667, 2326: the row's `slot`
+    // is `_slot_of(st)`, and a request with no `st` has no slot to read).
+    //
+    // A summary that arrives AFTER the turn left keeps the route's slot (`None`):
+    // the live entry is gone by then, so a `Leave` first and then a stale
+    // `RequestEnded` (via [`store_ended_summary`]) writes the summary as the
+    // route sent it. Lane F confirmed a granted turn's guard only ever sends
+    // `request_ended`, so this ordering is an edge.
+    let live = core.turns.get_mut(&turn).and_then(|entry| entry.live.take());
     if running {
         if holds {
             core.running = core.running.saturating_sub(1);
@@ -302,12 +316,36 @@ pub fn on_leave(core: &mut Core, turn: TurnId, summary: Option<Box<RequestSummar
     // a preload or a `/v1/load` turn is no request.
     if running && kind == TurnKind::Request {
         if let Some(replica) = replica {
-            attach_or_push_record(core, model, turn, replica, summary.map(|s| *s));
+            // The record's slot is read from the live entry in the same step,
+            // before the turn leaves (TG1b-2), and it is ALWAYS overwritten:
+            // what the route's summary said about the slot never reaches the row.
+            let slot = live.as_ref().and_then(|live| live.slot);
+            attach_or_push_record(
+                core,
+                model,
+                turn,
+                replica,
+                summary.map(|reported| {
+                    let mut reported = *reported;
+                    reported.slot = slot;
+                    reported
+                }),
+            );
         }
     }
     record(core, turn, now, model, kind);
     // As in `on_join`: the pass is dispatch's, once per event, and every path
     // that reaches here is an event dispatch runs it after.
+    //
+    // The slot this turn held is free now, so the replica's other started
+    // requests that took no slot re-ask for the lowest free one
+    // ([`give_free_slots`], `basalt @ 0db0a4faa serve/service.py` 1659-1667,
+    // 1677, 1700, 2326).
+    if running && live.is_some() {
+        if let Some(replica) = replica {
+            give_free_slots(core, replica);
+        }
+    }
     Vec::new()
 }
 
@@ -1189,11 +1227,106 @@ pub fn on_request_ended(
     on_leave(core, turn, summary, now)
 }
 
-/// A granted request's start (TG1b-2, `Event::TurnStarted`): filled by
-/// TG1b-2 run (i).
+/// A granted request's start (TG1b-2, `Event::TurnStarted`): the route's ONE
+/// clock read of the start, the path it came in on, the served model's name, the
+/// request's cap on new tokens and the replica's slot count, kept on the turn's
+/// live entry until the turn's own end.
+///
+/// What it keeps: a turn that is in `core.turns`, of kind [`TurnKind::Request`],
+/// in state [`TurnState::Running`] and whose `live` is still `None` takes the
+/// start, and its slot is the lowest free one - Python's `_slot_of`,
+/// `basalt @ 0db0a4faa serve/service.py` 1659-1667: the LOWEST index `i <
+/// start.total` that no OTHER turn holds, where a turn holds `s` when it runs on
+/// the SAME replica and its `live` is `Some` with `slot == Some(s)` and
+/// `s < start.total`; `None` when every index is held. The turn being started
+/// holds nothing yet, so it is never among the others.
+///
+/// What it ignores, answering nothing and changing nothing: a turn the core has
+/// never seen, one that already ended or left, any other kind or state, and a
+/// second `TurnStarted` for a turn that already took its start. An ignored
+/// report never creates or changes an entry, so the books stand exactly as they
+/// were.
 pub fn on_turn_started(core: &mut Core, turn: TurnId, start: TurnStart) -> Vec<Effect> {
-    let _ = (core, turn, start);
+    let Some(entry) = core.turns.get(&turn) else {
+        return Vec::new();
+    };
+    // Only a running request whose start has not come yet takes one: a turn the
+    // core has never seen, one that already ended or left, any other kind or
+    // state, and a second `TurnStarted` are all ignored.
+    if entry.kind != TurnKind::Request || entry.live.is_some() {
+        return Vec::new();
+    }
+    let replica = match &entry.state {
+        TurnState::Running { replica, .. } => Some(*replica),
+        TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => None,
+    };
+    let Some(replica) = replica else {
+        return Vec::new();
+    };
+    let total = start.total;
+    // `_slot_of`'s reading, re-asked: every index another running turn of this
+    // replica holds below `total`.
+    let held: Vec<u32> = core
+        .turns
+        .values()
+        .filter(|other| matches!(other.state, TurnState::Running { replica: at, .. } if at == replica))
+        .filter_map(|other| other.live.as_ref().and_then(|live| live.slot))
+        .filter(|slot| *slot < total)
+        .collect();
+    let slot = (0..total).find(|index| !held.contains(index));
+    if let Some(entry) = core.turns.get_mut(&turn) {
+        entry.live = Some(TurnLive { start, slot });
+    }
     Vec::new()
+}
+
+/// Give a replica's started requests the slots the turn that just left freed
+/// (TG1b-2).
+///
+/// Every [`TurnState::Running`] turn on that replica whose `live` is `Some` with
+/// `slot == None` takes the lowest free index below its own `start.total` by the
+/// rule of [`on_turn_started`], oldest first - by `start.started_unix_s`
+/// (`f64::total_cmp`), then by turn id - one after the other, each assignment
+/// counting as held for the next. A turn that finds every index below its own
+/// `total` held takes no slot and waits for the next look.
+///
+/// Python: `_slot_of` re-asks on every look, so a request that took no slot
+/// while the table was full takes the first one freed (`basalt @ 0db0a4faa
+/// serve/service.py` 1659-1667, 1677, 1700, 2326).
+fn give_free_slots(core: &mut Core, replica: ReplicaId) {
+    let mut waiting: Vec<(TurnId, f64, u32)> = core
+        .turns
+        .iter()
+        .filter(|(_, entry)| matches!(entry.state, TurnState::Running { replica: at, .. } if at == replica))
+        .filter(|(_, entry)| entry.live.as_ref().is_some_and(|live| live.slot.is_none()))
+        .filter_map(|(turn, entry)| {
+            entry
+                .live
+                .as_ref()
+                .map(|live| (*turn, live.start.started_unix_s, live.start.total))
+        })
+        .collect();
+    waiting.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    for (turn, _, total) in waiting {
+        // The re-ask, per turn: the lowest index below THIS turn's `total` that
+        // no other running turn of the replica holds, the assignments made here
+        // counting for the next one.
+        let held: Vec<u32> = core
+            .turns
+            .values()
+            .filter(|other| matches!(other.state, TurnState::Running { replica: at, .. } if at == replica))
+            .filter_map(|other| other.live.as_ref().and_then(|live| live.slot))
+            .filter(|slot| *slot < total)
+            .collect();
+        let Some(slot) = (0..total).find(|index| !held.contains(index)) else {
+            continue;
+        };
+        if let Some(entry) = core.turns.get_mut(&turn) {
+            if let Some(live) = entry.live.as_mut() {
+                live.slot = Some(slot);
+            }
+        }
+    }
 }
 
 /// Attach `summary` to the turn's record where one already stands - only where

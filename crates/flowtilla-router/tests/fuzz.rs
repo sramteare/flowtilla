@@ -76,6 +76,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flowtilla_hw::hardware::{CardReading, GpuProcess, PidIdentity, Snapshot};
@@ -83,8 +84,8 @@ use flowtilla_router::core::state::{Config, Core, Placement};
 use flowtilla_router::core::transitions::replica_pid;
 use flowtilla_router::core::types::{
     Card, CardRow, Effect, Event, Generation, HoldState, Join, Load, ModelId, OpId, OpKind, OpResult, Outcome, Preload,
-    Release, ReplicaId, ReplicaState, Reply, Reserve, ReserveAnswer, SleepControl, SwapPhase, TurnId, TurnState,
-    Unload, Views,
+    Release, ReplicaId, ReplicaState, Reply, Reserve, ReserveAnswer, SleepControl, SwapPhase, TurnId, TurnStart,
+    TurnState, Unload, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -138,6 +139,16 @@ const SLOTS: usize = 8;
 /// The fixed message the worker-error action reports (the `failed_loads.rs`
 /// guard tests use).
 const WORKER_ERROR_MESSAGE: &str = "the pass fell over";
+
+/// How often the harness reports a granted request's start (TG1b-2,
+/// `Event::TurnStarted`): sometimes, never always, so the core's ignore paths -
+/// a turn that ended first, a second report for one turn - are drawn too.
+const START_REPORT_PERCENT: u64 = 35;
+
+/// How often a start is reported for a turn that already ended, on top of
+/// [`START_REPORT_PERCENT`]: a granted turn's guard only ever sends
+/// `request_ended`, so a late start is an edge the core must ignore.
+const STALE_START_PERCENT: u64 = 20;
 
 /// How many worker-error actions the run drew, for the summary line that proves
 /// the action is actually drawn.
@@ -1083,7 +1094,14 @@ impl Run {
                             }
                             self.answered.insert(*turn);
                         }
-                        Reply::Granted { turn, .. } | Reply::Turn { turn } => {
+                        Reply::Granted { turn, .. } => {
+                            self.answered.insert(*turn);
+                            // TG1b-2: the route stamps a granted request's start
+                            // and reports it back, drawn sometimes and never
+                            // always (`report_start`).
+                            self.report_start(*turn);
+                        }
+                        Reply::Turn { turn } => {
                             self.answered.insert(*turn);
                         }
                         _ => {}
@@ -1105,6 +1123,66 @@ impl Run {
                 | Effect::ApplyVramReserve { .. } => {}
             }
         }
+    }
+
+    /// The route's start report for a granted request (TG1b-2): drawn sometimes
+    /// and never always, and sometimes for a turn that already ended - the
+    /// ignore path, since a granted turn's guard only ever sends
+    /// `request_ended`. The report goes on `due`, so [`Run::drain_due`] hands it
+    /// over the way it hands over a spawn report, and the core's invariant check
+    /// runs over the live entries it leaves.
+    fn report_start(&mut self, turn: TurnId) {
+        if !self.rng.chance(START_REPORT_PERCENT) {
+            return;
+        }
+        let start = self.start_of();
+        self.due.push(Event::TurnStarted { turn, start });
+        if !self.rng.chance(STALE_START_PERCENT) {
+            return;
+        }
+        let Some(spent) = self.spent_turn() else {
+            return;
+        };
+        let start = self.start_of();
+        self.due.push(Event::TurnStarted { turn: spent, start });
+    }
+
+    /// One start the route would stamp: `total` 1..=4, a drawn clock read, the
+    /// chat path, the fuzz's model name, and a cap on new tokens or none.
+    fn start_of(&mut self) -> TurnStart {
+        let ticks = u32::try_from(self.rng.below(1_000)).unwrap_or(0);
+        let started_unix_s = 1_700_000_000.0 + f64::from(ticks) / 8.0;
+        let max_tokens = match self.rng.below(4) {
+            0 => None,
+            drawn => Some(u32::try_from(drawn * 37).unwrap_or(37)),
+        };
+        TurnStart {
+            started_unix_s,
+            path: "/v1/chat/completions",
+            model: Arc::from("fuzz"),
+            max_tokens,
+            total: u32::try_from(self.rng.between(1, 4)).unwrap_or(1),
+        }
+    }
+
+    /// A turn this run joined that is no longer running, for the ignore path:
+    /// the core keeps no live entry for one, whatever the report says.
+    fn spent_turn(&mut self) -> Option<TurnId> {
+        let spent: Vec<TurnId> = self
+            .joins
+            .iter()
+            .copied()
+            .filter(|turn| {
+                !matches!(
+                    self.driver.core().turns.get(turn).map(|entry| &entry.state),
+                    Some(TurnState::Running { .. })
+                )
+            })
+            .collect();
+        if spent.is_empty() {
+            return None;
+        }
+        spent.get(self.rng.index(spent.len())).copied()
     }
 
     /// The answers the effects carried, folded into the harness's books.
@@ -2689,6 +2767,16 @@ fn the_fuzz_draws_every_event_variant() {
             replica: ReplicaId(0),
             generation: Generation(1),
             summary: None,
+        },
+        Event::TurnStarted {
+            turn: TurnId(0),
+            start: TurnStart {
+                started_unix_s: 0.0,
+                path: "/v1/chat/completions",
+                model: Arc::from("fuzz"),
+                max_tokens: None,
+                total: 1,
+            },
         },
         Event::ProcessExited {
             pid: 0,
