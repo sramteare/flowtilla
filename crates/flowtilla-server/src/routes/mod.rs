@@ -207,6 +207,12 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/tokenize", post(util::tokenize))
         .route("/detokenize", post(util::detokenize))
         .route("/apply-template", post(util::apply_template))
+        // TM5b: the monitor page and the files it loads. `web::router()`
+        // carries no state; `with_state(())` types it as the app's
+        // `Router<Shared>` so the merge lands before the edge layer, which
+        // then fronts these routes, as Python's `parse_request` fronts the
+        // page and the file branches (`serve/handler.py` 464-503).
+        .merge(web::router().with_state(()))
         .fallback(fallback)
         .method_not_allowed_fallback(fallback)
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
