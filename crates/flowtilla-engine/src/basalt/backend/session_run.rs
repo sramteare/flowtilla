@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 use crate::backend::Ready;
+use crate::basalt::metrics_agg::Tm9Cell;
 use crate::basalt::session::{EngineFacts, Now, SlotBoard};
 use crate::generate::GenState;
 
@@ -38,7 +39,7 @@ pub(super) const SETTLE_ROUNDS: usize = 64;
 /// The session task of one READY engine process.
 pub struct SessionTask;
 
-/// The three handles of the backend the task borrows: the stdin door, the
+/// The handles of the backend the task borrows: the stdin door, the
 /// [`ConvFigures`](super::conv::ConvFigures) cell of the side drain (R5a) and the sleep book's
 /// state, grouped because [`SessionTask::spawn`] takes seven parameters.
 pub(crate) struct BackendLinks {
@@ -46,6 +47,9 @@ pub(crate) struct BackendLinks {
     pub(crate) door: Sender<owner::Command>,
     /// The backend's shared CONV figures.
     pub(crate) figures: ConvFiguresCell,
+    /// The backend's telemetry cell (TM9): the INFO words the side drain feeds after
+    /// READY, and the counters the task's requests add and end with.
+    pub(crate) tm9: Tm9Cell,
     /// The state of the sleep family, read at the moment a core would start: a request the task
     /// takes while this is not [`SuspendState::Awake`] never opens one (the fix run fe3 DS
     /// re-check b NEW-1; Python's FIFO and `sleep_lock` hold requests back across the whole
@@ -77,7 +81,8 @@ impl SessionTask {
         sinks: SinkMaker,
         bounds: SilenceBounds,
     ) -> SessionHandle {
-        let BackendLinks { door, figures, suspend } = handles;
+        let figures = handles.figures.clone();
+        let tm9 = handles.tm9.clone();
         let Lines {
             control,
             slots,
@@ -87,7 +92,8 @@ impl SessionTask {
             trace,
             fatal,
             // The wiring (fix run fb2 M7) has dropped any set of another generation before the
-            // task is built; the task itself has no use for the number.
+            // task is built; the task's own generation is the `generation` parameter - the one
+            // its counters and words are guarded with (TM9, Python's `if self.proc is proc`).
             generation: _,
             can_stop,
             // The `batch_progress` mirror for the batch silence (P1757) is not wired: the
@@ -105,9 +111,11 @@ impl SessionTask {
             let tx = tx.clone();
             tokio::spawn(pump(rx, Channel::Slot(index), tx));
         }
-        tokio::spawn(session_run_side::side(info, conv, trace, fatal, figures));
+        tokio::spawn(session_run_side::side(
+            info, conv, trace, fatal, figures, tm9, generation,
+        ));
         let (requests_tx, requests) = mpsc::unbounded_channel();
-        tokio::spawn(Task::new(door, ready, can_stop, sinks, slot_ends, bounds, suspend).run(events, requests));
+        tokio::spawn(Task::new(handles, ready, can_stop, sinks, slot_ends, bounds, generation).run(events, requests));
         SessionHandle::new(requests_tx, replica, generation)
     }
 }
@@ -182,18 +190,26 @@ pub(super) struct Task {
     /// [`SuspendState::Awake`] ends `Asleep` instead of opening a core (the fix run fe3 DS
     /// re-check b NEW-1, `session_run_ctl`, P788-805 and P793).
     pub(super) suspend: watch::Receiver<SuspendState>,
+    /// The counters a finished request adds and the live count (TM9), with the generation
+    /// of the process this task's engine is: every counter write is guarded with the
+    /// cell's current generation, Python's `if self.proc is proc` (process.py 525), so a
+    /// task whose engine has been respawned adds nothing to the new process's figures.
+    pub(super) tm9: Tm9Cell,
+    /// This task's engine's generation - the number its counter writes are guarded with.
+    pub(super) generation: u64,
 }
 
 impl Task {
     pub(super) fn new(
-        door: Sender<owner::Command>,
+        links: BackendLinks,
         ready: &Ready,
         can_stop: bool,
         sinks: SinkMaker,
         ends: Arc<AtomicU64>,
         bounds: SilenceBounds,
-        suspend: watch::Receiver<SuspendState>,
+        generation: u64,
     ) -> Self {
+        let BackendLinks { door, suspend, tm9, .. } = links;
         let batch = usize::try_from(ready.slots).unwrap_or(0);
         let board = SlotBoard::new(batch);
         let marker = Mark::of(&board);
@@ -216,6 +232,8 @@ impl Task {
             marker,
             ctl_closed: false,
             suspend,
+            tm9,
+            generation,
         }
     }
 
@@ -366,3 +384,6 @@ fn undelivered(state: &GenState, delivered: u8) -> bool {
         state.cancelled() && delivered & crate::generate::STOP_CANCEL == 0
     }
 }
+
+#[cfg(test)]
+mod tests;

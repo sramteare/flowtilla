@@ -1725,9 +1725,9 @@ impl TurnGuard {
                 // event, or - for a token-id prompt, which the client counted
                 // - from the prompt itself.
                 // `rust_differs`: a text or messages prompt that ends before
-                // the engine reports a count stores 0, because Python
-                // tokenizes in-server and always knows `len(ids)`, while the
-                // route has no count until the engine reports one.
+                // the engine reports a count: the route stores 0, Python stores
+                // `len(ids)` (S 2302, 2650-2655); closing it needs the adapter
+                // to report its count with the error.
                 prompt_tokens_seen(self.counted.or(self.prompt_len).unwrap_or(0), &finish, None, None),
                 // Python's `n`: the tokens its loop already consumed
                 // (`basalt @ 0db0a4faa serve/service.py` 2285-2336) - the

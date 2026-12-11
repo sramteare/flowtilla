@@ -151,6 +151,7 @@ fn metrics_llama_fixture_gives_its_numbers() {
             // llama.cpp prints no KV-cache gauge (server-task.cpp
             // L1569-1632): the field stays None.
             kv_used_frac: None,
+            prefix_cache_hit_tokens_total: None,
         }
     );
 }
@@ -165,6 +166,7 @@ fn metrics_vllm_fixture_gives_its_numbers() {
             generated_tokens_total: 1024,
             requests_processing: 2,
             kv_used_frac: Some(0.35),
+            prefix_cache_hit_tokens_total: None,
         }
     );
 }
@@ -179,6 +181,7 @@ fn metrics_sglang_fixture_gives_its_numbers() {
             generated_tokens_total: 1024,
             requests_processing: 2,
             kv_used_frac: Some(0.35),
+            prefix_cache_hit_tokens_total: None,
         }
     );
 }
@@ -601,6 +604,7 @@ async fn metrics_replays_each_engine_fixture() {
                 generated_tokens_total: 6789,
                 requests_processing: 1,
                 kv_used_frac: None,
+                prefix_cache_hit_tokens_total: None,
             },
         ),
         (
@@ -611,6 +615,7 @@ async fn metrics_replays_each_engine_fixture() {
                 generated_tokens_total: 1024,
                 requests_processing: 2,
                 kv_used_frac: Some(0.35),
+                prefix_cache_hit_tokens_total: None,
             },
         ),
         (
@@ -621,6 +626,7 @@ async fn metrics_replays_each_engine_fixture() {
                 generated_tokens_total: 1024,
                 requests_processing: 2,
                 kv_used_frac: Some(0.35),
+                prefix_cache_hit_tokens_total: None,
             },
         ),
     ] {

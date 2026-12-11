@@ -5,19 +5,33 @@
 
 use tokio::sync::mpsc;
 
+use crate::basalt::metrics_agg::{feed_words, Tm9Cell};
+
 use super::conv::ConvFiguresCell;
 use super::lines::RoutedLine;
 
 /// The queues no core reads, worked through together so none of them can
-/// grow.
+/// grow. The `CONV ` lines are not merely drained - they feed the backend's
+/// [`ConvFigures`](super::conv::ConvFigures) on their way (R5a, P532-541); the `INFO ` lines after
+/// READY feed the backend's [`InfoWords`](crate::basalt::metrics_agg::InfoWords) on their way too
+/// (TM9, P523-526) - [`feed_words`] guards them with the task's generation, Python's
+/// `if self.proc is proc` (process.py 525), so a respawn's cell never takes an old
+/// process's line.
 pub(super) async fn side(
     info: mpsc::UnboundedReceiver<RoutedLine>,
     conv: mpsc::UnboundedReceiver<RoutedLine>,
     trace: mpsc::UnboundedReceiver<RoutedLine>,
     fatal: mpsc::UnboundedReceiver<RoutedLine>,
     figures: ConvFiguresCell,
+    tm9: Tm9Cell,
+    generation: u64,
 ) {
-    tokio::join!(drain(info), feed(conv, figures), drain(trace), drain(fatal));
+    tokio::join!(
+        feed_words(info, tm9, generation),
+        feed(conv, figures),
+        drain(trace),
+        drain(fatal)
+    );
 }
 
 /// One `CONV ` queue read into the shared figures (R5a): `send_modify`

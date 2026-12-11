@@ -3,9 +3,10 @@
 //! (`LE1b` r1b): the figures of every pass that ran, summed the way the Python sums them between
 //! the passes of one request.
 
+use crate::basalt::metrics_agg::{prompt_tokens_seen, Tm9Cell};
 use crate::basalt::session::Now;
 use crate::basalt::session::{Core, SessionSpec};
-use crate::generate::{Delta, FinishReason, GenRequest, Producer, Timings, Usage};
+use crate::generate::{Delta, FinishReason, GenRequest, Producer, Prompt, Timings, Usage};
 
 use super::session_map::{cost_of, pass_spec_of};
 use super::session_task::TokenSink;
@@ -51,12 +52,30 @@ pub(super) struct RequestSide {
     pub(super) request: GenRequest,
     /// What the passes that ended have cost (their figures are the one `Done`'s).
     pub(super) passes: PassTally,
+    /// The counters the request's end adds (TM9), with the generation of the process
+    /// the request was taken on: the end writes them only while the cell still
+    /// belongs to that generation, Python's `if self.proc is proc` (process.py 525) -
+    /// an ending that lands after a respawn adds nothing to the new process's figures.
+    pub(super) tm9: Tm9Cell,
+    /// The generation the request was taken on - the number its ending is guarded with.
+    pub(super) generation: u64,
+    /// TM9: the tokens the loop wrote - the deltas the producer took
+    /// (`Producer::delta`'s `Ok`). This stops at the cancel or the leaving exactly as the
+    /// reference's loop stops writing (`n` in the `finally`, `serve/service.py` 2306).
+    pub(super) delivered: u32,
+    /// TM9: the request's last DONE/BDONE - the reference's `engine.last` when it changed
+    /// during this request (`serve/service.py` 2286-2288), `None` when no DONE arrived.
+    pub(super) last_done: Option<crate::basalt::wire::Last>,
+    /// TM9: the ending figures went in - [`note_ending`](Self::note_ending) is guarded by
+    /// it, so overlapping endings (a death landing on a core whose request already ended)
+    /// still add the figures exactly once per request.
+    pub(super) ending: bool,
     /// The pass waiting for this pass's END (`LE1b` r1b, `LE1b` r1c F1): set when the sink's
     /// `next_pass` said `Some`, taken when the request moves to the next pass's core.
     pub(super) next: Option<SessionSpec>,
     /// The request's two one-shot events (TG1b-2), grouped: a struct holding more than three
     /// bools is the lint's own threshold, and neither flag may be an `#[allow]` away.
-    pub(super) sent: Sent,
+    pub(super) sent: RequestOnce,
     /// The count this request's `Counted` carried, kept when the count goes out (`act`'s Counted
     /// arm): the prompt length a reported `reused` is capped by and a decoding slot row reports
     /// (Python caps `reused` at the prompt's own count, `basalt @ 0db0a4faa serve/service.py`
@@ -82,12 +101,6 @@ pub(super) struct RequestSide {
     /// figure is summed with (`basalt @ 0db0a4faa serve/service.py` 2116-2121, 2543-2546:
     /// `window_tokens += n - n_pass0`, every token the pass delivered), never the core's snapshot.
     pub(super) pass_tokens: u32,
-    /// Whether this request got its first token, empty Delta or not: Python calls `_note` for
-    /// EVERY token (`basalt @ 0db0a4faa serve/service.py` 2022, 2234) and `_note` freezes
-    /// `first_token`, `prompt_ms` and `reused` at the first one (1637-1645), even while a
-    /// buffering shaper holds the text back. From here on the read figures stop moving; the
-    /// first token-carrying Delta still carries them.
-    pub(super) token_seen: bool,
     /// The FINISHED passes' windows and the tokens those passes delivered: `windows` is a finished
     /// pass `DONE`/`BDONE`'s own figure and `window_tokens` what that pass delivered
     /// ([`pass_tokens`](Self::pass_tokens)), and a pass whose DONE carries no `windows` figure
@@ -112,6 +125,9 @@ impl RequestSide {
     /// next spec is the request's error, ending it as any other spec error does.
     pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last, draining: bool) {
         let (engine_finish, usage, timings) = cost_of(last);
+        // TM9: the request's last DONE - the reference's `engine.last` once this pass's line
+        // arrived (`serve/service.py` 2286-2288 keeps it when the engine's `last` changed).
+        self.last_done = Some(last.clone());
         self.passes.note(&usage, &timings, last.reused, last.prompt_ms);
         // The finished pass's window figures join the request's sums (TG1b-2) behind the ONE gate
         // Python puts them behind (`basalt @ 0db0a4faa serve/service.py` 2116-2121 and
@@ -134,7 +150,12 @@ impl RequestSide {
         // waiting (`next` is `None`), leaving it open when one is.
         if let Some(words) = self.sink.next_pass(engine_finish) {
             match pass_spec_of(&self.request, &words) {
-                Err(error) => self.producer.error(error),
+                Err(error) => {
+                    // TM9: the request's ending figures land before its error terminal -
+                    // Python's `finally` adds them for this ending too (service.py 2282-2309).
+                    self.note_ending(None);
+                    self.producer.error(error);
+                }
                 Ok(spec) => self.next = Some(spec),
             }
         } else if draining && (self.producer.cancelled() || self.producer.state().consumer_left()) {
@@ -148,6 +169,9 @@ impl RequestSide {
             // IR-2: the engine's DONE line has no reasoning count - the sink's
             // `thinking_n` fills the usage (S2011/S2381).
             let usage = counted(self.passes.usage_at(end.reasoning_tokens), end.completion_tokens);
+            // TM9: the request's ending figures - every ending adds them exactly once
+            // (`note_ending`), this one through the sink's `Done`.
+            self.note_ending(end.completion_tokens);
             // IR-1: the stop string that ended the reply rides on the Done (S2383).
             self.producer.delta(&end.delta).ok();
             let finish = self.reported(end.finish);
@@ -163,11 +187,105 @@ impl RequestSide {
     pub(super) fn finish_between_passes(&mut self) {
         let end = self.sink.finish(FinishReason::Cancel);
         let usage = counted(self.passes.usage_at(end.reasoning_tokens), end.completion_tokens);
+        // TM9: the cancelled ending adds its figures here - every caller of this method
+        // (the draining `pass_done`, the `CancelledBetween` pass end, the silent-stop cancel,
+        // the wait-end's cancel) ends the request through this one line.
+        self.note_ending(end.completion_tokens);
         self.producer.delta(&end.delta).ok();
         let finish = self.reported(end.finish);
         self.producer
             .done_stopped(finish, usage, self.passes.timings(), end.stop_sequence);
         self.producer.end();
+    }
+
+    /// TM9: the request's ending figures, added EXACTLY ONCE for every ending of a request
+    /// the engine took - the normal `Done`, the cancelled between-passes end, an engine
+    /// error, the engine's death, a stalled stream: Python's `finally` adds them for every
+    /// one of those endings (`serve/service.py` 2282-2309):
+    ///
+    /// - `prompt += prompt_tokens_seen(len(ids), last)` - the prompt the request got
+    ///   through, `last` the request's last DONE or `{}` when no DONE arrived, with
+    ///   `reused` REPLACED by `reused0` - the first pass's value, clamped by the
+    ///   prompt's length (S2138-2140) - when the replacement holds (S2291-2292,
+    ///   [`effective_last`](PassTally::effective_last));
+    /// - `reused += last.reused or 0` - the cache hits of that DONE, the same replaced
+    ///   figure;
+    /// - `written += n` - the tokens the loop wrote: [`delivered`](Self::delivered), the
+    ///   deltas the producer took, which stop at the cancel or the leaving exactly as the
+    ///   reference's loop stops writing.
+    ///
+    /// The Rust counters keep the first two APART: the read (the server's own
+    /// `read = prompt - reused`, `serve/service.py` 1280) goes to the prompt counter,
+    /// the hits - CAPPED at the seen count, `rust_differs`, for the reason the site
+    /// comment at [`Self::note_ending`]'s `note_figures` call gives - to the cache-hit
+    /// counter, so `read + hits == seen` - Python's exposed `basalt_prompt_tokens_total`
+    /// is the two summed (`serve/service.py` 2304-2305, `serve/prometheus.py` 189-195).
+    /// The `ending` flag is what makes
+    /// "exactly once" hold where the endings overlap: a death landing on a core whose
+    /// request already ended adds nothing. The same guard drops the live REQUEST count by
+    /// one - the count follows requests, not cores, so a request that moves to another core
+    /// between passes is still one, and a drained core with no request is not running.
+    pub(super) fn note_ending(&mut self, sink_n: Option<u32>) {
+        if self.ending {
+            return;
+        }
+        self.ending = true;
+        // TM9 (Python's `if self.proc is proc`, `basalt @ 0db0a4faa serve/engine/process.py`
+        // 525): the counters belong to the LIVE process. `metrics_for` answers THIS
+        // generation's aggregator only while that process is still the live one; a respawn
+        // swaps in a fresh aggregator, so an ending landing after it has no aggregator for
+        // its generation and adds nothing to the new process's figures - it cannot reach
+        // them. The `ending` flag is already set above: this request's ending is spent,
+        // whoever's aggregator it lands on.
+        let Some(metrics) = self.tm9.metrics_for(self.generation) else {
+            return;
+        };
+        // Python's replacement (S2291-2292): the ending reads the last DONE with
+        // `reused` REPLACED by `reused0` - the first pass's value - so a multi-pass
+        // request's figures are the reference's for the same script.
+        let last = self.passes.effective_last(self.last_done.as_ref());
+        let seen = prompt_tokens_seen(self.ending_prompt_len(), last.as_ref());
+        let reused = u32::try_from(last.as_ref().and_then(|last| last.reused).unwrap_or(0).max(0)).unwrap_or(u32::MAX);
+        let generated = sink_n.unwrap_or(self.delivered);
+        // The hits never exceed `seen`, and `rust_differs` says why the cap is needed at
+        // all (TM9 round 6, L9). Python's own `reused` total is UNCAPPED
+        // (`("reused", last.get("reused") or 0)`, `basalt @ 0db0a4faa serve/service.py`
+        // 2305): it never over-reports only because the reference clamps the booked
+        // `reused0` by the REQUEST's `len(ids)` (2138-2140) - while Rust's tally clamps it
+        // by the FIRST DONE's own `prompt_tokens` (see `PassTally::note`), a number the
+        // engine writes. An engine that reports more `reused` than the prompt it read (the
+        // `over_reuse_engine.sh` stub: 50 hits on a 3-token prompt, `prompt_tokens` 60)
+        // therefore hands Rust a raw `reused` above `seen`, where Python's is the prompt.
+        // Capping the hits at `seen` is what keeps the documented reconstruction rule true
+        // - `read + hits == seen ==` Python's `totals["prompt"]` (`Metrics`:
+        // `prompt_tokens_total` + `prefix_cache_hit_tokens_total` is the reference's prompt
+        // total, `serve/service.py` 2304-2305, `serve/prometheus.py` 189-195) - and keeps
+        // `read` from saturating at 0 next to hits the request never had. The golden
+        // `ending_over_reuse_capped` and `basalt_tm9_hits_are_capped_at_the_prompt_seen`
+        // pin both sides of it.
+        metrics.note_figures(
+            u64::from(seen.saturating_sub(reused)),
+            u64::from(reused.min(seen)),
+            u64::from(generated),
+        );
+        // TM9: the live REQUEST count goes down here - exactly once per request, at its
+        // ending - so the count follows requests, not cores (a moved request is still one,
+        // a drained core with no request is not running). The `ending` guard above is what
+        // makes an end without a start impossible.
+        metrics.request_ended();
+    }
+
+    /// The prompt length the ending's `seen` counts from: the request's own ids (the engine
+    /// read them); for a text prompt the engine tokenizes, the engine's own count from the
+    /// DONEs it sent - 0 before any, a documented divergence (the request side never learns
+    /// the encoded length of a text prompt without a DONE, where Python's `len(ids)` is the
+    /// service's own encoding); `Messages` never reaches a core (`session_map.rs` 95).
+    fn ending_prompt_len(&self) -> u32 {
+        match &self.request.input {
+            Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            Prompt::Text(_) => self.passes.usage_at(0).prompt_tokens,
+            Prompt::Messages(_) => 0,
+        }
     }
 
     /// The finish the reply reports (`LE1b` r1d F2, stop table S7/S8/B7/B8): a cancel raised
@@ -184,6 +302,26 @@ impl RequestSide {
         } else {
             sink
         }
+    }
+}
+
+/// The backstop (TM9 round 3 item 6): every start has an end. A request side dropped while
+/// its ending is unrecorded would leak the request's figures and its place in the live
+/// count - the `debug_assert` fails the tests (and every debug build) at the offending
+/// drop; a release build pays nothing. The test
+/// `a_request_side_dropped_without_its_ending_fails_the_backstop` (below) IS the drop that
+/// skips the ending.
+impl Drop for RequestSide {
+    fn drop(&mut self) {
+        // Silent while the thread is already unwinding: a second panic inside a
+        // destructor aborts the process (SIGABRT) and would mask the first failure -
+        // the P20 plant run showed exactly that (the admission test asserted first,
+        // then this assert, then the abort). The backstop is for the clean run: a
+        // live request dropped without its ending recorded fails the test right there.
+        debug_assert!(
+            self.ending || std::thread::panicking(),
+            "a live request was dropped without its ending recorded"
+        );
     }
 }
 
@@ -261,10 +399,33 @@ impl PassTally {
         }
     }
 
-    /// Whether `reused0` replaces the last DONE's figures (S2291 `if reused0 is not None and
-    /// last.get("reused") is not None`).
+    /// Whether `reused0` replaces the figures of the LAST NOTED pass - the Done event's own
+    /// `cached`/`prompt_ms` (S2291-2294): both callers run only where that pass's DONE ended
+    /// the request, so there it IS the final line. The ENDING's replacement reads the final
+    /// line's own `reused` instead ([`effective_last`](Self::effective_last)).
     fn replaced(&self) -> bool {
         self.reused0.is_some() && self.last_reused.is_some()
+    }
+
+    /// The `last` the ENDING's figures read (the restart note's item 7;
+    /// `basalt @ 0db0a4faa serve/service.py` 2291-2292): the request's last DONE as
+    /// the engine wrote it, with `reused` REPLACED by `reused0` - the first pass's
+    /// value, clamped by the prompt's length (S2138-2140) - when the replacement
+    /// holds: S2291's guard reads THIS line's own `reused`, not the last noted pass's,
+    /// because the final DONE of an error ending never reaches `note` (the engine-error
+    /// arm of `session_run_passes`) and the tally's `last_reused` would be stale.
+    /// `prompt_tokens_seen`' cancel clamp and the totals' `reused` both read
+    /// the replaced figure, so a multi-pass request's prompt figure is the
+    /// reference's for the same script. `prompt_ms`' replacement (S2293-2294)
+    /// touches no figure the counters read, so it is not ported here.
+    pub(super) fn effective_last(&self, last: Option<&crate::basalt::wire::Last>) -> Option<crate::basalt::wire::Last> {
+        let mut last = last.cloned()?;
+        if self.reused0.is_some() && last.reused.is_some() {
+            if let Some(reused0) = self.reused0 {
+                last.reused = Some(i64::from(reused0));
+            }
+        }
+        Some(last)
     }
 
     /// The one `Usage` the reply's `Done` reports, with the sink's reasoning count (IR-2).
@@ -332,10 +493,12 @@ pub(super) fn prompt_len(req: &RequestSide) -> Option<u32> {
     req.counted_n.or_else(|| ending_prompt_len(&req.request))
 }
 
-/// The two events a request owes exactly once, however many passes it runs (TG1b-2). Neither
-/// is ever reset at a pass boundary: they move whole to the next pass's core.
+/// What happens exactly once per request, however many passes it runs (TG1b-2): the two events
+/// it owes and its first token. None is ever reset at a pass boundary: they move whole to the
+/// next pass's core. (Grouped apart from `RequestSide`, whose bools would pass clippy's
+/// `struct_excessive_bools` with them.)
 #[derive(Debug, Default)]
-pub(super) struct Sent {
+pub(super) struct RequestOnce {
     /// Whether this request's `Counted` went out (`act`'s Counted arm): ONCE per REQUEST, so a
     /// second pass's `PT` never sends another - the producer's own refusal is not what holds it
     /// (Python's `tokens_known(prompt)`, `basalt @ 0db0a4faa serve/service.py` 1630).
@@ -343,6 +506,12 @@ pub(super) struct Sent {
     /// Whether a Delta that carried a token went out: the FIRST non-empty Delta takes the
     /// request's `prompt_ms` and `reused` (Python's `_note`, `serve/service.py` 1637-1645).
     pub(super) first_sent: bool,
+    /// Whether this request got its first token, empty Delta or not: Python calls `_note` for
+    /// EVERY token (`basalt @ 0db0a4faa serve/service.py` 2022, 2234) and `_note` freezes
+    /// `first_token`, `prompt_ms` and `reused` at the first one (1637-1645), even while a
+    /// buffering shaper holds the text back. From here on the read figures stop moving; the
+    /// first token-carrying Delta still carries them.
+    pub(super) token_seen: bool,
 }
 
 /// An engine figure as the trait's count (TG1b-2): never negative, never over `u32::MAX`.
@@ -367,8 +536,10 @@ pub(super) fn round_ms(ms: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::PassTally;
-    use crate::generate::{Timings, Usage};
+    use super::{Bound, PassTally, RequestSide};
+    use crate::basalt::backend::session_task::ByteSink;
+    use crate::basalt::metrics_agg::new_cell;
+    use crate::generate::{channel, GenRequest, Timings, Usage};
 
     fn usage(prompt: u32, completion: u32, cached: u32) -> Usage {
         Usage {
@@ -487,5 +658,82 @@ mod tests {
         );
         assert_eq!(none.usage_at(0), usage(3, 8, 0), "nothing was ever reported");
         assert_eq!(none.timings().prompt_ms, 0.0);
+    }
+
+    /// Round 3 item 7 (basalt @ 0db0a4faa serve/service.py 2291): the ending's replacement
+    /// reads the FINAL DONE's own `reused` - an error DONE that never reached `note` (the
+    /// engine-error arm of `session_run_passes`) leaves the tally's `last_reused` at the
+    /// previous pass's value, and the final line here carries no `reused` field at all, so
+    /// nothing is replaced and the totals book 0 (S2305 `last.get("reused") or 0`).
+    #[test]
+    fn the_replacement_reads_the_final_dones_own_reused() {
+        let mut tally = PassTally::default();
+        // The first pass ended with a DONE reporting `reused=2`: the tally's `reused0`.
+        tally.note(
+            &usage(10, 2, 0),
+            &Timings {
+                prompt_ms: 5.0,
+                generate_ms: 20.0,
+            },
+            Some(2),
+            Some(5.0),
+        );
+        // The final DONE says `error` and carries no `reused` field (the line stops before
+        // process.py 756's nine): the engine-error arm notes no pass with it.
+        let final_done = crate::basalt::wire::Last {
+            finish: Some("error".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            tally.effective_last(Some(&final_done)).and_then(|last| last.reused),
+            None,
+            "S2291 checks the FINAL DONE's own `reused`: a field the final line never carried is not replaced in"
+        );
+        // The multi-pass replacement still holds when the final line carries its own.
+        let with_reused = crate::basalt::wire::Last {
+            finish: Some("cancel".to_string()),
+            reused: Some(7),
+            ..Default::default()
+        };
+        assert_eq!(
+            tally.effective_last(Some(&with_reused)).and_then(|last| last.reused),
+            Some(2),
+            "the first pass's `reused0` replaces the final line's own when it carries one"
+        );
+    }
+
+    /// Round 3 item 6's backstop: `RequestSide`'s `Drop` fails a debug build when a request
+    /// side is dropped while its ending is unrecorded - every start has an end. This test IS
+    /// the drop that skips the ending: the backstop's own proof that it bites. Remove the
+    /// `Drop` impl and this test fails without panicking (the `#[should_panic]` unmet).
+    #[should_panic(expected = "a live request was dropped without its ending recorded")]
+    #[test]
+    fn a_request_side_dropped_without_its_ending_fails_the_backstop() {
+        let (_stream, producer) = channel();
+        let req = RequestSide {
+            sink: Box::new(ByteSink::new()),
+            producer,
+            stop_delivered: 0,
+            bound: Bound::Over,
+            stalled: false,
+            sink_stop: false,
+            request: GenRequest::text(String::new(), 5),
+            passes: PassTally::default(),
+            tm9: new_cell(),
+            generation: 0,
+            delivered: 0,
+            last_done: None,
+            ending: false,
+            next: None,
+            sent: super::RequestOnce::default(),
+            counted_n: None,
+            read_ms: None,
+            reused_raw: None,
+            prefill_done: None,
+            pass_tokens: 0,
+            win_done: (0, 0),
+            win_run: (0, 0),
+        };
+        drop(req);
     }
 }

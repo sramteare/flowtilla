@@ -16,7 +16,8 @@ use crate::generate::Delta;
 use super::owner_send;
 use super::session_map::{claimed, pass_spec_of, spec_of};
 use super::session_run::{Bound, Channel, Event, Live, RequestSide, Task};
-use super::session_run_live::{carries_a_token, prompt_len, round_ms, whole, PassTally, Sent};
+use super::session_run_ctl::depth_of;
+use super::session_run_live::{carries_a_token, prompt_len, round_ms, whole, PassTally, RequestOnce};
 use super::session_task::SessionRequest;
 
 impl Task {
@@ -124,6 +125,18 @@ impl Task {
             Some(words) => match pass_spec_of(&request, &words) {
                 Ok(spec) => spec,
                 Err(error) => {
+                    // TM9: the not-sent figures belong to THIS arm and not to the `spec_of`
+                    // arm above: a refusal from the sink's first-pass words is after the
+                    // turn - Python had set `busy` (`basalt @ 0db0a4faa serve/service.py`
+                    // 1852) and passed `ensure_loaded` (1868-1884) - so its `finally`
+                    // (2282-2309) adds them: the whole prompt (`last = {}`, no DONE),
+                    // nothing written. (`spec_of` refuses a message list before the turn:
+                    // no figures there. Today this arm is the safety net - `pass_spec_of`
+                    // refuses only a message list, which `spec_of` refuses first - so the
+                    // figures are unreachable, and a message list's own prompt length is 0
+                    // (no ids); no test can tell this arm's refusal from `spec_of`'s.)
+                    // Unreachable today: spec_of (line ~106) refuses the same Prompt::Messages input first, and words.prompt is forced None (~119-122); kept as a safety net (TM9 round 6 report, item 1c).
+                    self.note_not_sent(&request);
                     producer.error(error);
                     producer.end();
                     return;
@@ -167,18 +180,30 @@ impl Task {
                     sink_stop: false,
                     request,
                     passes: PassTally::default(),
+                    tm9: self.tm9.clone(),
+                    generation: self.generation,
+                    delivered: 0,
+                    last_done: None,
+                    ending: false,
                     next: None,
-                    sent: Sent::default(),
+                    sent: RequestOnce::default(),
                     counted_n: None,
                     read_ms: None,
                     reused_raw: None,
                     prefill_done: None,
                     pass_tokens: 0,
-                    token_seen: false,
                     win_done: (0, 0),
                     win_run: (0, 0),
                 }),
             });
+        }
+        // TM9: the request runs from here - the live count `metrics()` reads. Python's
+        // `if self.proc is proc` (process.py 525): the counters belong to the LIVE
+        // process - a request this task takes after a respawn swapped in a fresh aggregator
+        // is not the new process's to count, and its ending is guarded the same way
+        // (`metrics_for` answers no aggregator for a stale generation).
+        if let Some(metrics) = self.tm9.metrics_for(self.generation) {
+            metrics.request_started();
         }
         self.act(id, start).await;
     }
@@ -234,6 +259,22 @@ impl Task {
             // passes, starts the next one here (`LE1b` r1b, `session_run_passes`).
             self.end_pass_or_drop(id).await;
         }
+        // TM9: the board's waiting figures ride the counters' cell - the read-time active
+        // count (Python's `slots.active`, `basalt @ 0db0a4faa serve/service.py`
+        // 1078-1087) subtracts the board's `queue_depth()` (process.py 1941-1944) from the
+        // started count, so a request still waiting for a slot or KV room - placed before
+        // its `board.admission.arrive()` (batch_end.rs) - is not counted as processing.
+        // Every board change happens inside a core's step (the one `core.step` caller), so
+        // the mirror is exact between steps, where `metrics()` reads. Only the LIVE
+        // process's board mirrors onto its counters: a respawn swapped in a fresh aggregator,
+        // so a stale task's board state must not land on the new process's (`metrics_for`
+        // answers no aggregator for a stale generation).
+        if let Some(metrics) = self.tm9.metrics_for(self.generation) {
+            metrics.note_queue(
+                depth_of(self.board.queue_depth()),
+                u32::try_from(self.board.batch).unwrap_or(u32::MAX),
+            );
+        }
     }
 
     /// Everything the world owes the cores for one batch of [`Output`]s.
@@ -269,7 +310,7 @@ impl Task {
                         // 2543-2546's `n - n_pass0`), raised here where the delivery happens.
                         req.pass_tokens = req.pass_tokens.saturating_add(1);
                         // The request's first token freezes its read figures (TG1b-2 M2).
-                        req.token_seen = true;
+                        req.sent.token_seen = true;
                         req.win_run = (whole(windows.0), whole(windows.1));
                         // The FIRST Delta that carries a token takes the request's read figures
                         // (Python's `_note`, `basalt @ 0db0a4faa serve/service.py` 1637-1645);
@@ -289,7 +330,12 @@ impl Task {
                         // A full channel is the too-slow request: `Producer::delta` raises the
                         // cancel itself, the stop watch hands it to the core as `Input::Cancel`,
                         // and the request ends on the engine's own `DONE` behind the STOP.
-                        req.producer.delta(&delta).ok();
+                        // TM9: the deltas the producer took are the request's written count -
+                        // Python's `n` in the `finally` (service.py 2306) - and a delta the
+                        // producer refuses (cancelled, left, too slow) was never written.
+                        req.delivered = req
+                            .delivered
+                            .saturating_add(u32::from(req.producer.delta(&delta).is_ok()));
                         // A sink stop is NOT a client cancel: raising the producer's cancel bit
                         // here would make `Producer::delta` (generate.rs 820) refuse the tail the
                         // `finish` releases at the end. The task remembers the stop and
@@ -342,7 +388,7 @@ impl Task {
                                 // serve/service.py` 1637-1642). The slot row's progress above
                                 // is not `_note`'s and keeps moving.
                                 if let Some(ms) = ms {
-                                    if !req.token_seen {
+                                    if !req.sent.token_seen {
                                         req.read_ms = Some(ms);
                                     }
                                 }
@@ -358,7 +404,7 @@ impl Task {
                                 // UNCAPPED here: the cap is the prompt's own length, which the
                                 // count may not have arrived by yet. The first Delta that
                                 // carries a token applies it (`serve/service.py` 1644-1645).
-                                if !req.token_seen {
+                                if !req.sent.token_seen {
                                     req.reused_raw = Some(whole(n));
                                 }
                             }
@@ -429,6 +475,9 @@ impl Task {
             return;
         }
         self.cores[id] = None;
+        // TM9: no count change here - the live count follows REQUESTS, not cores. A
+        // request's ending decrements it once (`note_ending`); a core is dropped after
+        // its request ended, or while the request moves on to another core.
         self.release_claims(id);
     }
 

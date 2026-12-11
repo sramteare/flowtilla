@@ -390,8 +390,20 @@ pub struct SlotTable {
 /// `None` where the engine reports none.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Metrics {
-    /// The prompt tokens read since the engine came up, cache hits excluded.
+    /// The prompt tokens READ since the engine came up, cache hits excluded: each
+    /// request's ending adds `prompt_tokens_seen(len(ids), last) - last.reused`, the
+    /// server's own `read = prompt - reused` quantity (`basalt @ 0db0a4faa
+    /// serve/service.py` 1280 - the prefill-rate record's figure, not the exposed
+    /// total). Python's exposed `basalt_prompt_tokens_total` includes the cache hits: it
+    /// is this plus [`Self::prefix_cache_hit_tokens_total`].
     pub prompt_tokens_total: u64,
+    /// The prompt tokens served from the engine's prefix cache since it came up, when
+    /// the engine reports them. Python's `basalt_prompt_tokens_total` =
+    /// `prompt_tokens_total` + this (`basalt @ 0db0a4faa serve/service.py` 2304-2305,
+    /// 2650-2655; `serve/prometheus.py` 189-195 exports this as
+    /// `basalt_prefix_cache_hit_tokens_total`). `None` for an engine that reports no
+    /// cache hits.
+    pub prefix_cache_hit_tokens_total: Option<u64>,
     /// The reply tokens generated since the engine came up.
     pub generated_tokens_total: u64,
     /// The requests running inside it.
@@ -602,6 +614,15 @@ pub trait Backend: Send + Sync + 'static {
     /// [`EngineError::Unsupported`].
     fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
         std::future::ready(Err(EngineError::Unsupported("metrics")))
+    }
+
+    /// The engine's last `INFO` words as Python's `ProcessEngine.info` dict
+    /// (basalt @ 0db0a4faa serve/engine/process.py 110-121, 381, 523-526): keys in
+    /// arrival order, integers as integers, everything else as the engine sent it.
+    /// Frozen-interface change approved by the integrator (lane F, TM9). The generic
+    /// adapter keeps this default.
+    fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("engine_info")))
     }
 
     /// The text as token ids, for an engine that tokenizes on its own.

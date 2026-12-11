@@ -196,6 +196,8 @@ pub fn metrics_from_prometheus(text: &str) -> Metrics {
         generated_tokens_total: uint_of(sum_field(&samples, &GENERATED_TOKENS), u64::MAX),
         requests_processing: uint_of(requests_field(&samples, &REQUESTS_PROCESSING), u32::MAX),
         kv_used_frac: max_field(&samples, &KV_USED_FRAC),
+        // The engines' hit counters are not mapped to the hits field yet.
+        prefix_cache_hit_tokens_total: None,
     }
 }
 
