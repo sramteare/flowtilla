@@ -182,22 +182,42 @@ fn named(pids: &[u32]) -> String {
     names.join(", ")
 }
 
+/// Reap every child of ours that has ended (`waitpid(-1, WNOHANG)`, rustix's
+/// `wait`: its `waitpid(None)` is pid 0, our own process group only, and an
+/// engine that leads its own group would stay a zombie). Answers `true` only
+/// when the kernel says we have no child at all (`ECHILD`): the authority on
+/// an empty tree. Any live descendant has an ancestor that is our child -
+/// alive, a zombie, or itself, reparented to us as the subreaper - so a
+/// descendant a `/proc` snapshot could not link (its parent reaped mid-read
+/// while its stat still named the old parent) still keeps this `false`
+/// (ds-tg1d-r8 MEDIUM 2). Any other error answers `false` too.
+fn reap_ended() -> bool {
+    loop {
+        match wait(WaitOptions::NOHANG) {
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(err) => return err == rustix::io::Errno::CHILD,
+        }
+    }
+}
+
 /// End this process's whole tree within `bound`: each pass SIGKILLs our
 /// DIRECT children only - unreaped children of ours, whose pids cannot be
 /// reused before we reap them - then reaps every child that ended
-/// (`waitpid(-1, WNOHANG)`, rustix's `wait`: its `waitpid(None)` is pid 0, our
-/// own process group only, and an engine that leads its own group would stay
-/// a zombie). A killed child's own children reparent to us (we are a
-/// subreaper), so the next pass reaches them. Passes repeat until no
-/// descendant is left or `bound` passes; then every descendant still left -
-/// all of them in our own tree, from the last snapshot - is SIGKILLed once
-/// more before the error names them, so a failed reap leaks nothing it can
-/// still reach.
+/// ([`reap_ended`]). A killed child's own children reparent to us (we are a
+/// subreaper), so the next pass reaches them, and a descendant forked after a
+/// pass's snapshot is reached the same way on a later one: the passes loop
+/// until the deadline. Nothing is ever signalled by a number read from an
+/// earlier snapshot (ds-tg1d-r8 MEDIUM 1): a grandchild's pid can be reaped by
+/// its own parent and recycled in between. The tree counts as empty only when
+/// a snapshot links no descendant AND the kernel says we have no child
+/// (`ECHILD`), confirmed by one more reap pass and snapshot.
 ///
 /// # Errors
 ///
 /// The descendants still left when `bound` passed, named with their comm and
-/// parent, or the `/proc` read that failed.
+/// parent (or that the kernel still lists a child of ours no snapshot links),
+/// or the `/proc` read that failed.
 pub fn reap_tree(bound: Duration) -> Result<(), String> {
     require_process_per_test();
     let me = own_pid();
@@ -212,19 +232,23 @@ pub fn reap_tree(bound: Duration) -> Result<(), String> {
                 let _ = kill_process(pid, Signal::KILL);
             }
         }
-        while let Ok(Some(_)) = wait(WaitOptions::NOHANG) {}
+        let no_children = reap_ended();
         let parent_of = parents().map_err(|err| format!("reap_tree cannot list /proc: {err}"))?;
         let left = tree_in(&parent_of, me);
-        if left.is_empty() {
-            return Ok(());
+        if left.is_empty() && no_children {
+            // The confirmation pass: reap once more and read once more.
+            let still_none = reap_ended();
+            let parent_of = parents().map_err(|err| format!("reap_tree cannot list /proc: {err}"))?;
+            if still_none && tree_in(&parent_of, me).is_empty() {
+                return Ok(());
+            }
         }
         if Instant::now() >= deadline {
-            let names = named(&left);
-            for &pid in &left {
-                if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
-                    let _ = kill_process(pid, Signal::KILL);
-                }
-            }
+            let names = if left.is_empty() {
+                "the kernel still lists a child of ours that no /proc snapshot links".to_string()
+            } else {
+                named(&left)
+            };
             return Err(format!(
                 "descendants outlived the {} ms reap: {names}",
                 bound.as_millis()
