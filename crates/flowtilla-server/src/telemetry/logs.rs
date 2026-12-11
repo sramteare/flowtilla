@@ -279,9 +279,9 @@ impl LogRing {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// Commands waiting in the ring task's channel, sent but not yet taken:
-    /// the channel's capacity less its free permits. For tests that must
-    /// order a send before an event.
+    /// Test hook, not API: the commands waiting in the ring task's channel, sent but not yet taken (the channel's capacity less its free permits).
+    /// For tests that must order a send before an event.
+    #[doc(hidden)]
     #[must_use]
     pub fn queued_commands(&self) -> usize {
         self.cmd.max_capacity() - self.cmd.capacity()
