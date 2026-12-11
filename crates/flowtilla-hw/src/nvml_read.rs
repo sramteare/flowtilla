@@ -65,14 +65,17 @@ pub(crate) fn read_card(device: &nvml_wrapper::Device<'_>) -> crate::card_stats:
 /// names no type of the `nvml` module (plain text on purpose: naming it here
 /// would make `nvml` and `nvml_read` reference each other). The build of the
 /// first call opens each listed index with `device_by_index` and keeps every
-/// card that opened - with the card's NVML UUID as its identity where `uuid`
-/// reads one, and with no identity where the UUID read fails (a vGPU, a MIG
-/// instance, a restricted container), as Basalt keeps every handle that
-/// passed `g.ok()` (telemetry.py 80-83, 92-93, 279); only a card whose handle
-/// will not open is dropped. Every sample then looks each kept card up again
-/// by its identity with `device_by_uuid` where it has one - so a device NVML
-/// renumbered after a GPU was lost cannot take a dead card's place - and by
-/// its index with `device_by_index` where it has none. The kept pairs live in
+/// card that opened - as Basalt keeps every handle that passed `g.ok()`
+/// (telemetry.py 80-83, 92-93, 279); only a card whose handle will not open is
+/// dropped - with its [`crate::card_stats::CardId`]: the card's NVML UUID
+/// where `uuid` reads one, else its PCI bus id where `pci_info` answers (a
+/// vGPU, a MIG instance, a restricted container fail the UUID read while the
+/// bus id still reads), else its index where neither does. Every sample then
+/// looks each kept card up again by that identity: `device_by_uuid` for a
+/// UUID, `device_by_pci_bus_id` for a bus id - so a device NVML renumbered
+/// after a GPU was lost cannot take a dead card's place - and, for the one
+/// card with neither identity, `device_by_index`, the lookup that can name
+/// another card after a renumbering. The kept pairs live in
 /// the [`crate::card_stats::KeptCards`], as Basalt keeps `self.gpus` from
 /// `Telemetry.__init__` and samples only it (telemetry.py 279, 324-331): a
 /// kept card that cannot be read now keeps its index with every figure `None`.
@@ -91,13 +94,20 @@ pub fn read_nvml(
     kept: &crate::card_stats::KeptCards,
     indices: &[u32],
 ) -> Vec<crate::card_stats::CardStats> {
+    use crate::card_stats::CardId;
     kept.sample(
         indices,
-        |index| lib.device_by_index(index).ok().map(|device| device.uuid().ok()),
-        |index, uuid| {
-            match uuid {
-                Some(uuid) => lib.device_by_uuid(uuid).ok(),
-                None => lib.device_by_index(index).ok(),
+        |index| {
+            lib.device_by_index(index).ok().map(|device| match device.uuid() {
+                Ok(uuid) => CardId::Uuid(uuid),
+                Err(_) => device.pci_info().map_or(CardId::Index, |pci| CardId::Bus(pci.bus_id)),
+            })
+        },
+        |index, id| {
+            match id {
+                CardId::Uuid(uuid) => lib.device_by_uuid(uuid.as_str()).ok(),
+                CardId::Bus(bus) => lib.device_by_pci_bus_id(bus.as_str()).ok(),
+                CardId::Index => lib.device_by_index(index).ok(),
             }
             .map(|device| read_card(&device))
         },
