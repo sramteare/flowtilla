@@ -175,6 +175,10 @@ The case file's `expected`:
                      (router.py 793-817, no slots, no model_queue).
   metrics_slots      the same with `include_slots=True` (the `slots` rows from `slot_table`).
   metrics_queue      the same with `model_queue=True` (only this model's held turns).
+  metrics_text       {"<model>": the JSON route's body for that model, Python's own
+                     json.dumps(metrics[model], ensure_ascii=False) - basalt @ 0db0a4faa
+                     `serve/handler.py` 434-439, called at 542 - with its ", " and ": "
+                     separators, its float spelling and NaN/Infinity as bare tokens}.
   prometheus         {"all": render_prometheus([(Router.metrics(r, s, model_queue=True),
                      Router.prom_snapshot(r, s)) for s in services]), "<model>": the same for
                      that one service} - exactly the /metrics branch of basalt @ 0db0a4faa
@@ -773,12 +777,14 @@ def run_case(inp):
     Pure: the input is never mutated (the stubs copy what they take) and time.time is patched
     inside to the case's `now`.
     """
-    expected = {"metrics": {}, "metrics_slots": {}, "metrics_queue": {}, "prometheus": {}}
+    expected = {"metrics": {}, "metrics_slots": {}, "metrics_queue": {}, "prometheus": {},
+                "metrics_text": {}}
     with mock.patch("serve.service.time.time", return_value=inp["now"]), \
             mock.patch("serve.router.time.time", return_value=inp["now"]):
         for s_inp in inp["services"]:
             model = s_inp["model"]
             expected["metrics"][model] = _router_call(inp, model, {})
+            expected["metrics_text"][model] = json.dumps(expected["metrics"][model], ensure_ascii=False)
             expected["metrics_slots"][model] = _router_call(inp, model, {"include_slots": True})
             expected["metrics_queue"][model] = _router_call(inp, model, {"model_queue": True})
         expected["prometheus"]["all"] = _render_entries(inp, None)

@@ -267,53 +267,42 @@ fn check_nonfinite(
     }
 }
 
-/// Check c: the rendered text carries every float the case records for
-/// this family and model as Python's token - at least as many `NaN` tokens
-/// as the case has NaNs, as many `-Infinity` as it has negative infinities
-/// (counted before `Infinity`, whose own count skips the `-`-prefixed
-/// occurrences), and as many bare `Infinity` as it has infinities.
-fn check_tokens(failures: &mut Vec<String>, stem: &str, family: &str, model: &str, text: &str, want: &[(String, f64)]) {
-    let mut nan_want = 0usize;
-    let mut infinity_want = 0usize;
-    let mut negative_infinity_want = 0usize;
-    for (_, value) in want {
-        if value.is_nan() {
-            nan_want += 1;
-        } else if value.is_infinite() {
-            if value.to_bits() == f64::INFINITY.to_bits() {
-                infinity_want += 1;
-            } else {
-                negative_infinity_want += 1;
-            }
-        }
-    }
-    let nan_got = text.matches("NaN").count();
-    if nan_got < nan_want {
+/// Check c: `to_text()` is the JSON route's body byte for byte: the case's
+/// `expected.metrics_text` for this model, which is Python's own
+/// `json.dumps(dict, ensure_ascii=False)` (basalt @ 0db0a4faa
+/// `serve/handler.py` 434-439, called at 542) - its `", "` and `": "`
+/// separators, its float spelling (`1e-05`, `1e+16`) and the bare `NaN`,
+/// `Infinity` and `-Infinity` tokens at their fields. Only the default
+/// family has a text: the route serves no other family as JSON.
+fn check_text(failures: &mut Vec<String>, stem: &str, model: &str, case: &Value, text: &str) {
+    let Some(want) = case["expected"]["metrics_text"][model].as_str() else {
+        failures.push(format!("{stem}: expected.metrics_text has no string for {model:?}"));
+        return;
+    };
+    if text != want {
+        let at = want
+            .char_indices()
+            .zip(text.chars())
+            .find(|((_, w), g)| w != g)
+            .map_or(want.len().min(text.len()), |((i, _), _)| i);
+        let around = |s: &str| {
+            s.get(at.saturating_sub(40)..(at + 40).min(s.len()))
+                .unwrap_or("")
+                .to_string()
+        };
         failures.push(format!(
-            "{stem}: {family}/{model}: to_text() carries {nan_got} NaN tokens, the case's floats list has {nan_want}"
-        ));
-    }
-    let negative_infinity_got = text.matches("-Infinity").count();
-    if negative_infinity_got < negative_infinity_want {
-        failures.push(format!(
-            "{stem}: {family}/{model}: to_text() carries {negative_infinity_got} -Infinity tokens, the case's floats list has {negative_infinity_want}"
-        ));
-    }
-    let infinity_got = text
-        .match_indices("Infinity")
-        .filter(|(index, _)| !text[..*index].ends_with('-'))
-        .count();
-    if infinity_got < infinity_want {
-        failures.push(format!(
-            "{stem}: {family}/{model}: to_text() carries {infinity_got} Infinity tokens, the case's floats list has {infinity_want}"
+            "{stem}: metrics/{model}: to_text() differs from the route's Python body at byte {at}: expected ...{}..., got ...{}...",
+            around(want),
+            around(text)
         ));
     }
 }
 
 /// One model's three checks against its case: the assembled JSON equals
 /// the expected dict byte for byte (key order, `null` and `-0.0`
-/// included), the `nonfinite` list equals the case's floats for it, and
-/// `to_text()` carries every one of those floats as Python's token.
+/// included), the `nonfinite` list equals the case's floats for it, and,
+/// for the default family the route serves, `to_text()` equals Python's
+/// body byte for byte.
 fn check_model(
     failures: &mut Vec<String>,
     stem: &str,
@@ -330,13 +319,22 @@ fn check_model(
             .unwrap_or_else(|| format!("expected {expected_json}, got {got_json}"));
         failures.push(format!("{stem}: {family}/{model}: {difference}"));
     }
-    let prefix = format!("/{family}/{model}");
+    // RFC 6901: a model name's `~` and `/` are escaped as `~0` and `~1`, and
+    // the prefix must end at a segment boundary (the next character is `/`).
+    let prefix = format!("/{family}/{}", model.replace('~', "~0").replace('/', "~1"));
     let want: Vec<(String, f64)> = floats_of(case, "floats", stem)
         .into_iter()
-        .filter_map(|(pointer, value)| pointer.strip_prefix(&prefix).map(|rest| (rest.to_string(), value)))
+        .filter_map(|(pointer, value)| {
+            pointer
+                .strip_prefix(&prefix)
+                .filter(|rest| rest.starts_with('/'))
+                .map(|rest| (rest.to_string(), value))
+        })
         .collect();
     check_nonfinite(failures, stem, family, model, got, &want);
-    check_tokens(failures, stem, family, model, &got.to_text(), &want);
+    if family == "metrics" {
+        check_text(failures, stem, model, case, &got.to_text());
+    }
 }
 
 /// One family's whole-corpus check: `assemble_metrics` under `query` must
@@ -556,13 +554,44 @@ fn an_unknown_model_is_an_error() {
     let input_floats = floats_of(&case, "input_floats", stem);
     let mut failures: Vec<String> = Vec::new();
     match MetricsInput::from_json(input_value, &input_floats) {
-        Ok(input) => match assemble_metrics(&input, "no-such-model", MetricsQuery::default()) {
-            Err(MetricsError::UnknownModel(_)) => {}
-            Err(e) => failures.push(format!(
-                "{stem}: unknown model: got Err({e:?}), expected Err(UnknownModel)"
-            )),
-            Ok(_) => failures.push(format!("{stem}: unknown model: got Ok, expected Err(UnknownModel)")),
-        },
+        Ok(input) => {
+            for (what, query) in [
+                ("default", MetricsQuery::default()),
+                (
+                    "include_slots",
+                    MetricsQuery {
+                        include_slots: true,
+                        model_queue: false,
+                    },
+                ),
+                (
+                    "model_queue",
+                    MetricsQuery {
+                        include_slots: false,
+                        model_queue: true,
+                    },
+                ),
+            ] {
+                match assemble_metrics(&input, "no-such-model", query) {
+                    Err(MetricsError::UnknownModel(_)) => {}
+                    Err(e) => failures.push(format!(
+                        "{stem}: unknown model ({what}): got Err({e:?}), expected Err(UnknownModel)"
+                    )),
+                    Ok(_) => failures.push(format!(
+                        "{stem}: unknown model ({what}): got Ok, expected Err(UnknownModel)"
+                    )),
+                }
+            }
+            match render_metrics_prometheus(&input, Some("no-such-model")) {
+                Err(MetricsError::UnknownModel(_)) => {}
+                Err(e) => failures.push(format!(
+                    "{stem}: unknown model (prometheus): got Err({e:?}), expected Err(UnknownModel)"
+                )),
+                Ok(_) => failures.push(format!(
+                    "{stem}: unknown model (prometheus): got Ok, expected Err(UnknownModel)"
+                )),
+            }
+        }
         Err(e) => failures.push(format!("{stem}: MetricsInput::from_json: {e}")),
     }
     assert!(
