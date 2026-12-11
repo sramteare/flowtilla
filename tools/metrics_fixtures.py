@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 65 case files plus `accept.json` into
+tool writes 79 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 65 cases (NN in this order; each changes only what it is about from `base()`):
+The 79 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -389,6 +389,32 @@ The 65 cases (NN in this order; each changes only what it is about from `base()`
   66 started-zero-and-bool-total
                            started 0 gives no elapsed_s; spill_total True is an int, so
                            expert_total is True; injected shapes
+  67 pool-lead-generating-over-reading
+                           a generating replica leads a reading service
+  68 pool-lead-loading-and-row
+                           a loading replica leads an idle service, and _row says "loading"
+  69 pool-row-loaded   an unloaded service with a loaded replica: _row says "loaded"
+  70 cards-unknown-fields
+                           parse_cards reads "-" as unknown (h2d and kv None, other = used -
+                           experts) and skips a malformed part
+  71 peer-slots        parse_peer_slots joins card 0's peer slot counts
+  72 l3-single-number  parse_l3 takes a single number as a group and skips a malformed part
+  73 l3-one-group      one L3 group gives no cpu_ccd
+  74 l3-group-past-cores
+                           a group past the sampled cores gives None
+  75 bus-by-address    cards map to GPUs by normalised PCI address, not position
+  76 ram-parts-most-experts
+                           the RAM breakdown is the entry with the most experts
+  77 spill-no-bytes    no spill_bytes gives bytes None and no _bytes line; expert_lookups
+                           without two tiers prints two lines; injected snapshot keys
+  78 console-prom-totals
+                           expert_lookups and accept_pos through the real console merge in
+                           Service.prom_snapshot (input engine.console_prom_totals)
+  79 gpu-name-fallback the sampled GPU name wins over the static one; a GPU with no static
+                           entry is named gpu{i}
+  80 render-int-truncation
+                           the renderer int()s float spill and conversation values (a
+                           truncation); injected float shapes
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -463,7 +489,8 @@ class _Accounting:
 
 
 class _Engine:
-    """The engine object: the attributes Service.metrics reads, `console` always None."""
+    """The engine object: the attributes Service.metrics reads; `console` is None unless the
+    input carries console_prom_totals (case 78)."""
 
     def __init__(self, e, asleep):
         self.max_context = e["max_context"]
@@ -475,7 +502,29 @@ class _Engine:
         self.conversation = dict(e["conversation"])
         self.conversation_totals = e["conversation_totals"]
         self.asleep = asleep
-        self.console = None
+        # no console, except case 78's console_prom_totals (the _Console below)
+        totals = e.get("console_prom_totals")
+        self.console = _Console(totals) if totals is not None else None
+
+
+class _Console:
+    """An engine console for case 78: prom_totals answers the input's console_prom_totals
+    (Service.prom_snapshot merges it, service.py 1257-1259); expert_map and gaps answer None,
+    as with no console."""
+
+    def __init__(self, totals):
+        self._totals = totals
+
+    def prom_totals(self):
+        return copy.deepcopy(self._totals)
+
+    def expert_map(self):
+        return None
+
+    def gaps(self):
+        return None
+
+
 
 
 class _Telemetry:
@@ -1742,6 +1791,180 @@ def case_66():
     return inp
 
 
+def _pool_states(lead_edit, replica_edits):
+    """A pool of the base service and one replica per entry of `replica_edits`; each edit is a
+    dict of service-input keys (status, loading, loaded, tok_s) laid over a copy of the base
+    service (cases 67, 68, 69)."""
+    inp = copy.deepcopy(base())
+    inp["services"][0].update(copy.deepcopy(lead_edit))
+    reps = []
+    for n, edit in enumerate(replica_edits, start=1):
+        r = copy.deepcopy(base()["services"][0])
+        r["model"] = f"model-a-r{n}"
+        r["gpu_index"] = n
+        r.update(copy.deepcopy(edit))
+        reps.append(r)
+    inp["router"]["pools"] = {"model-a": [r["model"] for r in reps]}
+    inp["router"]["replicas"] = reps
+    return inp
+
+
+_GENERATING = {"busy": True, "started": NOW - 10.0, "prompt_tokens": 512, "generated": 32,
+               "first_token": NOW - 8.0, "queued": 0, "phase": "answering"}
+_READING = {"busy": True, "started": NOW - 5.0, "prompt_tokens": 2048, "generated": 0,
+            "queued": 0, "phase": "reading the prompt"}
+_IDLE = {"busy": False, "queued": 0}
+
+
+def case_67():
+    # the pool's lead order puts generating before reading (router.py 803): the pooled
+    # service reads its prompt, r1 generates, so live.state is r1's "generating"
+    return _pool_states({"status": _READING}, [{"status": _GENERATING, "tok_s": 9.5}])
+
+
+def case_68():
+    # loading before idle in the lead order (router.py 803), and _row's pool override
+    # (router.py 766-767): the pooled service is idle and loaded, r1 is loading, so live.state
+    # is "loading" and the models row says "loading" although the service itself is loaded
+    return _pool_states({"status": _IDLE}, [{"status": _IDLE, "loading": True,
+                                            "load_progress": {"kind": "weights", "percent": 10.0,
+                                                              "gib": 2.0}}])
+
+
+def case_69():
+    # _row's second pool override (router.py 768-769): the pooled service is unloaded, r1 is
+    # loaded and idle, so the models row says "loaded"; the lead order puts idle before
+    # unloaded, so live.state is r1's "idle"
+    return _pool_states({"status": _IDLE, "loaded": False}, [{"status": _IDLE}])
+
+
+def case_70():
+    # parse_cards reads "-" as unknown (console.py 305-306): card 0 has no measured link
+    # (h2d_gbps None) and no KV size, so vram_parts has kv None and other = used - experts
+    # (console.py 366-368); a malformed second part is skipped
+    inp = copy.deepcopy(base())
+    inp["services"][0]["engine"]["info"] = {"ram_experts_mib": 2048,
+                                            "cards": "0:1:0.0/8/-/2048/-;garbage/1"}
+    return inp
+
+
+def case_71():
+    # parse_peer_slots (console.py 312-325): the INFO peer_slots words for card 0's bus join
+    # that card (engine_facts, console.py 346-348): four slot counts, five skipped-refill
+    # reasons and a signed unaccounted count
+    inp = copy.deepcopy(base())
+    inp["services"][0]["engine"]["info"] = {
+        "ram_experts_mib": 2048,
+        "cards": "0:1:0.0/8/12.5/2048/4096",
+        "peer_slots": "0:1:0.0/1/2/3/4/5/6/7/8/9/-1",
+    }
+    return inp
+
+
+def _l3_case(words):
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["engine"]["info"] = {"ram_experts_mib": 2048, "cpu_l3": words}
+    s["telemetry"]["now"]["cpu_cores"] = [10.0, 11.0, 12.0, 13.0, 20.0, 21.0, 22.0, 23.0]
+    return inp
+
+
+def case_72():
+    # parse_l3 forms (console.py 328-339): "0-3;x-y;4" has a malformed part (skipped) and a
+    # single-number group [4], so cpu_ccd is [11.5, 20.0]
+    return _l3_case("0-3;x-y;4")
+
+
+def case_73():
+    # one L3 group gives no cpu_ccd (console.py 375, `len(l3) > 1`)
+    return _l3_case("0-7")
+
+
+def case_74():
+    # a group wholly past the 8 sampled cores is empty, so its entry is None (console.py
+    # 378, `if v else None`): cpu_ccd is [11.5, None]
+    return _l3_case("0-3;8-11")
+
+
+def case_75():
+    # cards map to GPUs by PCI address, normalised to plain lower-case hex (norm_bus,
+    # console.py 290-293), not by position: the static list names index 1 first, and index 0's
+    # bus is spelt 00000000:C1:00.0 while the INFO card says 0:c1:0.0; GPU 0 gets 8 expert slots
+    # and GPU 1 gets 4
+    inp = case_18()
+    s = inp["services"][0]
+    s["engine"]["info"]["cards"] = "0:c1:0.0/8/12.5/2048/4096;0:2:0.0/4/12.0/1024/2048"
+    s["telemetry"]["static"]["gpus"] = [
+        {"index": 1, "name": "Test GPU B", "bus": "0000:02:00.0"},
+        {"index": 0, "name": "Test GPU A", "bus": "00000000:C1:00.0"},
+    ]
+    return inp
+
+
+def case_76():
+    # the host RAM breakdown takes the entry with the most experts (prometheus.py 345-350):
+    # model-a holds 1024 MiB of experts in RAM and model-b 2048 MiB, so the printed
+    # basalt_ram_part_bytes are model-b's, although model-a comes first
+    inp = copy.deepcopy(base())
+    inp["services"][0]["engine"]["info"] = {"ram_experts_mib": 1024}
+    _second_service(inp, "model-b", 1)
+    inp["services"][1]["engine"]["info"] = {"ram_experts_mib": 2048}
+    return inp
+
+
+def case_77():
+    # spill_of with no spill_bytes word (service.py 2672): bytes is None, and the renderer
+    # prints no basalt_experts_spilled_bytes line; the accounting snapshot also carries
+    # expert_lookups without the peer and ssd tiers, which print no line (prometheus.py
+    # 241-246; injected, as in case 61)
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["engine"]["info"] = {"ram_experts_mib": 2048, "spill_experts": 12, "spill_total": 512}
+    s["prom"]["expert_lookups"] = {"vram": 5, "ram": 2}
+    return inp
+
+
+def case_78():
+    # Service.prom_snapshot merges the engine console's prom_totals into the snapshot
+    # (service.py 1257-1259); this case drives that path (the input's console_prom_totals
+    # makes the stub engine carry a console whose prom_totals answers it), so expert_lookups
+    # and accept_pos reach the renderer through the real merge, not injected into the
+    # accounting snapshot as in case 61
+    inp = copy.deepcopy(base())
+    inp["services"][0]["engine"]["console_prom_totals"] = {
+        "expert_lookups": {"vram": 50, "peer": 3, "ram": 9, "ssd": 1},
+        "accept_pos": [[2, 3], [1, 1]],
+    }
+    return inp
+
+
+def case_79():
+    # the GPU name in the Prometheus labels (prometheus.py 311, 325): GPU 0's sampled reading
+    # carries its own name, which wins over the static name; GPU 1 has no static entry, so its
+    # name falls back to "gpu1"
+    inp = copy.deepcopy(base())
+    now = inp["services"][0]["telemetry"]["now"]
+    now["gpus"][0]["name"] = "Sampled GPU"
+    second = copy.deepcopy(now["gpus"][0])
+    del second["name"]
+    second["index"] = 1
+    now["gpus"].append(second)
+    return inp
+
+
+def case_80():
+    # the renderer int()s the spill and conversation-cache values (prometheus.py 228-236,
+    # 260-273), a truncation: 3221225472.75 spilled bytes print as 3221225472, and the float
+    # conversation figures 2.7 / 1024.9 / 1.5 / 0.99 print as 2 / 1024 / 1 / 0. Float values
+    # here are injected shapes; the engine reports integers.
+    inp = copy.deepcopy(base())
+    e = inp["services"][0]["engine"]
+    e["info"] = {"ram_experts_mib": 2048, "spill_experts": 12, "spill_total": 512,
+                 "spill_bytes": 3221225472.75}
+    e["conversation"] = {"parked": 2.7, "bytes": 1024.9, "evictions": 1.5, "refused": 0.99}
+    return inp
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -1914,6 +2137,26 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
     if nn in ("61", "64"):
         return "; ".join(ln for ln in exp["prometheus"]["all"].splitlines()
                          if not ln.startswith("#") and ("position" in ln or "finished_reason" in ln))
+    if nn in ("67", "68", "69", "70", "71", "72", "73", "74", "75", "77"):
+        live, hw = m["live"], m["hardware"]
+        return {"67": lambda: f"state={live['state']}",
+                "68": lambda: f"state={live['state']}, models={[r['status'] for r in m['models']]}",
+                "69": lambda: f"state={live['state']}, models={[r['status'] for r in m['models']]}",
+                "70": lambda: f"h2d={hw['gpus'][0]['h2d_gbps']}, vram_parts={hw['gpus'][0]['vram_parts']}",
+                "71": lambda: f"peer_slots={hw['gpus'][0].get('peer_slots')}",
+                "72": lambda: f"cpu_ccd={hw['cpu_ccd']}",
+                "73": lambda: f"cpu_ccd={hw['cpu_ccd']}",
+                "74": lambda: f"cpu_ccd={hw['cpu_ccd']}",
+                "75": lambda: f"expert_slots={[g['expert_slots'] for g in hw['gpus']]}",
+                "77": lambda: f"spill={m['engine']['spill']}"}[nn]()
+    if nn == "76":
+        return "; ".join(ln for ln in exp["prometheus"]["all"].splitlines()
+                         if ln.startswith("basalt_ram_part_bytes"))
+    if nn in ("78", "79", "80"):
+        keys = {"78": ("position", "lookups"), "79": ("utilization_ratio",),
+                "80": ("spilled", "conversation", "parking")}[nn]
+        return "; ".join(ln for ln in exp["prometheus"]["all"].splitlines()
+                         if not ln.startswith("#") and any(k in ln for k in keys))
     return ""
 
 
@@ -2052,6 +2295,20 @@ CASES = [
     ("64", "finished-sorted", case_64),
     ("65", "hardware-clamps", case_65),
     ("66", "started-zero-and-bool-total", case_66),
+    ("67", "pool-lead-generating-over-reading", case_67),
+    ("68", "pool-lead-loading-and-row", case_68),
+    ("69", "pool-row-loaded", case_69),
+    ("70", "cards-unknown-fields", case_70),
+    ("71", "peer-slots", case_71),
+    ("72", "l3-single-number", case_72),
+    ("73", "l3-one-group", case_73),
+    ("74", "l3-group-past-cores", case_74),
+    ("75", "bus-by-address", case_75),
+    ("76", "ram-parts-most-experts", case_76),
+    ("77", "spill-no-bytes", case_77),
+    ("78", "console-prom-totals", case_78),
+    ("79", "gpu-name-fallback", case_79),
+    ("80", "render-int-truncation", case_80),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -2107,11 +2364,20 @@ NOTES = {
            "and the render"),
     "66": ("a busy status with started 0 and a spill_total of True are injected shapes the real "
            "engine never sends; the case pins the truthy started test and isinstance on a bool"),
+    "70": ("the malformed cards part is an injected shape; the case pins that parse_cards skips "
+           "it and reads \"-\" as unknown"),
+    "77": ("expert_lookups without the peer and ssd tiers is injected into the accounting "
+           "snapshot (in Python it comes from the engine console); the case pins the renderer "
+           "skipping a missing tier and spill_of with no spill_bytes"),
+    "78": ("console_prom_totals is the value the stub engine's console answers to prom_totals; "
+           "the merge into the snapshot is the real Service.prom_snapshot (service.py 1257-1259)"),
+    "80": ("the float spill_bytes and conversation values are injected shapes (the engine reports "
+           "integers); the case pins the renderer's int() truncation"),
 }
 
 
 def build_files():
-    """Every output file as text: the 65 case files plus accept.json, in order."""
+    """Every output file as text: the 79 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
