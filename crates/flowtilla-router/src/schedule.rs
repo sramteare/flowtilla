@@ -58,6 +58,7 @@ use crate::core::types::{
     Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
     ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
 };
+use crate::records::RequestSummary;
 
 use coresident::{load_beside, olds, waiting_before};
 use fail::{
@@ -170,12 +171,18 @@ pub fn on_join(core: &mut Core, join: &Join, now: Instant) -> Vec<Effect> {
 /// its record with its model (F3's `requests` row), its model's pick goes when
 /// no turn of it is left, and the worker re-decides.
 ///
+/// The `summary` is the route's report of the finished request: the
+/// `RequestEnded` that ends a request carries it, and a `Leave` or an
+/// `Unsubmitted` carries none. A record this leave pushes carries the summary
+/// as given, and a record already standing keeps its place while
+/// [`on_request_ended`] attaches the summary to it - exactly once per turn.
+///
 /// Rule T11, `docs/design-rules-scheduling.md` §1. The session sends this only
 /// once the engine has released the request (`Event::RequestEnded`); a handler
 /// that gives up before its grant sends `Event::Unsubmitted`. A turn the core
 /// has never seen, or one that already left, is spent: it is logged and
 /// ignored, never a panic (design.md §3.2, §4.1).
-pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
+pub fn on_leave(core: &mut Core, turn: TurnId, summary: Option<Box<RequestSummary>>, now: Instant) -> Vec<Effect> {
     if core.tombstones.contains_key(&turn) {
         // Review round 2's MEDIUM: a tombstone stands, and the turn may still
         // stand in the books, `Failed` - the handler's expected leave after a
@@ -295,11 +302,7 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
     // a preload or a `/v1/load` turn is no request.
     if running && kind == TurnKind::Request {
         if let Some(replica) = replica {
-            let records = core.history.entry(model).or_default();
-            records.push_back(RequestRecord { turn, replica });
-            while records.len() > HISTORY_LIMIT {
-                records.pop_front();
-            }
+            attach_or_push_record(core, model, turn, replica, summary.map(|s| *s));
         }
     }
     record(core, turn, now, model, kind);
@@ -315,7 +318,7 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
 /// one that was granted anyway is spent exactly as a `Leave` spends it, so the
 /// two share the one path.
 pub fn on_unsubmitted(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
-    on_leave(core, turn, now)
+    on_leave(core, turn, None, now)
 }
 
 /// A preload is queued (rule F8): the sleep gate refuses it while the GPU
@@ -1145,9 +1148,12 @@ fn cleanup_answered(
 
 /// A request ended and the engine released it (rule T11): the turn leaves, but
 /// only where the event names the replica and the generation the turn is
-/// actually running on. A lease of an older generation is refused: the request
-/// ended on an engine the replica has already left, and the turn is not this
-/// one's to end (`docs/design.md` §3.2, M5).
+/// actually running on. A lease that is not the turn's current one is refused:
+/// a turn is granted once and the route ends it once with the grant's
+/// generation, so such a report is a duplicate or a buggy one, not an engine
+/// replaced mid-request, and the turn is not this one's to end (`docs/design.md`
+/// §3.2, M5). Its summary stores nothing while the turn still runs - the turn's
+/// own end writes the one row.
 ///
 /// Rule T11 through [`on_leave`]; the lease check is this handler's own, since
 /// the event carries the replica and the generation (`docs/design.md` §3.2).
@@ -1156,14 +1162,106 @@ pub fn on_request_ended(
     turn: TurnId,
     replica: ReplicaId,
     generation: Generation,
+    summary: Option<Box<RequestSummary>>,
     now: Instant,
 ) -> Vec<Effect> {
     if !lease_matches(core, turn, replica, generation) {
-        return vec![Effect::Log {
+        // A stale lease is a duplicate or buggy report, not an engine replaced
+        // mid-request: a turn is granted once and the route ends it once with
+        // the grant's generation (`TurnGuard::end_now` sends the one
+        // `RequestEnded`), so a report whose lease is not the turn's current
+        // one names an end that already happened or never will. The turn's own
+        // end stores its one row (`basalt @ 0db0a4faa serve/service.py`
+        // 2325-2337 writes a row per finished request, in the request's
+        // `finally` when `busy` is set, 2283-2285); a summary on a stale lease
+        // stores nothing here while the turn still runs - the lease check still
+        // decides everything else, and the stale lease ends no turn, releases
+        // no replica and changes no state but the history.
+        let mut effects = vec![Effect::Log {
             line: format!("stale lease on turn {turn:?}: {replica:?} at {generation:?}"),
         }];
+        if let Some(summary) = summary {
+            effects.extend(store_ended_summary(core, turn, replica, *summary));
+        }
+        return effects;
     }
-    on_leave(core, turn, now)
+    on_leave(core, turn, summary, now)
+}
+
+/// Attach `summary` to the turn's record where one already stands - only where
+/// that record carries none, so a duplicate report never overwrites the first -
+/// and push a new record otherwise, newest last and bounded by `HISTORY_LIMIT`
+/// as the normal push in [`on_leave`] is. One record per turn id, however many
+/// ends report it (`basalt @ 0db0a4faa serve/service.py` 2325-2337 writes one
+/// row per finished request). A record already carrying a summary keeps its
+/// place, since history order is the order requests ended, as Python's appends
+/// are.
+fn attach_or_push_record(
+    core: &mut Core,
+    model: ModelId,
+    turn: TurnId,
+    replica: ReplicaId,
+    summary: Option<RequestSummary>,
+) {
+    let records = core.history.entry(model).or_default();
+    if let Some(at) = records.iter().position(|record| record.turn == turn) {
+        if records[at].summary.is_none() {
+            records[at].summary = summary;
+        } else if summary.is_some() {
+            tracing::debug!("turn {turn:?} already carries a summary: the second report is dropped");
+        }
+    } else {
+        records.push_back(RequestRecord { turn, replica, summary });
+        while records.len() > HISTORY_LIMIT {
+            records.pop_front();
+        }
+    }
+}
+
+/// A `RequestEnded`'s summary into the turn's model's history, exactly once
+/// (`basalt @ 0db0a4faa serve/service.py` 2325-2337 writes one row per
+/// finished request), via [`attach_or_push_record`]. The turn's model comes
+/// from the books, or from the tombstone where the turn has already left them -
+/// the tombstone keeps its model (`crate::core::state::Tombstone`); a turn
+/// neither knows is logged, naming the turn, and dropped. No state but the
+/// history moves.
+///
+/// Three kinds of summary store nothing, so the turn's own end stays the one
+/// row it writes: a `Load`/preload turn's (no request, as [`on_leave`] stores
+/// none for it), a turn that still runs under another lease (the stale report
+/// names an end that is not this turn's current one - the turn's own
+/// `RequestEnded` on its grant's generation stores the row), and a `Failed`
+/// turn (it never reached an engine, so Python's `busy` was never set and its
+/// `finally` writes no row, `basalt @ 0db0a4faa serve/service.py` 2283-2285,
+/// 2325).
+fn store_ended_summary(core: &mut Core, turn: TurnId, replica: ReplicaId, summary: RequestSummary) -> Vec<Effect> {
+    let (model, kind, running, failed) = match core.turns.get(&turn) {
+        Some(entry) => (
+            entry.model,
+            entry.kind,
+            matches!(entry.state, TurnState::Running { .. }),
+            matches!(entry.state, TurnState::Failed),
+        ),
+        None => match core.tombstones.get(&turn) {
+            Some(tombstone) => (tombstone.model, tombstone.kind, false, false),
+            None => {
+                return vec![Effect::Log {
+                    line: format!("a summary for turn {turn:?} names no model: dropped"),
+                }]
+            }
+        },
+    };
+    if kind != TurnKind::Request {
+        return Vec::new();
+    }
+    if running {
+        return Vec::new();
+    }
+    if failed {
+        return Vec::new();
+    }
+    attach_or_push_record(core, model, turn, replica, Some(summary));
+    Vec::new()
 }
 
 /// True where a `RequestEnded` names the replica and generation the turn is
@@ -1308,7 +1406,7 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             // Morning question 11 (b): a preload turn ENDS at its grant, through
             // the one leave rule (T11) - see the batch below for the whole note.
             for turn in preloaded {
-                effects.extend(on_leave(core, turn, now));
+                effects.extend(on_leave(core, turn, None, now));
             }
         }
         if core.unloading.is_some() {
@@ -1379,7 +1477,7 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             // gate, kept exactly as it is - a request's turn still guards the
             // engine) for as long as that turn stood.
             for turn in preloaded {
-                effects.extend(on_leave(core, turn, now));
+                effects.extend(on_leave(core, turn, None, now));
             }
             if granted > 0 {
                 continue;
@@ -1837,7 +1935,7 @@ fn head_is_load(core: &Core) -> bool {
 fn answer_load_turns(core: &mut Core, model: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     for turn in live_load_turns(core, model) {
         effects.push(Effect::Reply(Reply::Turn { turn }));
-        effects.extend(on_leave(core, turn, now));
+        effects.extend(on_leave(core, turn, None, now));
     }
 }
 

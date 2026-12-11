@@ -246,6 +246,7 @@ fn end_turn(driver: &mut Driver, turn: TurnId) -> Vec<Effect> {
         turn,
         replica,
         generation,
+        summary: None,
     })
 }
 

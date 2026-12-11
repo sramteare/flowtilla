@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use flowtilla_config::placements::GpuMode;
 use flowtilla_hw::hardware::{PidIdentity, Snapshot};
 
+use crate::records::RequestSummary;
+
 /// A model's id: what the queue, the residents and the round-robin are keyed by.
 ///
 /// Python: a `Service` (`serve/router.py` L557); the port numbers them because
@@ -737,15 +739,32 @@ pub struct SlotTarget {
 /// last"). The record stays with its model across a swap's ends
 /// (`Routing::test_history_stays_with_its_model`): it names the turn the
 /// request ran on and the replica that served it, and the record's engine
-/// figures - the path, the tokens, the timings - are the Basalt adapter's
-/// (phase 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// figures - the path, the tokens, the timings - arrive in `summary`, the
+/// route's report of the finished request (`records::RequestSummary`).
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestRecord {
     /// The turn the request ran on (T1): never reused, so the record names it
     /// for life.
     pub turn: TurnId,
     /// The replica that served it (T7).
     pub replica: ReplicaId,
+    /// What the route reported when the request ended; `None` when it reported
+    /// nothing. The router never reads it.
+    pub summary: Option<RequestSummary>,
+}
+
+/// The history row `records::rows` reads: implemented here, where the record
+/// stands, so `records` stays the leaf it is (naming `core::types` from there
+/// would close a module cycle with this module's own reach into `records`,
+/// which `tests/cycles.rs` refuses).
+impl crate::records::HistoryRow for RequestRecord {
+    fn turn_no(&self) -> u64 {
+        self.turn.0
+    }
+
+    fn summary(&self) -> Option<&RequestSummary> {
+        self.summary.as_ref()
+    }
 }
 
 /// What a read-only view asks for (design.md §4.1, R2.9, R5).
@@ -1222,6 +1241,8 @@ pub enum Event {
         replica: ReplicaId,
         /// The generation it ran on.
         generation: Generation,
+        /// Boxed so the event does not grow; stored, never read.
+        summary: Option<Box<RequestSummary>>,
     },
     /// A process was observed gone (design.md §4.1).
     ProcessExited {

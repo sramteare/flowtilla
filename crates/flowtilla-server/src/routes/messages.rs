@@ -411,6 +411,10 @@ impl Format for MessagesFormat {
     fn route(&self) -> &'static str {
         "messages"
     }
+
+    fn path(&self) -> &'static str {
+        "/v1/messages"
+    }
 }
 
 /// One Messages answer's writer: the [`EventWriter`] writes the frames, and

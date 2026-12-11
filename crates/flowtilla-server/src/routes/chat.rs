@@ -262,6 +262,10 @@ impl Format for ChatFormat {
     fn route(&self) -> &'static str {
         "chat completions"
     }
+
+    fn path(&self) -> &'static str {
+        "/v1/chat/completions"
+    }
 }
 
 /// One `OpenAI` chat answer's writer: the `chat.completion.chunk` frames of a
