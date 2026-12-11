@@ -592,6 +592,65 @@ mod tests {
 
     use super::{new_cell, MetricsAgg};
 
+    /// A directory whose BUILD.json is a FIFO with no writer: `build_version`'s blocking
+    /// read parks in its open until [`ParkedBuild::release`] opens the write end (the
+    /// reader then reads EOF), so a start polled once is CERTAIN to be pending. Dropping
+    /// this releases it, so a failing test never leaves a blocked thread.
+    #[cfg(unix)]
+    struct ParkedBuild {
+        dir: std::path::PathBuf,
+        released: bool,
+    }
+
+    #[cfg(unix)]
+    impl ParkedBuild {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("tm9-parked-{tag}-{}", std::process::id()));
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir)
+                    .unwrap_or_else(|err| panic!("clearing {} must succeed: {err}", dir.display()));
+            }
+            std::fs::create_dir_all(&dir)
+                .unwrap_or_else(|err| panic!("creating {} must succeed: {err}", dir.display()));
+            let fifo = dir.join("BUILD.json");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap_or_else(|err| panic!("mkfifo {} must run: {err}", fifo.display()));
+            assert!(made.success(), "mkfifo {} exited {made}", fifo.display());
+            Self { dir, released: false }
+        }
+
+        fn engine_bin(&self) -> String {
+            self.dir
+                .join("engine")
+                .to_str()
+                .unwrap_or_else(|| panic!("{} is not valid UTF-8", self.dir.display()))
+                .to_string()
+        }
+
+        fn release(&mut self) {
+            if self.released {
+                return;
+            }
+            let fifo = self.dir.join("BUILD.json");
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&fifo)
+                .unwrap_or_else(|err| panic!("opening {} for writing must unblock the reader: {err}", fifo.display()));
+            drop(writer);
+            self.released = true;
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ParkedBuild {
+        fn drop(&mut self) {
+            self.release();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
     /// Item C (TM9 round 3b): a SOLO engine - `batch` 0, so Python's `total == 0` -
     /// ignores the board's queue depth. `basalt @ 0db0a4faa serve/service.py` 1084 is
     /// `waiting = depth() if total and depth else 0`: with `total == 0` the waiting count
@@ -678,12 +737,13 @@ mod tests {
     /// names, which the abandoned cell would still have been holding) reach nothing. With the swap
     /// left after the await, the abandoned start leaves the cell naming generation 2 while its
     /// aggregator is generation 1's: `metrics_for(2)` answers nothing and `metrics()` reports the
-    /// dead process. The future is polled EXACTLY ONCE, so nothing here waits on a timer. It
-    /// normally parks at the `spawn_blocking` read and the block's end drops it THERE; a runtime
-    /// that finishes that read inside the very poll completes the start without parking, and TM9
-    /// round 7 saw exactly that under load, so the strict `is_pending` assert gave way: the
-    /// swap asserts below hold on BOTH poll outcomes (an after-the-await swap leaves
-    /// `metrics_for(2)` empty on the parked path, which is where P30/P36 bite).
+    /// dead process (P36 bites exactly there). The future is polled EXACTLY ONCE, so nothing here
+    /// waits on a timer, and TM9 round 8 makes the park CERTAIN, not a timing artifact: gen 2's
+    /// `engine_bin` sits in a [`ParkedBuild`], whose BUILD.json is a FIFO with no writer, so
+    /// `build_version`'s blocking read CANNOT finish inside the poll - the one poll returns
+    /// Pending and the `is_pending` assert below is what proves the future is dropped AT the
+    /// await, the cancel point this test guards.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_start_dropped_at_its_await_already_swapped_the_aggregator() {
         let cell = new_cell();
@@ -694,13 +754,18 @@ mod tests {
         old.note_figures(11, 3, 9);
         old.request_started();
         // The start of generation 2, polled EXACTLY ONCE and dropped at the block's end -
-        // the cancel point, exactly like the router abandoning the start (or, as a pure
-        // scheduler artifact, run through inside that one poll).
+        // the cancel point, exactly like the router abandoning the start. The FIFO BUILD.json
+        // parks it THERE: the one poll cannot run the start through.
+        let mut parked = ParkedBuild::new("a_start_dropped_at_its_await_already_swapped_the_aggregator");
+        let engine_bin = parked.engine_bin();
         {
-            let start2 = cell.reset_for_spawn("engine", 2);
+            let start2 = cell.reset_for_spawn(&engine_bin, 2);
             tokio::pin!(start2);
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            let _ = std::future::Future::poll(start2.as_mut(), &mut cx);
+            assert!(
+                std::future::Future::poll(start2.as_mut(), &mut cx).is_pending(),
+                "the start parks at the BUILD.json read - which is where a cancel may drop it"
+            );
         }
         assert!(
             cell.metrics_for(2).is_some(),
@@ -722,6 +787,7 @@ mod tests {
             },
             "metrics() reports the fresh aggregator, never the dead process's figures"
         );
+        parked.release();
     }
 
     /// TM9 round 7 (MEDIUM): the INFO words refuse a stale generation INSIDE the watch's
@@ -772,26 +838,33 @@ mod tests {
     /// process, and the old process's late INFO lines are refused even though the
     /// abandoned start never reached `reset`. This is the words' twin of
     /// [`a_start_dropped_at_its_await_already_swapped_the_aggregator`] (round 6, L7). The
-    /// future is polled EXACTLY ONCE, so nothing here waits on a timer. The usual poll
-    /// parks at the BUILD.json read and the block's end drops the start THERE - but a
-    /// runtime that finishes the blocking read inside that very poll completes the start
-    /// without parking, and no scheduler law forbids it under load, so the asserts hold
-    /// on BOTH poll outcomes: what may never happen either way is words that do not yet
-    /// name generation 2 - which is exactly what P38 (the early stamp removed) leaves,
-    /// red on both paths (`reset` never stamps, so an unstamped cell stays at 0 even when
-    /// its start ran through).
+    /// future is polled EXACTLY ONCE, so nothing here waits on a timer, and TM9 round 8
+    /// makes the park CERTAIN, not a timing artifact: gen 2's `engine_bin` sits in a
+    /// [`ParkedBuild`], whose BUILD.json is a FIFO with no writer, so `build_version`'s
+    /// blocking read CANNOT finish inside the poll - the one poll returns Pending and the
+    /// `is_pending` assert below is what proves the start is dropped AT the await, where a
+    /// cancel drops it. What may never happen there is words that do not yet name
+    /// generation 2 - which is exactly what P38 (the early stamp removed) leaves: `reset`
+    /// never stamps, so a start dropped at the await leaves the words on the old
+    /// generation and the stale line lands.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_start_dropped_at_its_await_already_stamped_the_words() {
         let cell = new_cell();
         cell.reset_for_spawn("engine", 1).await;
         // The start of generation 2, polled EXACTLY ONCE and dropped at the block's end:
-        // it parks at the BUILD.json read there (the cancel point this test is about) or,
-        // only as a scheduler artifact, runs through inside the one poll.
+        // the FIFO BUILD.json parks it at the BUILD.json read there - the cancel point
+        // this test is about.
+        let mut parked = ParkedBuild::new("a_start_dropped_at_its_await_already_stamped_the_words");
+        let engine_bin = parked.engine_bin();
         {
-            let start2 = cell.reset_for_spawn("engine", 2);
+            let start2 = cell.reset_for_spawn(&engine_bin, 2);
             tokio::pin!(start2);
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            let _ = std::future::Future::poll(start2.as_mut(), &mut cx);
+            assert!(
+                std::future::Future::poll(start2.as_mut(), &mut cx).is_pending(),
+                "the start parks at the BUILD.json read - which is where a cancel may drop it"
+            );
         }
         assert_eq!(
             cell.info.borrow().generation(),
@@ -805,5 +878,6 @@ mod tests {
             !landed,
             "the abandoned start cannot leave a window for the old process's late INFO line"
         );
+        parked.release();
     }
 }

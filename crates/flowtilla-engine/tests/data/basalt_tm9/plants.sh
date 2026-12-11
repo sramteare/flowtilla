@@ -40,6 +40,15 @@
 # `set_generation` runs between the swap and the await); the plant's meaning is unchanged -
 # the SWAP goes back behind the await, the stamp stays early (its own removal is P38's
 # mutation) - and the same round-6 L7 test still catches it.
+# Round 8 changes NO production code and NO plant: it makes the two dropped-start tests
+# deterministic again. They used to poll `reset_for_spawn("engine", 2)` once and assume the
+# start parks at the BUILD.json read, but that read (a spawn_blocking of a missing file next
+# to "engine") can finish inside the one poll under load, so round 7 had traded the strict
+# `is_pending` assert for a tolerant poll. The tests now point generation 2 at a directory
+# whose BUILD.json is a FIFO with no writer (tests-module `ParkedBuild`): the read parks in
+# its open until the test releases it, so the strict `is_pending` assert - the one that
+# PROVES the drop happens AT the await - is restored, certain. P36/P38's anchors and catchers
+# are unchanged.
 #
 # JUDGING (integrator, 2026-12-11): every plant run is judged by judge() alone -
 # a compile failure or a run without tests is a SCRIPT ERROR (exit 2), a passing run
