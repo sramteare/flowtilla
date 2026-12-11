@@ -1447,3 +1447,14 @@ why = "the launcher that runs flowtilla with argv0 basalt (TG1d)"
 glob = "crates/flowtilla-server/tests/support/proc_guard.rs"
 owner = "TG1"
 why = "shared test teardown: signal only recorded (pid, start time) entries (TG1d; used by TG1c and BP1)"
+
+# 2026-12-11: TG1c (the tool gate driver, lane B/C)
+[[own]]
+glob = "tests/tool_gate/**"
+owner = "TG1"
+why = "the tool gate driver, README and golden (TG1c)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/tool_gate.rs"
+owner = "TG1"
+why = "boots flowtilla as basalt and runs the real tools against it (TG1c)"
