@@ -1,0 +1,637 @@
+{
+ "name": "01-openai-stream-tools",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "live",
+   "m": 0,
+   "count": 1
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "s00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 1000.25,
+   "counter": 10.0,
+   "req": {
+    "model": "gpt-ish",
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi é\n"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "d",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string",
+          "description": "c"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "response_format": {
+     "type": "json_schema"
+    },
+    "temperature": 0.75,
+    "user": null,
+    "top_p": 1
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 10.0,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "role": "assistant"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 10.125,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "Hel"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 10.25,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "lo",
+       "reasoning_content": "th"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 10.375,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "call_a",
+         "function": {
+          "name": "fetch",
+          "arguments": "{\"q"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 10.5,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "function": {
+          "arguments": ": 1}"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 10.625,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 1,
+         "id": "call_b",
+         "function": {
+          "name": "more",
+          "arguments": "{}"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 10.75,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "function": {
+          "arguments": "bad"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 10.875,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": null,
+         "id": "n0",
+         "function": {
+          "name": "nn"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 11.0,
+   "item": {
+    "choices": [
+     {}
+    ],
+    "usage": {
+     "prompt_tokens": 4,
+     "completion_tokens": 6
+    },
+    "timings": {
+     "generated": 8,
+     "decode_ms": 100.0
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 11.125,
+   "item": {}
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 11.25,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "DROPPED",
+       "tool_calls": [
+        5
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "s00000000001",
+   "api": "openai",
+   "counter": 11.375,
+   "item": {
+    "choices": [
+     {}
+    ],
+    "timings": {
+     "generated": 4,
+     "decode_ms": 50.0
+    }
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "mid"
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "s00000000001",
+   "as": "mid_detail"
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "s00000000001",
+   "code": 200,
+   "obj": {
+    "id": "chatcmpl-1",
+    "choices": [
+     {
+      "index": 0,
+      "message": {
+       "role": "assistant",
+       "content": "done",
+       "tool_calls": [
+        {
+         "id": "call_x",
+         "function": {
+          "name": "ignored",
+          "arguments": "{}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "stop"
+     }
+    ],
+    "usage": {
+     "total_tokens": 10
+    },
+    "timings": {
+     "predicted_per_second": 9.9
+    }
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "after_reply"
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "s00000000001",
+   "unix": 1001.5,
+   "counter": 11.5,
+   "last_timings": {
+    "generated": 100,
+    "decode_ms": 200.0
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "s00000000001",
+   "unix": 1001.75,
+   "counter": 11.625,
+   "last_timings": null
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "zzzzzzzzzzzz",
+   "code": 200,
+   "obj": {
+    "nope": true
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "zzzzzzzzzzzz",
+   "unix": 1001.75,
+   "counter": 11.75,
+   "last_timings": null
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "zzzzzzzzzzzz",
+   "api": "openai",
+   "counter": 11.875,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "ghost"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "done"
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "s00000000001",
+   "as": "done_detail"
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "nope00000000",
+   "as": "not_found"
+  }
+ ],
+ "results": {
+  "mid": {
+   "requests": [
+    {
+     "id": "s00000000001",
+     "path": "/v1/chat/completions",
+     "model": "gpt-ish",
+     "started_at": 1000.25,
+     "finished_at": null,
+     "state": "generating",
+     "stream": true,
+     "response_format": "json_schema",
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {
+      "prompt_tokens": 4,
+      "completion_tokens": 6
+     },
+     "timings": {
+      "generated": 4,
+      "decode_ms": 50.0
+     },
+     "wallclock_s": null,
+     "first_token_s": 0.125
+    }
+   ],
+   "in_flight": 1
+  },
+  "mid_detail": {
+   "id": "s00000000001",
+   "path": "/v1/chat/completions",
+   "model": "gpt-ish",
+   "started_at": 1000.25,
+   "finished_at": null,
+   "state": "generating",
+   "stream": true,
+   "response_format": "json_schema",
+   "input": "{\n  \"model\": \"gpt-ish\",\n  \"stream\": true,\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"hi é\\n\"\n    }\n  ],\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"get_weather\",\n        \"description\": \"d\",\n        \"parameters\": {\n          \"type\": \"object\",\n          \"properties\": {\n            \"city\": {\n              \"type\": \"string\",\n              \"description\": \"c\"\n            }\n          },\n          \"required\": [\n            \"city\"\n          ]\n        }\n      }\n    }\n  ],\n  \"response_format\": {\n    \"type\": \"json_schema\"\n  },\n  \"temperature\": 0.75,\n  \"user\": null,\n  \"top_p\": 1\n}",
+   "input_truncated": false,
+   "output": "Hello",
+   "output_truncated": false,
+   "reasoning": "th",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [
+    {
+     "name": "get_weather",
+     "description": "d",
+     "params": [
+      {
+       "name": "city",
+       "type": "string",
+       "required": true,
+       "description": "c"
+      }
+     ]
+    }
+   ],
+   "tool_calls": [
+    {
+     "id": "call_a",
+     "name": "fetch",
+     "arguments": "{\"q: 1}bad"
+    },
+    {
+     "id": "call_b",
+     "name": "more",
+     "arguments": "{}"
+    },
+    {
+     "id": "n0",
+     "name": "nn",
+     "arguments": ""
+    }
+   ],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": null,
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 6
+   },
+   "timings": {
+    "generated": 4,
+    "decode_ms": 50.0,
+    "predicted_per_second": 80.0
+   },
+   "wallclock_s": null,
+   "first_token_s": 0.125
+  },
+  "after_reply": {
+   "requests": [
+    {
+     "id": "s00000000001",
+     "path": "/v1/chat/completions",
+     "model": "gpt-ish",
+     "started_at": 1000.25,
+     "finished_at": null,
+     "state": "generating",
+     "stream": true,
+     "response_format": "json_schema",
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": 200,
+     "usage": {
+      "total_tokens": 10
+     },
+     "timings": {
+      "predicted_per_second": 9.9
+     },
+     "wallclock_s": null,
+     "first_token_s": 0.125
+    }
+   ],
+   "in_flight": 1
+  },
+  "done": {
+   "requests": [
+    {
+     "id": "s00000000001",
+     "path": "/v1/chat/completions",
+     "model": "gpt-ish",
+     "started_at": 1000.25,
+     "finished_at": 1001.5,
+     "state": "completed",
+     "stream": true,
+     "response_format": "json_schema",
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": 200,
+     "usage": {
+      "total_tokens": 10
+     },
+     "timings": {
+      "predicted_per_second": 9.9
+     },
+     "wallclock_s": 1.5,
+     "first_token_s": 0.125
+    }
+   ],
+   "in_flight": 1
+  },
+  "done_detail": {
+   "id": "s00000000001",
+   "path": "/v1/chat/completions",
+   "model": "gpt-ish",
+   "started_at": 1000.25,
+   "finished_at": 1001.5,
+   "state": "completed",
+   "stream": true,
+   "response_format": "json_schema",
+   "input": "{\n  \"model\": \"gpt-ish\",\n  \"stream\": true,\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"hi é\\n\"\n    }\n  ],\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"get_weather\",\n        \"description\": \"d\",\n        \"parameters\": {\n          \"type\": \"object\",\n          \"properties\": {\n            \"city\": {\n              \"type\": \"string\",\n              \"description\": \"c\"\n            }\n          },\n          \"required\": [\n            \"city\"\n          ]\n        }\n      }\n    }\n  ],\n  \"response_format\": {\n    \"type\": \"json_schema\"\n  },\n  \"temperature\": 0.75,\n  \"user\": null,\n  \"top_p\": 1\n}",
+   "input_truncated": false,
+   "output": "Hello",
+   "output_truncated": false,
+   "reasoning": "th",
+   "reasoning_truncated": false,
+   "response": "{\"id\": \"chatcmpl-1\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"done\", \"tool_calls\": [{\"id\": \"call_x\", \"function\": {\"name\": \"ignored\", \"arguments\": \"{}\"}}]}, \"finish_reason\": \"stop\"}], \"usage\": {\"total_tokens\": 10}, \"timings\": {\"predicted_per_second\": 9.9}}",
+   "response_truncated": false,
+   "tools": [
+    {
+     "name": "get_weather",
+     "description": "d",
+     "params": [
+      {
+       "name": "city",
+       "type": "string",
+       "required": true,
+       "description": "c"
+      }
+     ]
+    }
+   ],
+   "tool_calls": [
+    {
+     "id": "call_a",
+     "name": "fetch",
+     "arguments": "{\"q: 1}bad"
+    },
+    {
+     "id": "call_b",
+     "name": "more",
+     "arguments": "{}"
+    },
+    {
+     "id": "n0",
+     "name": "nn",
+     "arguments": ""
+    }
+   ],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {
+    "total_tokens": 10
+   },
+   "timings": {
+    "predicted_per_second": 9.9
+   },
+   "wallclock_s": 1.5,
+   "first_token_s": 0.125
+  },
+  "not_found": null
+ },
+ "results_text": {
+  "mid": "{\"requests\": [{\"id\": \"s00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"gpt-ish\", \"started_at\": 1000.25, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": \"json_schema\", \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {\"prompt_tokens\": 4, \"completion_tokens\": 6}, \"timings\": {\"generated\": 4, \"decode_ms\": 50.0}, \"wallclock_s\": null, \"first_token_s\": 0.125}], \"in_flight\": 1}",
+  "mid_detail": "{\"id\": \"s00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"gpt-ish\", \"started_at\": 1000.25, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": \"json_schema\", \"input\": \"{\\n  \\\"model\\\": \\\"gpt-ish\\\",\\n  \\\"stream\\\": true,\\n  \\\"messages\\\": [\\n    {\\n      \\\"role\\\": \\\"user\\\",\\n      \\\"content\\\": \\\"hi é\\\\n\\\"\\n    }\\n  ],\\n  \\\"tools\\\": [\\n    {\\n      \\\"type\\\": \\\"function\\\",\\n      \\\"function\\\": {\\n        \\\"name\\\": \\\"get_weather\\\",\\n        \\\"description\\\": \\\"d\\\",\\n        \\\"parameters\\\": {\\n          \\\"type\\\": \\\"object\\\",\\n          \\\"properties\\\": {\\n            \\\"city\\\": {\\n              \\\"type\\\": \\\"string\\\",\\n              \\\"description\\\": \\\"c\\\"\\n            }\\n          },\\n          \\\"required\\\": [\\n            \\\"city\\\"\\n          ]\\n        }\\n      }\\n    }\\n  ],\\n  \\\"response_format\\\": {\\n    \\\"type\\\": \\\"json_schema\\\"\\n  },\\n  \\\"temperature\\\": 0.75,\\n  \\\"user\\\": null,\\n  \\\"top_p\\\": 1\\n}\", \"input_truncated\": false, \"output\": \"Hello\", \"output_truncated\": false, \"reasoning\": \"th\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [{\"name\": \"get_weather\", \"description\": \"d\", \"params\": [{\"name\": \"city\", \"type\": \"string\", \"required\": true, \"description\": \"c\"}]}], \"tool_calls\": [{\"id\": \"call_a\", \"name\": \"fetch\", \"arguments\": \"{\\\"q: 1}bad\"}, {\"id\": \"call_b\", \"name\": \"more\", \"arguments\": \"{}\"}, {\"id\": \"n0\", \"name\": \"nn\", \"arguments\": \"\"}], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {\"prompt_tokens\": 4, \"completion_tokens\": 6}, \"timings\": {\"generated\": 4, \"decode_ms\": 50.0, \"predicted_per_second\": 80.0}, \"wallclock_s\": null, \"first_token_s\": 0.125}",
+  "after_reply": "{\"requests\": [{\"id\": \"s00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"gpt-ish\", \"started_at\": 1000.25, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": \"json_schema\", \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"total_tokens\": 10}, \"timings\": {\"predicted_per_second\": 9.9}, \"wallclock_s\": null, \"first_token_s\": 0.125}], \"in_flight\": 1}",
+  "done": "{\"requests\": [{\"id\": \"s00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"gpt-ish\", \"started_at\": 1000.25, \"finished_at\": 1001.5, \"state\": \"completed\", \"stream\": true, \"response_format\": \"json_schema\", \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"total_tokens\": 10}, \"timings\": {\"predicted_per_second\": 9.9}, \"wallclock_s\": 1.5, \"first_token_s\": 0.125}], \"in_flight\": 1}",
+  "done_detail": "{\"id\": \"s00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"gpt-ish\", \"started_at\": 1000.25, \"finished_at\": 1001.5, \"state\": \"completed\", \"stream\": true, \"response_format\": \"json_schema\", \"input\": \"{\\n  \\\"model\\\": \\\"gpt-ish\\\",\\n  \\\"stream\\\": true,\\n  \\\"messages\\\": [\\n    {\\n      \\\"role\\\": \\\"user\\\",\\n      \\\"content\\\": \\\"hi é\\\\n\\\"\\n    }\\n  ],\\n  \\\"tools\\\": [\\n    {\\n      \\\"type\\\": \\\"function\\\",\\n      \\\"function\\\": {\\n        \\\"name\\\": \\\"get_weather\\\",\\n        \\\"description\\\": \\\"d\\\",\\n        \\\"parameters\\\": {\\n          \\\"type\\\": \\\"object\\\",\\n          \\\"properties\\\": {\\n            \\\"city\\\": {\\n              \\\"type\\\": \\\"string\\\",\\n              \\\"description\\\": \\\"c\\\"\\n            }\\n          },\\n          \\\"required\\\": [\\n            \\\"city\\\"\\n          ]\\n        }\\n      }\\n    }\\n  ],\\n  \\\"response_format\\\": {\\n    \\\"type\\\": \\\"json_schema\\\"\\n  },\\n  \\\"temperature\\\": 0.75,\\n  \\\"user\\\": null,\\n  \\\"top_p\\\": 1\\n}\", \"input_truncated\": false, \"output\": \"Hello\", \"output_truncated\": false, \"reasoning\": \"th\", \"reasoning_truncated\": false, \"response\": \"{\\\"id\\\": \\\"chatcmpl-1\\\", \\\"choices\\\": [{\\\"index\\\": 0, \\\"message\\\": {\\\"role\\\": \\\"assistant\\\", \\\"content\\\": \\\"done\\\", \\\"tool_calls\\\": [{\\\"id\\\": \\\"call_x\\\", \\\"function\\\": {\\\"name\\\": \\\"ignored\\\", \\\"arguments\\\": \\\"{}\\\"}}]}, \\\"finish_reason\\\": \\\"stop\\\"}], \\\"usage\\\": {\\\"total_tokens\\\": 10}, \\\"timings\\\": {\\\"predicted_per_second\\\": 9.9}}\", \"response_truncated\": false, \"tools\": [{\"name\": \"get_weather\", \"description\": \"d\", \"params\": [{\"name\": \"city\", \"type\": \"string\", \"required\": true, \"description\": \"c\"}]}], \"tool_calls\": [{\"id\": \"call_a\", \"name\": \"fetch\", \"arguments\": \"{\\\"q: 1}bad\"}, {\"id\": \"call_b\", \"name\": \"more\", \"arguments\": \"{}\"}, {\"id\": \"n0\", \"name\": \"nn\", \"arguments\": \"\"}], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"total_tokens\": 10}, \"timings\": {\"predicted_per_second\": 9.9}, \"wallclock_s\": 1.5, \"first_token_s\": 0.125}",
+  "not_found": "null"
+ }
+}

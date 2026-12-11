@@ -1,0 +1,64 @@
+{
+ "name": "16-big-int-input",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "g00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 16000.0,
+   "counter": 1000.0,
+   "req": {
+    "model": "m",
+    "n": 1180591620717411303424
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "g00000000001",
+   "as": "detail"
+  }
+ ],
+ "results": {
+  "detail": {
+   "id": "g00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 16000.0,
+   "finished_at": null,
+   "state": "queued",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"n\": 1180591620717411303424\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": null,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": null
+  }
+ },
+ "results_text": {
+  "detail": "{\"id\": \"g00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 16000.0, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"n\\\": 1180591620717411303424\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}"
+ },
+ "rust_differs": {
+  "reason": "serde_json (no `arbitrary_precision` feature) parses 2**70 as the f64 1.1805916207174113e30, so `input` carries that float's repr instead of Python's exact 22 digits",
+  "keys": [
+   "detail"
+  ]
+ }
+}
