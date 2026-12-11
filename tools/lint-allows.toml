@@ -72,6 +72,11 @@ lints = ["clippy::disallowed_types"]
 reason = "the fakes share state across tasks with a std Mutex; not router code"
 
 [[allow]]
+path = "crates/flowtilla-hw/src/card_stats.rs"
+lints = ["clippy::disallowed_types"]
+reason = "KeptCards' std Mutex guards only the kept card list; no await is held under it; its only caller is the card_stats sampler on TM7's own thread"
+
+[[allow]]
 path = "crates/flowtilla-router/src/actor/handles.rs"
 lints = ["dead_code"]
 reason = "the `alive` field is never read: its only job is its Drop, which stops the actor when the last live handle goes"
