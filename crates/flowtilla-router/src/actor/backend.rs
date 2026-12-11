@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 
 use flowtilla_engine::backend::{
     Backend, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow,
-    SpawnReport,
+    SlotTable, SpawnReport,
 };
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
@@ -82,6 +82,10 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// [`Backend::slots`]: the engine's slot table (P0a).
     fn slots_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Vec<SlotRow>>>;
 
+    /// [`Backend::slot_table`]: the engine's slot table with its queue depth
+    /// (TG1b-1).
+    fn slot_table_op(self: Arc<Self>) -> BoxedFuture<EngineResult<SlotTable>>;
+
     /// [`Backend::metrics`]: the engine's counters (P0a).
     fn metrics_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Metrics>>;
 
@@ -140,6 +144,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn slots_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Vec<SlotRow>>> {
         Box::pin(async move { self.slots().await })
+    }
+
+    fn slot_table_op(self: Arc<Self>) -> BoxedFuture<EngineResult<SlotTable>> {
+        Box::pin(async move { self.slot_table().await })
     }
 
     fn metrics_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Metrics>> {
