@@ -91,9 +91,15 @@ TL_START=$(md5sum "$TL" | cut -d' ' -f1)
 RL_START=$(md5sum "$RL" | cut -d' ' -f1)
 
 # Restore one file from ITS OWN run's snapshot, then touch it so cargo sees
-# a newer mtime and rebuilds.
+# a newer mtime and rebuilds. On a failed cp do NOT call restore_all_and_check:
+# that calls restore_one again and would recurse; print the error, run the md5
+# check, and exit.
 restore_one() { # $1 file, $2 snapshot
-    cp "$2" "$1" || { echo "SCRIPT ERROR: cannot restore $1 from $2"; exit 2; }
+    cp "$2" "$1" || {
+        echo "SCRIPT ERROR: cannot restore $1 from $2"
+        md5_check
+        exit 2
+    }
     touch "$1"
 }
 restore_all() {
@@ -101,11 +107,10 @@ restore_all() {
     restore_one "$RL" "$RL_SNAP"
 }
 
-# Failure-path helper for the control's exit-2 paths: restore BOTH sources
-# from this run's snapshots and md5-check them against their starting values,
-# printing the result, so an early exit leaves the tree clean and says so.
-restore_all_and_check() {
-    restore_all
+# Print each source's current md5 against its starting value. Kept separate
+# from restore_all_and_check so restore_one's failed-cp path can report the
+# md5s without recursing back into restore_one.
+md5_check() {
     local f start now ok=1
     for f in "$TL" "$RL"; do
         if [ "$f" = "$TL" ]; then start=$TL_START; else start=$RL_START; fi
@@ -123,10 +128,20 @@ restore_all_and_check() {
     fi
 }
 
+# Failure-path helper for the exit-2 paths: restore BOTH sources from this
+# run's snapshots and md5-check them, so an early exit leaves the tree clean
+# and says so.
+restore_all_and_check() {
+    restore_all
+    md5_check
+}
+
 NOT_CAUGHT=0
-# $1 plant, $2 log, $3 cargo exit code, $4 the intended test's name
+# $1 plant, $2 log, $3 cargo exit code, $4 the intended test's name,
+# $5 (optional) a text the log MUST contain for the plant to count as caught;
+# when non-empty it is checked with grep -F before "caught by" is printed.
 judge() {
-    local plant=$1 log=$2 code=$3 want=$4 fails
+    local plant=$1 log=$2 code=$3 want=$4 msg=${5:-} fails
     if grep -qE 'could not compile|^error\[E|^error: could not' "$log"; then
         echo "SCRIPT ERROR: $plant did not compile"
         restore_all_and_check
@@ -154,15 +169,24 @@ judge() {
         NOT_CAUGHT=$((NOT_CAUGHT + 1))
         return 1
     fi
+    if [ -n "$msg" ] && ! grep -qF -- "$msg" "$log"; then
+        echo "SCRIPT ERROR: $plant failed $want, but not with the expected message: $msg"
+        restore_all_and_check
+        exit 2
+    fi
     echo "$plant caught by:"
     printf '%s\n' "$fails"
+    if [ -n "$msg" ]; then
+        echo "  message: $(grep -m1 -F -- "$msg" "$log")"
+    fi
     return 0
 }
 
 # $1 label, $2 file, $3 snapshot, $4 filter, $5 intended test,
-# $6 perl -0pi -e expression (one or more s///).
+# $6 perl -0pi -e expression (one or more s///),
+# $7 (optional) a message text judge() requires in the plant's log.
 plant() {
-    local label=$1 file=$2 snap=$3 filter=$4 want=$5 expr=$6
+    local label=$1 file=$2 snap=$3 filter=$4 want=$5 expr=$6 msg=${7:-}
     local before after code
     echo "== $label"
     before=$(md5sum "$file" | cut -d' ' -f1)
@@ -180,7 +204,7 @@ plant() {
     cargo nextest run --retries 0 -p flowtilla-server -E "$filter" >"$PLANTS/plant_${label}.log" 2>&1
     code=$?
     restore_one "$file" "$snap"
-    judge "$label" "$PLANTS/plant_${label}.log" "$code" "$want"
+    judge "$label" "$PLANTS/plant_${label}.log" "$code" "$want" "$msg"
 }
 
 # The baseline (no plant) runs first and must show tests ran, 0 failed.
@@ -190,6 +214,7 @@ code=$?
 n=$(sed -n 's/.*Summary .*[^0-9]\([0-9]\+\) tests\? run.*/\1/p' "$PLANTS/baseline.log" | head -1)
 if [ "$code" -ne 0 ] || [ -z "$n" ] || [ "$n" -eq 0 ] || grep -q 'no tests to run' "$PLANTS/baseline.log"; then
     echo "SCRIPT ERROR: baseline did not run cleanly (exit $code, $n tests run)"
+    restore_all_and_check
     exit 2
 fi
 echo "  baseline: $n tests run, 0 failed"
@@ -277,11 +302,13 @@ plant P21 "$TL" "$TL_SNAP" "$TAIL" \
 # while the 20 MiB blob needs ~20 one-MiB passes - so the tail quits mid-blob
 # and the post-loop assert "the ring's newest id is ..." fires (the blob-end
 # assert can fire too). Other tail tests may fail as well; only the named test
-# counts as catching it, and the run is checked for the post-loop assert's own
-# message.
+# counts as catching it, and the script REQUIRES the post-loop assert's own
+# message (`the ring's newest id is`) in the log: if P22's intended test failed
+# but not with that message, that is a SCRIPT ERROR (exit 2), not a catch.
 plant P22 "$TL" "$TL_SNAP" "$TAIL" \
     logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime \
-    's/    let mut partial: Vec<u8> = Vec::new\(\);\n/    let mut partial: Vec<u8> = Vec::new();\n    let mut planted_passes = 0u32;\n/; s/            tokio::task::yield_now\(\)\.await;/            planted_passes += 1;\n            if planted_passes >= 10 {\n                break;\n            }\n            tokio::task::yield_now().await;/' || bad=1
+    's/    let mut partial: Vec<u8> = Vec::new\(\);\n/    let mut partial: Vec<u8> = Vec::new();\n    let mut planted_passes = 0u32;\n/; s/            tokio::task::yield_now\(\)\.await;/            planted_passes += 1;\n            if planted_passes >= 10 {\n                break;\n            }\n            tokio::task::yield_now().await;/' \
+    "the ring's newest id is" || bad=1
 
 # P-late-probe is a CONTROL, not a bug plant: it inserts a 300 ms sleep as the
 # FIRST line of tail_file's body so the tail takes its start position 300 ms
