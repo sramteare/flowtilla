@@ -1,0 +1,131 @@
+{
+ "name": "09-zero-windows",
+ "input": {
+  "now": 101.0,
+  "engine": {
+   "batch": 2,
+   "max_context": 32768,
+   "queue_depth": 0,
+   "slot_view": null,
+   "progress": null
+  },
+  "live": [
+   {
+    "started": 99.0,
+    "thread": 4101,
+    "slot": null,
+    "first_token": 100.0,
+    "generated": 10,
+    "prompt_tokens": 100,
+    "max_tokens": 200,
+    "prompt_ms": 21.7,
+    "reused": 0,
+    "api": "openai",
+    "model": "model-a",
+    "path": "/v1/chat/completions",
+    "busy": true,
+    "windows": 0,
+    "window_tokens": 0,
+    "run_windows": 0,
+    "run_tokens": 0,
+    "rate": [
+     [
+      100.0,
+      1
+     ],
+     [
+      100.1,
+      2
+     ],
+     [
+      100.2,
+      3
+     ],
+     [
+      100.3,
+      4
+     ],
+     [
+      100.4,
+      5
+     ],
+     [
+      100.5,
+      6
+     ],
+     [
+      100.6,
+      7
+     ],
+     [
+      100.7,
+      8
+     ],
+     [
+      100.8,
+      9
+     ],
+     [
+      100.9,
+      10
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "rows": [
+   {
+    "id": 0,
+    "n_ctx": 32768,
+    "is_processing": true,
+    "state": "decoding",
+    "api": "openai",
+    "model": "model-a",
+    "tok_s": 10.0,
+    "generated": 10,
+    "max_tokens": 200,
+    "prompt_tokens": 100,
+    "prefill_done": 100,
+    "reused": 0,
+    "ttft_s": 1.0,
+    "draft_len": null,
+    "ctx_used": 110,
+    "drafts_offered": null,
+    "drafts_accepted": null,
+    "started": 99.0,
+    "path": "/v1/chat/completions",
+    "prompt_ms": 21.7,
+    "accept_pos": null,
+    "accept_hist": null,
+    "hit": null
+   },
+   {
+    "id": 1,
+    "n_ctx": 32768,
+    "is_processing": false,
+    "state": "idle",
+    "api": null,
+    "model": null,
+    "tok_s": 0.0,
+    "generated": 0,
+    "max_tokens": null,
+    "prompt_tokens": 0,
+    "prefill_done": 0,
+    "reused": null,
+    "ttft_s": null,
+    "draft_len": null,
+    "ctx_used": 0,
+    "drafts_offered": null,
+    "drafts_accepted": null,
+    "started": null,
+    "path": null,
+    "prompt_ms": null,
+    "accept_pos": null,
+    "accept_hist": null,
+    "hit": null
+   }
+  ],
+  "queue": []
+ }
+}
