@@ -279,6 +279,14 @@ impl LogRing {
         self.dropped.load(Ordering::Relaxed)
     }
 
+    /// Commands waiting in the ring task's channel, sent but not yet taken:
+    /// the channel's capacity less its free permits. For tests that must
+    /// order a send before an event.
+    #[must_use]
+    pub fn queued_commands(&self) -> usize {
+        self.cmd.max_capacity() - self.cmd.capacity()
+    }
+
     /// The queued work of [`LogRing::add`], run by the ring task.
     fn add_line(state: &mut RingState, src: &str, text: &str, now: f64) {
         for raw in splitlines(&strip_ansi(text)) {

@@ -821,21 +821,53 @@ async fn logs_tm6_a_stream_stuck_on_a_full_channel_gives_its_slot_back_when_the_
 /// The old `unwrap_or_default()` answered the initial frame with the
 /// default snapshot (`instance_id ""`, `next` 0), which the client reads
 /// as a ring reset the Python never sends. Construction (single-threaded):
-/// the ring task parks in `recv`, the stream's producer then queues its
-/// snapshot (the channel is empty), and only then is the ring task
-/// aborted - the cancel is observed before its next poll, so it dies with
-/// the queued command and the `oneshot` sender inside it.
+/// the ring future is parked in `recv` and driven by THIS task alone (a
+/// boxed future, never spawned), so between its one park-poll and its
+/// death no scheduler can poll it; the order is then CHECKED, not
+/// assumed - the test waits until [`LogRing::queued_commands`] shows the
+/// producer's request in the command channel before the ring dies, so
+/// `snapshot_reply` cannot have answered `Closed` and the run really
+/// covers a reply dropped with the command queued. A SPAWNED ring task
+/// cannot be ordered this way on a current-thread runtime: tokio 1.54's
+/// `yield_now` defers this task's wake until the runtime has run out of
+/// ready tasks, and the producer's send wakes the parked ring task, which
+/// therefore takes and answers the command before this task is polled
+/// again - `queued_commands` is then never seen at 1. Dropping the parked
+/// ring future drops the channel's receiver, which closes it and drains
+/// it: the queued command and the `oneshot` sender inside it die
+/// unanswered.
 #[tokio::test]
 async fn logs_tm6_a_ring_task_dying_with_a_queued_snapshot_ends_the_stream() {
     let (ring, task) = LogRing::with_instance("cccccccccccccccccccccccccccccccc");
-    let ring_handle = tokio::spawn(task.run());
-    // The ring task takes its one poll and parks in `recv` (the only
-    // current-thread poll it gets before the abort below).
-    tokio::task::yield_now().await;
+    // Park the ring in `recv` without spawning it: with the noop waker the
+    // producer's send wakes nothing, and only this task can poll the ring
+    // future - which it never does between the park and the drop below.
+    let mut ring_task = Box::pin(task.run());
+    let mut noop_cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::future::Future::poll(ring_task.as_mut(), &mut noop_cx).is_pending(),
+        "the ring task parks in `recv` on its first poll"
+    );
     let (_status, _ct, mut stream) = drive_stream(app_fast(ring.clone()), "/api/logs/stream").await;
-    // The abort cancels the parked ring task; its queued command and the
-    // reply sender inside it die with it.
-    ring_handle.abort();
+    // The producer is the only other runnable task, so each yield runs the
+    // producer (never the ring future, which no scheduler owns): its
+    // request lands in the command channel and it parks awaiting the
+    // answer; the loop stops the moment the request is QUEUED, before the
+    // ring dies.
+    for _ in 0..1000 {
+        if ring.queued_commands() >= 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        ring.queued_commands() >= 1,
+        "the stream's snapshot request is queued before the ring task dies"
+    );
+    // The ring dies here: dropping the parked future drops the receiver,
+    // tokio closes and drains the channel, and the queued command with its
+    // reply sender inside it dies unanswered.
+    drop(ring_task);
     let ended = tokio::time::timeout(Duration::from_secs(5), stream.try_next())
         .await
         .expect("the stream ends inside the deadline");

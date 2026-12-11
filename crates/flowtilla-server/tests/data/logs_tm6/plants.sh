@@ -48,13 +48,13 @@
 #   P17 a FULL command channel ends the stream routes a_stream_stays_open_while_the_ring_channel_is_full
 #   P18 snapshot() answers the default on a full channel ring snapshot_answers_the_real_instance_id_while_the_channel_is_full
 #   P19 the frame send has no timeout   routes a_client_that_stops_reading_gives_its_slot_back
+#   P20 the tail skips a file's head when it first appears tail tail_waits_for_a_missing_file
+#   P21 the tail stops after its first pass that read  tail  tail_yields_between_passes_on_a_current_thread_runtime
+#   P22 the tail stops partway through the blob  tail  tail_yields_between_passes_on_a_current_thread_runtime
 #   P23 the old (t*1000).round()/1000   ring   the_stamp_rounding_matches_python_round
 #   P24 no stop/closed check in the Full retry routes a_stream_stuck_on_a_full_channel_gives_its_slot_back_when_the_client_leaves
 #   P25 a dropped snapshot reply answers the default routes a_ring_task_dying_with_a_queued_snapshot_ends_the_stream
 #   P26 the tail drops on a full channel     ring a_3000_line_append_enters_the_ring_whole
-#   P20 the tail skips a file's head when it first appears tail tail_waits_for_a_missing_file
-#   P21 the tail stops after its first pass that read  tail  tail_yields_between_passes_on_a_current_thread_runtime
-#   P22 the tail stops partway through the blob  tail  tail_yields_between_passes_on_a_current_thread_runtime
 #   P27 the layer has no target filter   layer  the_layer_carries_only_flowtilla_targets
 #
 # CONTROL (not a plant, never counted toward the caught total, judged by its
@@ -282,18 +282,6 @@ plant P18 "$TL" "$TL_SNAP" "$RING" \
 plant P19 "$RL" "$RL_SNAP" "$ROUTES" \
     logs_tm6_a_client_that_stops_reading_gives_its_slot_back \
     's/match frames\.send_timeout\(frame, LOG_STREAM_WRITE_TIMEOUT\)\.await \{/match frames.send(frame).await \{/; s/            Err\(mpsc::error::SendTimeoutError::Closed\(_\) \| mpsc::error::SendTimeoutError::Timeout\(_\)\) => break,/            Err(mpsc::error::SendError(_)) => break,/' || bad=1
-plant P23 "$TL" "$TL_SNAP" "$RING" \
-    logs_tm6_the_stamp_rounding_matches_python_round \
-    's/format!\("\{t:\.3\}"\)\.parse::<f64>\(\)\.unwrap_or\(t\)/(t * 1000.0).round() \/ 1000.0/' || bad=1
-plant P24 "$RL" "$RL_SNAP" "$ROUTES" \
-    logs_tm6_a_stream_stuck_on_a_full_channel_gives_its_slot_back_when_the_client_leaves \
-    's/                    if frames\.is_closed\(\) \|\| \*stop\.borrow\(\) \{\n                        return;\n                    \}\n//' || bad=1
-plant P25 "$RL" "$RL_SNAP" "$ROUTES" \
-    logs_tm6_a_ring_task_dying_with_a_queued_snapshot_ends_the_stream \
-    's/                SnapshotReply::Queued\(answer\) => match answer\.await \{\n                    Ok\(data\) => break data,\n                    Err\(_\) => return,\n                \},/                SnapshotReply::Queued(answer) => break answer.await.unwrap_or_default(),/' || bad=1
-plant P26 "$TL" "$TL_SNAP" "$RING" \
-    logs_tm6_a_3000_line_append_enters_the_ring_whole \
-    's/ring\.add_blocking\(src, \&text, unix_now\(\)\);/ring.add(src, \&text, unix_now());/' || bad=1
 # P20: the head of a file that first appears is skipped. Anchor: `let size =
 # size.len();` in tail_step (the pass that reads), where pos is still 0 for a
 # file the start probe found absent: claiming *pos = size there makes the
@@ -327,6 +315,19 @@ plant P22 "$TL" "$TL_SNAP" "$TAIL" \
     logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime \
     's/    let mut partial: Vec<u8> = Vec::new\(\);\n/    let mut partial: Vec<u8> = Vec::new();\n    let mut planted_passes = 0u32;\n/; s/            tokio::task::yield_now\(\)\.await;/            planted_passes += 1;\n            if planted_passes >= 10 {\n                break;\n            }\n            tokio::task::yield_now().await;/' \
     "the ring's newest id is" || bad=1
+plant P23 "$TL" "$TL_SNAP" "$RING" \
+    logs_tm6_the_stamp_rounding_matches_python_round \
+    's/format!\("\{t:\.3\}"\)\.parse::<f64>\(\)\.unwrap_or\(t\)/(t * 1000.0).round() \/ 1000.0/' || bad=1
+plant P24 "$RL" "$RL_SNAP" "$ROUTES" \
+    logs_tm6_a_stream_stuck_on_a_full_channel_gives_its_slot_back_when_the_client_leaves \
+    's/                    if frames\.is_closed\(\) \|\| \*stop\.borrow\(\) \{\n                        return;\n                    \}\n//' || bad=1
+plant P25 "$RL" "$RL_SNAP" "$ROUTES" \
+    logs_tm6_a_ring_task_dying_with_a_queued_snapshot_ends_the_stream \
+    's/                SnapshotReply::Queued\(answer\) => match answer\.await \{\n                    Ok\(data\) => break data,\n                    Err\(_\) => return,\n                \},/                SnapshotReply::Queued(answer) => break answer.await.unwrap_or_default(),/' \
+    "the stream sent a frame instead of ending" || bad=1
+plant P26 "$TL" "$TL_SNAP" "$RING" \
+    logs_tm6_a_3000_line_append_enters_the_ring_whole \
+    's/ring\.add_blocking\(src, \&text, unix_now\(\)\);/ring.add(src, \&text, unix_now());/' || bad=1
 # P27: the layer's target filter line is removed, so dependency events
 # (hyper/tower/h2 targets) reach the ring as `[server] ` lines - Python's
 # ring never sees a dependency's log (server.py 610-611). Only the filter
