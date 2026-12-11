@@ -296,7 +296,10 @@ fi
 restore
 
 
-echo "== P7: the hub exits without draining the inbox =="
+echo "== P7: the hub exits without draining the inbox (three runs) =="
+# Round 3 item 6: the drain test holds the hub with a Gate, so the queue is
+# non-empty at the stop every time and removing the drain must fail every time.
+# Three runs record that; a single run could hide a race.
 python3 - "$MOD" <<'EOF'
 import sys
 
@@ -310,12 +313,14 @@ new = """    inbox.close();"""
 assert text.count(old) == 1, "the P7 anchor is not there exactly once"
 open(path, "w").write(text.replace(old, new, 1))
 EOF
-if run_tests "$DIR/plant_p7.log"; then
-    echo "P7 UNEXPECTED: the tests passed with the plant"
-else
-    echo "P7: the tests failed as expected. which:"
-    show_fails "$DIR/plant_p7.log"
-fi
+for attempt in 1 2 3; do
+    if run_tests "$DIR/plant_p7_run$attempt.log"; then
+        echo "P7 run $attempt UNEXPECTED: the tests passed with the plant"
+    else
+        echo "P7 run $attempt: the tests failed as expected. which:"
+        show_fails "$DIR/plant_p7_run$attempt.log"
+    fi
+done
 restore
 
 
@@ -449,6 +454,58 @@ else
     show_fails "$DIR/plant_p12.log"
 fi
 restore
+
+echo "== P13 (P-sat): the draft counters add with += instead of saturating_add =="
+python3 - "$REG" <<'EOF'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+old = """        if let Some(offered) = drafts_offered.filter(|value| *value > 0) {
+            self.drafts_offered = self.drafts_offered.saturating_add(offered);
+        }
+        if let Some(accepted) = drafts_accepted.filter(|value| *value > 0) {
+            self.drafts_accepted = self.drafts_accepted.saturating_add(accepted);
+        }"""
+new = """        if let Some(offered) = drafts_offered.filter(|value| *value > 0) {
+            self.drafts_offered += offered;
+        }
+        if let Some(accepted) = drafts_accepted.filter(|value| *value > 0) {
+            self.drafts_accepted += accepted;
+        }"""
+assert text.count(old) == 1, "the P13 anchor is not there exactly once"
+open(path, "w").write(text.replace(old, new, 1))
+EOF
+if run_tests "$DIR/plant_p13.log"; then
+    echo "P13 UNEXPECTED: the tests passed with the plant"
+else
+    echo "P13: the tests failed as expected. which:"
+    show_fails "$DIR/plant_p13.log"
+fi
+restore
+
+
+echo "== P14 (P-panic): the PanicForTest arm does nothing =="
+python3 - "$MOD" <<'EOF'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+old = """        TelemetryMsg::PanicForTest => {
+            panic!("telemetry: PanicForTest is a test-only message and kills the hub thread");
+        }"""
+new = """        TelemetryMsg::PanicForTest => {}"""
+assert text.count(old) == 1, "the P14 anchor is not there exactly once"
+open(path, "w").write(text.replace(old, new, 1))
+EOF
+if run_tests "$DIR/plant_p14.log"; then
+    echo "P14 UNEXPECTED: the tests passed with the plant"
+else
+    echo "P14: the tests failed as expected. which:"
+    show_fails "$DIR/plant_p14.log"
+fi
+restore
+
 
 FINAL_MOD_MD5=$(md5sum "$MOD" | cut -d' ' -f1)
 FINAL_REG_MD5=$(md5sum "$REG" | cut -d' ' -f1)

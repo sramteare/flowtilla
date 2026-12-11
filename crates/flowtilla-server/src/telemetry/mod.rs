@@ -27,6 +27,13 @@ pub const SHUTDOWN_JOIN_BOUND: Duration = Duration::from_secs(10);
 const THREAD_NAME: &str = "flowtilla-telemetry";
 
 /// One message the inference path (or a test) hands to the hub.
+///
+/// `#[non_exhaustive]`: the enum carries the two test-only variants below and
+/// later telemetry families add more, so no crate outside `flowtilla-server`
+/// may match it exhaustively. `handle`'s match inside this crate is unaffected
+/// (the attribute does not apply within the defining crate), and the test
+/// crate only constructs variants.
+#[non_exhaustive]
 pub enum TelemetryMsg {
     /// A finished request: the model's `PromStats` records it
     /// (basalt @ 0db0a4faa serve/prometheus.py 52-66). `output_tokens` is a
@@ -57,13 +64,20 @@ pub enum TelemetryMsg {
         by: u64,
     },
     #[doc(hidden)]
-    /// The test-only gate: the hub signals `entered`, then blocks on
-    /// `release`. TM2's drop test uses it to keep the hub from consuming
-    /// while the inbox fills; production code must never send it.
+    /// The test-only gate: the hub signals `entered`, then blocks on `release`
+    /// until it arrives. TM2's tests use it to hold the hub while the inbox
+    /// fills or while a queue is built up behind it. Production code must
+    /// never send it: it blocks the hub until released.
     Gate {
         entered: std::sync::mpsc::Sender<()>,
         release: std::sync::mpsc::Receiver<()>,
     },
+    #[doc(hidden)]
+    /// The test-only panic: the hub's handler panics with a fixed message, so
+    /// a test can prove `shutdown` reports a panicked hub instead of a clean
+    /// join. Production code must never send it: it kills the hub thread, and
+    /// every later send then drops.
+    PanicForTest,
 }
 
 /// What a reader sees: the registry's state at the hub's last handled
@@ -73,6 +87,10 @@ pub struct TelemetrySnapshot {
     pub models: Vec<ModelSnapshot>,
     pub counters: Vec<CounterSnapshot>,
     pub gauges: Vec<GaugeSnapshot>,
+    /// The drop count as it stood when the hub last handled a message, so it
+    /// is stale while the hub is idle or blocked on a message:
+    /// [`TelemetryHandle::dropped`] is the live figure, and /metrics should
+    /// read that one.
     pub dropped: u64,
     pub handled_on: Option<String>,
 }
@@ -134,6 +152,9 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
         TelemetryMsg::Gate { entered, release } => {
             let _ = entered.send(());
             let _ = release.recv();
+        }
+        TelemetryMsg::PanicForTest => {
+            panic!("telemetry: PanicForTest is a test-only message and kills the hub thread");
         }
     }
     let registry = state.registry.snapshot();

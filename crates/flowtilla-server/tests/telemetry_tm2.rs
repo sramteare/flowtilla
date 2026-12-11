@@ -347,9 +347,11 @@ fn telemetry_tm2_promstats_unknown_finish_and_tpot_edges_match_the_python_refere
 }
 
 /// (d) A full inbox drops without blocking: with cap 1 and the hub blocked on
-/// a gate message, 100 sends return immediately (well under 50 ms in total),
-/// and `dropped` counts exactly the sends the inbox could not take - one
-/// message fits the cap-1 inbox while the hub is blocked, so 99 drop.
+/// a gate message, 100 sends return immediately (under 1 s in total, so one
+/// preemption on a loaded machine cannot fail the test - and a send that
+/// blocks hangs behind the gate instead of running slowly, so the bound still
+/// detects it), and `dropped` counts exactly the sends the inbox could not
+/// take - one message fits the cap-1 inbox while the hub is blocked, so 99 drop.
 #[tokio::test]
 async fn telemetry_tm2_a_full_inbox_drops_messages_without_blocking_the_sender() {
     let (handle, thread) = Telemetry::start(1);
@@ -367,7 +369,7 @@ async fn telemetry_tm2_a_full_inbox_drops_messages_without_blocking_the_sender()
     }
     let elapsed = started.elapsed();
     assert!(
-        elapsed < Duration::from_millis(50),
+        elapsed < Duration::from_secs(1),
         "100 sends into a full inbox took {elapsed:?}"
     );
     assert_eq!(handle.dropped(), 99, "every send the inbox could not take is counted");
@@ -462,9 +464,9 @@ async fn telemetry_tm2_counter_overflow_saturates_and_the_hub_keeps_answering() 
     assert!(thread.shutdown(), "the thread joins within the bound");
 }
 
-/// One finished request carrying a drafts counter: item 2's panic test stacks
-/// two of these to overflow the hub's `+=` in debug builds.
-fn request_finished_with_drafts(offered: u64) -> TelemetryMsg {
+/// One finished request carrying both drafts counters: the saturation test
+/// stacks two of these, so the hub's drafts adds pass `u64::MAX`.
+fn request_finished_with_drafts(offered: u64, accepted: u64) -> TelemetryMsg {
     TelemetryMsg::RequestFinished {
         model: "m1".to_owned(),
         finish: "stop".to_owned(),
@@ -473,18 +475,94 @@ fn request_finished_with_drafts(offered: u64) -> TelemetryMsg {
         decode_ms: None,
         output_tokens: 0,
         drafts_offered: Some(offered),
-        drafts_accepted: None,
+        drafts_accepted: Some(accepted),
     }
 }
 
-/// Item 2: queue N messages, then shut down - every one is handled or counted.
-/// Cap 4 with 9 counter sends: at least the first send lands in the empty
-/// inbox, and the hub drains the queue on the stop signal, so the handled
-/// count plus the drop count is exactly the 9 sends - nothing queued before
-/// the stop is lost uncounted.
+/// Item 1 (round 3): the two drafts counters accumulate with saturation. Two
+/// finished requests each carrying `u64::MAX` for both leave the snapshot at
+/// `u64::MAX` - a debug build's `+=` panics the hub thread and a release build
+/// wraps, while Python's `int` keeps counting (basalt @ 0db0a4faa
+/// serve/prometheus.py 63-66) - and the hub still answers a later message on
+/// its own thread.
+#[tokio::test]
+async fn telemetry_tm2_drafts_overflow_saturates_and_the_hub_keeps_answering() {
+    let (handle, thread) = Telemetry::start(4);
+    handle.send(request_finished_with_drafts(u64::MAX, u64::MAX));
+    handle.send(request_finished_with_drafts(u64::MAX, u64::MAX));
+    // The wait needs both messages handled: the finished map counts two of
+    // "stop" only then, so the second add really happened.
+    let snapshot = wait_for_snapshot(&handle, |snapshot| {
+        snapshot.models.iter().any(|model| {
+            model.model == "m1"
+                && model.stats.finished == vec![("stop".to_owned(), 2_u64)]
+                && model.stats.drafts_offered == u64::MAX
+                && model.stats.drafts_accepted == u64::MAX
+        })
+    })
+    .await;
+    let model = snapshot
+        .models
+        .iter()
+        .find(|model| model.model == "m1")
+        .expect("the snapshot carries m1");
+    assert_eq!(
+        model.stats.drafts_offered,
+        u64::MAX,
+        "drafts_offered saturates at u64::MAX instead of overflowing"
+    );
+    assert_eq!(
+        model.stats.drafts_accepted,
+        u64::MAX,
+        "drafts_accepted saturates at u64::MAX instead of overflowing"
+    );
+
+    // The hub survived both adds: a third request is still handled, on the
+    // telemetry thread.
+    handle.send(request_finished());
+    let snapshot = wait_for_snapshot(&handle, |snapshot| {
+        snapshot
+            .models
+            .iter()
+            .any(|model| model.model == "m1" && model.stats.finished == vec![("stop".to_owned(), 3_u64)])
+    })
+    .await;
+    assert_eq!(
+        snapshot.handled_on.as_deref(),
+        Some(THREAD_NAME),
+        "the hub still handles messages after the saturated drafts adds"
+    );
+    assert!(thread.shutdown(), "the thread joins within the bound");
+}
+
+/// Item 2 (round 3, items 4 and 6): queue messages behind a hub the test
+/// holds, then shut down - every one is handled or counted. Cap 4, the hub
+/// blocked on a `Gate`, then 9 counter sends: the gate holds the hub inside
+/// its handler, so the first 4 sends fill the inbox and the other 5 drop. The
+/// stop is signalled while the inbox is still full and the hub drains it on
+/// its way out, so `handled` is at least the capacity and `handled + dropped`
+/// is exactly the 9 sends - nothing queued before the stop is lost uncounted.
+///
+/// The gate is released only after the stop is signalled: the releasing thread
+/// waits for a signal the test sends right before `shutdown`, and `shutdown`
+/// signals the stop before it waits for the join. The hub cannot consume the
+/// queue in between - it is blocked in the gate handler until the release
+/// arrives, and that release needs two thread wake-ups to reach it - so the
+/// drain, not the loop, is what handles those 4. Round 2's version raced: the
+/// hub could consume all 9 sends before the stop, leaving the drain nothing to
+/// do and the no-message-lost property untested.
 #[tokio::test]
 async fn telemetry_tm2_shutdown_drains_the_inbox_so_nothing_is_lost_uncounted() {
     let (handle, thread) = Telemetry::start(4);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    handle.send(TelemetryMsg::Gate {
+        entered: entered_tx,
+        release: release_rx,
+    });
+    entered_rx
+        .recv_timeout(WAIT_BOUND)
+        .expect("the hub takes the gate and holds it");
     for _ in 0..9 {
         handle.send(TelemetryMsg::Counter {
             name: "drained".to_owned(),
@@ -492,7 +570,19 @@ async fn telemetry_tm2_shutdown_drains_the_inbox_so_nothing_is_lost_uncounted() 
             by: 1,
         });
     }
+    // The hub is held inside the gate, so the cap-4 inbox is full: 4 sends are
+    // queued behind it and 5 could not be taken.
+    assert_eq!(handle.dropped(), 5, "the held hub leaves the cap-4 inbox full");
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let releaser = std::thread::spawn(move || {
+        go_rx.recv().expect("the test signals the release");
+        release_tx.send(()).expect("the gate releases");
+    });
+    // Sent before the stop: `shutdown` signals the stop and only then waits for
+    // the join, so the hub is still gated when the stop arrives.
+    go_tx.send(()).expect("the releasing thread waits for it");
     assert!(thread.shutdown(), "the hub joins cleanly after draining the inbox");
+    releaser.join().expect("the releasing thread finished");
     let snapshot = handle.snapshot();
     let handled: u64 = snapshot
         .counters
@@ -501,18 +591,23 @@ async fn telemetry_tm2_shutdown_drains_the_inbox_so_nothing_is_lost_uncounted() 
         .map(|counter| counter.value)
         .sum();
     let dropped = handle.dropped();
-    assert!(handled >= 1, "the first send lands in the empty inbox");
+    assert!(
+        handled >= 4,
+        "the capacity queued behind the held hub was handled, not lost: {handled}"
+    );
     assert_eq!(handled + dropped, 9, "every send is handled or counted in dropped");
 }
 
-/// Item 2: a hub that panicked reports false from shutdown. Two max drafts
-/// counters overflow the hub's `+=` in debug builds and kill the hub thread;
-/// shutdown then reports the panic instead of a clean join.
+/// Item 2: a hub that panicked reports false from shutdown. The test-only
+/// `PanicForTest` message makes the hub's handler panic with a fixed message,
+/// so the join side sees a panicked thread; shutdown then reports the panic
+/// instead of a clean join. (Round 2 killed the hub with two `u64::MAX` draft
+/// counters; item 1's saturation fix removed that accident, so the test needs
+/// a deliberate trigger.)
 #[tokio::test]
 async fn telemetry_tm2_shutdown_reports_false_when_the_hub_panicked() {
     let (handle, thread) = Telemetry::start(4);
-    handle.send(request_finished_with_drafts(u64::MAX));
-    handle.send(request_finished_with_drafts(u64::MAX));
+    handle.send(TelemetryMsg::PanicForTest);
     assert!(!thread.shutdown(), "a panicked hub thread reports false from shutdown");
 }
 

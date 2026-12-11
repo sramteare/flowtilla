@@ -164,7 +164,10 @@ impl PromStats {
     /// `(decode_ms / 1000) / output_tokens` only when `output_tokens > 0` and
     /// `decode_ms > 0`; a `None` or zero draft counter skips. `output_tokens`
     /// is a `u32` so the tpot division converts with `f64::from`, exact for
-    /// every value one request can produce.
+    /// every value one request can produce. The two draft counters
+    /// accumulate with saturation, so the value differs from the reference's
+    /// only past `u64::MAX`, where Python's `int` keeps counting
+    /// (basalt @ 0db0a4faa serve/prometheus.py 63-66).
     pub fn record(
         &mut self,
         finish: &str,
@@ -197,10 +200,10 @@ impl PromStats {
             }
         }
         if let Some(offered) = drafts_offered.filter(|value| *value > 0) {
-            self.drafts_offered += offered;
+            self.drafts_offered = self.drafts_offered.saturating_add(offered);
         }
         if let Some(accepted) = drafts_accepted.filter(|value| *value > 0) {
-            self.drafts_accepted += accepted;
+            self.drafts_accepted = self.drafts_accepted.saturating_add(accepted);
         }
     }
 
