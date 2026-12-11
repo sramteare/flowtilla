@@ -94,14 +94,13 @@ pub fn read_nvml(
     kept: &crate::card_stats::KeptCards,
     indices: &[u32],
 ) -> Vec<crate::card_stats::CardStats> {
-    use crate::card_stats::CardId;
+    use crate::card_stats::{choose_id, CardId};
     kept.sample(
         indices,
         |index| {
-            lib.device_by_index(index).ok().map(|device| match device.uuid() {
-                Ok(uuid) => CardId::Uuid(uuid),
-                Err(_) => device.pci_info().map_or(CardId::Index, |pci| CardId::Bus(pci.bus_id)),
-            })
+            lib.device_by_index(index)
+                .ok()
+                .map(|device| choose_id(device.uuid().ok(), device.pci_info().ok().map(|pci| pci.bus_id)))
         },
         |index, id| {
             match id {

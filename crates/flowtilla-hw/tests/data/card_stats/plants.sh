@@ -367,6 +367,16 @@ edit '                .filter_map(|index| identify(index).map(|id| (index, id)))
      '                .filter_map(|index| identify(index).map(|id| (index, if matches!(id, CardId::Bus(_)) { CardId::Index } else { id })))'
 plant p26
 
+# P27 (round 11, item 4): choose_id drops the bus arm - a card whose UUID
+# failed but whose PCI bus id read is identified by its index, so every later
+# sample looks it up by index and after NVML renumbers the index answers
+# another card. The read_nvml identify closure is behind the nvml feature and
+# runs only with a GPU, so the choice is planted where it now lives, in the
+# pure choose_id: choose_id_prefers_uuid_then_bus_then_index fails.
+echo "== P27: choose_id drops the bus arm =="
+edit '        (None, Some(bus)) => CardId::Bus(bus),' '        (None, Some(_)) => CardId::Index,'
+plant p27
+
 FINAL_MD5=$(md5sum "$CS" | cut -d' ' -f1)
 echo "md5 orig  : $BASE_MD5"
 echo "md5 final : $FINAL_MD5"

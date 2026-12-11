@@ -232,6 +232,16 @@ pub enum CardId {
     Index,
 }
 
+/// The identity a kept card is found by: its UUID when one was read, else its PCI bus id, else its index (the last can name another card after NVML renumbers).
+#[must_use]
+pub fn choose_id(uuid: Option<String>, bus: Option<String>) -> CardId {
+    match (uuid, bus) {
+        (Some(uuid), _) => CardId::Uuid(uuid),
+        (None, Some(bus)) => CardId::Bus(bus),
+        (None, None) => CardId::Index,
+    }
+}
+
 /// The card list Basalt builds once when its sampler starts and then keeps:
 /// `Telemetry.__init__`'s `self.gpus` (basalt @ 0db0a4faa
 /// serve/util/telemetry.py 279) is built there once, as `(index, device

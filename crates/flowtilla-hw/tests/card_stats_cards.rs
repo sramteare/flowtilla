@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use flowtilla_hw::card_stats::{
-    card_list, cpu_count_cores, dedupe_indices, kb_per_s_to_mb_per_s, milliwatts_to_watts, sample_cards,
+    card_list, choose_id, cpu_count_cores, dedupe_indices, kb_per_s_to_mb_per_s, milliwatts_to_watts, sample_cards,
     throttle_names, CardId, CardStats, GpuStatic, KeptCards, StaticInfo,
 };
 use flowtilla_hw::fake::FakeHardware;
@@ -561,6 +561,37 @@ fn a_card_without_a_readable_uuid_is_kept_and_sampled_by_index() {
     );
 }
 
+/// [`choose_id`] picks the identity in the order NVML gave it: a UUID that
+/// read wins over a bus id that read too and over no bus id at all, the bus
+/// id is the identity when only it read, and only a card with neither falls
+/// to `CardId::Index` - the one identity that can name another card after
+/// NVML renumbers.
+#[test]
+fn choose_id_prefers_uuid_then_bus_then_index() {
+    let uuid = "GPU-1".to_owned();
+    let bus = "0000:02:00.0".to_owned();
+    assert_eq!(
+        choose_id(Some(uuid.clone()), Some(bus.clone())),
+        CardId::Uuid(uuid.clone()),
+        "a UUID that read wins even when the bus id read too"
+    );
+    assert_eq!(
+        choose_id(Some(uuid.clone()), None),
+        CardId::Uuid(uuid),
+        "a UUID that read wins when the bus id did not read"
+    );
+    assert_eq!(
+        choose_id(None, Some(bus.clone())),
+        CardId::Bus(bus),
+        "the bus id is the identity when the UUID did not read"
+    );
+    assert_eq!(
+        choose_id(None, None),
+        CardId::Index,
+        "a card with neither identity is found by its index"
+    );
+}
+
 /// A card whose UUID cannot be read but whose PCI bus id can - a vGPU, a MIG
 /// instance, a restricted container: the UUID read fails while the handle
 /// opened and `pci_info` still answers - identifies as `CardId::Bus` at the
@@ -588,9 +619,17 @@ fn a_card_without_a_uuid_is_found_again_by_its_bus_id() {
             Some(full_card(1))
         }
         CardId::Index => {
-            // NVML renumbered: index 1 now answers a different card.
+            // NVML renumbered: index 1 now answers a different card - one
+            // with a figure no other card here has. `sample` overwrites the
+            // index with the kept one, so a card differing from full_card(1)
+            // only by its index (the old full_card(9)) would equal
+            // full_card(1) and the equality below could not tell the two
+            // cards apart; the distinct mem_used can.
             asked_by_index.set(true);
-            Some(full_card(9))
+            Some(CardStats {
+                mem_used: Some(999_999),
+                ..full_card(1)
+            })
         }
     };
     let first = kept.sample(&[0, 1], identify, read);
