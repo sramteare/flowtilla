@@ -910,7 +910,10 @@ fn fallback_rows(count: usize) -> Vec<SlotRow> {
 /// WAITING request holds - and it STORES that (`st["slot"]` is mutated), which
 /// later becomes that request's record slot (2326). Rust gives that request the
 /// same row for the answer only and does not store it; the record keeps the
-/// router's sticky slot.
+/// router's sticky slot. In the owner branch too, Python writes
+/// `st["slot"] = owners[thread]` (`serve/service.py` 1113), so a Python request's
+/// history slot is the engine's row there; Rust's record keeps the router's
+/// sticky slot (TG1b-2 run (ii) decides the owner case).
 ///
 /// A client that disconnects does not free its row: the turn stays live, and
 /// the row with it, until the engine releases the request - up to 5 s, the
@@ -1408,7 +1411,8 @@ mod tests {
             python_row(&row, 8192, None).keys().collect::<Vec<_>>(),
             "the live row keeps the 23 keys in their order"
         );
-        // The Messages path is the Anthropic api; a turn with no cap answers
+        // The Messages path is the Anthropic api; a turn the route could resolve
+        // no cap for - no engine facts, so no context to leave - answers
         // `null`.
         live[0].live.start.path = "/v1/messages";
         live[0].live.start.max_tokens = None;

@@ -25,6 +25,7 @@ use flowtilla_engine::generate::{
     channel, Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt, Timings, Usage,
 };
 use flowtilla_engine::outcome::{EngineError, ENGINE_ERROR_KIND};
+use flowtilla_engine::shaping::CTX_SLACK;
 use flowtilla_router::api::{
     figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, summary_of, Generation, ModelId,
     Outcome, ReplicaId, Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnId, TurnStart,
@@ -913,10 +914,33 @@ async fn start_generation(
     arrived: Instant,
 ) -> Result<(Answer, TurnGuard), Refusal> {
     // TG1b-2's live entry: Python's `max_tokens=max_new` (basalt @ 0db0a4faa
-    // `serve/service.py` 1855; 0 is "the rest of the context" here) and
-    // `total = max(1, engine.batch)` (1080).
-    let max_tokens = (gen_request.max_new > 0).then_some(gen_request.max_new);
-    let total = (shared.cfg.engine_facts)(model).map_or(1, |facts| facts.batch.max(1));
+    // `serve/service.py` 1855) is never null while a request runs, because
+    // `prepare` resolves an unset cap BEFORE the run - `max_new = ctx -
+    // CTX_SLACK` (`serve/service.py` 1499-1502; the raw paths do
+    // `max(0, ctx - CTX_SLACK)`, `serve/handler.py` 1418-1420 and 1512-1514).
+    // The Basalt render resolves `max_new == 0` the same way (`crates/
+    // flowtilla-engine/src/basalt/render.rs` 219-223), so the route answers what
+    // the engine's own context leaves, `n_ctx - CTX_SLACK` fitted in i64 as the
+    // shaper does; a room of 0 or below, or one that does not fit, is `None`
+    // rather than `Some(0)`, which would read as no room.
+    //
+    // `rust_differs`: with no engine facts the route cannot know the context, so
+    // the cap is `null`; and Python's fit (`serve/service.py` 1623-1627) can
+    // lower the cap to the room left after the prompt, which Flowtilla's shaper
+    // does inside the engine, out of the route's sight.
+    //
+    // `total = max(1, engine.batch)` (`serve/service.py` 1080).
+    let facts = (shared.cfg.engine_facts)(model);
+    let max_tokens = if gen_request.max_new > 0 {
+        Some(gen_request.max_new)
+    } else {
+        let room = facts
+            .as_ref()
+            .filter(|facts| facts.n_ctx > 0)
+            .map(|facts| i64::try_from(facts.n_ctx).unwrap_or(i64::MAX) - CTX_SLACK);
+        room.and_then(|room| u32::try_from(room).ok()).filter(|cap| *cap > 0)
+    };
+    let total = facts.map_or(1, |facts| facts.batch.max(1));
     // The served name, as the answer names itself ([`answer_meta`]): Python's
     // `request_ctx.model = self.svc.model` (`serve/handler.py` 817).
     let served: Arc<str> = Arc::from(

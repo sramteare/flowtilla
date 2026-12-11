@@ -63,6 +63,19 @@ async fn held_server(
     reply: Vec<String>,
     beat: Duration,
 ) -> (TestServer, Arc<FakeBackend>) {
+    held_server_with_ctx(count, 0, gate, reply, beat).await
+}
+
+/// [`held_server`] with the engine's context at `n_ctx` in the facts, the figure
+/// the route reads to resolve a request that sets no cap (`n_ctx - CTX_SLACK`).
+/// 0 is the facts' own default: no context for the route to know.
+async fn held_server_with_ctx(
+    count: u32,
+    n_ctx: u64,
+    gate: Arc<Gate>,
+    reply: Vec<String>,
+    beat: Duration,
+) -> (TestServer, Arc<FakeBackend>) {
     let backend = Arc::new(
         FakeBackend::builder("A")
             .gate_generate(Arc::clone(&gate))
@@ -74,6 +87,7 @@ async fn held_server(
         cfg.engine_facts = Arc::new(move |_| {
             Some(Facts {
                 batch: count,
+                n_ctx,
                 ..Facts::default()
             })
         });
@@ -165,13 +179,17 @@ async fn a_held_request_shows_its_own_start_on_its_row() {
 }
 
 /// TG1b-2 E2: a held `/v1/messages` request names the Anthropic api and its own
-/// path, and a body that sets no cap answers `null` for `max_tokens`
-/// (basalt @ 0db0a4faa `serve/service.py` 1855, 1857, 2326).
+/// path, and a body that sets no cap answers the room the engine's context
+/// leaves - `4096 - 8` = `4088` - for `max_tokens`, never `null`: Python
+/// resolves an unset cap before the run (`serve/service.py` 1499-1502,
+/// `st["max_tokens"]` 1855) and the Basalt render resolves `max_new == 0` the
+/// same way (`crates/flowtilla-engine/src/basalt/render.rs` 219-223).
 #[tokio::test]
 async fn a_held_messages_request_names_the_anthropic_api() {
     let gate = Gate::new();
-    let (server, backend) = held_server(
+    let (server, backend) = held_server_with_ctx(
         2,
+        4096,
         Arc::clone(&gate),
         vec!["answer of A".to_string()],
         Duration::from_secs(1),
@@ -188,7 +206,11 @@ async fn a_held_messages_request_names_the_anthropic_api() {
     assert_eq!(row["api"], json!("anthropic"), "{row:?}");
     assert_eq!(row["path"], json!("/v1/messages"), "{row:?}");
     assert_eq!(row["model"], json!("A"), "{row:?}");
-    assert_eq!(row["max_tokens"], Value::Null, "the body sets no cap: {row:?}");
+    assert_eq!(
+        row["max_tokens"],
+        json!(4088),
+        "the body sets no cap, so the context's room is the cap: {row:?}"
+    );
     gate.release();
     let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
 }
@@ -299,4 +321,48 @@ async fn one_held_request_keeps_one_start_over_two_reads() {
     );
     gate.release();
     let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
+}
+
+/// TG1b-2 E5: the cap a request sets is the cap its row answers, and one that
+/// sets none answers the room the engine's context leaves - `n_ctx - CTX_SLACK`,
+/// `4096 - 8` = `4088` here - and not `null`: Python resolves an unset cap
+/// BEFORE the run (`serve/service.py` 1499-1502, `serve/handler.py` 1418-1420
+/// and 1512-1514, `st["max_tokens"]` 1855) and the Basalt render resolves
+/// `max_new == 0` the same way (`crates/flowtilla-engine/src/basalt/render.rs`
+/// 219-223). Batch 2, both requests held: the older on row 0, the newer on row
+/// 1, each with the cap of its own body.
+#[tokio::test]
+async fn an_unset_cap_answers_the_context_left_and_a_set_cap_itself() {
+    let gate = Gate::new();
+    let reply: Vec<String> = (0..2).map(|index| format!("answer {index} of A")).collect();
+    let (server, backend) = held_server_with_ctx(2, 4096, Arc::clone(&gate), reply, Duration::from_secs(1)).await;
+    let first = hold(&server, "/v1/chat/completions", chat());
+    assert!(
+        wait_for(|| backend.generating() == 1).await,
+        "the first request never reached the engine"
+    );
+    let mut body = chat();
+    body["max_tokens"] = json!(77);
+    let second = hold(&server, "/v1/chat/completions", body);
+    assert!(
+        wait_for(|| backend.generating() == 2).await,
+        "the second request never reached the engine"
+    );
+    let rows = rows_of(&server).await;
+    assert_eq!(rows.len(), 2, "max(1, batch) rows: {rows:?}");
+    assert_eq!(rows[0]["is_processing"], json!(true), "{rows:?}");
+    assert_eq!(rows[1]["is_processing"], json!(true), "{rows:?}");
+    assert_eq!(
+        rows[0]["max_tokens"],
+        json!(4088),
+        "the request that sets no cap takes the room the context leaves: {rows:?}"
+    );
+    assert_eq!(
+        rows[1]["max_tokens"],
+        json!(77),
+        "the request that sets a cap keeps its own: {rows:?}"
+    );
+    gate.release();
+    let _ = tokio::time::timeout(Duration::from_secs(10), first).await;
+    let _ = tokio::time::timeout(Duration::from_secs(10), second).await;
 }
