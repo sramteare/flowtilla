@@ -1,0 +1,6 @@
+# golden: psutil 7.2.2 cpu_percent, PROCFS_PATH patched per sample,
+# CLOCK_TICKS 100.
+# root: tests/data/card_stats (the stat paths are relative to it).
+# case	first_stat	second_stat	cpu_percent
+big_base_busy1_idle399	host/second/stat_float_first	host/second/stat_float_busy1	0.3
+big_base_busy3_idle397	host/second/stat_float_first	host/second/stat_float_busy3	0.7

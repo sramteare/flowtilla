@@ -1,0 +1,150 @@
+//! The NVML side of the card statistics: the readers behind
+//! `Hardware::card_stats` and `Hardware::card_static` when the `nvml` feature
+//! is on (basalt @ 0db0a4faa serve/util/telemetry.py 74-88, 206-208, 279,
+//! 287-296, 324-331): `_Nvml.read` (telemetry.py 158-199) under `GPU_KEYS`
+//! (telemetry.py 258-259), the kept card list of `Telemetry.__init__` and
+//! `Telemetry.sample` (telemetry.py 279, 324-331), and the static block
+//! (telemetry.py 287-296).
+//!
+//! These readers are kept apart from [`crate::card_stats`] on purpose: they
+//! are the only place the crate names an NVML type, so `card_stats` itself
+//! names no NVML type and the module graph stays acyclic. The figures, the
+//! card-list contract and the host side live in [`crate::card_stats`].
+
+/// One card's statistics from NVML: every field read alone, an error giving
+/// `None` and never 0 (basalt @ 0db0a4faa serve/util/telemetry.py 158-199).
+/// The `index` is left `None`: [`crate::card_stats::card_list`] fills it from
+/// the listed index. The name and the bus are not read here - they belong to
+/// the static block's [`crate::card_stats::GpuStatic`] (telemetry.py 288-290).
+///
+/// The throttle reasons come from `current_throttle_reasons`
+/// (`nvmlDeviceGetCurrentClocksThrottleReasons`), the fallback Basalt's
+/// `throttle()` uses (telemetry.py 113-121); its first choice,
+/// `nvmlDeviceGetCurrentClocksEventReasons`, has no safe wrapper in
+/// `nvml-wrapper` 0.13.
+#[cfg(feature = "nvml")]
+#[must_use]
+pub(crate) fn read_card(device: &nvml_wrapper::Device<'_>) -> crate::card_stats::CardStats {
+    use nvml_wrapper::enum_wrappers::device::{Clock, PcieUtilCounter, TemperatureSensor};
+
+    let memory = device.memory_info().ok();
+    crate::card_stats::CardStats {
+        index: None,
+        util: device.utilization_rates().ok().map(|util| util.gpu),
+        mem_used: memory.as_ref().map(|memory| memory.used),
+        mem_total: memory.as_ref().map(|memory| memory.total),
+        temp: device.temperature(TemperatureSensor::Gpu).ok(),
+        power: device.power_usage().ok().map(crate::card_stats::milliwatts_to_watts),
+        power_limit: device
+            .enforced_power_limit()
+            .ok()
+            .map(crate::card_stats::milliwatts_to_watts),
+        pcie_gen: device.current_pcie_link_gen().ok(),
+        pcie_gen_max: device.max_pcie_link_gen().ok(),
+        pcie_width: device.current_pcie_link_width().ok(),
+        pcie_rx_mb: device
+            .pcie_throughput(PcieUtilCounter::Receive)
+            .ok()
+            .map(crate::card_stats::kb_per_s_to_mb_per_s),
+        pcie_tx_mb: device
+            .pcie_throughput(PcieUtilCounter::Send)
+            .ok()
+            .map(crate::card_stats::kb_per_s_to_mb_per_s),
+        sm_clock: device.clock_info(Clock::SM).ok(),
+        mem_clock: device.clock_info(Clock::Memory).ok(),
+        throttle: device
+            .current_throttle_reasons()
+            .ok()
+            .map(|reasons| crate::card_stats::throttle_names(reasons.bits())),
+    }
+}
+
+/// The `Hardware::card_stats` body for NVML: [`crate::card_stats::KeptCards::sample`]
+/// over [`read_card`], each listed index opened through the crate's own NVML
+/// handle ([`crate::nvml::Nvml::lib`]) and read alone. The card list is kept
+/// between samples in the `Nvml`'s [`crate::card_stats::KeptCards`], as Basalt
+/// keeps `self.gpus` from `Telemetry.__init__` and samples only it (basalt @
+/// 0db0a4faa serve/util/telemetry.py 279, 324-331): the first call builds the
+/// list with [`crate::card_stats::card_list`], dropping a card whose handle
+/// cannot be opened, and every later call reads the kept cards with
+/// [`crate::card_stats::sample_cards`], so a card that opened at the build and
+/// fails now keeps its index with every figure `None`.
+///
+/// This reader cannot fail: no index list makes it fail, because Basalt's
+/// sampler catches every reading failure per card and keeps the card, and its
+/// card list drops a card whose handle will not open (telemetry.py 74-88,
+/// 206-208, 279, 329-331), which is what [`crate::card_stats::card_list`] and
+/// [`read_card`] do here. The `Result` is `Hardware::card_stats`'s own, and
+/// [`crate::nvml::Nvml`]'s hook wraps this answer in `Ok`, as its `card_static`
+/// hook wraps [`read_nvml_static`]'s.
+#[cfg(feature = "nvml")]
+#[must_use]
+pub fn read_nvml(nvml: &crate::nvml::Nvml, indices: &[u32]) -> Vec<crate::card_stats::CardStats> {
+    nvml.kept().sample(indices, |index| {
+        nvml.lib().device_by_index(index).ok().map(|device| read_card(&device))
+    })
+}
+
+/// The static block for NVML, read once (basalt @ 0db0a4faa
+/// serve/util/telemetry.py 287-296): the cards that could be opened, each with
+/// its index, name and bus - a card whose handle cannot be opened is not listed,
+/// as Basalt's `self.gpus` filters on `ok()` (telemetry.py 279, 281); the CPU's
+/// name, core count and thread count from [`crate::card_stats::static_host`]
+/// ("/"); and the driver and CUDA versions from the NVML handle, the CUDA figure
+/// formatted "major.minor" by `nvml_wrapper::cuda_driver_version_major`/`_minor`,
+/// exactly as Basalt's `f"{v // 1000}.{v % 1000 // 10}"` (telemetry.py 147-156).
+/// The versions are read only when a card could be opened, as Basalt reads them
+/// from its first card (telemetry.py 286, 294-295). No NVML type appears in this
+/// signature: the handle stays inside the crate.
+#[cfg(feature = "nvml")]
+#[must_use]
+pub fn read_nvml_static(nvml: &crate::nvml::Nvml, indices: &[u32]) -> crate::card_stats::StaticInfo {
+    // The indices deduped keeping the first occurrence, an empty list meaning
+    // [0] (telemetry.py 279), as [`crate::card_stats::card_list`] does - the
+    // one dedupe function.
+    let order = crate::card_stats::dedupe_indices(indices);
+
+    // The cards that could be opened, with their name and bus (telemetry.py
+    // 95-104, 131-139, 288-290).
+    let mut gpus = Vec::new();
+    for index in order {
+        let Ok(device) = nvml.lib().device_by_index(index) else {
+            continue;
+        };
+        gpus.push(crate::card_stats::GpuStatic {
+            index,
+            name: device.name().ok(),
+            bus: device
+                .pci_info()
+                .ok()
+                .map(|pci| format!("{:04x}:{:02x}:{:02x}.0", pci.domain, pci.bus, pci.device)),
+        });
+    }
+
+    let (cpu_name, cores, threads) = crate::card_stats::static_host("/");
+    let driver = if gpus.is_empty() {
+        None
+    } else {
+        nvml.lib().sys_driver_version().ok()
+    };
+    let cuda = if gpus.is_empty() {
+        None
+    } else {
+        nvml.lib().sys_cuda_driver_version().ok().map(|version| {
+            format!(
+                "{}.{}",
+                nvml_wrapper::cuda_driver_version_major(version),
+                nvml_wrapper::cuda_driver_version_minor(version)
+            )
+        })
+    };
+
+    crate::card_stats::StaticInfo {
+        gpus,
+        cpu_name,
+        cores,
+        threads,
+        driver,
+        cuda,
+    }
+}
