@@ -1335,6 +1335,27 @@ fn an_unreadable_stat_is_an_error_not_an_ended_process() {
     );
 }
 
+/// ds-tg1d-r8 MEDIUM 2: a parent that exits right after forking leaves its
+/// child to be reparented to us while `end_tree` runs - a snapshot taken
+/// mid-reparent may not link it. The tree counts as empty only on an empty
+/// snapshot AND the kernel's `ECHILD`, so no sleeper may outlive `end_tree`,
+/// whatever the timing; 50 rounds give the race its chances.
+#[test]
+fn end_tree_leaves_no_child_of_a_parent_that_exits_right_after_forking() {
+    become_subreaper();
+    for round in 0..50 {
+        let mark = format!("tg1d-race-{}-{round}", own_pid());
+        let mut parent = Command::new("bash")
+            .args(["-c", "(exec -a \"$1\" sleep 60) & exit 0", "bash", &mark])
+            .spawn()
+            .expect("the forking parent spawns");
+        end_tree(REAP_WAIT);
+        let _ = parent.wait();
+        let left = marked(&mark);
+        assert!(left.is_empty(), "round {round}: the sleeper {left:?} outlived end_tree");
+    }
+}
+
 /// The one-test-per-process guard: outside nextest's process-per-test mode
 /// `proc_guard` refuses. This test runs ANOTHER test of this binary as a
 /// plain libtest child with `NEXTEST_EXECUTION_MODE` removed: that test must
