@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 91 case files plus `accept.json` into
+tool writes 95 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 91 cases (NN in this order; each changes only what it is about from `base()`):
+The 95 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -435,6 +435,15 @@ The 91 cases (NN in this order; each changes only what it is about from `base()`
   91 l3-overlap        overlapping L3 ranges count a core in both groups
   92 l3-overlap-in-group
                            overlapping ranges inside one group count a core twice
+  93 router-queue-order
+                           live.queue lists the service's own queue before the router waiters
+  94 row-failed-and-parked
+                           _row says failed (with the reason) only for an unloaded model with
+                           a recorded failure, and reports parked_mib from the model cache;
+                           the router input's `errors` and `cache` drive it
+  95 peer-slots-no-card
+                           peer slots for a bus with no card are not joined to any GPU
+  96 peer-slots-repeat parse_peer_slots keeps the last valid part for a repeated bus
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -625,21 +634,37 @@ class _RouterStub:
     and Router._row are bound with types.MethodType, so every `models` row comes from the real
     code (Service.model_entry through Router._row), never hand-authored."""
 
-    def __init__(self, pools, queue, registry, services, swap):
+    def __init__(self, pools, queue, registry, services, swap, errors=None, cache=None):
         self.cv = threading.Condition()
         self.pools = pools
         self.queue = queue
         self.registry = registry
         self.services = services                # the configured (lead) services, router.py 332
         self.created = NOW                      # the router's start time, router.py 348, pinned like the rest
-        self.errors = {}                        # id(service) -> its last load's failure, router.py 360
-        self.cache = None                       # no model cache: _row's parked_mib branch stays out
+        self.errors = errors or {}              # id(service) -> its last load's failure, router.py 360
+        self.cache = cache                      # None (no model cache) unless the input has one (case 94)
+        self.park_lock = threading.Lock()       # _row takes it around the cache read, router.py 774
         self._swap = swap
         self.models = types.MethodType(Router.models, self)
         self._row = types.MethodType(Router._row, self)
+        self.replicas_for = types.MethodType(Router.replicas_for, self)
 
     def swap_status(self):
         return copy.deepcopy(self._swap)
+
+
+class _CacheStub:
+    """The router's model cache, as _row reads it (router.py 773-776): `r in cache` and
+    cache.held_mib(r), from the router input's `cache` {model: MiB held} (case 94)."""
+
+    def __init__(self, held):
+        self._held = held
+
+    def __contains__(self, svc):
+        return svc in self._held
+
+    def held_mib(self, svc):
+        return self._held[svc]
 
 
 def _note_history(stub, gens=None):
@@ -707,7 +732,11 @@ def build_router(inp, services):
                 slot.svc = svc
             slots.append(slot)
         registry = _RegistryStub(slots)
-    return _RouterStub(pools, turns, registry, services, r["swap"])
+    errors = {id(by_model[m]): why for m, why in r.get("errors", {}).items()}
+    cache = None
+    if "cache" in r:
+        cache = _CacheStub({(by_model.get(m) or rep_by_model[m]): mib for m, mib in r["cache"].items()})
+    return _RouterStub(pools, turns, registry, services, r["swap"], errors, cache)
 
 
 def _router_call(inp, model, kwargs):
@@ -2094,6 +2123,56 @@ def case_92():
     return _l3_case("0-3,2-5;6-7")
 
 
+def case_93():
+    # Router.metrics puts the service's own queue first and the router's waiters after it
+    # (router.py 814-815): model-a has one request queued in its slots and one turn waiting at
+    # the router, so live.queue is [the slot's entry, the router waiter]
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["slot_stats"] = {"total": 2, "active": 2, "queue_depth": 1}
+    s["slot_table"] = [[_idle_row(0), _idle_row(1)],
+                       [{"api": "chat", "model": "model-a", "prompt_tokens": 300, "waited_s": 2.0}]]
+    inp["router"]["queue"] = [{"model": "model-a", "at": NOW - 4.0, "holds": True}]
+    return inp
+
+
+def case_94():
+    # _row's failed status and parked_mib (router.py 770-776): model-a is unloaded and its last
+    # load failed, so its row says failed with the reason, and it holds 1024 MiB parked in the
+    # model cache; model-b also has a recorded failure but is loaded, so it stays "loaded", and
+    # has nothing parked (parked_mib None)
+    inp = copy.deepcopy(base())
+    inp["services"][0]["loaded"] = False
+    _second_service(inp, "model-b", 1)
+    inp["services"][1]["loaded"] = True
+    inp["router"]["errors"] = {"model-a": "out of memory on card 0", "model-b": "an old failure"}
+    inp["router"]["cache"] = {"model-a": 1024}
+    return inp
+
+
+def case_95():
+    # engine_facts joins peer slots only to a bus that has a card (console.py 346-348): the
+    # INFO cards list only GPU 0's bus, and peer_slots names GPU 1's bus, so neither GPU shows
+    # peer_slots
+    inp = case_18()
+    info = inp["services"][0]["engine"]["info"]
+    info["cards"] = "0:1:0.0/8/12.5/2048/4096"
+    info["peer_slots"] = "0:2:0.0/1/2/3/4/5/6/7/8/9/0"
+    return inp
+
+
+def case_96():
+    # parse_peer_slots keeps the last valid part for a repeated bus (console.py 323, a dict
+    # assignment): GPU 0's peer slots are given twice, so its allocated count is the second's 7
+    inp = copy.deepcopy(base())
+    inp["services"][0]["engine"]["info"] = {
+        "ram_experts_mib": 2048,
+        "cards": "0:1:0.0/8/12.5/2048/4096",
+        "peer_slots": "0:1:0.0/1/2/3/4/5/6/7/8/9/0;0:1:0.0/7/2/3/4/5/6/7/8/9/0",
+    }
+    return inp
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -2304,6 +2383,12 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
         hw = m["hardware"]
         return (f"cpu_ccd={hw['cpu_ccd']}" if nn in ("91", "92")
                 else f"expert_slots={hw['gpus'][0]['expert_slots']}")
+    if nn == "93":
+        return f"queue waited_s={[q.get('waited_s') for q in m['live']['queue']]}"
+    if nn == "94":
+        return f"models={[(r['id'], r['status'], r.get('parked_mib')) for r in m['models']]}"
+    if nn in ("95", "96"):
+        return f"peer_slots={[g.get('peer_slots') for g in m['hardware']['gpus']]}"
     return ""
 
 
@@ -2472,6 +2557,10 @@ CASES = [
     ("90", "cards-empty-bus", case_90),
     ("91", "l3-overlap", case_91),
     ("92", "l3-overlap-in-group", case_92),
+    ("93", "router-queue-order", case_93),
+    ("94", "row-failed-and-parked", case_94),
+    ("95", "peer-slots-no-card", case_95),
+    ("96", "peer-slots-repeat", case_96),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -2547,11 +2636,14 @@ NOTES = {
            "_num's repr form, exponent included"),
     "90": ("the unparsable buses (static \"bogus\", card \"zz\") are injected shapes; the case pins "
            "norm_bus answering \"\" on both sides"),
+    "94": ("the router input's errors (model -> its last load's failure) and cache (model -> MiB "
+           "parked) are fixture inputs: the stub router maps them to Router.errors (by service) and "
+           "a cache answering `in` and held_mib; the rows come from the real Router._row"),
 }
 
 
 def build_files():
-    """Every output file as text: the 91 case files plus accept.json, in order."""
+    """Every output file as text: the 95 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
