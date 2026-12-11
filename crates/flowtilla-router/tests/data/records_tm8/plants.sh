@@ -106,6 +106,19 @@
 #       `row_matches_every_golden` fails too: `normal_stop` reads 9 where its
 #       row carries 7.
 #
+# Round 9 - one plant for the new assertion:
+#
+#   P-done-n  turn.rs's `record_summary` `Some(end)` arm puts
+#       `end.usage.completion_tokens` back as `figures_of_done`'s LAST
+#       argument - the row's `output_tokens` - instead of the guard's
+#       `delivered`. Python's `output_tokens` is `n`, the tokens its loop
+#       emitted (`n += 1` per emitted token, `serve/service.py` 2224, 2329),
+#       which a stop string, hidden reasoning or a cut leaves below the
+#       engine's count; the `Done`'s own count is `generated` (2330), the
+#       figure `decode_tok_s` divides. The new server test
+#       `a_done_after_fewer_deltas_than_generated_stores_the_emitted_count`
+#       fails: the row reads 5 where 2 deltas went out.
+#
 # Each plant: copy the file to target/plants/tm8/<name>.orig first, apply
 # with sed, run the test, restore with cp, `touch` the restored file (a cp
 # keeps the snapshot's older mtime and cargo may then skip the rebuild), and
@@ -216,6 +229,11 @@ run_err_trail() {
         an_engine_error_answers_without_waiting_for_a_trailing_done
 }
 
+run_done_n() {
+    cargo nextest run -p flowtilla-server --lib \
+        a_done_after_fewer_deltas_than_generated_stores_the_emitted_count
+}
+
 run_stale() {
     cargo nextest run -p flowtilla-router --test records_tm8_store \
         a_stale_generation_request_ended_stores_nothing_until_the_real_end_stores_the_one_record
@@ -283,6 +301,7 @@ baseline nodone run_nodone
 baseline done_usage run_done_usage
 baseline keeps_n run_keeps_n
 baseline err_trail run_err_trail
+baseline done_n run_done_n
 baseline stale run_stale
 baseline dup run_dup
 baseline kind run_kind
@@ -455,6 +474,15 @@ B=$(md5sum "$ROWS" | cut -d" " -f1)
 sed -i -z 's/                    decode_ms,\n                    output_tokens,\n                )/                    decode_ms,\n                    opt_num(\&last["generated"]).unwrap_or(0),\n                )/' "$ROWS"
 [ "$(md5sum "$ROWS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-trail-n sed matched nothing"; restore; exit 2; }
 run_rows > "$PLANTS/p-trail-n.log" 2>&1; judge P-trail-n "$PLANTS/p-trail-n.log" $?
+restore
+
+echo "== Round 9 - one plant for the new assertion =="
+
+echo "== P-done-n: record_summary's Some(end) arm hands the Done's count as output_tokens =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
+sed -i 's/^                    self\.delivered,$/                    end.usage.completion_tokens,/' "$TURN"
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-done-n sed matched nothing"; restore; exit 2; }
+run_done_n > "$PLANTS/p-done-n.log" 2>&1; judge P-done-n "$PLANTS/p-done-n.log" $?
 restore
 
 AFTER_RECORDS=$(md5sum "$RECORDS" | cut -d" " -f1)

@@ -285,6 +285,73 @@ fn the_trailing_done_disconnect_keeps_n_not_the_dones_generated() {
     );
 }
 
+/// Python: a plain `"stop"` can end the reply below the engine's own count -
+/// the stop string trims it - and the row keeps the loop's count all the same:
+/// `output_tokens` is `n`, `n += 1` per emitted token (`basalt @ 0db0a4faa
+/// serve/service.py` 2224, 2329), while the DONE's `generated` only divides
+/// `decode_tok_s` (2330-2331). The golden `done_stop_fewer_emitted` records
+/// that ending: the loop emitted 3 tokens over a DONE that counted generated 7.
+///
+/// The property: that case's row has `output_tokens` 3 while its `last`'s
+/// `generated` is 7 - the Python's row and the built row both say so, and its
+/// `decode_tok_s` is the 7 divided over `decode_ms` (100.0), which the 3
+/// (42.9) could not give.
+#[test]
+fn the_stop_that_ended_short_of_the_dones_count_keeps_the_emitted_n() {
+    let goldens = goldens();
+    let case = goldens["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the goldens carry cases"))
+        .iter()
+        .find(|case| case["name"].as_str() == Some("done_stop_fewer_emitted"))
+        .unwrap_or_else(|| panic!("the goldens carry the fewer-emitted stop case"))
+        .clone();
+    let locals = &case["locals"];
+    let last = &locals["last"];
+    let golden_row = &case["row"];
+    assert_eq!(
+        golden_row["output_tokens"],
+        Value::from(3),
+        "the Python's row keeps the loop's n = 3"
+    );
+    assert_eq!(
+        last["generated"],
+        Value::from(7),
+        "while the DONE it ended on counted generated = 7"
+    );
+    assert_eq!(
+        golden_row["finish"],
+        Value::from("stop"),
+        "a plain stop: no disconnect and no error carried the difference"
+    );
+    let summary = summary_of_locals(locals);
+    let done = locals["requests_done"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("requests_done"));
+    let built = row(&summary, &format!("r_{done:04}"));
+    assert_eq!(
+        built["output_tokens"],
+        Value::from(3),
+        "the route's figures take the emitted count as output_tokens"
+    );
+    assert_eq!(summary.generated, Some(7), "and the DONE's count as generated");
+    let from_generated = py_round(fnum(&last["generated"]) / (fnum(&last["decode_ms"]) / 1000.0), 1);
+    let from_n = py_round(fnum(&locals["n"]) / (fnum(&last["decode_ms"]) / 1000.0), 1);
+    assert_ne!(
+        from_generated, from_n,
+        "the two counts give different rates, so the row pins which one: {from_generated} vs {from_n}"
+    );
+    assert_eq!(
+        golden_row["decode_tok_s"],
+        Value::from(from_generated),
+        "the Python's decode_tok_s divides the DONE's generated 7"
+    );
+    assert_eq!(
+        built["decode_tok_s"], golden_row["decode_tok_s"],
+        "the built row divides the same count"
+    );
+}
+
 /// Python: the `/metrics?model=` view is `hist[::-1][:REQUESTS_SHOWN]`
 /// (`basalt @ 0db0a4faa serve/service.py` 1246, `REQUESTS_SHOWN` at 79): the
 /// newest `REQUESTS_SHOWN` rows of the history, newest first. The goldens

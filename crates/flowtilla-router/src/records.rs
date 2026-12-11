@@ -134,6 +134,16 @@ pub struct Figures {
 ///
 /// Every `FinishReason` is named here, so a new one cannot slip into a wrong
 /// word through a catch-all.
+///
+/// `rust_differs`: Python rewords a `"length"` that ended short of its cap
+/// while the server is stopping as `"error"` (`basalt @ 0db0a4faa
+/// serve/service.py` 2276-2278: `finish == "length" and n < max_new and
+/// self.stopping.is_set()`) - the engine's `QUIT` ended the reply, not the
+/// cap. The route cannot tell the two apart yet: it can read the server's
+/// stopping flag, but the guard that builds the record holds no `max_new`, and
+/// the request's `max_tokens` reaches the route only through another lane's
+/// pending change to `started()`. The route applies the reword once its guard
+/// holds the request's `max_new`.
 #[must_use]
 pub fn history_finish(reason: FinishReason) -> &'static str {
     match reason {

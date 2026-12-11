@@ -161,6 +161,17 @@ parse_done_namespace["_parse_done"](fake_engine, "DONE 5 10 40.0 50.0 stop 2 4 3
 trailing_done = dict(fake_engine.last)
 print(f"the reference's DONE dict for the trailing case: {trailing_done}")
 
+# The DONE of the stop-string case: the engine counted 7 generated over a
+# prompt of 9 with reused 0, prompt_ms 30.0 and decode_ms 70.0, while the loop
+# emitted only 3 tokens before the stop string ended the reply - the row's
+# `output_tokens` is `n`, the loop's own count (serve/service.py 2224, 2329),
+# and the engine's 7 reaches only `decode_tok_s` (2330-2331). Parsed by the
+# reference itself, exactly as above.
+fewer_engine = FakeEngine()
+parse_done_namespace["_parse_done"](fewer_engine, "DONE 7 9 30.0 70.0 stop 0 0 0")
+fewer_emitted_done = dict(fewer_engine.last)
+print(f"the reference's DONE dict for the fewer-emitted case: {fewer_emitted_done}")
+
 # --- REQUESTS_SHOWN, read from the file (serve/service.py 79) ----------------
 
 shown_match = re.search(r"^REQUESTS_SHOWN = (\d+)", source, re.MULTILINE)
@@ -502,6 +513,31 @@ CASES = [
         None,
         None,
         0.5,
+        None,
+    ),
+    # A plain "stop" whose emitted count is below the engine's: the DONE (the
+    # dict above, parsed by the reference's own `_parse_done`,
+    # serve/engine/process.py 750-769) counted 7 generated, but the loop
+    # emitted 3 tokens - `n += 1` per emitted token (serve/service.py 2224) -
+    # because the stop string ended the reply. The row's `output_tokens` is
+    # Python's `n`, so 3 (2329), while the `decode_tok_s` divides the DONE's
+    # generated 7 (2330-2331): the two counts differ with no disconnect and no
+    # error. `seen` is the reference's own `prompt_tokens_seen(9, last)` (2302,
+    # 2650-2655): a "stop" DONE shows no cancel mid-read, so all 9.
+    (
+        "done_stop_fewer_emitted",
+        "/v1/chat/completions",
+        4,
+        1_700_000_000.0,
+        1_700_000_001.0,
+        "stop",
+        prompt_tokens_seen(9, fewer_emitted_done),
+        3,
+        fewer_emitted_done,
+        None,
+        None,
+        None,
+        0.3,
         None,
     ),
 ]

@@ -591,6 +591,54 @@
     "ttft_s": 0.5,
     "draft_len": null
    }
+  },
+  {
+   "name": "done_stop_fewer_emitted",
+   "locals": {
+    "requests_done": 14,
+    "path": "/v1/chat/completions",
+    "slot": 4,
+    "started": 1700000000.0,
+    "now_done": 1700000001.0,
+    "finish": "stop",
+    "seen": 9,
+    "n": 3,
+    "last": {
+     "generated": 7,
+     "prompt_tokens": 9,
+     "prompt_ms": 30.0,
+     "decode_ms": 70.0,
+     "finish": "stop",
+     "drafts_accepted": 0,
+     "drafts_offered": 0,
+     "reused": 0
+    },
+    "hit_rate": null,
+    "pcie_share": null,
+    "ssd_share": null,
+    "ttft": 0.3,
+    "dl": null
+   },
+   "row": {
+    "id": "r_0014",
+    "path": "/v1/chat/completions",
+    "slot": 4,
+    "time": 1700000000.0,
+    "duration_s": 1.0,
+    "finish": "stop",
+    "prompt_tokens": 9,
+    "reused": 0,
+    "output_tokens": 3,
+    "prompt_ms": 30.0,
+    "decode_tok_s": 100.0,
+    "hit_rate": null,
+    "pcie_share": null,
+    "ssd_share": null,
+    "drafts_offered": 0,
+    "drafts_accepted": 0,
+    "ttft_s": 0.3,
+    "draft_len": null
+   }
   }
  ],
  "requests_view": {
