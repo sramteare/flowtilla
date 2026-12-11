@@ -543,6 +543,54 @@
     "ttft_s": null,
     "draft_len": null
    }
+  },
+  {
+   "name": "trailing_done_disconnect",
+   "locals": {
+    "requests_done": 13,
+    "path": "/v1/chat/completions",
+    "slot": 2,
+    "started": 1700000000.0,
+    "now_done": 1700000002.0,
+    "finish": "disconnect",
+    "seen": 10,
+    "n": 2,
+    "last": {
+     "generated": 5,
+     "prompt_tokens": 10,
+     "prompt_ms": 40.0,
+     "decode_ms": 50.0,
+     "finish": "stop",
+     "drafts_accepted": 2,
+     "drafts_offered": 4,
+     "reused": 3
+    },
+    "hit_rate": null,
+    "pcie_share": null,
+    "ssd_share": null,
+    "ttft": 0.5,
+    "dl": null
+   },
+   "row": {
+    "id": "r_0013",
+    "path": "/v1/chat/completions",
+    "slot": 2,
+    "time": 1700000000.0,
+    "duration_s": 2.0,
+    "finish": "disconnect",
+    "prompt_tokens": 10,
+    "reused": 3,
+    "output_tokens": 2,
+    "prompt_ms": 40.0,
+    "decode_tok_s": 100.0,
+    "hit_rate": null,
+    "pcie_share": null,
+    "ssd_share": null,
+    "drafts_offered": 4,
+    "drafts_accepted": 2,
+    "ttft_s": 0.5,
+    "draft_len": null
+   }
   }
  ],
  "requests_view": {

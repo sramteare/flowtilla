@@ -206,6 +206,85 @@ fn row_matches_every_golden() {
     );
 }
 
+/// Python: when the client disconnects, the loop keeps its finish word (the
+/// `GeneratorExit` names it "disconnect", `basalt @ 0db0a4faa serve/service.py`
+/// 2280) and the request's `finally` still takes the engine's last DONE into
+/// `last` when one arrived after the loop stopped reading (2284-2286) - yet
+/// the row's `output_tokens` is the loop's `n`, the tokens that went out
+/// (2329), and only `decode_tok_s` divides the DONE's `generated` (2330-2331).
+/// The golden `trailing_done_disconnect` records that ending: delivered n 2
+/// while the DONE counted generated 5.
+///
+/// The property: the trailing Done keeps `n`, not its own generated count -
+/// the built row's `output_tokens` is 2 and its finish "disconnect", the
+/// golden's Python row says the same, and the golden's `decode_tok_s` is the
+/// generated 5 divided over `decode_ms` (100.0), which the delivered 2 (40.0)
+/// could not give.
+#[test]
+fn the_trailing_done_disconnect_keeps_n_not_the_dones_generated() {
+    let goldens = goldens();
+    let case = goldens["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the goldens carry cases"))
+        .iter()
+        .find(|case| case["name"].as_str() == Some("trailing_done_disconnect"))
+        .unwrap_or_else(|| panic!("the goldens carry the trailing-Done disconnect case"))
+        .clone();
+    // The case distinguishes the two counts: what went out is not what the
+    // DONE counted.
+    let locals = &case["locals"];
+    let last = &locals["last"];
+    assert_ne!(
+        locals["n"], last["generated"],
+        "the case tells n from generated: {locals}"
+    );
+    let summary = summary_of_locals(locals);
+    let done = locals["requests_done"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("requests_done"));
+    let built = row(&summary, &format!("r_{done:04}"));
+    assert_eq!(
+        built["output_tokens"],
+        Value::from(2),
+        "the row keeps the delivered n, not the Done's generated count"
+    );
+    assert_eq!(
+        built["finish"],
+        Value::from("disconnect"),
+        "the loop's word is the row's finish"
+    );
+    let golden_row = &case["row"];
+    assert_eq!(
+        golden_row["output_tokens"],
+        Value::from(2),
+        "the Python's row keeps n too"
+    );
+    assert_eq!(
+        golden_row["finish"],
+        Value::from("disconnect"),
+        "and the Python's finish word"
+    );
+    // The golden's `decode_tok_s` is the DONE's generated over its decode_ms,
+    // not n over it: round(5 / (50 / 1000), 1) = 100.0 where n would read 40.0.
+    let generated = fnum(&last["generated"]);
+    let decode_ms = fnum(&last["decode_ms"]);
+    let from_generated = py_round(generated / (decode_ms / 1000.0), 1);
+    let from_n = py_round(fnum(&locals["n"]) / (decode_ms / 1000.0), 1);
+    assert_ne!(
+        from_generated, from_n,
+        "the two answers differ, so this pins which one the row carries"
+    );
+    assert_eq!(
+        golden_row["decode_tok_s"],
+        Value::from(from_generated),
+        "the Python's decode_tok_s divides the DONE's generated 5"
+    );
+    assert_eq!(
+        built["decode_tok_s"], golden_row["decode_tok_s"],
+        "the built row divides the same count the Python's row divided"
+    );
+}
+
 /// Python: the `/metrics?model=` view is `hist[::-1][:REQUESTS_SHOWN]`
 /// (`basalt @ 0db0a4faa serve/service.py` 1246, `REQUESTS_SHOWN` at 79): the
 /// newest `REQUESTS_SHOWN` rows of the history, newest first. The goldens

@@ -18,6 +18,10 @@ is found exactly once, printing the line numbers of every occurrence.
 The requests view (`hist[::-1][:REQUESTS_SHOWN]`, `serve/service.py` 1246,
 `REQUESTS_SHOWN` at 79) is recorded over 520 appended rows.
 
+The trailing-Done case's `last` is built the way the reference builds it: the
+script `exec`s the unchanged source of `ProcessEngine._parse_done`
+(`serve/engine/process.py` 750-769) and calls it with a scripted DONE line.
+
 Run it with the reference tree from the environment - no default, no home:
 
     BASALT_REF=/path/to/basalt-live-main python3 -I gen.py
@@ -100,6 +104,62 @@ print(f"the function: serve/service.py:{start + 1}-{stop}")
 seen_namespace: dict = {}
 exec(compile(seen_source, "serve/service.py", "exec"), seen_namespace)
 prompt_tokens_seen = seen_namespace["prompt_tokens_seen"]
+
+# --- _parse_done, found by text in serve/engine/process.py --------------------
+
+# The trailing-Done case's `last` must be the very dict the reference's engine
+# parser builds from a DONE line (`basalt @ 0db0a4faa serve/engine/process.py`
+# 750-769): the request's `finally` stores `self.engine.last` into `last`
+# (`serve/service.py` 2284-2286) without touching its shape. The script reads
+# that method's source from the tree, `exec`s it UNCHANGED and calls it with a
+# scripted DONE line and a bare `self` - the way the reference's own tests call
+# it (`serve/tests/test_server.py` 1519, 2191) - so the dict is Python's, never
+# a literal this script invented.
+
+engine_path = os.path.join(ref, "serve", "engine", "process.py")
+with open(engine_path, encoding="utf-8") as handle:
+    engine_source = handle.read()
+engine_lines = engine_source.splitlines()
+
+done_defs = [i for i, line in enumerate(engine_lines) if line.strip().startswith("def _parse_done(")]
+if len(done_defs) != 1:
+    sys.exit(f"expected exactly one `def _parse_done(` in serve/engine/process.py, found {len(done_defs)}")
+done_start = done_defs[0]
+done_indent = len(engine_lines[done_start]) - len(engine_lines[done_start].lstrip())
+done_stop = done_start + 1
+while done_stop < len(engine_lines):
+    line = engine_lines[done_stop]
+    if line and (len(line) - len(line.lstrip())) <= done_indent:
+        break
+    done_stop += 1
+parse_done_source = textwrap.dedent("\n".join(engine_lines[done_start:done_stop]))
+print(f"the method: serve/engine/process.py:{done_start + 1}-{done_stop}")
+
+# The method's one module-level read is the `REQUEST_LINES` echo flag
+# (serve/engine/process.py 190); the script takes its real value from the file.
+request_lines_match = re.search(r"^REQUEST_LINES = (True|False)", engine_source, re.MULTILINE)
+if not request_lines_match:
+    sys.exit("no REQUEST_LINES in serve/engine/process.py")
+parse_done_namespace: dict = {"REQUEST_LINES": request_lines_match.group(1) == "True"}
+exec(compile(parse_done_source, "serve/engine/process.py", "exec"), parse_done_namespace)
+
+
+class FakeEngine:
+    """Stands in for the `self` `_parse_done` sets `last` and `read_ms` on."""
+
+    last: dict = {}
+    read_ms: float = 0.0
+
+
+# The trailing DONE of the disconnect case, parsed by the reference itself:
+# generated 5 over a prompt of 10 with reused 3, prompt_ms 40.0, decode_ms
+# 50.0, drafts 4 offered / 2 accepted (`DONE generated prompt_tokens
+# prompt_ms decode_ms finish drafts_accepted drafts_offered reused ...`,
+# serve/engine/process.py 750-760).
+fake_engine = FakeEngine()
+parse_done_namespace["_parse_done"](fake_engine, "DONE 5 10 40.0 50.0 stop 2 4 3")
+trailing_done = dict(fake_engine.last)
+print(f"the reference's DONE dict for the trailing case: {trailing_done}")
 
 # --- REQUESTS_SHOWN, read from the file (serve/service.py 79) ----------------
 
@@ -416,6 +476,32 @@ CASES = [
         None,
         None,
         None,
+        None,
+    ),
+    # The trailing-Done ending: the client disconnected (the `GeneratorExit`
+    # keeps finish "disconnect", `serve/service.py` 2280) and the loop stopped
+    # reading, yet a DONE arrived after and the request's `finally` took it as
+    # `last` (2284-2286) - the dict above, parsed by the reference's own
+    # `_parse_done` (serve/engine/process.py 750-769). Two tokens had gone
+    # out: `n` 2, and the row's `output_tokens` is Python's `n` (2329) - NOT
+    # the DONE's generated 5, which only the `decode_tok_s` divides
+    # (2330-2331): the delivered count and the engine's count differ. `seen`
+    # is the reference's own `prompt_tokens_seen(10, last)` (2302,
+    # 2650-2655): a "stop" DONE shows no cancel mid-read, so all 10.
+    (
+        "trailing_done_disconnect",
+        "/v1/chat/completions",
+        2,
+        1_700_000_000.0,
+        1_700_000_002.0,
+        "disconnect",
+        prompt_tokens_seen(10, trailing_done),
+        2,
+        trailing_done,
+        None,
+        None,
+        None,
+        0.5,
         None,
     ),
 ]

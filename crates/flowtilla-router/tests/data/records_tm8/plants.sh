@@ -95,6 +95,17 @@
 #   NoEnd::Disconnect)` condition, and P-n plants the `self.delivered`
 #   argument `record_summary`'s no-`Done` arm hands to `figures_without_done`.)
 #
+# Round 8 - one plant for the new assertion:
+#
+#   P-trail-n  the rows harness's `figures_of_done` call (inside the test file,
+#       `tests/records_tm8_rows.rs`) passes the DONE's `generated` as
+#       `output_tokens` instead of Python's `n` (`serve/service.py` 2280,
+#       2284-2286, 2329 - the trailing Done fills the figures but never
+#       overwrites `n`). `the_trailing_done_disconnect_keeps_n_not_the_dones_
+#       generated` fails: the row reads 5 where the delivered n is 2.
+#       `row_matches_every_golden` fails too: `normal_stop` reads 9 where its
+#       row carries 7.
+#
 # Each plant: copy the file to target/plants/tm8/<name>.orig first, apply
 # with sed, run the test, restore with cp, `touch` the restored file (a cp
 # keeps the snapshot's older mtime and cargo may then skip the rebuild), and
@@ -136,12 +147,14 @@ RECORDS=$ROOT/crates/flowtilla-router/src/records.rs
 SCHEDULE=$ROOT/crates/flowtilla-router/src/schedule.rs
 TURN=$ROOT/crates/flowtilla-server/src/routes/turn.rs
 CHAT=$ROOT/crates/flowtilla-server/src/routes/chat.rs
+ROWS=$ROOT/crates/flowtilla-router/tests/records_tm8_rows.rs
 PLANTS=$ROOT/target/plants/tm8
 
 # A snapshot present at the start of a run is older than the working file:
 # restoring from it would silently revert newer edits. Refuse, never reuse.
 for SNAP in "$PLANTS/records.rs.tm8.orig" "$PLANTS/schedule.rs.tm8.orig" \
-    "$PLANTS/turn.rs.tm8.orig" "$PLANTS/chat.rs.tm8_path.orig"; do
+    "$PLANTS/turn.rs.tm8.orig" "$PLANTS/chat.rs.tm8_path.orig" \
+    "$PLANTS/records_tm8_rows.rs.tm8.orig"; do
     if [ -e "$SNAP" ]; then
         echo "SCRIPT ERROR: stale snapshot $SNAP; compare it with the source and delete it"
         exit 2
@@ -153,11 +166,13 @@ cp "$RECORDS" "$PLANTS/records.rs.tm8.orig"
 cp "$SCHEDULE" "$PLANTS/schedule.rs.tm8.orig"
 cp "$TURN" "$PLANTS/turn.rs.tm8.orig"
 cp "$CHAT" "$PLANTS/chat.rs.tm8_path.orig"
+cp "$ROWS" "$PLANTS/records_tm8_rows.rs.tm8.orig"
 
 BEFORE_RECORDS=$(md5sum "$RECORDS" | cut -d" " -f1)
 BEFORE_SCHEDULE=$(md5sum "$SCHEDULE" | cut -d" " -f1)
 BEFORE_TURN=$(md5sum "$TURN" | cut -d" " -f1)
 BEFORE_CHAT=$(md5sum "$CHAT" | cut -d" " -f1)
+BEFORE_ROWS=$(md5sum "$ROWS" | cut -d" " -f1)
 
 run_rows() {
     cargo nextest run -p flowtilla-router --test records_tm8_rows
@@ -227,6 +242,8 @@ restore() {
     touch "$TURN"
     cp "$PLANTS/chat.rs.tm8_path.orig" "$CHAT"
     touch "$CHAT"
+    cp "$PLANTS/records_tm8_rows.rs.tm8.orig" "$ROWS"
+    touch "$ROWS"
 }
 
 judge() { # $1 plant name, $2 log file, $3 cargo exit code
@@ -431,16 +448,27 @@ sed -i -z 's/        reused: None,\n        output_tokens,/        reused: None,
 run_rows > "$PLANTS/p-nodone-map.log" 2>&1; judge P-nodone-map "$PLANTS/p-nodone-map.log" $?
 restore
 
+echo "== Round 8 - one plant for the new assertion =="
+
+echo "== P-trail-n: the harness hands the DONE's generated as output_tokens =="
+B=$(md5sum "$ROWS" | cut -d" " -f1)
+sed -i -z 's/                    decode_ms,\n                    output_tokens,\n                )/                    decode_ms,\n                    opt_num(\&last["generated"]).unwrap_or(0),\n                )/' "$ROWS"
+[ "$(md5sum "$ROWS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-trail-n sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p-trail-n.log" 2>&1; judge P-trail-n "$PLANTS/p-trail-n.log" $?
+restore
+
 AFTER_RECORDS=$(md5sum "$RECORDS" | cut -d" " -f1)
 AFTER_SCHEDULE=$(md5sum "$SCHEDULE" | cut -d" " -f1)
 AFTER_TURN=$(md5sum "$TURN" | cut -d" " -f1)
 AFTER_CHAT=$(md5sum "$CHAT" | cut -d" " -f1)
-if [ "$BEFORE_RECORDS" != "$AFTER_RECORDS" ] || [ "$BEFORE_SCHEDULE" != "$AFTER_SCHEDULE" ] || [ "$BEFORE_TURN" != "$AFTER_TURN" ] || [ "$BEFORE_CHAT" != "$AFTER_CHAT" ]; then
+AFTER_ROWS=$(md5sum "$ROWS" | cut -d" " -f1)
+if [ "$BEFORE_RECORDS" != "$AFTER_RECORDS" ] || [ "$BEFORE_SCHEDULE" != "$AFTER_SCHEDULE" ] || [ "$BEFORE_TURN" != "$AFTER_TURN" ] || [ "$BEFORE_CHAT" != "$AFTER_CHAT" ] || [ "$BEFORE_ROWS" != "$AFTER_ROWS" ]; then
     echo "MD5 MISMATCH after restore:"
-    echo "  records:  $BEFORE_RECORDS != $AFTER_RECORDS"
+    echo "  records: $BEFORE_RECORDS != $AFTER_RECORDS"
     echo "  schedule: $BEFORE_SCHEDULE != $AFTER_SCHEDULE"
-    echo "  turn:     $BEFORE_TURN != $AFTER_TURN"
-    echo "  chat:     $BEFORE_CHAT != $AFTER_CHAT"
+    echo "  turn:    $BEFORE_TURN != $AFTER_TURN"
+    echo "  chat:    $BEFORE_CHAT != $AFTER_CHAT"
+    echo "  rows:    $BEFORE_ROWS != $AFTER_ROWS"
     exit 1
 fi
 echo "restored, md5 matches:"
@@ -448,8 +476,10 @@ echo "  records:  $AFTER_RECORDS"
 echo "  schedule: $AFTER_SCHEDULE"
 echo "  turn:     $AFTER_TURN"
 echo "  chat:     $AFTER_CHAT"
+echo "  rows:     $AFTER_ROWS"
 [ -n "$NOT_CAUGHT" ] && { echo "NOT CAUGHT:$NOT_CAUGHT"; exit 1; }
 # A clean run leaves no snapshot behind: the next run must take it fresh.
 rm -f "$PLANTS"/records.rs.tm8.orig "$PLANTS"/schedule.rs.tm8.orig \
-    "$PLANTS"/turn.rs.tm8.orig "$PLANTS"/chat.rs.tm8_path.orig
+    "$PLANTS"/turn.rs.tm8.orig "$PLANTS"/chat.rs.tm8_path.orig \
+    "$PLANTS"/records_tm8_rows.rs.tm8.orig
 exit 0
