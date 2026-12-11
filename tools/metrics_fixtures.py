@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 98 case files plus `accept.json` into
+tool writes 102 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 98 cases (NN in this order; each changes only what it is about from `base()`):
+The 102 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -449,6 +449,11 @@ The 98 cases (NN in this order; each changes only what it is about from `base()`
   98 row-pool-parked   a pool's parked_mib sums every member's cache share
   99 row-pool-before-failure
                            the pool's status override runs before the failure check
+ 100 cards-bad-part-first
+                           a card part whose numbers don't parse is skipped even when first
+ 101 l3-bad-token      a bad token inside an L3 group is skipped, the group kept
+ 102 peer-slots-signs  peer-slot counts with a + or - sign are rejected
+ 103 row-empty-error   an empty recorded failure counts as none: the row stays unloaded
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -2209,6 +2214,41 @@ def case_99():
     return inp
 
 
+def case_100():
+    # parse_cards skips a part whose numbers don't parse and goes on, even when it comes FIRST
+    # (console.py 302-308): GPU 0's card part "x" slots is skipped, GPU 1's card still joins
+    # (8 slots), so a parser that stops at the first bad part shows neither
+    inp = case_18()
+    inp["services"][0]["engine"]["info"]["cards"] = "0:1:0.0/x/1/1/1;0:2:0.0/8/-/2048/-"
+    return inp
+
+
+def case_101():
+    # parse_l3 skips a bad token INSIDE a group and keeps the rest of it (console.py 333-337):
+    # "0-3,x,4-5;6-7" gives groups [0..5] and [6, 7], so cpu_ccd is [14.5, 22.5]
+    return _l3_case("0-3,x,4-5;6-7")
+
+
+def case_102():
+    # parse_peer_slots wants plain decimal counts, and only the last field may carry a "-"
+    # (console.py 319-321): GPU 0's part has "+1" as its unaccounted count, GPU 1's parts have
+    # "+1" and "-1" as allocated counts; all three are skipped, so neither GPU shows peer_slots
+    inp = case_18()
+    inp["services"][0]["engine"]["info"]["peer_slots"] = (
+        "0:1:0.0/1/2/3/4/5/6/7/8/9/+1;0:2:0.0/+1/2/3/4/5/6/7/8/9/0;0:2:0.0/-1/2/3/4/5/6/7/8/9/0")
+    return inp
+
+
+def case_103():
+    # an empty recorded failure counts as none (router.py 770, `if why and ...`): the router
+    # stores str(e) (router.py 1568, 1610), which is "" for an exception raised without a
+    # message, so model-a, unloaded with error "", stays "unloaded" rather than "failed"
+    inp = copy.deepcopy(base())
+    inp["services"][0]["loaded"] = False
+    inp["router"]["errors"] = {"model-a": ""}
+    return inp
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -2421,7 +2461,12 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
                 else f"expert_slots={hw['gpus'][0]['expert_slots']}")
     if nn == "93":
         return f"queue waited_s={[q.get('waited_s') for q in m['live']['queue']]}"
-    if nn in ("94", "97", "98", "99"):
+    if nn in ("100", "101", "102"):
+        hw = m["hardware"]
+        return {"100": lambda: f"expert_slots={[g['expert_slots'] for g in hw['gpus']]}",
+                "101": lambda: f"cpu_ccd={hw['cpu_ccd']}",
+                "102": lambda: f"peer_slots={[g.get('peer_slots') for g in hw['gpus']]}"}[nn]()
+    if nn in ("94", "97", "98", "99", "103"):
         return f"models={[(r['id'], r['status'], r.get('parked_mib')) for r in m['models']]}"
     if nn in ("95", "96"):
         return f"peer_slots={[g.get('peer_slots') for g in m['hardware']['gpus']]}"
@@ -2493,6 +2538,10 @@ ACCEPT_CASES = [
     ("text/plain;Q=0.5,application/json;Q=0.9", None),
     ("text/plain;q=1.5,application/json;q=2", None),
     ("text/plain;q=0.9;q=0.1,application/json;q=0.5", None),
+    ("application/json;q=0.5, text/plain", None),
+    ("text/plain; q=0", None),
+    (",text/plain", None),
+    ("text/plain;q=0,application/openmetrics-text", None),
 ]
 
 
@@ -2600,6 +2649,10 @@ CASES = [
     ("97", "row-loading-with-error", case_97),
     ("98", "row-pool-parked", case_98),
     ("99", "row-pool-before-failure", case_99),
+    ("100", "cards-bad-part-first", case_100),
+    ("101", "l3-bad-token", case_101),
+    ("102", "peer-slots-signs", case_102),
+    ("103", "row-empty-error", case_103),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -2682,7 +2735,7 @@ NOTES = {
 
 
 def build_files():
-    """Every output file as text: the 98 case files plus accept.json, in order."""
+    """Every output file as text: the 102 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"

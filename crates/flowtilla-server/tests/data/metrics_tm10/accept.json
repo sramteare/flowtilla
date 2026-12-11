@@ -119,6 +119,26 @@
    "text/plain;q=0.9;q=0.1,application/json;q=0.5",
    null,
    false
+  ],
+  [
+   "application/json;q=0.5, text/plain",
+   null,
+   true
+  ],
+  [
+   "text/plain; q=0",
+   null,
+   false
+  ],
+  [
+   ",text/plain",
+   null,
+   true
+  ],
+  [
+   "text/plain;q=0,application/openmetrics-text",
+   null,
+   true
   ]
  ]
 }
