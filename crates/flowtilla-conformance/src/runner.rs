@@ -31,6 +31,16 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 const LOG_TAIL_LINES: usize = 20;
 const STEP_DEADLINE: Duration = Duration::from_secs(120);
 const BODY_CAP: u64 = 64 * 1024 * 1024;
+/// The most spawn attempts one scenario gets: the `port_taken` retry and the
+/// taken-port retry share this bound. The taken-port retry is the port race
+/// of 2026-12-11: [`free_port`] drops the port before the child binds it, so
+/// a foreign gate can take it in between and the child exits refusing its
+/// bind - the scenario then retries on a fresh port.
+const MAX_ATTEMPTS: u32 = 4;
+/// The bind-refusal texts a taken port leaves in the server log, one per
+/// engine family: the Python/socat `Address already in use`, the Rust
+/// `is in use` (flowtilla's own bind-first refusal), the Node `EADDRINUSE`.
+const TAKEN_PORT_LINES: [&str; 3] = ["Address already in use", "is in use", "EADDRINUSE"];
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -218,7 +228,7 @@ fn run_scenario(
     clean_stale(out, id)?;
     let log_path = out.join(format!("{id}.server.log"));
     let mut outcome: Option<(Value, bool)> = None;
-    for attempt in 0..2u32 {
+    for attempt in 0..MAX_ATTEMPTS {
         let port = free_port()?;
         println!("{id}: port {port}");
         let mut server = match spawn(target, port, &loaded.scenario.server_args, &log_path) {
@@ -287,6 +297,15 @@ fn run_scenario(
                 }
             }
             Err((error, text)) => {
+                if attempt + 1 < MAX_ATTEMPTS && exited_before_health_with_a_taken_port(&error, &log_path) {
+                    // The port race of 2026-12-11: the child exited because
+                    // its bind was refused - a foreign gate took the port
+                    // between `free_port`'s drop and the child's own bind -
+                    // so the scenario retries on a fresh port.
+                    println!("{id}: port {port} was taken before the server bound it; retrying on a fresh port");
+                    stop(&mut server);
+                    continue;
+                }
                 println!("{id}: {text}");
                 (json!({"error": error}), false)
             }
@@ -302,6 +321,29 @@ fn run_scenario(
     };
     write_results(out, id, &value, normalizer, reference)?;
     Ok(ok)
+}
+
+/// Did [`wait_health`] report that the child exited before health? Its
+/// exited error names the exit code; the never-answered timeout's error
+/// carries `null`.
+fn exited_before_health(error: &Value) -> bool {
+    error.get("kind").and_then(Value::as_str) == Some("did_not_start")
+        && error.get("exit").is_some_and(|exit| !exit.is_null())
+}
+
+/// Does the server log carry one of [`TAKEN_PORT_LINES`]: the child's own
+/// bind was refused because the port was taken.
+fn log_names_a_taken_port(log_path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(log_path) else {
+        return false;
+    };
+    TAKEN_PORT_LINES.iter().any(|line| text.contains(line))
+}
+
+/// The scenario loop's taken-port retry condition: the child exited before
+/// health AND its log names a taken port.
+fn exited_before_health_with_a_taken_port(error: &Value, log_path: &Path) -> bool {
+    exited_before_health(error) && log_names_a_taken_port(log_path)
 }
 
 /// Remove a scenario's previous result files from the out dir before running
