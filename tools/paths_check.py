@@ -127,9 +127,10 @@ ALLOW_MIN = 8
 
 
 def _allow_ok(sub: str) -> bool:
-    """True when an ALLOW substring has at least ALLOW_MIN visible characters;
-    whitespace anywhere in it (leading, trailing or internal) does not count."""
-    return len("".join(sub.split())) >= ALLOW_MIN
+    """True when an ALLOW substring has at least ALLOW_MIN visible characters:
+    printable characters that are not whitespace (whitespace anywhere in it and
+    control characters do not count)."""
+    return sum(1 for ch in sub if ch.isprintable() and not ch.isspace()) >= ALLOW_MIN
 
 
 def _allow_matches(allow, path: str, name: str, line: str) -> list[int]:
@@ -604,9 +605,13 @@ def self_test() -> int:
         _git(repo, "commit", "-q", "-m", "allow edge fixture")
         e7, _ = scan_repo(repo, username=_N_TEST, allow=allow + [
             ("allow_edge.txt", "tilde-dev", "abcdefg", "self-test: 7 visible")])
-        check(("allow_edge.txt", "short-allow") in {(p, n) for (p, _ln, n, _line) in e7},
+        e7set = {(p, ln, n) for (p, ln, n, _line) in e7}
+        check(("allow_edge.txt", 0, "short-allow") in e7set,
               "case allow-min-7: an ALLOW substring of exactly 7 visible characters must "
               "be reported as short-allow")
+        check(("allow_edge.txt", 1, "tilde-dev") in e7set,
+              "case allow-min-7-hit: a short ALLOW entry suppresses nothing: the line it "
+              "names must still be reported")
         e8, _ = scan_repo(repo, username=_N_TEST, allow=allow + [
             ("allow_edge.txt", "tilde-dev", "abcdefgh", "self-test: 8 visible")])
         e8set = {(p, ln, n) for (p, ln, n, _line) in e8}
@@ -614,11 +619,23 @@ def self_test() -> int:
               and ("allow_edge.txt", 1, "tilde-dev") not in e8set,
               "case allow-min-8: an ALLOW substring of exactly 8 visible characters must "
               "be usable and suppress its line")
+        check(("allow_edge.txt", 2, "tilde-dev") in e8set,
+              "case allow-min-8-other: the 8-character entry must not suppress line 2, "
+              "which it does not name")
         ews, _ = scan_repo(repo, username=_N_TEST, allow=allow + [
             ("allow_edge.txt", "tilde-dev", "abc defg", "self-test: 7 visible, 8 long")])
-        check(("allow_edge.txt", "short-allow") in {(p, n) for (p, _ln, n, _line) in ews},
+        ewsset = {(p, ln, n) for (p, ln, n, _line) in ews}
+        check(("allow_edge.txt", 0, "short-allow") in ewsset,
               "case allow-min-space: internal whitespace must not count as a visible "
               "character (abc defg is short-allow)")
+        check(("allow_edge.txt", 2, "tilde-dev") in ewsset,
+              "case allow-min-space-hit: a short ALLOW entry suppresses nothing: the line "
+              "it names must still be reported")
+        ectl, _ = scan_repo(repo, username=_N_TEST, allow=allow + [
+            ("allow_edge.txt", "tilde-dev", "abcdefg\x07", "self-test: 7 printable + 1 control")])
+        check(("allow_edge.txt", "short-allow") in {(p, n) for (p, _ln, n, _line) in ectl},
+              "case allow-min-ctl: a control character must not count as a visible "
+              "character")
         # two entries that both match one line are both used: neither is stale
         shadow_allow = allow + [("allow_one.txt", "tilde-dev", "see " + _TL + "/dev", "self-test: shadowed")]
         hits_shadow, _ = scan_repo(repo, username=_N_TEST, allow=shadow_allow)
