@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 95 case files plus `accept.json` into
+tool writes 97 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 95 cases (NN in this order; each changes only what it is about from `base()`):
+The 97 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -444,6 +444,9 @@ The 95 cases (NN in this order; each changes only what it is about from `base()`
   95 peer-slots-no-card
                            peer slots for a bus with no card are not joined to any GPU
   96 peer-slots-repeat parse_peer_slots keeps the last valid part for a repeated bus
+  97 row-loading-with-error
+                           a model loading again after a failed load stays "loading"
+  98 row-pool-parked   a pool's parked_mib sums every member's cache share
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -2173,6 +2176,27 @@ def case_96():
     return inp
 
 
+def case_97():
+    # a model whose last load failed and that is loading again stays "loading" in its row
+    # (router.py 770-771: the failure shows only for an unloaded model, and the error is kept
+    # until a load succeeds); model-a is loading with its old failure still recorded
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["loading"] = True
+    s["loaded"] = False
+    s["load_progress"] = {"kind": "weights", "percent": 20.0, "gib": 4.0}
+    inp["router"]["errors"] = {"model-a": "out of memory on card 0"}
+    return inp
+
+
+def case_98():
+    # a pooled model's parked_mib sums every member's cache share (router.py 775,
+    # replicas_for): model-a holds 1024 MiB and its replica model-a-r1 512, so 1536
+    inp = _pool_states({"status": _IDLE}, [{"status": _IDLE}])
+    inp["router"]["cache"] = {"model-a": 1024, "model-a-r1": 512}
+    return inp
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -2385,7 +2409,7 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
                 else f"expert_slots={hw['gpus'][0]['expert_slots']}")
     if nn == "93":
         return f"queue waited_s={[q.get('waited_s') for q in m['live']['queue']]}"
-    if nn == "94":
+    if nn in ("94", "97", "98"):
         return f"models={[(r['id'], r['status'], r.get('parked_mib')) for r in m['models']]}"
     if nn in ("95", "96"):
         return f"peer_slots={[g.get('peer_slots') for g in m['hardware']['gpus']]}"
@@ -2561,6 +2585,8 @@ CASES = [
     ("94", "row-failed-and-parked", case_94),
     ("95", "peer-slots-no-card", case_95),
     ("96", "peer-slots-repeat", case_96),
+    ("97", "row-loading-with-error", case_97),
+    ("98", "row-pool-parked", case_98),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -2643,7 +2669,7 @@ NOTES = {
 
 
 def build_files():
-    """Every output file as text: the 95 case files plus accept.json, in order."""
+    """Every output file as text: the 97 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
