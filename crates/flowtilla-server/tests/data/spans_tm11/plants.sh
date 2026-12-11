@@ -7,11 +7,13 @@
 # usage: bash crates/flowtilla-server/tests/data/spans_tm11/plants.sh
 #
 # SNAPSHOTS rule: every run copies each source it plants into
-# target/plants/<name>.orig FRESH from the current working file and restores
-# only from the copy it made in that same run. A snapshot already present at
-# start is stale - older than the working file - so the script refuses to run
-# (exit 2) rather than silently reverting a newer edit. Every snapshot is
-# deleted at the end of a clean run, after the final restore and md5 check.
+# target/plants/spans_tm11/<name>.orig FRESH from the current working file and
+# restores only from the copy it made in that same run. A snapshot already
+# present at start is a leftover from an earlier run - it may be older than the
+# working file (a finished run) or the only clean copy of it (a killed run), and
+# the script never decides which, so it refuses to run (exit 2) rather than
+# silently reverting a newer edit. Every snapshot is deleted at the end of a
+# clean run, after the final restore and md5 check.
 #
 # Every plant is applied to the real source and undone with `cp`, never with
 # git. The md5 of BOTH sources is compared before and after the whole run, so a
@@ -26,7 +28,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 ROOT="$(cd "$HERE/../../../../.." && pwd)" || exit 1
 SPANS="crates/flowtilla-server/src/telemetry/spans.rs"
 STARTUP="crates/flowtilla-server/src/startup/telemetry.rs"
-PLANTS="$ROOT/target/plants"
+PLANTS="$ROOT/target/plants/spans_tm11"
 
 [ -f "$ROOT/$SPANS" ] || {
     echo "plants: $ROOT/$SPANS is missing"
@@ -38,13 +40,14 @@ PLANTS="$ROOT/target/plants"
 }
 mkdir -p "$PLANTS" || exit 1
 
-# The stale-snapshot rule: a .orig already under target/plants came from an
-# earlier - possibly killed - run and is older than the working file, so
-# restoring from it would silently revert a newer edit. Refuse to run.
+# The stale-snapshot rule: a .orig already under target/plants/spans_tm11 came
+# from an earlier run. It may be older than the working file (a finished run) or
+# the only clean copy of it (a killed run), so the script never decides which and
+# refuses to run.
 STALE=0
 for snap in "$PLANTS"/*.orig; do
     [ -e "$snap" ] || continue
-    echo "SCRIPT ERROR: stale snapshot $snap; compare it with the source and delete it"
+    echo "SCRIPT ERROR: snapshot $snap is left from an earlier run. If that run was killed, the working file may still be planted: diff the two, restore the working file from the snapshot if it is planted, then delete the snapshot"
     STALE=1
 done
 [ "$STALE" -eq 0 ] || exit 2
