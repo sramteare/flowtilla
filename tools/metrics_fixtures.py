@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 47 case files plus `accept.json` into
+tool writes 50 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 47 cases (NN in this order; each changes only what it is about from `base()`):
+The 50 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -348,6 +348,16 @@ The 47 cases (NN in this order; each changes only what it is about from `base()`
   47 best-prefill-rounds-up
                            round(x, 1) on the prefill rate rounds up at the second decimal
                            (1311.36 -> 1311.4)
+  48 best-prefill-rate-operation-order
+                           the prefill rate is read / (prompt_ms / 1000) in that order:
+                           130239 tokens in 69600 ms give 1871.3 (read * 1000 / ms gives
+                           1871.2)
+  49 totals-cost-operation-order
+                           the cost divides by 1e6 (x * 1e-6 differs: 6.0887 vs 6.0886);
+                           injected totals
+  50 totals-cost-single-division
+                           the cost sums its three terms before one division by 1e6 (dividing
+                           each term gives 34.3636, not 34.3635); injected totals
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -1490,6 +1500,35 @@ def case_47():
     }, decode_floor=10.0)
 
 
+def case_48():
+    # the prefill rate is read / (prompt_ms / 1000) in that order (service.py 1282): r_0004
+    # reads 130239 tokens in 69600 ms, which gives 1871.3 after round(x, 1), while
+    # read * 1000 / prompt_ms gives 1871.2 on the same floats; it is the final prefill best
+    return _history_case({
+        4: {"prompt_tokens": 130239, "reused": 0, "prompt_ms": 69600.0},
+    }, decode_floor=10.0)
+
+
+def case_49():
+    # the cost divides the summed terms by 1e6 (serve/totals.py 118-119): these counts at 2.5
+    # and 10.0 per million give 6.0887 after round(x, 4), while multiplying by 1e-6 gives
+    # 6.0886 on the same floats. Injected totals.
+    return _priced_totals_case(
+        {"prompt": 603568, "reused": 224683, "written": 457973, "prompt_ms": 100.0,
+         "decode_ms": 1000.0},
+        (2.5, 10.0, None, None))
+
+
+def case_50():
+    # the cost sums the three terms BEFORE the one division by 1e6 (serve/totals.py 118-119):
+    # these counts give 34.3635, while dividing each term by 1e6 separately gives 34.3636.
+    # Injected totals.
+    return _priced_totals_case(
+        {"prompt": 5430580, "reused": 7086, "written": 2078710, "prompt_ms": 100.0,
+         "decode_ms": 1000.0},
+        (2.5, 10.0, 2.5, 2.5))
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -1643,8 +1682,10 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
         t = exp["metrics"]["model-a"]["totals"]
         return (f"cost_usd={t['cost_usd']}, input {t['cost_input_per_million']}, "
                 f"output {t['cost_output_per_million']}")
-    if nn == "47":
+    if nn in ("47", "48"):
         return f"prefill best={exp['metrics']['model-a']['best'].get('prefill')}"
+    if nn in ("49", "50"):
+        return f"cost_usd={exp['metrics']['model-a']['totals']['cost_usd']}"
     return ""
 
 
@@ -1765,6 +1806,9 @@ CASES = [
     ("45", "totals-none-output-price", case_45),
     ("46", "totals-none-counts", case_46),
     ("47", "best-prefill-rounds-up", case_47),
+    ("48", "best-prefill-rate-operation-order", case_48),
+    ("49", "totals-cost-operation-order", case_49),
+    ("50", "totals-cost-single-division", case_50),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -1804,11 +1848,15 @@ NOTES = {
            "still noted"),
     "40": ("r_0004's None output count is an injected record shape; the case pins round(x, 1) on "
            "the prefill rate and that a record without an output count is still noted for its read"),
+    "49": ("the accounting totals are injected; the case pins the cost's division by 1e6 "
+           "(serve/totals.py 118-119) on these floats"),
+    "50": ("the accounting totals are injected; the case pins that the cost's three terms are "
+           "summed before the one division by 1e6 (serve/totals.py 118-119)"),
 }
 
 
 def build_files():
-    """Every output file as text: the 47 case files plus accept.json, in order."""
+    """Every output file as text: the 50 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
