@@ -458,6 +458,15 @@ The 102 cases (NN in this order; each changes only what it is about from `base()
  101 l3-bad-token      a bad token inside an L3 group is skipped, the group kept
  102 peer-slots-signs  peer-slot counts with a + or - sign are rejected
  103 row-empty-error   an empty recorded failure counts as none: the row stays unloaded
+ 104 cpu-ccd-float-sum cpu_ccd's sum() over the group's loads is Python's compensated float
+                           sum: loads 0.1, 0.2, 0.3, 0.0 average to 0.1, not 0.2
+ 105 pool-restored-ms-sum
+                           the pooled restored_ms (router.py 840) is a compensated sum():
+                           0.1 + 0.2 + 0.3 ms is 0.6 ms, so the counter prints 0.0006
+ 106 pool-queued-mixed the pooled queued sum (router.py 806) of int and float depths keeps
+                           the int part: 0 + 1 + 2.0 is 3.0
+ 107 cards-h2d-inf     a card's h2d rate "inf" parses to an infinite float and prints as
+                           Infinity
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -2255,6 +2264,45 @@ def case_103():
     return inp
 
 
+def case_104():
+    # cpu_ccd averages each L3 group with sum() (console.py 383); Python 3.12+ sums floats with
+    # compensation, so loads 0.1, 0.2, 0.3, 0.0 sum to exactly 0.6 and the mean 0.15 (just below
+    # the tie) rounds to 0.1, where a plain left-to-right sum gives 0.6000000000000001 and 0.2
+    inp = case_18()
+    s = inp["services"][0]
+    s["engine"]["info"]["cpu_l3"] = "0-3;4-7"
+    s["telemetry"]["now"]["cpu_cores"] = [0.1, 0.2, 0.3, 0.0, 1.0, 2.0, 3.0, 4.0]
+    return inp
+
+
+def case_105():
+    # the pooled conversation_totals restored_ms is sum() over the members (router.py 840), a
+    # compensated float sum: 0.1 + 0.2 + 0.3 is 0.6, so the scrape prints 0.0006 seconds, where a
+    # plain left-to-right sum prints 0.0006000000000000001
+    inp = case_19()
+    inp["services"][0]["engine"]["conversation_totals"]["restored_ms"] = 0.1
+    inp["router"]["replicas"][0]["engine"]["conversation_totals"]["restored_ms"] = 0.2
+    inp["router"]["replicas"][1]["engine"]["conversation_totals"] = {
+        "restores": 1, "restored_tokens": 256, "restored_ms": 0.3}
+    return inp
+
+
+def case_106():
+    # the pooled queued is sum() over the members' queue_depth (router.py 806): the lead's 0 and
+    # r1's 1 are ints, r2's 2.0 a float, so the sum is the float 3.0 - the int part is kept
+    inp = case_19()
+    inp["router"]["replicas"][1]["slot_stats"]["queue_depth"] = 2.0
+    return inp
+
+
+def case_107():
+    # parse_cards reads the h2d rate with float() (console.py), which takes "inf": GPU 0's
+    # h2d_gbps is an infinite float, and json.dumps writes it as Infinity
+    inp = case_18()
+    inp["services"][0]["engine"]["info"]["cards"] = "0:1:0.0/8/inf/2048/4096;0:2:0.0/8/12.0/2048/4096"
+    return inp
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -2476,6 +2524,15 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
         return f"models={[(r['id'], r['status'], r.get('parked_mib')) for r in m['models']]}"
     if nn in ("95", "96"):
         return f"peer_slots={[g.get('peer_slots') for g in m['hardware']['gpus']]}"
+    if nn == "104":
+        return f"cpu_ccd={m['hardware']['cpu_ccd']}"
+    if nn == "105":
+        text = exp["prometheus"]["all"]
+        return f"restore_seconds lines={[ln for ln in text.splitlines() if 'restore_seconds_total{' in ln and not ln.startswith('#')]}"
+    if nn == "106":
+        return f"queued={live['queued']!r}"
+    if nn == "107":
+        return f"h2d_gbps={[g.get('h2d_gbps') for g in m['hardware']['gpus']]}, floats={floats}"
     return ""
 
 
@@ -2659,6 +2716,10 @@ CASES = [
     ("101", "l3-bad-token", case_101),
     ("102", "peer-slots-signs", case_102),
     ("103", "row-empty-error", case_103),
+    ("104", "cpu-ccd-float-sum", case_104),
+    ("105", "pool-restored-ms-sum", case_105),
+    ("106", "pool-queued-mixed", case_106),
+    ("107", "cards-h2d-inf", case_107),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
