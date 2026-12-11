@@ -8,6 +8,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::fs::{File, OpenOptions};
+use std::future::Future;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -163,22 +164,42 @@ async fn logs_tm6_tail_rereads_from_zero_when_the_file_shrinks() {
     task.abort();
 }
 
-/// A file that does not exist yet is waited for: the path is absent when the
-/// tail starts, a size probe that finds no file is not an exit, and content
-/// that lands after the tail is following is read (logbuf.py 145-147,
-/// 168-170). The handshake marker is what materialises the file, so it - not
-/// a pre-written head - is the "file that lands later"; the assertions that
-/// nothing is readable before it and both late lines arrive are unchanged.
+/// A file that does not exist yet is waited for, and a file that appears
+/// later is read from 0, head included (logbuf.py 145-147, 168-170). The
+/// file is absent when the tail's first size probe runs: the probe is the
+/// synchronous statement before the future's first await, so polling the
+/// future once by hand runs it while the file still does not exist, and the
+/// fixture is only created afterwards, by this test's own append.
 #[tokio::test(flavor = "multi_thread")]
 async fn logs_tm6_tail_waits_for_a_missing_file() {
     let path = fixture("missing");
+    assert!(!path.exists(), "the fixture starts absent");
     let (ring, ring_task) = LogRing::new();
     tokio::spawn(ring_task.run());
-    let task = spawn_tail(ring.clone(), path.clone()).await;
-    assert!(msgs(&ring).await.is_empty(), "nothing to read yet");
-    append(&path, b"late one\nlate two\n");
+    let mut tail = Box::pin(tail_file(
+        ring.clone(),
+        path.clone(),
+        SRC.to_string(),
+        Duration::from_millis(10),
+        None,
+    ));
+    // One poll by hand: the first size probe runs synchronously in it, while the file is still absent.
+    std::future::poll_fn(|cx| {
+        let _ = tail.as_mut().poll(cx);
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert!(!path.exists(), "the probe ran with the file absent");
+    let task = tokio::spawn(tail);
+    // In the honest build the probe already ran in the poll above; this lets
+    // even a late-starting probe (the P-late-probe control delays it 300 ms)
+    // take its position while the file is still absent, before any append.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    append(&path, b"head one\nhead two\n");
+    wait_for(&ring, "head one").await;
+    wait_for(&ring, "head two").await;
+    append(&path, b"late one\n");
     wait_for(&ring, "late one").await;
-    wait_for(&ring, "late two").await;
     task.abort();
 }
 
@@ -238,6 +259,7 @@ async fn logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime() {
     append(&path, &blob);
     // Wait for the tail to consume the whole append: the ring's id counter
     // rises to the line count.
+    // Ring ids also count the handshake marker lines, so this stops k lines early; harmless for n >= 20.
     let want = i64::try_from(total).expect("the line count fits");
     for _ in 0..1000 {
         if ring.since(0, 1).await.1 >= want {

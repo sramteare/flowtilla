@@ -47,6 +47,7 @@
 #   P17 a FULL command channel ends the stream routes a_stream_stays_open_while_the_ring_channel_is_full
 #   P18 snapshot() answers the default on a full channel ring snapshot_answers_the_real_instance_id_while_the_channel_is_full
 #   P19 the frame send has no timeout   routes a_client_that_stops_reading_gives_its_slot_back
+#   P20 the tail skips a file's head when it first appears tail tail_waits_for_a_missing_file
 #
 # CONTROL (not a plant, never counted toward the caught total, judged by its
 # own rule "compiled, N > 0, 0 failed = OK"):
@@ -223,6 +224,16 @@ plant P18 "$TL" "$TL_SNAP" "$RING" \
 plant P19 "$RL" "$RL_SNAP" "$ROUTES" \
     logs_tm6_a_client_that_stops_reading_gives_its_slot_back \
     's/match frames\.send_timeout\(frame, LOG_STREAM_WRITE_TIMEOUT\)\.await \{/match frames.send(frame).await \{/; s/            Err\(mpsc::error::SendTimeoutError::Closed\(_\) \| mpsc::error::SendTimeoutError::Timeout\(_\)\) => break,/            Err(mpsc::error::SendError(_)) => break,/' || bad=1
+# P20: the head of a file that first appears is skipped. Anchor: `let size =
+# size.len();` in tail_step (the pass that reads), where pos is still 0 for a
+# file the start probe found absent: claiming *pos = size there makes the
+# first read pass treat the whole file as already consumed, so the missing
+# file test never sees its head lines (the rotate test is not hit: its pos
+# is > 0 here, and the shrink reset sets it to 0 after this check).
+# Intended catcher: tail_waits_for_a_missing_file.
+plant P20 "$TL" "$TL_SNAP" "$TAIL" \
+    logs_tm6_tail_waits_for_a_missing_file \
+    's/    let size = size\.len\(\);\n/    let size = size.len();\n    if *pos == 0 {\n        *pos = size;\n    }\n/' || bad=1
 
 # P-late-probe is a CONTROL, not a bug plant: it inserts a 300 ms sleep as the
 # FIRST line of tail_file's body so the tail takes its start position 300 ms
