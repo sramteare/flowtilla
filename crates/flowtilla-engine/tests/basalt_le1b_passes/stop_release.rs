@@ -191,7 +191,12 @@ async fn a_single_pass_stop_string_waits_for_the_bdone_on_a_batched_engine() {
     });
     let engine = Served::tee("stop-wait-bdone", maker, LATE3);
     let _guard = engine.start(1).await;
-    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    // "LONGREPLY": the fake's ~55-token reply (fake_batch.py:78-82), and a cap of 48, so the
+    // sink's stop reaches the slot long before its run could end on its own (FLAKE-LE1B-STOP:
+    // the 10-token reply at cap 8 ended "length" in ~50 ms when the stop came late under load).
+    let mut stream = engine
+        .generate(b"LONGREPLY".iter().map(|&b| u32::from(b)).collect(), 48, 1)
+        .await;
     let ended = collect_all(&mut stream).await;
     assert!(
         engine.log_has("LATEBDONE"),
