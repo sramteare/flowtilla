@@ -119,6 +119,19 @@
 #       `a_done_after_fewer_deltas_than_generated_stores_the_emitted_count`
 #       fails: the row reads 5 where 2 deltas went out.
 #
+# Round 10 - one plant for the new assertion:
+#
+#   P-tokens-len  turn.rs's `record_summary` `None =>` arm drops
+#       `.or(self.prompt_len)`, so a token-id prompt - counted by the client,
+#       never reported through a `Counted` (`waits_for_count`) - stores 0 on a
+#       no-`Done` record where Python stores `len(ids)` (`serve/service.py`
+#       2302, 2650-2655). The new server test
+#       `a_token_prompt_that_ends_without_a_done_stores_its_length` fails: the
+#       row reads 0 where the prompt's length is 5.
+#       (Round 10 moved one anchor: P-nodone now plants the `unwrap_or` of the
+#       arm's `self.counted.or(self.prompt_len)` chain, the line round 10
+#       rewrote; its test still fails on the 1.)
+#
 # Each plant: copy the file to target/plants/tm8/<name>.orig first, apply
 # with sed, run the test, restore with cp, `touch` the restored file (a cp
 # keeps the snapshot's older mtime and cargo may then skip the rebuild), and
@@ -234,6 +247,11 @@ run_done_n() {
         a_done_after_fewer_deltas_than_generated_stores_the_emitted_count
 }
 
+run_tokens_len() {
+    cargo nextest run -p flowtilla-server --lib \
+        a_token_prompt_that_ends_without_a_done_stores_its_length
+}
+
 run_stale() {
     cargo nextest run -p flowtilla-router --test records_tm8_store \
         a_stale_generation_request_ended_stores_nothing_until_the_real_end_stores_the_one_record
@@ -302,6 +320,7 @@ baseline done_usage run_done_usage
 baseline keeps_n run_keeps_n
 baseline err_trail run_err_trail
 baseline done_n run_done_n
+baseline tokens_len run_tokens_len
 baseline stale run_stale
 baseline dup run_dup
 baseline kind run_kind
@@ -402,7 +421,7 @@ echo "== Round 3 - one plant per new or changed assertion =="
 
 echo "== P-nodone: the no-Done branch defaults to 1, not 0 =="
 B=$(md5sum "$TURN" | cut -d" " -f1)
-sed -i 's/prompt_tokens_seen(self.counted.unwrap_or(0), &finish, None, None),/prompt_tokens_seen(self.counted.unwrap_or(1), \&finish, None, None),/' "$TURN"
+sed -i 's/prompt_tokens_seen(self.counted.or(self.prompt_len).unwrap_or(0), &finish, None, None),/prompt_tokens_seen(self.counted.or(self.prompt_len).unwrap_or(1), \&finish, None, None),/' "$TURN"
 [ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-nodone sed matched nothing"; restore; exit 2; }
 run_nodone > "$PLANTS/p-nodone.log" 2>&1; judge P-nodone "$PLANTS/p-nodone.log" $?
 restore
@@ -483,6 +502,15 @@ B=$(md5sum "$TURN" | cut -d" " -f1)
 sed -i 's/^                    self\.delivered,$/                    end.usage.completion_tokens,/' "$TURN"
 [ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-done-n sed matched nothing"; restore; exit 2; }
 run_done_n > "$PLANTS/p-done-n.log" 2>&1; judge P-done-n "$PLANTS/p-done-n.log" $?
+restore
+
+echo "== Round 10 - one plant for the new assertion =="
+
+echo "== P-tokens-len: the no-Done arm drops the token prompt's own length =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
+sed -i 's/self.counted.or(self.prompt_len).unwrap_or(0)/self.counted.unwrap_or(0)/' "$TURN"
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-tokens-len sed matched nothing"; restore; exit 2; }
+run_tokens_len > "$PLANTS/p-tokens-len.log" 2>&1; judge P-tokens-len "$PLANTS/p-tokens-len.log" $?
 restore
 
 AFTER_RECORDS=$(md5sum "$RECORDS" | cut -d" " -f1)

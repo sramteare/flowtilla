@@ -913,6 +913,15 @@ async fn start_generation(
     arrived: Instant,
 ) -> Result<(Answer, TurnGuard), Refusal> {
     let mut guard = TurnGuard::new(&shared.handle, turn, replica, arrived, format.path());
+    // A token-id prompt is counted by the client that sent it, so the engine
+    // never reports a `Counted` for it ([`waits_for_count`]) - the route knows
+    // the length itself. Python takes the same `ids` as given and stores their
+    // length even when no `DONE` arrives (`basalt @ 0db0a4faa serve/service.py`
+    // 2302); the other prompts are the engine's to count.
+    guard.prompt_len = match &gen_request.input {
+        Prompt::Tokens(ids) => u32::try_from(ids.len()).ok(),
+        Prompt::Text(_) | Prompt::Messages(_) => None,
+    };
     match start_generation_inner(shared, turn, replica, model, gen_request, format).await {
         Ok((answer, stream)) => {
             guard.started(answer.generation, stream);
@@ -1360,6 +1369,10 @@ pub(super) struct TurnGuard {
     /// (`GenEvent::Counted`), where the engine told it: Python's `len(ids)`
     /// for a record the `Done` never reached (`serve/service.py` 2302).
     counted: Option<u32>,
+    /// The prompt's token count when the route knows it before the engine
+    /// reports one: a token-id prompt's own length (the client counted it).
+    /// Python's `len(ids)` (`basalt @ 0db0a4faa serve/service.py` 2302).
+    prompt_len: Option<u32>,
     /// Python's `n` (`basalt @ 0db0a4faa serve/service.py` 2285-2336): the
     /// Deltas the route read, counted as [`Events`] hands them out.
     delivered: u32,
@@ -1382,6 +1395,7 @@ impl TurnGuard {
             first_token: None,
             end: None,
             counted: None,
+            prompt_len: None,
             delivered: 0,
         }
     }
@@ -1494,18 +1508,25 @@ impl TurnGuard {
                     end.usage.completion_tokens,
                     end.timings.as_ref().map(|timings| timings.prompt_ms),
                     end.timings.as_ref().map(|timings| timings.generate_ms),
-                    // Python's `n`: the deltas this route emitted (2224, 2329)
-                    // - fewer than the `Done`'s count once a stop string, hidden
-                    // reasoning or a cut trimmed the reply. The `Done`'s own count
+                    // Python's `n`: the deltas this route emitted (2224, 2329) -
+                    // `n += 1` counts every emitted token, reasoning included
+                    // (2224-2226), so a stop string or a cut is what leaves the
+                    // emitted count below the `Done`'s. The `Done`'s own count
                     // is `generated` above, the figure `decode_tok_s` divides.
                     self.delivered,
                 )
             }
             None => figures_without_done(
-                // Python: `len(ids)` - the same count the route learns from
-                // the engine's `Counted` event; an engine that cannot tell it
-                // (the fake's default) leaves the record 0.
-                prompt_tokens_seen(self.counted.unwrap_or(0), &finish, None, None),
+                // Python's base is `len(ids)` (`basalt @ 0db0a4faa
+                // serve/service.py` 2302, 2650-2655): the prompt's own token
+                // length. The route learns it from the engine's `Counted`
+                // event, or - for a token-id prompt, which the client counted
+                // - from the prompt itself.
+                // `rust_differs`: a text or messages prompt that ends before
+                // the engine reports a count stores 0, because Python
+                // tokenizes in-server and always knows `len(ids)`, while the
+                // route has no count until the engine reports one.
+                prompt_tokens_seen(self.counted.or(self.prompt_len).unwrap_or(0), &finish, None, None),
                 // Python's `n`: the tokens its loop already consumed
                 // (`basalt @ 0db0a4faa serve/service.py` 2285-2336) - the
                 // Deltas this route read, whatever the engine answered after.
@@ -4632,6 +4653,34 @@ mod tests {
         );
     }
 
+    /// Python: a token-id prompt is counted by the client that sent it - Python
+    /// takes its `ids` as given - so even a request that ends with no `DONE`
+    /// stores `len(ids)` (`basalt @ 0db0a4faa serve/service.py` 2302, 2650-2655).
+    /// The route learns a `Counted` for the prompts the engine counts, but a
+    /// `Prompt::Tokens` never gets one ([`waits_for_count`]: the client already
+    /// counted it), and the route knows the length from the request itself.
+    ///
+    /// The property: a request whose prompt is `Prompt::Tokens([1, 2, 3, 4, 5])`
+    /// and whose engine fails with no `Counted` and no `Done` leaves a record
+    /// whose `prompt_tokens` is 5 - the prompt's own length.
+    #[tokio::test]
+    async fn a_token_prompt_that_ends_without_a_done_stores_its_length() {
+        let (shared, model) = super::writer_tests::error_rig().await;
+        let handle = shared.handle.clone();
+        let mut ask = super::writer_tests::ask(model);
+        ask.gen_request.input = Prompt::Tokens(vec![1, 2, 3, 4, 5]);
+        let response = sse_response(shared, ask, Arc::new(RecordFormat::quiet())).await;
+        let _bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("the body reads");
+        let summary = recorded_summary(&handle, model).await;
+        assert_eq!(
+            summary.prompt_tokens, 5,
+            "Python's len(ids): a token-id prompt is counted by the client, so the route \
+             knows the count without the engine's Counted - the no-DONE row stores len(ids)"
+        );
+    }
+
     /// The route must not hold a live client on the engine's `Error`: the
     /// `Error` ends the engine's answer, so no trailing `Done` is left to
     /// read - an engine that fails, releases and keeps its event sender open
@@ -4719,9 +4768,10 @@ mod tests {
 
     /// Python: the row's `output_tokens` is `n` - the tokens its loop emitted,
     /// `n += 1` per emitted token (`basalt @ 0db0a4faa serve/service.py` 2224,
-    /// 2329) - while the engine's own count reaches the row as `generated`
-    /// (2330), the figure `decode_tok_s` divides. A stop string, hidden
-    /// reasoning or a cut leaves the emitted count below the engine's.
+    /// 2329), thinking tokens included (`thinking_n` counts them as well as
+    /// `n`, 2224-2226) - while the engine's own count reaches the row as
+    /// `generated` (2330), the figure `decode_tok_s` divides. A stop string or
+    /// a cut leaves the emitted count below the engine's generated count.
     ///
     /// The property: a streamed reply whose engine emits 2 deltas and answers a
     /// `Done` with `completion_tokens` 5 stores `output_tokens` 2 - the deltas
