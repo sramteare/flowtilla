@@ -3,8 +3,10 @@
 # PLANT_MS milliseconds (default 8) per streamed delta in the router's SSE
 # writer, built as CANDIDATE against a BASE built from the same tree without
 # it. The harness must FAIL the plant: exit 1 with the decode_median row
-# failing. sse.rs is restored byte for byte (md5 checked) before the harness
-# runs and again on any exit. Builds and results go to logs/tmp/tm12-plant/
+# failing on the engine's pace bound (frames coalesced). The TTFT rows are not
+# required: how far the first token moves depends on how the runtime flushes
+# the coalesced frames. sse.rs is restored from HEAD (md5 checked) before the
+# harness runs, and on any exit before that. Builds and results go to logs/tmp/tm12-plant/
 # (git-ignored). Run: `bash tools/bench/plant_per_delta.sh` from anywhere;
 # `PLANT_MS=2` shows a plant under the engine's step, which the harness PASSes
 # (docs/cutover/telemetry-overhead.md section 3), so the script then says
@@ -34,7 +36,11 @@ fi
 md5_before="$(md5sum "$TARGET" | cut -d' ' -f1)"
 
 restore() {
-  git -C "$ROOT" show "HEAD:$REL" >"$TARGET"
+  if ! git -C "$ROOT" show "HEAD:$REL" >"$TMP/sse.rs.head"; then
+    echo "RESTORE FAILED: git show HEAD:$REL failed; $TARGET may still hold the plant: restore it with git checkout -- $REL"
+    exit 2
+  fi
+  mv "$TMP/sse.rs.head" "$TARGET"
   touch "$TARGET"
   local md5_after
   md5_after="$(md5sum "$TARGET" | cut -d' ' -f1)"
@@ -69,6 +75,7 @@ fi
 echo "planted: a ${PLANT_MS} ms busy-wait per delta in $TARGET"
 build "$TMP/flowtilla-plant"
 restore
+trap - EXIT
 echo "restored: $TARGET md5 $md5_before"
 
 python3 "$HERE/telemetry_overhead.py" --base "$TMP/flowtilla-base" --candidate "$TMP/flowtilla-plant" \
@@ -89,8 +96,5 @@ if decode["ok"]:
     sys.exit("PLANT NOT CAUGHT: the decode_median row passed")
 if "frames coalesced" not in decode["detail"]:
     sys.exit(f"PLANT NOT CAUGHT: decode_median failed on noise, not the pace bound ({decode['detail']})")
-ttft = checks["ttft_median_ms"]
-if ttft["ok"]:
-    sys.exit("PLANT NOT CAUGHT: the ttft_median_ms row passed")
 print(f"PLANT CAUGHT: decode_median FAIL ({decode['detail']})")
 PY
