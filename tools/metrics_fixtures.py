@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 33 case files plus `accept.json` into
+tool writes 38 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 33 cases (NN in this order; each changes only what it is about from `base()`):
+The 38 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -291,7 +291,8 @@ The 33 cases (NN in this order; each changes only what it is about from `base()`
   31 best-prefill-and-cap
                            the real _note_best's prefill branch and its cap (service.py
                            1272-1286, 81-83): a read of exactly BEST_MIN_READ 4096 new tokens
-                           is kept, a read over BEST_MAX_READ_TOK_S is not a record, a faster
+                           is kept until a faster one replaces it (case 32 pins that the
+                           boundary is inclusive), a read over BEST_MAX_READ_TOK_S is not a record, a faster
                            read replaces the best and a slower one does not; a decode faster
                            than the best with 255 output tokens (< BEST_MIN_OUT) does not
                            replace it. best: decode r_0007, prefill r_0006 at 5120.0
@@ -301,6 +302,24 @@ The 33 cases (NN in this order; each changes only what it is about from `base()`
   33 best-read-cap-inclusive
                            one read at exactly BEST_MAX_READ_TOK_S, 200000.0 tok/s: the
                            prefill best IS that read (`<=` at service.py 1285)
+  34 best-decode-min-inclusive-and-tie
+                           a decode of exactly BEST_MIN_OUT 256 output tokens that is faster
+                           becomes the decode best (`>=` at service.py 1276), and a later
+                           record at exactly the same rate does not replace it (`>` at 1277)
+  35 best-skipped-records
+                           records the real _note_best skips without failing: no decode rate
+                           and no prompt count (None), prompt_ms 0.0 and None, a slower
+                           decode, and a read one under BEST_MIN_READ (4095)
+  36 best-prefill-rounding-and-tie
+                           the prefill rate is rounded before the cap and the comparison: a
+                           200000.04 read is AT the cap and kept, a tie at 200000.0 does not
+                           replace it, a read rounded to 200000.1 is over the cap
+  37 totals-reused-over-prompt
+                           totals_cost clamps the reused count to the prompt count
+                           (serve/totals.py 113); injected totals
+  38 totals-zero-cache-price
+                           a cache price of 0 is a price, not unset: only None falls back to
+                           the input price (serve/totals.py 115-117); injected totals
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -1148,7 +1167,8 @@ def case_31():
     # BEST_MIN_READ 4096, BEST_MAX_READ_TOK_S 200000 at service.py 81-83), noted oldest first
     # after the base history:
     #   r_0004 reads exactly 4096 new tokens (4224 - 128) in 1000 ms: 4096.0 tok/s, the first
-    #          prefill best (BEST_MIN_READ is inclusive)
+    #          prefill best; r_0006 replaces it below, so case 32 is the one that pins that
+    #          BEST_MIN_READ is inclusive
     #   r_0005 reads 16384 in 50 ms: 327680.0 tok/s, over the cap, so it is not a record
     #   r_0006 reads 8192 in 1600 ms: 5120.0 tok/s, faster, so it replaces r_0004
     #   r_0007 reads 6144 in 3000 ms: 2048.0 tok/s, slower, so r_0006 stays
@@ -1202,6 +1222,119 @@ def case_33():
     # r_0004 reads 20000 new tokens in 100 ms, exactly 200000.0 tok/s, so the prefill best IS
     # r_0004 at the cap; a `<` would leave no prefill entry at all
     return _one_read_case({"prompt_tokens": 20000, "reused": 0, "prompt_ms": 100.0})
+
+
+def case_34():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    # the decode side of the real _note_best (service.py 1276-1278), after the base history
+    # (whose decode best is r_0003, 32.5 tok/s, 352 output tokens):
+    #   r_0004 decodes 256 output tokens, exactly BEST_MIN_OUT (inclusive, `>=`), at 40.0
+    #          tok/s: faster, so it becomes the decode best
+    #   r_0005 decodes 256 output tokens at exactly 40.0 tok/s too: a tie, and Python
+    #          replaces only when strictly faster (`>`), so the best stays r_0004
+    # a port with `>` at BEST_MIN_OUT keeps r_0003; one with `>=` on the rate moves to r_0005
+    recs = [_record(i) for i in (1, 2, 3)]
+    for i in (4, 5):
+        rec = _record(i)
+        rec.update({"output_tokens": 256, "decode_tok_s": 40.0})
+        recs.append(rec)
+    s["history"] = recs
+    s["accounting"]["requests_done"] = len(recs)
+    s["accounting"]["totals"] = _sum_totals(recs)
+    return inp
+
+
+def _history_case(edits, decode_floor=None):
+    """The base history plus records r_0004.. with the given field overrides (cases 35, 36)."""
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    recs = [_record(i) for i in (1, 2, 3)]
+    for i, fields in edits.items():
+        rec = _record(i)
+        if decode_floor is not None:
+            rec["decode_tok_s"] = decode_floor
+        rec.update(fields)
+        if rec["prompt_tokens"]:
+            rec["hit_rate"] = round((rec["reused"] or 0) / rec["prompt_tokens"], 3)
+        recs.append(rec)
+    s["history"] = recs
+    s["accounting"]["requests_done"] = len(recs)
+    # the accounting adds what a record carries; a None count or time adds nothing
+    s["accounting"]["totals"] = _sum_totals([
+        {**r, "prompt_tokens": r["prompt_tokens"] or 0, "prompt_ms": r["prompt_ms"] or 0.0,
+         "output_tokens": r["output_tokens"] if r["decode_tok_s"] else 0,
+         "decode_tok_s": r["decode_tok_s"] or 1.0}
+        for r in recs])
+    return inp
+
+
+def case_35():
+    # the records the real _note_best must skip without failing (service.py 1276-1286), after
+    # the base history (decode best r_0003, 32.5 tok/s; no prefill best). Every added record
+    # decodes at 10.0 tok/s unless it says otherwise, slower than r_0003:
+    #   r_0004 has no decode rate (decode_tok_s None) and no prompt count (prompt_tokens None)
+    #   r_0005 reads 8192 new tokens with prompt_ms 0.0: falsy, so no prefill rate at all
+    #   r_0006 reads 8192 new tokens with prompt_ms None: the same
+    #   r_0007 decodes 300 tokens at 30.0 tok/s: slower than r_0003, so it does not replace it
+    #   r_0008 reads 4095 new tokens, one under BEST_MIN_READ, in 1000 ms: not a record
+    # best stays decode r_0003 and no prefill entry
+    return _history_case({
+        4: {"decode_tok_s": None, "prompt_tokens": None, "hit_rate": None},
+        5: {"prompt_tokens": 8192, "reused": 0, "prompt_ms": 0.0},
+        6: {"prompt_tokens": 8192, "reused": 0, "prompt_ms": None},
+        7: {"output_tokens": 300, "decode_tok_s": 30.0},
+        8: {"prompt_tokens": 4095, "reused": 0, "prompt_ms": 1000.0},
+    }, decode_floor=10.0)
+
+
+def case_36():
+    # the prefill rate is ROUNDED to one decimal before the cap and the comparison
+    # (service.py 1282-1285), and replacing needs a strictly faster rate:
+    #   r_0004 reads 20000 tokens in 99.99998 ms: 200000.04 tok/s, rounded to 200000.0, so it
+    #          is at the cap, not over it, and becomes the prefill best
+    #   r_0005 reads 20000 tokens in 100.0 ms: exactly 200000.0, a tie, so r_0004 stays
+    #   r_0006 reads 20000 tokens in 99.99995 ms: rounded to 200000.1, one step over the
+    #          cap, so it is not a record
+    # best prefill stays r_0004 at 200000.0
+    return _history_case({
+        4: {"prompt_tokens": 20000, "reused": 0, "prompt_ms": 99.99998},
+        5: {"prompt_tokens": 20000, "reused": 0, "prompt_ms": 100.0},
+        6: {"prompt_tokens": 20000, "reused": 0, "prompt_ms": 99.99995},
+    }, decode_floor=10.0)
+
+
+def case_37():
+    # totals_cost clamps the reused count to the prompt count (basalt @ 0db0a4faa
+    # serve/totals.py 113, `held = min(reused, given)`): the accounting totals here claim more
+    # reused tokens than prompt tokens, so all 1000 prompt tokens bill at the cache-hit price
+    # and none at the cache-write price. The totals are set directly (an injected shape: the
+    # history is the base three records and does not add up to them).
+    inp = copy.deepcopy(base())
+    a = inp["services"][0]["accounting"]
+    a["totals"] = {"prompt": 1000, "reused": 1500, "written": 0, "prompt_ms": 100.0,
+                   "decode_ms": 0.0}
+    a["cost_input_per_million"] = 2.5
+    a["cost_output_per_million"] = 10.0
+    a["cost_cache_write_per_million"] = 3.125
+    a["cost_cache_hit_per_million"] = 0.5
+    return inp
+
+
+def case_38():
+    # a cache price of 0 is a price, not "unset" (serve/totals.py 115-117 and 127-128: only
+    # None falls back to the input price): the cache-write price is 0, so the 800 new prompt
+    # tokens cost nothing, while the unset cache-hit price takes the input price 2.5 for the
+    # 200 reused ones. The totals are set directly, as in case 37.
+    inp = copy.deepcopy(base())
+    a = inp["services"][0]["accounting"]
+    a["totals"] = {"prompt": 1000, "reused": 200, "written": 0, "prompt_ms": 100.0,
+                   "decode_ms": 0.0}
+    a["cost_input_per_million"] = 2.5
+    a["cost_output_per_million"] = 10.0
+    a["cost_cache_write_per_million"] = 0
+    a["cost_cache_hit_per_million"] = None
+    return inp
 
 
 # ------------------------------------------------------------------------------------------------ the summaries
@@ -1340,6 +1473,14 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
         return f"best={exp['metrics']['model-a']['best']} (the real _note_best over 8 records)"
     if nn in ("32", "33"):
         return f"prefill best={exp['metrics']['model-a']['best'].get('prefill')} (the boundary read)"
+    if nn == "34":
+        return f"decode best={exp['metrics']['model-a']['best'].get('decode')} (r_0004: 256 tokens kept, the tie r_0005 not)"
+    if nn in ("35", "36"):
+        return f"best={exp['metrics']['model-a']['best']}"
+    if nn in ("37", "38"):
+        t = exp["metrics"]["model-a"]["totals"]
+        return (f"cost_usd={t['cost_usd']}, cache write {t['cost_cache_write_per_million']}, "
+                f"cache hit {t['cost_cache_hit_per_million']}")
     return ""
 
 
@@ -1446,6 +1587,11 @@ CASES = [
     ("31", "best-prefill-and-cap", case_31),
     ("32", "best-read-min-inclusive", case_32),
     ("33", "best-read-cap-inclusive", case_33),
+    ("34", "best-decode-min-inclusive-and-tie", case_34),
+    ("35", "best-skipped-records", case_35),
+    ("36", "best-prefill-rounding-and-tie", case_36),
+    ("37", "totals-reused-over-prompt", case_37),
+    ("38", "totals-zero-cache-price", case_38),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -1462,11 +1608,16 @@ NOTES = {
            "conversation dict (parked/bytes/evictions/refused) are injected fixtures: the serve "
            "tree @ 0db0a4faa only reads them (spill_of, service.py 2670-2674; prometheus.py "
            "260-273) - no serve code produces them, the engine does"),
+    "37": ("the accounting totals are injected: reused (1500) above prompt (1000) is a shape the "
+           "real accounting does not build from its history; the case pins totals_cost's clamp "
+           "(serve/totals.py 113)"),
+    "38": ("the accounting totals are injected and do not add up from the history; the case pins "
+           "that a cache price of 0 is kept and only None falls back (serve/totals.py 115-117)"),
 }
 
 
 def build_files():
-    """Every output file as text: the 33 case files plus accept.json, in order."""
+    """Every output file as text: the 38 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
