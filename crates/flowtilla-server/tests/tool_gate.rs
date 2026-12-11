@@ -17,8 +17,10 @@
 //!
 //! The rules of the run are the boot tests': no `/tmp` (every file lives under
 //! `logs/tmp/tool-gate`), free ports from binding `127.0.0.1:0`, every wait
-//! bounded, a signal only ever to the `flowtilla` child this test spawned
-//! itself, and `socat` required - a missing one fails by name, never skips.
+//! bounded, a signal only ever to this test's own process tree (the test
+//! process is a child subreaper, `support/proc_guard.rs`, and the `Boot`'s
+//! `Drop` kills and reaps that tree - no pid list, no scan by name), and
+//! `socat` required - a missing one fails by name, never skips.
 
 #![allow(
     clippy::doc_markdown,
@@ -29,6 +31,8 @@
 
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
+#[path = "support/proc_guard.rs"]
+mod proc_guard;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,6 +44,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use fake::{load, start, Resp, Route, Step};
+use proc_guard::{become_subreaper, descendants, end_tree, own_pid, REAP_WAIT};
 use serde_json::{json, Value};
 
 /// The bound of waiting for the binary to boot (`/health` 200) and of waiting
@@ -173,47 +178,64 @@ fn tail(path: &Path) -> String {
     String::from_utf8_lossy(&raw[from..]).into_owned()
 }
 
-/// The pids whose parent is `pid`, read from `/proc/<pid>/stat` (the process
-/// our child spawns are ours to end; nobody else's is ever signalled).
-fn children_of(pid: u32) -> Vec<u32> {
-    let mut kids = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return kids;
-    };
-    for entry in entries.flatten() {
-        let Ok(candidate) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if ppid_of(candidate) == Some(pid) {
-            kids.push(candidate);
+/// The grace the stopped server's engine `socat` may take to leave this test's
+/// tree (the stop ladder, plus forked forwarders closing with their
+/// connections).
+const SOCAT_GRACE: Duration = Duration::from_secs(20);
+
+/// The live processes of this test's own tree: every descendant of the test
+/// process ([`descendants`]) but a zombie, which has ended and only waits to
+/// be reaped (`/proc/<pid>/stat` state `Z`, or `X` while it goes away).
+fn live_tree() -> Vec<u32> {
+    descendants(own_pid())
+        .into_iter()
+        .filter(|pid| {
+            // Only an ended process reads as not live: its stat is gone
+            // (`NotFound`) or the read raced its exit (`ESRCH`). Any other
+            // read error is no answer, so it fails the test instead of hiding
+            // a live process (proc_guard's `ppid_in` rule).
+            match fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => stat
+                    .rfind(')')
+                    .and_then(|end| stat[end + 1..].split_whitespace().next())
+                    .is_some_and(|state| state != "Z" && state != "X"),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::NotFound
+                        || err.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+                {
+                    false
+                }
+                Err(err) => panic!("/proc/{pid}/stat cannot be read: {err}"),
+            }
+        })
+        .collect()
+}
+
+/// The end-of-test orphan check: once the server has stopped and the fake
+/// ended, no live process is left in this test's own tree within
+/// [`SOCAT_GRACE`]. The test process is a child subreaper ([`Boot::start`]),
+/// so an engine the server failed to end is still ours to see here, whatever
+/// its parent was; nothing outside our tree is looked at.
+fn assert_tree_ended() {
+    let deadline = Instant::now() + SOCAT_GRACE;
+    let left = loop {
+        let left = live_tree();
+        if left.is_empty() || Instant::now() >= deadline {
+            break left;
         }
-    }
-    kids
-}
-
-/// The parent pid of `pid` from its `/proc` stat line (the field after the
-/// state, behind the comm's closing parenthesis).
-fn ppid_of(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_comm = &stat[stat.rfind(')')? + 1..];
-    let mut fields = after_comm.split_whitespace();
-    let _state = fields.next()?;
-    fields.next()?.parse().ok()
-}
-
-/// True when `/proc/<pid>/cmdline` names `socat`.
-fn is_socat(pid: u32) -> bool {
-    fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|raw| {
-        raw.split(|b| *b == 0)
-            .next()
-            .is_some_and(|word| word.ends_with(b"socat"))
-    })
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(
+        left.is_empty(),
+        "processes {left:?} of this test's own tree are still alive {} s after the server stopped",
+        SOCAT_GRACE.as_secs()
+    );
 }
 
 /// The started binary: the child we own, its port and its two log files. Its
-/// `Drop` is the last guard: an assertion failing mid-test ends the flowtilla
-/// child and the forwarders it spawned (SIGKILL on the pids read from our own
-/// child's process tree), so a red test still leaks no process.
+/// `Drop` is the last guard: it kills and reaps this test's whole process tree
+/// (`proc_guard::end_tree`), so a red test still leaks no process and never
+/// touches another test's.
 struct Boot {
     child: Child,
     port: u16,
@@ -226,6 +248,9 @@ impl Boot {
     /// config, with `XDG_CACHE_HOME` and `RUST_LOG` set and both streams
     /// redirected into files in the scratch dir.
     fn start(dir: &Path, fake_port: u16) -> Self {
+        // Before the spawn: every process the server starts, and every orphan
+        // of one, stays in this test's own tree for `Drop`'s `end_tree`.
+        become_subreaper();
         let config = write_config(dir, fake_port);
         let port = free_port();
         let cache = dir.join("cache");
@@ -268,21 +293,16 @@ impl Boot {
 
 impl Drop for Boot {
     fn drop(&mut self) {
-        let pid = self.child.id();
-        // While `try_wait` says running, the child is UNREAPED: its pid cannot
-        // have been reused, so its socat children are ours. Once reaped
-        // (`stop_and_wait`, an exit seen by `try_wait`) the pid may belong to
-        // a stranger, and nothing is signalled by it.
-        let running = self.child.try_wait().is_ok_and(|status| status.is_none());
-        if running {
-            for kid in children_of(pid) {
-                if is_socat(kid) {
-                    let _ = Command::new("kill").args(["-9", &kid.to_string()]).status();
-                }
-            }
-            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
-        }
-        let _ = self.child.wait();
+        // The whole tree of THIS test process, whatever state the server is
+        // in: nextest runs each test in its own process, and the Boot's start
+        // made it a child subreaper, so the server, its engine socat and every
+        // orphan of theirs are in it. `end_tree` SIGKILLs and reaps it until
+        // none is left - no recorded list, no scan by name, and nothing
+        // outside our own tree is ever signalled (ds-tg1c MEDIUM) - and a tree
+        // it cannot end within `REAP_WAIT` fails the test.
+        end_tree(REAP_WAIT);
+        // `end_tree` reaped our child as well; this only settles std's handle.
+        let _ = self.child.try_wait();
     }
 }
 
@@ -424,13 +444,23 @@ fn stop_and_wait(boot: &mut Boot) -> ExitStatus {
     }
 }
 
-/// The comparison rule: numbers compare by value (Python's `0` and `0.0` are
-/// the same figure to the tool's parsers - the bits comparison keeps the
-/// lint-clean, no float `-`), objects key by key, arrays element by element;
-/// everything else is Rust's own equality.
+/// The comparison rule: two integers compare exactly (ds-tg1c LOW 2: through
+/// `f64` two counters above 2^53 that differ would read as equal); any other
+/// pair of numbers compares by value (Python's `0` and `0.0` are the same
+/// figure to the tool's parsers - the bits comparison keeps the lint-clean, no
+/// float `-`); objects key by key, arrays element by element; everything else
+/// is Rust's own equality.
 fn values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64().map(f64::to_bits) == y.as_f64().map(f64::to_bits),
+        (Value::Number(x), Value::Number(y)) => {
+            if let (Some(p), Some(q)) = (x.as_i64(), y.as_i64()) {
+                p == q
+            } else if let (Some(p), Some(q)) = (x.as_u64(), y.as_u64()) {
+                p == q
+            } else {
+                x.as_f64().map(f64::to_bits) == y.as_f64().map(f64::to_bits)
+            }
+        }
         (Value::Array(xs), Value::Array(ys)) => {
             xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| values_equal(x, y))
         }
@@ -604,8 +634,7 @@ fn tool_gate() {
     );
 
     // The end: our own SIGTERM to the child we own, the clean exit, then the
-    // fake ends (the boot tests' finish, without the forwarder sweep - the
-    // Drop guard above ends any socat the child left behind).
+    // fake ends and no live process is left in this test's own tree.
     let status = stop_and_wait(&mut boot);
     assert!(
         status.success(),
@@ -614,6 +643,7 @@ fn tool_gate() {
     );
     fake.kill();
     drop(fake);
+    assert_tree_ended();
 
     assert!(
         failures.is_empty(),
@@ -625,4 +655,24 @@ fn tool_gate() {
         "the tool gate passed: every field matches or stands in known_gaps ({:?})",
         started.elapsed()
     );
+}
+
+/// ds-tg1c LOW 2: two integers compare exactly, so counters above 2^53 that
+/// differ never read as a match; an integer and a float still compare by
+/// value, as the tool's parsers read Python's `0` and `0.0` alike.
+#[test]
+fn numbers_compare_exactly_and_ints_equal_floats_by_value() {
+    assert!(
+        !values_equal(&json!(9_007_199_254_740_993_u64), &json!(9_007_199_254_740_992_u64)),
+        "two different integers above 2^53 read as equal"
+    );
+    assert!(
+        !values_equal(&json!(-9_007_199_254_740_993_i64), &json!(-9_007_199_254_740_992_i64)),
+        "two different negative integers below -2^53 read as equal"
+    );
+    assert!(
+        values_equal(&json!(0), &json!(0.0)),
+        "0 and 0.0 are one figure to the tool"
+    );
+    assert!(values_equal(&json!(7), &json!(7)), "an integer equals itself");
 }
