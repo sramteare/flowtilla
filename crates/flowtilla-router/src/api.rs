@@ -56,8 +56,8 @@ pub use crate::core::types::{
 };
 pub use crate::ram_store::serialize_ledger;
 pub use crate::records::{
-    history_finish, prompt_tokens_seen, row, rows, summary_of, Figures, HistoryRow, RequestSummary, Times,
-    REQUESTS_SHOWN,
+    figures_of_done, history_finish, prompt_tokens_seen, row, rows, summary_of, Figures, HistoryRow, RequestSummary,
+    Times, REQUESTS_SHOWN,
 };
 pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, StartupStatus, StartupView};
 

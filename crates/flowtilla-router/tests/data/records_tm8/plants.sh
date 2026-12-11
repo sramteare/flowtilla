@@ -59,14 +59,39 @@
 #       `a_request_without_a_done_leaves_the_counted_prompt_tokens` fails: the
 #       record reads 0 where the engine counted 7.
 #
-# Each plant: copy the file to target/plants/<name>.orig first, apply with
-# sed, run the test, restore with cp, and verify the md5 at the end. The
-# repo is public, so this script calls plain `cargo nextest run` and names no
-# local path; the operator runs the whole script through the run guard. git
-# is never used to undo a plant.
+# Round 6 - one plant per new or changed assertion:
+#
+#   P-n  turn.rs's no-`Done` branch stores `0` again instead of the guard's
+#       `delivered` - Python's `n` (`serve/service.py` 2285-2336). The record
+#       tests that name the count fail: the rows read 0 where Python's `n`
+#       stands.
+#   P-trail  turn.rs's `end_now` skips the trailing-`Done` read (Python's
+#       `gen.close()` drain, `serve/service.py` 2108). The disconnect test
+#       fails: its row keeps no milliseconds.
+#   P-trailmut  turn.rs's `with_trailing_done` also overwrites
+#       `output_tokens` with the `Done`'s completion count. The disconnect
+#       test fails: the row reads 5 where Python's `n` is 3.
+#   P-reused0  records.rs's `figures_of_done` puts back the `> 0` rule, so a
+#       `Done` with 0 reused stores null where Python's row keeps 0
+#       (`serve/service.py` 2329). `row_matches_every_golden` fails: the
+#       `no_first_token` case reads null where the Python row carries 0.
+#   P-keyorder  records.rs's `row` inserts the `slot` key after `time`,
+#       against the Python literal's key order (`serve/service.py`
+#       2325-2336). `row_matches_every_golden` fails on the serialized text.
+#
+# Each plant: copy the file to target/plants/tm8/<name>.orig first, apply
+# with sed, run the test, restore with cp, `touch` the restored file (a cp
+# keeps the snapshot's older mtime and cargo may then skip the rebuild), and
+# verify the md5 at the end. The snapshots are taken FRESH from the working
+# files at the start of every run: a snapshot already present when the script
+# starts is older than the working file, so the script refuses with a SCRIPT
+# ERROR rather than restore onto a stale snapshot. The repo is public, so
+# this script calls plain `cargo nextest run` and names no local path; the
+# operator runs the whole script through the run guard. git is never used to
+# undo a plant.
 #
 # Judging (round 5 rule). Every plant run is captured to
-# target/plants/<plant>.log and judged by ONE `judge` function, given the
+# target/plants/tm8/<plant>.log and judged by ONE `judge` function, given the
 # log and the cargo exit code:
 #   - the build failed (the log contains `could not compile`, a line
 #     starting `error[E`, or `error: could not`): "SCRIPT ERROR: <plant>
@@ -83,7 +108,7 @@
 #     is unchanged after the plant): "SCRIPT ERROR: <plant> sed matched
 #     nothing", restore, exit 2. It is never "caught".
 # A baseline runs every run_* once, unplanted, into
-# target/plants/base-<name>.log first; each must exit 0 and show N > 0
+# target/plants/tm8/base-<name>.log first; each must exit 0 and show N > 0
 # tests run, or the script prints a SCRIPT ERROR and exits 2. At the end
 # the script restores every file and checks each md5 against its starting
 # value, then exits 1 if any plant was NOT CAUGHT and 0 if all were caught.
@@ -95,7 +120,17 @@ RECORDS=$ROOT/crates/flowtilla-router/src/records.rs
 SCHEDULE=$ROOT/crates/flowtilla-router/src/schedule.rs
 TURN=$ROOT/crates/flowtilla-server/src/routes/turn.rs
 CHAT=$ROOT/crates/flowtilla-server/src/routes/chat.rs
-PLANTS=$ROOT/target/plants
+PLANTS=$ROOT/target/plants/tm8
+
+# A snapshot present at the start of a run is older than the working file:
+# restoring from it would silently revert newer edits. Refuse, never reuse.
+for SNAP in "$PLANTS/records.rs.tm8.orig" "$PLANTS/schedule.rs.tm8.orig" \
+    "$PLANTS/turn.rs.tm8.orig" "$PLANTS/chat.rs.tm8_path.orig"; do
+    if [ -e "$SNAP" ]; then
+        echo "SCRIPT ERROR: stale snapshot $SNAP; compare it with the source and delete it"
+        exit 2
+    fi
+done
 
 mkdir -p "$PLANTS"
 cp "$RECORDS" "$PLANTS/records.rs.tm8.orig"
@@ -141,6 +176,10 @@ run_done_usage() {
         a_done_with_a_usage_reports_its_prompt_count_and_reused
 }
 
+run_keeps_n() {
+    cargo nextest run -p flowtilla-server --lib keeps_n
+}
+
 run_stale() {
     cargo nextest run -p flowtilla-router --test records_tm8_store \
         a_stale_generation_request_ended_stores_nothing_until_the_real_end_stores_the_one_record
@@ -157,10 +196,16 @@ run_kind() {
 }
 
 restore() {
+    # `touch` after every `cp`: a copy keeps the snapshot's older mtime and
+    # cargo may then skip the rebuild and test the planted build.
     cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
+    touch "$RECORDS"
     cp "$PLANTS/schedule.rs.tm8.orig" "$SCHEDULE"
+    touch "$SCHEDULE"
     cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
+    touch "$TURN"
     cp "$PLANTS/chat.rs.tm8_path.orig" "$CHAT"
+    touch "$CHAT"
 }
 
 judge() { # $1 plant name, $2 log file, $3 cargo exit code
@@ -198,6 +243,7 @@ baseline path run_path
 baseline counted run_counted
 baseline nodone run_nodone
 baseline done_usage run_done_usage
+baseline keeps_n run_keeps_n
 baseline stale run_stale
 baseline dup run_dup
 baseline kind run_kind
@@ -207,21 +253,21 @@ B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i "s/duration_s: py_round((times.ended - times.started).as_secs_f64(), 1)/duration_s: py_round((times.ended - times.started).as_secs_f64(), 2)/" "$RECORDS"
 [ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P1 sed matched nothing"; restore; exit 2; }
 run_rows > "$PLANTS/p1.log" 2>&1; judge P1 "$PLANTS/p1.log" $?
-cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
+restore
 
 echo "== P2: rows oldest first =="
 B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i "s/^        \.rev()$//" "$RECORDS"
 [ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P2 sed matched nothing"; restore; exit 2; }
 run_rows > "$PLANTS/p2.log" 2>&1; judge P2 "$PLANTS/p2.log" $?
-cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
+restore
 
 echo "== P3: the record's ttft measured from arrived =="
 B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i "s/\.map(|first| py_round((first - times.started).as_secs_f64(), 2)),/.map(|first| py_round((first - times.arrived).as_secs_f64(), 2)),/" "$RECORDS"
 [ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P3 sed matched nothing"; restore; exit 2; }
 run_rows > "$PLANTS/p3.log" 2>&1; judge P3 "$PLANTS/p3.log" $?
-cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
+restore
 
 echo "== P4: the route passes None again =="
 B=$(md5sum "$TURN" | cut -d" " -f1)
@@ -229,70 +275,70 @@ sed -i "s/request_ended(self.turn, self.replica, sub.generation, Some(summary))/
 sed -i "s/request_ended(turn, replica, sub.generation, Some(summary))/request_ended(turn, replica, sub.generation, None)/" "$TURN"
 [ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P4 sed matched nothing"; restore; exit 2; }
 run_server > "$PLANTS/p4.log" 2>&1; judge P4 "$PLANTS/p4.log" $?
-cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
+restore
 
 echo "== P5: decode_tok_s without the n and guard =="
 B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i "s/summary.output_tokens != 0 && generated != 0 && decode_ms != 0.0/generated != 0 \&\& decode_ms != 0.0/" "$RECORDS"
 [ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P5 sed matched nothing"; restore; exit 2; }
 run_rows > "$PLANTS/p5.log" 2>&1; judge P5 "$PLANTS/p5.log" $?
-cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
+restore
 
 echo "== P-stale: store_ended_summary drops the lease check =="
 B=$(md5sum "$SCHEDULE" | cut -d" " -f1)
 sed -i '/^    if kind != TurnKind::Request {$/,/^    if failed {$/ s/^    if running {$/    if false {/' "$SCHEDULE"
 [ "$(md5sum "$SCHEDULE" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-stale sed matched nothing"; restore; exit 2; }
 run_stale > "$PLANTS/p-stale.log" 2>&1; judge P-stale "$PLANTS/p-stale.log" $?
-cp "$PLANTS/schedule.rs.tm8.orig" "$SCHEDULE"
+restore
 
 echo "== P-dup: attach_or_push_record attaches unconditionally =="
 B=$(md5sum "$SCHEDULE" | cut -d" " -f1)
 sed -i 's/records\[at\]\.summary\.is_none()/true/' "$SCHEDULE"
 [ "$(md5sum "$SCHEDULE" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-dup sed matched nothing"; restore; exit 2; }
 run_dup > "$PLANTS/p-dup.log" 2>&1; judge P-dup "$PLANTS/p-dup.log" $?
-cp "$PLANTS/schedule.rs.tm8.orig" "$SCHEDULE"
+restore
 
 echo "== P-kind: store_ended_summary drops the kind check =="
 B=$(md5sum "$SCHEDULE" | cut -d" " -f1)
 sed -i 's/^    if kind != TurnKind::Request {$/    if false {/' "$SCHEDULE"
 [ "$(md5sum "$SCHEDULE" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-kind sed matched nothing"; restore; exit 2; }
 run_kind > "$PLANTS/p-kind.log" 2>&1; judge P-kind "$PLANTS/p-kind.log" $?
-cp "$PLANTS/schedule.rs.tm8.orig" "$SCHEDULE"
+restore
 
 echo "== P-finish: Cancel maps to the API's word =="
 B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i 's/FinishReason::Cancel => "cancel",/FinishReason::Cancel => "stop",/' "$RECORDS"
 [ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-finish sed matched nothing"; restore; exit 2; }
 run_rows > "$PLANTS/p-finish.log" 2>&1; judge P-finish "$PLANTS/p-finish.log" $?
-cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
+restore
 
 echo "== P-path: path() returns route() =="
 B=$(md5sum "$CHAT" | cut -d" " -f1)
 sed -i 's|^        "/v1/chat/completions"$|        self.route()|' "$CHAT"
 [ "$(md5sum "$CHAT" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-path sed matched nothing"; restore; exit 2; }
 run_path > "$PLANTS/p-path.log" 2>&1; judge P-path "$PLANTS/p-path.log" $?
-cp "$PLANTS/chat.rs.tm8_path.orig" "$CHAT"
+restore
 
 echo "== P-seen: the min drops the reused tokens =="
 B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i 's/prompt_tokens.min(reused.unwrap_or(0).saturating_add(read))/prompt_tokens.min(read)/' "$RECORDS"
 [ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-seen sed matched nothing"; restore; exit 2; }
 run_rows > "$PLANTS/p-seen.log" 2>&1; judge P-seen "$PLANTS/p-seen.log" $?
-cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
+restore
 
 echo "== P-round: py_round rounds with an f64 round =="
 B=$(md5sum "$RECORDS" | cut -d" " -f1)
 sed -i 's|let text = format!("{value:.digits$}");|let scale = 10f64.powi(digits as i32); let text = format!("{}", (value * scale).round() / scale);|' "$RECORDS"
 [ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-round sed matched nothing"; restore; exit 2; }
 run_rows > "$PLANTS/p-round.log" 2>&1; judge P-round "$PLANTS/p-round.log" $?
-cp "$PLANTS/records.rs.tm8.orig" "$RECORDS"
+restore
 
 echo "== P-counted: the events drop the Counted prompt count =="
 B=$(md5sum "$TURN" | cut -d" " -f1)
 sed -i 's/guard.counted = Some(\*prompt_tokens);/guard.counted = None;/' "$TURN"
 [ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-counted sed matched nothing"; restore; exit 2; }
 run_counted > "$PLANTS/p-counted.log" 2>&1; judge P-counted "$PLANTS/p-counted.log" $?
-cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
+restore
 
 echo "== Round 3 - one plant per new or changed assertion =="
 
@@ -301,14 +347,51 @@ B=$(md5sum "$TURN" | cut -d" " -f1)
 sed -i 's/prompt_tokens_seen(self.counted.unwrap_or(0), &finish, None, None),/prompt_tokens_seen(self.counted.unwrap_or(1), \&finish, None, None),/' "$TURN"
 [ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-nodone sed matched nothing"; restore; exit 2; }
 run_nodone > "$PLANTS/p-nodone.log" 2>&1; judge P-nodone "$PLANTS/p-nodone.log" $?
-cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
+restore
 
 echo "== P-done: the with-Done branch reads the Counted default, not the Done's usage =="
 B=$(md5sum "$TURN" | cut -d" " -f1)
 sed -i 's/prompt_tokens_seen(end.usage.prompt_tokens, &finish, Some(end.usage.cached_tokens), None),/prompt_tokens_seen(self.counted.unwrap_or(0), \&finish, Some(end.usage.cached_tokens), None),/' "$TURN"
 [ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-done sed matched nothing"; restore; exit 2; }
 run_done_usage > "$PLANTS/p-done.log" 2>&1; judge P-done "$PLANTS/p-done.log" $?
-cp "$PLANTS/turn.rs.tm8.orig" "$TURN"
+restore
+
+echo "== Round 6 - one plant per new or changed assertion =="
+
+echo "== P-n: the no-Done branch stores 0, not the guard's delivered n =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
+sed -i 's/output_tokens: self.delivered,/output_tokens: 0,/' "$TURN"
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-n sed matched nothing"; restore; exit 2; }
+run_keeps_n > "$PLANTS/p-n.log" 2>&1; judge P-n "$PLANTS/p-n.log" $?
+restore
+
+echo "== P-trail: end_now skips the trailing-Done read =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
+sed -i 's/if self.end.is_none() && released {/if false \&\& self.end.is_none() \&\& released {/' "$TURN"
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-trail sed matched nothing"; restore; exit 2; }
+run_keeps_n > "$PLANTS/p-trail.log" 2>&1; judge P-trail "$PLANTS/p-trail.log" $?
+restore
+
+echo "== P-trailmut: with_trailing_done also overwrites output_tokens =="
+B=$(md5sum "$TURN" | cut -d" " -f1)
+sed -i 's/    summary.prompt_tokens = figures.prompt_tokens_seen;/    summary.output_tokens = end.usage.completion_tokens;\n    summary.prompt_tokens = figures.prompt_tokens_seen;/' "$TURN"
+[ "$(md5sum "$TURN" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-trailmut sed matched nothing"; restore; exit 2; }
+run_keeps_n > "$PLANTS/p-trailmut.log" 2>&1; judge P-trailmut "$PLANTS/p-trailmut.log" $?
+restore
+
+echo "== P-reused0: figures_of_done puts back the > 0 rule for reused =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
+sed -i 's/        reused: Some(cached_tokens),/        reused: (cached_tokens > 0).then_some(cached_tokens),/' "$RECORDS"
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-reused0 sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p-reused0.log" 2>&1; judge P-reused0 "$PLANTS/p-reused0.log" $?
+restore
+
+echo "== P-keyorder: row inserts slot after time, against the literal's order =="
+B=$(md5sum "$RECORDS" | cut -d" " -f1)
+sed -i -z 's#row.insert("slot".to_string(), summary.slot.map_or(Value::Null, Value::from));\n    row.insert("time".to_string(), Value::from(summary.started_unix_s));#row.insert("time".to_string(), Value::from(summary.started_unix_s));\n    row.insert("slot".to_string(), summary.slot.map_or(Value::Null, Value::from));#' "$RECORDS"
+[ "$(md5sum "$RECORDS" | cut -d" " -f1)" != "$B" ] || { echo "SCRIPT ERROR: P-keyorder sed matched nothing"; restore; exit 2; }
+run_rows > "$PLANTS/p-keyorder.log" 2>&1; judge P-keyorder "$PLANTS/p-keyorder.log" $?
+restore
 
 AFTER_RECORDS=$(md5sum "$RECORDS" | cut -d" " -f1)
 AFTER_SCHEDULE=$(md5sum "$SCHEDULE" | cut -d" " -f1)
@@ -328,4 +411,7 @@ echo "  schedule: $AFTER_SCHEDULE"
 echo "  turn:     $AFTER_TURN"
 echo "  chat:     $AFTER_CHAT"
 [ -n "$NOT_CAUGHT" ] && { echo "NOT CAUGHT:$NOT_CAUGHT"; exit 1; }
+# A clean run leaves no snapshot behind: the next run must take it fresh.
+rm -f "$PLANTS"/records.rs.tm8.orig "$PLANTS"/schedule.rs.tm8.orig \
+    "$PLANTS"/turn.rs.tm8.orig "$PLANTS"/chat.rs.tm8_path.orig
 exit 0

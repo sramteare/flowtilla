@@ -12,7 +12,7 @@
 #       The "None stays None" assertion fails; the "stores that summary"
 #       assertion still passes.
 #
-# Each plant: copy the file to target/plants/schedule.rs.tm8_hook.orig
+# Each plant: copy the file to target/plants/tm8/schedule.rs.tm8_hook.orig
 # first, apply with sed, run the test, restore with cp, and verify the md5
 # at the end. Two guards make a silent no-op impossible:
 #
@@ -47,13 +47,20 @@ set -u
 D=$(cd "$(dirname "$0")" && pwd)
 ROOT=$D/../../../../..
 TARGET=$ROOT/crates/flowtilla-router/src/schedule.rs
-ORIG=$ROOT/target/plants/schedule.rs.tm8_hook.orig
-OUT_DIR=$ROOT/target/plants
+ORIG=$ROOT/target/plants/tm8/schedule.rs.tm8_hook.orig
+OUT_DIR=$ROOT/target/plants/tm8
 
 # BRE search text for the line the plants edit; in BRE only . and * are
 # metacharacters here and are escaped - ( ) | are literal - and # is the
 # s-command delimiter.
 SEARCH='attach_or_push_record(core, model, turn, replica, summary\.map(|s| \*s))'
+
+# A snapshot present at the start of a run is older than the working file:
+# restoring from it would silently revert newer edits. Refuse, never reuse.
+if [ -e "$ORIG" ]; then
+    echo "SCRIPT ERROR: stale snapshot $ORIG; compare it with the source and delete it"
+    exit 2
+fi
 
 mkdir -p "$OUT_DIR"
 BEFORE=$(md5sum "$TARGET" | cut -d" " -f1)
@@ -64,7 +71,10 @@ run_target() {
 }
 
 restore() {
+    # `touch` after every `cp`: a copy keeps the snapshot's older mtime and
+    # cargo may then skip the rebuild and test the planted build.
     cp "$ORIG" "$TARGET"
+    touch "$TARGET"
 }
 
 judge() { # $1 plant name, $2 log file, $3 cargo exit code
@@ -82,24 +92,24 @@ sed -i "s#$SEARCH#attach_or_push_record(core, model, turn, replica, None)#" "$TA
 SED_MD5=$(md5sum "$TARGET" | cut -d" " -f1)
 if [ "$SED_MD5" = "$BEFORE" ]; then
     echo "SCRIPT ERROR: P1 sed matched nothing"
-    cp "$ORIG" "$TARGET"
+    restore
     exit 2
 fi
 { run_target; echo $? > "$OUT_DIR/p1.rc"; } 2>&1 | tee "$OUT_DIR/p1.out"
 judge P1 "$OUT_DIR/p1.out" "$(cat "$OUT_DIR/p1.rc")"
-cp "$ORIG" "$TARGET"
+restore
 
 echo "== P2: fabricate a default summary when the route reported none =="
 sed -i "s#$SEARCH#attach_or_push_record(core, model, turn, replica, Some(summary.map(|s| *s).unwrap_or_default()))#" "$TARGET"
 SED_MD5=$(md5sum "$TARGET" | cut -d" " -f1)
 if [ "$SED_MD5" = "$BEFORE" ]; then
     echo "SCRIPT ERROR: P2 sed matched nothing"
-    cp "$ORIG" "$TARGET"
+    restore
     exit 2
 fi
 { run_target; echo $? > "$OUT_DIR/p2.rc"; } 2>&1 | tee "$OUT_DIR/p2.out"
 judge P2 "$OUT_DIR/p2.out" "$(cat "$OUT_DIR/p2.rc")"
-cp "$ORIG" "$TARGET"
+restore
 
 AFTER=$(md5sum "$TARGET" | cut -d" " -f1)
 if [ "$BEFORE" != "$AFTER" ]; then
@@ -108,4 +118,6 @@ if [ "$BEFORE" != "$AFTER" ]; then
 fi
 echo "restored, md5 matches: $AFTER"
 [ -n "$NOT_CAUGHT" ] && { echo "NOT CAUGHT:$NOT_CAUGHT"; exit 1; }
+# A clean run leaves no snapshot behind: the next run must take it fresh.
+rm -f "$ORIG"
 exit 0

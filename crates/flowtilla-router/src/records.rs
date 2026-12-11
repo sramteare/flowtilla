@@ -165,6 +165,31 @@ pub fn prompt_tokens_seen(prompt_tokens: u32, finish: &str, reused: Option<u32>,
     prompt_tokens.min(reused.unwrap_or(0).saturating_add(read))
 }
 
+/// The row's figures from the engine's `Done` (`basalt @ 0db0a4faa
+/// serve/service.py` 2325-2336): `reused` is the `DONE`'s own count, `0`
+/// included - Python stores `last.get("reused")` as it stands (2329) and the
+/// `DONE` always carries it - and `generated` is its completion count (2330,
+/// the `generated` the `decode_tok_s` figure divides). The plain numbers keep
+/// this crate free of any engine type: the route passes the `Done`'s fields.
+#[must_use]
+pub fn figures_of_done(
+    prompt_tokens_seen: u32,
+    cached_tokens: u32,
+    completion_tokens: u32,
+    prompt_ms: Option<f64>,
+    decode_ms: Option<f64>,
+    output_tokens: u32,
+) -> Figures {
+    Figures {
+        prompt_tokens_seen,
+        reused: Some(cached_tokens),
+        output_tokens,
+        prompt_ms,
+        decode_ms,
+        generated: Some(completion_tokens),
+    }
+}
+
 /// One finished request's summary, from what the route already holds when the
 /// request ends.
 ///

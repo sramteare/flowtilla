@@ -510,10 +510,12 @@ rust_differs = [
     {
         "item": "reused",
         "reason": (
-            "The engine's Usage carries cached_tokens as a plain u32: a measured 0 and an "
-            "unreported 0 are the same value, and the engine crate is out of TM8's scope. The "
-            "route's rule (cached_tokens > 0 -> Some) therefore leaves a real engine's reused=0 "
-            "null where Python's row shows 0."
+            "RESOLVED (integrator, 2026-12-11): the route now stores the Done's own reused "
+            "count, 0 included (records::figures_of_done), the way Python stores "
+            "last.get(\"reused\") - a basalt DONE always carries the count. What the route "
+            "cannot represent is a DONE without one (Usage.cached_tokens is a plain u32); "
+            "the scripted locals whose reused is null keep their row's None through the "
+            "golden harness's inline None, as Python's last = {} does."
         ),
     },
     {

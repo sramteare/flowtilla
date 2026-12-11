@@ -13,7 +13,8 @@
 use flowtilla_engine::generate::FinishReason;
 use flowtilla_router::api::{ReplicaId, RequestRecord, TurnId};
 use flowtilla_router::records::{
-    history_finish, prompt_tokens_seen, row, rows, summary_of, Figures, RequestSummary, Times, REQUESTS_SHOWN,
+    figures_of_done, history_finish, prompt_tokens_seen, row, rows, summary_of, Figures, RequestSummary, Times,
+    REQUESTS_SHOWN,
 };
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -85,13 +86,36 @@ fn summary_of_locals(locals: &Value) -> RequestSummary {
         first_token: opt_fnum(&locals["ttft"]).map(|ttft| base + Duration::from_secs_f64(ttft)),
         ended: base + Duration::from_secs_f64(now_done - started_unix_s),
     };
-    let figures = Figures {
-        prompt_tokens_seen: unum(&locals["seen"]),
-        reused: opt_num(&last["reused"]),
-        output_tokens: unum(&locals["n"]),
-        prompt_ms: opt_fnum(&last["prompt_ms"]),
-        decode_ms: opt_fnum(&last["decode_ms"]),
-        generated: opt_num(&last["generated"]),
+    // The route's own Done-to-figures mapping, so the goldens check it and
+    // not just `row()`: a `last` that carries its reused count is the DONE
+    // Python read (`basalt @ 0db0a4faa serve/service.py` 2329 - the count as
+    // it stands, 0 included) and maps through `figures_of_done`, the very
+    // function the route calls on a `Done`. A scripted local whose `reused`
+    // is null has no route-side counterpart - the route learns the count as
+    // a plain `Usage.cached_tokens` - and Python's row keeps
+    // `last.get("reused")` = None for it, so that case's Figures stay the
+    // inline `None`s, as Python's `last = {}` does.
+    let seen = unum(&locals["seen"]);
+    let output_tokens = unum(&locals["n"]);
+    let prompt_ms = opt_fnum(&last["prompt_ms"]);
+    let decode_ms = opt_fnum(&last["decode_ms"]);
+    let figures = match opt_num(&last["reused"]) {
+        Some(cached) => figures_of_done(
+            seen,
+            cached,
+            opt_num(&last["generated"]).unwrap_or_else(|| panic!("a DONE's generated count is a number")),
+            prompt_ms,
+            decode_ms,
+            output_tokens,
+        ),
+        None => Figures {
+            prompt_tokens_seen: seen,
+            reused: None,
+            output_tokens,
+            prompt_ms,
+            decode_ms,
+            generated: opt_num(&last["generated"]),
+        },
     };
     let mut summary = summary_of(
         locals["path"].as_str().unwrap_or_else(|| panic!("the path")),
@@ -136,8 +160,13 @@ fn row_matches_every_golden() {
             .as_u64()
             .unwrap_or_else(|| panic!("requests_done"));
         let built = row(&summary, &format!("r_{done:04}"));
+        // The SERIALIZED text, not the `Value`: serde_json's `Value` equality
+        // ignores key order, and the Python's literal has one - `preserve_order`
+        // is on, so the text carries the insertion order and a key moved is a
+        // failing row.
         assert_eq!(
-            &built, &case["row"],
+            serde_json::to_string(&built).unwrap_or_else(|err| panic!("the built row serializes: {err}")),
+            serde_json::to_string(&case["row"]).unwrap_or_else(|err| panic!("the golden row serializes: {err}")),
             "{name}: the row is the Python's, key order included"
         );
     }
