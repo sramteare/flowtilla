@@ -26,8 +26,8 @@ use flowtilla_engine::generate::{
 };
 use flowtilla_engine::outcome::{EngineError, ENGINE_ERROR_KIND};
 use flowtilla_router::api::{
-    history_finish, prompt_tokens_seen, summary_of, Figures, Generation, ModelId, Outcome, ReplicaId, Reply,
-    ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnId,
+    figures_of_done, history_finish, prompt_tokens_seen, summary_of, Figures, Generation, ModelId, Outcome, ReplicaId,
+    Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnId,
 };
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
@@ -323,6 +323,10 @@ pub(crate) const HTTP_BODY_S: Duration = Duration::from_secs(60);
 /// end from its own task; this bound only stops a wedged engine from holding
 /// the turn forever.
 const RELEASE_WAIT: Duration = Duration::from_secs(5);
+/// How long the record waits for the trailing `Done` once the engine has
+/// released the request. The release means the remaining events are already
+/// buffered, so this bounds only a pathological stream.
+const TRAIL_READ: Duration = Duration::from_secs(2);
 /// The SSE frame channel's depth, the same 64 the token channel carries
 /// ([`TOKEN_CHANNEL_CAPACITY`][flowtilla_engine::generate::TOKEN_CHANNEL_CAPACITY]).
 const FRAME_CHANNEL: usize = 64;
@@ -1259,6 +1263,9 @@ impl Events<'_> {
             Events::Engine(guard) => {
                 let sub = guard.submitted.as_mut()?;
                 let event = sub.stream.next().await;
+                if matches!(event, Some(GenEvent::Delta(_))) {
+                    guard.delivered = guard.delivered.saturating_add(1);
+                }
                 match &event {
                     Some(GenEvent::Delta(_)) if guard.first_token.is_none() => {
                         guard.first_token = Some(Instant::now());
@@ -1353,6 +1360,9 @@ pub(super) struct TurnGuard {
     /// (`GenEvent::Counted`), where the engine told it: Python's `len(ids)`
     /// for a record the `Done` never reached (`serve/service.py` 2302).
     counted: Option<u32>,
+    /// Python's `n` (`basalt @ 0db0a4faa serve/service.py` 2285-2336): the
+    /// Deltas the route read, counted as [`Events`] hands them out.
+    delivered: u32,
 }
 
 impl TurnGuard {
@@ -1372,6 +1382,7 @@ impl TurnGuard {
             first_token: None,
             end: None,
             counted: None,
+            delivered: 0,
         }
     }
 
@@ -1401,16 +1412,41 @@ impl TurnGuard {
     /// the route built from what it holds, and disarm so the `Drop` owes
     /// nothing more. Nothing stands between the end and the disarming, so a
     /// path that ended leaves the `Drop` no second end.
+    ///
+    /// When the route read no `Done` and the engine released the request, the
+    /// record first reads the trailing `Done` the release left buffered -
+    /// Python's `finally` taking `last` from the `DONE` `gen.close()` drains
+    /// (`basalt @ 0db0a4faa serve/service.py` 2108) - and keeps its own finish
+    /// word (2277, 2280).
+    ///
+    /// This runs on the collect path after [`read_answer`] and on the stream
+    /// path after the pump ended; the trailing read runs only after the
+    /// release, when the remaining events are buffered, so it never holds a
+    /// live client.
     async fn end_now(&mut self, cancel: bool, no_end: NoEnd) {
-        if let Some(sub) = self.submitted.as_ref() {
+        if self.submitted.is_some() {
             if cancel {
-                sub.stream.cancel();
+                if let Some(sub) = self.submitted.as_ref() {
+                    sub.stream.cancel();
+                }
             }
-            sub.stream.wait_ended(RELEASE_WAIT).await;
-            let summary = self.record_summary(no_end);
-            let _ = self
-                .handle
-                .request_ended(self.turn, self.replica, sub.generation, Some(summary));
+            let mut released = false;
+            if let Some(sub) = self.submitted.as_ref() {
+                released = sub.stream.wait_ended(RELEASE_WAIT).await;
+            }
+            let mut summary = self.record_summary(no_end);
+            if self.end.is_none() && released {
+                if let Some(sub) = self.submitted.as_mut() {
+                    if let Some(end) = read_trailing_done(&mut sub.stream, TRAIL_READ).await {
+                        summary = with_trailing_done(summary, &end);
+                    }
+                }
+            }
+            if let Some(sub) = self.submitted.as_ref() {
+                let _ = self
+                    .handle
+                    .request_ended(self.turn, self.replica, sub.generation, Some(summary));
+            }
             self.ended = true;
             self.armed = false;
         }
@@ -1423,6 +1459,13 @@ impl TurnGuard {
     /// reached one (`basalt @ 0db0a4faa serve/service.py` 2097-2131, 2275-2280,
     /// 2277, 2531). The slot the request landed on is the router's own
     /// reading and never reaches the route: `None`.
+    ///
+    /// `rust_differs`: the row's `slot` stays `None`. Python's `_slot_of`
+    /// (`basalt @ 0db0a4faa serve/service.py` 1659-1667) is the server's
+    /// sticky slot assignment, and the `/slots` pairing over the history rows
+    /// (1137-1139) reads that figure; TG1b-2 fills the field from its
+    /// live-turn table (`store_ended_summary`), so until then the pairing
+    /// cannot happen.
     fn record_summary(&self, no_end: NoEnd) -> RequestSummary {
         let finish = match &self.end {
             Some(end) => history_finish(end.finish_reason).to_string(),
@@ -1431,36 +1474,39 @@ impl TurnGuard {
                 NoEnd::Disconnect => "disconnect".to_string(),
             },
         };
-        let (seen, reused, output_tokens, prompt_ms, decode_ms, generated) = match &self.end {
-            Some(end) => (
+        let figures = match &self.end {
+            Some(end) => {
                 // Python: `seen = prompt_tokens_seen(len(ids), last)`
                 // (`basalt @ 0db0a4faa serve/service.py` 2302) - the `Done`'s
                 // prompt count, less what a cancel mid-read got through.
                 // `GenEvent::Done` carries no `prompt_read`, so the min cannot
                 // fire; the port keeps it for when an engine surfaces it.
-                prompt_tokens_seen(end.usage.prompt_tokens, &finish, Some(end.usage.cached_tokens), None),
-                // Python's `last.get("reused")`: the engine's reused count,
-                // `None` where it reported none - the fake's and the generic
-                // adapter's zeros stand for unmeasured.
-                (end.usage.cached_tokens > 0).then_some(end.usage.cached_tokens),
-                end.usage.completion_tokens,
-                end.timings.as_ref().map(|timings| timings.prompt_ms),
-                end.timings.as_ref().map(|timings| timings.generate_ms),
-                // The engine's `generated` count is the `Done`'s
-                // `completion_tokens` (`serve/engine/process.py` L750).
-                Some(end.usage.completion_tokens),
-            ),
-            None => (
+                figures_of_done(
+                    prompt_tokens_seen(end.usage.prompt_tokens, &finish, Some(end.usage.cached_tokens), None),
+                    // Python's `last.get("reused")`: the `Done`'s own count,
+                    // `0` included - the row keeps what the engine answered
+                    // (2329), it does not re-ask whether it was measured.
+                    end.usage.cached_tokens,
+                    end.usage.completion_tokens,
+                    end.timings.as_ref().map(|timings| timings.prompt_ms),
+                    end.timings.as_ref().map(|timings| timings.generate_ms),
+                    end.usage.completion_tokens,
+                )
+            }
+            None => Figures {
                 // Python: `len(ids)` - the same count the route learns from
                 // the engine's `Counted` event; an engine that cannot tell it
                 // (the fake's default) leaves the record 0.
-                prompt_tokens_seen(self.counted.unwrap_or(0), &finish, None, None),
-                None,
-                0,
-                None,
-                None,
-                None,
-            ),
+                prompt_tokens_seen: prompt_tokens_seen(self.counted.unwrap_or(0), &finish, None, None),
+                reused: None,
+                // Python's `n`: the tokens its loop already consumed
+                // (`basalt @ 0db0a4faa serve/service.py` 2285-2336) - the
+                // Deltas this route read, whatever the engine answered after.
+                output_tokens: self.delivered,
+                prompt_ms: None,
+                decode_ms: None,
+                generated: None,
+            },
         };
         summary_of(
             self.path,
@@ -1476,16 +1522,75 @@ impl TurnGuard {
                 ended: Instant::now(),
             },
             &finish,
-            &Figures {
-                prompt_tokens_seen: seen,
-                reused,
-                output_tokens,
-                prompt_ms,
-                decode_ms,
-                generated,
-            },
+            &figures,
         )
     }
+}
+
+/// Read the trailing `Done` a released request leaves behind: once the engine
+/// has released the request the remaining events are buffered, so this reads
+/// what the route stopped reading at - Python's `gen.close()` draining the
+/// generator to this request's `DONE` (`basalt @ 0db0a4faa serve/service.py`
+/// 2108). The `End` is built the way [`Events::next`] builds one. Deltas and
+/// the prompt count are skipped and **not counted**: Python's `close()` does
+/// not run the loop, so the row's `n` stays what the loop consumed. `None`
+/// when the stream ends in an `Error`, ends with no end at all, or when
+/// [`TRAIL_READ`] runs out on a stream that buffers nothing.
+async fn read_trailing_done(stream: &mut GenStream, limit: Duration) -> Option<End> {
+    tokio::time::timeout(limit, async {
+        loop {
+            match stream.next().await {
+                Some(GenEvent::Done {
+                    finish_reason,
+                    usage,
+                    timings,
+                    stop_sequence,
+                    ..
+                }) => {
+                    return Some(End {
+                        finish_reason,
+                        usage,
+                        timings: reported(&timings),
+                        stop_sequence,
+                    });
+                }
+                Some(GenEvent::Delta(_) | GenEvent::Counted { .. }) => {}
+                Some(GenEvent::Error(_)) | None => return None,
+            }
+        }
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// The summary a trailing `Done` completes: the figures of
+/// [`TurnGuard::record_summary`]'s `Some(end)` arm - the prompt count through
+/// the same `prompt_tokens_seen`, the `Done`'s own reused count `0` included,
+/// its milliseconds and its generated count - while `finish` and
+/// `output_tokens` stand as the summary had them: Python keeps the loop's
+/// word - `"disconnect"` (`basalt @ 0db0a4faa serve/service.py` 2280) or
+/// `"error"` (2277) - and `n` (2285-2336) whatever the drained `DONE`
+/// answers (2108).
+fn with_trailing_done(mut summary: RequestSummary, end: &End) -> RequestSummary {
+    let figures = figures_of_done(
+        prompt_tokens_seen(
+            end.usage.prompt_tokens,
+            &summary.finish,
+            Some(end.usage.cached_tokens),
+            None,
+        ),
+        end.usage.cached_tokens,
+        end.usage.completion_tokens,
+        end.timings.as_ref().map(|timings| timings.prompt_ms),
+        end.timings.as_ref().map(|timings| timings.generate_ms),
+        summary.output_tokens,
+    );
+    summary.prompt_tokens = figures.prompt_tokens_seen;
+    summary.reused = figures.reused;
+    summary.prompt_ms = figures.prompt_ms;
+    summary.decode_ms = figures.decode_ms;
+    summary.generated = figures.generated;
+    summary
 }
 
 /// How a request that never reached the engine's `Done` ended, for the
@@ -1522,7 +1627,7 @@ impl Drop for TurnGuard {
             None => {
                 let _ = self.handle.unsubmitted(self.turn);
             }
-            Some(sub) => {
+            Some(mut sub) => {
                 sub.stream.cancel();
                 // The release wait is async, so it goes to a task - bounded
                 // by `wait_ended`'s own `RELEASE_WAIT`. A `Drop` off any
@@ -1533,9 +1638,19 @@ impl Drop for TurnGuard {
                     // The record rides the end: the client is gone, Python's
                     // `"disconnect"` (`basalt @ 0db0a4faa serve/service.py`
                     // 2280, 2531), unless the engine answered before it went.
+                    let had_end = self.end.is_some();
                     let summary = self.record_summary(NoEnd::Disconnect);
                     runtime.spawn(async move {
-                        sub.stream.wait_ended(RELEASE_WAIT).await;
+                        let released = sub.stream.wait_ended(RELEASE_WAIT).await;
+                        // The same trailing `Done` the `end_now` paths read:
+                        // the release leaves it buffered, and the word and
+                        // `n` of the summary stand as they are (S 2108, 2280).
+                        let mut summary = summary;
+                        if !had_end && released {
+                            if let Some(end) = read_trailing_done(&mut sub.stream, TRAIL_READ).await {
+                                summary = with_trailing_done(summary, &end);
+                            }
+                        }
                         let _ = handle.request_ended(turn, replica, sub.generation, Some(summary));
                     });
                 }
@@ -2732,6 +2847,25 @@ mod writer_tests {
             /// The tokens it answers with after.
             tokens: Vec<String>,
         },
+        /// These tokens, then the engine waits for the consumer's stop and
+        /// answers the `Done` the stop drains with `usage` and `timings` -
+        /// Python's `gen.close()` taking `last` from the `DONE` (`basalt @
+        /// 0db0a4faa serve/service.py` 2108): the TM8 record test's engine
+        /// for the figures a no-`Done` read still gets to keep.
+        CancelDone {
+            /// The tokens it answers with before the stop.
+            tokens: Vec<String>,
+            /// The `Done`'s usage counts.
+            usage: Usage,
+            /// The `Done`'s timings.
+            timings: Timings,
+        },
+        /// These tokens, then the engine fails the request: a mid-stream error
+        /// after a counted run of tokens.
+        TokensError(Vec<String>),
+        /// These tokens, then nothing ever: no `Done`, no `Error`, and the
+        /// stop is ignored - the TM8 record test's wedged engine.
+        Silent(Vec<String>),
         /// The engine call itself runs out its bound.
         Late {
             /// How long the engine takes to answer, past any bound.
@@ -2818,7 +2952,10 @@ mod writer_tests {
                     | Reply::Gone
                     | Reply::CountedGone { .. }
                     | Reply::Cancel(_)
-                    | Reply::Quiet { .. }) => {
+                    | Reply::Quiet { .. }
+                    | Reply::CancelDone { .. }
+                    | Reply::TokensError(_)
+                    | Reply::Silent(_)) => {
                         let (stream, mut producer) = channel();
                         tokio::spawn(async move {
                             decode(other, &mut producer).await;
@@ -2876,6 +3013,35 @@ mod writer_tests {
                 }
                 producer.done(FinishReason::Cancel, Usage::default(), Timings::default());
             }
+            Reply::CancelDone { tokens, usage, timings } => {
+                for token in &tokens {
+                    if !step(producer, token) {
+                        return;
+                    }
+                }
+                wait_for_stop(Arc::clone(producer.state())).await;
+                producer.done(FinishReason::Stop, usage, timings);
+            }
+            Reply::TokensError(tokens) => {
+                for token in &tokens {
+                    if !step(producer, token) {
+                        return;
+                    }
+                }
+                producer.error(EngineError::Failed {
+                    status: Some(500),
+                    kind: "internal_error".to_string(),
+                    message: "the engine failed the request".to_string(),
+                });
+            }
+            Reply::Silent(tokens) => {
+                for token in &tokens {
+                    if !step(producer, token) {
+                        return;
+                    }
+                }
+                std::future::pending::<()>().await;
+            }
             Reply::Error => {
                 let _ = step(producer, "o");
                 producer.error(EngineError::Failed {
@@ -2922,6 +3088,22 @@ mod writer_tests {
     /// One decoded step, `false` when the consumer is gone and the reply stops.
     fn step(producer: &Producer, token: &str) -> bool {
         producer.token(token).is_ok()
+    }
+
+    /// Wait for the consumer's stop - the cancel it asked for or the leaving
+    /// of dropping the stream - the way `GenState` documents it: register the
+    /// wait, then read the bits, then sleep. The state arrives as its own
+    /// `Arc`: a `&Producer` is `!Send`-able across an await (the producer is
+    /// `!Sync`).
+    async fn wait_for_stop(state: Arc<flowtilla_engine::generate::GenState>) {
+        loop {
+            let mut stopped = std::pin::pin!(state.stopped_notify());
+            stopped.as_mut().enable();
+            if state.cancelled() || state.consumer_left() {
+                return;
+            }
+            stopped.await;
+        }
     }
 
     // The rig.
@@ -3012,6 +3194,28 @@ mod writer_tests {
     /// that is not zero. `pub(super)`: the record test in `tests` drives it.
     pub(super) async fn done_usage_rig(tokens: Vec<String>, usage: Usage) -> (Shared, ModelId) {
         rig(Scripted::new(Reply::DoneUsage { tokens, usage }), |_| {}).await
+    }
+
+    /// A rig whose engine answers `tokens` and then waits for the consumer's
+    /// stop to answer the `Done` the stop drains - the TM8 record test's
+    /// engine for the trailing `Done` (`basalt @ 0db0a4faa serve/service.py`
+    /// 2108). `pub(super)`: the record test in `tests` drives it.
+    pub(super) async fn cancel_done_rig(tokens: Vec<String>, usage: Usage, timings: Timings) -> (Shared, ModelId) {
+        rig(Scripted::new(Reply::CancelDone { tokens, usage, timings }), |_| {}).await
+    }
+
+    /// A rig whose engine answers `tokens` and then fails the request - the
+    /// TM8 record test's engine for a mid-stream error. `pub(super)`: the
+    /// record test in `tests` drives it.
+    pub(super) async fn tokens_error_rig(tokens: Vec<String>) -> (Shared, ModelId) {
+        rig(Scripted::new(Reply::TokensError(tokens)), |_| {}).await
+    }
+
+    /// A rig whose engine answers `tokens` and then never ends the reply, the
+    /// stop ignored - the TM8 record test's wedged engine. `pub(super)`: the
+    /// record test in `tests` drives it.
+    pub(super) async fn silent_rig(tokens: Vec<String>) -> (Shared, ModelId) {
+        rig(Scripted::new(Reply::Silent(tokens)), |_| {}).await
     }
 
     /// The RAM the room check refuses on: a need a previous start measured for
@@ -4183,7 +4387,27 @@ mod tests {
     /// is the row's normalized path (`/v1/chat/completions`, the way the Python
     /// names it in the row's `path` key); it writes no frames - the test reads
     /// the stream through and asserts on the record the request leaves.
-    struct RecordFormat;
+    struct RecordFormat {
+        /// Whether the writer hands one frame per Delta back: the tests that
+        /// leave the stream mid-reply read the Delta's frame to know the
+        /// route read the Delta, and [`RecordFormat::telling`] is that
+        /// writer; [`RecordFormat::quiet`] is the record tests' silent one.
+        tell_deltas: bool,
+    }
+
+    impl RecordFormat {
+        /// The silent record writer: no frames at all.
+        fn quiet() -> Self {
+            Self { tell_deltas: false }
+        }
+
+        /// The sync writer: the delta's content alone as its frame, nothing
+        /// else - the handshake that lets a test leave the stream at an
+        /// exact token count.
+        fn telling() -> Self {
+            Self { tell_deltas: true }
+        }
+    }
 
     impl Format for RecordFormat {
         fn id(&self, turn: TurnId) -> String {
@@ -4191,7 +4415,9 @@ mod tests {
         }
 
         fn writer(&self, _meta: Meta) -> Box<dyn AnswerWriter> {
-            Box::new(RecordAnswer)
+            Box::new(RecordAnswer {
+                tell_deltas: self.tell_deltas,
+            })
         }
 
         fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
@@ -4208,16 +4434,25 @@ mod tests {
     }
 
     /// The record test's writer: no frames - the stream carries the engine's
-    /// events past it, and the test reads the reply through to its end.
-    struct RecordAnswer;
+    /// events past it, and the test reads the reply through to its end - or,
+    /// for [`RecordFormat::telling`], one frame per Delta as the sync that
+    /// says the route read that Delta.
+    struct RecordAnswer {
+        /// Whether a Delta goes back as a frame.
+        tell_deltas: bool,
+    }
 
     impl AnswerWriter for RecordAnswer {
         fn opening(&mut self) -> Vec<String> {
             Vec::new()
         }
 
-        fn delta(&mut self, _delta: &Delta) -> Vec<String> {
-            Vec::new()
+        fn delta(&mut self, delta: &Delta) -> Vec<String> {
+            if self.tell_deltas {
+                vec![delta.content.clone()]
+            } else {
+                Vec::new()
+            }
         }
 
         fn finish(&mut self, _end: &End) -> Vec<String> {
@@ -4271,7 +4506,7 @@ mod tests {
     async fn a_streamed_chat_request_leaves_a_record_with_the_finish_and_the_counts() {
         let (shared, model) = record_rig(vec!["a".to_string(), "b".to_string(), "c".to_string()]).await;
         let handle = shared.handle.clone();
-        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat)).await;
+        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat::quiet())).await;
         // The stream reads through: the driver ends the turn once the body is
         // out, and the record lands from the actor's task after that.
         let _bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
@@ -4301,7 +4536,7 @@ mod tests {
     async fn a_reply_the_engine_cancels_leaves_a_record_saying_cancel() {
         let (shared, model) = super::writer_tests::cancel_rig(vec!["a".to_string(), "b".to_string()]).await;
         let handle = shared.handle.clone();
-        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat)).await;
+        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat::quiet())).await;
         let _bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .expect("the body reads");
@@ -4323,7 +4558,7 @@ mod tests {
     async fn a_request_without_a_done_leaves_the_counted_prompt_tokens() {
         let (shared, model) = super::writer_tests::counted_gone_rig(7).await;
         let handle = shared.handle.clone();
-        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat)).await;
+        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat::quiet())).await;
         let _bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .expect("the body reads");
@@ -4349,7 +4584,7 @@ mod tests {
     async fn a_request_the_engine_fails_without_a_count_leaves_the_prompt_count_zero() {
         let (shared, model) = super::writer_tests::error_rig().await;
         let handle = shared.handle.clone();
-        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat)).await;
+        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat::quiet())).await;
         let _bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .expect("the body reads");
@@ -4381,7 +4616,7 @@ mod tests {
         };
         let (shared, model) = super::writer_tests::done_usage_rig(vec!["a".to_string(), "b".to_string()], usage).await;
         let handle = shared.handle.clone();
-        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat)).await;
+        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat::quiet())).await;
         let _bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .expect("the body reads");
@@ -4396,6 +4631,136 @@ mod tests {
             Some(5),
             "the Done's cached count: the literal the route's rule gives (cached_tokens > 0 -> Some)"
         );
+    }
+
+    /// Read the body until `count` delta frames reached it - each one only
+    /// after the route read its Delta through [`Events`] - and then leave the
+    /// stream: drop the body, the Python's client that went away.
+    async fn read_deltas_and_leave(response: Response, count: usize) {
+        let mut stream = response.into_body().into_data_stream();
+        let mut read = 0;
+        while read < count {
+            match stream.next().await.expect("the stream carries a frame") {
+                Ok(bytes) if !bytes.is_empty() => read += 1,
+                Ok(_) => {}
+                Err(err) => panic!("the stream stays open until the client leaves: {err}"),
+            }
+        }
+        drop(stream);
+    }
+
+    /// Python: when the client goes away the loop's `GeneratorExit` names the
+    /// row `"disconnect"` (`basalt @ 0db0a4faa serve/service.py` 2280) and the
+    /// `finally` takes `last` from the `DONE` that `gen.close()` drains
+    /// (2108): the row keeps the `DONE`'s figures, while `output_tokens` stays
+    /// `n`, the Deltas the loop consumed (2285-2336). The route's same shape:
+    /// the record read no `Done`, but once the engine released the request its
+    /// trailing `Done` is buffered and the record reads it before storing.
+    ///
+    /// The property: a disconnect after three tokens stores finish
+    /// "disconnect", `output_tokens` 3 (not the `Done`'s 5) and the trailing
+    /// `Done`'s milliseconds.
+    #[tokio::test]
+    async fn a_disconnect_after_three_tokens_keeps_n_and_the_trailing_done_figures() {
+        let usage = Usage {
+            prompt_tokens: 40,
+            completion_tokens: 5,
+            cached_tokens: 0,
+            ..Usage::default()
+        };
+        let timings = Timings {
+            prompt_ms: 12.5,
+            generate_ms: 34.5,
+        };
+        let (shared, model) = super::writer_tests::cancel_done_rig(
+            vec!["a".to_string(), "b".to_string(), "c".to_string()],
+            usage,
+            timings,
+        )
+        .await;
+        let handle = shared.handle.clone();
+        let response = sse_response(
+            shared,
+            super::writer_tests::ask(model),
+            Arc::new(RecordFormat::telling()),
+        )
+        .await;
+        read_deltas_and_leave(response, 3).await;
+        let summary = recorded_summary(&handle, model).await;
+        assert_eq!(summary.finish, "disconnect", "the row's word for the client leaving");
+        assert_eq!(
+            summary.output_tokens, 3,
+            "Python's n: the Deltas the route read, not the Done's completion count of 5"
+        );
+        assert_eq!(summary.prompt_ms, Some(12.5), "the trailing Done's prompt_ms");
+        assert_eq!(summary.decode_ms, Some(34.5), "the trailing Done's decode_ms");
+        assert_eq!(summary.prompt_tokens, 40, "the trailing Done's prompt count");
+        assert_eq!(summary.reused, Some(0), "the trailing Done's reused count, 0 included");
+        assert_eq!(summary.generated, Some(5), "the trailing Done's generated count");
+    }
+
+    /// Python: a mid-stream engine error names the row "error" (2277) and the
+    /// row's `output_tokens` is still `n`; with no `DONE` line at all the
+    /// millisecond figures stay `None` (`last` is `{}`, 2290-2291).
+    ///
+    /// The property: an error after two tokens stores finish "error" and
+    /// `output_tokens` 2 with no milliseconds.
+    #[tokio::test]
+    async fn a_mid_stream_error_after_two_tokens_keeps_n() {
+        let (shared, model) = super::writer_tests::tokens_error_rig(vec!["a".to_string(), "b".to_string()]).await;
+        let handle = shared.handle.clone();
+        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat::quiet())).await;
+        let _bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("the body reads");
+        let summary = recorded_summary(&handle, model).await;
+        assert_eq!(summary.finish, "error", "the row's word for the engine's failure");
+        assert_eq!(
+            summary.output_tokens, 2,
+            "Python's n: the Deltas the route read before the error"
+        );
+        assert_eq!(summary.prompt_ms, None, "no Done was read: no milliseconds to keep");
+        assert_eq!(summary.decode_ms, None, "no Done was read: no milliseconds to keep");
+    }
+
+    /// Python always has its `DONE` to drain because its engine always answers
+    /// the STOP; an engine that never releases holds only the route's bound.
+    /// The wait ran out, so no trailing `Done` was read and the row keeps only
+    /// `n` - and the request stores exactly one row.
+    ///
+    /// The property: an engine that never ends after two tokens stores
+    /// `output_tokens` 2, no milliseconds, and one single row.
+    #[tokio::test]
+    async fn no_done_within_the_bound_keeps_n_and_stores_one_row() {
+        let (shared, model) = super::writer_tests::silent_rig(vec!["a".to_string(), "b".to_string()]).await;
+        let handle = shared.handle.clone();
+        let response = sse_response(
+            shared,
+            super::writer_tests::ask(model),
+            Arc::new(RecordFormat::telling()),
+        )
+        .await;
+        read_deltas_and_leave(response, 2).await;
+        let summary = recorded_summary(&handle, model).await;
+        assert_eq!(
+            summary.output_tokens, 2,
+            "Python's n: the Deltas the route read, whatever the engine never sent"
+        );
+        assert_eq!(summary.prompt_ms, None, "the release never came: no Done to read");
+        assert_eq!(summary.decode_ms, None, "the release never came: no Done to read");
+        // One row and only one: the trailing read must not end the turn twice.
+        for _ in 0..50 {
+            let waiter = handle.views(Views::History(model)).expect("the view command");
+            let reply = waiter.await.expect("the actor answers");
+            if let Reply::History(records) = reply {
+                assert_eq!(
+                    records.iter().filter(|record| record.summary.is_some()).count(),
+                    1,
+                    "the wedged request stores one row"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// One POST through the app's in-process door: the headers a real client's
