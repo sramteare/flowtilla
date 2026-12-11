@@ -129,12 +129,12 @@ judge() {
     local plant=$1 log=$2 code=$3 want=$4 fails
     if grep -qE 'could not compile|^error\[E|^error: could not' "$log"; then
         echo "SCRIPT ERROR: $plant did not compile"
-        restore_all
+        restore_all_and_check
         exit 2
     fi
     if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$log" || grep -q 'no tests to run' "$log"; then
         echo "SCRIPT ERROR: $plant ran no tests"
-        restore_all
+        restore_all_and_check
         exit 2
     fi
     if [ "$code" -eq 0 ]; then
@@ -145,7 +145,7 @@ judge() {
     fails=$(grep -E '^[[:space:]]+FAIL \[' "$log" | sort -u)
     if [ -z "$fails" ]; then
         echo "SCRIPT ERROR: $plant failed with no named test"
-        restore_all
+        restore_all_and_check
         exit 2
     fi
     if ! printf '%s\n' "$fails" | grep -qF "$want"; then
@@ -168,13 +168,13 @@ plant() {
     before=$(md5sum "$file" | cut -d' ' -f1)
     perl -0pi -e "$expr" "$file" || {
         echo "SCRIPT ERROR: $label perl failed"
-        restore_one "$file" "$snap"
+        restore_all_and_check
         exit 2
     }
     after=$(md5sum "$file" | cut -d' ' -f1)
     if [ "$before" = "$after" ]; then
         echo "SCRIPT ERROR: $label anchor did not match ($file unchanged)"
-        restore_one "$file" "$snap"
+        restore_all_and_check
         exit 2
     fi
     cargo nextest run --retries 0 -p flowtilla-server -E "$filter" >"$PLANTS/plant_${label}.log" 2>&1

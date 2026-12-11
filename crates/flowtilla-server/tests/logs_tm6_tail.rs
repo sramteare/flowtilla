@@ -276,6 +276,8 @@ async fn logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    stop.store(true, Ordering::Relaxed);
+    let n = ticks.load(Ordering::Relaxed);
     let got = ring.since(0, 1).await.1;
     assert_eq!(
         got, want,
@@ -290,8 +292,6 @@ async fn logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime() {
         newest.msg.starts_with("blob-end"),
         "the newest ring entry {preview:?} is not the blob's last line"
     );
-    stop.store(true, Ordering::Relaxed);
-    let n = ticks.load(Ordering::Relaxed);
     let _ = ticker.await;
     tail.abort();
     assert!(
