@@ -164,8 +164,9 @@ impl RequestSide {
     ///
     /// The Rust counters keep the first two APART: the read (the server's own
     /// `read = prompt - reused`, `serve/service.py` 1280) goes to the prompt counter,
-    /// the hits (capped at the seen count, which `prompt_tokens_seen` caps at the
-    /// prompt) to the cache-hit counter - Python's exposed `basalt_prompt_tokens_total`
+    /// the hits - CAPPED at the seen count, `rust_differs`, for the reason the site
+    /// comment at [`Self::note_ending`]'s `note_figures` call gives - to the cache-hit
+    /// counter, so `read + hits == seen` - Python's exposed `basalt_prompt_tokens_total`
     /// is the two summed (`serve/service.py` 2304-2305, `serve/prometheus.py` 189-195).
     /// The `ending` flag is what makes
     /// "exactly once" hold where the endings overlap: a death landing on a core whose
@@ -194,8 +195,22 @@ impl RequestSide {
         let seen = prompt_tokens_seen(self.ending_prompt_len(), last.as_ref());
         let reused = u32::try_from(last.as_ref().and_then(|last| last.reused).unwrap_or(0).max(0)).unwrap_or(u32::MAX);
         let generated = sink_n.unwrap_or(self.delivered);
-        // The hits never exceed `seen`: `prompt_tokens_seen` caps its figure at the
-        // prompt, and a DONE's `reused` beyond that cap must not over-report.
+        // The hits never exceed `seen`, and `rust_differs` says why the cap is needed at
+        // all (TM9 round 6, L9). Python's own `reused` total is UNCAPPED
+        // (`("reused", last.get("reused") or 0)`, `basalt @ 0db0a4faa serve/service.py`
+        // 2305): it never over-reports only because the reference clamps the booked
+        // `reused0` by the REQUEST's `len(ids)` (2138-2140) - while Rust's tally clamps it
+        // by the FIRST DONE's own `prompt_tokens` (see `PassTally::note`), a number the
+        // engine writes. An engine that reports more `reused` than the prompt it read (the
+        // `over_reuse_engine.sh` stub: 50 hits on a 3-token prompt, `prompt_tokens` 60)
+        // therefore hands Rust a raw `reused` above `seen`, where Python's is the prompt.
+        // Capping the hits at `seen` is what keeps the documented reconstruction rule true
+        // - `read + hits == seen ==` Python's `totals["prompt"]` (`Metrics`:
+        // `prompt_tokens_total` + `prefix_cache_hit_tokens_total` is the reference's prompt
+        // total, `serve/service.py` 2304-2305, `serve/prometheus.py` 189-195) - and keeps
+        // `read` from saturating at 0 next to hits the request never had. The golden
+        // `ending_over_reuse_capped` and `basalt_tm9_hits_are_capped_at_the_prompt_seen`
+        // pin both sides of it.
         metrics.note_figures(
             u64::from(seen.saturating_sub(reused)),
             u64::from(reused.min(seen)),

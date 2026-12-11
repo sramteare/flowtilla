@@ -203,6 +203,47 @@ def multi_pass_case(name, prompt_len, first_reused, done_line, written):
 # twopass_reused_engine.sh's second pass): the engine's pump hands them to
 # `_parse_done` whole, `DONE` included (P1143-1144), and `first_reused` is the
 # first pass's DONE's `reused` field (twopass's first pass carries `reused=2`).
+
+
+def over_reuse_case(name, prompt_len, done_line, written):
+    """Python's `finally` figures for ONE scripted ending whose DONE reports a `reused`
+    ABOVE the prompt the request offered (the hits cap, TM9 round 6 L9).
+
+    One pass, so this run's own DONE is also the first one reporting `reused`: the
+    reference books `reused0 = min(int(run_last["reused"]), len(ids))` (S2138-2140) and
+    the `finally` REPLACES the last DONE's `reused` with it (`if reused0 is not None and
+    last.get("reused") is not None`, S2291-2292) - both inside `Service.generate`,
+    scripted here as the module header says. The clamp is the REQUEST's prompt count
+    `len(ids)` (`prompt, thought = ids, 0`, S1895 - a later pass extends `prompt`, never
+    `ids`), so an engine that claims more `reused` than the prompt is booked AT the prompt:
+    on this side `reused <= seen` always, and the totals the `finally` adds
+    (S2304-2305, `("prompt", seen)` and `("reused", last.get("reused") or 0)`) carry that.
+    `raw_reused` and `done_prompt_tokens` are the DONE line's own fields: the figure an
+    UNcapped hits counter would report, and the count the DONE claims it read - the two
+    numbers `tests/basalt_tm9.rs` names when it pins the Rust cap.
+    """
+    eng = _lazy_engine()
+    eng._parse_done(done_line)
+    last = dict(eng.last)
+    raw_reused = int(last["reused"])
+    reused0 = min(raw_reused, prompt_len)
+    if last.get("reused") is not None:
+        last["reused"] = reused0
+    seen = prompt_tokens_seen(prompt_len, last)
+    reused = last.get("reused") or 0
+    return {
+        "name": name,
+        "prompt_len": prompt_len,
+        "raw_reused": raw_reused,
+        "done_prompt_tokens": int(last["prompt_tokens"]),
+        "done": done_line,
+        "written": written,
+        "prompt": seen,
+        "reused": reused,
+        "prompt_read": seen - reused,
+    }
+
+
 ENDING_CASES = [
     ending_case("ending_cancel", 3, None, 1),
     ending_case("ending_disconnect", 3, None, 1),
@@ -219,6 +260,14 @@ ENDING_CASES = [
         10,
         2,
         "DONE 1 10 5.0 20.0 cancel 0 0 7 0 0 0 0 0 4",
+        1,
+    ),
+    # TM9 round 6 (L9): the engine over-reports its cache hits - `reused=50` on a
+    # 3-token prompt - over `over_reuse_engine.sh`, whose DONE line is verbatim.
+    over_reuse_case(
+        "ending_over_reuse_capped",
+        3,
+        "DONE 1 60 5.0 20.0 stop 0 0 50 0 0 0 0 0 0",
         1,
     ),
 ]

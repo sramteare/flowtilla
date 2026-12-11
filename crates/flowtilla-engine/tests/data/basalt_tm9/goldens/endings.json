@@ -53,5 +53,16 @@
   "prompt": 6,
   "reused": 2,
   "prompt_read": 4
+ },
+ {
+  "name": "ending_over_reuse_capped",
+  "prompt_len": 3,
+  "raw_reused": 50,
+  "done_prompt_tokens": 60,
+  "done": "DONE 1 60 5.0 20.0 stop 0 0 50 0 0 0 0 0 0",
+  "written": 1,
+  "prompt": 3,
+  "reused": 3,
+  "prompt_read": 0
  }
 ]

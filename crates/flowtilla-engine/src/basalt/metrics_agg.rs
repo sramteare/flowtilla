@@ -400,19 +400,29 @@ impl Tm9 {
     /// the merge (P748) runs at a successful READY ([`InfoWords::merge_saved`], called
     /// from `start.rs`'s success path) and a failed start drops the save
     /// ([`InfoWords::drop_saved`]) - the old words are lost with the failed process.
-    /// The generation is stored FIRST: Python's `restart` replaces `self.proc` and the
-    /// old `_pump`'s every write guards with `if self.proc is proc` (P525) - from this
-    /// store on, the old task's and the old side task's late writes are stale and
-    /// skipped. The counters are NOT zeroed in place: `send_replace` swaps in a fresh
-    /// aggregator paired with the new generation, orphaning the old one, so a late write
-    /// that raced this swap and still named the old generation lands on the old aggregator
-    /// (see [`Tm9::metrics_for`]), never the new process's - unlike a shared `reset`, which
-    /// the old writer could land on after it zeroed.
+    /// The generation is stored and the aggregator swapped in ONE synchronous step at the top -
+    /// no await between them: Python's `restart` replaces `self.proc` and the old `_pump`'s every
+    /// write guards with `if self.proc is proc` (P525) - from this store on, the old task's and
+    /// the old side task's late writes are stale and skipped. The counters are NOT zeroed in
+    /// place: `send_replace` swaps in a fresh aggregator paired with the new generation,
+    /// orphaning the old one, so a late write that raced this swap and still named the old
+    /// generation lands on the old aggregator (see [`Tm9::metrics_for`]), never the new process's
+    /// - unlike a shared `reset`, which the old writer could land on after it zeroed.
+    ///
+    /// The swap sits BEFORE the BUILD.json read for cancel-safety (TM9 round 6, L7): a start
+    /// future can be dropped at that await (the router abandons the start, the replica shuts
+    /// down), and a future dropped at an await leaves behind only what ran before it. Swapping
+    /// after the read would leave such a cell naming the new generation while its aggregator is
+    /// still the OLD process's - and `metrics_for(old generation)` keeps answering that aggregator,
+    /// so the dead process's late writes land on exactly what `metrics()` reports. With the pair
+    /// swapped up front, the abandoned start still leaves a cell whose figures, and whose
+    /// staleness rule, belong to the new process; only the words - which NEED the version the
+    /// await reads - are still set after it.
     pub async fn reset_for_spawn(&self, engine_bin: &str, generation: u64) {
         self.generation.store(generation, Ordering::SeqCst);
+        self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));
         let version = build_version(engine_bin).await;
         self.info.send_modify(|words| words.reset(version));
-        self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));
     }
 
     /// The aggregator of the process `generation` names, if that process is still the live
@@ -624,5 +634,57 @@ mod tests {
             "gen 1's aggregator is orphaned once gen 2 is live"
         );
         assert!(cell.metrics_for(2).is_some(), "gen 2's aggregator is the live one");
+    }
+
+    /// TM9 round 6 (LOW L7): the aggregator swap is CANCEL-SAFE. `reset_for_spawn` stores the
+    /// generation AND swaps the aggregator in one synchronous step, before its BUILD.json await,
+    /// so a start future dropped at that await - the router abandons the start, the replica shuts
+    /// down - still leaves a cell that belongs to the new process: `metrics()` answers the fresh
+    /// aggregator, and the old process's late writes (through the aggregator its generation still
+    /// names, which the abandoned cell would still have been holding) reach nothing. With the swap
+    /// left after the await, the abandoned start leaves the cell naming generation 2 while its
+    /// aggregator is generation 1's: `metrics_for(2)` answers nothing and `metrics()` reports the
+    /// dead process. The future is polled EXACTLY ONCE - everything before the await runs, the
+    /// `spawn_blocking` read parks on the first poll - so nothing here waits on a timer.
+    #[tokio::test]
+    async fn a_start_dropped_at_its_await_already_swapped_the_aggregator() {
+        let cell = new_cell();
+        cell.reset_for_spawn("engine", 1).await;
+        let Some(old) = cell.metrics_for(1) else {
+            panic!("gen 1 is the live process, so its aggregator is looked up");
+        };
+        old.note_figures(11, 3, 9);
+        old.request_started();
+        // The start of generation 2, polled to its first await and dropped THERE: the block's end
+        // is where a cancel cuts it, exactly like the router abandoning the start.
+        {
+            let start2 = cell.reset_for_spawn("engine", 2);
+            tokio::pin!(start2);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(
+                std::future::Future::poll(start2.as_mut(), &mut cx).is_pending(),
+                "the start parks at the BUILD.json read - which is where a cancel may drop it"
+            );
+        }
+        assert!(
+            cell.metrics_for(2).is_some(),
+            "the new generation's aggregator is already in place, though its start never finished"
+        );
+        assert!(
+            cell.metrics_for(1).is_none(),
+            "and generation 1's is orphaned: the abandoned start cannot leave two live processes"
+        );
+        // The dead process's late writes - the ones the abandoned start cannot outrun.
+        old.request_started();
+        old.note_figures(5, 7, 9);
+        old.note_queue(3, 4);
+        assert_eq!(
+            cell.metrics_snapshot(),
+            Metrics {
+                prefix_cache_hit_tokens_total: Some(0),
+                ..Metrics::default()
+            },
+            "metrics() reports the fresh aggregator, never the dead process's figures"
+        );
     }
 }

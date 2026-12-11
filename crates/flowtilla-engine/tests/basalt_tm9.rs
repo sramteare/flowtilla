@@ -609,7 +609,7 @@ fn endings() -> Vec<Ending> {
         panic!("endings.json is an array");
     };
     assert!(
-        array.len() >= 6,
+        array.len() >= 7,
         "the generator recorded every ending kind, got {}",
         array.len()
     );
@@ -1729,5 +1729,65 @@ async fn basalt_tm9_queued_request_of_a_dead_engine_adds_no_figures() {
         "A wrote its one token; B wrote nothing (service.py 2306's n)"
     );
     assert_eq!(metrics.requests_processing, 0, "nothing runs after the engine died");
+    served.unload().await;
+}
+
+/// TM9 round 6 (LOW L9): a DONE whose `reused` is ABOVE the prompt the request offered -
+/// `over_reuse_engine.sh` answers a 3-id prompt with `reused=50` (and a `prompt_tokens`
+/// field of 60). The ending caps the hits at the prompt it saw (`session_run_live.rs`'s
+/// `reused.min(seen)`, and the read is `seen.saturating_sub(reused)`), and that cap is what
+/// keeps the two sides answering the same question: Python books the first run's `reused`
+/// clamped by the REQUEST's `len(ids)` (`basalt @ 0db0a4faa serve/service.py` 2138-2140) and
+/// replaces the last DONE's `reused` with it (2291-2292), so its totals gain
+/// `prompt += seen = 3` and `reused += 3` (2304-2305) - `ending_over_reuse_capped` is the
+/// reference's own figures for this very DONE line.
+///
+/// `rust_differs` (the reason the cap is there): Rust's `reused0` clamps by the FIRST DONE's
+/// own `prompt_tokens` (`session_run_live.rs`'s `PassTally::note`), which this engine lies
+/// about, so Rust's raw hits figure would be the DONE's 50 while Python's is 3. Capped, the
+/// counters reconstruct the reference's numbers exactly: hits == `seen` == the golden's
+/// `reused`, read == 0 == the golden's `prompt_read`, and read + hits == the golden's
+/// `prompt` - the reconstruction rule `Metrics` documents (`read + hits = prompt_tokens_seen`,
+/// `serve/service.py` 1280, 2304-2305). Uncapped, the counter would report 50 hits the
+/// request never had and 0 + 50 against the reference's prompt total of 3.
+#[tokio::test]
+async fn basalt_tm9_hits_are_capped_at_the_prompt_seen() {
+    let served = Served::fake(
+        "over_reuse",
+        stub_bin("over_reuse_engine.sh"),
+        Vec::new(),
+        plain_sinks(),
+    );
+    let _guard = served.start(1).await;
+    let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
+    let finish = finish_of(&mut stream).await;
+    assert_eq!(
+        finish,
+        FinishReason::Stop,
+        "the over-reuse DONE ends the reply with its own `stop`"
+    );
+    let golden = ending("ending_over_reuse_capped");
+    let metrics = settled_metrics(&served).await;
+    assert_eq!(
+        metrics.prefix_cache_hit_tokens_total,
+        Some(golden.reused),
+        "hits == seen: the DONE's raw 50 reused is capped at the reference's booked figure (the prompt it saw)"
+    );
+    assert_eq!(
+        metrics.prompt_tokens_total, golden.prompt_read,
+        "read == 0: the read is `seen` minus the RAW reused, and it never goes below 0"
+    );
+    assert_eq!(
+        metrics
+            .prompt_tokens_total
+            .saturating_add(metrics.prefix_cache_hit_tokens_total.unwrap_or(0)),
+        golden.prompt,
+        "read + hits reconstructs Python's prompt total (the rule `Metrics` documents)"
+    );
+    assert_eq!(
+        metrics.generated_tokens_total, golden.written,
+        "the one token the stub delivered (service.py 2306's n)"
+    );
+    assert_eq!(metrics.requests_processing, 0, "the request is no longer running");
     served.unload().await;
 }

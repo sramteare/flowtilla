@@ -17,6 +17,15 @@
 # Some(2) with them). Round 5 MOVED no plant anchor: the P3 anchor
 # `u64::from(seen.saturating_sub(reused))` still stands, once, inside the widened
 # three-argument note_figures call - nothing needed re-anchoring.
+# Round 6 adds P32/P33 (the two remaining guarded writes' stale-generation tests, brief item
+# 1a/1b: a task of a superseded generation counts no request and mirrors no board), P35
+# (item 3's hits cap, `.min(seen)`) and P36 (item 2's cancel-safety: the aggregator swap moved
+# ahead of the BUILD.json await in `reset_for_spawn`, so a start dropped at that await cannot
+# leave the cell reporting the dead process's aggregator). Round 6 MOVED one anchor: P30's
+# target line `self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));` now sits
+# above the await instead of below it. The anchor text is unchanged and still matches exactly
+# once, so P30 needed no rewrite - same mutation, same statement, and it is now caught by the
+# round-4 test AND by the new L7 test.
 #
 # JUDGING (integrator, 2026-12-11): every plant run is judged by judge() alone -
 # a compile failure or a run without tests is a SCRIPT ERROR (exit 2), a passing run
@@ -34,16 +43,23 @@
 #   move_next_pass-over-a-closed-engine: no test reaches them (the report's item-4
 #   table), so removing their note_ending calls catches nothing. P16/P17 are the two
 #   item-4 sites a test DOES reach.
-# - P-gen-start (request_started's generation check): no test takes a request under a
-#   generation mismatch - a respawned backend replaces the task, an orphaned task is
-#   sent no requests, and the in-crate harness runs no loop (a started request would
-#   trip the item-6 backstop when the task drops).
+# - P-gen-start (request_started's generation check): SUPERSEDED by round 6 - the
+#   in-crate harness DOES take a request under a generation mismatch now
+#   (`a_task_of_a_stale_generation_starts_no_request_on_the_new_process` drives the run
+#   loop's own `ctl_job` -> `add` -> `start` on a task whose cell moved to GEN+1, and ends
+#   the request before the task drops, so the item-6 backstop stays quiet). That test is
+#   P32's catcher. The same harness with `Task::step` is P33's.
 # - P-notsent at drain_requests: the site is an associated function (no task state to
 #   reach); adding figures there is a signature change, and the in-crate test calls
 #   it directly - the plant would fail to COMPILE (a SCRIPT ERROR), never be caught.
 # - P-notsent at the steps.rs first-pass arm: the arm is unreachable (spec_of refuses
 #   a message list first; pass_spec_of refuses only those), so removing its figures
-#   changes nothing observable - item B's ruling.
+#   changes nothing observable - item B's ruling. Round 6 (brief item 1c) re-checked the
+#   same site WITH ITS OWN plant (P34: bypass `metrics_for` at `note_not_sent`): it is not
+#   planted, for the same reason and with the same proof - `note_not_sent` has exactly one
+#   caller (session_run_steps.rs 138), whose `pass_spec_of` call can only refuse what
+#   `spec_of` (106) refused first, so NO test can reach the write and P34 could only be
+#   reported NOT CAUGHT. Round 6's report carries the step-by-step proof.
 #
 # One script: check the tree passes as it stands (a plant left on by an interrupted
 # run fails this check before any baseline is recorded), then per plant: copy the
@@ -451,6 +467,50 @@ plant tm9_p30_respawn_zeroes_in_place "$AGG" \
 plant tm9_p31_hits_dropped "$AGG" \
     '        self.hits.fetch_add(hits, Ordering::SeqCst);' \
     '        let _ = hits;'
+
+# --- TM9 round 6: the two remaining stale-generation guards, the hits cap, the swap's place ---
+
+# P32 (round 6, item 1a): the live-count site goes BACK to the aggregator the cell happens to
+# hold, guard removed - a task of a superseded generation counts its request on the NEW
+# process's counters. The new `a_task_of_a_stale_generation_starts_no_request_on_the_new_process`
+# catches it (requests_processing 1 against 0).
+plant tm9_p32_request_started_unguarded "$STEPS" \
+'        if let Some(metrics) = self.tm9.metrics_for(self.generation) {
+            metrics.request_started();' \
+'        if let Some(metrics) = Some(std::sync::Arc::clone(&self.tm9.metrics.borrow().1)) {
+            metrics.request_started();'
+
+# P33 (round 6, item 1b): the board mirror goes back to the aggregator the cell happens to
+# hold - the OLD generation's slot count then caps the new process's active count. The new
+# `a_task_of_a_stale_generation_mirrors_no_board_on_the_new_process` catches it (1 against 2).
+plant tm9_p33_note_queue_unguarded "$STEPS" \
+'        if let Some(metrics) = self.tm9.metrics_for(self.generation) {
+            metrics.note_queue(' \
+'        if let Some(metrics) = Some(std::sync::Arc::clone(&self.tm9.metrics.borrow().1)) {
+            metrics.note_queue('
+
+# P34 (round 6, item 1c) is NOT planted: `note_not_sent`'s single caller is unreachable
+# (header, "P-notsent at the steps.rs first-pass arm"), so bypassing the guard there is
+# invisible to every test. No test is faked for it.
+
+# P35 (round 6, item 3 / LOW L9): the hits cap removed - the ending reports the DONE's raw
+# `reused`. `basalt_tm9_hits_are_capped_at_the_prompt_seen` catches it (Some(50) against the
+# golden's Some(3), and its read+hits assert against the golden's 3).
+plant tm9_p35_hits_uncapped "$LIVE" \
+    'u64::from(reused.min(seen))' \
+    'u64::from(reused)'
+
+# P36 (round 6, item 2 / LOW L7): the aggregator swap goes BACK behind the BUILD.json await.
+# A start future dropped at that await then leaves the cell naming the new generation with the
+# OLD process's aggregator, so the dead process's late writes land on what `metrics()` reports.
+# The new `a_start_dropped_at_its_await_already_swapped_the_aggregator` catches it.
+plant tm9_p36_swap_after_the_await "$AGG" \
+'        self.generation.store(generation, Ordering::SeqCst);
+        self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));
+        let version = build_version(engine_bin).await;' \
+'        self.generation.store(generation, Ordering::SeqCst);
+        let version = build_version(engine_bin).await;
+        self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));'
 
 echo "== final: the restored tree, no plant (expected: PASS) =="
 "${RUN[@]}" > "$PLANTS/final.log" 2>&1
