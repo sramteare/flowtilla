@@ -1,5 +1,6 @@
 {
  "name": "40-best-prefill-round-half-even",
+ "note": "r_0004's None output count is an injected record shape; the case pins round(x, 1) on the prefill rate and that a record without an output count is still noted for its read",
  "input": {
   "now": 1765411200.0,
   "services": [

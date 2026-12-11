@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 43 case files plus `accept.json` into
+tool writes 47 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 43 cases (NN in this order; each changes only what it is about from `base()`):
+The 47 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -330,12 +330,24 @@ The 43 cases (NN in this order; each changes only what it is about from `base()`
                            a cache-hit price of 0 is kept (serve/totals.py 116, 129); injected
                            totals
   42 totals-cost-round-and-since
-                           round(cost, 4) is Python's (0.00045 -> 0.0004) and since is
+                           round(cost, 4) is Python's (0.03125 -> 0.0312) and since is
                            int(started_at), a truncation (service.py 1205); injected totals
   43 best-gen-bump-mid-history
                            the input's optional `history_gens` gives the engine's gen when each
                            record was noted: the gen moves before r_0004, so _note_best's own
                            _drop_stale_best (service.py 1275) clears the old best
+  44 totals-none-input-price
+                           an input price of None costs nothing (serve/totals.py 115); injected
+                           totals
+  45 totals-none-output-price
+                           an output price of None costs nothing (serve/totals.py 119);
+                           injected totals
+  46 totals-none-counts
+                           None prompt, reused and written counts count as 0 (serve/totals.py
+                           113, 114, 119); injected totals
+  47 best-prefill-rounds-up
+                           round(x, 1) on the prefill rate rounds up at the second decimal
+                           (1311.36 -> 1311.4)
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -1401,15 +1413,16 @@ def case_41():
 
 
 def case_42():
-    # round(cost, 4) is Python's round on the exact binary value (serve/totals.py 131): 45
-    # output tokens at 10.0 per million cost 0.00045, stored as 0.000449999..., which rounds
-    # to 0.0004 (a decimal half-up would give 0.0005). And `since` is int(started_at), a
+    # round(cost, 4) is Python's round on the exact binary value (serve/totals.py 131): 3125
+    # output tokens at 10.0 per million cost exactly 0.03125 (1/32, exact in binary), a tie at
+    # the fifth decimal, which Python rounds half to even, 0.0312 (half-up gives 0.0313). And
+    # `since` is int(started_at), a
     # truncation (service.py 1205): started_at ends in .75, which rounding would carry up.
     # Injected totals, as in case 37.
     inp = copy.deepcopy(base())
     a = inp["services"][0]["accounting"]
     a["started_at"] = STARTED_AT + 0.75
-    a["totals"] = {"prompt": 0, "reused": 0, "written": 45, "prompt_ms": 0.0,
+    a["totals"] = {"prompt": 0, "reused": 0, "written": 3125, "prompt_ms": 0.0,
                    "decode_ms": 1000.0}
     a["cost_input_per_million"] = 2.5
     a["cost_output_per_million"] = 10.0
@@ -1430,6 +1443,51 @@ def case_43():
     s["engine"]["gen"] = 2
     s["history_gens"] = [1, 1, 1, 2]
     return inp
+
+
+def _priced_totals_case(totals, prices):
+    """The base input with injected accounting totals and prices (cases 44-46)."""
+    inp = copy.deepcopy(base())
+    a = inp["services"][0]["accounting"]
+    a["totals"] = totals
+    (a["cost_input_per_million"], a["cost_output_per_million"],
+     a["cost_cache_write_per_million"], a["cost_cache_hit_per_million"]) = prices
+    return inp
+
+
+def case_44():
+    # an input price of None (one can be cleared through /api/pricing) costs nothing:
+    # float(in or 0) (serve/totals.py 115), and the unset cache prices take that 0 too; only
+    # the 100 output tokens at 10.0 per million cost anything, 0.001. Injected totals.
+    return _priced_totals_case(
+        {"prompt": 1000, "reused": 200, "written": 100, "prompt_ms": 100.0, "decode_ms": 1000.0},
+        (None, 10.0, None, None))
+
+
+def case_45():
+    # an output price of None costs nothing: float(out or 0) (serve/totals.py 119); only the
+    # 1000 prompt tokens at the input price 2.5 cost anything, 0.0025. Injected totals.
+    return _priced_totals_case(
+        {"prompt": 1000, "reused": 0, "written": 100, "prompt_ms": 100.0, "decode_ms": 1000.0},
+        (2.5, None, None, None))
+
+
+def case_46():
+    # None counts in the totals count as 0 (serve/totals.py 113, 114, 119: `or 0`), so the
+    # cost is 0.0 even with every price set. Only a hand-edited totals file holds None here.
+    # Injected totals.
+    return _priced_totals_case(
+        {"prompt": None, "reused": None, "written": None, "prompt_ms": 0.0, "decode_ms": 0.0},
+        (2.5, 10.0, 3.125, 0.3125))
+
+
+def case_47():
+    # the prefill rate's round(x, 1) rounds UP at the second decimal (service.py 1282):
+    # r_0004 reads 4098 tokens in 3125 ms, 1311.36 tok/s, which rounds to 1311.4 (truncation
+    # would give 1311.3); it is the final prefill best
+    return _history_case({
+        4: {"prompt_tokens": 4098, "reused": 0, "prompt_ms": 3125.0},
+    }, decode_floor=10.0)
 
 
 # ------------------------------------------------------------------------------------------------ the summaries
@@ -1581,6 +1639,12 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
         t = exp["metrics"]["model-a"]["totals"]
         return (f"cost_usd={t['cost_usd']}, cache write {t['cost_cache_write_per_million']}, "
                 f"cache hit {t['cost_cache_hit_per_million']}")
+    if nn in ("44", "45", "46"):
+        t = exp["metrics"]["model-a"]["totals"]
+        return (f"cost_usd={t['cost_usd']}, input {t['cost_input_per_million']}, "
+                f"output {t['cost_output_per_million']}")
+    if nn == "47":
+        return f"prefill best={exp['metrics']['model-a']['best'].get('prefill')}"
     return ""
 
 
@@ -1697,6 +1761,10 @@ CASES = [
     ("41", "totals-zero-cache-hit-price", case_41),
     ("42", "totals-cost-round-and-since", case_42),
     ("43", "best-gen-bump-mid-history", case_43),
+    ("44", "totals-none-input-price", case_44),
+    ("45", "totals-none-output-price", case_45),
+    ("46", "totals-none-counts", case_46),
+    ("47", "best-prefill-rounds-up", case_47),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -1725,11 +1793,22 @@ NOTES = {
            "that a cache-hit price of 0 is kept and only None falls back (serve/totals.py 116, 129)"),
     "42": ("the accounting totals and the fractional started_at are injected; the case pins "
            "Python's round(cost, 4) on the binary value and int() truncation of started_at"),
+    "44": ("the accounting totals and the None input price are injected (a price can be cleared "
+           "through /api/pricing); the case pins float(in or 0) (serve/totals.py 115)"),
+    "45": ("the accounting totals and the None output price are injected; the case pins "
+           "float(out or 0) (serve/totals.py 119)"),
+    "46": ("the None counts in the accounting totals are injected (only a hand-edited totals "
+           "file holds them); the case pins `or 0` on the counts (serve/totals.py 113, 114, 119)"),
+    "39": ("the None output, reused and prompt counts in r_0004 to r_0006 are injected record "
+           "shapes; the case pins service.py 1276 and 1279's `or 0` and that such a record is "
+           "still noted"),
+    "40": ("r_0004's None output count is an injected record shape; the case pins round(x, 1) on "
+           "the prefill rate and that a record without an output count is still noted for its read"),
 }
 
 
 def build_files():
-    """Every output file as text: the 43 case files plus accept.json, in order."""
+    """Every output file as text: the 47 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"

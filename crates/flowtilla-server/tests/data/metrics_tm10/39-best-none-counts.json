@@ -1,5 +1,6 @@
 {
  "name": "39-best-none-counts",
+ "note": "the None output, reused and prompt counts in r_0004 to r_0006 are injected record shapes; the case pins service.py 1276 and 1279's `or 0` and that such a record is still noted",
  "input": {
   "now": 1765411200.0,
   "services": [
