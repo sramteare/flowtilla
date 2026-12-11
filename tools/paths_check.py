@@ -2,8 +2,9 @@
 """Gate the tracked files of this repository against home-directory paths.
 
 A public repository must not carry a path that only exists on one machine: a
-`~/dev/...` checkout, a `~/.local/bin/...` tool, a `$HOME/dev/...` export, an
-absolute `/home/<name>/...`, a call into a local `logs/run-guarded` guard, or
+checkout under a workspace root of the home dir (tilde, HOME or Path.home()
+spellings), a tool under the home dir's .local, an absolute per-user home dir,
+a call into the local run-guarded guard script under logs, or
 the machine's own username. This gate reads every tracked file and fails on a
 line that carries any of those.
 
@@ -11,14 +12,15 @@ It reads the tracked files with `git ls-files -z` (cwd = repo root) and skips
 a file that contains a NUL byte in its first 8 KiB (binary). For every line it
 reports one `path:line: <pattern name>: <the line, stripped, cut to 160>` hit
 for each pattern the line matches. A hit is suppressed only by an ALLOW entry
-below whose path and pattern name match exactly and whose substring is in the
-line; an ALLOW entry that suppresses nothing is reported as a `stale-allow`
-hit, and a stderr note says how many entries matched.
+below whose path and pattern name match exactly and whose non-empty substring
+is in the line; an ALLOW entry with an empty substring is reported as an
+`empty-allow` hit, one that suppresses nothing as a `stale-allow` hit, and a
+stderr note says how many entries matched.
 
 Patterns (module-level PATTERNS, plus the run-time username one):
   tilde-dev    the `dev` or `ws` workspace root under the home dir spelled with
                a tilde, followed by /, a quote, whitespace or the end of the line
-  tilde-local  ~/.local/
+  tilde-local  the .local dir under the home dir, spelled with a tilde
   home-dev     the same `dev`/`ws` workspace root spelled through $HOME, ${HOME}
                or "$HOME"
   home-py      the same `dev`/`ws` workspace root spelled through Path.home() or
@@ -26,9 +28,9 @@ Patterns (module-level PATTERNS, plus the run-time username one):
   home-path    a per-user home /home/<name>: <name> is [A-Za-z0-9._-]+, ends at
                /, a quote, whitespace, ) , , or the end of the line, and is NOT
                `u` or a GENERIC_USERNAMES entry (so /home/u/x and
-               /home/runner/work stay allowed, /home/alice/x is not)
+               /home/runner/work stay allowed, a named user's home is not)
   users-path   the same per-user home rule applied to /Users/<name>
-  run-guarded  logs/run-guarded
+  run-guarded  the local guard script: run-guarded under the logs dir
   username     the machine's username as a whole word, read at RUN TIME from
                `id -un` (never stored anywhere); if `id -un` fails or prints
                nothing, a warning is printed and only this pattern is skipped.
@@ -100,36 +102,26 @@ PATTERNS = [
     ("users-path", re.compile(
         rf"""/Users/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
     # (d) the local guard script
-    ("run-guarded", re.compile(r"""logs/run-guarded""")),
+    ("run-guarded", re.compile(r"logs/" r"run-guarded")),
 ]
 
 # (path, pattern name, line substring, reason). A hit is allowed only when its
 # file path and pattern name match an entry exactly AND the line contains the
-# entry's substring. An empty substring matches every line of the file: it is
-# used only for the gate's own file, which carries every pattern by nature (its
-# regexes, docstring and self-test fixtures); those entries list exactly the
-# pattern names that hit in that file's own text (see file_pattern_names and the
-# self-allowlist self-test case). Any other entry is a reviewed false positive
-# with a non-empty substring. An entry that suppresses no hit is stale and is
-# reported as a `stale-allow` hit, so the list cannot rot. The username pattern
-# is never allowlisted.
-ALLOW: list[tuple[str, str, str, str]] = [
-    ("tools/paths_check.py", "tilde-dev", "", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "tilde-local", "", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "home-dev", "", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "home-py", "", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "home-path", "", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "users-path", "", "the gate's own patterns and self-test fixtures"),
-    ("tools/paths_check.py", "run-guarded", "", "the gate's own patterns and self-test fixtures"),
-]
+# entry's non-empty substring: every entry is a reviewed false positive, scoped
+# to its line. An entry with an empty substring is itself reported as an
+# `empty-allow` hit (it would cover a whole file). An entry that suppresses no
+# hit is stale and is reported as a `stale-allow` hit, so the list cannot rot.
+# The username pattern is never allowlisted. The gate's own file needs no
+# entry: it builds every fixture path from pieces (see _TL, _HM and the rest).
+ALLOW: list[tuple[str, str, str, str]] = []
 
 
-def _allow_index(allow, path: str, name: str, line: str) -> int | None:
-    """The index of the first ALLOW entry that suppresses this hit, or None."""
-    for i, (p, n, sub, _why) in enumerate(allow):
-        if p == path and n == name and sub in line:
-            return i
-    return None
+def _allow_matches(allow, path: str, name: str, line: str) -> list[int]:
+    """The indexes of every ALLOW entry that suppresses this hit (empty when none)."""
+    return [
+        i for i, (p, n, sub, _why) in enumerate(allow)
+        if sub and p == path and n == name and sub in line
+    ]
 
 # Sentinel: "read the username from `id -un` at run time". The self-test injects
 # a made-up username instead (scan_repo's `username` parameter); the real run
@@ -195,8 +187,9 @@ def git_ls_files(root: Path) -> list[bytes] | None:
 def scan_repo(root: Path, username= _RUNTIME, allow=None):
     """Scan the tracked files of the repo at `root`.
 
-    Returns (hits, git_failed). Each hit is (path, lineno, name, line); a stale
-    ALLOW entry is a hit (path, 0, "stale-allow", <description>).
+    Returns (hits, git_failed). Each hit is (path, lineno, name, line); an
+    ALLOW entry with an empty substring is a hit (path, 0, "empty-allow",
+    <description>), and a stale one (path, 0, "stale-allow", <description>).
     `username` defaults to the run-time sentinel (read from `id -un`); the
     self-test injects a made-up one. `allow` defaults to the module ALLOW.
     """
@@ -238,13 +231,15 @@ def scan_repo(root: Path, username= _RUNTIME, allow=None):
             for name, rx in pats:
                 if not rx.search(line):
                     continue
-                idx = _allow_index(allow, path, name, line)
-                if idx is None:
+                idxs = _allow_matches(allow, path, name, line)
+                if not idxs:
                     hits.append((path, lineno, name, line))
                 else:
-                    used.add(idx)
+                    used.update(idxs)
     for i, (p, n, sub, _why) in enumerate(allow):
-        if i not in used:
+        if not sub:
+            hits.append((p, 0, "empty-allow", f"ALLOW entry ({n}) has an empty substring"))
+        elif i not in used:
             hits.append((p, 0, "stale-allow", f"ALLOW entry ({n}, {sub!r}) suppressed no hit"))
     return hits, False
 
@@ -265,6 +260,16 @@ def main(argv) -> int:
 
 
 # ------------------------------------------------------------- self-test ----
+
+# Self-test fixture text is built from these pieces, so this file holds no
+# literal that the gate's own rules match and needs no ALLOW entry of its own.
+_TL = "~"
+_HM = "/" + "home"
+_US = "/" + "Users"
+_HV = "$" + "HOME"
+_RG = "logs/" + "run-guarded"
+_PH = "Path." + "home()"
+
 
 def _git_env() -> dict:
     """A copy of the environment with every GIT_* variable removed.
@@ -332,21 +337,21 @@ def self_test() -> int:
         _git(repo, "config", "user.name", "paths-selftest")
         _git(repo, "config", "user.email", "paths-selftest@example.invalid")
         files = {
-            "hit_tilde_dev.txt": "alpha\nbeta\n~/dev/gamma\n",
-            "hit_tilde_local.txt": "tool at ~/.local/bin/foo\n",
-            "hit_home_dev.txt": "export X=$HOME/dev/x\n",
-            "hit_home_path.txt": "path /home/alice/data\n",
-            "hit_home_username.txt": "path /home/userx/data\n",
-            "hit_run_guarded.txt": "sh logs/run-guarded.sh x\n",
+            "hit_tilde_dev.txt": "alpha\nbeta\n" + _TL + "/dev/gamma\n",
+            "hit_tilde_local.txt": "tool at " + _TL + "/.local/bin/foo\n",
+            "hit_home_dev.txt": "export X=" + _HV + "/dev/x\n",
+            "hit_home_path.txt": "path " + _HM + "/alice/data\n",
+            "hit_home_username.txt": "path " + _HM + "/userx/data\n",
+            "hit_run_guarded.txt": "sh " + _RG + ".sh x\n",
             "hit_username.txt": "user zz-test-user logged in\n",
             # new spellings of the workspace roots and the per-user home
-            "hit_home_py.txt": 'p = Path.home() / "dev/x"\n',
-            "hit_home_dev_quoted.txt": 'export D="$HOME"/ws/x\n',
-            "hit_tilde_ws.txt": "work in ~/ws/x\n",
-            "hit_tilde_dev_eol.txt": "cd ~/dev\n",
-            "hit_home_path_eol.txt": "HOME=/home/alice\n",
-            "hit_home_path_quote.txt": 'export D="/home/alice"\n',
-            "hit_users_path.txt": "ls /Users/alice/x\n",
+            "hit_home_py.txt": "p = " + _PH + ' / "dev/x"\n',
+            "hit_home_dev_quoted.txt": 'export D="' + _HV + '"/ws/x\n',
+            "hit_tilde_ws.txt": "work in " + _TL + "/ws/x\n",
+            "hit_tilde_dev_eol.txt": "cd " + _TL + "/dev\n",
+            "hit_home_path_eol.txt": "HOME=" + _HM + "/alice\n",
+            "hit_home_path_quote.txt": 'export D="' + _HM + '/alice"\n',
+            "hit_users_path.txt": "ls " + _US + "/alice/x\n",
             "hit_username_caps.txt": "user ZZ-TEST-USER logged in\n",
             "neg_home_u.txt": "path /home/u/data\n",
             "neg_home_user.txt": "path /home/user/data\n",
@@ -355,31 +360,32 @@ def self_test() -> int:
             "neg_home_cache.txt": "cache at $HOME/.cache/flowtilla\n",
             "neg_runner.txt": "path /home/runner/work/x\n",
             "neg_home_user_x.txt": "path /home/user/x\n",
-            "hit_url_home.txt": "see https://example.com/home/about\n",
-            "allowed_api_home.txt": "route /api/home/settings\n",
-            "hit_note_home.txt": "see note://x/home/alice\n",
-            "hit_flag_home.txt": "cc -I/home/alice/include\n",
-            "hit_var_home.txt": "path /var/home/alice/x\n",
-            "hit_export_home.txt": "path /export/home/alice/x\n",
-            "hit_mnt_home.txt": "path /mnt/home/alice/x\n",
-            "hit_url_port_home.txt": "see http://host:8080/home/alice\n",
-            "hit_pathlist_home.txt": "PATH=/a:/home/alice/bin\n",
-            "hit_file_url_home.txt": "open file:///home/alice/x\n",
-            "hit_tilde_src.txt": "cd ~/src/x\n",
-            "hit_home_py_projects.txt": "p = Path.home() / 'projects/x'\n",
-            "allow_one.txt": "~/dev/x\n",
-            "allow_other.txt": "~/dev/y\n",
+            "hit_url_home.txt": "see https://example.com" + _HM + "/about\n",
+            "allowed_api_home.txt": "route /api" + _HM + "/settings\nsee " + _HM + "/zed/x\n",
+            "hit_note_home.txt": "see note://x" + _HM + "/alice\n",
+            "hit_flag_home.txt": "cc -I" + _HM + "/alice/include\n",
+            "hit_var_home.txt": "path /var" + _HM + "/alice/x\n",
+            "hit_export_home.txt": "path /export" + _HM + "/alice/x\n",
+            "hit_mnt_home.txt": "path /mnt" + _HM + "/alice/x\n",
+            "hit_url_port_home.txt": "see http://host:8080" + _HM + "/alice\n",
+            "hit_pathlist_home.txt": "PATH=/a:" + _HM + "/alice/bin\n",
+            "hit_file_url_home.txt": "open file://" + _HM + "/alice/x\n",
+            "hit_tilde_src.txt": "cd " + _TL + "/src/x\n",
+            "hit_home_py_projects.txt": "p = " + _PH + " / 'projects/x'\n",
+            "allow_one.txt": _TL + "/dev/x\n",
+            "allow_other.txt": _TL + "/dev/y\n",
         }
         for name, content in files.items():
             (repo / name).write_text(content)
-        (repo / "binary.bin").write_bytes(b"\x00\x00" + b"~/dev/w\n" + b"\x00" * 64)
+        (repo / "binary.bin").write_bytes(b"\x00\x00" + (_TL + "/dev/w\n").encode() + b"\x00" * 64)
         _git(repo, "add", "-A")
         _git(repo, "commit", "-q", "-m", "self-test fixtures")
-        (repo / "untracked.txt").write_text("~/dev/z\n")
+        (repo / "untracked.txt").write_text(_TL + "/dev/z\n")
 
         allow = [
-            ("allow_one.txt", "tilde-dev", "", "self-test: prove the allowlist suppresses a hit"),
-            ("allowed_api_home.txt", "home-path", "/api/home/settings",
+            ("allow_one.txt", "tilde-dev", _TL + "/dev/x",
+             "self-test: prove the allowlist suppresses a hit"),
+            ("allowed_api_home.txt", "home-path", "/api" + _HM + "/settings",
              "self-test: a reviewed false positive, allowed by its line"),
         ]
         hits, git_failed = scan_repo(repo, username="zz-test-user", allow=allow)
@@ -415,7 +421,7 @@ def self_test() -> int:
               "case home-path-user: /home/user/x must NOT hit (neg_home_user.txt was reported)")
         check(("hit_home_username.txt", "home-path") in hitset,
               "case home-path-username: expected a home-path hit in hit_home_username.txt "
-              "(/home/userx/ is not the placeholder `user`; the lookahead must not "
+              "(userx under the home root is not the placeholder `user`; the lookahead must not "
               "swallow longer names)")
         check(not any(p == "untracked.txt" for (p, _ln, _n, _line) in hits),
               "case untracked: an untracked file with a hit must NOT be reported")
@@ -471,9 +477,11 @@ def self_test() -> int:
               "case url-home: expected a home-path hit in hit_url_home.txt (a URL path)")
         check(("hit_note_home.txt", "home-path") in hitset,
               "case note-home: expected a home-path hit in hit_note_home.txt (any scheme)")
-        check(not any(p == "allowed_api_home.txt" for (p, _ln, _n, _line) in hits),
-              "case allow-line: the ALLOW line entry for allowed_api_home.txt must suppress "
-              "its hit (allowed_api_home.txt was reported)")
+        api_lines = sorted(ln for (p, ln, _n, _line) in hits if p == "allowed_api_home.txt")
+        check(api_lines == [2],
+              "case allow-line: the ALLOW line entry must suppress line 1 of "
+              "allowed_api_home.txt and only that line (line 2 must still hit), "
+              f"got hit lines {api_lines}")
         check(not any(n == "stale-allow" for (_p, _ln, n, _line) in hits),
               "case allow-used: every self-test ALLOW entry suppresses a hit, so none is stale")
 
@@ -499,23 +507,21 @@ def self_test() -> int:
         check(("hit_home_py_projects.txt", "home-py") in hitset,
               "case home-py-projects: expected a home-py hit in hit_home_py_projects.txt")
 
-        # the gate's own file carries every pattern by nature: every pattern its
-        # own text trips must be allowlisted, and the username pattern never is
+        # the gate's own file trips no rule: its fixture paths are built from
+        # pieces, so it needs no ALLOW entry and a real path added to it is caught
         own_path = REPO_DEFAULT / "tools" / "paths_check.py"
         own_names = file_pattern_names(own_path.read_text(encoding="utf-8"))
-        allowed_own = {n for (p, n, _s, _j) in ALLOW if p == "tools/paths_check.py"}
-        check(own_names <= allowed_own,
-              f"case self-allowlist: the gate's own file trips patterns that ALLOW does "
-              f"not cover: {sorted(own_names - allowed_own)}")
-        check("username" not in allowed_own,
+        check(not own_names,
+              f"case self-clean: the gate's own file trips {sorted(own_names)}")
+        check(not any(n == "username" for (_p, n, _s, _j) in ALLOW),
               "case self-allowlist: the username pattern must never be allowlisted")
 
         # a generic account name (root) matches only as ~root: "repo root",
         # /root/x and /home/root/x are ordinary text; a plain name (data) is
-        # matched as a word, so /home/data/x is a hit
+        # matched as a word, so data under the home root is a hit
         (repo / "generic.txt").write_text("repo root\n/root/x\n/home/root/x\n")
         (repo / "tilde_root.txt").write_text("cd ~root/x\n")
-        (repo / "data_home.txt").write_text("path /home/data/x\n")
+        (repo / "data_home.txt").write_text("path " + _HM + "/data/x\n")
         _git(repo, "add", "generic.txt", "tilde_root.txt", "data_home.txt")
         _git(repo, "commit", "-q", "-m", "username fixtures")
         hits_root, _ = scan_repo(repo, username="root", allow=allow)
@@ -526,7 +532,21 @@ def self_test() -> int:
               "case generic-tilde: expected a username hit for ~root in tilde_root.txt")
         hits_data, _ = scan_repo(repo, username="data", allow=allow)
         check(("data_home.txt", "username") in {(p, n) for (p, _ln, n, _line) in hits_data},
-              "case data-home: expected a username hit for /home/data/x (plain name data)")
+              "case data-home: expected a username hit for data under the home root "
+              "(plain name data)")
+
+        # an ALLOW entry with an empty substring is itself a hit
+        empty_allow = allow + [("allow_other.txt", "tilde-dev", "", "self-test: empty")]
+        hits_empty, _ = scan_repo(repo, username="zz-test-user", allow=empty_allow)
+        check(("allow_other.txt", "empty-allow") in {(p, n) for (p, _ln, n, _line) in hits_empty},
+              "case allow-empty: an ALLOW entry with an empty substring must be reported "
+              "as empty-allow")
+        # two entries that both match one line are both used: neither is stale
+        shadow_allow = allow + [("allow_one.txt", "tilde-dev", "/dev/", "self-test: shadowed")]
+        hits_shadow, _ = scan_repo(repo, username="zz-test-user", allow=shadow_allow)
+        check(not any(n == "stale-allow" for (_p, _ln, n, _line) in hits_shadow),
+              "case allow-shadow: a second entry matching the same line must count as "
+              "used, not stale")
 
         # an ALLOW entry that suppresses nothing is reported as stale
         stale_allow = allow + [("allow_one.txt", "tilde-dev", "no such line", "self-test: stale")]
