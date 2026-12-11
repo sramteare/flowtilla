@@ -135,6 +135,7 @@ impl Task {
                     // refuses only a message list, which `spec_of` refuses first - so the
                     // figures are unreachable, and a message list's own prompt length is 0
                     // (no ids); no test can tell this arm's refusal from `spec_of`'s.)
+                    // Unreachable today: spec_of (line ~106) refuses the same Prompt::Messages input first, and words.prompt is forced None (~119-122); kept as a safety net (TM9 round 6 report, item 1c).
                     self.note_not_sent(&request);
                     producer.error(error);
                     producer.end();

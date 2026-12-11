@@ -26,6 +26,20 @@
 # above the await instead of below it. The anchor text is unchanged and still matches exactly
 # once, so P30 needed no rewrite - same mutation, same statement, and it is now caught by the
 # round-4 test AND by the new L7 test.
+# Round 7 adds P37/P38 (the MEDIUM: the words' generation check made ATOMIC - the check now runs
+# inside `send_if_modified` against a generation stamped INTO the watched value). P37 drops the
+# stamp check from `update_line_for` and the new
+# `an_info_line_of_a_stale_generation_never_reaches_the_new_map` catches it; P38 drops the early
+# `set_generation` stamp from `reset_for_spawn` and the new
+# `a_start_dropped_at_its_await_already_stamped_the_words` catches it. Round 7 RE-ANCHORED P14:
+# its old target (the `tm9.generation.load` check in `feed_words`) is gone - the same mutation
+# (the words feeder writes with NO proc check) is now made by replacing the one guarded
+# `send_if_modified` write with a plain `send_modify`/`update_line`; the same e2e
+# `basalt_tm9_feed_words_skips_the_stale_generation` catches it. Round 7 MOVED one further
+# anchor: P36's three-line target now sits ACROSS the round-7 stamp line (the words'
+# `set_generation` runs between the swap and the await); the plant's meaning is unchanged -
+# the SWAP goes back behind the await, the stamp stays early (its own removal is P38's
+# mutation) - and the same round-6 L7 test still catches it.
 #
 # JUDGING (integrator, 2026-12-11): every plant run is judged by judge() alone -
 # a compile failure or a run without tests is a SCRIPT ERROR (exit 2), a passing run
@@ -318,14 +332,16 @@ plant tm9_p13_restart_wipes "$AGG" \
         self.set_version(version);
     }'
 
-# P14: the words feeder does not check the process (Python's `if self.proc is proc`,
-# process.py 525) - the stale-generation test fails: the old process's line lands on
-# the new one's map.
+# P14 (re-anchored in round 7, same mutation): the words feeder does not check the process
+# (Python's `if self.proc is proc`, process.py 525) - the check lived in front of the
+# `send_modify` until round 7 moved it INSIDE the watch's modify closure, so the plant now
+# writes through plain `update_line` with no check: the old process's line lands on the new
+# one's map. `basalt_tm9_feed_words_skips_the_stale_generation` catches it.
 plant tm9_p14_stale_no_proc_check "$AGG" \
-'        if tm9.generation.load(Ordering::SeqCst) != generation {
-            continue;
-        }' \
-''
+'        tm9.info
+            .send_if_modified(|held| held.update_line_for(generation, &line.text));' \
+'        let _ = generation;
+        tm9.info.send_modify(|held| held.update_line(&line.text));'
 
 # P15: the multi-pass ending reads the LAST pass's raw `reused` instead of the
 # first pass's `reused0` (the item-7 bug) - the multi-pass test fails.
@@ -503,14 +519,52 @@ plant tm9_p35_hits_uncapped "$LIVE" \
 # P36 (round 6, item 2 / LOW L7): the aggregator swap goes BACK behind the BUILD.json await.
 # A start future dropped at that await then leaves the cell naming the new generation with the
 # OLD process's aggregator, so the dead process's late writes land on what `metrics()` reports.
-# The new `a_start_dropped_at_its_await_already_swapped_the_aggregator` catches it.
+# The new `a_start_dropped_at_its_await_already_swapped_the_aggregator` catches it. Round 7
+# re-anchor: the three-line target now spans the words' `set_generation` stamp - the SWAP is
+# what moves behind the await, the stamp stays early (removing it is P38's own mutation).
 plant tm9_p36_swap_after_the_await "$AGG" \
 '        self.generation.store(generation, Ordering::SeqCst);
         self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));
+        self.info.send_modify(|words| words.set_generation(generation));
         let version = build_version(engine_bin).await;' \
 '        self.generation.store(generation, Ordering::SeqCst);
+        self.info.send_modify(|words| words.set_generation(generation));
         let version = build_version(engine_bin).await;
         self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));'
+
+# --- TM9 round 7: the words' generation check, atomic ---------------------------------------
+
+# P37 (round 7, MEDIUM): `update_line_for` IGNORES the generation - the stamp check is dropped,
+# so a line naming an OLD generation merges into the new process's words: the window the
+# round-7 MEDIUM named, closed at the write itself (check and write are one step under the
+# watch's lock), reopened right there. The new
+# `an_info_line_of_a_stale_generation_never_reaches_the_new_map` catches it (the stale line
+# lands, `landed` is true); the e2e `basalt_tm9_feed_words_skips_the_stale_generation` fails
+# with it.
+plant tm9_p37_update_line_for_ignores_generation "$AGG" \
+'    pub fn update_line_for(&mut self, generation: u64, line: &str) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.update_line(line);
+        true
+    }' \
+'    pub fn update_line_for(&mut self, generation: u64, line: &str) -> bool {
+        let _ = generation;
+        self.update_line(line);
+        true
+    }'
+
+# P38 (round 7, MEDIUM, the cancel-safety half): the early stamp is DROPPED from
+# `reset_for_spawn` - the words then name a process only once `reset` runs, AFTER the
+# BUILD.json await, so a start dropped at that await leaves the words un-stamped and the old
+# process's late INFO lines are not refused (the words' twin of P36's window). The new
+# `a_start_dropped_at_its_await_already_stamped_the_words` catches it; the other two
+# generation tests fail with it.
+plant tm9_p38_no_early_stamp "$AGG" \
+'        self.info.send_modify(|words| words.set_generation(generation));
+' \
+''
 
 echo "== final: the restored tree, no plant (expected: PASS) =="
 "${RUN[@]}" > "$PLANTS/final.log" 2>&1

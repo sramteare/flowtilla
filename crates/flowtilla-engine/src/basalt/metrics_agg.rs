@@ -57,6 +57,11 @@ pub struct InfoWords {
     /// never reaches it, so [`Self::drop_saved`] loses the old words with the failed
     /// process (P719's save is a local of the failed `restart`).
     saved: Option<(WordMap, bool)>,
+    /// The generation of the process these words belong to: a write names its own
+    /// process's generation and lands only when it matches (Python's `if self.proc is
+    /// proc`, `basalt @ 0db0a4faa serve/engine/process.py` 525). Stamped by
+    /// [`Tm9::reset_for_spawn`] before its first await.
+    generation: u64,
 }
 
 impl InfoWords {
@@ -73,7 +78,9 @@ impl InfoWords {
     /// and a failed start drops the save ([`Self::drop_saved`]) so the old words are
     /// lost with it. The fresh map carries the new process's BUILD.json version seed
     /// (P331-333), and `saw_info` is false: the new process has sent no INFO word yet,
-    /// so `engine_info()` answers `Unsupported` until its first one.
+    /// so `engine_info()` answers `Unsupported` until its first one. The `generation`
+    /// stamp is NOT touched here: [`Tm9::reset_for_spawn`] stamps it up front, before
+    /// this reset (and before its first await).
     pub fn reset(&mut self, version: serde_json::Value) {
         self.saved = Some((std::mem::take(&mut self.words), self.saw_info));
         self.saw_info = false;
@@ -131,6 +138,28 @@ impl InfoWords {
             }
             self.words.insert(key, value);
         }
+    }
+
+    /// The generation these words belong to.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Stamp the process these words now belong to.
+    pub fn set_generation(&mut self, generation: u64) {
+        self.generation = generation;
+    }
+
+    /// [`Self::update_line`] for the process `generation` names: `false`, and nothing
+    /// changes, when the words belong to another process - the check and the write run
+    /// as one step, so a respawn cannot slip between them.
+    pub fn update_line_for(&mut self, generation: u64, line: &str) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.update_line(line);
+        true
     }
 
     /// One `VRAM`/`SLEEP`/`WAKE` answer folded into the words
@@ -416,11 +445,15 @@ impl Tm9 {
     /// still the OLD process's - and `metrics_for(old generation)` keeps answering that aggregator,
     /// so the dead process's late writes land on exactly what `metrics()` reports. With the pair
     /// swapped up front, the abandoned start still leaves a cell whose figures, and whose
-    /// staleness rule, belong to the new process; only the words - which NEED the version the
-    /// await reads - are still set after it.
+    /// staleness rule, belong to the new process. The words' OWNER is stamped up front too
+    /// ([`InfoWords::set_generation`], same synchronous step): even an abandoned start leaves
+    /// the words naming the new process, so the old process's late INFO lines are refused from
+    /// here on - the words' form of the same `if self.proc is proc` guard (P525). Only the
+    /// words' CONTENTS - which NEED the version the await reads - are still set after it.
     pub async fn reset_for_spawn(&self, engine_bin: &str, generation: u64) {
         self.generation.store(generation, Ordering::SeqCst);
         self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));
+        self.info.send_modify(|words| words.set_generation(generation));
         let version = build_version(engine_bin).await;
         self.info.send_modify(|words| words.reset(version));
     }
@@ -444,15 +477,16 @@ impl Tm9 {
 /// The `INFO ` queue after READY (P523-526): every line's facts merged into the words,
 /// as `_pump`'s `self.info.update(info_facts(line))` does - the one merge the side task
 /// owes the backend (the `CONV`, `TRACE` and `FATAL` queues beside it stay drains).
-/// The generation is the side task's own process's: a line that arrives after a
-/// respawn found the cell on another generation is the OLD process's - Python's
-/// `if self.proc is proc` (P525) drops it - and never lands on the new process's map.
+/// The generation is the side task's own process's, and the check runs INSIDE the words'
+/// own [`InfoWords::update_line_for`] under the watch's write lock (`send_if_modified`),
+/// never before it: a respawn cannot slip between the check and the write, so a line of
+/// another generation - Python's `if self.proc is proc` (P525) drops it - never lands on
+/// the new process's map (TM9 round 7: the pre-fix check-then-`send_modify` pair had that
+/// window).
 pub async fn feed_words(mut rx: mpsc::UnboundedReceiver<RoutedLine>, tm9: Tm9Cell, generation: u64) {
     while let Some(line) = rx.recv().await {
-        if tm9.generation.load(Ordering::SeqCst) != generation {
-            continue;
-        }
-        tm9.info.send_modify(|held| held.update_line(&line.text));
+        tm9.info
+            .send_if_modified(|held| held.update_line_for(generation, &line.text));
     }
 }
 
@@ -644,8 +678,12 @@ mod tests {
     /// names, which the abandoned cell would still have been holding) reach nothing. With the swap
     /// left after the await, the abandoned start leaves the cell naming generation 2 while its
     /// aggregator is generation 1's: `metrics_for(2)` answers nothing and `metrics()` reports the
-    /// dead process. The future is polled EXACTLY ONCE - everything before the await runs, the
-    /// `spawn_blocking` read parks on the first poll - so nothing here waits on a timer.
+    /// dead process. The future is polled EXACTLY ONCE, so nothing here waits on a timer. It
+    /// normally parks at the `spawn_blocking` read and the block's end drops it THERE; a runtime
+    /// that finishes that read inside the very poll completes the start without parking, and TM9
+    /// round 7 saw exactly that under load, so the strict `is_pending` assert gave way: the
+    /// swap asserts below hold on BOTH poll outcomes (an after-the-await swap leaves
+    /// `metrics_for(2)` empty on the parked path, which is where P30/P36 bite).
     #[tokio::test]
     async fn a_start_dropped_at_its_await_already_swapped_the_aggregator() {
         let cell = new_cell();
@@ -655,16 +693,14 @@ mod tests {
         };
         old.note_figures(11, 3, 9);
         old.request_started();
-        // The start of generation 2, polled to its first await and dropped THERE: the block's end
-        // is where a cancel cuts it, exactly like the router abandoning the start.
+        // The start of generation 2, polled EXACTLY ONCE and dropped at the block's end -
+        // the cancel point, exactly like the router abandoning the start (or, as a pure
+        // scheduler artifact, run through inside that one poll).
         {
             let start2 = cell.reset_for_spawn("engine", 2);
             tokio::pin!(start2);
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            assert!(
-                std::future::Future::poll(start2.as_mut(), &mut cx).is_pending(),
-                "the start parks at the BUILD.json read - which is where a cancel may drop it"
-            );
+            let _ = std::future::Future::poll(start2.as_mut(), &mut cx);
         }
         assert!(
             cell.metrics_for(2).is_some(),
@@ -685,6 +721,89 @@ mod tests {
                 ..Metrics::default()
             },
             "metrics() reports the fresh aggregator, never the dead process's figures"
+        );
+    }
+
+    /// TM9 round 7 (MEDIUM): the INFO words refuse a stale generation INSIDE the watch's
+    /// own write - the check and the write are ONE step ([`InfoWords::update_line_for`]
+    /// through `send_if_modified`), the atomic form of Python's `if self.proc is proc`
+    /// (`basalt @ 0db0a4faa serve/engine/process.py` 525). The old code checked the cell's
+    /// generation and THEN called `send_modify`, so a respawn landing between the two let
+    /// the old process's late INFO line merge into the NEW process's map. The words carry
+    /// the generation of the process they belong to (stamped by `reset_for_spawn` up
+    /// front), so a line naming another generation is refused and changes nothing - and
+    /// the live generation's line still merges. P37 (the stamp check removed from
+    /// `update_line_for`) makes this test red.
+    #[tokio::test]
+    async fn an_info_line_of_a_stale_generation_never_reaches_the_new_map() {
+        let cell = new_cell();
+        cell.reset_for_spawn("engine", 1).await;
+        // The respawn: the words belong to generation 2 from here on.
+        cell.reset_for_spawn("engine", 2).await;
+        // The old generation's write, done the way `feed_words` does it: check and write
+        // in one step under the watch's own lock.
+        let landed = cell
+            .info
+            .send_if_modified(|held| held.update_line_for(1, "INFO stale=1"));
+        assert!(
+            !landed,
+            "a line naming generation 1 is refused by words that belong to generation 2"
+        );
+        assert!(
+            cell.info.borrow().map().get("stale").is_none(),
+            "the refused line left no word on the new process's map"
+        );
+        // The SAME line through the generation the words belong to lands.
+        let landed = cell
+            .info
+            .send_if_modified(|held| held.update_line_for(2, "INFO stale=1"));
+        assert!(landed, "the live generation's line is accepted");
+        assert_eq!(
+            cell.info.borrow().map().get("stale"),
+            Some(&serde_json::Value::Number(1.into())),
+            "and its word is on the map"
+        );
+    }
+
+    /// TM9 round 7 (MEDIUM, the cancel-safety half): the respawn stamps the words' owner
+    /// in the same synchronous step as the generation store and the aggregator swap,
+    /// BEFORE its BUILD.json await - so a start future dropped at that await (the router
+    /// abandons the start, the replica shuts down) still leaves the words naming the NEW
+    /// process, and the old process's late INFO lines are refused even though the
+    /// abandoned start never reached `reset`. This is the words' twin of
+    /// [`a_start_dropped_at_its_await_already_swapped_the_aggregator`] (round 6, L7). The
+    /// future is polled EXACTLY ONCE, so nothing here waits on a timer. The usual poll
+    /// parks at the BUILD.json read and the block's end drops the start THERE - but a
+    /// runtime that finishes the blocking read inside that very poll completes the start
+    /// without parking, and no scheduler law forbids it under load, so the asserts hold
+    /// on BOTH poll outcomes: what may never happen either way is words that do not yet
+    /// name generation 2 - which is exactly what P38 (the early stamp removed) leaves,
+    /// red on both paths (`reset` never stamps, so an unstamped cell stays at 0 even when
+    /// its start ran through).
+    #[tokio::test]
+    async fn a_start_dropped_at_its_await_already_stamped_the_words() {
+        let cell = new_cell();
+        cell.reset_for_spawn("engine", 1).await;
+        // The start of generation 2, polled EXACTLY ONCE and dropped at the block's end:
+        // it parks at the BUILD.json read there (the cancel point this test is about) or,
+        // only as a scheduler artifact, runs through inside the one poll.
+        {
+            let start2 = cell.reset_for_spawn("engine", 2);
+            tokio::pin!(start2);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let _ = std::future::Future::poll(start2.as_mut(), &mut cx);
+        }
+        assert_eq!(
+            cell.info.borrow().generation(),
+            2,
+            "the words belong to generation 2 whether or not its start ever passed the await"
+        );
+        let landed = cell
+            .info
+            .send_if_modified(|held| held.update_line_for(1, "INFO stale=1"));
+        assert!(
+            !landed,
+            "the abandoned start cannot leave a window for the old process's late INFO line"
         );
     }
 }
