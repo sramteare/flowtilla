@@ -2,12 +2,12 @@
 //! raw response, kept per model in memory (`docs/plan.md`, lane F, TM5).
 //!
 //! Python: `basalt @ 0db0a4faa, serve/monitor.py` in full - the constants
-//! (15-20), the helpers `_truncate` (23-24), `_line` (27-31), `_schema_type`
-//! (34-49), `_offered` (52-71) and `_argument_text` (74-80), and `Monitor`
-//! (83-322) plus the module-level `clear` (325-327) and `gather` (330-341).
+//! (15-20), the helpers `_truncate` (23-24), `_line` (27-30), `_schema_type`
+//! (33-47), `_offered` (50-70) and `_argument_text` (73-79), and `Monitor`
+//! (82-322) plus the module-level `clear` (325-327) and `gather` (330-341).
 //! The record fields, their names and their order are the Python's exactly;
-//! the snapshots answer what `summary` (298-301), `detail` (303-313) and
-//! `snapshot` (315-322) do, and the JSON texts are byte-identical to
+//! the snapshots answer what `summary` (298-300), `detail` (302-310) and
+//! `snapshot` (312-322) do, and the JSON texts are byte-identical to
 //! `json.dumps(obj, ensure_ascii=False)` (`py_dumps`), pretty ones to
 //! `json.dumps(obj, ensure_ascii=False, indent=2)`.
 //!
@@ -64,7 +64,7 @@ impl Default for MonitorConfig {
 }
 
 /// Which API a streamed item speaks.
-/// Python: `serve/monitor.py` 150 (`capture`'s `api`).
+/// Python: `serve/monitor.py` 149 (`capture`'s `api`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Api {
     /// The `OpenAI` chat chunks (deltas).
@@ -77,7 +77,7 @@ pub enum Api {
 
 /// One streamed item: an object for the `OpenAI` and `Responses` APIs, the
 /// `(name, data)` pair of `Anthropic`. The Python guards each branch with
-/// `isinstance` (`serve/monitor.py` 173, 183, 199) and skips the item when the
+/// `isinstance` (`serve/monitor.py` 189, 197, 213) and skips the item when the
 /// shape does not fit the API; the same happens here.
 #[derive(Debug)]
 pub enum StreamItem<'a> {
@@ -88,7 +88,7 @@ pub enum StreamItem<'a> {
 }
 
 /// One folded tool call.
-/// Python: `serve/monitor.py` 165-178 (`_call`).
+/// Python: `serve/monitor.py` 165-182 (`_call`).
 #[derive(Clone, Debug)]
 pub struct Call {
     /// The call id once one arrives (the Python stores it verbatim).
@@ -109,15 +109,22 @@ impl Default for Call {
     }
 }
 
-/// A tool-call slot: the API's index or item id (`serve/monitor.py` 165-178);
-/// `None` is a slot of its own (the Python's `None` key), and a non-integer
-/// number that is not a whole one or a container is not a slot at all (the
-/// Python would raise).
+/// A tool-call slot: the API's index or item id, read as Python reads it - as
+/// a dict key (`record["_slots"].get(slot)`, `serve/monitor.py` 168): `None`
+/// is a slot of its own (the Python's `None` key), a bool is its int (`True`
+/// == 1, the same key), an integral float IS its integer (1.0 == 1 hashes to
+/// slot 1), a non-integral float is a slot of its own (1.5 keys on itself),
+/// and a container is not a slot at all (Python's `.get` raises `TypeError`
+/// there - uncaught past `_eat`'s parse guard at 230 - and the port drops the
+/// item rather than tear the stream down).
 #[derive(Clone, Debug, PartialEq)]
 enum Slot {
     Int(i64),
     Str(String),
     Null,
+    /// A non-integral float index, its own slot: Python dicts key it on
+    /// itself (`1.5` is not `1`), so the fold must keep it apart.
+    Float(f64),
 }
 
 impl Slot {
@@ -126,15 +133,29 @@ impl Slot {
             Value::Null => Some(Self::Null),
             Value::Bool(b) => Some(Self::Int(i64::from(*b))),
             Value::String(s) => Some(Self::Str(s.clone())),
-            // A number slot is an integer: the whole-valued float the Python
-            // would hash like its int is read as no slot here (no golden, no
-            // API produces one; documented in the run report).
             Value::Number(n) => n
                 .as_i64()
                 .map(Self::Int)
-                .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()).map(Self::Int)),
+                .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()).map(Self::Int))
+                .or_else(|| n.as_f64().map(float_slot)),
             Value::Array(_) | Value::Object(_) => None,
         }
+    }
+}
+
+/// A float index as Python's dict key reads it (`serve/monitor.py` 168: the
+/// slot is looked up with the value as given - the index taken verbatim at
+/// 196 (`part.get("index", 0)`), 207, 210 and `output_index` at 221, 223,
+/// 226): an integral float IS its integer - `1.0 == 1` and hashes the same,
+/// so it folds into the slot `1` opened - and a non-integral one is its own
+/// slot. The decimal text parses back to the integer with no `f64 as i64`
+/// cast (and its lint), the workspace's whole readers' way; a float whose text
+/// does not parse - non-integral, or past the integer range - is a float slot,
+/// as Python's dict keys it on its own.
+fn float_slot(value: f64) -> Slot {
+    match value.to_string().parse::<i64>() {
+        Ok(int) => Slot::Int(int),
+        Err(_) => Slot::Float(value),
     }
 }
 
@@ -151,7 +172,7 @@ impl Truncations {
     pub const RESPONSE: u8 = 1 << 3;
     pub const TOOL_CALLS: u8 = 1 << 4;
 
-    /// Set one flag to `on` (`serve/monitor.py` 268 assigns
+    /// Set one flag to `on` (`serve/monitor.py` 267 assigns
     /// `record["response_truncated"] = cut` on every reply, so a short reply
     /// clears what a long one set).
     fn set(&mut self, bit: u8, on: bool) {
@@ -162,7 +183,7 @@ impl Truncations {
         }
     }
 
-    /// Raise one flag and keep the others (`serve/monitor.py` 178:
+    /// Raise one flag and keep the others (`serve/monitor.py` 182:
     /// `record["tool_calls_truncated"] = record["tool_calls_truncated"] or cut`).
     fn set_or(&mut self, bit: u8, on: bool) {
         if on {
@@ -178,7 +199,7 @@ impl Truncations {
 
 /// One recorded request; the field set, names and order are the Python's
 /// (`serve/monitor.py` 92-115), `finished_at`/`state`/`http_status`/`timings`
-/// evolve exactly as `finish` (127-147), `_eat` (170-247) and `json` (249-296)
+/// evolve exactly as `finish` (127-146), `_eat` (184-247) and `json` (249-278)
 /// evolve it.
 #[derive(Debug)]
 pub struct Record {
@@ -206,10 +227,9 @@ pub struct Record {
     pub reasoning: String,
     /// The JSON reply body.
     pub response: String,
-    /// Whether `response` was cut.
     /// Which of the bounded texts were cut.
     pub truncated: Truncations,
-    /// The offered tools (`serve/monitor.py` 52-71), bounded.
+    /// The offered tools (`serve/monitor.py` 50-70), bounded.
     pub tools: Vec<Value>,
     /// The folded tool calls, bounded.
     pub tool_calls: Vec<Call>,
@@ -230,7 +250,7 @@ pub struct Record {
     cleared: bool,
     /// Whether `finish` closed this request. The Python keeps the record on its
     /// own thread's `trace` and `finish` sets it back to `None` (`serve/monitor.py`
-    /// 127-147), so `capture` (150-153) and `json` (251-253) find nothing to record
+    /// 127-146), so `capture` (151-154) and `json` (251-253) find nothing to record
     /// afterwards; this flag is that `None`.
     closed: bool,
 }
@@ -241,7 +261,6 @@ pub struct MonitorRing {
     model: Value,
     config: MonitorConfig,
     records: Vec<Record>,
-    counter: f64,
 }
 
 impl MonitorRing {
@@ -253,7 +272,6 @@ impl MonitorRing {
             model: svc_model,
             config,
             records: Vec::new(),
-            counter: 0.0,
         }
     }
 
@@ -332,15 +350,14 @@ impl MonitorRing {
         if self.records.len() >= RECORDS {
             self.records.remove(0);
         }
-        self.counter = stamp.counter;
         self.records.push(record);
     }
 
     /// Fold one streamed item into the record with this id
-    /// (`serve/monitor.py` 149-163 `capture` and 170-247 `_eat`); an unknown
+    /// (`serve/monitor.py` 149-163 `capture` and 184-247 `_eat`); an unknown
     /// id is what `capture` does without a record: nothing is recorded. A record
     /// `finish` already closed stays untouched, as Python's `capture` does once
-    /// `trace.record` is `None` (`serve/monitor.py` 150-153).
+    /// `trace.record` is `None` (`serve/monitor.py` 151-154).
     ///
     /// `stamp` is the caller's `time.perf_counter()` at this chunk (as `finish`
     /// takes its own): `first_token_s` is measured against THAT chunk's counter
@@ -393,7 +410,7 @@ impl MonitorRing {
         }
     }
 
-    /// The JSON reply for the request (`serve/monitor.py` 249-296 `json`):
+    /// The JSON reply for the request (`serve/monitor.py` 249-278 `json`):
     /// the compact body, the status, the folded replied calls, usage and
     /// timings. A record `finish` already closed stays untouched, as Python's
     /// `json` does once `trace.record` is `None` (`serve/monitor.py` 251-253).
@@ -461,7 +478,7 @@ impl MonitorRing {
         }
     }
 
-    /// Close a record (`serve/monitor.py` 127-147 `finish`): safe twice, and a
+    /// Close a record (`serve/monitor.py` 127-146 `finish`): safe twice, and a
     /// no-op once the record left the ring (dropped by the cap or cleared).
     pub fn finish(&mut self, id: &str, stamp: Stamp, last_timings: Option<&Value>) {
         if !self.config.enabled {
@@ -485,7 +502,7 @@ impl MonitorRing {
             if record.state != "error" {
                 "completed".clone_into(&mut record.state);
             }
-            // `if not record["timings"]` (`serve/monitor.py` 143): every
+            // `if not record["timings"]` (`serve/monitor.py` 142): every
             // non-empty value survives the finish, a dict or not.
             if !py_truthy(&record.timings) {
                 if let Some(last) = last_timings.filter(|v| v.is_object()) {
@@ -511,7 +528,7 @@ impl MonitorRing {
         remaining
     }
 
-    /// This model's answer (`serve/monitor.py` 315-322): without an id the
+    /// This model's answer (`serve/monitor.py` 312-322): without an id the
     /// summaries newest first and the `in_flight` the caller knows (the
     /// Python's `len(svc.live_reqs)`), with an id the one detail or `None`.
     #[must_use]
@@ -537,7 +554,7 @@ impl MonitorRing {
 }
 
 impl Record {
-    /// The list row (`serve/monitor.py` 298-301 `summary`): every field but
+    /// The list row (`serve/monitor.py` 298-300 `summary`): every field but
     /// the long texts, the tools, the calls and the private ones, in the
     /// record's own order.
     #[must_use]
@@ -595,7 +612,7 @@ impl Record {
         Value::Object(row)
     }
 
-    /// The full record (`serve/monitor.py` 303-313 `detail`), with the
+    /// The full record (`serve/monitor.py` 302-310 `detail`), with the
     /// `predicted_per_second` the detail adds when `timings` lacks it.
     #[must_use]
     pub fn detail(&self) -> Value {
@@ -673,7 +690,7 @@ impl Record {
     }
 }
 
-/// `serve/monitor.py` 303-313: `timings` with `predicted_per_second` added
+/// `serve/monitor.py` 302-310: `timings` with `predicted_per_second` added
 /// when absent and `generated` / `decode_ms` allow it (`round(x, 1)`).
 fn detail_timings(timings: &Value) -> Value {
     let Some(map) = timings.as_object().cloned() else {
@@ -731,7 +748,7 @@ pub fn gather(models: &[Model<'_>], request_id: Option<&str>) -> Option<Value> {
 }
 
 /// One model with what the handler reads beside its ring: the `in_flight`
-/// the Python takes from `len(svc.live_reqs)` (`serve/monitor.py` 315-322).
+/// the Python takes from `len(svc.live_reqs)` (`serve/monitor.py` 312-322).
 #[derive(Debug)]
 pub struct Model<'a> {
     /// The model's ring.
@@ -764,7 +781,7 @@ fn py_whitespace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{1f}')
 }
 
-/// `serve/monitor.py` 27-31: a description cut to one bounded line.
+/// `serve/monitor.py` 27-30: a description cut to one bounded line.
 fn line(value: Option<&Value>) -> String {
     let text = value.map_or(String::new(), |v| if py_truthy(v) { py_str(v) } else { String::new() });
     let collapsed: Vec<&str> = text
@@ -781,7 +798,7 @@ fn line(value: Option<&Value>) -> String {
     trimmed.to_owned() + "…"
 }
 
-/// `serve/monitor.py` 34-49: the schema type's one-line word.
+/// `serve/monitor.py` 33-47: the schema type's one-line word.
 fn schema_type(spec: &Value) -> String {
     let Some(obj) = spec.as_object() else {
         return String::new();
@@ -822,7 +839,7 @@ fn schema_type(spec: &Value) -> String {
     }
 }
 
-/// `serve/monitor.py` 52-71: the request's tools as `[{name, description,
+/// `serve/monitor.py` 50-70: the request's tools as `[{name, description,
 /// params: [{name, type, required, description}]}]`, bounded.
 fn offered(tools: &Value) -> Vec<Value> {
     let mut out = Vec::new();
@@ -879,7 +896,7 @@ fn offered(tools: &Value) -> Vec<Value> {
     out
 }
 
-/// `serve/monitor.py` 74-80: a replied call's arguments as text - a string
+/// `serve/monitor.py` 73-79: a replied call's arguments as text - a string
 /// stays itself, anything else is the pretty `json.dumps`.
 fn argument_text(value: &Value) -> String {
     if let Value::String(s) = value {
@@ -889,7 +906,7 @@ fn argument_text(value: &Value) -> String {
     }
 }
 
-/// `serve/monitor.py` 165-178: fold one tool-call fragment into the record's
+/// `serve/monitor.py` 165-182: fold one tool-call fragment into the record's
 /// call for `slot`.
 fn fold_call(
     record: &mut Record,
@@ -929,7 +946,8 @@ fn fold_call(
     }
 }
 
-/// One parsed call fragment (`serve/monitor.py` 169-232: the `calls` tuples).
+/// One parsed call fragment (`serve/monitor.py` 187-236: the `calls` tuples
+/// and their fold).
 struct CallFrag {
     slot: Slot,
     id: Option<Value>,
@@ -938,7 +956,7 @@ struct CallFrag {
     whole: bool,
 }
 
-/// What one item carries (`serve/monitor.py` 170-247 `&eat`'s parse part);
+/// What one item carries (`serve/monitor.py` 184-247 `_eat`'s parse part);
 /// `None` is the `except (AttributeError, IndexError, TypeError, KeyError):
 /// return` - the item is skipped whole, content and all.
 struct Parsed {
@@ -960,6 +978,12 @@ fn text_of(map: &Map<String, Value>, key: &str) -> String {
         .to_owned()
 }
 
+/// `map.get(key)` as a slot, the caller's `default` when the key is absent -
+/// the Python's `.get(key, default)` with the value taken verbatim: the index
+/// at `serve/monitor.py` 196 (`part.get("index", 0)`) and 207, 210
+/// (`data.get("index", 0)`), so a missing index is the integer 0 and a float
+/// index folds as [`float_slot`] reads it. `None` is a value that is not a
+/// slot at all (a container: Python's `.get` raises `TypeError` on the key).
 fn slot_of(map: &Map<String, Value>, key: &str, default: Slot) -> Option<Slot> {
     match map.get(key) {
         None => Some(default),
@@ -967,6 +991,12 @@ fn slot_of(map: &Map<String, Value>, key: &str, default: Slot) -> Option<Slot> {
     }
 }
 
+/// `map.get(key)` as a slot, falling back to `fallback[fallback_key]` when
+/// the key is absent - the Python's `.get(key, fallback.get(other))`: the
+/// `output_index` at `serve/monitor.py` 221 and 226
+/// (`item.get("output_index", it.get("id"))`) and 223
+/// (`item.get("output_index", item.get("item_id"))`), so a missing index is
+/// the item's id (or `None` when the item has none - a slot of its own).
 fn slot_at(map: &Map<String, Value>, key: &str, fallback: &Map<String, Value>, fallback_key: &str) -> Option<Slot> {
     match map.get(key) {
         Some(value) => Slot::of(value),
@@ -1167,7 +1197,7 @@ fn parse_responses(item: &StreamItem<'_>) -> Option<Parsed> {
     })
 }
 
-/// `serve/monitor.py` 274-296 `_replied_calls`: the `(id, name, arguments)` of
+/// `serve/monitor.py` 280-295 `_replied_calls`: the `(id, name, arguments)` of
 /// the tool calls in a finished reply of any of the three APIs. The Python's
 /// generator stops at the first shape that raises (after what it already
 /// yielded); the same early bail is here.
@@ -1211,7 +1241,7 @@ fn replied_calls(obj: &Map<String, Value>) -> Vec<(Option<Value>, Option<Value>,
             }
         }
     }
-    // `for block in obj.get("content") or []` (`serve/monitor.py` 288-291): a
+    // `for block in obj.get("content") or []` (`serve/monitor.py` 288-290): a
     // truthy scalar makes the loop raise `TypeError`, which ends the generator -
     // the `output` walk below never runs.
     let content = obj.get("content").filter(|v| py_truthy(v));

@@ -5,6 +5,12 @@
 # Plain cargo: this script names no runner, no guard and no memory cap - the
 # caller wraps the whole script in one. Scratch copies and the per-plant test
 # output live under target/plants/, the build's own directory.
+#
+# Judging (integrator rule, 2026-12-11, judge() below): a build error, a run
+# with no tests, a nonzero exit with no named FAIL line, or an anchor that
+# matches nothing is a SCRIPT ERROR (exit 2), never a plant that bit. Tests
+# are selected by BINARY, never by test(): on this nextest test() matches
+# only function names and can select nothing.
 set -u
 cd "$(git rev-parse --show-toplevel)"
 MON=crates/flowtilla-server/src/telemetry/monitor.rs
@@ -12,32 +18,110 @@ ROU=crates/flowtilla-server/src/routes/monitor.rs
 OUT=target/plants
 mkdir -p "$OUT"
 BASELINE=$(md5sum "$MON" "$ROU" | sort)
+
+# Snapshots (integrator rule, 2026-12-11): this run copies the sources it
+# plants FRESH from the working files and restores only from copies it made
+# itself. A snapshot left over from an earlier run is older than the working
+# files - restoring from it would silently revert newer edits - so the run
+# refuses to start on one; compare it with the source and delete it first.
+BK="$OUT/backup"
+for stale in "$OUT"/*.orig "$BK"; do
+    if [ -e "$stale" ]; then
+        echo "SCRIPT ERROR: stale snapshot $stale; compare it with the source and delete it"
+        exit 2
+    fi
+done
+mkdir -p "$BK"
+cp "$MON" "$BK/telemetry-monitor.rs"
+cp "$ROU" "$BK/routes-monitor.rs"
+restore_all() {
+    cp "$BK/telemetry-monitor.rs" "$MON"
+    cp "$BK/routes-monitor.rs" "$ROU"
+}
+trap 'restore_all; exit 130' INT
+trap 'restore_all; exit 143' TERM
+trap restore_all EXIT
+
 broken=0
+not_caught=0
+
+# The one judge (integrator rule, 2026-12-11). Sets CAUGHT=1 when a named
+# test failed, CAUGHT=0 when the run passed; SCRIPT ERROR exits 2.
+judge() { # $1 plant name, $2 log file, $3 cargo exit code
+    if grep -qE 'could not compile|^error\[E|^error: could not' "$2"; then
+        echo "SCRIPT ERROR: $1 did not compile"
+        restore_all
+        exit 2
+    fi
+    if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$2" || grep -q 'no tests to run' "$2"; then
+        echo "SCRIPT ERROR: $1 ran no tests"
+        restore_all
+        exit 2
+    fi
+    if [ "$3" -eq 0 ]; then
+        echo "$1 NOT CAUGHT"
+        not_caught=$((not_caught + 1))
+        CAUGHT=0
+        return
+    fi
+    if ! grep -qE '^[[:space:]]+FAIL \[' "$2"; then
+        echo "SCRIPT ERROR: $1 failed with no named test"
+        restore_all
+        exit 2
+    fi
+    echo "$1 caught by:"
+    grep -E '^[[:space:]]+FAIL \[' "$2" | sort -u
+    CAUGHT=1
+}
 
 plant() { # name file sed-expression
     local name=$1 file=$2 expr=$3
-    local before after failed
+    local before after rc
     before=$(md5sum "$file" | cut -d' ' -f1)
     cp "$file" "$OUT/$name.orig"
     sed -i "$expr" "$file"
     if cmp -s "$file" "$OUT/$name.orig"; then
-        echo "$name: PLANT-NOOP the sed expression changed nothing"
+        echo "SCRIPT ERROR: $name the anchor matched nothing - the sed changed nothing"
         cp "$OUT/$name.orig" "$file"
-        broken=$((broken + 1))
-        return 1
+        restore_all
+        exit 2
     fi
-    cargo nextest run --retries 0 -p flowtilla-server -E 'test(/monitor_tm5/)' \
+    cargo nextest run --retries 0 -p flowtilla-server -E 'binary(/monitor_tm5/)' \
         > "$OUT/$name.txt" 2>&1
-    failed=$(grep -cE '^ +(FAIL|SIGABRT) ' "$OUT/$name.txt")
+    rc=$?
+    CAUGHT=1
+    judge "$name" "$OUT/$name.txt" "$rc"
     cp "$OUT/$name.orig" "$file"
     after=$(md5sum "$file" | cut -d' ' -f1)
-    if [ "$before" = "$after" ] && [ "$failed" -ge 1 ]; then
-        echo "$name: OK caught by $failed failing test(s), md5 restored $after"
-    else
-        echo "$name: BROKEN caught=$failed md5 $before -> $after"
+    if [ "$before" != "$after" ]; then
+        echo "$name: BROKEN md5 $before -> $after"
         broken=$((broken + 1))
+    elif [ "$CAUGHT" -eq 1 ]; then
+        echo "$name: OK caught, md5 restored $after"
+    else
+        echo "$name: NOT CAUGHT, md5 restored $after"
     fi
 }
+
+# Baseline (integrator rule): the un-planted tree must run the tests and be
+# green before any plant is judged.
+cargo nextest run --retries 0 -p flowtilla-server -E 'binary(/monitor_tm5/)' \
+    > "$OUT/baseline.txt" 2>&1
+base_rc=$?
+if grep -qE 'could not compile|^error\[E|^error: could not' "$OUT/baseline.txt"; then
+    echo "SCRIPT ERROR: baseline did not compile"
+    exit 2
+fi
+if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$OUT/baseline.txt" || grep -q 'no tests to run' "$OUT/baseline.txt"; then
+    echo "SCRIPT ERROR: baseline ran no tests"
+    exit 2
+fi
+if [ "$base_rc" -ne 0 ] || grep -qE '^[[:space:]]+FAIL \[' "$OUT/baseline.txt"; then
+    echo "SCRIPT ERROR: baseline is not green"
+    exit 2
+fi
+grep -E 'Summary' "$OUT/baseline.txt"
+echo "baseline: OK"
 
 # P1 `serve/monitor.py` 15 RECORDS: the ring holds 100, not 101.
 plant P1-records-cap "$MON" 's/^pub const RECORDS: usize = 100;$/pub const RECORDS: usize = 101;/'
@@ -59,8 +143,10 @@ plant P7-closed-ignored "$MON" 's/if self\.records\[index\]\.closed {/if false {
 # P8 `serve/monitor.py` 317-321 snapshot: an id resolves to the NEWEST record.
 plant P8-find-oldest "$MON" 's/iter()\.rposition(/iter().position(/'
 # P9 `serve/monitor.py` 245-247 _eat: first_token_s is the chunk's own counter
-# minus the record's own clock, never a ring-wide counter.
-plant P9-eat-ring-counter "$MON" 's/first_token_s = Some(py_round(stamp\.counter - record\.clock, 3))/first_token_s = Some(py_round(self.counter - record.clock, 3))/'
+# minus the record's own clock, never another clock source (the ring-wide
+# counter P9 used to name is gone - item 4 of round 3 removed it; the plant
+# reads the wrong clock instead).
+plant P9-eat-ring-counter "$MON" 's/first_token_s = Some(py_round(stamp\.counter - record\.clock, 3))/first_token_s = Some(py_round(stamp.unix - record.clock, 3))/'
 # P10 `serve/monitor.py` 268 json: response_truncated is assigned on every
 # reply, so a short reply clears it (golden case 14).
 plant P10-never-clear-response-truncated "$MON" '/^            self\.0 &= !bit;$/d'
@@ -78,11 +164,38 @@ plant P14-repr-str-no-escapes "$MON" "s/return flowtilla_models::pyfmt::py_repr_
 # P15 `serve/monitor.py` 29 _line: str.split() also splits on U+001C-U+001F.
 plant P15-line-rust-whitespace "$MON" 's/^    c\.is_whitespace() || matches!(c, .*/    c.is_whitespace()/'
 
+# Round 3 plants (the brief names these four):
+
+# P-auth `serve/handler.py` 505-507: the GET's key gate skipped - a keyed
+# server answers the gather without asking, so the 401 test fails.
+plant P-auth-get-skips-key "$ROU" 's/gates::check_auth(&state\.shared, &headers)/None/'
+# P-body `serve/handler.py` 629-630, 982-1014: the clear's control body check
+# skipped - an over-cap Content-Length answers 200 instead of the 413.
+plant P-body-clear-skips-length "$ROU" '/if let Err(deny) = control_body(/,/^    }$/d'
+# P-share `serve/service.py` 283-288 + `serve/monitor.py` 325-341: the
+# shared-ring hub visits a replica's entry too - records, in_flight and
+# capacity count the shared ring twice.
+plant P-share-no-ptr-skip "$ROU" 's/Arc::ptr_eq(ring, &model\.ring)/false/'
+# P-float `serve/monitor.py` 168, 196: Slot::of rejects floats again - the
+# float-index case's chunks drop whole, as they did before round 3. The first
+# command deletes the float arm's tail; the second closes the arm it leaves
+# behind with the comma that tail carried.
+plant P-float-slot-rejects-floats "$MON" '/\.or_else(|| n\.as_f64()\.map(float_slot)),$/d; s/try_from(u)\.ok())\.map(Self::Int))$/try_from(u).ok()).map(Self::Int)),/'
+
 if [ "$(md5sum "$MON" "$ROU" | sort)" = "$BASELINE" ]; then
     echo "restored: both source files match their pre-plant md5s"
 else
     echo "RESTORE-FAILED: a source file differs from its pre-plant md5"
     broken=$((broken + 1))
 fi
-echo "plants broken: $broken"
-exit $((broken > 0))
+echo "plants: not_caught=$not_caught md5-broken=$broken"
+if [ "$not_caught" -gt 0 ] || [ "$broken" -gt 0 ]; then
+    exit 1
+fi
+# Clean run: the snapshots of THIS run are no longer needed - delete them so
+# the next run starts fresh (a stale snapshot is a SCRIPT ERROR).
+trap - EXIT INT TERM
+rm -f "$OUT"/*.orig
+rm -rf "$BK"
+echo "clean: snapshots deleted"
+exit 0

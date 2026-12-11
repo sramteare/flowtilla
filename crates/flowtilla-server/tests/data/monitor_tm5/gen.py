@@ -640,11 +640,114 @@ def case_big_int_input():
         "reason": "serde_json (no `arbitrary_precision` feature) parses 2**70 as the "
                   "f64 1.1805916207174113e30, so `input` carries that float's repr "
                   "instead of Python's exact 22 digits",
-        "keys": ["detail"],
+        # The exact field: every other field of the case is still compared.
+        "keys": ["detail.input"],
     }
     run.begin(0, "g00000000001", "/v1/chat/completions", {"model": "m", "n": 2 ** 70},
               16000.0, 1000.0)
     run.snapshot(0, "g00000000001", "detail")
+    return run
+
+
+# --------------------------------------------------------------------------- 17
+def case_float_slot_index():
+    """Python uses the slot as a dict key as it is given
+    (`serve/monitor.py` 168 `record["_slots"].get(slot)`, the index taken
+    verbatim at 196/207/210 and `output_index` at 221/223/226): 1.0 == 1 and
+    hashes to the slot 1 opened, a non-integral float is its own slot, and a
+    float index never drops the chunk's rest (text, usage)."""
+    run = Run("17-float-slot-index", ["model-a"])
+    run.begin(0, "fl0000000001", "/v1/chat/completions", {"model": "m", "stream": True},
+              17000.0, 100.0)
+    # index 1.0 opens slot 1 with content and a call in the same chunk.
+    run.eat(0, "fl0000000001", "openai",
+            oc({"content": "Hel", "tool_calls": [tool_call(1.0, "call_f", "fetch", '{"q')]}), 100.125)
+    # the integer index 1 folds into the slot 1.0 opened.
+    run.eat(0, "fl0000000001", "openai", oc({"tool_calls": [tool_call(1, None, None, ': 1}')]}), 100.25)
+    # a non-integral float is its own slot: a second call beside the first.
+    run.eat(0, "fl0000000001", "openai", oc({"tool_calls": [tool_call(1.5, "call_h", "half", "{}")]}), 100.375)
+    # a float index chunk still carries its usage through.
+    run.eat(0, "fl0000000001", "openai",
+            oc({"tool_calls": [tool_call(2.0, None, None, "!")]}, usage={"prompt_tokens": 2}), 100.5)
+    run.snapshot(0, "fl0000000001", "detail")
+    # anthropic: the content_block_start index 1.0 and the input_json_delta
+    # indexes 1.0 and 1 are one slot.
+    run.begin(0, "fl0000000002", "/v1/messages", {"model": "m", "stream": True}, 17010.0, 110.0)
+    run.eat(0, "fl0000000002", "anthropic",
+            ac("content_block_start", {"index": 1.0, "content_block": {"type": "tool_use", "id": "tu_f", "name": "lookup"}}),
+            110.125)
+    run.eat(0, "fl0000000002", "anthropic",
+            ac("content_block_delta", {"index": 1.0, "delta": {"type": "input_json_delta", "partial_json": '{"a"'}}),
+            110.25)
+    run.eat(0, "fl0000000002", "anthropic",
+            ac("content_block_delta", {"index": 1, "delta": {"type": "input_json_delta", "partial_json": ': 1}'}}),
+            110.375)
+    run.snapshot(0, "fl0000000002", "anthropic_detail")
+    # responses: output_index 2.0, 2.0, 2 and 2.0 are one slot; the done
+    # event's whole arguments replace the folded ones.
+    run.begin(0, "fl0000000003", "/v1/responses", {"model": "r", "stream": True}, 17020.0, 120.0)
+    run.eat(0, "fl0000000003", "responses",
+            {"type": "response.output_item.added", "output_index": 2.0,
+             "item": {"type": "function_call", "id": "ite_f", "call_id": "call_f", "name": "tool_f"}}, 120.125)
+    run.eat(0, "fl0000000003", "responses",
+            {"type": "response.function_call_arguments.delta", "output_index": 2.0, "delta": '{"a"'}, 120.25)
+    run.eat(0, "fl0000000003", "responses",
+            {"type": "response.function_call_arguments.delta", "output_index": 2, "delta": ': 1}'}, 120.375)
+    run.eat(0, "fl0000000003", "responses",
+            {"type": "response.output_item.done", "output_index": 2.0,
+             "item": {"type": "function_call", "id": "ite_f", "call_id": "call_f", "name": "tool_f",
+                      "arguments": '{"a": 1}'}}, 120.5)
+    run.snapshot(0, "fl0000000003", "responses_detail")
+    return run
+
+
+# --------------------------------------------------------------------------- 18
+def case_usage_timings_verbatim():
+    """A streamed `usage`/`timings` that is not an object is copied verbatim
+    when truthy (`serve/monitor.py` 193 takes the value as given, 241-244:
+    `if usage: record["usage"] = usage` - no isinstance), while a reply's is
+    copied only when it is a dict (275-278)."""
+    run = Run("18-usage-timings-verbatim", ["model-a"])
+    run.begin(0, "v00000000001", "/v1/chat/completions", {"model": "m", "stream": True},
+              18000.0, 200.0)
+    run.eat(0, "v00000000001", "openai", oc({"content": "hi"}, usage="fast", timings=[1, 2]), 200.125)
+    run.snapshot(0, "v00000000001", "after_stream")
+    # a reply whose usage/timings are not dicts: not copied, the streamed
+    # values survive.
+    run.reply(0, "v00000000001", 200, {"ok": True, "usage": "reply-fast", "timings": 7})
+    run.snapshot(0, "v00000000001", "after_reply")
+    # a reply whose usage/timings are dicts: copied.
+    run.reply(0, "v00000000001", 200, {"ok": True, "usage": {"total_tokens": 3},
+                                       "timings": {"generated": 2, "decode_ms": 25.0}})
+    run.snapshot(0, "v00000000001", "after_dict_reply")
+    run.finish(0, "v00000000001", 18001.0, 201.0, {"generated": 9, "decode_ms": 90.0})
+    run.snapshot(0, "v00000000001", "done")
+    return run
+
+
+# --------------------------------------------------------------------------- 19
+def case_predicted_per_second_edges():
+    """`detail` adds `predicted_per_second` only when `timings` lacks it and
+    both figures are numbers with a truthy `decode_ms`
+    (`serve/monitor.py` 305-308, `and decode_ms:`): a zero rate is a recorded
+    0.0, a zero `decode_ms` records nothing, and a rate already there is kept."""
+    run = Run("19-predicted-per-second-edges", ["model-a"])
+    run.begin(0, "p00000000001", "/v1/chat/completions", {"model": "m"}, 19000.0, 300.0)
+    run.finish(0, "p00000000001", 19001.0, 301.0, {"generated": 0, "decode_ms": 500.0})
+    run.snapshot(0, "p00000000001", "zero_rate")
+    run.begin(0, "p00000000002", "/v1/chat/completions", {"model": "m"}, 19010.0, 310.0)
+    run.finish(0, "p00000000002", 19011.0, 311.0, {"generated": 5, "decode_ms": 0})
+    run.snapshot(0, "p00000000002", "zero_decode_ms")
+    run.begin(0, "p00000000003", "/v1/chat/completions", {"model": "m", "stream": True}, 19020.0, 320.0)
+    run.eat(0, "p00000000003", "openai", oc({"content": "x"}, timings={"generated": 0, "decode_ms": 250.0}), 320.125)
+    run.finish(0, "p00000000003", 19021.0, 321.0, None)
+    run.snapshot(0, "p00000000003", "streamed_zero_rate")
+    run.begin(0, "p00000000004", "/v1/chat/completions", {"model": "m", "stream": True}, 19030.0, 330.0)
+    run.eat(0, "p00000000004", "openai",
+            oc({"content": "x"}, timings={"generated": 4, "decode_ms": 100.0, "predicted_per_second": 9.9}),
+            330.125)
+    run.finish(0, "p00000000004", 19031.0, 331.0, {"generated": 100, "decode_ms": 10.0})
+    run.snapshot(0, "p00000000004", "rate_kept")
     return run
 
 
@@ -654,7 +757,8 @@ def main():
                   case_json_reply_tools, case_error_reply, case_char_limits, case_tools_params,
                   case_tool_calls_cap, case_ring_cap, case_clear_in_flight, case_gather_two,
                   case_ops_on_unknown, case_finish_then_ops, case_reply_truncation_clears,
-                  case_float_reprs_and_timings, case_big_int_input):
+                  case_float_reprs_and_timings, case_big_int_input, case_float_slot_index,
+                  case_usage_timings_verbatim, case_predicted_per_second_edges):
         run = maker()
         path = run.emit()
         print("%s: %d ops, %d results -> %s" % (run.name, len(run.ops), len(run.results), path))

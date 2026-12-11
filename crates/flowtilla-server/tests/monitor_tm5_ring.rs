@@ -22,7 +22,7 @@ use monitor_tm5_harness::{check_case, load_cases, replay, rust_differs};
 
 /// The fewest golden cases the replay must see: a case file that goes missing or
 /// is renamed would otherwise shrink the loop and still pass.
-const MIN_CASES: usize = 16;
+const MIN_CASES: usize = 19;
 
 /// Python: `serve/monitor.py` 83-322 - every recorded case replayed through
 /// the Rust ring must answer the Python's own results, as values and as the
@@ -50,8 +50,16 @@ fn monitor_tm5_golden_replay_matches_python() {
                     "{name} is marked rust_differs ({reason}) but the replay matches it"
                 );
                 for diff in &diffs {
+                    // The marker's keys name result paths EXACTLY (case 16's is
+                    // `detail.input`): a diff at any other field of the case -
+                    // `detail.usage`, a sibling result, a length or a missing
+                    // result - is outside the marker and fails here, so every
+                    // other field stays compared.
+                    let path = diff_path(name, diff);
                     assert!(
-                        keys.iter().any(|key| diff.contains(key.as_str())),
+                        path.is_some_and(|path| keys.iter().any(|key| path == key.as_str()
+                            || path.starts_with(&format!("{key}."))
+                            || path.starts_with(&format!("{key}[")))),
                         "{name}: {diff} is outside the keys {keys:?} its marker documents ({reason})"
                     );
                 }
@@ -64,6 +72,15 @@ fn monitor_tm5_golden_replay_matches_python() {
         problems.len(),
         problems.join("\n")
     );
+}
+
+/// The result path a diff names: `check_case` writes `{name}/{path}: ...` (the
+/// `{name}: N results` count diff names no path), so the marker's keys - exact
+/// paths - match against this and nothing else.
+fn diff_path<'a>(name: &str, diff: &'a str) -> Option<&'a str> {
+    let rest = diff.strip_prefix(name)?.strip_prefix('/')?;
+    let (path, _) = rest.split_once(": ")?;
+    Some(path)
 }
 
 /// Python: `serve/monitor.py` 15, 92-115 - a 105th record pushes out the

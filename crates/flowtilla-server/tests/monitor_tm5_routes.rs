@@ -2,8 +2,11 @@
 //! ring, mounted on a test router through the small `MonitorHub` trait.
 //!
 //! Python: `serve/handler.py` 505-513 (the `GET /api/monitor` answer, with
-//! `serve/monitor.py` 329-341 behind it) and 629-633 (the `POST
-//! /api/monitor/clear` answer); auth is the app's gate, not these routes.
+//! `serve/monitor.py` 329-341 behind it) and 620-632 (the `POST
+//! /api/monitor/clear` gates and answer). The routes run the gates
+//! themselves, as `routes/control.rs` does: `_authorized` (453-461) on both,
+//! then - on the clear - the `OWN_PAGE_ROUTES` own-page check (71-72,
+//! 1016-1031) and `_control_body` (982-1014).
 
 #![allow(
     clippy::doc_markdown,
@@ -12,16 +15,19 @@
     clippy::unwrap_used
 )]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{Method, StatusCode};
+use axum::http::{header, Method, StatusCode};
 use axum::Router;
-use flowtilla_server::routes::monitor::{router, MonitorHub};
-use flowtilla_server::telemetry::monitor::{self, Model, MonitorConfig, MonitorRing, Stamp};
+use flowtilla_router::api::{Config, Hooks, Setup};
+use flowtilla_server::routes::monitor::{router, MonitorHub, MonitorState, SharedModel, SharedRingsHub};
+use flowtilla_server::routes::ServerConfig;
+use flowtilla_server::telemetry::monitor::{self, Model, MonitorConfig, MonitorRing, Stamp, RECORDS};
+use futures_util::stream;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -159,18 +165,69 @@ fn seed_into(rings: &mut [MonitorRing]) {
     );
 }
 
-fn app(hub: Arc<TestHub>) -> Router {
-    router(hub)
+fn app(state: MonitorState) -> Router {
+    router(state)
+}
+
+/// The state the routes carry: a spawned router handle - the gates read the
+/// config only, the handle rides along as `Shared` needs it - and the hub.
+/// `key` is the server's API key: empty is the Python's keyless server.
+fn state(hub: Arc<TestHub>, key: &str) -> MonitorState {
+    let setup = Setup::new(Config::default());
+    let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+    let cfg = ServerConfig {
+        api_key: key.to_string(),
+        ..ServerConfig::default()
+    };
+    MonitorState::new(handle, cfg, hub)
+}
+
+/// The router over one hub on a keyless server.
+fn open(hub: Arc<TestHub>) -> Router {
+    app(state(hub, ""))
 }
 
 async fn call(app: &Router, method: Method, uri: &str) -> (StatusCode, String) {
-    let request = Request::builder().method(method).uri(uri).body(Body::empty()).unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
+    let (status, body, _) = call_with(app, method, uri, &[], Body::empty()).await;
+    (status, body)
+}
+
+/// One request through the router with the given headers and body; the
+/// answer's status, text and headers.
+async fn call_with(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Body,
+) -> (StatusCode, String, axum::http::HeaderMap) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let response = app.clone().oneshot(builder.body(body).unwrap()).await.unwrap();
     let status = response.status();
+    let headers = response.headers().clone();
     let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
         .await
         .unwrap();
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
+    (status, String::from_utf8(bytes.to_vec()).unwrap(), headers)
+}
+
+/// A body that stops arriving after 10 bytes, announced as 100: the
+/// connection ending mid-body is what the server hands the route as a stream
+/// error, and what `_control_body`'s short read is
+/// (`complete = len(self.rfile.read(length)) == length`,
+/// `serve/handler.py` 999, 1010-1013).
+fn short_body() -> Body {
+    let parts: Vec<Result<axum::body::Bytes, std::io::Error>> = vec![
+        Ok(axum::body::Bytes::from_static(b"0123456789")),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "the connection ended before the announced bytes arrived",
+        )),
+    ];
+    Body::from_stream(stream::iter(parts))
 }
 
 fn summary(id: &str, model: &str, started_at: f64, finished_at: Option<f64>, state: &str) -> Value {
@@ -204,7 +261,8 @@ fn summary(id: &str, model: &str, started_at: f64, finished_at: Option<f64>, sta
 async fn monitor_tm5_list_returns_gather_over_every_model() {
     let hub = TestHub::new(MonitorConfig::default(), vec![1, 2]);
     seed(&hub);
-    let (status, body) = call(&app(hub.clone()), Method::GET, "/api/monitor").await;
+    let rt = open(hub.clone());
+    let (status, body) = call(&rt, Method::GET, "/api/monitor").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let got: Value = serde_json::from_str(&body).expect("JSON");
     assert_eq!(
@@ -258,7 +316,8 @@ async fn monitor_tm5_list_returns_gather_over_every_model() {
 async fn monitor_tm5_by_id_returns_the_detail() {
     let hub = TestHub::new(MonitorConfig::default(), vec![1, 2]);
     seed(&hub);
-    let (status, body) = call(&app(hub.clone()), Method::GET, "/api/monitor?id=a00000000001").await;
+    let rt = open(hub.clone());
+    let (status, body) = call(&rt, Method::GET, "/api/monitor?id=a00000000001").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let got: Value = serde_json::from_str(&body).expect("JSON");
     assert_eq!(got["id"], "a00000000001");
@@ -269,7 +328,7 @@ async fn monitor_tm5_by_id_returns_the_detail() {
     assert!(got["response"].as_str().expect("response").contains("ok"));
     assert_eq!(got["wallclock_s"], 0.5);
 
-    let (status, body) = call(&app(hub.clone()), Method::GET, "/api/monitor?id=b00000000001").await;
+    let (status, body) = call(&rt, Method::GET, "/api/monitor?id=b00000000001").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(serde_json::from_str::<Value>(&body).expect("JSON")["model"], "model-b");
 }
@@ -280,7 +339,8 @@ async fn monitor_tm5_by_id_returns_the_detail() {
 async fn monitor_tm5_by_id_unknown_answers_404() {
     let hub = TestHub::new(MonitorConfig::default(), vec![0, 0]);
     seed(&hub);
-    let (status, body) = call(&app(hub.clone()), Method::GET, "/api/monitor?id=ghost0000000").await;
+    let rt = open(hub.clone());
+    let (status, body) = call(&rt, Method::GET, "/api/monitor?id=ghost0000000").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body, "{\"error\": {\"message\": \"request not found\"}}");
     let got: HashMap<String, Value> = serde_json::from_str(&body).expect("JSON");
@@ -297,25 +357,21 @@ async fn monitor_tm5_by_id_unknown_answers_404() {
 async fn monitor_tm5_blank_id_is_no_id_and_first_value_wins() {
     let hub = TestHub::new(MonitorConfig::default(), vec![1, 2]);
     seed(&hub);
-    let (status, body) = call(&app(hub.clone()), Method::GET, "/api/monitor?id=").await;
+    let rt = open(hub.clone());
+    let (status, body) = call(&rt, Method::GET, "/api/monitor?id=").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let got: Value = serde_json::from_str(&body).expect("JSON");
     assert!(got["requests"].is_array(), "{body}");
     assert_eq!(got["capacity"], 200);
 
-    let (status, body) = call(
-        &app(hub.clone()),
-        Method::GET,
-        "/api/monitor?id=a00000000001&id=ghost0000000",
-    )
-    .await;
+    let (status, body) = call(&rt, Method::GET, "/api/monitor?id=a00000000001&id=ghost0000000").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         serde_json::from_str::<Value>(&body).expect("JSON")["id"],
         "a00000000001"
     );
 
-    let (status, body) = call(&app(hub.clone()), Method::GET, "/api/monitor?id=&id=ghost0000000").await;
+    let (status, body) = call(&rt, Method::GET, "/api/monitor?id=&id=ghost0000000").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(
         serde_json::from_str::<Value>(&body).expect("JSON"),
@@ -323,18 +379,21 @@ async fn monitor_tm5_blank_id_is_no_id_and_first_value_wins() {
     );
 }
 
-/// Python: `serve/handler.py` 629-633 with `serve/monitor.py` 117-125, 325-327 -
-/// clear answers 200 `{"remaining": n}` (the in-flight ones) and they are all
-/// the list still holds.
+/// Python: `serve/handler.py` 631-632 with `serve/monitor.py` 117-125,
+/// 325-327 - a good request (the own-page gate's JSON content type, a body
+/// under the control cap) answers 200 `{"remaining": n}` (the in-flight ones)
+/// and they are all the list still holds.
 #[tokio::test]
 async fn monitor_tm5_clear_answers_remaining_and_keeps_in_flight() {
     let hub = TestHub::new(MonitorConfig::default(), vec![1, 0]);
     seed(&hub);
-    let (status, body) = call(&app(hub.clone()), Method::POST, "/api/monitor/clear").await;
+    let rt = open(hub.clone());
+    let json_ct = [("content-type", "application/json")];
+    let (status, body, _) = call_with(&rt, Method::POST, "/api/monitor/clear", &json_ct, Body::empty()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "{\"remaining\": 1}");
 
-    let (status, body) = call(&app(hub.clone()), Method::GET, "/api/monitor").await;
+    let (status, body) = call(&rt, Method::GET, "/api/monitor").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let got: Value = serde_json::from_str(&body).expect("JSON");
     let ids: Vec<&str> = got["requests"]
@@ -347,7 +406,7 @@ async fn monitor_tm5_clear_answers_remaining_and_keeps_in_flight() {
     assert_eq!(got["capacity"], 200);
     assert_eq!(got["in_flight"], 1);
 
-    let (status, body) = call(&app(hub.clone()), Method::POST, "/api/monitor/clear").await;
+    let (status, body, _) = call_with(&rt, Method::POST, "/api/monitor/clear", &json_ct, Body::empty()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "{\"remaining\": 1}");
 }
@@ -359,14 +418,22 @@ async fn monitor_tm5_clear_answers_remaining_and_keeps_in_flight() {
 async fn monitor_tm5_disabled_records_nothing_and_the_routes_stay_alive() {
     let hub = TestHub::new(MonitorConfig { enabled: false }, vec![0, 0]);
     hub.ask(Cmd::SeedDisabled);
-    let (status, body) = call(&app(Arc::clone(&hub)), Method::GET, "/api/monitor").await;
+    let rt = open(hub.clone());
+    let (status, body) = call(&rt, Method::GET, "/api/monitor").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "{\"requests\": [], \"in_flight\": 0, \"capacity\": 200}");
 
-    let (status, body) = call(&app(hub.clone()), Method::GET, "/api/monitor?id=d00000000001").await;
+    let (status, body) = call(&rt, Method::GET, "/api/monitor?id=d00000000001").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
-    let (status, body) = call(&app(hub.clone()), Method::POST, "/api/monitor/clear").await;
+    let (status, body, _) = call_with(
+        &rt,
+        Method::POST,
+        "/api/monitor/clear",
+        &[("content-type", "application/json")],
+        Body::empty(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "{\"remaining\": 0}");
 }
@@ -391,4 +458,239 @@ fn seed_disabled_into(rings: &mut [MonitorRing]) {
         },
         None,
     );
+}
+
+/// Python: `serve/handler.py` 505-507 - on a keyed server the `GET` asks the
+/// key first (`_authorized`, 453-461): no key or a wrong one is the 401 with
+/// the `authentication_error` body, and the right key answers the gather. The
+/// Python's second 401 write at 506-507 is its double-response bug (the first
+/// `_authorized` already answered) and is not reproduced.
+#[tokio::test]
+async fn monitor_tm5_keyed_get_asks_the_key_first() {
+    let hub = TestHub::new(MonitorConfig::default(), vec![1, 0]);
+    seed(&hub);
+    let keyed = app(state(hub.clone(), "test-key"));
+    let unkeyed = app(state(hub, ""));
+
+    let (status, body) = call(&keyed, Method::GET, "/api/monitor").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(
+        body,
+        "{\"error\": {\"type\": \"authentication_error\", \"message\": \"missing or wrong API key\"}}"
+    );
+
+    let (status, body, _) = call_with(
+        &keyed,
+        Method::GET,
+        "/api/monitor",
+        &[("authorization", "Bearer wrong-key")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    let (status, body, _) = call_with(
+        &keyed,
+        Method::GET,
+        "/api/monitor",
+        &[("x-api-key", "test-key")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let got: Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(got["requests"].as_array().expect("requests").len(), 3);
+
+    // The keyless server never asks: the same request answers the gather.
+    let (status, body) = call(&unkeyed, Method::GET, "/api/monitor").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Python: `serve/handler.py` 620-630 - the clear POST runs the gates in the
+/// `do_POST` order: `_authorized` (620-621), the own-page check of the
+/// `OWN_PAGE_ROUTES` entry (71-72, 1016-1031: JSON content type, then the
+/// Origin), then `_control_body` (982-1014): a bad or over-64-KiB
+/// `Content-Length` is the 400/413 before a byte is read, and a body that
+/// stops arriving is the 400. A good request answers 200.
+#[tokio::test]
+async fn monitor_tm5_clear_runs_the_gates_in_the_python_order() {
+    let hub = TestHub::new(MonitorConfig::default(), vec![1, 0]);
+    seed(&hub);
+    let plain = open(hub.clone());
+    let keyed = app(state(hub, "test-key"));
+
+    // A non-JSON POST is the own-page 415, before any body is read.
+    let (status, body, _) = call_with(
+        &plain,
+        Method::POST,
+        "/api/monitor/clear",
+        &[("content-type", "text/plain")],
+        Body::from("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{body}");
+    assert_eq!(body, "{\"error\": {\"message\": \"send application/json\"}}");
+
+    // A foreign Origin with the JSON type is the own-page 403 with the
+    // route's own sentence (handler.py 72).
+    let (status, body, _) = call_with(
+        &plain,
+        Method::POST,
+        "/api/monitor/clear",
+        &[("content-type", "application/json"), ("origin", "http://evil.example")],
+        Body::from("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body,
+        "{\"error\": {\"message\": \"the request monitor can be cleared only from the server's own page\"}}"
+    );
+
+    // The own-page gate's JSON type passes; a `Content-Length` over the
+    // 64 KiB control cap is the 413 before a byte is read (handler.py 993).
+    let (status, body, _) = call_with(
+        &plain,
+        Method::POST,
+        "/api/monitor/clear",
+        &[("content-type", "application/json"), ("content-length", "70000")],
+        Body::from("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_eq!(
+        body,
+        "{\"error\": {\"message\": \"control request body is limited to 64 KiB\"}}"
+    );
+
+    // A body that stops arriving is the 400 (handler.py 1010-1013).
+    let (status, body, _) = call_with(
+        &plain,
+        Method::POST,
+        "/api/monitor/clear",
+        &[("content-type", "application/json"), ("content-length", "100")],
+        short_body(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body, "{\"error\": {\"message\": \"incomplete control request body\"}}");
+
+    // On a keyed server the key gate runs first: no key is the 401 even with
+    // the JSON type and a good body (handler.py 620-621 before 626-628).
+    let (status, body, _) = call_with(
+        &keyed,
+        Method::POST,
+        "/api/monitor/clear",
+        &[("content-type", "application/json")],
+        Body::from("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(
+        body,
+        "{\"error\": {\"type\": \"authentication_error\", \"message\": \"missing or wrong API key\"}}"
+    );
+
+    // The good request on the keyless server: 200 with the remaining count.
+    let (status, body, _) = call_with(
+        &plain,
+        Method::POST,
+        "/api/monitor/clear",
+        &[("content-type", "application/json")],
+        Body::from("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "{\"remaining\": 1}");
+}
+
+/// Python: `serve/handler.py` 434-444 `_json` - every answer of these routes
+/// is `json.dumps(obj, ensure_ascii=False)` under
+/// `Content-Type: application/json`, the GET's list and the clear's answer
+/// alike.
+#[tokio::test]
+async fn monitor_tm5_both_routes_answer_json() {
+    let hub = TestHub::new(MonitorConfig::default(), vec![1, 0]);
+    seed(&hub);
+    let rt = open(hub.clone());
+
+    let (status, _, headers) = call_with(&rt, Method::GET, "/api/monitor", &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+
+    let (status, _, headers) = call_with(
+        &rt,
+        Method::POST,
+        "/api/monitor/clear",
+        &[("content-type", "application/json")],
+        Body::from("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+}
+
+/// Python: a replica shares its primary's monitor
+/// (`serve/service.py` 283-288 `self.monitor = primary.monitor`), so the
+/// gather over the models (`serve/monitor.py` 312-322, 330-341) must visit
+/// each shared ring once: the records list once, and `in_flight` and
+/// `capacity` (`RECORDS` x distinct rings) count once.
+#[tokio::test]
+async fn monitor_tm5_shared_rings_are_visited_once() {
+    let mut ring = MonitorRing::new(json!("model-a"), MonitorConfig::default());
+    ring.begin(
+        "s00000000001",
+        "/v1/chat/completions",
+        &json!({"model": "model-a"}),
+        Stamp {
+            unix: 1000.25,
+            counter: 10.0,
+        },
+    );
+    ring.reply("s00000000001", 200, &json!({"ok": true}));
+    ring.finish(
+        "s00000000001",
+        Stamp {
+            unix: 1000.5,
+            counter: 10.5,
+        },
+        None,
+    );
+    ring.begin(
+        "s00000000002",
+        "/v1/chat/completions",
+        &json!({"model": "model-a"}),
+        Stamp {
+            unix: 1001.25,
+            counter: 11.0,
+        },
+    );
+    let shared = Arc::new(ring);
+    // Two models whose second is a replica sharing the first's ring.
+    let hub = SharedRingsHub::new(vec![
+        SharedModel {
+            ring: Arc::clone(&shared),
+            in_flight: 1,
+        },
+        SharedModel {
+            ring: Arc::clone(&shared),
+            in_flight: 2,
+        },
+    ]);
+
+    let got = hub.gather(None).expect("gather");
+    let requests = got["requests"].as_array().expect("requests");
+    let ids: Vec<&str> = requests.iter().map(|r| r["id"].as_str().expect("id")).collect();
+    assert_eq!(ids, ["s00000000002", "s00000000001"], "each record listed once");
+    assert_eq!(
+        got["in_flight"], 1,
+        "the first entry naming the ring supplies its live_reqs"
+    );
+    assert_eq!(got["capacity"], RECORDS, "RECORDS x one distinct ring");
 }

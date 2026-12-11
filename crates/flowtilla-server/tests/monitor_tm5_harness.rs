@@ -234,6 +234,11 @@ pub fn check_case<S: std::hash::BuildHasher>(name: &str, case: &Value, got: &Has
             let mut diffs = Vec::new();
             first_diff(have, want, key, &mut diffs);
             problems.extend(diffs.into_iter().map(|d| format!("{name}/{d}")));
+            // The dumps text of a differing value is implied by the leaf diffs
+            // above (`json.dumps` is injective on values), so it is not reported
+            // a second time: a `rust_differs` marker names the differing field
+            // exactly, and a second diff at the result's own key would sit
+            // outside it and fail the marker's own check.
         }
         // Every recorded result has a `results_text` entry (the generator writes
         // one per `_record`): a missing one means the golden cannot be checked
@@ -242,7 +247,9 @@ pub fn check_case<S: std::hash::BuildHasher>(name: &str, case: &Value, got: &Has
             problems.push(format!("{name}/{key}: the golden records no dumps text"));
             continue;
         };
-        if py_dumps(have, None) != text {
+        // With the values equal, a text that differs is `py_dumps`' own
+        // unfaithfulness - the one signal this check adds.
+        if have == want && py_dumps(have, None) != text {
             problems.push(format!("{name}/{key}: dumps text differs from json.dumps"));
         }
     }
