@@ -27,16 +27,21 @@ use flowtilla_router::api::{Config, Hooks, Setup};
 use flowtilla_server::routes::monitor::{router, MonitorHub, MonitorState, SharedModel, SharedRingsHub};
 use flowtilla_server::routes::ServerConfig;
 use flowtilla_server::telemetry::monitor::{self, Model, MonitorConfig, MonitorRing, Stamp, RECORDS};
+use futures_util::future::BoxFuture;
 use futures_util::stream;
 use serde_json::{json, Value};
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 
-/// One command to the hub's owner thread.
+/// One command to the hub's owner thread. The seeding commands answer on the
+/// std channel of the test body; the commands of the [`MonitorHub`] trait -
+/// what an async handler sends - answer over a tokio oneshot the handler
+/// awaits.
 enum Cmd {
     Seed(Sender<()>),
     SeedDisabled(Sender<()>),
-    Gather(Option<String>, Sender<Option<Value>>),
-    Clear(Sender<Value>),
+    Gather(Option<String>, oneshot::Sender<Option<Value>>),
+    Clear(oneshot::Sender<Value>),
     Quit,
 }
 
@@ -88,11 +93,22 @@ impl TestHub {
     }
 
     /// Send one command that answers on `reply` and wait for that answer -
-    /// which also serialises the command before any later request.
+    /// which also serialises the command before any later request. Only the
+    /// seeding commands use it; the handler's commands go through
+    /// [`TestHub::ask_async`].
     fn ask<T>(&self, make: impl FnOnce(Sender<T>) -> Cmd) -> T {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx.send(make(reply_tx)).expect("owner thread alive");
         reply_rx.recv().expect("owner answer")
+    }
+
+    /// Send one command that answers on a tokio oneshot and await that
+    /// answer: what a real hub does over its channel, so the handler awaits
+    /// the hub without holding a worker.
+    async fn ask_async<T: Send + 'static>(&self, make: impl FnOnce(oneshot::Sender<T>) -> Cmd) -> T {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx.send(make(reply_tx)).expect("owner thread alive");
+        reply_rx.await.expect("owner answer")
     }
 }
 
@@ -103,12 +119,12 @@ impl Drop for TestHub {
 }
 
 impl MonitorHub for TestHub {
-    fn gather(&self, request_id: Option<&str>) -> Option<Value> {
-        self.ask(|reply| Cmd::Gather(request_id.map(str::to_owned), reply))
+    fn gather(&self, request_id: Option<String>) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(self.ask_async(move |reply| Cmd::Gather(request_id, reply)))
     }
 
-    fn clear(&self) -> Value {
-        self.ask(Cmd::Clear)
+    fn clear(&self) -> BoxFuture<'_, Value> {
+        Box::pin(self.ask_async(Cmd::Clear))
     }
 }
 
@@ -693,4 +709,67 @@ async fn monitor_tm5_shared_rings_are_visited_once() {
         "the first entry naming the ring supplies its live_reqs"
     );
     assert_eq!(got["capacity"], RECORDS, "RECORDS x one distinct ring");
+}
+
+/// A hub whose `?id=slow` answer takes 500 ms to come back, over a tokio
+/// oneshot a separate OS thread fills in - the shape of a real hub answering
+/// over its channel (std locks are banned, so the rings live behind an
+/// actor). The other ids and the list answer at once.
+struct SlowHub;
+
+impl MonitorHub for SlowHub {
+    fn gather(&self, request_id: Option<String>) -> BoxFuture<'_, Option<Value>> {
+        match request_id.as_deref() {
+            Some("slow") => {
+                let (reply_tx, reply_rx) = oneshot::channel();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let _ = reply_tx.send(json!({"id": "slow", "state": "completed"}));
+                });
+                Box::pin(async move { reply_rx.await.ok() })
+            }
+            Some(id) => Box::pin(futures_util::future::ready(Some(json!({"id": id})))),
+            None => Box::pin(futures_util::future::ready(Some(json!(
+                {"requests": [], "in_flight": 0, "capacity": 0}
+            )))),
+        }
+    }
+
+    fn clear(&self) -> BoxFuture<'_, Value> {
+        Box::pin(futures_util::future::ready(json!({"remaining": 0})))
+    }
+}
+
+/// Integrator review round 5: the hub answers asynchronously, so a request
+/// that waits for a slow hub answer must not stall another request on the
+/// same runtime: while request A is still with the hub, request B completes
+/// (in well under the hub's 500 ms), and A afterwards answers 200.
+#[tokio::test(flavor = "current_thread")]
+async fn a_slow_hub_does_not_stall_another_request() {
+    let setup = Setup::new(Config::default());
+    let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+    let app = app(MonitorState::new(handle, ServerConfig::default(), Arc::new(SlowHub)));
+
+    let slow_app = app.clone();
+    let slow = tokio::spawn(async move { call(&slow_app, Method::GET, "/api/monitor?id=slow").await });
+    // Hand the runtime over once so A reaches the hub.
+    tokio::task::yield_now().await;
+
+    let started = std::time::Instant::now();
+    let (status, body) = call(&app, Method::GET, "/api/monitor").await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(250),
+        "the second request waited {elapsed:?} behind the hub's slow answer"
+    );
+    assert!(
+        !slow.is_finished(),
+        "the slow request had already finished when the second one started: \
+         the handler blocked the worker inside the hub"
+    );
+
+    let (status, body) = slow.await.expect("slow request joined");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).expect("JSON")["id"], "slow");
 }

@@ -4,7 +4,8 @@
 #
 # Plain cargo: this script names no runner, no guard and no memory cap - the
 # caller wraps the whole script in one. Scratch copies and the per-plant test
-# output live under target/plants/, the build's own directory.
+# output live under target/plants/tm5/, this script's own folder inside the
+# build's own directory (every plant script keeps its own).
 #
 # Judging (integrator rule, 2026-12-11, judge() below): a build error, a run
 # with no tests, a nonzero exit with no named FAIL line, or an anchor that
@@ -15,7 +16,7 @@ set -u
 cd "$(git rev-parse --show-toplevel)"
 MON=crates/flowtilla-server/src/telemetry/monitor.rs
 ROU=crates/flowtilla-server/src/routes/monitor.rs
-OUT=target/plants
+OUT=target/plants/tm5
 mkdir -p "$OUT"
 BASELINE=$(md5sum "$MON" "$ROU" | sort)
 
@@ -181,6 +182,15 @@ plant P-share-no-ptr-skip "$ROU" 's/Arc::ptr_eq(ring, &model\.ring)/false/'
 # command deletes the float arm's tail; the second closes the arm it leaves
 # behind with the comma that tail carried.
 plant P-float-slot-rejects-floats "$MON" '/\.or_else(|| n\.as_f64()\.map(float_slot)),$/d; s/try_from(u)\.ok())\.map(Self::Int))$/try_from(u).ok()).map(Self::Int)),/'
+
+# Round 5 plant (the brief names this one):
+
+# P-async `routes/monitor.rs` list_monitor: the awaited boxed future is
+# busy-polled to Ready on the worker instead of being awaited, as a
+# synchronous hub call used to do - the handler holds the worker for the
+# hub's whole 500 ms, so the second request cannot run. (Edition 2021 has no
+# `Future` in the prelude, so the plant calls `poll` through the trait path.)
+plant P-async-blocks-worker "$ROU" 's/match state\.hub\.gather(request_id)\.await {/match { let mut fut = state.hub.gather(request_id); let waker = futures_util::task::noop_waker(); let mut cx = std::task::Context::from_waker(\&waker); loop { if let std::task::Poll::Ready(v) = std::future::Future::poll(fut.as_mut(), \&mut cx) { break v; } std::thread::yield_now(); } } {/'
 
 if [ "$(md5sum "$MON" "$ROU" | sort)" = "$BASELINE" ]; then
     echo "restored: both source files match their pre-plant md5s"

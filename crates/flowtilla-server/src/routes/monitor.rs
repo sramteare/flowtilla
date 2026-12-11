@@ -48,11 +48,15 @@ const CLEAR_WHAT: &str = "the request monitor can be cleared";
 pub trait MonitorHub: Send + Sync {
     /// `serve/monitor.py` 330-341 `gather` over every model: `Some` with the
     /// list or the found detail, `None` when `request_id` is set and no model
-    /// holds the record.
-    fn gather(&self, request_id: Option<&str>) -> Option<Value>;
+    /// holds the record. Answered asynchronously: a hub that stores its rings
+    /// behind an actor answers over a channel, and the handler awaits it
+    /// without holding a worker. The id is owned so the future borrows
+    /// nothing from the request.
+    fn gather(&self, request_id: Option<String>) -> futures_util::future::BoxFuture<'_, Option<Value>>;
 
     /// `serve/monitor.py` 325-327 `clear` over every model: `{"remaining": n}`.
-    fn clear(&self) -> Value;
+    /// Answered asynchronously like [`MonitorHub::gather`].
+    fn clear(&self) -> futures_util::future::BoxFuture<'_, Value>;
 }
 
 /// The state the routes carry: the app's `Shared` - what the gates read
@@ -107,7 +111,7 @@ async fn list_monitor(
         return deny;
     }
     let request_id = query_id(uri.query().unwrap_or(""));
-    match state.hub.gather(request_id.as_deref()) {
+    match state.hub.gather(request_id).await {
         Some(data) => json_response(StatusCode::OK, &py_dumps(&data, None)),
         None => json_response(
             StatusCode::NOT_FOUND,
@@ -189,7 +193,7 @@ async fn clear_monitor(State(state): State<MonitorState>, req: Request) -> Respo
     if let Err(deny) = drain_control_body(req).await {
         return deny;
     }
-    json_response(StatusCode::OK, &py_dumps(&state.hub.clear(), None))
+    json_response(StatusCode::OK, &py_dumps(&state.hub.clear().await, None))
 }
 
 /// One model's monitor as the shared-rings hub holds it: the ring - an `Arc`
