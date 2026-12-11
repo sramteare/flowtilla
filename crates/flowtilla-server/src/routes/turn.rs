@@ -1494,7 +1494,11 @@ impl TurnGuard {
                     end.usage.completion_tokens,
                     end.timings.as_ref().map(|timings| timings.prompt_ms),
                     end.timings.as_ref().map(|timings| timings.generate_ms),
-                    end.usage.completion_tokens,
+                    // Python's `n`: the deltas this route emitted (2224, 2329)
+                    // - fewer than the `Done`'s count once a stop string, hidden
+                    // reasoning or a cut trimmed the reply. The `Done`'s own count
+                    // is `generated` above, the figure `decode_tok_s` divides.
+                    self.delivered,
                 )
             }
             None => figures_without_done(
@@ -4710,6 +4714,41 @@ mod tests {
             summary.reused,
             Some(5),
             "the Done's cached count: the literal the route's rule gives (cached_tokens > 0 -> Some)"
+        );
+    }
+
+    /// Python: the row's `output_tokens` is `n` - the tokens its loop emitted,
+    /// `n += 1` per emitted token (`basalt @ 0db0a4faa serve/service.py` 2224,
+    /// 2329) - while the engine's own count reaches the row as `generated`
+    /// (2330), the figure `decode_tok_s` divides. A stop string, hidden
+    /// reasoning or a cut leaves the emitted count below the engine's.
+    ///
+    /// The property: a streamed reply whose engine emits 2 deltas and answers a
+    /// `Done` with `completion_tokens` 5 stores `output_tokens` 2 - the deltas
+    /// this route emitted - and `generated` `Some(5)` - the `Done`'s count.
+    #[tokio::test]
+    async fn a_done_after_fewer_deltas_than_generated_stores_the_emitted_count() {
+        let usage = Usage {
+            prompt_tokens: 37,
+            completion_tokens: 5,
+            cached_tokens: 0,
+            ..Usage::default()
+        };
+        let (shared, model) = super::writer_tests::done_usage_rig(vec!["a".to_string(), "b".to_string()], usage).await;
+        let handle = shared.handle.clone();
+        let response = sse_response(shared, super::writer_tests::ask(model), Arc::new(RecordFormat::quiet())).await;
+        let _bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("the body reads");
+        let summary = recorded_summary(&handle, model).await;
+        assert_eq!(
+            summary.output_tokens, 2,
+            "Python's n: the deltas this route emitted, not the Done's count of 5"
+        );
+        assert_eq!(
+            summary.generated,
+            Some(5),
+            "the Done's own completion count: the figure decode_tok_s divides"
         );
     }
 
