@@ -12,10 +12,13 @@ It reads the tracked files with `git ls-files -z` (cwd = repo root) and skips
 a file that contains a NUL byte in its first 8 KiB (binary). For every line it
 reports one `path:line: <pattern name>: <the line, stripped, cut to 160>` hit
 for each pattern the line matches. A hit is suppressed only by an ALLOW entry
-below whose path and pattern name match exactly and whose non-empty substring
-is in the line; an ALLOW entry with an empty substring is reported as an
-`empty-allow` hit, one that suppresses nothing as a `stale-allow` hit, and a
-stderr note says how many entries matched.
+below whose path and pattern name match exactly and whose substring is in the
+line; the substring needs at least ALLOW_MIN (8) visible characters, where
+whitespace anywhere in it does not count. An ALLOW entry with an empty or
+whitespace-only substring is reported as an `empty-allow` hit, one with fewer
+visible characters as a `short-allow` hit (it suppresses nothing), one that
+suppresses nothing as a `stale-allow` hit, and a stderr note says how many
+entries matched.
 
 Patterns (module-level PATTERNS, plus the run-time username one):
   tilde-dev    the `dev` or `ws` workspace root under the home dir spelled with
@@ -37,6 +40,9 @@ Patterns (module-level PATTERNS, plus the run-time username one):
                A username that is a generic account name (GENERIC_USERNAMES) or
                shorter than 3 characters is matched only as `~<name>`, with a
                note, because as a word or a path segment it is ordinary text.
+               Limit: a username that is an ordinary word in this file's code
+               (e.g. data, ice, path) must be listed in GENERIC_USERNAMES on
+               that machine, or the gate fails on this file.
   home-path and users-path match anywhere in a line, whatever precedes the
   path (a URL, an API route, a flag): the rule fails closed, and a real false
   positive goes into ALLOW as a reviewed line entry.
@@ -121,8 +127,9 @@ ALLOW_MIN = 8
 
 
 def _allow_ok(sub: str) -> bool:
-    """True when an ALLOW substring has at least ALLOW_MIN visible characters."""
-    return len(sub.strip()) >= ALLOW_MIN
+    """True when an ALLOW substring has at least ALLOW_MIN visible characters;
+    whitespace anywhere in it (leading, trailing or internal) does not count."""
+    return len("".join(sub.split())) >= ALLOW_MIN
 
 
 def _allow_matches(allow, path: str, name: str, line: str) -> list[int]:
@@ -589,6 +596,29 @@ def self_test() -> int:
               "be reported as short-allow")
         check(("allow_other.txt", "tilde-dev") in shortset,
               "case allow-short-match: a too-short ALLOW entry must not suppress its hit")
+        # the ALLOW_MIN boundary: 7 visible characters is short, 8 is not, and
+        # internal whitespace does not count
+        (repo / "allow_edge.txt").write_text(
+            "edge " + _TL + "/dev/abcdefgh\nws " + _TL + "/dev/abc defg\n")
+        _git(repo, "add", "allow_edge.txt")
+        _git(repo, "commit", "-q", "-m", "allow edge fixture")
+        e7, _ = scan_repo(repo, username=_N_TEST, allow=allow + [
+            ("allow_edge.txt", "tilde-dev", "abcdefg", "self-test: 7 visible")])
+        check(("allow_edge.txt", "short-allow") in {(p, n) for (p, _ln, n, _line) in e7},
+              "case allow-min-7: an ALLOW substring of exactly 7 visible characters must "
+              "be reported as short-allow")
+        e8, _ = scan_repo(repo, username=_N_TEST, allow=allow + [
+            ("allow_edge.txt", "tilde-dev", "abcdefgh", "self-test: 8 visible")])
+        e8set = {(p, ln, n) for (p, ln, n, _line) in e8}
+        check(("allow_edge.txt", 0, "short-allow") not in e8set
+              and ("allow_edge.txt", 1, "tilde-dev") not in e8set,
+              "case allow-min-8: an ALLOW substring of exactly 8 visible characters must "
+              "be usable and suppress its line")
+        ews, _ = scan_repo(repo, username=_N_TEST, allow=allow + [
+            ("allow_edge.txt", "tilde-dev", "abc defg", "self-test: 7 visible, 8 long")])
+        check(("allow_edge.txt", "short-allow") in {(p, n) for (p, _ln, n, _line) in ews},
+              "case allow-min-space: internal whitespace must not count as a visible "
+              "character (abc defg is short-allow)")
         # two entries that both match one line are both used: neither is stale
         shadow_allow = allow + [("allow_one.txt", "tilde-dev", "see " + _TL + "/dev", "self-test: shadowed")]
         hits_shadow, _ = scan_repo(repo, username=_N_TEST, allow=shadow_allow)
