@@ -1,0 +1,1670 @@
+#!/usr/bin/env bash
+# =============================================================================
+# tools/smoke/openai_child_llama.sh - the real-GPU smoke test of flowtilla's
+# generic `openai_child` adapter against llama.cpp's `llama-server`
+# (docs/plan.md §6 LC5: "smoke checklist: load, stream, cancel, unload").
+#
+# What it checks, in order, one `PASS <step>` / `FAIL <step>: <why>` line each:
+#   start      flowtilla boots on the one-profile `--config`, loads the gguf on
+#              the child the profile launches, and says so over HTTP.
+#   chat       a non-streaming POST /v1/chat/completions answers with content.
+#   stream     the same with "stream": true answers `data:` frames: at least
+#              one token frame, then `data: [DONE]` last.
+#   cancel     a long stream cut by the client leaves the engine usable: within
+#              10 s a new short chat answers 200 again.
+#   unload     POST /v1/unload stops the llama-server child: the run's scope
+#              then holds flowtilla alone (no pattern match, no pid walk).
+#   vram_load  some card's used memory rose by more than 1024 MiB on the load;
+#              those are "the engine's cards".
+#   vram_card  no card other than the `--gpu` one rose by more than 1024 MiB on
+#              the load: the engine sits on the reserved card alone.
+#   vram_back  after the unload every one of those cards is back within
+#              512 MiB of its reading before the start.
+#   stop       SIGTERM ends flowtilla with code 0 within 30 s and takes the
+#              llama-server child with it: the run's scope reads empty.
+# Before them the three preflight steps of their own: `prereq` (the tools and
+# the three paths), `port` (the free loopback port) and `config` (the writer of
+# <work>/config.json). A failed step marks the run bad and the steps after it
+# report "not reached"; the run still walks to its cleanup and its summary.
+#
+# Every process of the run lives in one systemd user scope (a cgroup) of its own
+# (`systemd-run --user --scope --unit=ls1-smoke-<time>-<pid>.scope`): whatever
+# flowtilla forks, setsid's or re-parents stays in it, the checks read the
+# scope's process list, and the cleanup stops the scope by its unit name - no
+# pid tracking. So the script runs only where a user systemd makes transient
+# scopes, as on the GPU host; anywhere else it refuses with one line, exit 2.
+#
+# `--self-test` runs the scope checks and the stream check on their own, with
+# no GPU, flowtilla or llama-server, on scopes of its own (see st_main below).
+#
+# It loads a real model onto a real card, so it is NOT run on a workstation:
+# the GPU session runs it as a queue job, and the job's card is the `--gpu` the
+# script has to be given - the same card goes to both sides of the call:
+#
+#   gpujob.sh 1 flowtilla-ls1 tools/smoke/openai_child_llama.sh \
+#     --gpu 1 \
+#     --flowtilla target/release/flowtilla \
+#     --llama-server <llama.cpp build>/bin/llama-server \
+#     --model <a .gguf> [--alias NAME] [--work DIR]
+#
+# Nothing but the profile places the engine: the openai_child adapter hands the
+# spawner an EMPTY `cuda_order` on purpose, so the supervisor sets the child no
+# CUDA_VISIBLE_DEVICES of its own and the child sees every live card unless the
+# profile's `env` names them (crates/flowtilla-engine/src/openai_child/
+# backend.rs:446-451). So the profile env carries
+# `[["CUDA_DEVICE_ORDER","PCI_BUS_ID"],["CUDA_VISIBLE_DEVICES","{cards}"]]` and
+# the model entry books the reserved card as its "gpu" - card 0 without it,
+# which may well be the live router's card (`first_card`,
+# crates/flowtilla-server/src/main.rs:519-529); `--gpu` is required. A
+# CUDA_VISIBLE_DEVICES already in this script's environment must be empty or
+# exactly `--gpu`: another card says the job reserved a card other than the one
+# being booked. A `--gpu` that is missing, is no card number, or names a card
+# nvidia-smi does not list is an argument error: exit 2 with the reason, before
+# any step and before the work dir is made.
+#
+# The three paths are required and no default names a machine path; the script
+# builds nothing and takes the binaries as they come. It needs python3, curl,
+# nvidia-smi, systemd-run and systemctl (a user systemd) on PATH, reads the cards nvidia-smi lists (no card count,
+# index or device is assumed - `--gpu` is only checked against that list), and
+# talks to flowtilla on one free loopback port picked at run time. Binding port
+# 0 gets a port nothing listens on; --avoid-port lets a caller rule out ports it
+# wants kept free, e.g. ones a server may bind later. llama-server's own port is
+# not picked here: the profile's `{port}` is filled by flowtilla's launcher.
+# =============================================================================
+
+set -euo pipefail
+
+# --------------------------------------------------------------------------------
+# arguments
+# --------------------------------------------------------------------------------
+
+usage() {
+  cat <<'EOF'
+usage: openai_child_llama.sh --gpu CARD
+                             --flowtilla <flowtilla binary>
+                             --llama-server <llama-server binary>
+                             --model <path to a .gguf>
+                             [--alias NAME (default: smoke)]
+                             [--work DIR (default: logs/tmp/smoke-<date>)]
+                             [--avoid-port N (repeatable, default: none)]
+
+The real-GPU smoke test of the openai_child adapter on llama-server. Run it on
+the GPU host through the job queue (it loads a model onto a card), and give the
+job's card to the script too - the same card on both sides:
+
+  gpujob.sh 1 flowtilla-ls1 tools/smoke/openai_child_llama.sh \
+    --gpu 1 \
+    --flowtilla target/release/flowtilla \
+    --llama-server <llama.cpp build>/bin/llama-server --model <a .gguf>
+
+CARD is the physical card index as nvidia-smi numbers it, the one gpujob.sh
+reserved; it must be a card nvidia-smi lists. The model entry is written with
+it, and the profile's env renders it into the child's CUDA_VISIBLE_DEVICES -
+the openai_child adapter sets no cards itself. A CUDA_VISIBLE_DEVICES already
+set in this script's environment must be empty or exactly CARD.
+
+Needs python3, curl, nvidia-smi and a user systemd (systemd-run --user
+--scope) - the run lives in a systemd user scope, as on the GPU host; without
+one the script refuses with one line, exit 2. Builds nothing. flowtilla
+listens on a free loopback port picked at run time: binding port 0 gets a port
+nothing listens on, and --avoid-port lets a caller rule out ports it wants kept
+free, e.g. ones a server may bind later.
+
+--self-test runs the scope checks and the stream check on their own, with no
+GPU, no flowtilla and no llama-server, on scopes of its own: a forked,
+setsid'd, double-forked grandchild is gone after the cleanup; a scope whose
+pid was never recorded is still emptied by its unit name; the unload check
+passes a scope holding its main pid alone and fails one holding a child too;
+an unreadable process list reads "unknown", never "empty"; and the stream
+check rejects a lone `data: [DONE]` and frames without content. It takes no
+other argument and exits 0 only when every check passes.
+EOF
+}
+
+FLOWTILLA=""
+LLAMA_SERVER=""
+MODEL=""
+GPU=""
+ALIAS="smoke"
+WORK=""
+AVOID_PORTS=()
+SELF_TEST=0
+# --self-test-term-in-s9 (self-test only, for s10): run s9 alone and send the
+# script TERM right after its chmod 000, to prove the trap restores the mode.
+ST_TERM_IN_S9=0
+# A self-test hook only (st_s4): never taken from the caller's environment.
+unset ST_CGROUP_PATH
+# A self-test hook only (st_s8): never taken from the caller's environment.
+unset ST_FORCE_PROC_READ_FAIL
+
+while (($# > 0)); do
+  case "$1" in
+    --flowtilla) FLOWTILLA=${2-}; shift 2 ;;
+    --llama-server) LLAMA_SERVER=${2-}; shift 2 ;;
+    --model) MODEL=${2-}; shift 2 ;;
+    --gpu) GPU=${2-}; shift 2 ;;
+    --alias) ALIAS=${2-}; shift 2 ;;
+    --work) WORK=${2-}; shift 2 ;;
+    --avoid-port)
+      avoid_port=${2-}
+      if [[ ! $avoid_port =~ ^[0-9]+$ ]] || ((10#$avoid_port < 1 || 10#$avoid_port > 65535)); then
+        printf -- '--avoid-port %s: expected a port number, 1-65535\n\n' "$avoid_port" >&2
+        usage >&2
+        exit 2
+      fi
+      AVOID_PORTS+=("$avoid_port")
+      shift 2
+      ;;
+    --self-test)
+      SELF_TEST=1
+      shift
+      ;;
+    --self-test-term-in-s9)
+      ST_TERM_IN_S9=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'unknown argument: %s\n\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+# --------------------------------------------------------------------------------
+# the scope: every process of the run lives in one systemd user scope
+# --------------------------------------------------------------------------------
+
+# This script runs on a shared machine, so it never decides by a pid number
+# what is "ours". flowtilla runs inside a systemd user scope of its own
+# (`systemd-run --user --scope --unit=<unique name>`): the scope is a cgroup,
+# and every process flowtilla starts - forked, setsid'd, re-parented or
+# double-forked - stays in it. "What is left" is the scope's process list;
+# cleaning up is `systemctl --user stop <scope>`, which ends the whole cgroup by
+# its unit name, with no pid at all. The one signal this script sends by pid is
+# the stop step's SIGTERM to flowtilla, and only after reading that pid in the
+# scope's own process list (membership in our unique cgroup is the identity).
+
+# need_user_systemd: the run needs a user systemd that makes transient scopes,
+# as on the GPU host. Anywhere else the script refuses with one line, exit 2.
+need_user_systemd() {
+  local state out fs
+  state=$(systemctl --user is-system-running 2>&1) || true
+  case "$state" in
+    running | degraded | starting) ;;
+    *)
+      printf 'this smoke needs a user systemd (systemd-run --user --scope), as on the GPU host; not available here (systemctl --user is-system-running: %s)\n' "${state:-no answer}" >&2
+      exit 2
+      ;;
+  esac
+  # The process lists are read from the unified cgroup hierarchy (cgroup v2):
+  # on a v1 or hybrid host every read would come back wrong.
+  fs=$(stat -fc %T /sys/fs/cgroup 2>&1) || fs="no answer: $fs"
+  if [[ $fs != cgroup2fs ]]; then
+    printf 'this smoke needs the unified cgroup v2 hierarchy at /sys/fs/cgroup, as on the GPU host; it is %s here\n' "$fs" >&2
+    exit 2
+  fi
+  # systemd-run expands $VAR in its arguments since v254 unless told not to:
+  # a `$` in a path would be rewritten. The flag is used where it exists.
+  if out=$(systemd-run --user --scope --expand-environment=no -q true 2>&1); then
+    SR_NOEXPAND=(--expand-environment=no)
+  elif out=$(systemd-run --user --scope -q true 2>&1); then
+    SR_NOEXPAND=()
+  else
+    printf 'this smoke needs a user systemd (systemd-run --user --scope), as on the GPU host; systemd-run --user --scope cannot start a scope here: %s\n' "$out" >&2
+    exit 2
+  fi
+}
+
+# scope_read <unit>: read the scope's process list into SCOPE_PIDS and set
+# SCOPE_STATE to one of three answers - never two:
+#   procs    the read succeeded and the scope holds the pids in SCOPE_PIDS;
+#   empty    the scope provably holds nothing: its unit is not loaded or not
+#            active (a stopped `--collect` scope is gone), its cgroup dir does
+#            not exist (ENOENT), or its cgroup.procs read back empty;
+#   unknown  anything else - systemctl failed, the file exists but cannot be
+#            read. "unknown" is never "empty": a check that passes on "nothing
+#            left" fails on it.
+# ST_CGROUP_PATH is a self-test hook only (st_s4): it stands in for the cgroup
+# path so that a read failure can be forced. A real run never sets it.
+SR_NOEXPAND=()
+SCOPE_PIDS=()
+SCOPE_STATE=unknown
+# The cgroup dir of each scope, recorded the first time it is read while the
+# unit is loaded (unit name -> /sys/fs/cgroup/... dir).
+declare -A SCOPE_DIRS=()
+scope_read() {
+  local unit=$1 cg dir text active rc events
+  SCOPE_PIDS=()
+  SCOPE_STATE=unknown
+  if [[ -n ${ST_CGROUP_PATH-} ]]; then
+    dir=$ST_CGROUP_PATH
+  elif [[ -n ${SCOPE_DIRS[$unit]-} ]]; then
+    # The dir recorded while the unit was loaded: judged by the dir itself even
+    # after the unit is stopped and collected - a cgroup a stuck process keeps
+    # alive outlives its unit (review M2).
+    dir=${SCOPE_DIRS[$unit]}
+  else
+    if ! cg=$(systemctl --user show -p ControlGroup --value "$unit" 2>>"$SINK"); then
+      printf 'scope_read %s: systemctl show failed - unknown\n' "$unit" >>"$SINK"
+      return 0
+    fi
+    if [[ -z $cg ]]; then
+      # No cgroup was ever recorded and the unit has none: empty only when
+      # systemctl answers that the unit is inactive or failed - rc 3 (not
+      # active) or rc 4 (no such unit: a collected scope) - and a failed
+      # systemctl (no such output, another rc) is unknown (review M1).
+      rc=0
+      active=$(systemctl --user is-active "$unit" 2>>"$SINK") || rc=$?
+      if ((rc == 3 || rc == 4)) && [[ $active == inactive || $active == failed ]]; then
+        SCOPE_STATE=empty
+      else
+        printf 'scope_read %s: no ControlGroup and is-active answered "%s" (rc %s) - unknown\n' "$unit" "$active" "$rc" >>"$SINK"
+      fi
+      return 0
+    fi
+    dir=/sys/fs/cgroup$cg
+    SCOPE_DIRS[$unit]=$dir
+  fi
+  if [[ ! -e $dir ]]; then
+    SCOPE_STATE=empty
+    return 0
+  fi
+  # Emptiness is the cgroup's own recursive word, `populated 0` in
+  # cgroup.events (cgroup.procs lists only this cgroup, not its children).
+  if ! events=$(cat "$dir/cgroup.events" 2>>"$SINK"); then
+    if [[ ! -e $dir ]]; then
+      SCOPE_STATE=empty
+    else
+      printf 'scope_read %s: %s/cgroup.events exists but cannot be read - unknown\n' "$unit" "$dir" >>"$SINK"
+    fi
+    return 0
+  fi
+  if [[ $events == *"populated 0"* ]]; then
+    SCOPE_STATE=empty
+    return 0
+  fi
+  if [[ $events != *"populated 1"* ]]; then
+    printf 'scope_read %s: %s/cgroup.events says neither populated 0 nor 1 - unknown\n' "$unit" "$dir" >>"$SINK"
+    return 0
+  fi
+  if ! text=$(cat "$dir/cgroup.procs" 2>>"$SINK"); then
+    printf 'scope_read %s: %s/cgroup.procs cannot be read while populated - unknown\n' "$unit" "$dir" >>"$SINK"
+    return 0
+  fi
+  # Populated: the list may still be empty here when the processes sit in a
+  # child cgroup - then the state is procs with no pid of its own, never empty.
+  read -ra SCOPE_PIDS <<<"$(printf '%s' "$text" | tr '\n' ' ')"
+  SCOPE_STATE=procs
+  return 0
+}
+
+# in_scope <unit> <pid>: 0 when the scope's list holds the pid, 1 when the read
+# proves it does not (the list lacks it, or the scope is empty), 2 when the
+# read is unknown.
+in_scope() {
+  local unit=$1 pid=$2 p
+  scope_read "$unit"
+  case "$SCOPE_STATE" in
+    unknown) return 2 ;;
+    empty) return 1 ;;
+  esac
+  for p in "${SCOPE_PIDS[@]}"; do
+    [[ $p == "$pid" ]] && return 0
+  done
+  return 1
+}
+
+# only_main_left <unit> <pid>: the unload check - 0 when the scope's whole
+# cgroup tree (its own cgroup.procs and every child cgroup's) holds exactly the
+# one pid (flowtilla, its engine child gone), 1 when it holds any other pid too
+# or not that pid, 2 when a read is unknown or the scope empty (flowtilla
+# itself gone is no passed unload either).
+only_main_left() {
+  local unit=$1 pid=$2 file text
+  local -a all=() words=()
+  scope_read "$unit"
+  [[ $SCOPE_STATE == procs ]] || return 2
+  # Every cgroup of the scope's tree, not only its own cgroup.procs: a
+  # process moved into a child cgroup (the user's tree is delegated) is
+  # still the run's. Any read that fails is unknown, never "alone".
+  local dir=${ST_CGROUP_PATH:-${SCOPE_DIRS[$unit]-}}
+  [[ -n $dir ]] || return 2
+  # The walk is judged before any file of it is read: a find that fails or
+  # complains (a child cgroup unreadable, or gone mid-walk) skipped part of
+  # the tree, so the answer is unknown; a walk that found no cgroup.procs at
+  # all is unknown too - never "alone", never "not alone".
+  local list="$WORK/only_main_left.list" errs="$WORK/only_main_left.err" found=0
+  if ! find "$dir" -name cgroup.procs -print0 >"$list" 2>"$errs" || [[ -s $errs ]]; then
+    printf 'only_main_left %s: the walk of %s failed - unknown: %s\n' "$unit" "$dir" "$(tr '\n' ' ' <"$errs")" >>"$SINK"
+    return 2
+  fi
+  while IFS= read -r -d '' file; do
+    found=$((found + 1))
+    if ! text=$(cat "$file" 2>>"$SINK"); then
+      printf 'only_main_left %s: %s cannot be read - unknown\n' "$unit" "$file" >>"$SINK"
+      return 2
+    fi
+    read -ra words <<<"$(printf '%s' "$text" | tr '\n' ' ')"
+    all+=(${words[@]+"${words[@]}"})
+  done <"$list"
+  if ((found == 0)); then
+    printf 'only_main_left %s: no cgroup.procs under %s - unknown\n' "$unit" "$dir" >>"$SINK"
+    return 2
+  fi
+  SCOPE_PIDS=(${all[@]+"${all[@]}"})
+  ((${#all[@]} == 1)) && [[ ${all[0]} == "$pid" ]] && return 0
+  return 1
+}
+
+# scope_stop <unit>: end every process of the scope by the unit's NAME
+# (`systemctl --user stop`: TERM, then KILL after the unit's stop timeout), then
+# wait up to 30 s for the scope to read empty. 0 when it did; 1 otherwise, with
+# SCOPE_STATE/SCOPE_PIDS saying what was left.
+scope_stop() {
+  local unit=$1 n
+  systemctl --user stop "$unit" >>"$SINK" 2>&1 || true
+  for ((n = 0; n < 60; n++)); do
+    scope_read "$unit"
+    [[ $SCOPE_STATE == empty ]] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+# The run's scope, set when flowtilla is started in it (and by the self-test).
+SCOPE=""
+
+# scope_empty <unit>: the "nothing left" check - true only when the read proves
+# the scope empty; "unknown" is never empty.
+scope_empty() {
+  scope_read "$1"
+  [[ $SCOPE_STATE == empty ]]
+}
+
+# cleanup_scope: stop the run's scope by its unit NAME whenever one was started
+# - whether or not flowtilla's pid was ever learned - and answer whether it
+# ends empty. The EXIT/INT/TERM trap of the real run and the self-test's s1/s2
+# both call it.
+cleanup_scope() {
+  [[ -n $SCOPE ]] || return 0
+  scope_stop "$SCOPE"
+}
+
+# stream_body_ok <file>: the body of a streaming chat completion is accepted
+# only with at least one token frame - a `data:` frame whose JSON carries a
+# non-empty choices[0].delta.content (a role-only delta or an error frame is no
+# token) - AND the last `data:` frame being `data: [DONE]`. A
+# lone `data: [DONE]` (an answer that ends at once) is not a stream.
+stream_body_ok() {
+  python3 - "$1" <<'PY'
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+    lines = [line.strip() for line in handle if line.strip()]
+import json
+
+frames = [line for line in lines if line.startswith("data:")]
+
+
+def content_of(frame):
+    """The frame's choices[0].delta.content, or "" for anything else: a
+    role-only delta, an error object or a frame that is not JSON is no token."""
+    try:
+        choice = json.loads(frame[5:].strip())["choices"][0]
+        return choice["delta"].get("content") or ""
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return ""
+
+
+tokens = [line for line in frames
+          if line != "data: [DONE]" and content_of(line)]
+raise SystemExit(0 if tokens and frames[-1:] == ["data: [DONE]"] else 1)
+PY
+}
+
+# --------------------------------------------------------------------------------
+# the self-test: the scope checks and the stream check on scopes of its own
+# --------------------------------------------------------------------------------
+
+# `--self-test` runs without a GPU, flowtilla or llama-server: it starts its own
+# scopes (`ls1-selftest-<time>-<pid>-<n>.scope`) running bash and sleep, and
+# exercises the same functions the real run uses on them - cleanup_scope,
+# scope_read, only_main_left - plus stream_body_ok. Its trap stops every scope it
+# started, by name, and leaves nothing running.
+
+ST_SCOPES=()
+ST_SEQ=0
+ST_PASSES=0
+ST_FAILS=0
+ST_FAILED=0
+ST_UNIT=""
+ST_MAIN=""
+
+st_ok() {
+  printf 'PASS %s\n' "$1"
+  ST_PASSES=$((ST_PASSES + 1))
+}
+
+st_bad() {
+  printf 'FAIL %s\n' "$1"
+  ST_FAILS=$((ST_FAILS + 1))
+  ST_FAILED=1
+}
+
+# st_scope <bash payload>: start a scope of the self-test's own running
+# `bash -c <payload>`; ST_UNIT is its unit name, ST_MAIN its main pid. Waits up
+# to 5 s for the pid to be listed in the scope.
+st_scope() {
+  local n
+  ST_SEQ=$((ST_SEQ + 1))
+  ST_UNIT="ls1-selftest-$(date +%Y%m%d-%H%M%S)-$$-$ST_SEQ.scope"
+  ST_SCOPES+=("$ST_UNIT")
+  systemd-run --user --scope "${SR_NOEXPAND[@]}" --unit="$ST_UNIT" --collect -q -- bash -c "$1" >>"$SINK" 2>&1 &
+  ST_MAIN=$!
+  for ((n = 0; n < 50; n++)); do
+    in_scope "$ST_UNIT" "$ST_MAIN" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# s1: a payload that forks a child which setsid's and double-forks a grandchild
+# (`sleep 300`, its pid written to a file): the same cleanup the real run uses
+# leaves the unit inactive and the scope empty, and the grandchild is gone.
+st_s1() {
+  local gc_file="$WORK/s1-grandchild.pid" gc="" n
+  rm -f "$gc_file"
+  if ! st_scope "( setsid bash -c 'sleep 300 & echo \$! >\"$gc_file\"; wait' & ) ; sleep 300"; then
+    st_bad "s1: the payload never showed up in its scope $ST_UNIT"
+    return 0
+  fi
+  for ((n = 0; n < 50; n++)); do
+    [[ -s $gc_file ]] && break
+    sleep 0.1
+  done
+  gc=$(cat "$gc_file" 2>>"$SINK") || gc=""
+  if [[ -z $gc ]] || ! in_scope "$ST_UNIT" "$gc"; then
+    st_bad "s1: the double-forked grandchild (${gc:-no pid}) is not listed in the scope"
+    return 0
+  fi
+  SCOPE=$ST_UNIT
+  FLOWTILLA_PID=$ST_MAIN
+  cleanup_scope || true
+  # Judged by a read of its own, not by cleanup_scope's answer.
+  if scope_empty "$ST_UNIT"; then
+    st_ok "s1: cleanup emptied the scope of a forked, setsid'd, double-forked grandchild"
+  else
+    st_bad "s1: the scope still reads $SCOPE_STATE after the cleanup: ${SCOPE_PIDS[*]-}"
+    SCOPE=""
+    FLOWTILLA_PID=""
+    return 0
+  fi
+  local state rc=0
+  state=$(systemctl --user is-active "$ST_UNIT" 2>>"$SINK") || rc=$?
+  if ! { ((rc == 3 || rc == 4)) && [[ $state == inactive || $state == failed ]]; }; then
+    st_bad "s1: the unit $ST_UNIT is not provably stopped after the cleanup (is-active: '$state', rc $rc)"
+  fi
+  pid_left_in_unit "$gc" "$ST_UNIT"
+  if grandchild_cleaned; then
+    st_ok "s1: the grandchild $gc is gone"
+  else
+    case "$PID_VERDICT" in
+      elsewhere) st_bad "s1: the grandchild $gc is alive outside the unit (cgroup: $PID_WHERE)" ;;
+      in) st_bad "s1: the grandchild $gc is still in the scope" ;;
+      *) st_bad "s1: /proc/$gc/cgroup cannot be read while the pid exists - unknown" ;;
+    esac
+  fi
+  wait "$ST_MAIN" 2>>"$SINK" || true
+  SCOPE=""
+  FLOWTILLA_PID=""
+  return 0
+}
+
+# s2: "a start that never resolved": the scope runs, but no pid was recorded
+# for it. The cleanup stops it by its unit name alone, and it ends empty.
+st_s2() {
+  if ! st_scope "sleep 300"; then
+    st_bad "s2: the payload never showed up in its scope $ST_UNIT"
+    return 0
+  fi
+  SCOPE=$ST_UNIT
+  FLOWTILLA_PID=""
+  cleanup_scope || true
+  # Judged by a read of its own, not by cleanup_scope's answer; a scope that is
+  # not empty is left to the self-test's trap (no blocking wait on it).
+  if scope_empty "$ST_UNIT"; then
+    st_ok "s2: with no pid recorded, the cleanup by unit name emptied the scope"
+    wait "$ST_MAIN" 2>>"$SINK" || true
+  else
+    st_bad "s2: with no pid recorded, the scope still reads $SCOPE_STATE: ${SCOPE_PIDS[*]-}"
+  fi
+  SCOPE=""
+  return 0
+}
+
+# s3: the unload check: a scope holding only its main pid passes; one holding
+# the main pid and a child of it fails.
+st_s3() {
+  local rc
+  if ! st_scope "sleep 300"; then
+    st_bad "s3: the payload never showed up in its scope $ST_UNIT"
+    return 0
+  fi
+  rc=0
+  only_main_left "$ST_UNIT" "$ST_MAIN" || rc=$?
+  if ((rc == 0)); then
+    st_ok "s3: a scope holding only its main pid passes the unload check"
+  else
+    st_bad "s3: a scope holding only its main pid failed the unload check (rc $rc, $SCOPE_STATE: ${SCOPE_PIDS[*]-})"
+  fi
+  if scope_stop "$ST_UNIT"; then
+    wait "$ST_MAIN" 2>>"$SINK" || true
+  fi
+  if ! st_scope "sleep 300 & wait"; then
+    st_bad "s3: the second payload never showed up in its scope $ST_UNIT"
+    return 0
+  fi
+  for ((rc = 0; rc < 50; rc++)); do
+    scope_read "$ST_UNIT"
+    ((${#SCOPE_PIDS[@]} >= 2)) && break
+    sleep 0.1
+  done
+  rc=0
+  only_main_left "$ST_UNIT" "$ST_MAIN" || rc=$?
+  if ((rc == 1)); then
+    st_ok "s3: a scope holding its main pid and a child fails the unload check"
+  else
+    st_bad "s3: a scope holding its main pid and a child answered rc $rc, not 1 ($SCOPE_STATE: ${SCOPE_PIDS[*]-})"
+  fi
+  if scope_stop "$ST_UNIT"; then
+    wait "$ST_MAIN" 2>>"$SINK" || true
+  fi
+  return 0
+}
+
+# s7: the unload check reads the scope's whole cgroup tree: a process moved
+# into a child cgroup of the scope (the user's tree is delegated, so a child
+# can be made) makes the check fail, although the scope's own cgroup.procs
+# then lists the main pid alone.
+st_s7() {
+  local dir kid rc n
+  if ! st_scope "sleep 300 & wait"; then
+    st_bad "s7: the payload never showed up in its scope $ST_UNIT"
+    return 0
+  fi
+  for ((n = 0; n < 50; n++)); do
+    scope_read "$ST_UNIT"
+    ((${#SCOPE_PIDS[@]} >= 2)) && break
+    sleep 0.1
+  done
+  dir=${SCOPE_DIRS[$ST_UNIT]-}
+  kid=""
+  for n in ${SCOPE_PIDS[@]+"${SCOPE_PIDS[@]}"}; do
+    [[ $n != "$ST_MAIN" ]] && kid=$n
+  done
+  if [[ -z $dir || -z $kid ]] || ! mkdir "$dir/s7-child" 2>>"$SINK" || ! printf '%s\n' "$kid" >"$dir/s7-child/cgroup.procs" 2>>"$SINK"; then
+    st_bad "s7: could not move the child $kid into a child cgroup of $ST_UNIT (see $SINK)"
+    return 0
+  fi
+  rc=0
+  only_main_left "$ST_UNIT" "$ST_MAIN" || rc=$?
+  if ((rc == 1)); then
+    st_ok "s7: a process in a child cgroup of the scope fails the unload check"
+  else
+    st_bad "s7: a process in a child cgroup answered rc $rc, not 1 (${SCOPE_PIDS[*]-})"
+  fi
+  if scope_stop "$ST_UNIT"; then
+    wait "$ST_MAIN" 2>>"$SINK" || true
+  fi
+  return 0
+}
+
+# s4: a cgroup.procs that exists but cannot be read is UNKNOWN, never EMPTY,
+# and the "nothing left" check fails on it. The read failure is forced through
+# the self-test hook ST_CGROUP_PATH on a dir of the self-test's own whose
+# cgroup.procs is mode 000 (a root run can read it anyway: then the check
+# cannot be forced and says so).
+# pid_left_in_unit <pid> <unit>: where a pid the self-test recorded is now,
+# in PID_VERDICT - gone (/proc/<pid> does not exist), elsewhere (it exists
+# outside the unit's cgroup: the number is another process now), in (still in
+# the unit), or unknown (its /proc/<pid>/cgroup cannot be read while it
+# exists). ST_FORCE_PROC_READ_FAIL (self-test only) forces that read to fail.
+PID_VERDICT=unknown
+PID_WHERE=""
+pid_left_in_unit() {
+  local pid=$1 unit=$2 where
+  PID_VERDICT=unknown
+  PID_WHERE=""
+  if [[ ! -e /proc/$pid ]]; then
+    PID_VERDICT=gone
+    return 0
+  fi
+  if [[ -n ${ST_FORCE_PROC_READ_FAIL-} ]] || ! where=$(cat "/proc/$pid/cgroup" 2>>"$SINK"); then
+    [[ -e /proc/$pid ]] || PID_VERDICT=gone
+    return 0
+  fi
+  PID_WHERE=$(printf '%s' "$where" | tr '\n' ' ')
+  if [[ $where == *"$unit"* ]]; then
+    PID_VERDICT=in
+  else
+    PID_VERDICT=elsewhere
+  fi
+  return 0
+}
+
+# grandchild_cleaned: 0 only when PID_VERDICT is gone (/proc/<pid> does not
+# exist). A pid alive elsewhere - outside the unit's cgroup - escaped the
+# cleanup (or the number is reused: no way to tell them apart), so it fails,
+# as do in and unknown.
+grandchild_cleaned() {
+  [[ $PID_VERDICT == gone ]]
+}
+
+# s8: the grandchild check's three answers, on a sleep of the self-test's own
+# (not in any self-test unit): a forced read failure while it lives is
+# unknown, a readable one outside the unit is elsewhere, and once it is reaped
+# it is gone.
+st_s8() {
+  local pid
+  sleep 30 &
+  pid=$!
+  ST_S8_SLEEP=$pid
+  ST_FORCE_PROC_READ_FAIL=1
+  pid_left_in_unit "$pid" "ls1-selftest-none.scope"
+  unset ST_FORCE_PROC_READ_FAIL
+  if [[ $PID_VERDICT == unknown ]]; then
+    st_ok "s8: a failed /proc/<pid>/cgroup read of a live pid is unknown"
+  else
+    st_bad "s8: a failed /proc/<pid>/cgroup read of a live pid read $PID_VERDICT"
+  fi
+  pid_left_in_unit "$pid" "ls1-selftest-none.scope"
+  if [[ $PID_VERDICT == elsewhere ]]; then
+    st_ok "s8: a live pid outside the unit is elsewhere"
+  else
+    st_bad "s8: a live pid outside the unit read $PID_VERDICT"
+  fi
+  if grandchild_cleaned; then
+    st_bad "s8: a live pid outside the unit counted as cleaned up"
+  else
+    st_ok "s8: a live pid outside the unit fails the grandchild check"
+  fi
+  kill "$pid" 2>>"$SINK" || true
+  wait "$pid" 2>>"$SINK" || true
+  ST_S8_SLEEP=""
+  pid_left_in_unit "$pid" "ls1-selftest-none.scope"
+  if [[ $PID_VERDICT == gone ]]; then
+    st_ok "s8: a reaped pid is gone"
+  else
+    st_bad "s8: a reaped pid read $PID_VERDICT"
+  fi
+  return 0
+}
+
+# s9: the unload check's walk of the cgroup tree must be whole: a child
+# cgroup the walk cannot enter (mode 000) makes the answer unknown (rc 2),
+# never "alone" from the top cgroup.procs. A dir of the self-test's own stands
+# in through ST_CGROUP_PATH.
+st_s9() {
+  local dir="$WORK/s9-cgroup" rc=0
+  mkdir -p "$dir/child"
+  printf 'populated 1\nfrozen 0\n' >"$dir/cgroup.events"
+  printf '123\n' >"$dir/cgroup.procs"
+  printf '456\n' >"$dir/child/cgroup.procs"
+  ST_RESTORE+=("$dir/child")
+  chmod 000 "$dir/child"
+  if ((ST_TERM_IN_S9 == 1)); then
+    kill -TERM "$$"
+    # The trap runs before the next command; nothing below may run.
+    sleep 5
+  fi
+  if ls "$dir/child" >>"$SINK" 2>&1; then
+    st_bad "s9: the mode-000 dir is readable (root?): the walk failure cannot be forced"
+    chmod 700 "$dir/child"
+    return 0
+  fi
+  ST_CGROUP_PATH=$dir
+  only_main_left "s9.scope" 123 || rc=$?
+  ST_CGROUP_PATH=""
+  chmod 700 "$dir/child"
+  if ((rc == 2)); then
+    st_ok "s9: a child cgroup the walk cannot enter makes the unload check unknown"
+  else
+    st_bad "s9: a child cgroup the walk cannot enter answered rc $rc, not 2"
+  fi
+  return 0
+}
+
+# s10: an interrupt inside a self-test leaves no mode-000 path: the script is
+# run again with --self-test-term-in-s9 (s9 alone, TERM to itself right after
+# its chmod 000) into a work dir of its own; it must exit 143, it must have
+# made the dir, and nothing under it may be mode 000 afterwards.
+st_s10() {
+  local inner="$WORK/s10-inner" rc=0 left
+  bash "$0" --self-test --self-test-term-in-s9 --work "$inner" >>"$SINK" 2>&1 || rc=$?
+  if [[ ! -d $inner/s9-cgroup/child ]]; then
+    st_bad "s10: the interrupted run never reached s9's chmod (rc $rc)"
+    return 0
+  fi
+  left=$(find "$inner" -perm 000 2>>"$SINK")
+  if ((rc == 143)) && [[ -z $left ]]; then
+    st_ok "s10: a TERM right after s9's chmod 000 leaves no mode-000 path (rc 143)"
+  else
+    st_bad "s10: after a TERM inside s9 (rc $rc) these paths are still mode 000: ${left:-none}"
+    [[ -z $left ]] || chmod -R u+rwx "$inner"
+  fi
+  return 0
+}
+
+st_s4() {
+  local dir="$WORK/s4-cgroup"
+  mkdir -p "$dir"
+  printf 'populated 1\nfrozen 0\n' >"$dir/cgroup.events"
+  printf '123\n' >"$dir/cgroup.procs"
+  ST_RESTORE+=("$dir/cgroup.events" "$dir/cgroup.procs")
+  chmod 000 "$dir/cgroup.events" "$dir/cgroup.procs"
+  if cat "$dir/cgroup.events" >>"$SINK" 2>&1; then
+    st_bad "s4: the mode-000 file is readable (root?): the read failure cannot be forced"
+    chmod 600 "$dir/cgroup.events" "$dir/cgroup.procs"
+    return 0
+  fi
+  ST_CGROUP_PATH=$dir
+  scope_read "s4.scope"
+  if [[ $SCOPE_STATE == unknown ]]; then
+    st_ok "s4: unreadable cgroup files read unknown, not empty"
+  else
+    st_bad "s4: unreadable cgroup files read $SCOPE_STATE"
+  fi
+  if scope_empty "s4.scope"; then
+    st_bad "s4: the nothing-left check passed on unreadable cgroup files"
+  else
+    st_ok "s4: the nothing-left check fails on unreadable cgroup files"
+  fi
+  ST_CGROUP_PATH=""
+  chmod 600 "$dir/cgroup.events" "$dir/cgroup.procs"
+  return 0
+}
+
+# s6: emptiness is the cgroup's recursive `populated` word, not its own
+# process list: a cgroup whose cgroup.procs is empty while cgroup.events says
+# `populated 1` (its processes sit in a child cgroup, or a stuck one outlived
+# the unit) is NOT empty; `populated 0` is. A dir of the self-test's own stands
+# in through ST_CGROUP_PATH.
+st_s6() {
+  local dir="$WORK/s6-cgroup"
+  mkdir -p "$dir"
+  printf 'populated 1\nfrozen 0\n' >"$dir/cgroup.events"
+  : >"$dir/cgroup.procs"
+  ST_CGROUP_PATH=$dir
+  if scope_empty "s6.scope"; then
+    st_bad "s6: a populated cgroup with an empty process list read empty"
+  else
+    st_ok "s6: a populated cgroup with an empty process list is not empty ($SCOPE_STATE)"
+  fi
+  printf 'populated 0\nfrozen 0\n' >"$dir/cgroup.events"
+  if scope_empty "s6.scope"; then
+    st_ok "s6: populated 0 reads empty"
+  else
+    st_bad "s6: populated 0 read $SCOPE_STATE"
+  fi
+  ST_CGROUP_PATH=""
+  return 0
+}
+
+# s5: the stream check: a lone [DONE], role-only and error frames are no
+# stream; content frames then [DONE] are.
+st_s5() {
+  local body="$WORK/s5.body"
+  printf 'data: [DONE]\n\n' >"$body"
+  if stream_body_ok "$body"; then st_bad "s5: a lone 'data: [DONE]' was accepted"; else st_ok "s5: a lone 'data: [DONE]' is rejected"; fi
+  printf 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\ndata: {"error":{"message":"boom"}}\n\ndata: [DONE]\n\n' >"$body"
+  if stream_body_ok "$body"; then st_bad "s5: role-only and error frames were accepted as tokens"; else st_ok "s5: role-only and error frames carry no token"; fi
+  printf 'data: {"choices":[{"delta":{"content":"one"}}]}\n\ndata: {"choices":[{"delta":{"content":"two"}}]}\n\ndata: [DONE]\n\n' >"$body"
+  if stream_body_ok "$body"; then st_ok "s5: content frames followed by 'data: [DONE]' are accepted"; else st_bad "s5: content frames followed by 'data: [DONE]' were rejected"; fi
+  return 0
+}
+
+# Paths a self-test made mode 000 (s4, s9), and the sleep s8 started: the
+# self-test's trap (st_cleanup) restores and ends them, so an interrupt
+# mid-test never leaves one behind.
+ST_RESTORE=()
+ST_S8_SLEEP=""
+
+# st_cleanup: the self-test's trap - restore every mode-000 path, end s8's
+# sleep if it is still ours, and stop every scope it started, by name.
+st_cleanup() {
+  local unit path
+  for path in ${ST_RESTORE[@]+"${ST_RESTORE[@]}"}; do
+    chmod 700 "$path" || true
+  done
+  ST_RESTORE=()
+  if [[ -n $ST_S8_SLEEP ]]; then
+    kill "$ST_S8_SLEEP" 2>>"$SINK" || true
+    wait "$ST_S8_SLEEP" 2>>"$SINK" || true
+    ST_S8_SLEEP=""
+  fi
+  for unit in ${ST_SCOPES[@]+"${ST_SCOPES[@]}"}; do
+    scope_stop "$unit" || st_bad "self-test cleanup: $unit still reads $SCOPE_STATE: ${SCOPE_PIDS[*]-}"
+  done
+  ST_SCOPES=()
+}
+
+st_main() {
+  if [[ -z $WORK ]]; then
+    WORK="logs/tmp/self-test-$(date +%Y%m%d-%H%M%S)"
+  fi
+  mkdir -p "$WORK" || return 2
+  WORK=$(cd "$WORK" && pwd)
+  SINK="$WORK/stderr.sink"
+  : >"$SINK" || return 2
+  need_user_systemd
+  SCOPE=""
+  FLOWTILLA_PID=""
+  trap 'st_cleanup; exit 130' INT
+  trap 'st_cleanup; exit 143' TERM
+  trap 'st_cleanup' EXIT
+  if ((ST_TERM_IN_S9 == 1)); then
+    st_s9
+    return 0
+  fi
+  st_s1
+  st_s2
+  st_s3
+  st_s4
+  st_s5
+  st_s6
+  st_s7
+  st_s8
+  st_s9
+  st_s10
+  st_cleanup
+  printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
+  if ((ST_FAILED == 1)); then
+    return 1
+  fi
+  return 0
+}
+
+if ((SELF_TEST == 1)); then
+  st_rc=0
+  st_main || st_rc=$?
+  exit "$st_rc"
+fi
+
+missing=()
+[[ -n $FLOWTILLA ]] || missing+=(--flowtilla)
+[[ -n $LLAMA_SERVER ]] || missing+=(--llama-server)
+[[ -n $MODEL ]] || missing+=(--model)
+[[ -n $GPU ]] || missing+=(--gpu)
+if ((${#missing[@]} > 0)); then
+  printf 'missing required argument(s): %s\n\n' "${missing[*]}" >&2
+  usage >&2
+  exit 2
+fi
+
+# --gpu is a physical card index as nvidia-smi numbers it, so the card is both
+# the one the queue job reserved and one flowtilla can place a model on. The
+# index space is the nvidia-smi one: the router books the entry's "gpu" as
+# given (`first_card`, crates/flowtilla-server/src/main.rs:519-529) and the
+# profile's env renders it into the child's CUDA_VISIBLE_DEVICES.
+if [[ ! $GPU =~ ^[0-9]+$ ]]; then
+  printf -- '--gpu %s: expected a card index as nvidia-smi numbers it, like 0 or 1\n\n' "$GPU" >&2
+  usage >&2
+  exit 2
+fi
+
+# An index the host does not have would be a card the job never reserved, so it
+# is refused here rather than left to the load.
+gpu_rows=$(nvidia-smi --query-gpu=index --format=csv,noheader 2>&1) || {
+  printf -- '--gpu %s: nvidia-smi did not answer the card list: %s\n' \
+    "$GPU" "$(printf '%s' "$gpu_rows" | tr '\n' '|' | cut -c1-200)" >&2
+  exit 2
+}
+if ! printf '%s\n' "$gpu_rows" | tr -d ' \t\r' | sed '/^$/d' | grep -qx -- "$GPU"; then
+  printf -- '--gpu %s: nvidia-smi lists no such card (it lists: %s)\n' \
+    "$GPU" "$(printf '%s\n' "$gpu_rows" | tr -d ' \t\r' | sed '/^$/d' | tr '\n' ',' | sed 's/,$//')" >&2
+  exit 2
+fi
+
+# The child's card comes from the profile's `{cards}`, i.e. from the entry's
+# "gpu": the adapter hands the spawner an empty cuda_order, so the supervisor
+# adds no CUDA_VISIBLE_DEVICES of its own (crates/flowtilla-engine/src/
+# openai_child/backend.rs:446-451) and the inherited device list is the only
+# other word on the card. A CUDA_VISIBLE_DEVICES naming another card means the
+# job reserved a card other than the one being booked, so the run would smoke
+# the wrong card: refused as an argument error.
+if [[ -n ${CUDA_VISIBLE_DEVICES-} && $CUDA_VISIBLE_DEVICES != "$GPU" ]]; then
+  printf -- '--gpu %s: the environment sets CUDA_VISIBLE_DEVICES=%s; the job and the script must name the same card\n\n' \
+    "$GPU" "$CUDA_VISIBLE_DEVICES" >&2
+  usage >&2
+  exit 2
+fi
+
+# The run lives in a systemd user scope: no user systemd, no run (exit 2).
+need_user_systemd
+
+if [[ -z $WORK ]]; then
+  WORK="logs/tmp/smoke-$(date +%Y%m%d-%H%M%S)"
+fi
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+
+# Every sink this script needs lives under the work dir (the run's rule: no
+# /tmp); it is created before any trap can fire, so `$SINK` is always a path.
+SINK="$WORK/stderr.sink"
+: >"$SINK"
+
+# The absolute form of a path, kept as given when the resolver has nothing to
+# say about it (a missing file is the step that names it, not this helper).
+abs_path() {
+  local resolved
+  resolved=$(readlink -f "$1" 2>>"$SINK") || resolved=$1
+  printf '%s\n' "$resolved"
+}
+
+FLOWTILLA=$(abs_path "$FLOWTILLA")
+LLAMA_SERVER=$(abs_path "$LLAMA_SERVER")
+MODEL=$(abs_path "$MODEL")
+# The config names the gguf absolutely; a relative argument is meant from here.
+[[ $FLOWTILLA == /* ]] || FLOWTILLA="$PWD/$FLOWTILLA"
+[[ $LLAMA_SERVER == /* ]] || LLAMA_SERVER="$PWD/$LLAMA_SERVER"
+[[ $MODEL == /* ]] || MODEL="$PWD/$MODEL"
+
+# --------------------------------------------------------------------------------
+# the step table and the cleanup of the scope this script started
+# --------------------------------------------------------------------------------
+
+STEPS=()
+RESULTS=()
+FAILED=0
+FLOWTILLA_PID=""
+VRAM_BEFORE="$WORK/vram-before.rows"
+VRAM_LOADED="$WORK/vram-loaded.rows"
+VRAM_AFTER="$WORK/vram-after.rows"
+VRAM_READY=0
+# Set when the before-load snapshot is the step that failed: the boot is then
+# skipped, because there is nothing to compare the load's readings against.
+NO_VRAM_BASELINE=0
+
+record() {
+  STEPS+=("$1")
+  RESULTS+=("$2")
+}
+
+pass() {
+  printf 'PASS %s\n' "$1"
+  record "$1" "PASS"
+}
+
+# fail <step> <why...>: the FAIL line names the step and why, and the run is
+# marked bad; the checklist keeps going so the cleanup still sees everything.
+fail() {
+  local step=$1
+  shift
+  printf 'FAIL %s: %s\n' "$step" "$*"
+  record "$step" "FAIL: $*"
+  FAILED=1
+}
+
+# The trap: stop the scope by name (every process flowtilla ever started goes
+# with it) and say so when it does not end empty - the exit code turns 1 then.
+cleanup() {
+  local rc=$?
+  if [[ -n $SCOPE ]] && ! cleanup_scope; then
+    printf 'FAIL cleanup: the scope %s still reads %s after its stop: %s\n' \
+      "$SCOPE" "$SCOPE_STATE" "${SCOPE_PIDS[*]-}"
+    ((rc != 0)) || rc=1
+  fi
+  exit "$rc"
+}
+
+# INT/TERM exit with their codes; the EXIT trap then runs the cleanup once and
+# keeps the code (a cleanup that leaves the scope non-empty turns a 0 into 1).
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap cleanup EXIT
+
+# --------------------------------------------------------------------------------
+# the tools, the port and the config
+# --------------------------------------------------------------------------------
+
+tools=()
+for tool in python3 curl nvidia-smi systemd-run systemctl; do
+  command -v "$tool" >>"$SINK" 2>>"$SINK" || tools+=("$tool")
+done
+[[ -x $FLOWTILLA ]] || tools+=("flowtilla is no executable file: $FLOWTILLA")
+[[ -x $LLAMA_SERVER ]] || tools+=("llama-server is no executable file: $LLAMA_SERVER")
+[[ -s $MODEL ]] || tools+=("model is no file with content: $MODEL")
+[[ -n $ALIAS ]] || tools+=("--alias is empty")
+if ((${#tools[@]} > 0)); then
+  fail prereq "${tools[*]}"
+else
+  pass prereq
+fi
+
+# A free loopback port: binding port 0 gets one nothing listens on, and a port
+# on the --avoid-port list is picked over.
+pick_port() {
+  AVOID_PORTS="${AVOID_PORTS[*]-}" python3 - <<'PY'
+import os, socket
+avoid = {int(word) for word in os.environ["AVOID_PORTS"].split()}
+for _ in range(20):
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    if port not in avoid:
+        print(port)
+        break
+PY
+}
+
+PORT=""
+if ((FAILED == 0)); then
+  PORT=$(pick_port)
+  if [[ -n $PORT ]]; then
+    pass port
+  else
+    fail port "no loopback port outside --avoid-port in 20 tries"
+  fi
+else
+  fail port "not reached"
+fi
+
+# The one-profile, one-model `--config`: the shape of the boot test's
+# `write_config` (crates/flowtilla-server/tests/boot_openai_child.rs:127-150)
+# and the profile of docs/design.md:390-405.
+#
+# `env` carries the card pinning, and only the profile can: the openai_child
+# adapter hands the spawner an EMPTY `cuda_order` on purpose, so the supervisor
+# sets the child no CUDA_VISIBLE_DEVICES and `llama-server -ngl 999` would split
+# its layers over every live card of the router
+# (crates/flowtilla-engine/src/openai_child/backend.rs:446-451). `{cards}` is a
+# legal placeholder in an env word (crates/flowtilla-config/src/profile.rs:19-39)
+# and renders the entry's "gpu" in NVML numbers (crates/flowtilla-engine/src/
+# openai_child/profile.rs:15-23), which is exactly the pair the built-in
+# `llama_server` profile carries
+# (crates/flowtilla-engine/profiles/llama_server.json:14). The refusal of a
+# launch that names cards *and* carries the variable in the profile env
+# (crates/flowtilla-engine/src/process/spawn.rs:325-332) does not apply: this
+# adapter names no cards, so nothing competes with the profile word.
+#
+# The entry's "gpu" is a model option (`MODEL_OPTIONS`,
+# crates/flowtilla-config/src/schema.rs:25-26) and takes "a number, a list of
+# numbers or a string" (`option_words`,
+# crates/flowtilla-config/src/schema.rs:399-412), which becomes the `--gpu`
+# word whose first entry the server reads as the model's main card
+# (`first_card`, crates/flowtilla-server/src/main.rs:519-529). One card, so it
+# is a plain number; the entry gives no "placements", which "gpu" may not stand
+# beside (`load_model_entry`, crates/flowtilla-config/src/schema.rs:871-885).
+write_config() {
+  CFG_PATH="$WORK/config.json" \
+    LLAMA_BIN="$LLAMA_SERVER" \
+    MODEL_PATH="$MODEL" \
+    MODEL_ALIAS="$ALIAS" \
+    MODEL_GPU="$GPU" \
+    python3 - <<'PY'
+import json
+import os
+
+config = {
+    "version": 2,
+    "server": {},
+    "engine": {},
+    "profiles": [{
+        "name": "llama",
+        "argv": [os.environ["LLAMA_BIN"], "--model", "{model_path}",
+                 "--port", "{port}", "--host", "127.0.0.1",
+                 "--alias", "{alias}", "-ngl", "999"],
+        "env": [["CUDA_DEVICE_ORDER", "PCI_BUS_ID"],
+                ["CUDA_VISIBLE_DEVICES", "{cards}"]],
+        "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+        "stop": "signals",
+        "caps": {"tools": False, "grammar": False, "logprobs": False,
+                 "vision": False, "prompt_cache": False, "multi_card": "one"},
+    }],
+    "models": [{"model": os.environ["MODEL_PATH"], "alias": os.environ["MODEL_ALIAS"],
+                "backend": "openai_child", "profile": "llama",
+                "gpu": int(os.environ["MODEL_GPU"])}],
+}
+with open(os.environ["CFG_PATH"], "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2)
+    handle.write("\n")
+PY
+}
+
+if ((FAILED == 0)); then
+  if write_config 2>>"$SINK"; then
+    pass config
+  else
+    fail config "the config writer failed (see $SINK)"
+  fi
+else
+  fail config "not reached"
+fi
+
+# --------------------------------------------------------------------------------
+# the HTTP helpers and the VRAM snapshots
+# --------------------------------------------------------------------------------
+
+# http <method> <path> <out file> [json body] [max-time s] -> the status code on
+# stdout (000 when curl itself failed), the body in the file.
+http() {
+  local method=$1 path=$2 out=$3 body=${4-} secs=${5:-120} code
+  local args=(-sS --max-time "$secs" -o "$out" -w '%{http_code}'
+    -X "$method" "http://127.0.0.1:$PORT$path")
+  [[ -n $body ]] && args+=(-H 'Content-Type: application/json' -d "$body") || true
+  code=$(curl "${args[@]}" 2>>"$SINK") || true
+  printf '%s\n' "${code:-000}"
+}
+
+# The request bodies, written by json.dumps so an --alias with a quote or a
+# backslash reaches the engine as the one model name it is - a hand-made string
+# would break there. python3 is a prereq, so no jq fallback is needed.
+#   request_body <user content> <max_tokens> [stream]
+request_body() {
+  python3 - "$ALIAS" "$1" "$2" "${3-}" <<'PY'
+import json
+import sys
+
+body = dict(model=sys.argv[1],
+            messages=[{"role": "user", "content": sys.argv[2]}],
+            max_tokens=int(sys.argv[3]))
+if sys.argv[4] == "stream":
+    body["stream"] = True
+print(json.dumps(body))
+PY
+}
+
+# The body of POST /v1/unload, the same rule for the alias.
+unload_body() {
+  python3 - "$ALIAS" <<'PY'
+import json
+import sys
+
+print(json.dumps({"model": sys.argv[1]}))
+PY
+}
+
+# How a step says what the server answered, so a FAIL line carries the body.
+body_of() {
+  if [[ ! -f $1 ]]; then
+    printf 'no body'
+    return 0
+  fi
+  tr '\n' '|' <"$1" | cut -c1-300
+}
+
+log_tail() {
+  [[ -f $WORK/flowtilla.log ]] || {
+    printf 'no flowtilla.log'
+    return 0
+  }
+  tail -c 400 "$WORK/flowtilla.log" 2>>"$SINK" | tr '\n' '|'
+}
+
+# Used MiB per card, one `<index> <mib>` line per card nvidia-smi lists -
+# whatever cards this host has. The raw csv stays beside the rows for the eye.
+vram_snapshot() {
+  local raw=$1 rows=$2
+  nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits \
+    >"$raw" 2>>"$SINK" || return 1
+  tr ',' ' ' <"$raw" | tr -s ' ' >"$rows" 2>>"$SINK" || return 1
+}
+
+# The cards whose used memory rose by more than 1024 MiB between two snapshots:
+# printed as a comma list on success, the readings as the reason on failure.
+vram_raised() {
+  python3 - "$1" "$2" <<'PY'
+import sys
+
+
+def read(path):
+    used = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 2:
+                used[fields[0]] = int(float(fields[1]))
+    return used
+
+
+before, loaded = read(sys.argv[1]), read(sys.argv[2])
+raised = [c for c in before if c in loaded and loaded[c] - before[c] > 1024]
+if raised:
+    print(",".join(raised))
+    raise SystemExit(0)
+print("no card rose by more than 1024 MiB: " +
+      "; ".join("card %s %d -> %s MiB" % (c, before[c], loaded.get(c, "gone"))
+                for c in sorted(before)))
+raise SystemExit(1)
+PY
+}
+
+# The load on the given card alone: any card other than the `--gpu` one whose
+# used memory rose by more than 1024 MiB between the two snapshots is a FAIL
+# with its readings - the engine must sit on the card the job reserved. And the
+# `--gpu` card itself has to be among the cards that rose: with no rise on it
+# there is nothing that puts the engine on the reserved card.
+vram_one_card() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+
+
+def read(path):
+    used = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 2:
+                used[fields[0]] = int(float(fields[1]))
+    return used
+
+
+before, loaded = read(sys.argv[1]), read(sys.argv[2])
+card = sys.argv[3]
+raised = [c for c in before if c in loaded and loaded[c] - before[c] > 1024]
+foreign = sorted(c for c in raised if c != card)
+if card not in raised:
+    print("card %s did not rise by more than 1024 MiB on the load (card %s %s -> %s MiB), "
+          "so the engine is not on the card the job reserved" %
+          (card, card, before.get(card, "gone"), loaded.get(card, "gone")))
+    raise SystemExit(1)
+if foreign:
+    print("the engine must sit on card %s alone (the --gpu card the job reserved): " % card +
+          "; ".join("card %s %d -> %d MiB rose on the load" % (c, before[c], loaded[c])
+                    for c in foreign))
+    raise SystemExit(1)
+print("no card but %s rose by more than 1024 MiB: card %s %s -> %s MiB" %
+      (card, card, before.get(card, "gone"), loaded.get(card, "gone")))
+PY
+}
+
+# Every raised card back within 512 MiB of its before reading. The FAIL reason
+# names each card with its three readings.
+vram_back() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+
+
+def read(path):
+    used = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 2:
+                used[fields[0]] = int(float(fields[1]))
+    return used
+
+
+before, loaded, after = read(sys.argv[1]), read(sys.argv[2]), read(sys.argv[3])
+cards = [c for c in sys.argv[4].split(",") if c]
+bad = [c for c in cards
+       if c not in after or abs(after[c] - before[c]) > 512]
+if bad:
+    print("; ".join("card %s before %d, loaded %s, after %s MiB (not within 512 MiB of before)"
+                    % (c, before[c], loaded.get(c, "gone"), after.get(c, "gone"))
+                    for c in bad))
+    raise SystemExit(1)
+print("cards " + ",".join(cards) + " back: " +
+      "; ".join("card %s %d -> %s MiB" % (c, before[c], after[c]) for c in cards))
+PY
+}
+
+# --------------------------------------------------------------------------------
+# 1. start: boot flowtilla on the config and wait for the model to read loaded
+# --------------------------------------------------------------------------------
+
+# What "loaded" means here, from the routes (crates/flowtilla-server/src/routes/status.rs):
+#   - GET /v1/models (status.rs:91-112) lists ids only: it carries no state.
+#   - GET /v1/status does have a `loaded` figure (status.rs:332-337), but the
+#     whole state half is printed only when the model has engine facts, and the
+#     binary leaves `ServerConfig::engine_facts` at the default `no_facts`
+#     (crates/flowtilla-server/src/routes/mod.rs:148-150; main.rs sets no
+#     facts), so /v1/status answers just `{"service", "model"}`
+#     (status.rs:308-316).
+#   - GET /metrics (status.rs:209-286) answers the core's own state word per
+#     model, `{"models": [{"name": <alias>, "value": "loaded"}, ...]}`
+#     (status.rs:234-240; the words are `ModelValue::as_str`,
+#     crates/flowtilla-router/src/core/types.rs:791-797).
+# So the wait is: GET /health 200 (status.rs:28-41 - the start-up 503 while the
+# registration runs, 200 once a model is shown) AND the model's /metrics row
+# says "loaded". The same pair the LC5 boot test polls.
+health_and_metrics_loaded() {
+  local code
+  code=$(http GET /health "$WORK/health.body" "" 10)
+  [[ $code == 200 ]] || return 1
+  http GET /metrics "$WORK/metrics.body" "" 10 >>"$SINK" || return 1
+  python3 - "$WORK/metrics.body" "$ALIAS" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+    rows = json.load(handle).get("models", [])
+row = next((r for r in rows if r.get("name") == sys.argv[2]), None)
+raise SystemExit(0 if row and row.get("value") == "loaded" else 1)
+PY
+}
+
+STARTED=0
+if ((FAILED == 0)); then
+  if vram_snapshot "$WORK/vram-before.raw" "$VRAM_BEFORE"; then
+    VRAM_READY=1
+  else
+    NO_VRAM_BASELINE=1
+    fail vram_before "nvidia-smi did not answer (see $SINK)"
+  fi
+fi
+
+if ((FAILED == 0)); then
+  # flowtilla keeps its own RAM ledger at $XDG_CACHE_HOME/flowtilla/
+  # ram-needs.json and the child logs in the `logs` dir beside it
+  # (crates/flowtilla-server/src/startup/hooks.rs:94-124,
+  # crates/flowtilla-server/src/main.rs:203-209); an absolute XDG_CACHE_HOME is
+  # the form the lookup accepts, and $WORK is absolute from the argument
+  # parsing. Without it both would land in $HOME/.cache of the job.
+  #
+  # The scope: `systemd-run --user --scope` puts itself into a new transient
+  # scope and then execs the command, so `$!` is flowtilla's own pid, this
+  # script's child (`wait` answers its exit code), and every process it starts
+  # stays in the scope. The unit name is unique to this run.
+  unit="ls1-smoke-$(date +%Y%m%d-%H%M%S)-$$.scope"
+  # A unit of that name already loaded is somebody else's: never adopted,
+  # never stopped by this run's cleanup (review L2).
+  load=$(systemctl --user show -p LoadState --value "$unit" 2>>"$SINK") || load="unknown"
+  if [[ $load != not-found ]]; then
+    fail start "the unit name $unit is already in use (LoadState $load): not starting"
+  else
+  XDG_CACHE_HOME="$WORK/cache" \
+    systemd-run --user --scope "${SR_NOEXPAND[@]}" --unit="$unit" --collect -q -- \
+    "$FLOWTILLA" --config "$WORK/config.json" --host 127.0.0.1 --port "$PORT" \
+    >"$WORK/flowtilla.log" 2>&1 &
+  FLOWTILLA_PID=$!
+
+  # The pid is flowtilla's only when the scope lists it (5 s at most).
+  listed=1
+  for ((n = 0; n < 50; n++)); do
+    listed=0
+    in_scope "$unit" "$FLOWTILLA_PID" || listed=$?
+    ((listed == 0)) && break
+    sleep 0.1
+  done
+  # The cleanup stops the unit by name only once it is provably this run's:
+  # our own child's pid is listed in it. A start that never got there leaves
+  # SCOPE unset, so a failed start never stops a unit that is not ours.
+  ((listed == 0)) && SCOPE=$unit
+  if ((listed != 0)); then
+    fail start "pid $FLOWTILLA_PID is not listed in the scope $unit (it reads $SCOPE_STATE: ${SCOPE_PIDS[*]-}): $(log_tail)"
+  else
+    # 600 s is the bound of a big gguf's first load; the poll step is 2 s. An
+    # unknown read keeps the poll going: only a read that proves flowtilla
+    # gone ends it early.
+    loaded_at=0
+    deadline=$((SECONDS + 600))
+    while ((SECONDS < deadline)); do
+      alive=0
+      in_scope "$SCOPE" "$FLOWTILLA_PID" || alive=$?
+      ((alive == 1)) && break
+      if health_and_metrics_loaded; then
+        loaded_at=1
+        break
+      fi
+      sleep 2
+    done
+
+    if ((loaded_at == 1)); then
+      if ((VRAM_READY == 1)) && ! vram_snapshot "$WORK/vram-loaded.raw" "$VRAM_LOADED"; then
+        VRAM_READY=0
+        fail vram_loaded "nvidia-smi did not answer (see $SINK)"
+      fi
+      # The engine child is in the scope beside flowtilla: the unload and
+      # stop steps look for it there.
+      scope_read "$SCOPE"
+      if [[ $SCOPE_STATE != procs ]] || ((${#SCOPE_PIDS[@]} < 2)); then
+        fail start "the model reads loaded but the scope $SCOPE holds no engine process beside flowtilla ($SCOPE_STATE: ${SCOPE_PIDS[*]-})"
+      else
+        pass start
+        STARTED=1
+      fi
+    elif ((alive == 1)); then
+      fail start "flowtilla (pid $FLOWTILLA_PID) left its scope before the model loaded: $(log_tail)"
+    else
+      fail start "no loaded model within 600 s: health body [$(body_of "$WORK/health.body")] metrics body [$(body_of "$WORK/metrics.body")]"
+    fi
+  fi
+  fi
+else
+  if ((NO_VRAM_BASELINE == 1)); then
+    fail start "not reached: no VRAM baseline"
+  else
+    fail start "not reached"
+  fi
+fi
+
+# --------------------------------------------------------------------------------
+# 2. chat: a non-streaming completion answers with content
+# --------------------------------------------------------------------------------
+
+if ((STARTED == 1)); then
+  code=$(http POST /v1/chat/completions "$WORK/chat.body" \
+    "$(request_body "Reply with the single word ready." 16)" 120)
+  if [[ $code != 200 ]]; then
+    fail chat "HTTP $code: $(body_of "$WORK/chat.body")"
+  elif ! python3 - "$WORK/chat.body" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+    answer = json.load(handle)
+content = answer["choices"][0]["message"]["content"]
+raise SystemExit(0 if content and content.strip() else 1)
+PY
+  then
+    fail chat "HTTP 200 with empty choices[0].message.content: $(body_of "$WORK/chat.body")"
+  else
+    pass chat
+  fi
+else
+  fail chat "not reached"
+fi
+
+# --------------------------------------------------------------------------------
+# 3. stream: SSE frames, ending with [DONE]
+# --------------------------------------------------------------------------------
+
+if ((STARTED == 1)); then
+  code=$(http POST /v1/chat/completions "$WORK/stream.body" \
+    "$(request_body "Count from one to five." 64 stream)" 120)
+  if [[ $code != 200 ]]; then
+    fail stream "HTTP $code: $(body_of "$WORK/stream.body")"
+  elif ! stream_body_ok "$WORK/stream.body"; then
+    fail stream "no token data: frame followed by a final 'data: [DONE]': $(body_of "$WORK/stream.body")"
+  else
+    pass stream
+  fi
+else
+  fail stream "not reached"
+fi
+
+# --------------------------------------------------------------------------------
+# 4. cancel: a stream the client stops reading leaves the engine usable
+# --------------------------------------------------------------------------------
+
+if ((STARTED == 1)); then
+  # The client hangs up on the first frame: curl's own bound cuts the transfer
+  # (exit 28), which is the cancellation the adapter has to survive. A stream
+  # that got through its whole answer inside the bound - curl exit not 28, or a
+  # `data: [DONE]` among the frames that were written - never met a hang-up, so
+  # it cannot test the cancellation; 8000 tokens is what keeps a real answer
+  # from fitting into the 5 s.
+  curl_code=0
+  curl -sS -N --max-time 5 \
+    -o "$WORK/cancel.body" -w '%{http_code}' \
+    -X POST "http://127.0.0.1:$PORT/v1/chat/completions" \
+    -H 'Content-Type: application/json' \
+    -d "$(request_body "Write a very long story." 8000 stream)" \
+    >"$WORK/cancel.code" 2>>"$SINK" || curl_code=$?
+  if ((curl_code != 28)) || grep -q 'data: \[DONE\]' "$WORK/cancel.body" 2>>"$SINK"; then
+    fail cancel "the stream ended before the client hung up: cancellation not tested (curl exit $curl_code, HTTP $(cat "$WORK/cancel.code" 2>>"$SINK" || true)): $(body_of "$WORK/cancel.body")"
+  elif ! grep -q '^data:' "$WORK/cancel.body" 2>>"$SINK"; then
+    fail cancel "the cut stream never produced a data: frame (HTTP $(cat "$WORK/cancel.code" 2>>"$SINK" || true)): $(body_of "$WORK/cancel.body")"
+  else
+    # Within 10 s of the hang-up a new short chat has to answer 200.
+    again=0
+    deadline=$((SECONDS + 10))
+    while ((SECONDS < deadline)); do
+      code=$(http POST /v1/chat/completions "$WORK/after-cancel.body" \
+        "$(request_body "Reply with the single word ok." 8)" \
+        "$((deadline - SECONDS > 1 ? deadline - SECONDS : 1))")
+      [[ $code == 200 ]] && {
+        again=1
+        break
+      } || true
+      sleep 1
+    done
+    if ((again == 1)); then
+      pass cancel
+    else
+      fail cancel "no 200 chat within 10 s of the cancel (last HTTP $code): $(body_of "$WORK/after-cancel.body")"
+    fi
+  fi
+else
+  fail cancel "not reached"
+fi
+
+# --------------------------------------------------------------------------------
+# 5. unload: /v1/unload stops the llama-server child, and the VRAM comes back
+# --------------------------------------------------------------------------------
+
+# The body of POST /v1/unload (crates/flowtilla-server/src/routes/control.rs:166-176
+# `v1_unload` -> `target_model`, control.rs:201-212): the model is the string
+# under the JSON key "model" - `{"model": "<alias>"}` - and a name nothing
+# answers to is the 404. The alias is what /v1/models lists
+# (crates/flowtilla-server/src/routes/status.rs:95-105).
+if ((STARTED == 1)); then
+  code=$(http POST /v1/unload "$WORK/unload.body" "$(unload_body)" 60)
+  if [[ $code != 200 ]]; then
+    fail unload "HTTP $code: $(body_of "$WORK/unload.body")"
+  else
+    # The engine is gone when the scope holds flowtilla alone; an unknown
+    # read or flowtilla gone too is no pass.
+    gone=0
+    deadline=$((SECONDS + 60))
+    while ((SECONDS < deadline)); do
+      left=0
+      only_main_left "$SCOPE" "$FLOWTILLA_PID" || left=$?
+      if ((left == 0)); then
+        gone=1
+        break
+      fi
+      sleep 2
+    done
+    if ((gone == 0)); then
+      fail unload "the scope $SCOPE does not hold flowtilla alone 60 s after the unload ($SCOPE_STATE: ${SCOPE_PIDS[*]-})"
+    else
+      pass unload
+    fi
+  fi
+
+  if ((VRAM_READY == 1)) && vram_snapshot "$WORK/vram-after.raw" "$VRAM_AFTER"; then
+    if raised=$(vram_raised "$VRAM_BEFORE" "$VRAM_LOADED" 2>>"$SINK"); then
+      pass vram_load
+      if only=$(vram_one_card "$VRAM_BEFORE" "$VRAM_LOADED" "$GPU" 2>>"$SINK"); then
+        pass vram_card
+      else
+        fail vram_card "$only"
+      fi
+      if back=$(vram_back "$VRAM_BEFORE" "$VRAM_LOADED" "$VRAM_AFTER" "$raised" 2>>"$SINK"); then
+        pass vram_back
+      else
+        fail vram_back "$back"
+      fi
+    else
+      fail vram_load "$raised"
+      fail vram_card "no card rose by more than 1024 MiB, so the engine is not on card $GPU either"
+      fail vram_back "no card of the load was identified, so none can come back"
+    fi
+  else
+    fail vram_load "the VRAM snapshots are incomplete (see the vram_before/vram_loaded steps and $SINK)"
+    fail vram_card "the VRAM snapshots are incomplete (see the vram_before/vram_loaded steps and $SINK)"
+    fail vram_back "the VRAM snapshots are incomplete (see the vram_before/vram_loaded steps and $SINK)"
+  fi
+else
+  fail unload "not reached"
+  fail vram_load "not reached"
+  fail vram_card "not reached"
+  fail vram_back "not reached"
+fi
+
+# --------------------------------------------------------------------------------
+# 6. stop: SIGTERM ends flowtilla cleanly and takes the child with it
+# --------------------------------------------------------------------------------
+
+if ((STARTED == 1)); then
+  # The SIGTERM goes to flowtilla's pid only after reading it in the scope's
+  # own list just now: membership in this run's unique cgroup is the identity
+  # check (a recycled pid would sit in somebody else's cgroup).
+  listed=0
+  in_scope "$SCOPE" "$FLOWTILLA_PID" || listed=$?
+  if ((listed != 0)); then
+    fail stop "flowtilla (pid $FLOWTILLA_PID) is not in its scope before the SIGTERM ($SCOPE_STATE: ${SCOPE_PIDS[*]-}): $(log_tail)"
+  else
+    kill -TERM "$FLOWTILLA_PID" 2>>"$SINK" || true
+    deadline=$((SECONDS + 30))
+    while ((SECONDS < deadline)); do
+      listed=0
+      in_scope "$SCOPE" "$FLOWTILLA_PID" || listed=$?
+      ((listed == 1)) && break
+      sleep 1
+    done
+    if ((listed != 1)); then
+      fail stop "flowtilla (pid $FLOWTILLA_PID) still in its scope 30 s after SIGTERM ($SCOPE_STATE): $(log_tail)"
+    else
+      rc=0
+      wait "$FLOWTILLA_PID" 2>>"$SINK" || rc=$?
+      # Nothing left: the scope reads empty within 30 s (unknown fails).
+      empty=0
+      for ((n = 0; n < 60; n++)); do
+        if scope_empty "$SCOPE"; then
+          empty=1
+          break
+        fi
+        sleep 0.5
+      done
+      if ((rc != 0)); then
+        fail stop "flowtilla ended by SIGTERM with code $rc, not 0: $(log_tail)"
+      elif ((empty == 0)); then
+        fail stop "the scope $SCOPE still reads $SCOPE_STATE 30 s after flowtilla ended: ${SCOPE_PIDS[*]-}"
+      else
+        pass stop
+      fi
+    fi
+  fi
+else
+  fail stop "not reached"
+fi
+
+# --------------------------------------------------------------------------------
+# the summary
+# --------------------------------------------------------------------------------
+
+printf '\n%-12s %s\n' "STEP" "RESULT"
+for index in "${!STEPS[@]}"; do
+  printf '%-12s %s\n' "${STEPS[$index]}" "${RESULTS[$index]}"
+done
+printf '\nlogs: %s\n' "$WORK"
+printf '  flowtilla     %s\n' "$WORK/flowtilla.log"
+printf '  child logs    %s\n' "$WORK/cache/flowtilla/logs"
+printf '  config        %s\n' "$WORK/config.json"
+printf '  responses     %s\n' "$WORK/chat.body, $WORK/stream.body, $WORK/cancel.body, $WORK/unload.body"
+printf '  vram rows     %s\n' "$WORK/vram-before.rows, $WORK/vram-loaded.rows, $WORK/vram-after.rows"
+printf '  curl stderr   %s\n' "$SINK"
+
+if ((FAILED == 1)); then
+  exit 1
+fi
+exit 0
