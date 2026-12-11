@@ -433,7 +433,46 @@ pub enum SwapPhase {
         /// the model's turns a second time - by then they are turns that joined
         /// after the error.
         answered: bool,
+        /// The half the swap was in when it failed: the word `/metrics` shows
+        /// for it, as Python's `swap["phase"]` never moves once the swap fails
+        /// (basalt @ 0db0a4faa serve/router.py 1553, 1665, read at 790). A
+        /// second failure keeps it ([`SwapPhase::half`]).
+        during: SwapHalf,
     },
+}
+
+/// The two halves of a swap, as Python's `swap["phase"]` names them
+/// (basalt @ 0db0a4faa serve/router.py 1553, 1665).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapHalf {
+    /// `"unloading"`: the olds are being ended.
+    Unloading,
+    /// `"loading"`: the new model's replicas are being loaded.
+    Loading,
+}
+
+impl SwapHalf {
+    /// The word Python's `swap_status` carries.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unloading => "unloading",
+            Self::Loading => "loading",
+        }
+    }
+}
+
+impl SwapPhase {
+    /// The half this phase stands for: the phase itself while it runs, and the
+    /// half a failed swap failed in (carried over when it fails again).
+    #[must_use]
+    pub fn half(&self) -> SwapHalf {
+        match self {
+            Self::Unloading => SwapHalf::Unloading,
+            Self::Loading => SwapHalf::Loading,
+            Self::Failing { during, .. } => *during,
+        }
+    }
 }
 
 /// What one weights load's room check decided (rule R4.6, at S1 step 7 and on the
