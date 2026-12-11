@@ -56,7 +56,7 @@ use std::time::Duration;
 
 use fake::{load, start, Fake, Resp, Route, Step};
 use flowtilla_config::cli::parse_server_cli;
-use proc_guard::{become_subreaper, descendants, own_pid, ppid_of, reap_tree};
+use proc_guard::{become_subreaper, descendants, end_tree, own_pid, parents_in, ppid_of, reap_tree, REAP_WAIT};
 use serde_json::json;
 
 /// The bound of waiting for the binary to boot (`/health` 200, model
@@ -448,17 +448,12 @@ impl Drop for Boot {
         // The whole tree of THIS test process, whatever state the server is
         // in: nextest runs each test in its own process, and the Boot's start
         // made it a child subreaper, so the server, its engine socat and every
-        // orphan of theirs are in it. `reap_tree` SIGKILLs and reaps it until
+        // orphan of theirs are in it. `end_tree` SIGKILLs and reaps it until
         // none is left - no recorded list, no port sweep, and nothing outside
-        // our own tree is ever signalled.
-        let left = reap_tree();
-        if !left.is_empty() {
-            eprintln!(
-                "Boot drop: descendants {left:?} outlived the {} s reap",
-                proc_guard::REAP_WAIT.as_secs()
-            );
-        }
-        // `reap_tree` reaped our child as well; this only settles std's handle.
+        // our own tree is ever signalled - and a tree it cannot end within
+        // `REAP_WAIT` fails the test (only logged if it already fails).
+        end_tree(REAP_WAIT);
+        // `end_tree` reaped our child as well; this only settles std's handle.
         let _ = self.child.try_wait();
     }
 }
@@ -1173,8 +1168,7 @@ fn reap_tree_ends_a_reparented_grandchild() {
         Some(own_pid()),
         "the orphan {orphan} did not reparent to the subreaper test process"
     );
-    let left = reap_tree();
-    assert!(left.is_empty(), "reap_tree left {left:?}");
+    reap_tree(REAP_WAIT).expect("reap_tree ends the whole tree");
     assert!(
         marked(&mark).is_empty(),
         "the reparented orphan {orphan} outlived reap_tree"
@@ -1206,11 +1200,82 @@ fn reap_tree_ends_a_process_spawned_after_its_parent_died() {
         Some(own_pid()),
         "the late sleep {late} must be a grandchild (its subshell's child) for this check to bite"
     );
-    let left = reap_tree();
-    assert!(left.is_empty(), "reap_tree left {left:?}");
+    reap_tree(REAP_WAIT).expect("reap_tree ends the whole tree");
     assert!(
         marked(&mark).is_empty(),
         "the late-spawned process {late} outlived reap_tree"
+    );
+}
+
+/// The grandchild rig of the two `end_tree` checks below: a marked `sleep`
+/// whose parent shell stays alive, so one reap pass kills only the shell and
+/// the `sleep` reparents to us for the NEXT pass - a zero bound ends the reap
+/// with it still alive.
+fn hold_a_grandchild(mark: &str) -> (Child, u32) {
+    become_subreaper();
+    let shell = Command::new("bash")
+        .args(["-c", "exec -a \"$1\" sleep 60 & wait", "bash", mark])
+        .spawn()
+        .expect("the grandchild's shell spawns");
+    let grandchild = wait_marked(mark);
+    (shell, grandchild)
+}
+
+/// ds-tg1d-r6 MEDIUM: a tree the drop cannot end fails the test. A zero
+/// bound leaves the reparented grandchild alive after the one pass, and
+/// `end_tree` must panic naming it, not only log.
+#[test]
+fn end_tree_fails_the_test_when_the_tree_outlives_the_bound() {
+    let mark = format!("tg1d-bound-{}", own_pid());
+    let (mut shell, grandchild) = hold_a_grandchild(&mark);
+    let caught = std::panic::catch_unwind(|| end_tree(Duration::ZERO));
+    reap_tree(REAP_WAIT).expect("the cleanup reap ends the whole tree");
+    let _ = shell.wait();
+    let payload = caught.expect_err("end_tree returned although the grandchild outlived its zero bound");
+    let message = payload.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(
+        message.contains(&format!("{grandchild} (sleep)")),
+        "the panic names the grandchild left: {message:?}"
+    );
+}
+
+/// The other half of the rule: while the test is already panicking, a tree
+/// the drop cannot end is only logged - a second panic in a drop would abort
+/// the process and hide the first failure. The first failure's own payload
+/// must come back out of the unwind.
+#[test]
+fn end_tree_only_logs_while_the_test_is_already_panicking() {
+    struct EndsOnDrop;
+    impl Drop for EndsOnDrop {
+        fn drop(&mut self) {
+            end_tree(Duration::ZERO);
+        }
+    }
+    let mark = format!("tg1d-unwind-{}", own_pid());
+    let (mut shell, _grandchild) = hold_a_grandchild(&mark);
+    let caught = std::panic::catch_unwind(|| {
+        let _guard = EndsOnDrop;
+        panic!("the first failure");
+    });
+    reap_tree(REAP_WAIT).expect("the cleanup reap ends the whole tree");
+    let _ = shell.wait();
+    let payload = caught.expect_err("the first failure unwinds");
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"the first failure"),
+        "the unwind carries the first failure, not the drop's"
+    );
+}
+
+/// ds-tg1d-r6 LOW 3: a process table that cannot be listed is an error,
+/// never an empty table that would read as "the tree is gone".
+#[test]
+fn an_unlistable_process_table_is_an_error_not_an_empty_tree() {
+    let missing = Path::new("/proc/self/no-such-table");
+    assert!(
+        parents_in(missing).is_err(),
+        "listing {} answered a table instead of the error",
+        missing.display()
     );
 }
 
