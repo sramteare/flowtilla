@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# TM10b-1 G2 plants: one per assertion group of
+# crates/flowtilla-router/tests/views_tm10b_telemetry.rs. Each plant breaks the
+# code its assertion guards, runs the test file, sees it FAIL, then restores
+# `views.rs` from the copy taken before the first plant; the md5 of the file is
+# checked at the end. The script calls plain `cargo nextest` - the whole script
+# is run through the guard (rules file).
+set -u
+
+cd "$(dirname "$0")/../../../../../" || exit 1
+
+SRC=crates/flowtilla-router/src/views.rs
+BACKUP=target/plants/views_tm10b.orig
+FILTER='binary(/views_tm10b_telemetry/)'
+
+mkdir -p target/plants || exit 1
+cp "$SRC" "$BACKUP" || exit 1
+ORIG_MD5=$(md5sum "$SRC" | cut -d' ' -f1)
+
+apply() {
+    python3 - "$SRC" "$2" "$3" <<'PY'
+import sys
+
+path, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path) as handle:
+    text = handle.read()
+found = text.count(old)
+if found != 1:
+    sys.exit(f"expected exactly 1 occurrence of the old text, found {found}")
+with open(path, "w") as handle:
+    handle.write(text.replace(old, new))
+PY
+}
+
+plant() {
+    local name=$1 expected=$2 old=$3 new=$4
+    cp "$BACKUP" "$SRC" || return 1
+    if ! apply "$name" "$old" "$new"; then
+        echo "PLANT $name: APPLY FAILED"
+        cp "$BACKUP" "$SRC"
+        return 1
+    fi
+    local out
+    out=$(cargo nextest run --retries 0 -p flowtilla-router -E "$FILTER" 2>&1)
+    if ! printf '%s\n' "$out" | grep -qE '[1-9][0-9]* tests run'; then
+        echo "PLANT $name: SCRIPT ERROR - no nextest Summary with tests run"
+        printf '%s\n' "$out" | tail -n 20
+        cp "$BACKUP" "$SRC"
+        return 1
+    fi
+    if printf '%s\n' "$out" | grep -q "FAIL.*$expected"; then
+        echo "PLANT $name: FAILED as expected - $(printf '%s\n' "$out" | grep -E '[0-9]+ tests run')"
+    else
+        echo "PLANT $name: DID NOT FAIL - $expected still passed"
+        printf '%s\n' "$out" | grep -E 'Summary|tests run'
+        cp "$BACKUP" "$SRC"
+        return 1
+    fi
+    cp "$BACKUP" "$SRC"
+}
+
+plant pool_flag_forced_false \
+    models_come_in_map_order_with_pool_flags_and_replica_order \
+    'pool: entry.pool,' \
+    'pool: false,'
+
+plant replicas_reversed \
+    models_come_in_map_order_with_pool_flags_and_replica_order \
+'                let replicas = entry
+                    .replicas
+                    .iter()
+                    .filter_map(|replica| {' \
+'                let replicas = entry
+                    .replicas
+                    .iter()
+                    .rev()
+                    .filter_map(|replica| {'
+
+plant resident_generation_none \
+    generation_stands_with_the_engine_and_is_none_while_cold \
+    'let generation = replica_generation(&standing.state);' \
+    'let generation = None;'
+
+plant waking_answers_none \
+    loading_says_the_kind_of_load_under_way \
+    'ReplicaState::Waking { .. } => Some(LoadKind::Wake),' \
+    'ReplicaState::Waking { .. } => None,'
+
+plant holds_filter_applied \
+    the_queue_answers_every_queued_turn_in_order_with_its_waited \
+'                let TurnState::Queued { at, .. } = &turn.state else {
+                    return None;
+                };' \
+'                let TurnState::Queued { at, .. } = &turn.state else {
+                    return None;
+                };
+                if !turn.holds {
+                    return None;
+                }'
+
+plant waited_zero \
+    the_queue_answers_every_queued_turn_in_order_with_its_waited \
+    'waited: now.saturating_duration_since(*at),' \
+    'waited: now.saturating_duration_since(now),'
+
+plant swap_waiting_read_from_swap \
+    the_swap_answers_the_queues_length_now_and_its_own_elapsed \
+    'waiting: core.queue.len(),' \
+    'waiting: swap.waiting,'
+
+plant elapsed_zero \
+    the_swap_answers_the_queues_length_now_and_its_own_elapsed \
+    'elapsed: now.saturating_duration_since(swap.since),' \
+    'elapsed: std::time::Duration::ZERO,'
+
+cp "$BACKUP" "$SRC"
+FINAL_MD5=$(md5sum "$SRC" | cut -d' ' -f1)
+if [ "$ORIG_MD5" != "$FINAL_MD5" ]; then
+    echo "MD5 MISMATCH: $ORIG_MD5 != $FINAL_MD5"
+    exit 1
+fi
+echo "ALL 8 PLANTS DONE; $SRC restored, md5 $FINAL_MD5"
