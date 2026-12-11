@@ -31,8 +31,12 @@ Patterns (module-level PATTERNS, plus the run-time username one):
                `id -un` (never stored anywhere); if `id -un` fails or prints
                nothing, a warning is printed and only this pattern is skipped.
                A username that is a generic account name (GENERIC_USERNAMES) or
-               shorter than 3 characters is skipped too, with a note, because it
-               would match ordinary text.
+               shorter than 3 characters is matched only as `~<name>`, with a
+               note, because as a word or a path segment it is ordinary text.
+  home-path and users-path are skipped when mid-path: when the text before the
+  match ends with a slash and a non-empty segment (`/api/home/x`, a URL host
+  `https://host/home/x`). A flag (`-I/home/x`), a PATH-list colon, `file:///`
+  and a line start are not mid-path.
 
 usage:
   tools/paths_check.py            # the gate (what check.sh runs)
@@ -80,22 +84,28 @@ _HTERM = r"""[/"'\s),]"""
 # here because the username is never known at import time and never stored.
 PATTERNS = [
     # (a) the `dev` and `ws` workspace roots under the home dir, every spelling
-    ("tilde-dev", re.compile(r"""~/(?:dev|ws)(?=[/"'\s]|$)""")),
-    ("home-dev", re.compile(r"""(?:\$HOME|\$\{HOME\}|"\$HOME")/(?:dev|ws)(?=[/"'\s]|$)""")),
+    ("tilde-dev", re.compile(r"""~/(?:dev|ws|src|projects)(?=[/"'\s]|$)""")),
+    ("home-dev", re.compile(r"""(?:\$HOME|\$\{HOME\}|"\$HOME")/(?:dev|ws|src|projects)(?=[/"'\s]|$)""")),
     ("home-py", re.compile(
-        r"""Path\.home\(\)\s*/\s*["'](?:dev|ws)(?=[/"'\s]|$)|expanduser\(\s*["']~/(?:dev|ws)(?=[/"'\s]|$)""")),
+        r"""Path\.home\(\)\s*/\s*["'](?:dev|ws|src|projects)(?=[/"'\s]|$)|expanduser\(\s*["']~/(?:dev|ws|src|projects)(?=[/"'\s]|$)""")),
     # (b) the local tool directory
     ("tilde-local", re.compile(r"""~/\.local/""")),
     # (c) a per-user home /home/<name> or /Users/<name>: <name> is
     # [A-Za-z0-9._-]+, ends at /, a quote, whitespace, ) , , or the end of the
     # line, and is not `u` or a GENERIC_USERNAMES entry
     ("home-path", re.compile(
-        rf"""(?<![\w.~/:-])/home/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
+        rf"""/home/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
     ("users-path", re.compile(
-        rf"""(?<![\w.~/:-])/Users/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
+        rf"""/Users/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
     # (d) the local guard script
     ("run-guarded", re.compile(r"""logs/run-guarded""")),
 ]
+
+# home-path and users-path skip a match that is mid-path: the text before it
+# on the line ends with a slash and a non-empty segment (`/api/home/x`, or a
+# URL host as in `https://host/home/x`).
+_ANCHORED = frozenset({"home-path", "users-path"})
+_MIDPATH = re.compile(r"/[\w.~-]+$")
 
 # (path, pattern name, justification). A hit is allowed only when its file path
 # AND pattern name match an entry exactly. The gate's own file carries every
@@ -119,9 +129,14 @@ ALLOW: list[tuple[str, str, str]] = [
 _RUNTIME = object()
 
 
-def username_regex(username: str) -> re.Pattern:
-    """The username pattern: the username as a whole word, case-insensitive."""
-    return re.compile(r"\b" + re.escape(username) + r"\b", re.IGNORECASE)
+def username_regex(username: str, generic: bool = False) -> re.Pattern:
+    """The username pattern, case-insensitive: the username as a whole word,
+    or for a generic account name only `~<name>` (ending at /, a quote,
+    whitespace, `)`, `,` or the end of the line)."""
+    u = re.escape(username)
+    if generic:
+        return re.compile(rf"""~{u}(?=[/"'\s),]|$)""", re.IGNORECASE)
+    return re.compile(rf"\b{u}\b", re.IGNORECASE)
 
 
 def runtime_username() -> str | None:
@@ -194,9 +209,10 @@ def scan_repo(root: Path, username= _RUNTIME, allow=None):
         if username.lower() in GENERIC_USERNAMES or len(username) < 3:
             print(
                 f"note: username {username} is a generic account name; "
-                f"skipping the username pattern",
+                f"matching only ~{username}",
                 file=sys.stderr,
             )
+            pats.append(("username", username_regex(username, generic=True)))
         else:
             pats.append(("username", username_regex(username)))
     hits = []
@@ -211,7 +227,13 @@ def scan_repo(root: Path, username= _RUNTIME, allow=None):
         text = data.decode("utf-8", "replace")
         for lineno, line in enumerate(text.splitlines(), 1):
             for name, rx in pats:
-                if rx.search(line) and (path, name) not in allowed:
+                if (path, name) in allowed:
+                    continue
+                if name in _ANCHORED:
+                    found = any(not _MIDPATH.search(line[:m.start()]) for m in rx.finditer(line))
+                else:
+                    found = rx.search(line) is not None
+                if found:
                     hits.append((path, lineno, name, line))
     return hits, False
 
@@ -322,6 +344,11 @@ def self_test() -> int:
             "neg_home_user_x.txt": "path /home/user/x\n",
             "neg_url_home.txt": "see https://example.com/home/about\n",
             "neg_api_home.txt": "route /api/home/settings\n",
+            "hit_flag_home.txt": "cc -I/home/alice/include\n",
+            "hit_pathlist_home.txt": "PATH=/a:/home/alice/bin\n",
+            "hit_file_url_home.txt": "open file:///home/alice/x\n",
+            "hit_tilde_src.txt": "cd ~/src/x\n",
+            "hit_home_py_projects.txt": "p = Path.home() / 'projects/x'\n",
             "allow_one.txt": "~/dev/x\n",
             "allow_other.txt": "~/dev/y\n",
         }
@@ -423,6 +450,19 @@ def self_test() -> int:
               "case neg-api-home: a /home/ segment inside an API route must NOT hit "
               "(neg_api_home.txt was reported)")
 
+        # mid-path rule: a flag, a PATH-list colon and file:/// are not mid-path
+        check(("hit_flag_home.txt", "home-path") in hitset,
+              "case flag-home: expected a home-path hit in hit_flag_home.txt (-I flag)")
+        check(("hit_pathlist_home.txt", "home-path") in hitset,
+              "case pathlist-home: expected a home-path hit in hit_pathlist_home.txt (PATH colon)")
+        check(("hit_file_url_home.txt", "home-path") in hitset,
+              "case file-url-home: expected a home-path hit in hit_file_url_home.txt (file:///)")
+        # the src and projects workspace roots
+        check(("hit_tilde_src.txt", "tilde-dev") in hitset,
+              "case tilde-src: expected a tilde-dev hit in hit_tilde_src.txt (src root)")
+        check(("hit_home_py_projects.txt", "home-py") in hitset,
+              "case home-py-projects: expected a home-py hit in hit_home_py_projects.txt")
+
         # the gate's own file carries every pattern by nature: every pattern its
         # own text trips must be allowlisted, and the username pattern never is
         own_path = REPO_DEFAULT / "tools" / "paths_check.py"
@@ -434,18 +474,23 @@ def self_test() -> int:
         check("username" not in allowed_own,
               "case self-allowlist: the username pattern must never be allowlisted")
 
-        # a generic account name must skip the username pattern: "repo root" in
-        # a tracked file is ordinary text, not a username hit
-        (repo / "generic.txt").write_text("repo root\n")
-        _git(repo, "add", "generic.txt")
-        _git(repo, "commit", "-q", "-m", "generic username fixture")
+        # a generic account name (root) matches only as ~root: "repo root",
+        # /root/x and /home/root/x are ordinary text; a plain name (data) is
+        # matched as a word, so /home/data/x is a hit
+        (repo / "generic.txt").write_text("repo root\n/root/x\n/home/root/x\n")
+        (repo / "tilde_root.txt").write_text("cd ~root/x\n")
+        (repo / "data_home.txt").write_text("path /home/data/x\n")
+        _git(repo, "add", "generic.txt", "tilde_root.txt", "data_home.txt")
+        _git(repo, "commit", "-q", "-m", "username fixtures")
         hits_root, _ = scan_repo(repo, username="root", allow=allow)
-        check(not any(n == "username" for (_p, _ln, n, _line) in hits_root),
-              "case generic-username: a generic account name (root) must skip the "
-              "username pattern, but generic.txt 'repo root' was reported as one")
-        check(any(n != "username" for (_p, _ln, n, _line) in hits_root),
-              "case generic-username: skipping the username pattern must not stop the "
-              "other patterns from running")
+        check(not any(p == "generic.txt" and n == "username" for (p, _ln, n, _line) in hits_root),
+              "case generic-username: a generic account name (root) must match only "
+              "~root, but generic.txt (repo root, /root/x, /home/root/x) was reported")
+        check(("tilde_root.txt", "username") in {(p, n) for (p, _ln, n, _line) in hits_root},
+              "case generic-tilde: expected a username hit for ~root in tilde_root.txt")
+        hits_data, _ = scan_repo(repo, username="data", allow=allow)
+        check(("data_home.txt", "username") in {(p, n) for (p, _ln, n, _line) in hits_data},
+              "case data-home: expected a username hit for /home/data/x (plain name data)")
 
         rc, out = _id_un_subprocess_case(REPO_DEFAULT, tmp)
         check(rc == 1,
