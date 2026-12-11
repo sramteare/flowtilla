@@ -1,0 +1,43 @@
+{
+  "state": "one loaded model (alias \"m\"), no requests - the state crates/flowtilla-server/tests/tool_gate.rs boots Flowtilla in, and the state the Python values below were read for",
+  "reference": "Python Basalt at basalt-live-main 0db0a4faa (serve/handler.py, serve/router.py, serve/service.py), as the operator tool llm-stats parses it; the per-field Python lines are cited in tests/tool_gate/README.md",
+  "fields": {
+    "engine": "basalt",
+    "info": {
+      "model": "m",
+      "ctx": null
+    },
+    "cards": null,
+    "counters": {
+      "prompt_tokens_total": 0,
+      "prompt_tokens_cached_total": 0,
+      "prompt_seconds_total": 0.0,
+      "tokens_predicted_total": 0,
+      "tokens_predicted_seconds_total": 0.0,
+      "requests_processing": 0,
+      "requests_deferred": 0
+    }
+  },
+  "known_gaps": [
+    {
+      "field": "info.ctx",
+      "closes": "LC5 facts - the engine's n_ctx reaches /v1/models meta and /props",
+      "note": "needs a Python capture: the value is the captured model's max_context (serve/service.py 120-121, meta.n_ctx), which no handler line alone fixes; Flowtilla answers null until the engine facts land",
+      "flowtilla": null
+    },
+    {
+      "field": "cards",
+      "closes": "TG1 - the card view's parity (the R2.9 rows against Python's card_state)",
+      "note": "needs a Python capture: the rows name the machine's cards and the model's placement (serve/router.py 1297 card_state, serve/handler.py 607), neither derivable without a capture",
+      "flowtilla": [
+        "m"
+      ]
+    },
+    {
+      "field": "counters",
+      "closes": "TG1b - the /metrics engine/live/totals/requests blocks (and the /slots rows)",
+      "note": "Flowtilla's /metrics carries no totals/live blocks yet, so basalt_counters() maps no counter; Python's seven zeros are the no-request state (serve/service.py 252, 1078-1087, 1206, 1225)",
+      "flowtilla": {}
+    }
+  ]
+}
