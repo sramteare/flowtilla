@@ -26,12 +26,16 @@ import types
 # The /slots row keys the gate projects every row on: the figures `llm-stats`
 # reads from a row (llm-stats 258-264 row_ctx, 960-1000 model_header,
 # 1024-1140 total_sample, 1580-1625 the slot lines), past the three R5.4 tags
-# (`resident`, `cards`, `gpu_mode`) the tagged rows carry. `card` is NOT among
-# them: the tool reads one at 1543 and Python never sends it.
+# (`resident`, `cards`, `gpu_mode`) the tagged rows carry, and past the three
+# console figures (`accept_pos`, `accept_hist`, `hit`) - the review LOW of
+# TG1b-1 round 2 also records `api`, `model`, `draft_len` and `path`, so a
+# regression in any of the 23 keys fails the gate. `card` is NOT among them:
+# the tool reads one at 1543 and Python never sends it.
 ROW_KEYS = (
     "id", "n_ctx", "is_processing", "state", "ctx_used", "tok_s", "generated",
     "max_tokens", "prompt_tokens", "prefill_done", "reused", "ttft_s",
     "prompt_ms", "started", "drafts_offered", "drafts_accepted", "hit",
+    "api", "model", "draft_len", "path", "accept_pos", "accept_hist",
 )
 
 

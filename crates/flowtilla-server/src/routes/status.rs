@@ -11,7 +11,9 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
 use flowtilla_engine::backend::SlotRow;
+use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, Views, RETRY_AFTER_S};
+use futures_util::future::join_all;
 use serde_json::{json, Map, Value};
 
 use super::body::{await_reply, confused_reply, err_body, json_response, q, refusal_answer, router_error_response};
@@ -242,24 +244,49 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
     // R5.2: the shown model's rows as they were - untagged. Every other
     // branch tags (R5.4).
     let tagged = name.is_some() || shared.cfg.co_resident;
+    // R5.4 + review M1: the wanted targets' engine rows are read
+    // CONCURRENTLY, each bounded by [`SLOTS_READ_WAIT`], so one hung engine
+    // cannot stall `GET /slots` (or llm-stats' poll) for `control_wait`; the
+    // rows are built in the targets' order.
+    let wanted_targets: Vec<_> = match wanted {
+        Some(wanted) => targets.iter().filter(|target| target.resident == wanted).collect(),
+        None => targets.iter().collect(),
+    };
+    let reads = wanted_targets.iter().map(|target| {
+        let shared = shared.clone();
+        let replica = target.replica;
+        async move { engine_slots(&shared, replica).await }
+    });
+    let answers = join_all(reads).await;
     let mut rows: Vec<Value> = Vec::new();
-    for target in &targets {
-        if let Some(wanted) = wanted {
-            if target.resident != wanted {
-                continue;
-            }
-        }
+    for (target, answer) in wanted_targets.iter().zip(answers) {
         let resident = shared
             .cfg
             .models
             .iter()
             .find(|(id, _)| *id == target.resident)
             .map_or_else(|| format!("model-{}", target.resident.0), |(_, name)| name.clone());
-        // R5.4: the replica's engine rows, read outside the core's snapshot. A
-        // replica with no engine at all is Python's not-alive `[]`
+        // Python: `total = max(1, engine.batch)` (`serve/service.py` 1080,
+        // 1086) - the row count a LOADED service answers whatever its engine
+        // says of its slots; 1 while the model has no engine facts.
+        let count = (shared.cfg.engine_facts)(target.resident).map_or(1, |facts| facts.batch.max(1)) as usize;
+        // R5.4: the replica's engine rows, read outside the core's snapshot.
+        // A replica with no engine at all is Python's not-alive `[]`
         // (`serve/handler.py` 921-922) and stands out of the answer.
-        let Some(slots) = engine_slots(&shared, target.replica).await else {
-            continue;
+        let slots = match answer {
+            SlotsRead::NoEngine => continue,
+            SlotsRead::Rows(rows) => pad_short_table(rows, count),
+            SlotsRead::Failed => {
+                tracing::warn!(replica = ?target.replica, "the engine's slots read failed");
+                fallback_rows(count, target.in_flight)
+            }
+            SlotsRead::TimedOut => {
+                tracing::warn!(replica = ?target.replica, "the engine's slots read timed out");
+                fallback_rows(count, target.in_flight)
+            }
+            // Unsupported is the normal answer of an engine with no slot
+            // table: no warn, the same fallback.
+            SlotsRead::Unsupported => fallback_rows(count, target.in_flight),
         };
         for row in slots {
             // `serve/service.py` 1148: the row's `n_ctx` is the ENGINE's
@@ -679,40 +706,119 @@ async fn history_rows(shared: &Shared, model: ModelId, route: &str) -> Result<Ve
     }
 }
 
-/// The one idle row an engine with no slot of its own still gets
-/// (`serve/service.py` 1080, 1086: `total = max(1, engine.batch)`): slot 0,
-/// nothing running in it, no context read.
-const IDLE_SLOT: SlotRow = SlotRow {
-    id: 0,
-    busy: false,
-    n_ctx: 0,
-    n_past: 0,
-};
+/// One engine's slots read: the bound of a `/slots` read's per-replica engine
+/// row read (review M1). Well under llm-stats' poll interval, so one hung
+/// engine cannot stall `GET /slots` (nor the tool's poll) for an hour; it
+/// replaces `control_wait` for this read.
+const SLOTS_READ_WAIT: Duration = Duration::from_secs(2);
+
+/// What one replica's engine slots read answered (review M2).
+enum SlotsRead {
+    /// The replica has no engine at all - the router holds no engine for it or
+    /// its generation was never published - which is Python's not-alive `[]`
+    /// (`serve/handler.py` 921-922), out of the answer.
+    NoEngine,
+    /// The engine answered its rows.
+    Rows(Vec<SlotRow>),
+    /// The engine refused the read (`EngineError::Unsupported`): no slot
+    /// table - the normal answer of an engine with none, never warned.
+    Unsupported,
+    /// The engine answered the read with an error.
+    Failed,
+    /// The read ran out its [`SLOTS_READ_WAIT`] bound.
+    TimedOut,
+}
 
 /// One replica's engine rows for the `/slots` read (rule R5.4: the engine rows
 /// are read per replica, outside the core's `(resident, replica, cards, mode)`
-/// snapshot), bounded by `control_wait` like every other engine answer.
+/// snapshot), bounded by [`SLOTS_READ_WAIT`] (review M1: the reads run
+/// concurrently, so one hung engine cannot stall the read) and answered as
+/// review M2 says:
 ///
-/// `None` when the replica has no engine at all - the router holds no engine for
-/// it or its generation was never published - which is Python's not-alive `[]`
-/// (`serve/handler.py` 921-922). Otherwise the rows to answer: the engine's own
-/// table, or [`IDLE_SLOT`] when the table is empty, because Python answers
-/// `max(1, engine.batch)` rows for a LOADED service whatever its engine says of
-/// its slots (`serve/service.py` 1080, 1086). An engine that refuses the read
-/// (`EngineError::Unsupported` from a backend with no slot table, a failed read)
-/// or one that does not answer within the bound is that same zero-row engine:
-/// the replica is loaded - it is in the core's snapshot - so the row stands and
-/// the read goes on, the way a not-alive engine is the only case Python answers
-/// no row for.
-async fn engine_slots(shared: &Shared, replica: ReplicaId) -> Option<Vec<SlotRow>> {
-    let engine = shared.handle.engine(replica)?;
-    let rows = match tokio::time::timeout(shared.cfg.control_wait, engine.backend.slots_op()).await {
-        Ok(Ok(rows)) => rows,
-        // A refused read and a read that ran out are both "no rows from this
-        // engine"; the replica stays loaded, so [`IDLE_SLOT`] stands for it.
-        Ok(Err(_)) | Err(_) => Vec::new(),
+/// - [`SlotsRead::Rows`]: the engine's own rows stand; a table shorter than
+///   `max(1, facts.batch)` is padded with idle rows up to that count, ids
+///   continuing after the engine's highest (`serve/service.py` 1080, 1086,
+///   1144: Python always answers `max(1, batch)` rows).
+/// - [`SlotsRead::Failed`], [`SlotsRead::Unsupported`] or
+///   [`SlotsRead::TimedOut`]: the replica is loaded - it is in the core's
+///   snapshot - so it answers `max(1, facts.batch)` rows (1 when there are no
+///   facts), ids 0..n, and the first `min(in_flight, n)` of them are busy, the
+///   rest idle: Python's `slot_table` gives the oldest running requests the
+///   first rows when the engine has no slot view (basalt @ 0db0a4faa
+///   `serve/service.py` 1078-1087 `slot_stats`, 1095-1125 `slot_table`). A
+///   busy row's state is `"prefill"` - an APPROXIMATION until TG1b-2 brings
+///   the per-slot live figures (decoding/preempted). A failed or timed-out
+///   read is logged (`tracing::warn!`, naming the replica and whether it
+///   timed out or failed); Unsupported is not (the normal answer of an engine
+///   with no slot table). No JSON key is added: the row stays Python's 23.
+/// - [`SlotsRead::NoEngine`]: the replica stands out of the answer, as today.
+///
+/// Python's `alive()/loaded()` rule (`serve/handler.py` 921-922) maps: loaded =
+/// the replica stands Resident in the core's snapshot (only those are targets
+/// of the read), alive = the router still holds an engine for it.
+async fn engine_slots(shared: &Shared, replica: ReplicaId) -> SlotsRead {
+    let Some(engine) = shared.handle.engine(replica) else {
+        return SlotsRead::NoEngine;
     };
-    Some(if rows.is_empty() { vec![IDLE_SLOT] } else { rows })
+    match tokio::time::timeout(SLOTS_READ_WAIT, engine.backend.slots_op()).await {
+        Ok(Ok(rows)) => SlotsRead::Rows(rows),
+        Ok(Err(err)) => match err {
+            EngineError::Unsupported(_) => SlotsRead::Unsupported,
+            EngineError::Start(_)
+            | EngineError::Died { .. }
+            | EngineError::Stuck { .. }
+            | EngineError::WakeBlocked { .. }
+            | EngineError::Busy
+            | EngineError::Asleep
+            | EngineError::TimedOut { .. }
+            | EngineError::Failed { .. } => SlotsRead::Failed,
+        },
+        Err(_) => SlotsRead::TimedOut,
+    }
+}
+
+/// The engine's own rows, padded with idle rows up to `count` (Python's
+/// `total = max(1, engine.batch)`, basalt @ 0db0a4faa `serve/service.py`
+/// 1080, 1086, 1144: Python always answers `max(1, batch)` rows), the pad's
+/// ids continuing after the engine's highest id (ds-tg1b1 MEDIUM).
+fn pad_short_table(rows: Vec<SlotRow>, count: usize) -> Vec<SlotRow> {
+    if rows.len() >= count {
+        return rows;
+    }
+    let mut rows = rows;
+    let mut id = rows.iter().map(|row| row.id).max().map_or(0, |id| id.saturating_add(1));
+    while rows.len() < count {
+        rows.push(SlotRow {
+            id,
+            busy: false,
+            n_ctx: 0,
+            n_past: 0,
+        });
+        id = id.saturating_add(1);
+    }
+    rows
+}
+
+/// The rows of a loaded replica whose engine did not answer the read (a
+/// failed, refused or timed-out read): `count = max(1, facts.batch)` rows,
+/// ids 0..count, and the first `min(in_flight, count)` of them busy, the rest
+/// idle - Python's `slot_table` gives the oldest running requests the first
+/// rows when the engine has no slot view (basalt @ 0db0a4faa
+/// `serve/service.py` 1078-1087 `slot_stats`, 1095-1125 `slot_table`).
+///
+/// A busy row's state is `"prefill"`: an APPROXIMATION until TG1b-2 brings the
+/// per-slot live figures (decoding/preempted) - the engine's [`SlotRow`]
+/// carries no such figure yet.
+fn fallback_rows(count: usize, in_flight: u64) -> Vec<SlotRow> {
+    let busy = usize::try_from(in_flight).unwrap_or(usize::MAX).min(count);
+    (0..count)
+        .map(|id| SlotRow {
+            id: u32::try_from(id).unwrap_or(u32::MAX),
+            busy: id < busy,
+            n_ctx: 0,
+            n_past: 0,
+        })
+        .collect()
 }
 
 /// One engine slot row as Python's `/slots` answers it: the 23 keys of

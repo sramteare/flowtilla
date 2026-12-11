@@ -63,7 +63,13 @@
             "started": null,
             "drafts_offered": null,
             "drafts_accepted": null,
-            "hit": null
+            "hit": null,
+            "api": null,
+            "model": null,
+            "draft_len": null,
+            "path": null,
+            "accept_pos": null,
+            "accept_hist": null
           }
         ],
         "groups": [
