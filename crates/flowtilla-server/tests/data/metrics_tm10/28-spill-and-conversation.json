@@ -1,5 +1,6 @@
 {
  "name": "28-spill-and-conversation",
+ "note": "the INFO spill words (spill_experts/spill_total/spill_bytes) and the engine conversation dict (parked/bytes/evictions/refused) are injected fixtures: the serve tree @ 0db0a4faa only reads them (spill_of, service.py 2670-2674; prometheus.py 260-273) - no serve code produces them, the engine does",
  "input": {
   "now": 1765411200.0,
   "services": [
@@ -155,6 +156,7 @@
     "engine": {
      "max_context": 32768,
      "known_ctx": 0,
+     "gen": 1,
      "info": {
       "ram_experts_mib": 2048,
       "spill_experts": 12,
@@ -270,14 +272,6 @@
       "cuda": "12.4"
      }
     },
-    "best": {
-     "decode": {
-      "tok_s": 32.5,
-      "id": "r_0003",
-      "time": 1765410950.0,
-      "output_tokens": 352
-     }
-    },
     "prom": {
      "ttft": [
       [
@@ -383,29 +377,6 @@
    "pools": {},
    "replicas": [],
    "queue": [],
-   "models": [
-    {
-     "id": "model-a",
-     "object": "model",
-     "created": 1765324800,
-     "owned_by": "basalt",
-     "status": {
-      "value": "loaded"
-     },
-     "asleep": false,
-     "meta": {
-      "n_ctx": 32768
-     },
-     "architecture": {
-      "input_modalities": [
-       "text"
-      ],
-      "output_modalities": [
-       "text"
-      ]
-     }
-    }
-   ],
    "swap": null
   }
  },

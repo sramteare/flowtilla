@@ -155,6 +155,7 @@
     "engine": {
      "max_context": 32768,
      "known_ctx": 0,
+     "gen": 1,
      "info": {
       "ram_experts_mib": 2048
      },
@@ -266,7 +267,6 @@
       "cuda": "12.4"
      }
     },
-    "best": {},
     "prom": {
      "ttft": [
       [
@@ -535,13 +535,12 @@
        }
       ]
      ],
-     "load_progress": {
-      "kind": "wake"
-     },
+     "load_progress": null,
      "tok_s": 4.7,
      "engine": {
       "max_context": 32768,
       "known_ctx": 0,
+      "gen": 1,
       "info": {
        "ram_experts_mib": 2048
       },
@@ -653,7 +652,6 @@
        "cuda": "12.4"
       }
      },
-     "best": {},
      "prom": {
       "ttft": [
        [
@@ -924,6 +922,7 @@
      "engine": {
       "max_context": 32768,
       "known_ctx": 0,
+      "gen": 1,
       "info": {
        "ram_experts_mib": 2048
       },
@@ -1031,7 +1030,6 @@
        "cuda": "12.4"
       }
      },
-     "best": {},
      "prom": {
       "ttft": [
        [
@@ -1134,29 +1132,6 @@
     }
    ],
    "queue": [],
-   "models": [
-    {
-     "id": "model-a",
-     "object": "model",
-     "created": 1765324800,
-     "owned_by": "basalt",
-     "status": {
-      "value": "loaded"
-     },
-     "asleep": false,
-     "meta": {
-      "n_ctx": 32768
-     },
-     "architecture": {
-      "input_modalities": [
-       "text"
-      ],
-      "output_modalities": [
-       "text"
-      ]
-     }
-    }
-   ],
    "swap": null
   }
  },
@@ -1173,9 +1148,7 @@
     },
     "live": {
      "state": "generating",
-     "load": {
-      "kind": "wake"
-     },
+     "load": null,
      "queued": 3,
      "slots": {
       "total": 2,
@@ -1271,7 +1244,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -1398,9 +1378,7 @@
       "state": "generating",
       "queued": 1,
       "tok_s": 4.7,
-      "load": {
-       "kind": "wake"
-      }
+      "load": null
      },
      {
       "gpu": 2,
@@ -1499,9 +1477,7 @@
     },
     "live": {
      "state": "generating",
-     "load": {
-      "kind": "wake"
-     },
+     "load": null,
      "queued": 3,
      "slots": {
       "total": 2,
@@ -1597,7 +1573,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -1724,9 +1707,7 @@
       "state": "generating",
       "queued": 1,
       "tok_s": 4.7,
-      "load": {
-       "kind": "wake"
-      }
+      "load": null
      },
      {
       "gpu": 2,
@@ -1773,9 +1754,7 @@
     },
     "live": {
      "state": "generating",
-     "load": {
-      "kind": "wake"
-     },
+     "load": null,
      "queued": 3,
      "slots": {
       "total": 2,
@@ -1871,7 +1850,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -1998,9 +1984,7 @@
       "state": "generating",
       "queued": 1,
       "tok_s": 4.7,
-      "load": {
-       "kind": "wake"
-      }
+      "load": null
      },
      {
       "gpu": 2,

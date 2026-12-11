@@ -1,6 +1,6 @@
 {
  "name": "13-info-extra-key-passthrough",
- "note": "slot_cards is an injected extra INFO key: Python @ 0db0a4faa never produces it; this case only shows that **info passes extra keys through",
+ "note": "slot_cards is an injected fixture INFO key - Python @ 0db0a4faa never produces it, it appears in no file of that tree - while spill_total is a real one the tree reads (service.py 1237-1238, spill_of); the case only shows that **info passes extra keys through, not that Flowtilla must emit slot_cards",
  "input": {
   "now": 1765411200.0,
   "services": [
@@ -156,6 +156,7 @@
     "engine": {
      "max_context": 32768,
      "known_ctx": 0,
+     "gen": 1,
      "info": {
       "spill_total": 512,
       "slot_cards": {
@@ -267,7 +268,6 @@
       "cuda": "12.4"
      }
     },
-    "best": {},
     "prom": {
      "ttft": [
       [
@@ -373,29 +373,6 @@
    "pools": {},
    "replicas": [],
    "queue": [],
-   "models": [
-    {
-     "id": "model-a",
-     "object": "model",
-     "created": 1765324800,
-     "owned_by": "basalt",
-     "status": {
-      "value": "loaded"
-     },
-     "asleep": false,
-     "meta": {
-      "n_ctx": 32768
-     },
-     "architecture": {
-      "input_modalities": [
-       "text"
-      ],
-      "output_modalities": [
-       "text"
-      ]
-     }
-    }
-   ],
    "swap": null
   }
  },
@@ -492,7 +469,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -775,7 +759,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -1006,7 +997,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {

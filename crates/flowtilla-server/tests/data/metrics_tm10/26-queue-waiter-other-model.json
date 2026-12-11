@@ -1,5 +1,6 @@
 {
  "name": "26-queue-waiter-other-model",
+ "note": "a real Prometheus scrape uses model_queue=True (handler.py 529: entries = [(router.metrics(s, model_queue=True), ...)]); the JSON /metrics branch calls router.metrics(shown) with the default False (handler.py 542). Both shapes are kept: metrics_queue is the scrape one, metrics the JSON one",
  "input": {
   "now": 1765411200.0,
   "services": [
@@ -155,6 +156,7 @@
     "engine": {
      "max_context": 32768,
      "known_ctx": 0,
+     "gen": 1,
      "info": {
       "ram_experts_mib": 2048
      },
@@ -262,7 +264,6 @@
       "cuda": "12.4"
      }
     },
-    "best": {},
     "prom": {
      "ttft": [
       [
@@ -515,6 +516,7 @@
     "engine": {
      "max_context": 32768,
      "known_ctx": 0,
+     "gen": 1,
      "info": {
       "ram_experts_mib": 2048
      },
@@ -622,7 +624,6 @@
       "cuda": "12.4"
      }
     },
-    "best": {},
     "prom": {
      "ttft": [
       [
@@ -734,50 +735,6 @@
      "holds": true
     }
    ],
-   "models": [
-    {
-     "id": "model-a",
-     "object": "model",
-     "created": 1765324800,
-     "owned_by": "basalt",
-     "status": {
-      "value": "loaded"
-     },
-     "asleep": false,
-     "meta": {
-      "n_ctx": 32768
-     },
-     "architecture": {
-      "input_modalities": [
-       "text"
-      ],
-      "output_modalities": [
-       "text"
-      ]
-     }
-    },
-    {
-     "id": "model-b",
-     "object": "model",
-     "created": 1765324800,
-     "owned_by": "basalt",
-     "status": {
-      "value": "loaded"
-     },
-     "asleep": false,
-     "meta": {
-      "n_ctx": 32768
-     },
-     "architecture": {
-      "input_modalities": [
-       "text"
-      ],
-      "output_modalities": [
-       "text"
-      ]
-     }
-    }
-   ],
    "swap": null
   }
  },
@@ -878,7 +835,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -1132,7 +1096,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -1440,7 +1411,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -1746,7 +1724,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -1995,7 +1980,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -2249,7 +2241,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {

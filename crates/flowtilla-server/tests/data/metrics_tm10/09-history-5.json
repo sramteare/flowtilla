@@ -195,6 +195,7 @@
     "engine": {
      "max_context": 32768,
      "known_ctx": 0,
+     "gen": 1,
      "info": {
       "ram_experts_mib": 2048
      },
@@ -302,7 +303,6 @@
       "cuda": "12.4"
      }
     },
-    "best": {},
     "prom": {
      "ttft": [
       [
@@ -408,29 +408,6 @@
    "pools": {},
    "replicas": [],
    "queue": [],
-   "models": [
-    {
-     "id": "model-a",
-     "object": "model",
-     "created": 1765324800,
-     "owned_by": "basalt",
-     "status": {
-      "value": "loaded"
-     },
-     "asleep": false,
-     "meta": {
-      "n_ctx": 32768
-     },
-     "architecture": {
-      "input_modalities": [
-       "text"
-      ],
-      "output_modalities": [
-       "text"
-      ]
-     }
-    }
-   ],
    "swap": null
   }
  },
@@ -564,7 +541,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 35.5,
+      "id": "r_0005",
+      "time": 1765411050.0,
+      "output_tokens": 416
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -884,7 +868,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 35.5,
+      "id": "r_0005",
+      "time": 1765411050.0,
+      "output_tokens": 416
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {
@@ -1152,7 +1143,14 @@
       "draft_len": null
      }
     ],
-    "best": {},
+    "best": {
+     "decode": {
+      "tok_s": 35.5,
+      "id": "r_0005",
+      "time": 1765411050.0,
+      "output_tokens": 416
+     }
+    },
     "experts_map": null,
     "gaps": null,
     "totals": {

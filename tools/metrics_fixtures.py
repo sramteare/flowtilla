@@ -9,12 +9,12 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 29 case files plus `accept.json` into
+tool writes 30 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
                        order; a case file may carry an optional top-level "note" right after
-                       "name" - only case 13 does today)
+                       "name" - cases 13, 26 and 28 do today)
     accept.json        {"rows": [[accept_or_null, format_or_null, wants_prometheus(...)], ...]}
 
 Every case file is written with `json.dump`'s parameters `indent=1, ensure_ascii=False,
@@ -40,19 +40,36 @@ What runs (the REAL functions, imported from the reference tree, never copied):
   serve.service.Service.prom_snapshot  basalt @ 0db0a4faa `serve/service.py` 1253-1263, the same
                                        way: the accounting's PromStats snapshot plus
                                        `conversation_totals` from the engine when it is a dict.
+  serve.service.Service.model_entry    basalt @ 0db0a4faa `serve/service.py` 114-124, bound onto
+                                       the stub: every `models` row of a registered service.
+  serve.service.Service._note_best     basalt @ 0db0a4faa `serve/service.py` 1272-1286, bound
+                                       onto the stub and run once per history record, oldest
+                                       first, before metrics runs (build_service): every `best`
+                                       in the corpus is what the real function keeps.
   serve.service.Service._drop_stale_best  basalt @ 0db0a4faa `serve/service.py` 1265-1270, bound
                                        onto the stub with `types.MethodType` so `metrics` runs it
-                                       for real (the stub engine carries no `gen`, so with
-                                       `_best_gen = 0` nothing is dropped).
+                                       for real (the stub engine carries the input's `gen` and
+                                       `_best_gen` starts at the same value, so nothing is
+                                       dropped unless the engine's gen moves: case 30).
   serve.router.Router.metrics          basalt @ 0db0a4faa `serve/router.py` 793-817, called
                                        UNBOUND on a stub router: the pool merge (803-809 - lead
                                        state, summed queued, merged queue, summed tok_s,
                                        `live.slots` the lead's alone), the router-queue waiting
                                        list (810-815), and the `models`/`swap`/`startup` keys
                                        (816-817).
+  serve.router.Router.models           basalt @ 0db0a4faa `serve/router.py` 756-762 and
+  serve.router.Router._row             764-777, bound onto the stub router: every `models` row
+                                       comes from the real code (Service.model_entry, plus the
+                                       pool status override and the `errors`/`cache` branches -
+                                       the stub has no errors and no cache).
   serve.router.Router.prom_snapshot    basalt @ 0db0a4faa `serve/router.py` 819-842, called
                                        UNBOUND: the per-replica merge of `expert_lookups`,
                                        `accept_pos` and `conversation_totals`.
+  serve.startup.Registry.status        basalt @ 0db0a4faa `serve/startup.py` 105-110 and
+  serve.startup.Registry.placeholder   112-117, bound onto the registry stub (case 22): the
+                                       `startup` key is the real status() over the real Slot
+                                       objects, and the unregistered slot's models row is the
+                                       real placeholder().
   serve.prometheus.render_prometheus   basalt @ 0db0a4faa `serve/prometheus.py` 170-358, over
                                        `(metrics, prom_snapshot)` pairs.
   serve.prometheus.wants_prometheus    basalt @ 0db0a4faa `serve/prometheus.py` 79-104, for
@@ -72,29 +89,47 @@ works without running main):
                           input's `prom` (a `PromStats.snapshot()` value, basalt @ 0db0a4faa
                           `serve/prometheus.py` 68-76: the three histograms as
                           `[buckets, counts, sum, count]`, `finished` an object, the two draft
-                          counters); `engine` an object with `max_context`, `known_ctx`, `info`,
-                          `prefill_tok_s_mean`, `conversation`, `conversation_totals`, `asleep`
-                          (from the service input's `asleep`) and `console = None` always (the
-                          experts_map/gaps are non-goals; their keys still appear, as None);
+                          counters); `engine` an object with `max_context`, `known_ctx`,
+                          `configured_ctx` (0), `gen` (the input's `gen`, 1 when absent),
+                          `info`, `prefill_tok_s_mean`, `conversation`, `conversation_totals`,
+                          `asleep` (from the service input's `asleep`) and `console = None` always
+                          (the experts_map/gaps are non-goals; their keys still appear, as None);
                           `loaded()`, `slot_stats()`, `slot_table()` (a `(rows, queue)` tuple),
-                          `load_progress()` and `_tok_s()` answer the input's values; `best`
-                          and `_best_gen = 0`; `model`; `live_reqs` a dict `{i: (st, None)}` in
-                          the input's insertion order; `history` the input's records; and
-                          `telemetry` an object whose `.snapshot()` answers the input's
-                          `{now, history, static}` - or NO `telemetry` attribute at all when the
-                          input's `telemetry` is null (basalt @ 0db0a4faa `serve/service.py`
-                          1239 falls back to `{"now": {"gpus": []}, "history": {}, "static":
-                          {"gpus": []}}` then). `Service.metrics`, `Service.prom_snapshot` and
-                          `Service._drop_stale_best` are attached with `types.MethodType`.
+                          `load_progress()` and `_tok_s()` answer the input's values; `model`;
+                          `started_at` (the accounting's `started_at` - the accounting IS the
+                          service, service.py 262-267) and `vision = None` (what `model_entry`
+                          reads); `best` and `_best_gen` (the input's `best_gen`, the engine's
+                          `gen` when absent); `live_reqs` a dict `{i: (st, None)}` in the input's
+                          insertion order; `history` the input's records; and `telemetry` an
+                          object whose `.snapshot()` answers the input's `{now, history, static}`
+                          - or NO `telemetry` attribute at all when the input's `telemetry` is
+                          null (basalt @ 0db0a4faa `serve/service.py` 1239 falls back to
+                          `{"now": {"gpus": []}, "history": {}, "static": {"gpus": []}}` then).
+                          `Service.metrics`, `Service.prom_snapshot`, `Service._drop_stale_best`,
+                          `Service._note_best` and `Service.model_entry` are attached with
+                          `types.MethodType`. build_service then notes the history: the real
+                          `_note_best` runs once per record, oldest first, under the generation
+                          best was last synced to, and the engine's gen then stands at the
+                          input's gen - a restart since the last finished request when the two
+                          differ (case 30), so metrics' best comes out {} through the real
+                          `_drop_stale_best`.
   build_router(inp, services)   a stub router for the whole case input plus the built stubs of
-                          the `services` entries: `cv` a fresh `threading.Condition`, `pools`
-                          Python's `{svc: [svc, *replica stubs]}` (the input's `pools` maps a
-                          lead model to replica model names, the replicas being the service
-                          inputs under `router.replicas`), `queue` a list of turn objects
-                          (`.svc` the stub of that model, `.at`, `.holds`), `registry` an object
-                          whose `.status()` answers the input's `startup` - or `None` when the
-                          input has no `startup` key - and `models()`/`swap_status()` answering
-                          the input's `models`/`swap`.
+                                the `services` entries: `cv` a fresh `threading.Condition`,
+                                `pools` Python's `{svc: [svc, *replica stubs]}` (the input's
+                                `pools` maps a lead model to replica model names, the replicas
+                                being the service inputs under `router.replicas`), `queue` a list
+                                of turn objects (`.svc` the stub of that model, `.at`, `.holds`),
+                                `services` the lead stubs, `created = NOW`, `errors` {} and
+                                `cache` None (what `Router._row` reads), `registry` a stub holding
+                                real `serve.startup.Slot` objects built from the input's
+                                `registry` entries (present = a registry; each entry: `name`,
+                                `file`, `state` starting/ready/failed, `max_context`, and `model`
+                                naming the service a ready slot holds) with the real
+                                `Registry.status`/`Registry.placeholder` bound, or `None` when
+                                the input has no `registry` key - and `swap_status()` answering
+                                the input's `swap`. `Router.models` and `Router._row` are
+                                attached with `types.MethodType`, so the `models` rows come from
+                                the real code, never hand-authored.
   run_case(inp) -> expected     pure: the input dict in, the expected dict out, `time.time`
                           patched inside, the input never mutated. Before every call the stubs
                           are rebuilt from the input (metrics may mutate dicts) so the calls do
@@ -112,20 +147,27 @@ each a `copy.deepcopy` of `base()` changed only in what the case is about):
                       output_tokens, prompt_ms, decode_tok_s, hit_rate, pcie_share, ssd_share,
                       drafts_offered, drafts_accepted, ttft_s, draft_len), `accounting`,
                       `loading`, `loaded`, `asleep`, `slot_stats`, `slot_table` ([rows, queue]),
-                      `load_progress`, `tok_s`, `engine` (`max_context`, `known_ctx`, `info`,
-                      `prefill_tok_s_mean`, `conversation`, `conversation_totals`), `telemetry`
+                      `load_progress`, `tok_s`, `engine` (`max_context`, `known_ctx`, `gen` - the
+                      engine generation, 1 when absent - `info`, `prefill_tok_s_mean`,
+                      `conversation`, `conversation_totals`), `telemetry`
                       (`{now, history, static}` in the shape
                       basalt @ 0db0a4faa `serve/util/telemetry.py` 373-383 `snapshot` answers -
                       `now` without the SERIES keys and with `disk_read_mb` and `disk_hist`,
                       `history` with `tok_s`, `prefill_tok_s_mean`, `slot_tok_s`, `gpus`;
                       HISTORY = 60 samples, `serve/util/telemetry.py` 16 - or null = the service
-                      has no telemetry attribute), `best`, `prom`, `gpu_index`.
-  router              `pools`, `replicas`, `queue` (`[{"model", "at", "holds"}]`), `models`
-                      (a `Router.models()` value, basalt @ 0db0a4faa `serve/router.py` 756-762
-                      over `Service.model_entry`, `serve/service.py` 114-124), `swap` (a
+                      has no telemetry attribute), `best_gen` (optional: the generation the best
+                      was last noted under, the engine's `gen` when absent - case 30, whose
+                      engine restarted since its last finished request, says otherwise),
+                      `prom`, `gpu_index`. There is no `best` input: every `best` in the corpus
+                      is what the real `Service._note_best` keeps from `history`.
+  router              `pools`, `replicas`, `queue` (`[{"model", "at", "holds"}]`), `swap` (a
                       `Router.swap_status()` value, `serve/router.py` 784-791, or null), and
-                      `startup` (a `Registry.status()` value, basalt @ 0db0a4faa
-                      `serve/startup.py` 105-110) or absent (absent = registry None).
+                      `registry` (a list of slot entries - `name`, `file`, `state`
+                      starting/ready/failed, `max_context`, and `model` naming the service a
+                      ready slot holds - or absent = registry None). There is no `models` input:
+                      every `models` row is what the real `Router.models`/`Router._row` answer
+                      (over `Service.model_entry`, basalt @ 0db0a4faa `serve/router.py` 756-777,
+                      `serve/service.py` 114-124).
 
 The case file's `expected`:
 
@@ -148,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 29 cases (NN in this order; each changes only what it is about from `base()`):
+The 30 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -170,8 +212,8 @@ The 29 cases (NN in this order; each changes only what it is about from `base()`
                            `slot_cards` key that Python @ 0db0a4faa never produces itself -
                            it appears in no file of that tree. The case pins only the
                            passthrough; it does NOT mean Flowtilla must emit slot_cards. The
-                           case file carries the optional top-level "note" saying so (the only
-                           case that does).
+                           case file carries the optional top-level "note" saying which of the
+                           two INFO keys is an injected fixture.
   14 info-spill-total-not-int
                            a non-int `spill_total`: `expert_total` None (1238 isinstance)
   15 no-info               info {}: the engine block without INFO words
@@ -184,9 +226,11 @@ The 29 cases (NN in this order; each changes only what it is about from `base()`
                            355-383 `hardware_view`)
   19 pool-two-replicas     a pool of 2 replicas with the pooled service itself idle: the min()
                            lead (router.py 804) is then a replica (r1, generating), so live.state,
-                           live.slots, live.load and live.phase come from r1, not the service
-                           (r1's load_progress input is non-empty - the stub answers the input
-                           verbatim - to pin that update(lead) copies the winner's load); both
+                           live.slots, live.load and live.phase come from r1, not the service.
+                           The state is coherent: a generating replica has load_progress None
+                           (the real state machine never combines a load with generation), so
+                           live.load comes from the winner as None - case 02 pins a non-empty
+                           load for the single-service shape. Both
                            replicas generate with different non-zero tok_s and a non-zero
                            slot_stats queue_depth, so the summed tok_s and queued (router.py
                            806, 809) differ from the max; merged queue; the prom
@@ -194,7 +238,12 @@ The 29 cases (NN in this order; each changes only what it is about from `base()`
   20 router-queue-holds    router queue turns holds true and false for this model and another:
                            model_queue on/off differ (router.py 811-813)
   21 swap                  a swap under way: the swap key
-  22 startup               the registry present: the startup key
+  22 startup               the registry present, mid-start-up: model-a registered, model-b still
+                           starting. The startup key is the real Registry.status() (startup.py
+                           105-110) over the real Slot objects, and models carries the
+                           config-only placeholder row for the unregistered slot (the real
+                           Registry.placeholder, startup.py 112-117) beside model-a's real
+                           model_entry row.
   23 two-services          two services: prometheus "all" has both, the host families once
   24 zero-edges            tok_s -0.0 and engine prefill_tok_s_mean -0.0: json keeps -0.0 in
                            both, prometheus prints "0" for both (the "or 0.0" turns -0.0 into
@@ -206,7 +255,9 @@ The 29 cases (NN in this order; each changes only what it is about from `base()`
   26 queue-waiter-other-model
                            a router-queue waiter for ANOTHER model: with model_queue false it
                            shows in EVERY model's live.queue (handler.py 542 / router.py
-                           811-813); with model_queue true only in its own
+                           811-813); with model_queue true only in its own. The case file
+                           carries the optional top-level "note" saying which branch a real
+                           scrape uses and why both are kept
   27 one-finished-request  idle after exactly one finished request (for TM13's llm-stats
                            rows): one history record with fixed prompt_tokens, reused,
                            output_tokens, prompt_ms, decode_tok_s, time; accounting
@@ -219,8 +270,11 @@ The 29 cases (NN in this order; each changes only what it is about from `base()`
                            basalt_experts_spilled / basalt_experts_spilled_bytes lines
                            (prometheus.py 227-236); the engine's conversation dict with the four
                            keys prometheus.py 260-273 reads (parked/bytes/evictions/refused)
-                           reaches the four conversation-cache lines; a best block shaped like
-                           the one Service._note_best keeps (service.py 1272-1286) is non-empty
+                           reaches the four conversation-cache lines; the best block is what the
+                           real Service._note_best keeps from the base history (service.py
+                           1272-1286) and is non-empty. The case file carries the optional
+                           top-level "note" saying which input shapes are injected fixtures
+                           rather than shapes Python produces
   29 nan-and-inf           NaN in the service's tok_s (state generating, service.py 1229), +Inf
                            in the engine's prefill_tok_s_mean (1231) and -Inf in one telemetry
                            GPU gauge (power, the hardware block render_prometheus prints): the
@@ -228,6 +282,12 @@ The 29 cases (NN in this order; each changes only what it is about from `base()`
                            +Inf and -Inf (prometheus.py 122-125, the three _num branches); json
                            writes them null and records the pointers in floats (expected side)
                            and input_floats (input side)
+  30 engine-restart-clears-best
+                           the engine restarted since the last finished request: best is
+                           non-empty from earlier records (noted under gen 1 through the real
+                           _note_best), the engine's gen has advanced to 2 past _best_gen, and
+                           metrics' best comes out {} through the real _drop_stale_best
+                           (service.py 1269-1270)
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -266,6 +326,7 @@ sys.path.insert(0, str(ROOT))
 from serve.service import Service  # noqa: E402
 from serve.router import Router  # noqa: E402
 from serve.prometheus import render_prometheus, wants_prometheus  # noqa: E402
+from serve.startup import FAILED, READY, Registry, Slot, STARTING  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT = REPO_ROOT / "crates/flowtilla-server/tests/data/metrics_tm10"
@@ -306,6 +367,8 @@ class _Engine:
     def __init__(self, e, asleep):
         self.max_context = e["max_context"]
         self.known_ctx = e["known_ctx"]
+        self.configured_ctx = 0                   # model_entry's n_ctx chain reads it; the corpus engines set max_context
+        self.gen = e.get("gen", 1)                # the engine generation, for _drop_stale_best
         self.info = dict(e["info"])
         self.prefill_tok_s_mean = e["prefill_tok_s_mean"]
         self.conversation = dict(e["conversation"])
@@ -325,12 +388,14 @@ class _Telemetry:
 
 
 class _ServiceStub:
-    """A plain object with the attributes and methods the real Service.metrics/prom_snapshot
-    touch; never a Service subclass."""
+    """A plain object with the attributes and methods the real Service.metrics/prom_snapshot and
+    Service.model_entry touch; never a Service subclass."""
 
     def __init__(self, inp):
         inp = copy.deepcopy(inp)
         self.model = inp["model"]
+        self.started_at = inp["accounting"]["started_at"]   # model_entry's created; the accounting IS the service (service.py 262-267)
+        self.vision = None                     # no vision encoder: model_entry's architecture stays ["text"]
         self.status = dict(inp["status"])
         self.live_reqs = {i: (dict(st), None) for i, st in enumerate(inp["live_reqs"])}
         self.history = list(inp["history"])
@@ -338,8 +403,8 @@ class _ServiceStub:
         self.loading = inp["loading"]
         self.engine = _Engine(inp["engine"], inp["asleep"])
         self.gpu_index = inp["gpu_index"]
-        self.best = {k: dict(v) for k, v in inp["best"].items()}
-        self._best_gen = 0
+        self.best = {}                         # filled by the real _note_best from the history (build_service)
+        self._best_gen = inp.get("best_gen", inp["engine"].get("gen", 1))
         self.status_lock = threading.Lock()
         self._slot_stats = dict(inp["slot_stats"])
         self._slot_table = (list(inp["slot_table"][0]), list(inp["slot_table"][1]))
@@ -352,6 +417,8 @@ class _ServiceStub:
         self.metrics = types.MethodType(Service.metrics, self)
         self.prom_snapshot = types.MethodType(Service.prom_snapshot, self)
         self._drop_stale_best = types.MethodType(Service._drop_stale_best, self)
+        self._note_best = types.MethodType(Service._note_best, self)
+        self.model_entry = types.MethodType(Service.model_entry, self)
 
     def loaded(self):
         return self._loaded
@@ -370,36 +437,59 @@ class _ServiceStub:
 
 
 class _RegistryStub:
-    """The registry: `.status()` answers the input's startup value (startup.py 105-110)."""
+    """The registry: real serve.startup.Slot objects (startup.py 38-45), with the real
+    Registry.status (105-110) and Registry.placeholder (112-117) bound onto it - Router.models
+    reads the slots and placeholder, Router.metrics reads status()."""
 
-    def __init__(self, status):
-        self._status = status
-
-    def status(self):
-        return copy.deepcopy(self._status)
+    def __init__(self, slots):
+        self.slots = slots
+        self.cv = threading.Condition()
+        self.done = False                       # no case has the registration finished
+        self.status = types.MethodType(Registry.status, self)
+        self.placeholder = types.MethodType(Registry.placeholder, self)
 
 
 class _RouterStub:
-    """A plain object with what Router.metrics/prom_snapshot touch (router.py 793-842)."""
+    """A plain object with what Router.metrics/prom_snapshot touch (router.py 793-842) plus what
+    Router.models/_row read (756-777): services, created, errors, cache. The real Router.models
+    and Router._row are bound with types.MethodType, so every `models` row comes from the real
+    code (Service.model_entry through Router._row), never hand-authored."""
 
-    def __init__(self, pools, queue, registry, models, swap):
+    def __init__(self, pools, queue, registry, services, swap):
         self.cv = threading.Condition()
         self.pools = pools
         self.queue = queue
         self.registry = registry
-        self._models = models
+        self.services = services                # the configured (lead) services, router.py 332
+        self.created = NOW                      # the router's start time, router.py 348, pinned like the rest
+        self.errors = {}                        # id(service) -> its last load's failure, router.py 360
+        self.cache = None                       # no model cache: _row's parked_mib branch stays out
         self._swap = swap
-
-    def models(self):
-        return copy.deepcopy(self._models)
+        self.models = types.MethodType(Router.models, self)
+        self._row = types.MethodType(Router._row, self)
 
     def swap_status(self):
         return copy.deepcopy(self._swap)
 
 
+def _note_history(stub):
+    """The best of one service's history: the real Service._note_best once per record, oldest
+    first (the order the router noted them in)."""
+    for rec in stub.history:
+        stub._note_best(rec)
+
+
 def build_service(inp):
-    """One service stub from one service input (the module docstring lists the keys)."""
-    return _ServiceStub(inp)
+    """One service stub from one service input (the module docstring lists the keys), with its
+    best noted through the real Service._note_best: the history is noted under the generation
+    best was last synced to (`best_gen`, the engine's `gen` unless the case says otherwise), and
+    the engine's gen then stands at the input's gen - a restart since the last finished request
+    when the two differ (case 30)."""
+    stub = _ServiceStub(inp)
+    stub.engine.gen = stub._best_gen            # the history accumulated under the old gen
+    _note_history(stub)
+    stub.engine.gen = inp["engine"].get("gen", 1)
+    return stub
 
 
 def build_router(inp, services):
@@ -426,8 +516,26 @@ def build_router(inp, services):
         if svc is None:
             sys.exit(f"metrics_fixtures: the queue names {t['model']!r}, which is neither a service nor a replica")
         turns.append(types.SimpleNamespace(svc=svc, at=t["at"], holds=t["holds"]))
-    registry = _RegistryStub(r["startup"]) if "startup" in r else None
-    return _RouterStub(pools, turns, registry, r["models"], r["swap"])
+    registry = None
+    if "registry" in r:
+        states = {"starting": STARTING, "ready": READY, "failed": FAILED}
+        slots = []
+        for sd in r["registry"]:
+            state = states.get(sd["state"])
+            if state is None:
+                sys.exit(f"metrics_fixtures: the registry slot {sd['name']!r} has state {sd['state']!r}, "
+                         "not starting/ready/failed")
+            slot = Slot(sd["name"], sd["file"], state=state, error=sd.get("error"),
+                        max_context=sd.get("max_context", 0))
+            if state == READY:
+                svc = by_model.get(sd.get("model"))
+                if svc is None:
+                    sys.exit(f"metrics_fixtures: the ready registry slot {sd['name']!r} names "
+                             f"{sd.get('model')!r}, which is not one of the services")
+                slot.svc = svc
+            slots.append(slot)
+        registry = _RegistryStub(slots)
+    return _RouterStub(pools, turns, registry, services, r["swap"])
 
 
 def _router_call(inp, model, kwargs):
@@ -583,19 +691,6 @@ def _base_telemetry():
     }
 
 
-def _model_row(s):
-    """A Router.models() row: Service.model_entry (service.py 114-124) over this service input's
-    loading/loaded/asleep/max_context - the row must agree with the case's service state."""
-    value = "loading" if s["loading"] else "loaded" if s["loaded"] else "unloaded"
-    return {
-        "id": s["model"], "object": "model", "created": int(STARTED_AT), "owned_by": "basalt",
-        "status": {"value": value},
-        "asleep": s["asleep"] is True,
-        "meta": {"n_ctx": s["engine"]["max_context"]},
-        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
-    }
-
-
 def base():
     """The shared base input: model-a idle, three finished requests, one GPU, no pool, no
     queue, no swap, no registry."""
@@ -624,13 +719,13 @@ def base():
         "engine": {
             "max_context": 32768,
             "known_ctx": 0,
+            "gen": 1,
             "info": {"ram_experts_mib": 2048},
             "prefill_tok_s_mean": 1500.25,
             "conversation": {},
             "conversation_totals": None,
         },
         "telemetry": _base_telemetry(),
-        "best": {},
         "prom": _base_prom(),
         "gpu_index": 0,
     }
@@ -641,19 +736,17 @@ def base():
             "pools": {},
             "replicas": [],
             "queue": [],
-            "models": [_model_row(svc)],
             "swap": None,
         },
     }
 
 
 def _second_service(inp, model, gpu):
-    """The base service retargeted to another model, appended to `services` and `models`."""
+    """The base service retargeted to another model, appended to `services`."""
     b = copy.deepcopy(inp["services"][0])
     b["model"] = model
     b["gpu_index"] = gpu
     inp["services"].append(b)
-    inp["router"]["models"].append(_model_row(b))
 
 
 # ------------------------------------------------------------------------------------------------ the cases
@@ -664,10 +757,8 @@ def case_01():
 
 def case_02():
     inp = copy.deepcopy(base())
-    s = inp["services"][0]
-    s["loading"] = True
-    s["load_progress"] = {"kind": "weights", "percent": 42.5, "gib": 8.2}
-    inp["router"]["models"][0] = _model_row(s)
+    inp["services"][0]["loading"] = True
+    inp["services"][0]["load_progress"] = {"kind": "weights", "percent": 42.5, "gib": 8.2}
     return inp
 
 
@@ -690,14 +781,12 @@ def case_04():
 def case_05():
     inp = copy.deepcopy(base())
     inp["services"][0]["asleep"] = True
-    inp["router"]["models"][0] = _model_row(inp["services"][0])
     return inp
 
 
 def case_06():
     inp = copy.deepcopy(base())
     inp["services"][0]["loaded"] = False
-    inp["router"]["models"][0] = _model_row(inp["services"][0])
     return inp
 
 
@@ -862,12 +951,13 @@ def case_18():
 def case_19():
     inp = copy.deepcopy(base())
     # the pooled service stays idle, so the min() lead (router.py 804) is a replica and the
-    # merge visibly replaces the service's own live block: r1's load_progress input is
-    # non-empty (the stub answers the input verbatim) to pin that update(lead) copies the
-    # winner's load too - the real state machine never combines a load with generation.
-    # Both replicas generate with different non-zero tok_s and a non-zero queue_depth, so the
-    # summed tok_s/queued (router.py 806, 809) differ from the max; a live.tok_s is only read
-    # in the generating state (service.py 1229), so r2 generates too.
+    # merge visibly replaces the service's own live block. The state is coherent: a generating
+    # replica has load_progress None (the real state machine never combines a load with
+    # generation), so live.load comes from the winner as None; case 02 pins a non-empty load
+    # for the single-service shape. Both replicas generate with different non-zero tok_s and a
+    # non-zero slot_stats queue_depth, so the summed tok_s/queued (router.py 806, 809) differ
+    # from the max; a live.tok_s is only read in the generating state (service.py 1229), so
+    # r2 generates too.
     lead = inp["services"][0]
     lead["engine"]["conversation_totals"] = {"restores": 2, "restored_tokens": 1024, "restored_ms": 50.0}
     r1 = copy.deepcopy(base()["services"][0])
@@ -877,7 +967,6 @@ def case_19():
                     "first_token": NOW - 18.0, "queued": 0, "phase": "answering"}
     r1["tok_s"] = 4.7
     r1["slot_stats"] = {"total": 2, "active": 1, "queue_depth": 1}
-    r1["load_progress"] = {"kind": "wake"}
     r1["slot_table"] = [[_decoding_row(4.7, 64, NOW - 20.0, 1.8, 768, 256, 431.0), _idle_row(1)],
                         [{"api": "chat", "model": "model-a-r1", "prompt_tokens": 300, "waited_s": 4.0}]]
     r1["engine"]["conversation_totals"] = {"restores": 1, "restored_tokens": 512, "restored_ms": 25.0}
@@ -916,7 +1005,13 @@ def case_21():
 
 def case_22():
     inp = copy.deepcopy(base())
-    inp["router"]["startup"] = {"state": "starting", "total": 2, "checked": 1, "failed": []}
+    # the registry is mid-start-up: model-a registered (its Service is on the router), model-b
+    # still starting - Router.models answers the unregistered one from the config alone
+    # (startup.py placeholder), and the real Registry.status answers the startup key.
+    inp["router"]["registry"] = [
+        {"name": "model-a", "file": "model-a", "state": "ready", "model": "model-a"},
+        {"name": "model-b", "file": "model-b", "state": "starting", "max_context": 32768},
+    ]
     return inp
 
 
@@ -996,12 +1091,9 @@ def case_28():
                            "spill_bytes": 3221225472}
     # the engine's conversation dict: the four keys prometheus.py 260-273 reads
     s["engine"]["conversation"] = {"parked": 2, "bytes": 1073741824, "evictions": 1, "refused": 3}
-    # the best block Service._note_best (service.py 1272-1286) keeps from the base history:
-    # r_0003 is the fastest decode (352 output tokens >= BEST_MIN_OUT 256); no read reaches
-    # BEST_MIN_READ 4096, so there is no prefill entry
-    r3 = _record(3)
-    s["best"] = {"decode": {"tok_s": r3["decode_tok_s"], "id": r3["id"], "time": r3["time"],
-                            "output_tokens": r3["output_tokens"]}}
+    # no hand-built best: the real Service._note_best notes the base history, and r_0003 is
+    # the fastest decode (352 output tokens >= BEST_MIN_OUT 256); no read reaches BEST_MIN_READ
+    # 4096, so there is no prefill entry
     return inp
 
 
@@ -1018,6 +1110,17 @@ def case_29():
     s["engine"]["prefill_tok_s_mean"] = math.inf
     # a GPU value in the telemetry snapshot that render_prometheus prints (the host/GPU block)
     s["telemetry"]["now"]["gpus"][0]["power"] = -math.inf
+    return inp
+
+
+def case_30():
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    # the engine restarted since the last finished request: best was noted under gen 1 (the
+    # base history, so the best block is non-empty before the restart), the engine's gen has
+    # since advanced to 2, and metrics' best comes out {} through the real _drop_stale_best.
+    s["engine"]["gen"] = 2
+    s["best_gen"] = 1
     return inp
 
 
@@ -1146,6 +1249,13 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
         lines = [ln for ln in text.splitlines()
                  if not ln.startswith("#") and ln.rsplit(" ", 1)[-1] in ("NaN", "+Inf", "-Inf")]
         return (f"prometheus text {lines}; floats={floats}; input_floats={input_floats}")
+    if nn == "30":
+        stub = _ServiceStub(inp["services"][0])
+        stub.engine.gen = stub._best_gen          # the best before the restart: noted under the old gen
+        _note_history(stub)
+        return (f"best before the restart: {stub.best} (the real _note_best over the history, under gen "
+                f"{stub._best_gen}); after the engine's gen advanced to {inp['services'][0]['engine']['gen']}: "
+                f"{exp['metrics']['model-a']['best']} - the real _drop_stale_best cleared it")
     return ""
 
 
@@ -1248,17 +1358,28 @@ CASES = [
     ("27", "one-finished-request", case_27),
     ("28", "spill-and-conversation", case_28),
     ("29", "nan-and-inf", case_29),
+    ("30", "engine-restart-clears-best", case_30),
 ]
 
-# A case file may carry a top-level "note" right after "name" (only case 13 has one).
+# A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
 NOTES = {
-    "13": ("slot_cards is an injected extra INFO key: Python @ 0db0a4faa never produces it; "
-           "this case only shows that **info passes extra keys through"),
+    "13": ("slot_cards is an injected fixture INFO key - Python @ 0db0a4faa never produces it, it "
+           "appears in no file of that tree - while spill_total is a real one the tree reads "
+           "(service.py 1237-1238, spill_of); the case only shows that **info passes extra keys "
+           "through, not that Flowtilla must emit slot_cards"),
+    "26": ("a real Prometheus scrape uses model_queue=True (handler.py 529: entries = "
+           "[(router.metrics(s, model_queue=True), ...)]); the JSON /metrics branch calls "
+           "router.metrics(shown) with the default False (handler.py 542). Both shapes are kept: "
+           "metrics_queue is the scrape one, metrics the JSON one"),
+    "28": ("the INFO spill words (spill_experts/spill_total/spill_bytes) and the engine "
+           "conversation dict (parked/bytes/evictions/refused) are injected fixtures: the serve "
+           "tree @ 0db0a4faa only reads them (spill_of, service.py 2670-2674; prometheus.py "
+           "260-273) - no serve code produces them, the engine does"),
 }
 
 
 def build_files():
-    """Every output file as text: the 29 case files plus accept.json, in order."""
+    """Every output file as text: the 30 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
