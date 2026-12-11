@@ -5,7 +5,7 @@
 # src/telemetry/prom.rs, runs `cargo nextest run --retries 0 -p flowtilla-server
 # --test prom_tm3` (plain - this script is run through the run guard by the
 # operator, never from inside), and must see a named test FAIL. Every plant
-# copies the file to target/plants/<name>.orig first and restores it from that
+# copies the file to target/plants/tm3/<name>.orig first and restores it from that
 # copy; the md5 of the file is checked at the end. Git is never used to undo a
 # plant.
 #

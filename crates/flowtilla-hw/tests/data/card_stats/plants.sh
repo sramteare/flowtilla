@@ -19,11 +19,26 @@ cd "$(dirname "$0")/../../../../.."
 CS=crates/flowtilla-hw/src/card_stats.rs
 ORIG=target/plants/tm1/card_stats.rs.orig
 mkdir -p target/plants/tm1
+# Snapshot rule: this run's snapshot is fresh from the working file; a snapshot
+# left by an earlier run is older than the working file, so it is never restored
+# from - it must be compared with the source and deleted.
+if [ -e "$ORIG" ]; then
+    echo "SCRIPT ERROR: stale snapshot $ORIG; compare it with the source and delete it"
+    exit 2
+fi
 cp "$CS" "$ORIG"
 BASE_MD5=$(md5sum "$ORIG" | cut -d' ' -f1)
 NOT_CAUGHT=""
 
-restore() { cp "$ORIG" "$CS"; }
+restore() {
+    if [ -f "$ORIG" ]; then
+        cp "$ORIG" "$CS"
+        # cp keeps the snapshot's mtime; touch so cargo rebuilds the restored file.
+        touch "$CS"
+    fi
+}
+# An interrupted run must never leave card_stats.rs planted.
+trap restore EXIT
 
 # judge <plant> <log> <cargo exit code>: the one judging rule.
 judge() { # $1 plant name, $2 log file, $3 cargo exit code
@@ -219,29 +234,34 @@ echo "== P16: the CPU sum reads an eleventh field =="
 edit '        .take(10)' '        .take(11)'
 plant p16
 
-# P17 (round 4, item B): KeptCards never keeps - the stored-indices comparison
-# is replaced with `true`, so every call rebuilds the list through card_list and
-# a card that opened at the build and cannot be opened now is dropped instead of
-# staying in the sample with its None keys (telemetry.py 279, 326-331).
+# P17 (round 4, item B; re-anchored in round 7 to the identity-based KeptCards):
+# KeptCards never keeps - the one-time build becomes an every-call rebuild, so a
+# call listing another order resamples in that order and a card the first build
+# dropped returns as soon as it identifies (telemetry.py 279 builds `self.gpus`
+# once, 324-331 samples only it).
 echo "== P17: KeptCards rebuilds the list on every sample =="
-edit 'kept.as_ref().is_none_or(|(stored, _)| stored != indices)' 'true'
+edit '        let list = kept.get_or_insert_with(|| {
+            dedupe_indices(indices)
+                .into_iter()
+                .filter_map(|index| identify(index).map(|id| (index, id)))
+                .collect()
+        });' \
+     '        *kept = Some(
+            dedupe_indices(indices)
+                .into_iter()
+                .filter_map(|index| identify(index).map(|id| (index, id)))
+                .collect(),
+        );
+        let list = kept.get_or_insert_with(Vec::new);'
 plant p17
 
-# P18 (round 4, item B): the first build uses sample_cards semantics, so a card
-# whose handle will not open is kept with its index instead of being dropped by
-# card_list's open filter - Basalt's `if g.ok()` filter of telemetry.py 279 gone.
-echo "== P18: the first build keeps a card that cannot be opened =="
-edit '            let list = card_list(indices, &open);' \
-     '            let list = sample_cards(
-                &indices
-                    .iter()
-                    .map(|&i| CardStats {
-                        index: Some(i),
-                        ..CardStats::default()
-                    })
-                    .collect::<Vec<_>>(),
-                &open,
-            );'
+# P18 (round 4, item B; re-anchored in round 7): the first build keeps a card
+# that cannot be identified - Basalt's `if g.ok()` filter of telemetry.py 279
+# gone, the unidentifiable card enters the kept list with an empty identity and
+# then sits in every sample with its index and None figures.
+echo "== P18: the first build keeps a card that cannot be identified =="
+edit '                .filter_map(|index| identify(index).map(|id| (index, id)))' \
+     '                .map(|index| (index, identify(index).unwrap_or_default()))'
 plant p18
 
 # P19 (round 5, item 8): the slab adjustment of psutil's `calculate_avail_vmem`
@@ -266,8 +286,64 @@ edit 'let delta = u64_to_f64(after) / CLOCK_TICKS - u64_to_f64(before) / CLOCK_T
      'let delta = u64_to_f64(after.saturating_sub(before));'
 plant p20
 
+# P21 (round 7, item 1a): the list is rebuilt whenever the call lists indices
+# that differ from the kept ones - round 6's bug: a call listing another order
+# samples in that order, and a card the first build dropped returns as soon as
+# it identifies later. Basalt builds `self.gpus` once (telemetry.py 279).
+echo "== P21: KeptCards rebuilds when the indices differ =="
+edit '        let list = kept.get_or_insert_with(|| {
+            dedupe_indices(indices)
+                .into_iter()
+                .filter_map(|index| identify(index).map(|id| (index, id)))
+                .collect()
+        });' \
+     '        if kept.as_ref().is_none_or(|list| list.iter().map(|(index, _)| *index).ne(indices.iter().copied())) {
+            *kept = Some(
+                dedupe_indices(indices)
+                    .into_iter()
+                    .filter_map(|index| identify(index).map(|id| (index, id)))
+                    .collect(),
+            );
+        }
+        let list = kept.get_or_insert_with(Vec::new);'
+plant p21
+
+# P22 (round 7, item 1b): a sample reads by index instead of by kept identity -
+# identify(index) runs again at each sample, so after NVML renumbers its devices
+# over a lost GPU the live device under the dead card's index is read into the
+# dead card's place, where Basalt's kept pair (telemetry.py 279) shows every
+# figure None (telemetry.py 329-331).
+echo "== P22: a sample reads by index, not by kept identity =="
+edit '            .map(|(index, id)| match read(id) {' \
+     '            .map(|(index, _id)| match identify(*index).and_then(|now| read(&now)) {'
+plant p22
+
+# P23 (round 7, item 3): the `cpu cores` sum without the u64 widening - a corrupt
+# cpuinfo with two `physical id`s at 4294967295 overflows the u32 add; psutil's
+# Python sum cannot overflow (psutil 7.2.2 psutil/_pslinux.py 600-602). In the
+# debug profile the add panics, which nextest reports as a FAIL, not a crash.
+echo "== P23: the cores sum back in u32 =="
+edit '    let total: u64 = mapping.values().copied().map(u64::from).sum();
+    u32::try_from(total).ok().filter(|total| *total != 0)' \
+     '    let total: u32 = mapping.values().sum();
+    if total != 0 { Some(total) } else { None }'
+plant p23
+
+# P24 (round 8, item 1): the sample filters on the raw call list again - round
+# 7's bug: an empty call list keeps card 0 (dedupe_indices, Basalt's `gpu_indices
+# or [0]`, telemetry.py 279) but then the raw `[]` filters it out of every
+# sample. kept_cards_with_no_indices_sample_card_zero fails.
+echo "== P24: the sample filters on the raw indices again =="
+edit '            .filter(|(index, _)| wanted.contains(index))' \
+     '            .filter(|(index, _)| indices.contains(index))'
+plant p24
+
 FINAL_MD5=$(md5sum "$CS" | cut -d' ' -f1)
 echo "md5 orig  : $BASE_MD5"
 echo "md5 final : $FINAL_MD5"
 [ "$BASE_MD5" = "$FINAL_MD5" ] && echo "md5 OK: file restored" || { echo "md5 MISMATCH"; exit 1; }
 [ -z "$NOT_CAUGHT" ] || { echo "NOT CAUGHT:$NOT_CAUGHT"; exit 1; }
+# A clean run leaves no snapshot behind; the EXIT trap no longer has to restore.
+rm "$ORIG"
+trap - EXIT
+echo "snapshot removed: $ORIG"
