@@ -21,7 +21,8 @@ minijinja = { version = "2.24", default-features = false, features = [
 minijinja-contrib = { version = "2.24", default-features = false, features = [
   "pycompat",
 ] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# float_roundtrip: Python's json round-trips floats exactly; without it a Python-written totals file drifts 1 ULP per load/save (TM4).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 
 [dev-dependencies]
 sha2 = "0.10"
