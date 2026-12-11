@@ -6,12 +6,18 @@
 # skipped, per the round-2 brief); P10-P15 are round 2's new assertions; P16-P26 are
 # round 3's (the item-4 reachable endings, the generation guards, the live count's
 # clamp and read-time formula, the restart save/drop, the not-sent sites item B
-# corrected, the item-6 backstop and the item-7a replacement basis).
+# corrected, the item-6 backstop and the item-7a replacement basis); P30 is round 4's (the
+# atomic per-process aggregator: a respawn swaps in a fresh one, so a late write cannot reach
+# the new process - P30 reopens the in-place-zeroing window and the new test catches it).
+# Round 4 also RE-ANCHORED two plants whose anchors the edits moved (same mutation): P11 (the
+# request_started call is now under `if let Some(metrics) = metrics_for(..)`) and P18 (the
+# ending's generation check moved from session_run_live.rs into `Tm9::metrics_for`).
 #
 # JUDGING (integrator, 2026-12-11): every plant run is judged by judge() alone -
 # a compile failure or a run without tests is a SCRIPT ERROR (exit 2), a passing run
 # is NOT CAUGHT (exit 1 at the end), and a failing run counts only if it names a
-# failing test. Snapshots: each source is copied to target/plants/<name>.orig FRESH
+# failing test. Snapshots: each source is copied to target/plants/basalt_tm9/<name>.orig
+# (this script's OWN folder, never target/plants directly) FRESH
 # at the plant's start; a snapshot already present at the script's start is a STALE
 # snapshot (exit 2, never restored from); every restore is followed by a touch (a cp
 # keeps the older mtime and cargo may then skip the rebuild); every snapshot is
@@ -36,7 +42,7 @@
 #
 # One script: check the tree passes as it stands (a plant left on by an interrupted
 # run fails this check before any baseline is recorded), then per plant: copy the
-# file to target/plants/<name>.orig, plant, run the tm9 tests with plain cargo
+# file to target/plants/basalt_tm9/<name>.orig, plant, run the tm9 tests with plain cargo
 # nextest and judge them, restore with cp, verify the md5 at the end. No git.
 # The script holds no guard, no choom, no absolute path: the caller runs the whole
 # script through the guard and the memory cap.
@@ -54,7 +60,9 @@ BOUNDS=crates/flowtilla-engine/src/basalt/backend/session_run_bounds.rs
 PASSES=crates/flowtilla-engine/src/basalt/backend/session_run_passes.rs
 TEARDOWN=crates/flowtilla-engine/src/basalt/backend/session_run_teardown.rs
 CTL=crates/flowtilla-engine/src/basalt/backend/session_run_ctl.rs
-PLANTS=target/plants
+# This script's OWN snapshot/log folder, never target/plants directly (the integrator
+# 2026-12-11 rule): its stale check, logs and cleanup see only these files.
+PLANTS=target/plants/basalt_tm9
 mkdir -p "$PLANTS"
 fail=0
 NOT_CAUGHT=""
@@ -144,7 +152,7 @@ echo "== baseline: the tree as it stands (expected: PASS) =="
 rc=$?
 if [ "$rc" -ne 0 ]; then
     echo "baseline: the tree does NOT pass (exit $rc) - a plant may be left on;"
-    echo "restore it (target/plants/*.orig, or the editor) before rerunning"
+    echo "restore it (target/plants/basalt_tm9/*.orig, or the editor) before rerunning"
     grep -E 'Summary|^\s+FAIL \[' "$PLANTS/baseline.log" | sort -u
     exit 1
 fi
@@ -258,9 +266,12 @@ plant tm9_p10_cancel_adds_nothing "$LIVE" \
 # its setup (`wait_processing(1)` never sees the request), and the disconnect test
 # fails as a timing side effect - its `settled_metrics` polls the count to quiesce,
 # sees 0 from the start, and reads the figures before the stub's late DONE lands.
+# Round 4 re-anchor: the call sits in `if let Some(metrics) = metrics_for(..)` now; skip it
+# with `let _ = &metrics;` so the binding stays used and the build is clean (same mutation:
+# the count never rises).
 plant tm9_p11_move_skips_request_started "$STEPS" \
-    'self.tm9.metrics.request_started();' \
-    ''
+    'metrics.request_started();' \
+    'let _ = &metrics;'
 
 # P12: the VRAM answer does NOT merge into the INFO map - the engine-level VRAM test
 # fails (expert_slots never joins).
@@ -318,14 +329,15 @@ plant tm9_p17_done_error_ending_adds_nothing "$PASSES" \
                     req.note_ending(None);' \
 '                    req.last_done = Some(last);'
 
-# P18 (P-gen-count): note_ending loses the generation check (Python's
-# `if self.proc is proc`, process.py 525) - the late ending after a respawn adds its
-# figures to the NEW process: the late-ending test fails on prompt/generated.
-plant tm9_p18_ending_generation_check "$LIVE" \
-'        if self.tm9.generation.load(Ordering::SeqCst) != self.generation {
-            return;
-        }' \
-''
+# P18 (P-gen-count): the ending's generation check is LOST (Python's `if self.proc is proc`,
+# process.py 525) - the late ending after a respawn adds its figures to the NEW process: the
+# late-ending test fails on prompt/generated. Round 4 re-anchor: the check moved out of the
+# live.rs ending into `metrics_for`'s `held.0 == generation` (one aggregator per process), so
+# the plant now forces that check true - a stale ending's `metrics_for` then answers the LIVE
+# aggregator and the late figures land on the new process (the same mutation, same caught test).
+plant tm9_p18_ending_generation_check "$AGG" \
+    '(held.0 == generation).then(|| Arc::clone(&held.1))' \
+    '(true || held.0 == generation).then(|| Arc::clone(&held.1))'
 
 # P19 (P-sat): the live count's decrement is plain instead of saturating - the
 # clamp test fails (the debug build panics on the zeroed count instead of clamping).
@@ -410,6 +422,20 @@ plant tm9_p25_drop_backstop "$LIVE" \
 plant tm9_p26_reused0_basis "$LIVE" \
     'if self.reused0.is_some() && last.reused.is_some() {' \
     'if self.replaced() {'
+
+# --- TM9 round 4: the atomic guard (one aggregator per process) --------------------------
+
+# P30 (round 4): a respawn goes BACK to zeroing the live aggregator IN PLACE and keeping the
+# same Arc, instead of swapping a fresh one in. That reopens the window the round-4 MEDIUM
+# named: an old task that had looked its generation's aggregator up (the `Arc` it holds)
+# writes onto the SAME aggregator the new process now reads - the late write reaches the new
+# process's counters. The new test
+# `a_write_that_lands_after_a_respawn_never_reaches_the_new_process` catches it (snapshot
+# 5/7 instead of zeros).
+plant tm9_p30_respawn_zeroes_in_place "$AGG" \
+'        self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));' \
+'        self.metrics.borrow().1.reset();
+        self.metrics.send_modify(|held| held.0 = generation);'
 
 echo "== final: the restored tree, no plant (expected: PASS) =="
 "${RUN[@]}" > "$PLANTS/final.log" 2>&1

@@ -327,36 +327,50 @@ impl MetricsAgg {
     }
 }
 
-/// The counters' cell: an `Arc` (atomics need no `watch` - every reader loads them).
+/// One process's counters. The cell is SWAPPED WHOLE through [`Tm9::metrics`] at every
+/// spawn, so a writer that looked the old generation's aggregator up keeps writing to that
+/// (now orphaned) one and its figures never reach the new process's counters.
 pub type MetricsAggCell = Arc<MetricsAgg>;
 
-/// The adapter's per-process telemetry state: the [`InfoWords`] cell, the
-/// [`MetricsAgg`] cell and the generation of the process they belong to, reset
-/// together at every spawn.
+/// The adapter's per-process telemetry state: the [`InfoWords`] cell, ONE [`MetricsAgg`]
+/// per process, and the generation of the process they belong to. The `metrics` cell holds
+/// the live process's aggregator together WITH its generation and is SWAPPED WHOLE at every
+/// spawn ([`Tm9::reset_for_spawn`]) - never zeroed in place - so a writer that looks a
+/// generation's aggregator up through [`Tm9::metrics_for`] gets, within one `borrow`, either
+/// that generation's still-live aggregator or nothing; a later respawn swaps in a fresh one
+/// and orphans the old, so the old task's late write lands on the orphaned aggregator, never
+/// the new process's. This whole-tuple swap is the atomic form of Python's
+/// `if self.proc is proc` (`basalt @ 0db0a4faa serve/engine/process.py` 525): the
+/// check-then-add window the old shared aggregator had (the check passing, the respawn's
+/// reset zeroing, then the old add landing on the new counters) cannot happen.
 pub struct Tm9 {
     /// The engine's `INFO` words (process.py P322, P331-333, P394, P438-439, P523-526).
     pub info: InfoWordsCell,
-    /// The finished requests' figures and the live count (service.py 1280, 2304-2309).
-    pub metrics: MetricsAggCell,
+    /// One aggregator per process, paired with the generation it belongs to, in a `watch`
+    /// swapped whole at every spawn. The finished requests' figures and the live count
+    /// (service.py 1280, 2304-2309). Reach it through [`Tm9::metrics_for`] (a live
+    /// generation's aggregator) or [`Tm9::metrics_snapshot`] (the live process's figures);
+    /// never hold the `Arc` across a spawn expecting it to be the live one.
+    pub metrics: watch::Sender<(u64, MetricsAggCell)>,
     /// The generation of the process this cell belongs to - Python's `self.proc`,
     /// whose identity the old `_pump`'s every write guards with
     /// `if self.proc is proc` (`basalt @ 0db0a4faa serve/engine/process.py` 525):
-    /// a respawn stores the new generation here, and the late writes of the old
-    /// task and side task are stale from that moment. Generations are never
-    /// reused, so the number IS the process identity.
+    /// a respawn stores the new generation here (and swaps the `metrics` aggregator to
+    /// match), and the late writes of the old task and side task are stale from that
+    /// moment. Generations are never reused, so the number IS the process identity.
     pub generation: AtomicU64,
 }
 
 /// A fresh cell for one fresh backend: empty words in their `watch` channel, its receiver
-/// dropped (`send_modify` and `borrow` work from the sender - the `conv.rs` pattern),
-/// zeroed counters, and generation 0 - no process has taken the cell yet, so every
-/// spawned task's generation (never 0) finds it stale until the first
-/// [`Tm9::reset_for_spawn`].
+/// dropped (`send_modify` and `borrow` work from the sender - the `conv.rs` pattern), a
+/// zeroed aggregator paired with generation 0, and the generation counter at 0 - no process
+/// has taken the cell yet, so every spawned task's generation (never 0) finds it stale
+/// until the first [`Tm9::reset_for_spawn`] swaps the aggregator to match.
 #[must_use]
 pub fn new_cell() -> Tm9Cell {
     Arc::new(Tm9 {
         info: Arc::new(watch::channel(InfoWords::new()).0),
-        metrics: Arc::new(MetricsAgg::new()),
+        metrics: watch::channel((0, Arc::new(MetricsAgg::new()))).0,
         generation: AtomicU64::new(0),
     })
 }
@@ -375,12 +389,31 @@ impl Tm9 {
     /// The generation is stored FIRST: Python's `restart` replaces `self.proc` and the
     /// old `_pump`'s every write guards with `if self.proc is proc` (P525) - from this
     /// store on, the old task's and the old side task's late writes are stale and
-    /// skipped.
+    /// skipped. The counters are NOT zeroed in place: `send_replace` swaps in a fresh
+    /// aggregator paired with the new generation, orphaning the old one, so a late write
+    /// that raced this swap and still named the old generation lands on the old aggregator
+    /// (see [`Tm9::metrics_for`]), never the new process's - unlike a shared `reset`, which
+    /// the old writer could land on after it zeroed.
     pub async fn reset_for_spawn(&self, engine_bin: &str, generation: u64) {
         self.generation.store(generation, Ordering::SeqCst);
         let version = build_version(engine_bin).await;
         self.info.send_modify(|words| words.reset(version));
-        self.metrics.reset();
+        self.metrics.send_replace((generation, Arc::new(MetricsAgg::new())));
+    }
+
+    /// The aggregator of the process `generation` names, if that process is still the live
+    /// one. A write through it after a later respawn lands on the old, orphaned aggregator,
+    /// never the new process's.
+    #[must_use]
+    pub fn metrics_for(&self, generation: u64) -> Option<MetricsAggCell> {
+        let held = self.metrics.borrow();
+        (held.0 == generation).then(|| Arc::clone(&held.1))
+    }
+
+    /// The live process's figures.
+    #[must_use]
+    pub fn metrics_snapshot(&self) -> Metrics {
+        self.metrics.borrow().1.snapshot()
     }
 }
 
@@ -497,7 +530,9 @@ pub(super) fn prompt_tokens_seen(prompt_tokens: u32, last: Option<&crate::basalt
 
 #[cfg(test)]
 mod tests {
-    use super::MetricsAgg;
+    use crate::backend::Metrics;
+
+    use super::{new_cell, MetricsAgg};
 
     /// Item C (TM9 round 3b): a SOLO engine - `batch` 0, so Python's `total == 0` -
     /// ignores the board's queue depth. `basalt @ 0db0a4faa serve/service.py` 1084 is
@@ -517,11 +552,12 @@ mod tests {
         );
     }
 
-    /// Round 3's P-sat guard: the live count's decrement clamps at zero - the backstop
-    /// under the ending's generation check for the one window the check cannot close
-    /// (the check passing and the respawn's `reset_for_spawn` landing before this
-    /// decrement): a late end on a fresh count reads 0, where a plain decrement panics
-    /// the debug build here instead of clamping.
+    /// The live count's decrement clamps at zero. Since TM9 round 4 this is only a guard on
+    /// a plain decrement (an end without a start would underflow), NOT the race's backstop:
+    /// the respawn no longer zeroes a shared counter a late end could land on - each process
+    /// has its own aggregator and a late end looks its own generation's up
+    /// ([`Tm9::metrics_for`], returning nothing once the process is gone) - so the clamp is
+    /// the saturating-subtract this counter uses on its own, a `0` instead of an underflow.
     #[test]
     fn the_late_end_clamps_the_fresh_count_at_zero() {
         let m = MetricsAgg::new();
@@ -531,5 +567,42 @@ mod tests {
             0,
             "the late end clamped at zero instead of wrapping the fresh count"
         );
+    }
+
+    /// TM9 round 4: ONE aggregator per process. A respawn swaps in a fresh aggregator and
+    /// orphans the old; a late write from an OLD task that looked its generation's aggregator
+    /// up BEFORE the respawn lands on the OLD, orphaned aggregator (the `Arc` it still holds),
+    /// never the new process's - so the new process's `metrics_snapshot()` stays at
+    /// `Metrics::default()` and the old generation is no longer live while the new one is.
+    /// This is the guard Python gets from `if self.proc is proc`
+    /// (`basalt @ 0db0a4faa serve/engine/process.py` 525). The old code shared one `MetricsAgg`
+    /// and zeroed it in place, so this write-after-respawn landed on the new process's
+    /// counters; the test is red before the fix (the swap in `reset_for_spawn`), and P30
+    /// (zero the live aggregator in place, keep the same `Arc`) makes it red again.
+    #[tokio::test]
+    async fn a_write_that_lands_after_a_respawn_never_reaches_the_new_process() {
+        let cell = new_cell();
+        // The first process is live; the writer looks its aggregator up while it still is.
+        cell.reset_for_spawn("engine", 1).await;
+        let Some(old) = cell.metrics_for(1) else {
+            panic!("gen 1 is the live process, so its aggregator is looked up");
+        };
+        // The respawn lands: gen 2 installs a fresh aggregator, orphaning gen 1's.
+        cell.reset_for_spawn("engine", 2).await;
+        // The late writes, through the aggregator the old task still holds.
+        old.request_started();
+        old.note_figures(5, 7);
+        old.note_queue(3, 4);
+        // The new process's figures are untouched by the old process's late writes.
+        assert_eq!(
+            cell.metrics_snapshot(),
+            Metrics::default(),
+            "a late write from the old process never reached the new process's counters"
+        );
+        assert!(
+            cell.metrics_for(1).is_none(),
+            "gen 1's aggregator is orphaned once gen 2 is live"
+        );
+        assert!(cell.metrics_for(2).is_some(), "gen 2's aggregator is the live one");
     }
 }

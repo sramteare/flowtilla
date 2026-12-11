@@ -6,8 +6,6 @@
 //! this request was not sent"`). A stream the task drops silent would leave its consumer
 //! waiting for a terminal event that never comes.
 
-use std::sync::atomic::Ordering;
-
 use tokio::sync::mpsc;
 
 use crate::generate::GenRequest;
@@ -35,12 +33,10 @@ impl Task {
     /// `if self.proc is proc`, process.py 525): an ending that lands after a respawn
     /// adds nothing to the new process's figures.
     pub(super) fn note_not_sent(&self, request: &GenRequest) {
-        if self.tm9.generation.load(Ordering::SeqCst) != self.generation {
+        let Some(metrics) = self.tm9.metrics_for(self.generation) else {
             return;
-        }
-        self.tm9
-            .metrics
-            .note_figures(u64::from(not_sent_prompt_len(request)), 0);
+        };
+        metrics.note_figures(u64::from(not_sent_prompt_len(request)), 0);
     }
 
     /// The queued solo requests and any live core left at the loop's exit get the not-sent

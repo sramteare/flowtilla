@@ -14,7 +14,7 @@ use super::*;
 
 use crate::basalt::backend::conv;
 use crate::basalt::backend::session_task::ByteSink;
-use crate::basalt::metrics_agg::new_cell;
+use crate::basalt::metrics_agg::{new_cell, MetricsAgg};
 use crate::generate::{channel, GenEvent, GenRequest, Prompt};
 
 use std::collections::BTreeMap;
@@ -51,10 +51,16 @@ fn task_of(tm9: &Tm9Cell) -> Task {
     )
 }
 
-/// The cell of this generation: `reset_for_spawn`'s store, without the disk read.
+/// The cell of this generation: what `reset_for_spawn` does to it WITHOUT the BUILD.json disk
+/// read - the generation store AND the aggregator swap. `metrics_for` reads the AGGREGATOR's
+/// own generation, so the `metrics` cell must be live at GEN too, not just the counter: an
+/// ending's or not-sent write under GEN looks its aggregator up by that number, and only a
+/// matching live cell lets such a write land (P23 re-adds the not-sent figures and expects the
+/// test to see them land).
 fn cell_of_generation() -> Tm9Cell {
     let tm9 = new_cell();
     tm9.generation.store(GEN, Ordering::SeqCst);
+    tm9.metrics.send_replace((GEN, Arc::new(MetricsAgg::new())));
     tm9
 }
 
@@ -83,7 +89,7 @@ async fn the_not_sent_refusal_over_closed_lines_adds_no_figures() {
         matches!(end, Some(GenEvent::Error(_))),
         "the refusal terminal is the not-sent death: {end:?}"
     );
-    let metrics = tm9.metrics.snapshot();
+    let metrics = tm9.metrics_snapshot();
     assert_eq!(
         metrics.prompt_tokens_total, 0,
         "the refusal adds no prompt figure: Python restarts the engine here (service.py 1882-1884) or clears busy, and a retry on the new session would count twice"
@@ -120,7 +126,7 @@ async fn the_drained_request_of_an_ended_task_adds_no_figures() {
         matches!(end, Some(GenEvent::Error(_))),
         "the drained request's terminal is the not-sent death: {end:?}"
     );
-    let metrics = tm9.metrics.snapshot();
+    let metrics = tm9.metrics_snapshot();
     assert_eq!(
         metrics.prompt_tokens_total, 0,
         "the drained request was never taken: busy was never set (service.py 1852 after the 1826 acquire), so no figure lands"

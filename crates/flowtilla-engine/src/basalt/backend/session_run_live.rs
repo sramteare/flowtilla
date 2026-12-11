@@ -3,8 +3,6 @@
 //! (`LE1b` r1b): the figures of every pass that ran, summed the way the Python sums them between
 //! the passes of one request.
 
-use std::sync::atomic::Ordering;
-
 use crate::basalt::metrics_agg::{prompt_tokens_seen, Tm9Cell};
 use crate::basalt::session::Now;
 use crate::basalt::session::{Core, SessionSpec};
@@ -176,14 +174,15 @@ impl RequestSide {
         }
         self.ending = true;
         // TM9 (Python's `if self.proc is proc`, `basalt @ 0db0a4faa serve/engine/process.py`
-        // 525): the counters belong to the LIVE process - a respawn's `reset_for_spawn`
-        // stores the new generation in the cell, and this request's ending, landing
-        // after it, adds nothing to the new process's figures and cannot wrap its
-        // fresh count. The `ending` flag is already set above: this request's ending
-        // is spent, whoever's cell it lands on.
-        if self.tm9.generation.load(Ordering::SeqCst) != self.generation {
+        // 525): the counters belong to the LIVE process. `metrics_for` answers THIS
+        // generation's aggregator only while that process is still the live one; a respawn
+        // swaps in a fresh aggregator, so an ending landing after it has no aggregator for
+        // its generation and adds nothing to the new process's figures - it cannot reach
+        // them. The `ending` flag is already set above: this request's ending is spent,
+        // whoever's aggregator it lands on.
+        let Some(metrics) = self.tm9.metrics_for(self.generation) else {
             return;
-        }
+        };
         // Python's replacement (S2291-2292): the ending reads the last DONE with
         // `reused` REPLACED by `reused0` - the first pass's value - so a multi-pass
         // request's figures are the reference's for the same script.
@@ -191,14 +190,12 @@ impl RequestSide {
         let seen = prompt_tokens_seen(self.ending_prompt_len(), last.as_ref());
         let reused = u32::try_from(last.as_ref().and_then(|last| last.reused).unwrap_or(0).max(0)).unwrap_or(u32::MAX);
         let generated = sink_n.unwrap_or(self.delivered);
-        self.tm9
-            .metrics
-            .note_figures(u64::from(seen.saturating_sub(reused)), u64::from(generated));
+        metrics.note_figures(u64::from(seen.saturating_sub(reused)), u64::from(generated));
         // TM9: the live REQUEST count goes down here - exactly once per request, at its
         // ending - so the count follows requests, not cores (a moved request is still one,
         // a drained core with no request is not running). The `ending` guard above is what
         // makes an end without a start impossible.
-        self.tm9.metrics.request_ended();
+        metrics.request_ended();
     }
 
     /// The prompt length the ending's `seen` counts from: the request's own ids (the engine

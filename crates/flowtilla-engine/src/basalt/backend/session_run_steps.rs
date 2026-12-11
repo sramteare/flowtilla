@@ -177,10 +177,11 @@ impl Task {
         }
         // TM9: the request runs from here - the live count `metrics()` reads. Python's
         // `if self.proc is proc` (process.py 525): the counters belong to the LIVE
-        // process - a request this task takes after a respawn's `reset_for_spawn` is
-        // not the new process's to count, and its ending is guarded the same way.
-        if self.tm9.generation.load(Ordering::SeqCst) == self.generation {
-            self.tm9.metrics.request_started();
+        // process - a request this task takes after a respawn swapped in a fresh aggregator
+        // is not the new process's to count, and its ending is guarded the same way
+        // (`metrics_for` answers no aggregator for a stale generation).
+        if let Some(metrics) = self.tm9.metrics_for(self.generation) {
+            metrics.request_started();
         }
         self.act(id, start).await;
     }
@@ -242,11 +243,16 @@ impl Task {
         // started count, so a request still waiting for a slot or KV room - placed before
         // its `board.admission.arrive()` (batch_end.rs) - is not counted as processing.
         // Every board change happens inside a core's step (the one `core.step` caller), so
-        // the mirror is exact between steps, where `metrics()` reads.
-        self.tm9.metrics.note_queue(
-            depth_of(self.board.queue_depth()),
-            u32::try_from(self.board.batch).unwrap_or(u32::MAX),
-        );
+        // the mirror is exact between steps, where `metrics()` reads. Only the LIVE
+        // process's board mirrors onto its counters: a respawn swapped in a fresh aggregator,
+        // so a stale task's board state must not land on the new process's (`metrics_for`
+        // answers no aggregator for a stale generation).
+        if let Some(metrics) = self.tm9.metrics_for(self.generation) {
+            metrics.note_queue(
+                depth_of(self.board.queue_depth()),
+                u32::try_from(self.board.batch).unwrap_or(u32::MAX),
+            );
+        }
     }
 
     /// Everything the world owes the cores for one batch of [`Output`]s.

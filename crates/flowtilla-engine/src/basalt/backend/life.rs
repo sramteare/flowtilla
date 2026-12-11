@@ -363,7 +363,7 @@ impl Backend for BasaltBackend {
     /// 1280, 2304-2309) and the live request count. `kv_used_frac` is `None`: Basalt
     /// reports no KV share.
     fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
-        std::future::ready(Ok(self.tm9.metrics.snapshot()))
+        std::future::ready(Ok(self.tm9.metrics_snapshot()))
     }
 
     /// The engine's static face: always unloadable (the ladder ends any process)
