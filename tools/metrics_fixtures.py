@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 85 case files plus `accept.json` into
+tool writes 91 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 85 cases (NN in this order; each changes only what it is about from `base()`):
+The 91 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -425,6 +425,16 @@ The 85 cases (NN in this order; each changes only what it is about from `base()`
                            totals are int()ed; injected floats
   85 l3-odd-forms      parse_l3 takes "7-" as core 7 and drops the empty range "7-3"
   86 ram-parts-tie     equal experts: the RAM breakdown keeps the first entry (`>`)
+  87 prom-exponent-form
+                           _num prints Python's repr: 5e-05 and 1e+16 seconds; injected totals
+  88 label-escaping    a model name with a double quote, a backslash and a newline is
+                           escaped in the labels
+  89 cards-duplicate-bus
+                           parse_cards keeps the last part for a repeated bus
+  90 cards-empty-bus   an unparsable bus is "" on both sides, so the card joins the GPU
+  91 l3-overlap        overlapping L3 ranges count a core in both groups
+  92 l3-overlap-in-group
+                           overlapping ranges inside one group count a core twice
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -1854,7 +1864,7 @@ def case_70():
     # (console.py 366-368); a malformed second part is skipped
     inp = copy.deepcopy(base())
     inp["services"][0]["engine"]["info"] = {"ram_experts_mib": 2048,
-                                            "cards": "0:1:0.0/8/-/2048/-;garbage/1;0:1:0.0/x/1.0/1/1"}
+                                            "cards": "garbage/1;0:1:0.0/8/-/2048/-;0:1:0.0/x/1.0/1/1"}
     return inp
 
 
@@ -1866,7 +1876,7 @@ def case_71():
     inp["services"][0]["engine"]["info"] = {
         "ram_experts_mib": 2048,
         "cards": "0:1:0.0/8/12.5/2048/4096",
-        "peer_slots": "0:1:0.0/1/2/3/4/5/6/7/8/9/-1;0:1:0.0/9/9/x/9/9/9/9/9/9/9",
+        "peer_slots": "0:1:0.0/9/9/x/9/9/9/9/9/9/9;0:1:0.0/1/2/3/4/5/6/7/8/9/-1;0:1:0.0/9/9/x/9/9/9/9/9/9/9",
     }
     return inp
 
@@ -2031,6 +2041,57 @@ def case_86():
     _second_service(inp, "model-b", 1)
     inp["services"][1]["telemetry"]["now"]["ram_cached"] = 3000000000
     return inp
+
+
+def case_87():
+    # _num prints a float in Python's repr, exponent form included (prometheus.py 125-128):
+    # 0.05 ms of prompt time is 5e-05 prompt seconds, and 1e19 ms of decode time is 1e+16
+    # decode seconds; a plain-decimal formatter differs. Injected totals.
+    return _priced_totals_case(
+        {"prompt": 1000, "reused": 0, "written": 100, "prompt_ms": 0.05, "decode_ms": 1e19},
+        (2.5, 10.0, None, None))
+
+
+def case_88():
+    # label values are escaped in the assembled output too (prometheus.py, the label
+    # escaping of `"`, `\` and newline): model-b's name holds all three
+    inp = copy.deepcopy(base())
+    _second_service(inp, 'model \"b\" \\ with\nnewline', 1)
+    return inp
+
+
+def _cards_case(cards, static_bus=None):
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["engine"]["info"] = {"ram_experts_mib": 2048, "cards": cards}
+    if static_bus is not None:
+        s["telemetry"]["static"]["gpus"][0]["bus"] = static_bus
+    return inp
+
+
+def case_89():
+    # parse_cards keeps the LAST part for a bus it sees twice (console.py 305, a dict
+    # assignment): card 0 has 8 then 6 expert slots, so it shows 6
+    return _cards_case("0:1:0.0/8/12.5/2048/4096;0:1:0.0/6/12.5/1024/4096")
+
+
+def case_90():
+    # an unparsable bus is "" to norm_bus (console.py 293), on both sides: the static list's
+    # "bogus" bus and the card's "zz" bus both become "", so the card joins GPU 0 (7 slots)
+    return _cards_case("zz/7/1.0/1024/2048", static_bus="bogus")
+
+
+def case_91():
+    # overlapping L3 ranges count a core in both groups (console.py 377): "0-3;2-5" averages
+    # cores 0-3 and 2-5, [11.5, 16.5]
+    return _l3_case("0-3;2-5")
+
+
+def case_92():
+    # overlapping ranges INSIDE one L3 group count a core twice too (console.py 333-337 extend,
+    # 377 average): group 0 "0-3,2-5" lists cores 2 and 3 twice, so its mean is over 8 entries,
+    # 14.0 (deduplicating would give 14.5); group 1 is "6-7"
+    return _l3_case("0-3,2-5;6-7")
 
 
 # ------------------------------------------------------------------------------------------------ the summaries
@@ -2235,6 +2296,14 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
     if nn == "86":
         return "; ".join(ln for ln in exp["prometheus"]["all"].splitlines()
                          if ln.startswith("basalt_ram_part_bytes"))
+    if nn in ("87", "88"):
+        key = "seconds_total" if nn == "87" else "newline"
+        return "; ".join(ln for ln in exp["prometheus"]["all"].splitlines()
+                         if not ln.startswith("#") and key in ln)[:300]
+    if nn in ("89", "90", "91", "92"):
+        hw = m["hardware"]
+        return (f"cpu_ccd={hw['cpu_ccd']}" if nn in ("91", "92")
+                else f"expert_slots={hw['gpus'][0]['expert_slots']}")
     return ""
 
 
@@ -2299,6 +2368,10 @@ ACCEPT_CASES = [
     (None, ""),
     (PROMETHEUS_2X_ACCEPT, None),
     (PROMETHEUS_3X_ACCEPT, None),
+    ("TEXT/PLAIN", None),
+    ("text/plain;Q=0.5,application/json;Q=0.9", None),
+    ("text/plain;q=1.5,application/json;q=2", None),
+    ("text/plain;q=0.9;q=0.1,application/json;q=0.5", None),
 ]
 
 
@@ -2393,6 +2466,12 @@ CASES = [
     ("84", "gpu-no-mem-used", case_84),
     ("85", "l3-odd-forms", case_85),
     ("86", "ram-parts-tie", case_86),
+    ("87", "prom-exponent-form", case_87),
+    ("88", "label-escaping", case_88),
+    ("89", "cards-duplicate-bus", case_89),
+    ("90", "cards-empty-bus", case_90),
+    ("91", "l3-overlap", case_91),
+    ("92", "l3-overlap-in-group", case_92),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -2464,11 +2543,15 @@ NOTES = {
            "case pins the RAM split's page-cache gate, the `if cores` gate and spill_of's int test"),
     "84": ("mem_used None (NVML's memory query failed) and the float conversation totals are "
            "injected shapes; the case pins the VRAM split's isinstance gate and int() truncation"),
+    "87": ("the accounting totals' prompt_ms 0.05 and decode_ms 1e19 are injected; the case pins "
+           "_num's repr form, exponent included"),
+    "90": ("the unparsable buses (static \"bogus\", card \"zz\") are injected shapes; the case pins "
+           "norm_bus answering \"\" on both sides"),
 }
 
 
 def build_files():
-    """Every output file as text: the 85 case files plus accept.json, in order."""
+    """Every output file as text: the 91 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"

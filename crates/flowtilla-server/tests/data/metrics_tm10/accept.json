@@ -99,6 +99,26 @@
    "application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2",
    null,
    true
+  ],
+  [
+   "TEXT/PLAIN",
+   null,
+   true
+  ],
+  [
+   "text/plain;Q=0.5,application/json;Q=0.9",
+   null,
+   false
+  ],
+  [
+   "text/plain;q=1.5,application/json;q=2",
+   null,
+   false
+  ],
+  [
+   "text/plain;q=0.9;q=0.1,application/json;q=0.5",
+   null,
+   false
   ]
  ]
 }
