@@ -1,26 +1,32 @@
-//! The start-up shaping kit of the Basalt arm (`LC5b`): the [`ShapeModel`]
-//! handed to `shaper_sinks`, built the way the Python assembles the service's
-//! tokenizer, dialect and marks at start-up.
+//! The start-up shaping kit of the Basalt arm (`LC5b`, `PK2`): the
+//! [`ShapeModel`] handed to `shaper_sinks`, built the way the Python
+//! assembles the service's tokenizer, dialect and marks at start-up.
 //!
-//! The Python reads its tokenizer from the pack's GGUF metadata
-//! (`tokenizer_of`, `basalt @ 0db0a4faa, serve/server.py 351-366`); the
-//! Basalt arm here gets the same four sections as files of a tokenizer dir:
-//! `vocab.json`, `merges.txt`, `token_type.json` (`TOKENIZER_NEEDED`,
-//! `serve/server.py 351`) and the `pre` field of `tokenizer.json`
-//! (`serve/server.py 365`, defaulting to `"qwen35"` there).
+//! The Python reads its tokenizer from the model file's sections
+//! (`tokenizer_of`, `basalt @ 0db0a4faa, serve/server.py 354-366`); the
+//! Basalt arm here gets the same sections as a file-name -> bytes map off
+//! `PackInfo::tokenizer`: `vocab.json`, `merges.txt`, `token_type.json`
+//! (`TOKENIZER_NEEDED`, `serve/server.py 351`) and the `pre` field of
+//! `tokenizer.json` (`serve/server.py 365`, defaulting to `"qwen35"` there).
+//! Two kits, one per dialect - `dialect_for` picks it from the pack
+//! (`serve/server.py 495-498`): [`qwen4_shape_model`] over `Qwen4Parser`
+//! and [`qwen_shape_model`] over `OutputParser`.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use flowtilla_engine::shaping::{AnswerRoom, DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::{Bpe, BpeError};
+use flowtilla_models::parse::OutputParser;
 use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
 use serde_json::Value;
 
-/// The tokenizer sections [`qwen4_shape_model`] reads from the dir: Python's
-/// `TOKENIZER_NEEDED` plus the `tokenizer.json` whose `pre` picks the
-/// pre-tokenizer (`basalt @ 0db0a4faa, serve/server.py 351-365`).
-const KIT_FILES: [&str; 4] = ["vocab.json", "merges.txt", "token_type.json", "tokenizer.json"];
+/// The tokenizer sections the kits must hold: Python's `TOKENIZER_NEEDED`
+/// (`basalt @ 0db0a4faa, serve/server.py 351`); `tokenizer.json` is not
+/// needed - the Python reads its `pre` from it only when the pack has it,
+/// defaulting to `"qwen35"` when it does not (`serve/server.py 365`).
+const TOKENIZER_NEEDED: [&str; 3] = ["vocab.json", "merges.txt", "token_type.json"];
 
 /// The tags the reply parser reads by id, in Python's `MARKED` order
 /// (`basalt @ 0db0a4faa, serve/models/qwen4.py 18`); `Service.marks` encodes
@@ -28,10 +34,11 @@ const KIT_FILES: [&str; 4] = ["vocab.json", "merges.txt", "token_type.json", "to
 /// (`serve/service.py 136-147`).
 const MARKED_TAGS: [&str; 4] = ["<think>", "</think>", "<tool_call>", "</tool_call>"];
 
-/// The dialect's stop texts as the qwen4 model spells them: `stop_texts =
+/// The dialect's stop texts both ported dialects spell: `stop_texts =
 /// (IM_END, "<|endoftext|>")` (`basalt @ 0db0a4faa, serve/models/qwen4.py
-/// 12`), encoded `parse_special=True` into ids by the `stop_ids` property
-/// (`serve/service.py 156-161`).
+/// 12` and `serve/models/qwen.py 12`, `IM_END = "<|im_end|>"` being
+/// `serve/util/text.py 7`), encoded `parse_special=True` into ids by the
+/// `stop_ids` property (`serve/service.py 156-161`).
 const STOP_TEXTS: [&str; 2] = ["<|im_end|>", "<|endoftext|>"];
 
 /// The service-side settings the kit copies into every request's shaping.
@@ -59,6 +66,11 @@ pub enum KitError {
         /// The OS error.
         source: std::io::Error,
     },
+    /// The pack's sections miss a `TOKENIZER_NEEDED` file: Python's
+    /// `ModelError` of `build_model` (`basalt @ 0db0a4faa,
+    /// serve/server.py 428-431`: `tokenizer missing: <names>`, the missing
+    /// `TOKENIZER_NEEDED` names joined by ", ").
+    Missing(Vec<String>),
     /// `tokenizer.json` is not the JSON object holding the `pre` field
     /// (`serve/server.py 365`).
     BadJson {
@@ -95,6 +107,7 @@ impl fmt::Display for KitError {
             Self::Unreadable { file, source } => {
                 write!(f, "the tokenizer file {} cannot be read: {source}", file.display())
             }
+            Self::Missing(names) => write!(f, "tokenizer missing: {}", names.join(", ")),
             Self::BadJson { file, message } => {
                 write!(f, "the tokenizer file {} is not valid JSON: {message}", file.display())
             }
@@ -121,87 +134,130 @@ impl std::error::Error for KitError {
         match self {
             Self::Unreadable { source, .. } => Some(source),
             Self::Tokenizer(e) => Some(e),
-            Self::BadJson { .. } | Self::UnsupportedPre(_) | Self::NoDialect(_) | Self::TagNotControl(_) => None,
+            Self::Missing(_)
+            | Self::BadJson { .. }
+            | Self::UnsupportedPre(_)
+            | Self::NoDialect(_)
+            | Self::TagNotControl(_) => None,
         }
     }
 }
 
-/// Build the qwen4 shaping kit of one configured model from its tokenizer
-/// dir: the `ShapeModel<Bpe, Qwen4Parser>` to hand to `shaper_sinks`.
-///
-/// The `Bpe` is leaked ONCE here (`Box::leak`): `ShapeModel.tok` is a
-/// `&'static` borrow (the Shaper borrows the tokenizer for the life of a
-/// reply), and the caller builds ONE kit per configured model at start-up and
-/// reuses it for every request and every model reload - a reload must reuse
-/// this same reference and never call this function twice for one dir.
-///
-/// # Errors
-///
-/// [`KitError::Unreadable`] when one of [`KIT_FILES`] is missing or
-/// unreadable; [`KitError::BadJson`] when `tokenizer.json` is not a JSON
-/// object; [`KitError::UnsupportedPre`] when the tokenizer refuses the `pre`
-/// ([`BpeError::UnsupportedPre`], mapped unchanged); [`KitError::NoDialect`]
-/// when the tokenizer builds the `pre` but no shaping dialect is wired for it
-/// yet; [`KitError::Tokenizer`] when the sections do not build a `Bpe`;
-/// [`KitError::TagNotControl`] when one of [`MARKED_TAGS`] is not a single
-/// control token of the pack.
-pub fn qwen4_shape_model(
-    tokenizer_dir: &Path,
-    settings: KitSettings,
-) -> Result<ShapeModel<Bpe, Qwen4Parser>, KitError> {
-    // tokenizer_of (basalt @ 0db0a4faa, serve/server.py 357-365): the three
-    // TOKENIZER_NEEDED sections and the tokenizer.json holding `pre`.
+/// The `Bpe` the sections describe, leaked ONCE (the kits' one leak: see
+/// [`qwen4_shape_model`]'s docs), plus the `pre` `tokenizer.json` names
+/// (`basalt @ 0db0a4faa, serve/server.py 354-366` `tokenizer_of`: the
+/// `TOKENIZER_NEEDED` files and the `pre`, defaulting to `"qwen35"` when
+/// `tokenizer.json` is absent or names no string `pre`).
+fn tokenizer_of(tokenizer: &BTreeMap<String, Vec<u8>>) -> Result<(&'static Bpe, String), KitError> {
+    // build_model (basalt @ 0db0a4faa, serve/server.py 427-431): a pack
+    // without a `TOKENIZER_NEEDED` section is refused with Python's
+    // `tokenizer missing: <names>`, the missing names joined by ", ".
+    let missing: Vec<String> = TOKENIZER_NEEDED
+        .iter()
+        .copied()
+        .filter(|name| !tokenizer.contains_key(*name))
+        .map(str::to_string)
+        .collect();
+    if !missing.is_empty() {
+        return Err(KitError::Missing(missing));
+    }
+    // The three sections as text: the pack carries them as bytes, the
+    // Python decodes them as UTF-8 (`serve/server.py 359-364`).
     let read = |name: &str| -> Result<String, KitError> {
-        let file = tokenizer_dir.join(name);
-        std::fs::read_to_string(&file).map_err(|e| KitError::Unreadable { file, source: e })
+        let Some(bytes) = tokenizer.get(name) else {
+            return Err(KitError::Missing(vec![name.to_string()]));
+        };
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|e| KitError::Unreadable {
+                file: PathBuf::from(name),
+                source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+            })
     };
-    let vocab = read(KIT_FILES[0])?;
-    let merges = read(KIT_FILES[1])?;
-    let token_type = read(KIT_FILES[2])?;
-    let tokenizer_json = read(KIT_FILES[3])?;
+    let vocab = read(TOKENIZER_NEEDED[0])?;
+    let merges = read(TOKENIZER_NEEDED[1])?;
+    let token_type = read(TOKENIZER_NEEDED[2])?;
 
     // The `pre` field, `serve/server.py 365`: `.get("pre", "qwen35")` - a
-    // missing or non-string `pre` is the Python's `"qwen35"` default, which
-    // the tokenizer builds and the dialect check below then refuses.
-    let value: Value = serde_json::from_str(&tokenizer_json).map_err(|e| KitError::BadJson {
-        file: tokenizer_dir.join(KIT_FILES[3]),
-        message: e.to_string(),
-    })?;
-    let pre = value.get("pre").and_then(Value::as_str).unwrap_or("qwen35");
+    // missing or non-string `pre` is the Python's `"qwen35"` default, and a
+    // pack without `tokenizer.json` at all reads the same default.
+    let pre = match tokenizer.get("tokenizer.json") {
+        Some(bytes) => {
+            let value: Value = serde_json::from_slice(bytes).map_err(|e| KitError::BadJson {
+                file: PathBuf::from("tokenizer.json"),
+                message: e.to_string(),
+            })?;
+            value.get("pre").and_then(Value::as_str).unwrap_or("qwen35").to_owned()
+        }
+        None => "qwen35".to_owned(),
+    };
 
     // The tokenizer decides which pres it covers (`Bpe::from_parts`,
     // `flowtilla-models/src/bpe.rs`): its `UnsupportedPre` refusal maps
     // unchanged here, and the kit never hard-codes the list (integrator
     // decision 2026-12-10: more pres are coming, joyai-llm in MF2b).
-    let bpe = match Bpe::from_parts(&vocab, &merges, &token_type, pre) {
+    let bpe = match Bpe::from_parts(&vocab, &merges, &token_type, &pre) {
         Ok(bpe) => bpe,
         Err(BpeError::UnsupportedPre(pre)) => return Err(KitError::UnsupportedPre(pre)),
         Err(e) => return Err(KitError::Tokenizer(e)),
     };
-    // This kit's dialect is qwen4 only (the `Qwen4Parser`, the qwen4 marks
-    // and stop texts below): a pre the tokenizer builds but no shaping
-    // dialect is wired for gets its own refusal; the pack's own dialect
-    // arrives with `PK1`/`PK2`.
-    if pre != "qwen4" {
-        return Err(KitError::NoDialect(pre.to_string()));
-    }
-    // The one leak of the kit: see the fn docs (the same `Box::leak` the
-    // ShapeModel's `tok` doc names for the start-up wiring).
-    let tok: &'static Bpe = Box::leak(Box::new(bpe));
+    // The one leak of the kits: see [`qwen4_shape_model`]'s docs (the same
+    // `Box::leak` the ShapeModel's `tok` doc names for the start-up wiring).
+    Ok((Box::leak(Box::new(bpe)), pre))
+}
 
-    // The stop ids: dialect stop_texts (serve/models/qwen4.py 12) encoded
-    // parse_special=True into ids (serve/service.py 156-161).
+/// The dialect's stop texts encoded `parse_special=True` into ids (the
+/// `stop_ids` property, `basalt @ 0db0a4faa, serve/service.py 156-161`),
+/// [`STOP_TEXTS`] the way both ported dialects spell them.
+fn stop_ids_of(tok: &Bpe) -> Result<Vec<u32>, KitError> {
     let mut stop_ids: Vec<u32> = Vec::with_capacity(STOP_TEXTS.len());
     for text in STOP_TEXTS {
         stop_ids.extend(tok.encode(text, true, &[], &[]).map_err(KitError::Tokenizer)?);
     }
+    Ok(stop_ids)
+}
+
+/// Build the qwen4 shaping kit of one configured model from its pack's
+/// tokenizer sections: the `ShapeModel<Bpe, Qwen4Parser>` to hand to
+/// `shaper_sinks`.
+///
+/// The `Bpe` is leaked ONCE here (`Box::leak`): `ShapeModel.tok` is a
+/// `&'static` borrow (the Shaper borrows the tokenizer for the life of a
+/// reply), and the caller builds ONE kit per configured model at start-up and
+/// reuses it for every request and every model reload - a reload must reuse
+/// this same reference and never call this function twice for one pack.
+///
+/// # Errors
+///
+/// [`KitError::Missing`] when a [`TOKENIZER_NEEDED`] section is not in the
+/// map; [`KitError::BadJson`] when `tokenizer.json` is not a JSON object;
+/// [`KitError::UnsupportedPre`] when the tokenizer refuses the `pre`
+/// ([`BpeError::UnsupportedPre`], mapped unchanged); [`KitError::NoDialect`]
+/// when the tokenizer builds the `pre` but this kit's shaping dialect is
+/// qwen4 only; [`KitError::Tokenizer`] when the sections do not build a
+/// `Bpe`; [`KitError::TagNotControl`] when one of [`MARKED_TAGS`] is not a
+/// single control token of the pack.
+pub fn qwen4_shape_model(
+    tokenizer: &BTreeMap<String, Vec<u8>>,
+    settings: KitSettings,
+) -> Result<ShapeModel<Bpe, Qwen4Parser>, KitError> {
+    let (tok, pre) = tokenizer_of(tokenizer)?;
+    // This kit's dialect is qwen4 only (the `Qwen4Parser`, the qwen4 marks
+    // and stop texts below): a pre the tokenizer builds but this kit cannot
+    // shape gets its own refusal. Which dialect a model runs is `dialect_for`'s
+    // call (`PK2`, `serve/server.py 495-498`); this kit only answers the
+    // qwen4 one.
+    if pre != "qwen4" {
+        return Err(KitError::NoDialect(pre));
+    }
+    let stop_ids = stop_ids_of(tok)?;
 
     // Service.marks (serve/service.py 136-147): every marked tag must be
     // exactly one id AND differ from its parse_special=False encoding (the
     // same bytes either way means the pack has no control token for it); the
     // id maps to the tag's mark text (Python's LITERAL_TAGS, here
     // qwen4_dialect::mark, the MARK dict of serve/models/qwen4.py 19).
-    let mut marks = std::collections::HashMap::new();
+    let mut marks = HashMap::new();
     for tag in MARKED_TAGS {
         let ids = tok.encode(tag, true, &[], &[]).map_err(KitError::Tokenizer)?;
         let plain = tok.encode(tag, false, &[], &[]).map_err(KitError::Tokenizer)?;
@@ -241,6 +297,69 @@ pub fn qwen4_shape_model(
         // length and answer room as they are; a 0 default budget is no
         // default (S274's `0: none`, read as none by reasoning_budget
         // S345-373).
+        thinking_loop_tokens: settings.thinking_loop_tokens,
+        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
+        answer_room: settings.answer_room,
+    })
+}
+
+/// Build the plain Qwen shaping kit of one configured model from its pack's
+/// tokenizer sections: the `ShapeModel<Bpe, OutputParser>` the Qwen dialect
+/// shapes with (`basalt @ 0db0a4faa, serve/models/qwen.py 9-31`: the
+/// `OutputParser` of its `parser` (27-28), its `(IM_END, "<|endoftext|>")`
+/// `stop_texts` (12), and NO `marked_controls` of its own - the base class's
+/// empty tuple (`serve/models/__init__.py 35`) - so `Service.marks`
+/// (`serve/service.py 136-147`) is empty for every Qwen model).
+///
+/// The one leak is the same as [`qwen4_shape_model`]'s: ONE per configured
+/// model at start-up, reused for every request and reload.
+///
+/// # Errors
+///
+/// The refusals of [`qwen4_shape_model`] minus [`KitError::NoDialect`] and
+/// [`KitError::TagNotControl`]: the Qwen dialect reads no marked tag, and
+/// the pre check is the dialect's call (`dialect_for`, `PK2`), not this
+/// kit's - every pre the tokenizer builds is a Qwen pre here.
+pub fn qwen_shape_model(
+    tokenizer: &BTreeMap<String, Vec<u8>>,
+    settings: KitSettings,
+) -> Result<ShapeModel<Bpe, OutputParser>, KitError> {
+    let (tok, _pre) = tokenizer_of(tokenizer)?;
+    let stop_ids = stop_ids_of(tok)?;
+
+    Ok(ShapeModel {
+        tok,
+        dialect: ShapeDialect {
+            // The Qwen close texts (serve/models/qwen.py 13-14, over the
+            // base class: no answer lead and two call newlines).
+            texts: DialectTexts::qwen(),
+            stop_ids,
+            // The base-class defaults (serve/models/__init__.py 24-26): the
+            // Qwen dialect sets none of the three.
+            reasoning_ban: String::new(),
+            forced_call_ends_reply: false,
+            no_think_lead: String::new(),
+        },
+        // The Qwen dialect marks nothing: `marked_controls` is the base
+        // class's empty tuple (serve/models/__init__.py 35), so
+        // `Service.marks` (serve/service.py 136-147) is empty.
+        marks: HashMap::new(),
+        // The model's parser factory, `Qwen.parser` (serve/models/qwen.py
+        // 27-28): the plain `OutputParser`.
+        parser: OutputParser::new,
+        caps: ShapeCaps {
+            // The Basalt wire engine takes `stop_soon` (S1897); the
+            // per-request grammar flag is overwritten by the sink mapping
+            // (S1767).
+            soft_stops: true,
+            // `ban_allowed` is irrelevant here too: the Qwen dialect's
+            // `reasoning_ban` is empty (serve/models/__init__.py 24), so the
+            // S2241-2245 ban never asks the engine for a bias.
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        // The service settings copied in (serve/service.py 274-277), as in
+        // [`qwen4_shape_model`].
         thinking_loop_tokens: settings.thinking_loop_tokens,
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,

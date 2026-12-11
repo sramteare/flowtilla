@@ -455,3 +455,10 @@ Test dependencies
 - `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then.
 - /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
 - The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).
+
+## PK2 (lane A, LOW)
+
+- `basalt_kit::qwen4_shape_model` refuses any tokenizer `pre` other than `qwen4`; Python picks the Qwen4 dialect by protocol or template (basalt @ 0db0a4faa, serve/server.py 495-498), so a qwen4-protocol pack with another `pre` boots in Python and is refused here.
+- A pack whose `chat_template.jinja` is not UTF-8 boots as Qwen here (the bytes become `None`); Python's `.decode("utf-8")` raises and refuses that model.
+- `tests/pk2_pack_boot/support.rs` `Boot`: the doc promises a guard that ends the child if the test ends first, but `Boot` has no `Drop` (every test calls `wait` straight after `start` today).
+- Effort hook: main.rs builds no RenderModel on this base; the Qwen4 `qwen4_effort_hook` (LE4d) is wired once the LE4d render path is merged.
