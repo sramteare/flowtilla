@@ -3,7 +3,8 @@
 # PLANT_MS milliseconds (default 8) per streamed delta in the router's SSE
 # writer, built as CANDIDATE against a BASE built from the same tree without
 # it. The harness must FAIL the plant: exit 1 with the decode_median row
-# failing on the engine's pace bound (frames coalesced). The TTFT rows are not
+# failing because the CANDIDATE alone is over the engine's pace bound or
+# coalesces frames while the BASE stays within it. The TTFT rows are not
 # required: how far the first token moves depends on how the runtime flushes
 # the coalesced frames. sse.rs is restored from HEAD (md5 checked) before the
 # harness runs, and on any exit before that. Builds and results go to logs/tmp/tm12-plant/
@@ -38,6 +39,7 @@ md5_before="$(md5sum "$TARGET" | cut -d' ' -f1)"
 restore() {
   if ! git -C "$ROOT" show "HEAD:$REL" >"$TMP/sse.rs.head"; then
     echo "RESTORE FAILED: git show HEAD:$REL failed; $TARGET may still hold the plant: restore it with git checkout -- $REL"
+    trap - EXIT
     exit 2
   fi
   mv "$TMP/sse.rs.head" "$TARGET"
@@ -85,16 +87,32 @@ if [ "$rc" -ne 1 ]; then
   echo "PLANT NOT CAUGHT: the harness exited $rc, expected 1"
   exit 1
 fi
-python3 - "$TMP/ab.json" <<'PY'
+python3 - "$TMP/ab.json" "$HERE" <<'PY'
 import json
 import sys
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[2])
+from telemetry_overhead import PACE_FACTOR, PACE_REASON  # noqa: E402
+
 with open(sys.argv[1], encoding="utf-8") as fh:
-    checks = {check["figure"]: check for check in json.load(fh)["checks"]}
+    result = json.load(fh)
+checks = {check["figure"]: check for check in result["checks"]}
 decode = checks["decode_median"]
 if decode["ok"]:
     sys.exit("PLANT NOT CAUGHT: the decode_median row passed")
-if "frames coalesced" not in decode["detail"]:
+if decode["detail"] != PACE_REASON:
     sys.exit(f"PLANT NOT CAUGHT: decode_median failed on noise, not the pace bound ({decode['detail']})")
-print(f"PLANT CAUGHT: decode_median FAIL ({decode['detail']})")
+bound = PACE_FACTOR * 1000.0 / result["params"]["step_ms"]
+base, cand = result["base"], result["candidate"]
+base_decode = base.get("decode_median") or 0.0
+cand_decode = cand.get("decode_median") or 0.0
+if base_decode > bound or int(base.get("coalesced") or 0):
+    sys.exit(
+        f"PLANT NOT CAUGHT: the BASE side tripped the pace check "
+        f"(decode {base_decode:.2f} against {bound:.2f}, coalesced {base.get('coalesced')})"
+    )
+if not (cand_decode > bound or int(cand.get("coalesced") or 0)):
+    sys.exit("PLANT NOT CAUGHT: the candidate stayed within the pace bound")
+print(f"PLANT CAUGHT: the candidate alone tripped the pace check (decode {cand_decode:.2f} against {bound:.2f}; base {base_decode:.2f})")
 PY
