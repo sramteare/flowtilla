@@ -378,8 +378,7 @@ pub struct Metrics {
     /// `basalt_prefix_cache_hit_tokens_total = totals["reused"]` (`serve/prometheus.py`
     /// 189-195). So for a script with `reused > 0` this counter is Python's minus the
     /// hits; the `ending_done_clamp` golden records both figures (Python's `prompt` 6,
-    /// the read 4) and `basalt_tm9_ending_done_cancel_clamps_the_prompt_read` pins
-    /// Rust to the read.
+    /// the read 4).
     pub prompt_tokens_total: u64,
     /// The reply tokens generated since the engine came up.
     pub generated_tokens_total: u64,
