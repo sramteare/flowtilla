@@ -14,9 +14,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flowtilla_server::telemetry::logs::{tail_file, LogRing};
+use flowtilla_server::telemetry::logs::{tail_file, LogRing, Skip};
 
 const SRC: &str = "eng";
+
+/// The handshake marker `spawn_tail_ready` appends until the tail shows it;
+/// `msgs` filters every one of these lines out, so tests see only their own.
+const READY: &str = "tail-ready-marker";
 
 fn fixture(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
@@ -37,7 +41,19 @@ fn append(path: &PathBuf, bytes: &[u8]) {
 }
 
 async fn msgs(ring: &LogRing) -> Vec<String> {
-    ring.since(0, 10_000).await.0.into_iter().map(|e| e.msg).collect()
+    ring.since(0, 10_000)
+        .await
+        .0
+        .into_iter()
+        .filter(|e| e.msg != READY)
+        .map(|e| e.msg)
+        .collect()
+}
+
+/// The raw ring, handshake markers included: `true` once the tail has echoed
+/// the marker, proving it took its start position and is following.
+async fn ready_seen(ring: &LogRing) -> bool {
+    ring.since(0, 10_000).await.0.iter().any(|e| e.msg == READY)
 }
 
 /// Wait up to 20 s for `want` to appear among the ring's messages - a
@@ -61,13 +77,34 @@ async fn wait_still_gone(ring: &LogRing, gone: &str) {
     }
 }
 
-/// Spawn the tail and let it run a few poll periods first, so its start
-/// position (the end of the file, or 0 when there is none) is taken before
-/// the fixture moves.
+/// Spawn the tail and wait until it has provably taken its start position:
+/// append the marker line every poll until the ring shows it. A line that
+/// arrived was appended after the tail's start probe, so everything appended
+/// later arrives too. This is bounded by the condition, not by a fixed sleep,
+/// so a loaded machine cannot lose the fixture's lines to the start-position
+/// race (a tail started at the file's end, logbuf.py 145-147, silently skips
+/// whatever it appended before that probe).
+async fn spawn_tail_ready(ring: Arc<LogRing>, path: PathBuf, skip: Option<Skip>) -> tokio::task::JoinHandle<()> {
+    let task = tokio::spawn(tail_file(
+        ring.clone(),
+        path.clone(),
+        SRC.to_string(),
+        Duration::from_millis(10),
+        skip,
+    ));
+    for _ in 0..1000 {
+        append(&path, format!("{READY}\n").as_bytes());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if ready_seen(&ring).await {
+            return task;
+        }
+    }
+    panic!("the tail never took its start position: marker {READY:?} never arrived");
+}
+
+/// Spawn the tail (no skip filter) and wait for the start-position handshake.
 async fn spawn_tail(ring: Arc<LogRing>, path: PathBuf) -> tokio::task::JoinHandle<()> {
-    let task = tokio::spawn(tail_file(ring, path, SRC.to_string(), Duration::from_millis(10), None));
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    task
+    spawn_tail_ready(ring, path, None).await
 }
 
 /// The tail starts at the END of the file: content written before it
@@ -126,17 +163,18 @@ async fn logs_tm6_tail_rereads_from_zero_when_the_file_shrinks() {
     task.abort();
 }
 
-/// A file that does not exist yet is waited for: the first size probe that
-/// fails is not an exit, and the file that lands later is followed from
-/// then on (logbuf.py 145-147, 168-170 - a fresh file is read from 0, its
-/// pre-existing head included, as in the Python).
+/// A file that does not exist yet is waited for: the path is absent when the
+/// tail starts, a size probe that finds no file is not an exit, and content
+/// that lands after the tail is following is read (logbuf.py 145-147,
+/// 168-170). The handshake marker is what materialises the file, so it - not
+/// a pre-written head - is the "file that lands later"; the assertions that
+/// nothing is readable before it and both late lines arrive are unchanged.
 #[tokio::test(flavor = "multi_thread")]
 async fn logs_tm6_tail_waits_for_a_missing_file() {
     let path = fixture("missing");
     let (ring, ring_task) = LogRing::new();
     tokio::spawn(ring_task.run());
     let task = spawn_tail(ring.clone(), path.clone()).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(msgs(&ring).await.is_empty(), "nothing to read yet");
     append(&path, b"late one\nlate two\n");
     wait_for(&ring, "late one").await;
@@ -152,14 +190,8 @@ async fn logs_tm6_tail_strips_cr_replaces_bad_bytes_and_skips_by_predicate() {
     let path = fixture("skip");
     let (ring, ring_task) = LogRing::new();
     tokio::spawn(ring_task.run());
-    let skip: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(|line: &str| line.contains("SECRET"));
-    let task = tokio::spawn(tail_file(
-        ring.clone(),
-        path.clone(),
-        SRC.to_string(),
-        Duration::from_millis(10),
-        Some(skip),
-    ));
+    let skip: Skip = Arc::new(|line: &str| line.contains("SECRET"));
+    let task = spawn_tail_ready(ring.clone(), path.clone(), Some(skip)).await;
     append(&path, b"crlf line\r\nSECRET hush\nvisible\n\xFF broken\n");
     wait_for(&ring, "crlf line").await;
     wait_for(&ring, "visible").await;
@@ -181,16 +213,10 @@ async fn logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime() {
     let path = fixture("yield");
     let (ring, ring_task) = LogRing::new();
     tokio::spawn(ring_task.run());
-    // The file does not exist yet, so the tail's start position is 0 and the
-    // whole append is read from the front.
-    let tail = tokio::spawn(tail_file(
-        ring.clone(),
-        path.clone(),
-        SRC.to_string(),
-        Duration::from_millis(10),
-        None,
-    ));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The handshake marker creates the file and proves the tail took its
+    // start position; the 20 MiB blob below is appended after that, so it is
+    // followed in full (in ~20 one-MiB passes, the reads the ticker must see).
+    let tail = spawn_tail_ready(ring.clone(), path.clone(), None).await;
     // The ticker: every time this runtime schedules it, it counts one tick.
     let ticks = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));

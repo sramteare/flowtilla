@@ -47,6 +47,14 @@
 #   P17 a FULL command channel ends the stream routes a_stream_stays_open_while_the_ring_channel_is_full
 #   P18 snapshot() answers the default on a full channel ring snapshot_answers_the_real_instance_id_while_the_channel_is_full
 #   P19 the frame send has no timeout   routes a_client_that_stops_reading_gives_its_slot_back
+#
+# CONTROL (not a plant, never counted toward the caught total, judged by its
+# own rule "compiled, N > 0, 0 failed = OK"):
+#   P-late-probe  tail_file takes its start position 300 ms late  tail
+#     Under the old fixed-sleep spawn this made every append-after-spawn test
+#     lose its lines (the RED run); with the marker handshake every tail test
+#     PASSES, so the control is EXPECTED to be NOT caught. It is a guard that
+#     the handshake really defeats a late start probe, not a bug detector.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
@@ -215,6 +223,43 @@ plant P18 "$TL" "$TL_SNAP" "$RING" \
 plant P19 "$RL" "$RL_SNAP" "$ROUTES" \
     logs_tm6_a_client_that_stops_reading_gives_its_slot_back \
     's/match frames\.send_timeout\(frame, LOG_STREAM_WRITE_TIMEOUT\)\.await \{/match frames.send(frame).await \{/; s/            Err\(mpsc::error::SendTimeoutError::Closed\(_\) \| mpsc::error::SendTimeoutError::Timeout\(_\)\) => break,/            Err(mpsc::error::SendError(_)) => break,/' || bad=1
+
+# P-late-probe is a CONTROL, not a bug plant: it inserts a 300 ms sleep as the
+# FIRST line of tail_file's body so the tail takes its start position 300 ms
+# late. Every append-after-spawn tail test must still PASS under it, because
+# spawn_tail_ready keeps appending the marker until the tail (post-probe)
+# echoes it. Judged ONLY by "compiled, N > 0 tests run, 0 failed = OK"; its
+# outcome NEVER counts toward the caught total and never sets `bad`. If a test
+# fails under it the handshake is not defeating a late start probe -> the fix
+# is wrong, so that is a SCRIPT ERROR (exit 2), never "caught".
+echo "== P-late-probe (control, expected NOT CAUGHT)"
+clog="$PLANTS/plant_P-late-probe.log"
+cbefore=$(md5sum "$TL" | cut -d' ' -f1)
+perl -0pi -e 's/    let mut pos = std::fs::metadata\(&path\)\.map_or\(0, \|m\| m\.len\(\)\);/    tokio::time::sleep(std::time::Duration::from_millis(300)).await;\n    let mut pos = std::fs::metadata(&path).map_or(0, |m| m.len());/' "$TL"
+cafter=$(md5sum "$TL" | cut -d' ' -f1)
+if [ "$cbefore" = "$cafter" ]; then
+    echo "SCRIPT ERROR: P-late-probe anchor did not match ($TL unchanged)"
+    restore_all
+    exit 2
+fi
+cargo nextest run --retries 0 -p flowtilla-server -E "$TAIL" >"$clog" 2>&1
+ccode=$?
+restore_one "$TL" "$TL_SNAP"
+if grep -qE 'could not compile|^error\[E|^error: could not' "$clog"; then
+    echo "SCRIPT ERROR: P-late-probe (control) did not compile"
+    exit 2
+fi
+if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$clog" || grep -q 'no tests to run' "$clog"; then
+    echo "SCRIPT ERROR: P-late-probe (control) ran no tests"
+    exit 2
+fi
+cn=$(sed -n 's/.*Summary .*[^0-9]\([0-9]\+\) tests\? run.*/\1/p' "$clog" | head -1)
+if [ "$ccode" -ne 0 ]; then
+    echo "SCRIPT ERROR: P-late-probe (control) FAILED - the handshake did not defeat the 300 ms delay"
+    grep -E '^[[:space:]]+FAIL \[' "$clog" | sort -u
+    exit 2
+fi
+echo "P-late-probe NOT CAUGHT (control, as expected): $cn tail tests run, 0 failed under the 300 ms delay"
 
 echo "== md5 check"
 ok=1
