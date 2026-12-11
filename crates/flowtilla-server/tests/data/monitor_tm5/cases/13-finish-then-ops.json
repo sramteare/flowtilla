@@ -1,0 +1,172 @@
+{
+ "name": "13-finish-then-ops",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "f00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 13000.25,
+   "counter": 600.0,
+   "req": {
+    "model": "m",
+    "stream": true
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "f00000000001",
+   "api": "openai",
+   "counter": 600.125,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "Hel"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "f00000000001",
+   "code": 200,
+   "obj": {
+    "id": "chatcmpl-f",
+    "choices": []
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "f00000000001",
+   "unix": 13001.5,
+   "counter": 601.5,
+   "last_timings": {
+    "generated": 5,
+    "decode_ms": 50.0
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "f00000000001",
+   "as": "after_finish"
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "f00000000001",
+   "code": 500,
+   "obj": {
+    "error": {
+     "message": "late"
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "f00000000001",
+   "api": "openai",
+   "counter": 602.0,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "late"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "f00000000001",
+   "unix": 13002.5,
+   "counter": 603.0,
+   "last_timings": null
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "f00000000001",
+   "as": "final"
+  }
+ ],
+ "results": {
+  "after_finish": {
+   "id": "f00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 13000.25,
+   "finished_at": 13001.5,
+   "state": "completed",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "Hel",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"id\": \"chatcmpl-f\", \"choices\": []}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {},
+   "timings": {
+    "generated": 5,
+    "decode_ms": 50.0,
+    "predicted_per_second": 100.0
+   },
+   "wallclock_s": 1.5,
+   "first_token_s": 0.125
+  },
+  "final": {
+   "id": "f00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 13000.25,
+   "finished_at": 13001.5,
+   "state": "completed",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "Hel",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"id\": \"chatcmpl-f\", \"choices\": []}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {},
+   "timings": {
+    "generated": 5,
+    "decode_ms": 50.0,
+    "predicted_per_second": 100.0
+   },
+   "wallclock_s": 1.5,
+   "first_token_s": 0.125
+  }
+ },
+ "results_text": {
+  "after_finish": "{\"id\": \"f00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 13000.25, \"finished_at\": 13001.5, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"Hel\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"id\\\": \\\"chatcmpl-f\\\", \\\"choices\\\": []}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {}, \"timings\": {\"generated\": 5, \"decode_ms\": 50.0, \"predicted_per_second\": 100.0}, \"wallclock_s\": 1.5, \"first_token_s\": 0.125}",
+  "final": "{\"id\": \"f00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 13000.25, \"finished_at\": 13001.5, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"Hel\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"id\\\": \\\"chatcmpl-f\\\", \\\"choices\\\": []}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {}, \"timings\": {\"generated\": 5, \"decode_ms\": 50.0, \"predicted_per_second\": 100.0}, \"wallclock_s\": 1.5, \"first_token_s\": 0.125}"
+ }
+}
