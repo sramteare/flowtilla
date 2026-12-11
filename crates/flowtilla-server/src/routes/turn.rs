@@ -5501,4 +5501,273 @@ mod tests {
             "R8: a room of -2 refuses the request in Python: the start's cap stands"
         );
     }
+
+    // --- TG1b-2 run (ii-c): the integrator's checks, C-1..C-3 -------------------
+
+    /// [`wait_for_first_event`] under a bound of its own: a wait that never
+    /// ends fails the test instead of hanging it.
+    async fn bounded_wait(
+        events: &mut Events<'_>,
+        frames: &Frames,
+        bound: Duration,
+        held: &mut Vec<GenEvent>,
+    ) -> Waited {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_for_first_event(events, frames, bound, held),
+        )
+        .await
+        .expect("the primed wait never ended")
+    }
+
+    /// C-1: the driver's primed wait ends at the engine's count - the headers
+    /// can go out without waiting for a Delta or the bound - and it never
+    /// hangs: a request whose engine never counts ends its wait at the bound,
+    /// and a token that arrives before the count ends it at the first event
+    /// (`basalt @ 0db0a4faa serve/prompt.py` 136-162; the count lands before
+    /// the first token, so nothing observable waits past it).
+    #[tokio::test]
+    async fn c1_the_primed_wait_ends_at_the_count_and_never_hangs() {
+        // The count: the wait ends at it, holding nothing, far inside the bound.
+        let (mut guard, producer) = figures_rig();
+        assert!(producer.counted(300), "C-1: the engine's Counted goes out");
+        let (tx, _staying) = mpsc::channel::<Bytes>(1);
+        let frames = Frames {
+            tx,
+            read: Arc::new(Reading::new()),
+        };
+        let mut events = guard.events();
+        let mut held: Vec<GenEvent> = Vec::new();
+        let began = Instant::now();
+        let waited = bounded_wait(&mut events, &frames, Duration::from_secs(30), &mut held).await;
+        assert!(matches!(waited, Waited::Bound), "C-1: the count ends the wait");
+        assert!(
+            held.is_empty(),
+            "C-1: the count makes no frame and hands nothing to the pump: {held:?}"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "C-1: the wait ended at the count, not at the 30 s bound: {:?}",
+            began.elapsed()
+        );
+        // No event at all: the wait stands to its bound and ends there - no
+        // hang, and the bound is the only thing that ends it.
+        let (mut guard, _producer) = figures_rig();
+        let (tx, _staying) = mpsc::channel::<Bytes>(1);
+        let frames = Frames {
+            tx,
+            read: Arc::new(Reading::new()),
+        };
+        let mut events = guard.events();
+        let mut held: Vec<GenEvent> = Vec::new();
+        let bound = Duration::from_millis(300);
+        let began = Instant::now();
+        let waited = bounded_wait(&mut events, &frames, bound, &mut held).await;
+        assert!(matches!(waited, Waited::Bound), "C-1: the bound ends the wait");
+        assert!(held.is_empty(), "C-1: no event was held: {held:?}");
+        assert!(
+            began.elapsed() >= bound / 2,
+            "C-1: the wait stood to its bound, it did not end early: {:?}",
+            began.elapsed()
+        );
+        // A token before the count: the wait ends at the first event and holds
+        // it for the pump.
+        let (mut guard, producer) = figures_rig();
+        producer
+            .delta(&Delta {
+                content: "a".to_string(),
+                ..Delta::default()
+            })
+            .expect("C-1: the engine's step reaches the stream");
+        let (tx, _staying) = mpsc::channel::<Bytes>(1);
+        let frames = Frames {
+            tx,
+            read: Arc::new(Reading::new()),
+        };
+        let mut events = guard.events();
+        let mut held: Vec<GenEvent> = Vec::new();
+        let began = Instant::now();
+        let waited = bounded_wait(&mut events, &frames, Duration::from_secs(30), &mut held).await;
+        assert!(matches!(waited, Waited::Bound), "C-1: the first event ends the wait");
+        assert_eq!(held.len(), 1, "C-1: the token is held for the pump: {held:?}");
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "C-1: the wait ended at the token, not at the bound: {:?}",
+            began.elapsed()
+        );
+    }
+
+    /// The leak tests' writer: the frames of what it is asked to write, worded
+    /// from the fields a chat answer carries - the Delta's content and
+    /// reasoning, the finish's word and the counts. The Delta's prompt figures
+    /// and the engine's count are internal (`Delta`'s own words, TG1b-2): they
+    /// never reach an answer, and a frame they add - or a content they change -
+    /// shows in these bytes.
+    #[derive(Default)]
+    struct LeakAnswer {
+        /// The answer's content, joined.
+        content: String,
+        /// The finish frame, once the writer was asked for one.
+        finished: Option<String>,
+    }
+
+    impl AnswerWriter for LeakAnswer {
+        fn opening(&mut self) -> Vec<String> {
+            vec!["opening".to_string()]
+        }
+
+        fn delta(&mut self, delta: &Delta) -> Vec<String> {
+            self.content.push_str(&delta.content);
+            vec![format!("delta:{}:{}", delta.content, delta.reasoning)]
+        }
+
+        fn finish(&mut self, end: &End) -> Vec<String> {
+            let frame = format!("finish:{}:{}", end.finish_reason.as_str(), end.usage.prompt_tokens);
+            self.finished = Some(frame.clone());
+            vec![frame]
+        }
+
+        fn failed(&mut self, _error: &Error) -> Vec<String> {
+            vec!["failed".to_string()]
+        }
+
+        fn idle(&mut self) -> String {
+            String::new()
+        }
+
+        fn idle_every(&self) -> Duration {
+            Duration::from_secs(3600)
+        }
+
+        fn collected(&mut self) -> String {
+            match &self.finished {
+                Some(finished) => format!("{}:{}", self.content, finished),
+                None => self.content.clone(),
+            }
+        }
+    }
+
+    /// One answer's bytes, streamed and collected: the engine's events - the
+    /// script's - through the pump's frames and through the collect reader's
+    /// body, each on its own rig.
+    async fn answer_bytes(script: fn(&Producer)) -> (Vec<String>, String) {
+        // Streamed: the pump's frames, read back off the channel.
+        let (mut guard, producer) = figures_rig();
+        script(&producer);
+        let (tx, mut rx) = mpsc::channel::<Bytes>(FRAME_CHANNEL);
+        let frames = Frames {
+            tx,
+            read: Arc::new(Reading::new()),
+        };
+        let mut writer = LeakAnswer::default();
+        let mut events = guard.events();
+        let end = pump(&mut writer, &mut events, &frames, Vec::new()).await;
+        assert!(end.is_none(), "the reply ran to its Done");
+        let mut streamed = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            streamed.push(String::from_utf8_lossy(&frame).into_owned());
+        }
+        // Collected: a second rig, the same events through the collect reader.
+        let (mut guard, producer) = figures_rig();
+        script(&producer);
+        let mut writer = LeakAnswer::default();
+        let mut events = guard.events();
+        let read = read_answer(&mut writer, &mut events).await;
+        assert!(matches!(read, Read::Done(_)), "the collect read the Done");
+        (streamed, writer.collected())
+    }
+
+    /// C-2's first Delta carrying the engine's prompt figures
+    /// (`basalt @ 0db0a4faa serve/service.py` 1637-1645 keeps them on the
+    /// request's `st`, never on the answer).
+    fn with_figures(producer: &Producer) {
+        producer
+            .delta(&Delta {
+                content: "hi".to_string(),
+                prompt_ms: Some(12.34),
+                reused: Some(5),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        producer.done(FinishReason::Stop, Usage::default(), Timings::default());
+    }
+
+    /// C-2's first Delta carrying nothing.
+    fn without_figures(producer: &Producer) {
+        producer
+            .delta(&Delta {
+                content: "hi".to_string(),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        producer.done(FinishReason::Stop, Usage::default(), Timings::default());
+    }
+
+    /// C-2: no leak - a chat answer, streamed and collected alike, is
+    /// byte-identical whether the first Delta carries `prompt_ms`/`reused` or
+    /// not: the figures are the engine's internal ones, and the answer's bytes
+    /// are the writer's off the content, the reasoning and the `Done`.
+    #[tokio::test]
+    async fn c2_the_first_delta_s_prompt_figures_never_reach_the_answer() {
+        let (with, collected_with) = answer_bytes(with_figures).await;
+        let (without, collected_without) = answer_bytes(without_figures).await;
+        assert_eq!(
+            with, without,
+            "C-2: the streamed answer is byte-identical: {with:?} vs {without:?}"
+        );
+        assert_eq!(
+            collected_with, collected_without,
+            "C-2: the collected answer is byte-identical: {collected_with:?} vs {collected_without:?}"
+        );
+    }
+
+    /// C-3's answer body, which both of its variants share: one delta, then
+    /// the `Done` carrying the same 300.
+    fn c3_answer(producer: &Producer) {
+        producer
+            .delta(&Delta {
+                content: "hi".to_string(),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        producer.done(
+            FinishReason::Stop,
+            Usage {
+                prompt_tokens: 300,
+                ..Usage::default()
+            },
+            Timings::default(),
+        );
+    }
+
+    /// C-3's answer with a leading `Counted { prompt_tokens: 300 }`.
+    fn with_count(producer: &Producer) {
+        assert!(producer.counted(300), "the engine's Counted goes out");
+        c3_answer(producer);
+    }
+
+    /// C-3's answer without the leading count - the same `Done`, carrying the
+    /// same 300.
+    fn without_count(producer: &Producer) {
+        c3_answer(producer);
+    }
+
+    /// C-3: the same answer is byte-identical with and without a leading
+    /// `Counted { prompt_tokens: 300 }` when the `Done`'s usage carries the
+    /// same 300: the count writes no frame and no collected word
+    /// (`basalt @ 0db0a4faa serve/prompt.py` 136-162 reads it inside `primed`;
+    /// the pump's and the collect reader's own Counted arms hold it).
+    #[tokio::test]
+    async fn c3_a_leading_count_never_reaches_the_answer() {
+        let (with, collected_with) = answer_bytes(with_count).await;
+        let (without, collected_without) = answer_bytes(without_count).await;
+        assert_eq!(
+            with, without,
+            "C-3: the streamed answer is byte-identical: {with:?} vs {without:?}"
+        );
+        assert_eq!(
+            collected_with, collected_without,
+            "C-3: the collected answer is byte-identical: {collected_with:?} vs {collected_without:?}"
+        );
+    }
 }

@@ -3,24 +3,37 @@
 //! figures the engine's own slot table cannot carry: `started`, `path`,
 //! `max_tokens`, `api` and `model`.
 //!
+//! Run (ii-c) adds the owner join's two ends: a `/slots` read of an engine
+//! table that names its owners reports the engine's row to the router
+//! (`slot_seen`), and the record the request leaves carries THAT row - while
+//! with no read the record keeps the router's own sticky slot.
+//!
 //! Python: `slot_table` (basalt @ 0db0a4faa `serve/service.py` 1095-1180) - the
-//! no-owner branch's `st["slot"]` (1114-1123), `st["started"]` (1853, 2327),
+//! no-owner branch's `st["slot"]` (1114-1123), the owner branch's
+//! `st["slot"] = owners[thread]` (1113), `st["started"]` (1853, 2327),
 //! `st["path"]` (2326), `st["max_tokens"]` (1855), `st["api"]` (1857) and
 //! `st["model"]` (1858), over the 23 keys of 1148-1155.
 //!
 //! Built like `tests/routes.rs`'s `held_slots`: a `FakeBackend` holding its
 //! generations on a `Gate` and answering an exact slot table, a server with the
 //! engine facts wired, the requests held at the gate and `/slots` read while
-//! they stand.
+//! they stand. The owner rig is the `record_rig` pattern of `routes::turn`'s
+//! test module over the same fake engine and gate: the router's `Setup` the
+//! test holds, so the record the request leaves is the test's to read.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use flowtilla_engine::backend::SlotRow;
+use flowtilla_engine::backend::{Generation as EngineGeneration, LaunchSpec, SlotLive, SlotRow, SpawnReport, Spawned};
 use flowtilla_engine::fake::{FakeBackend, FakeSlots};
 use flowtilla_engine::fake_api::Gate;
-use flowtilla_router::api::ReplicaBackend;
+use flowtilla_hw::hardware::{CardReading, Snapshot};
+use flowtilla_router::api::{
+    Config, Hooks, ModelId, ReplicaBackend, Reply, RequestSummary, RouterHandle, Setup, Views,
+};
 use flowtilla_server::facts::Facts;
+use flowtilla_server::routes::{app, ServerConfig};
 use flowtilla_server::testing::TestServer;
 use serde_json::{json, Value};
 
@@ -367,4 +380,281 @@ async fn an_unset_cap_answers_the_context_left_and_a_set_cap_itself() {
     gate.release();
     let _ = tokio::time::timeout(Duration::from_secs(10), first).await;
     let _ = tokio::time::timeout(Duration::from_secs(10), second).await;
+}
+
+/// The pid the owner rig's resident replica carries: the fake engine's, never
+/// a real process (`crate::testing` books the same figure).
+const TEST_PID: u32 = 10_000;
+
+/// One card of the machine the router's books read: the `record_rig` pattern's
+/// own reading.
+fn snapshot() -> Snapshot {
+    Snapshot {
+        taken_at: std::time::Instant::now(),
+        cards: vec![CardReading {
+            nvml_index: 0,
+            cuda_index: Some(0),
+            total_mib: Some(24_576),
+            free_mib: Some(20_000),
+            processes: Some(Vec::new()),
+        }],
+        available_ram_mib: Some(65_536),
+    }
+}
+
+/// The owner rig (TG1b-2 run (ii-c)): a one-model server over a fake engine
+/// whose slot table is `rows` and whose generations answer `reply`, held on
+/// `gate`, under the engine facts that make `total = max(1, batch)` 2. Built
+/// with the router's `Setup` - the `record_rig` pattern of `routes::turn`'s
+/// test module, over this file's fake engine and gate - so the test holds the
+/// handle and the record the request leaves is the test's to read.
+///
+/// The rig's first request is the router's first turn (`TurnId(1)`): nothing
+/// else in the rig draws a turn id, and the router never reuses one. The tests
+/// that name an owner pin that with the engine's own `last_request`.
+async fn owner_rig(
+    gate: Arc<Gate>,
+    rows: Vec<SlotRow>,
+    reply: Vec<String>,
+) -> (RouterHandle, ModelId, Arc<FakeBackend>, axum::Router) {
+    let backend = Arc::new(
+        FakeBackend::builder("A")
+            .gate_generate(Arc::clone(&gate))
+            .slots_answer(FakeSlots::Rows(rows))
+            .reply(reply)
+            .build(),
+    );
+    let mut setup = Setup::new(Config::default());
+    let (model, replica, generation) = setup.resident("A", 0, TEST_PID);
+    let handle = setup.spawn(
+        BTreeMap::from([(replica, Arc::clone(&backend) as Arc<dyn ReplicaBackend>)]),
+        None,
+        Hooks::logging(),
+    );
+    match handle.hw(snapshot()) {
+        Ok(()) => {}
+        Err(err) => panic!("the reading reaches the actor: {err}"),
+    }
+    let report: SpawnReport = Box::new(|_spawned: Spawned| {});
+    match Arc::clone(&backend)
+        .start_op(
+            LaunchSpec::new("A", "/packs/A.basalt"),
+            EngineGeneration(generation.0),
+            report,
+        )
+        .await
+    {
+        Ok(_) => {}
+        Err(err) => panic!("the engine stands up: {err}"),
+    }
+    let cfg = ServerConfig {
+        models: vec![(model, "A".to_string())],
+        engine_facts: Arc::new(|_| {
+            Some(Facts {
+                batch: 2,
+                ..Facts::default()
+            })
+        }),
+        control_wait: Duration::from_secs(5),
+        ..ServerConfig::default()
+    };
+    let app = app(handle.clone(), cfg);
+    (handle, model, backend, app)
+}
+
+/// One chat request through the rig's app, held at the engine's gate: the task
+/// stands until the answer comes, which is what keeps the turn live.
+fn hold_chat(app: &axum::Router, body: Value) -> tokio::task::JoinHandle<(u16, Value)> {
+    let app = app.clone();
+    tokio::spawn(async move {
+        let req = match axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("http://127.0.0.1/v1/chat/completions")
+            .header(axum::http::header::HOST, "127.0.0.1")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+        {
+            Ok(req) => req,
+            Err(err) => panic!("the request builds: {err}"),
+        };
+        let answer = match tower::ServiceExt::oneshot(app, req).await {
+            Ok(answer) => answer,
+            Err(err) => panic!("the app answers: {err}"),
+        };
+        let status = answer.status().as_u16();
+        let bytes = match axum::body::to_bytes(answer.into_body(), 1 << 20).await {
+            Ok(bytes) => bytes,
+            Err(err) => panic!("the body reads: {err}"),
+        };
+        let body: Value = match serde_json::from_slice(&bytes) {
+            Ok(body) => body,
+            Err(err) => panic!("the answer is JSON: {err}"),
+        };
+        (status, body)
+    })
+}
+
+/// `GET /slots` through the rig's app: the rows, or a panic naming the answer.
+async fn owner_rows_of(app: &axum::Router) -> Vec<Value> {
+    let req = match axum::http::Request::builder()
+        .method(axum::http::Method::GET)
+        .uri("http://127.0.0.1/slots")
+        .header(axum::http::header::HOST, "127.0.0.1")
+        .body(axum::body::Body::empty())
+    {
+        Ok(req) => req,
+        Err(err) => panic!("the request builds: {err}"),
+    };
+    let answer = match tower::ServiceExt::oneshot(app.clone(), req).await {
+        Ok(answer) => answer,
+        Err(err) => panic!("the app answers: {err}"),
+    };
+    let status = answer.status().as_u16();
+    let bytes = match axum::body::to_bytes(answer.into_body(), 1 << 20).await {
+        Ok(bytes) => bytes,
+        Err(err) => panic!("the body reads: {err}"),
+    };
+    let body: Value = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(err) => panic!("the answer is JSON: {err}"),
+    };
+    assert_eq!(status, 200, "GET /slots answered: {body}");
+    match body.as_array() {
+        Some(rows) => rows.clone(),
+        None => panic!("GET /slots answered a list: {body}"),
+    }
+}
+
+/// The summary the finished request's record carries, waited for: the turn's
+/// end lands from the actor's own task after the answer is out, so the read
+/// polls (the `recorded_summary` bound of `routes::turn`'s test module).
+async fn owner_summary(handle: &RouterHandle, model: ModelId) -> RequestSummary {
+    for _ in 0..600 {
+        let waiter = match handle.views(Views::History(model)) {
+            Ok(waiter) => waiter,
+            Err(err) => panic!("the view command: {err}"),
+        };
+        let reply = match waiter.await {
+            Ok(reply) => reply,
+            Err(err) => panic!("the actor answers: {err}"),
+        };
+        if let Reply::History(records) = reply {
+            if let Some(summary) = records.into_iter().find_map(|record| record.summary) {
+                return summary;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the request's record arrives");
+}
+
+/// The engine's two rows for the owner rig: row 0 ownerless and idle, row 1
+/// owned by the rig's one turn (TurnId(1)) and busy - the engine's own view of
+/// the request running in it.
+fn owner_rows() -> Vec<SlotRow> {
+    vec![
+        SlotRow {
+            id: 0,
+            owner: None,
+            busy: false,
+            n_ctx: 4096,
+            n_past: 0,
+            live: SlotLive::default(),
+        },
+        SlotRow {
+            id: 1,
+            owner: Some(1),
+            busy: true,
+            n_ctx: 4096,
+            n_past: 0,
+            live: SlotLive::default(),
+        },
+    ]
+}
+
+/// TG1b-2 run (ii-c) E-a: a `/slots` read in owner mode reports the engine's
+/// row to the router, and the record the request leaves carries THAT row, not
+/// the sticky one (`basalt @ 0db0a4faa serve/service.py` 1113, 2326). The
+/// engine names the rig's turn on row 1; the router's own table gave the
+/// request slot 0. The read shows the turn on row 1 - the owner join - and
+/// reports the engine's row with it; when the request ends, its record's slot
+/// is 1.
+#[tokio::test]
+async fn a_slots_read_in_owner_mode_makes_the_record_carry_the_engine_s_row() {
+    let gate = Gate::new();
+    let (handle, model, backend, app) =
+        owner_rig(Arc::clone(&gate), owner_rows(), vec!["answer of A".to_string()]).await;
+    let held = hold_chat(&app, chat());
+    assert!(
+        wait_for(|| backend.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    let tag = backend.last_request().and_then(|request| request.tag);
+    assert_eq!(tag, Some(1), "the rig's first request is the router's first turn");
+    let rows = owner_rows_of(&app).await;
+    assert_eq!(rows.len(), 2, "max(1, batch) rows: {rows:?}");
+    assert_eq!(
+        rows[1]["is_processing"],
+        json!(true),
+        "the engine's row carries the turn: {rows:?}"
+    );
+    assert!(
+        rows[1]["started"].is_number(),
+        "the carrying row answers the start: {rows:?}"
+    );
+    assert_eq!(
+        rows[0]["is_processing"],
+        json!(false),
+        "the ownerless row is idle: {rows:?}"
+    );
+    gate.release();
+    let ended = match tokio::time::timeout(Duration::from_secs(10), held).await {
+        Ok(ended) => ended,
+        Err(elapsed) => panic!("the request never finished after the release: {elapsed:?}"),
+    };
+    let (status, body) = match ended {
+        Ok(ended) => ended,
+        Err(err) => panic!("the request's task died: {err}"),
+    };
+    assert_eq!(status, 200, "the finished request is answered: {body}");
+    let summary = owner_summary(&handle, model).await;
+    assert_eq!(
+        summary.slot,
+        Some(1),
+        "the record carries the engine's row the read saw, not the sticky 0: {summary:?}"
+    );
+}
+
+/// TG1b-2 run (ii-c) E-b: with no `/slots` read there is no report, and the
+/// record keeps the sticky slot the router's own table gave the request -
+/// held to its end (`basalt @ 0db0a4faa serve/service.py` 1659-1667, 2326;
+/// the router's own `give_free_slots`/`on_slot_seen` seam, TG1b-2 T15).
+#[tokio::test]
+async fn without_a_slots_read_the_record_keeps_the_sticky_slot() {
+    let gate = Gate::new();
+    let (handle, model, backend, app) =
+        owner_rig(Arc::clone(&gate), owner_rows(), vec!["answer of A".to_string()]).await;
+    let held = hold_chat(&app, chat());
+    assert!(
+        wait_for(|| backend.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    let tag = backend.last_request().and_then(|request| request.tag);
+    assert_eq!(tag, Some(1), "the rig's first request is the router's first turn");
+    gate.release();
+    let ended = match tokio::time::timeout(Duration::from_secs(10), held).await {
+        Ok(ended) => ended,
+        Err(elapsed) => panic!("the request never finished after the release: {elapsed:?}"),
+    };
+    let (status, body) = match ended {
+        Ok(ended) => ended,
+        Err(err) => panic!("the request's task died: {err}"),
+    };
+    assert_eq!(status, 200, "the finished request is answered: {body}");
+    let summary = owner_summary(&handle, model).await;
+    assert_eq!(
+        summary.slot,
+        Some(0),
+        "no read saw a row, so the sticky slot stands: {summary:?}"
+    );
 }
