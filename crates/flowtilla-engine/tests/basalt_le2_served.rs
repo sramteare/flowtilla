@@ -208,7 +208,7 @@ async fn collect(stream: &mut GenStream) -> (String, usize, FinishReason, Usage)
     let mut text = String::new();
     let mut deltas = 0;
     loop {
-        match bounded!(stream.next()) {
+        match next_event(stream).await {
             Some(GenEvent::Delta(delta)) => {
                 text.push_str(&delta.content);
                 if !delta.content.is_empty() {
@@ -274,7 +274,7 @@ async fn a_cancelled_generate_ends_with_cancel() {
     let mut stream = engine.generate("ab", 32, 1).await;
     let mut text = String::new();
     for _ in 0..3 {
-        match bounded!(stream.next()) {
+        match next_event(&mut stream).await {
             Some(GenEvent::Delta(delta)) => text.push_str(&delta.content),
             other => panic!("expected one of the first three deltas, got {other:?}"),
         }
@@ -283,7 +283,7 @@ async fn a_cancelled_generate_ends_with_cancel() {
     stream.cancel();
     let mut deltas_after = 0;
     let reason = loop {
-        match bounded!(stream.next()) {
+        match next_event(&mut stream).await {
             Some(GenEvent::Delta(_)) => deltas_after += 1,
             Some(GenEvent::Done { finish_reason, .. }) => break finish_reason,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
@@ -393,4 +393,17 @@ async fn a_restart_after_a_crash_attaches_a_new_session() {
     );
     assert_eq!(finish, FinishReason::Stop);
     engine.unload().await;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

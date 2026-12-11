@@ -157,7 +157,7 @@ fn solo_transcripts() {
                         end_last = Some(last);
                     }
                     Output::End(End::Error(_)) => ends += 1,
-                    Output::Heartbeat | Output::Progress(_) | Output::KillEngine { .. } => {}
+                    Output::Heartbeat | Output::Progress(_) | Output::Counted { .. } | Output::KillEngine { .. } => {}
                 }
             }
             let input = if name == "solo_cancel" && tokens.len() == 3 && !cancel_sent {
@@ -229,6 +229,10 @@ enum Exp {
     Token(i64, Option<Logprobs>),
     Heartbeat,
     Progress(ReadNote),
+    /// The engine counted the prompt (TG1b-2): a solo core answers it only for a `PT` line,
+    /// which no script of this file writes - so the oracle never wants one, and a core that
+    /// emits one here fails the comparison instead of dropping it.
+    Counted(i64, Option<i64>),
     Silent(String),
     Kill,
     Died,
@@ -245,6 +249,7 @@ fn explain(out: &[Output]) -> Vec<Exp> {
             Output::Token { id, logprobs } => Exp::Token(*id, logprobs.clone()),
             Output::Heartbeat => Exp::Heartbeat,
             Output::Progress(n) => Exp::Progress(n.clone()),
+            Output::Counted { n, max_new } => Exp::Counted(*n, *max_new),
             Output::KillEngine { .. } => Exp::Kill,
             Output::End(End::Error(SessionError::Silent(m))) => Exp::Silent(m.clone()),
             Output::End(End::Error(SessionError::Died)) => Exp::Died,
@@ -413,7 +418,7 @@ impl Oracle {
                     }
                 }
                 Exp::DoneEnd | Exp::Silent(_) | Exp::Died | Exp::ReqErr | Exp::EngErr => self.ends += 1,
-                Exp::SendHead | Exp::Stop | Exp::Heartbeat | Exp::Progress(_) | Exp::Kill => {}
+                Exp::SendHead | Exp::Stop | Exp::Heartbeat | Exp::Progress(_) | Exp::Counted(..) | Exp::Kill => {}
             }
         }
     }

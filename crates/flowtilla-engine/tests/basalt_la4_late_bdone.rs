@@ -190,7 +190,7 @@ impl Engine {
 async fn collect(stream: &mut GenStream) -> (usize, FinishReason) {
     let mut deltas = 0;
     loop {
-        match bounded!(stream.next()) {
+        match next_event(stream).await {
             Some(GenEvent::Delta(delta)) => {
                 if !delta.content.is_empty() {
                     deltas += 1;
@@ -220,7 +220,7 @@ async fn a_core_waits_for_the_late_bdone_before_the_slot_is_free() {
     let other_task = tokio::spawn(async move { collect(&mut other).await });
     for _ in 0..2 {
         assert!(
-            matches!(bounded!(first.next()), Some(GenEvent::Delta(_))),
+            matches!(next_event(&mut first).await, Some(GenEvent::Delta(_))),
             "the stub streams one BT token per window"
         );
     }
@@ -263,9 +263,25 @@ async fn a_core_waits_for_the_late_bdone_before_the_slot_is_free() {
     engine.unload().await;
 }
 
-/// A short bounded window on the waiting stream: `true` when nothing came.
+/// A short bounded window on the waiting stream: `true` when no TOKEN came. The request's
+/// `Counted` is not a token - the held prompt is counted while the request still waits for a
+/// slot (TG1b-2, the engine's `PROMPT <handle> <n>` reply) - so only a Delta breaks the window.
 async fn bounded_ish(stream: &mut GenStream) -> bool {
-    tokio::time::timeout(Duration::from_millis(500), stream.next())
-        .await
-        .is_err()
+    !matches!(
+        tokio::time::timeout(Duration::from_millis(500), stream.next()).await,
+        Ok(Some(GenEvent::Delta(_)))
+    )
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

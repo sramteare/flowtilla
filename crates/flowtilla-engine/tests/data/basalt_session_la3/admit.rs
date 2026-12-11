@@ -81,6 +81,7 @@ fn a_free_slot_with_the_tickets_turn_is_claimed_and_freed_at_the_run_5b_end() {
     assert_eq!(
         out,
         vec![
+            Output::Counted { n: 5, max_new: None },
             Output::Send(Command::PMatch { handle: 1 }),
             bgen(0, 1, false), // P1667: `left = min(1, 4096-5-8)`
         ],
@@ -122,7 +123,13 @@ fn no_free_slot_releases_the_lines_and_a_board_change_after_the_other_frees_clai
     board.owner[0] = Some("B".to_string());
     let (mut core, _start) = BatchCore::start(&spec_in("hello", 1, "A"), &facts(300.0), t(1.0));
     let out = prompt_and_match(&mut core, &mut board, 2.0);
-    assert_eq!(out, vec![Output::Send(Command::PMatch { handle: 1 })]);
+    assert_eq!(
+        out,
+        vec![
+            Output::Counted { n: 5, max_new: None },
+            Output::Send(Command::PMatch { handle: 1 })
+        ]
+    );
     assert!(!core.finished(), "P1622: waiting for the free slot");
     assert!(
         board.ctl_free,
@@ -165,7 +172,13 @@ fn a_ticket_whose_turn_has_not_come_does_not_claim() {
     let older = board.admission.join(); // an older request waits before ours
     let (mut core, _start) = BatchCore::start(&spec_in("hello", 1, "A"), &facts(300.0), t(1.0));
     let out = prompt_and_match(&mut core, &mut board, 2.0);
-    assert_eq!(out, vec![Output::Send(Command::PMatch { handle: 1 })]);
+    assert_eq!(
+        out,
+        vec![
+            Output::Counted { n: 5, max_new: None },
+            Output::Send(Command::PMatch { handle: 1 })
+        ]
+    );
     assert!(!core.finished(), "no claim without the turn");
     assert!(board.busy.iter().all(|busy| !busy), "P1607: no slot taken");
     assert_eq!(board.admission.len(), 2, "both tickets wait, the older first");
@@ -199,7 +212,13 @@ fn a_cancel_wakes_the_wait_and_gives_the_ticket_and_the_place_back() {
     board.busy[0] = true; // another session holds the only slot
     let (mut core, _start) = BatchCore::start(&spec_in("hello", 1, "A"), &facts(300.0), t(1.0));
     let out = prompt_and_match(&mut core, &mut board, 2.0);
-    assert_eq!(out, vec![Output::Send(Command::PMatch { handle: 1 })]);
+    assert_eq!(
+        out,
+        vec![
+            Output::Counted { n: 5, max_new: None },
+            Output::Send(Command::PMatch { handle: 1 })
+        ]
+    );
     assert!(!core.finished());
     assert_eq!(board.admission.len(), 1, "P1599: the ticket waits");
     assert!(
@@ -364,7 +383,13 @@ fn a_moved_epoch_on_an_idle_held_slot_sends_the_core_attaching_again() {
     board.hold(0, 3, false); // the slot's conversation: the epoch the PMATCH snapshot reads (P1456-1458)
     let (mut core, _start) = BatchCore::start(&spec_in("hello", 1, "A"), &facts(300.0), t(1.0));
     let out = prompt_and_match(&mut core, &mut board, 2.0);
-    assert_eq!(out, vec![Output::Send(Command::PMatch { handle: 1 })]);
+    assert_eq!(
+        out,
+        vec![
+            Output::Counted { n: 5, max_new: None },
+            Output::Send(Command::PMatch { handle: 1 })
+        ]
+    );
     assert!(!core.finished(), "the slot is busy: the request waits with its ticket");
     board.busy[0] = false; // the other session ends: idle...
     board.hold(0, 7, false); // ... holding 7 tokens at a MOVED epoch (P1867-1873)
