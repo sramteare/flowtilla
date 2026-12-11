@@ -26,8 +26,8 @@ use flowtilla_engine::generate::{
 };
 use flowtilla_engine::outcome::{EngineError, ENGINE_ERROR_KIND};
 use flowtilla_router::api::{
-    figures_of_done, history_finish, prompt_tokens_seen, summary_of, Figures, Generation, ModelId, Outcome, ReplicaId,
-    Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnId,
+    figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, summary_of, Generation, ModelId,
+    Outcome, ReplicaId, Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnId,
 };
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
@@ -1413,16 +1413,20 @@ impl TurnGuard {
     /// nothing more. Nothing stands between the end and the disarming, so a
     /// path that ended leaves the `Drop` no second end.
     ///
-    /// When the route read no `Done` and the engine released the request, the
-    /// record first reads the trailing `Done` the release left buffered -
-    /// Python's `finally` taking `last` from the `DONE` `gen.close()` drains
-    /// (`basalt @ 0db0a4faa serve/service.py` 2108) - and keeps its own finish
-    /// word (2277, 2280).
-    ///
     /// This runs on the collect path after [`read_answer`] and on the stream
-    /// path after the pump ended; the trailing read runs only after the
-    /// release, when the remaining events are buffered, so it never holds a
-    /// live client.
+    /// path after the pump ended.
+    ///
+    /// The trailing `Done` read runs only when the route read no `Done`, the
+    /// engine released the request **and** the ending is
+    /// [`NoEnd::Disconnect`] - only a client that went away, or a write that
+    /// stalled, can have left a `Done` still buffered behind what the route
+    /// stopped reading at, the way Python's `finally` takes `last` from the
+    /// `DONE` `gen.close()` drains (`basalt @ 0db0a4faa serve/service.py`
+    /// 2108) while the record keeps its own finish word (2277, 2280). An
+    /// engine `Error` ends the engine's answer: no trailing `Done` can come
+    /// after it, so the route never reads for one there - an adapter that
+    /// keeps its event sender open past the `Error` can never hold a live
+    /// client for [`TRAIL_READ`].
     async fn end_now(&mut self, cancel: bool, no_end: NoEnd) {
         if self.submitted.is_some() {
             if cancel {
@@ -1435,7 +1439,7 @@ impl TurnGuard {
                 released = sub.stream.wait_ended(RELEASE_WAIT).await;
             }
             let mut summary = self.record_summary(no_end);
-            if self.end.is_none() && released {
+            if self.end.is_none() && released && matches!(no_end, NoEnd::Disconnect) {
                 if let Some(sub) = self.submitted.as_mut() {
                     if let Some(end) = read_trailing_done(&mut sub.stream, TRAIL_READ).await {
                         summary = with_trailing_done(summary, &end);
@@ -1493,20 +1497,16 @@ impl TurnGuard {
                     end.usage.completion_tokens,
                 )
             }
-            None => Figures {
+            None => figures_without_done(
                 // Python: `len(ids)` - the same count the route learns from
                 // the engine's `Counted` event; an engine that cannot tell it
                 // (the fake's default) leaves the record 0.
-                prompt_tokens_seen: prompt_tokens_seen(self.counted.unwrap_or(0), &finish, None, None),
-                reused: None,
+                prompt_tokens_seen(self.counted.unwrap_or(0), &finish, None, None),
                 // Python's `n`: the tokens its loop already consumed
                 // (`basalt @ 0db0a4faa serve/service.py` 2285-2336) - the
                 // Deltas this route read, whatever the engine answered after.
-                output_tokens: self.delivered,
-                prompt_ms: None,
-                decode_ms: None,
-                generated: None,
-            },
+                self.delivered,
+            ),
         };
         summary_of(
             self.path,
@@ -2863,6 +2863,11 @@ mod writer_tests {
         /// These tokens, then the engine fails the request: a mid-stream error
         /// after a counted run of tokens.
         TokensError(Vec<String>),
+        /// These tokens, then the engine fails the request, **releases** it and
+        /// keeps the event sender open: the TM8 r7 error-path test's engine,
+        /// an adapter that holds its sender after the `Error`. Nothing trails
+        /// the `Error` - the route must not wait for a trailing `Done`.
+        ErrorReleased(Vec<String>),
         /// These tokens, then nothing ever: no `Done`, no `Error`, and the
         /// stop is ignored - the TM8 record test's wedged engine.
         Silent(Vec<String>),
@@ -2955,6 +2960,7 @@ mod writer_tests {
                     | Reply::Quiet { .. }
                     | Reply::CancelDone { .. }
                     | Reply::TokensError(_)
+                    | Reply::ErrorReleased(_)
                     | Reply::Silent(_)) => {
                         let (stream, mut producer) = channel();
                         tokio::spawn(async move {
@@ -3033,6 +3039,23 @@ mod writer_tests {
                     kind: "internal_error".to_string(),
                     message: "the engine failed the request".to_string(),
                 });
+            }
+            Reply::ErrorReleased(tokens) => {
+                for token in &tokens {
+                    if !step(producer, token) {
+                        return;
+                    }
+                }
+                producer.error(EngineError::Failed {
+                    status: Some(500),
+                    kind: "internal_error".to_string(),
+                    message: "the engine failed the request".to_string(),
+                });
+                producer.end();
+                // The sender stays open past the `Error` and the release:
+                // the adapter closes its channel only later, never before
+                // the route has answered.
+                std::future::pending::<()>().await;
             }
             Reply::Silent(tokens) => {
                 for token in &tokens {
@@ -3209,6 +3232,15 @@ mod writer_tests {
     /// record test in `tests` drives it.
     pub(super) async fn tokens_error_rig(tokens: Vec<String>) -> (Shared, ModelId) {
         rig(Scripted::new(Reply::TokensError(tokens)), |_| {}).await
+    }
+
+    /// A rig whose engine answers `tokens`, fails the request, releases it and
+    /// keeps its event sender open - the TM8 r7 error-path test's engine: the
+    /// route must answer the `Error` without waiting for a trailing `Done`
+    /// this adapter never sends. `pub(super)`: the record test in `tests`
+    /// drives it.
+    pub(super) async fn error_released_rig(tokens: Vec<String>) -> (Shared, ModelId) {
+        rig(Scripted::new(Reply::ErrorReleased(tokens)), |_| {}).await
     }
 
     /// A rig whose engine answers `tokens` and then never ends the reply, the
@@ -4596,6 +4628,54 @@ mod tests {
         );
     }
 
+    /// The route must not hold a live client on the engine's `Error`: the
+    /// `Error` ends the engine's answer, so no trailing `Done` is left to
+    /// read - an engine that fails, releases and keeps its event sender open
+    /// (a real adapter closing its channel only later) would otherwise make
+    /// the route wait the whole [`TRAIL_READ`] before the collect answer is
+    /// built. Python's same shape: after the exception the row's `last`
+    /// stays `{}` - there is nothing to drain (`basalt @ 0db0a4faa
+    /// serve/service.py` 2285-2291, 2329-2330).
+    ///
+    /// The property: a collect whose engine sends one Delta, then a terminal
+    /// `Error`, then releases and keeps its sender open, answers well under
+    /// [`TRAIL_READ`] and stores exactly one record.
+    #[tokio::test]
+    async fn an_engine_error_answers_without_waiting_for_a_trailing_done() {
+        let (shared, model) = super::writer_tests::error_released_rig(vec!["a".to_string()]).await;
+        let handle = shared.handle.clone();
+        let (answer, guard) = generate(&shared, super::writer_tests::ask(model), &RecordFormat::quiet())
+            .await
+            .expect("the generation was granted");
+        let began = std::time::Instant::now();
+        let response = collect_response(answer, guard, &RecordFormat::quiet()).await;
+        let took = began.elapsed();
+        assert!(
+            took < Duration::from_millis(1500),
+            "the engine's Error ends the engine's answer: the collect must not wait a trailing Done \
+             this engine never sends (TRAIL_READ is {:?}, the answer took {took:?})",
+            super::TRAIL_READ
+        );
+        assert_eq!(
+            response.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the engine's failure is answered as the failure it is"
+        );
+        let summary = recorded_summary(&handle, model).await;
+        assert_eq!(summary.finish, "error", "the row's word for the engine's failure");
+        assert_eq!(
+            summary.output_tokens, 1,
+            "Python's n: the Delta the route read before the Error"
+        );
+        let waiter = handle.views(Views::History(model)).expect("the view command");
+        let reply = waiter.await.expect("the actor answers");
+        let Reply::History(records) = reply else {
+            panic!("the view answers with history");
+        };
+        assert_eq!(records.len(), 1, "the error stores exactly one record");
+        assert!(records[0].summary.is_some(), "and that one record carries the summary");
+    }
+
     /// Python: the row's `prompt_tokens` is the engine's `Done` prompt count
     /// less what a cancel mid-read got through - `prompt_tokens_seen(len(ids),
     /// last)` (`basalt @ 0db0a4faa serve/service.py` 2302). With no cancel
@@ -4749,7 +4829,12 @@ mod tests {
         assert_eq!(summary.prompt_ms, None, "the release never came: no Done to read");
         assert_eq!(summary.decode_ms, None, "the release never came: no Done to read");
         // One row and only one: the trailing read must not end the turn twice.
-        for _ in 0..50 {
+        // The watch covers `RELEASE_WAIT + TRAIL_READ + 1 s`, not half a
+        // second: a second end can only ride a path that ends after the
+        // first, and every such path (the `Drop`'s task above all) waits its
+        // own `RELEASE_WAIT` and at most a `TRAIL_READ` before it reports -
+        // a shorter watch could sleep past a double end and call it one row.
+        for _ in 0..800 {
             let waiter = handle.views(Views::History(model)).expect("the view command");
             let reply = waiter.await.expect("the actor answers");
             if let Reply::History(records) = reply {
