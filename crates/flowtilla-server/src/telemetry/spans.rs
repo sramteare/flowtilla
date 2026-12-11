@@ -15,6 +15,24 @@
 //! per-request cost is one `http.server`, one `router.grant` and one
 //! `engine.generate`.
 //!
+//! Two keys are the OpenTelemetry bridge's OWN and are not attributes:
+//! `otel.kind` (which of the five span kinds this is - `server` for the
+//! request, `internal` for the three the server opens for itself) and, for the
+//! failure state, `otel.status_code`. The bridge consumes both:
+//! `tracing-opentelemetry` 0.34 reads them off the span and turns them into
+//! the exported span's kind and status, because its string recorder
+//! (`src/layer.rs:537-546`) special-cases `otel.name`, `otel.kind`,
+//! `otel.status_code` and `otel.status_description` and nothing else.
+//!
+//! `error.type` is NOT one of them - the same match falls through to the
+//! ordinary attribute path - so it IS exported, which is what the 5xx test
+//! asserts. The semantic conventions say a span with `Error` status SHOULD
+//! carry it: [`record_http_status`] fills it with the status code,
+//! [`record_generate_end`] with the finish reason and
+//! [`record_lifecycle_outcome`] with `failed`; the engine spans carry the
+//! more specific words too, `flowtilla.finish_reason` and
+//! `flowtilla.outcome`.
+//!
 //! Nothing here builds an exporter. The `SdkTracerProvider`, the OTLP exporter
 //! and the `tracing_opentelemetry` layer belong to start-up
 //! (`crate::startup::telemetry::init_telemetry`, task LC5), which installs them
@@ -121,22 +139,45 @@ pub struct GenerateEnd {
 /// The root of one request: opened when the request arrives, closed when its
 /// answer is written.
 ///
-/// `method` and `path` are the request line's own words; `model` is the model
-/// the request is served by; `api` the family it belongs to; `request_id` the
-/// client's `X-Request-Id`, recorded under the semantic-convention header key
-/// only when the client sent one. [`record_http_status`] fills in the status
-/// code, which is the one attribute not known at open.
+/// `method` and `path` are the request line's own words and `route` the
+/// template the router matched them against - two different words as soon as
+/// the route has a parameter, and both are semantic-convention keys
+/// (`url.path`, `http.route`). `url.scheme` is this server's own: `http`,
+/// because TLS is terminated in front of it.
+///
+/// `model` is the model the request is served by and is ABSENT from a request
+/// that has none - a status or control route, or one opened before a model is
+/// known - rather than an empty-string placeholder; `api` the family it
+/// belongs to; `request_id` the client's `X-Request-Id`, recorded under the
+/// semantic-convention header key only when the client sent one.
+/// [`record_http_status`] fills in the status code, which is the one attribute
+/// not known at open.
 #[must_use]
-pub fn http_server(method: &str, path: &str, model: &str, api: Api, request_id: Option<&str>) -> Span {
+pub fn http_server(
+    method: &str,
+    path: &str,
+    route: &str,
+    model: Option<&str>,
+    api: Api,
+    request_id: Option<&str>,
+) -> Span {
     let span = tracing::info_span!(
         "http.server",
+        "otel.kind" = "server",
         "http.request.method" = method,
+        "url.scheme" = "http",
         "url.path" = path,
+        "http.route" = route,
         "http.response.status_code" = field::Empty,
-        "flowtilla.model" = model,
+        "otel.status_code" = field::Empty,
+        "error.type" = field::Empty,
+        "flowtilla.model" = field::Empty,
         "flowtilla.api" = api.as_str(),
         "http.request.header.x-request-id" = field::Empty,
     );
+    if let Some(model) = model {
+        span.record("flowtilla.model", model);
+    }
     if let Some(request_id) = request_id {
         span.record("http.request.header.x-request-id", request_id);
     }
@@ -144,8 +185,18 @@ pub fn http_server(method: &str, path: &str, model: &str, api: Api, request_id: 
 }
 
 /// The status code the request answered with, as the span closes.
+///
+/// A 5xx is the server's own failure: the span's status becomes `error` and the
+/// code is recorded as the `error.type` the HTTP semantic conventions ask for.
+/// A 2xx, 3xx or 4xx leaves the status UNSET - the conventions call a 4xx a
+/// client error, and a collector must not raise a server-error alert on one -
+/// while the code itself stays the attribute the dashboards read.
 pub fn record_http_status(span: &Span, status: u16) {
     span.record("http.response.status_code", i64::from(status));
+    if status >= 500 {
+        span.record("otel.status_code", "error");
+        span.record("error.type", status.to_string());
+    }
 }
 
 /// The router's grant of one request to one replica: opened when the request
@@ -158,6 +209,7 @@ pub fn record_http_status(span: &Span, status: u16) {
 pub fn router_grant(model: &str) -> Span {
     tracing::info_span!(
         "router.grant",
+        "otel.kind" = "internal",
         "flowtilla.model" = model,
         "flowtilla.replica" = field::Empty,
         "flowtilla.queued" = field::Empty,
@@ -176,22 +228,33 @@ pub fn record_grant(span: &Span, replica: &str, queued: bool) {
 ///
 /// Every attribute is recorded at the end, through [`record_generate_end`]:
 /// none of them is known when the span opens, and the span is one per
-/// generation, never one per token.
+/// generation, never one per token. A generation that ended in `error` also
+/// puts the span's status at `error`, so a collector's error rate counts the
+/// generations that failed and not the ones that merely stopped.
 #[must_use]
 pub fn engine_generate() -> Span {
     tracing::info_span!(
         "engine.generate",
+        "otel.kind" = "internal",
         "flowtilla.finish_reason" = field::Empty,
         "gen_ai.usage.input_tokens" = field::Empty,
         "gen_ai.usage.output_tokens" = field::Empty,
         "flowtilla.ttft_s" = field::Empty,
         "flowtilla.prompt_ms" = field::Empty,
         "flowtilla.decode_ms" = field::Empty,
+        "otel.status_code" = field::Empty,
+        "error.type" = field::Empty,
     )
 }
 
 /// What the generation ended with, all at once: the finish reason, the two
 /// token counts and the three timings.
+///
+/// A finish reason of `error` is the one outcome that is a fault, so it also
+/// sets the span's status to `error` and records the finish reason as the
+/// `error.type` the semantic conventions ask a span with `Error` status to
+/// carry; `stop`, `length` and `cancel` all ended as the engine said they
+/// would and leave both unset.
 pub fn record_generate_end(span: &Span, end: &GenerateEnd) {
     span.record("flowtilla.finish_reason", end.finish_reason);
     span.record("gen_ai.usage.input_tokens", i64::from(end.input_tokens));
@@ -199,6 +262,10 @@ pub fn record_generate_end(span: &Span, end: &GenerateEnd) {
     span.record("flowtilla.ttft_s", end.ttft_s);
     span.record("flowtilla.prompt_ms", end.prompt_ms);
     span.record("flowtilla.decode_ms", end.decode_ms);
+    if end.finish_reason == "error" {
+        span.record("otel.status_code", "error");
+        span.record("error.type", end.finish_reason);
+    }
 }
 
 /// One engine lifecycle action: its own root, because an action such as
@@ -208,16 +275,28 @@ pub fn record_generate_end(span: &Span, end: &GenerateEnd) {
 pub fn engine_lifecycle(model: &str, action: Action) -> Span {
     tracing::info_span!(
         "engine.lifecycle",
+        "otel.kind" = "internal",
         "flowtilla.model" = model,
         "flowtilla.action" = action.as_str(),
         "flowtilla.outcome" = field::Empty,
+        "otel.status_code" = field::Empty,
+        "error.type" = field::Empty,
     )
 }
 
 /// What the action finished with: `done`, `failed`, `skipped` - whatever the
 /// caller's own words are for it.
+///
+/// `failed` is the one outcome that is a fault, so it also sets the span's
+/// status to `error` and records `failed` as the `error.type` the semantic
+/// conventions ask a span with `Error` status to carry; `done` and `skipped`
+/// leave both unset.
 pub fn record_lifecycle_outcome(span: &Span, outcome: &str) {
     span.record("flowtilla.outcome", outcome);
+    if outcome == "failed" {
+        span.record("otel.status_code", "error");
+        span.record("error.type", "failed");
+    }
 }
 
 /// An inbound request's headers as the propagator's carrier: the SDK reads
@@ -251,17 +330,36 @@ impl opentelemetry::propagation::Extractor for InboundHeaders<'_> {
 /// root of a new trace - and with no OpenTelemetry layer installed (no
 /// endpoint set) there is no layer to find, so this is a no-op either way.
 ///
+/// A `traceparent` whose flags are `-00` - the caller says it did not sample
+/// this trace - is adopted like any other: the span joins the caller's trace,
+/// and the SDK's default `ParentBased` sampler then answers `AlwaysOff` for a
+/// remote parent that is not sampled (`opentelemetry_sdk`
+/// `src/trace/sampler.rs:315-318`), so the request is not recorded and nothing
+/// of it is exported. That is correct OpenTelemetry: the sampling decision
+/// belongs to the caller, not to the server.
+///
+/// `set_parent` answers `LayerNotFound` when the `otel` feature is compiled in
+/// but no endpoint was set, so no OpenTelemetry layer was ever installed: that
+/// is the normal case and is ignored silently. Every other answer - the span
+/// was already started, or the span is filtered out - is a caller's mistake and
+/// is logged at debug.
+///
 /// Without the `otel` feature there is no propagator in the tree at all and
 /// this does nothing.
 #[cfg(feature = "otel")]
 pub fn set_remote_parent(span: &Span, headers: &axum::http::HeaderMap) {
     use opentelemetry::propagation::TextMapPropagator as _;
-    use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+    use tracing_opentelemetry::{OpenTelemetrySpanExt as _, SetParentError};
 
     let parent = opentelemetry_sdk::propagation::TraceContextPropagator::new()
         .extract_with_context(&opentelemetry::Context::new(), &InboundHeaders(headers));
     if let Err(err) = span.set_parent(parent) {
-        tracing::debug!("remote parent not set on the span: {err}");
+        match err {
+            SetParentError::LayerNotFound => {}
+            SetParentError::AlreadyStarted | SetParentError::SpanDisabled => {
+                tracing::debug!("remote parent not set on the span: {err}");
+            }
+        }
     }
 }
 
