@@ -1,0 +1,2029 @@
+{
+ "name": "19-pool-two-replicas",
+ "input": {
+  "now": 1765411200.0,
+  "services": [
+   {
+    "model": "model-a",
+    "status": {
+     "busy": false,
+     "queued": 0
+    },
+    "live_reqs": [],
+    "history": [
+     {
+      "id": "r_0001",
+      "path": "/v1/chat/completions",
+      "slot": 0,
+      "time": 1765410850.0,
+      "duration_s": 41.5,
+      "finish": "stop",
+      "prompt_tokens": 576,
+      "reused": 128,
+      "output_tokens": 288,
+      "prompt_ms": 425.5,
+      "decode_tok_s": 29.5,
+      "hit_rate": 0.222,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.45,
+      "draft_len": null
+     },
+     {
+      "id": "r_0002",
+      "path": "/v1/chat/completions",
+      "slot": 1,
+      "time": 1765410900.0,
+      "duration_s": 45.0,
+      "finish": "stop",
+      "prompt_tokens": 640,
+      "reused": 256,
+      "output_tokens": 320,
+      "prompt_ms": 451.0,
+      "decode_tok_s": 31.0,
+      "hit_rate": 0.4,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.48,
+      "draft_len": null
+     },
+     {
+      "id": "r_0003",
+      "path": "/v1/chat/completions",
+      "slot": 0,
+      "time": 1765410950.0,
+      "duration_s": 48.5,
+      "finish": "stop",
+      "prompt_tokens": 704,
+      "reused": 384,
+      "output_tokens": 352,
+      "prompt_ms": 476.5,
+      "decode_tok_s": 32.5,
+      "hit_rate": 0.545,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.51,
+      "draft_len": null
+     }
+    ],
+    "accounting": {
+     "started_at": 1765324800.0,
+     "requests_done": 3,
+     "totals": {
+      "prompt": 1920,
+      "reused": 768,
+      "written": 960,
+      "prompt_ms": 1353.0,
+      "decode_ms": 30916.1
+     },
+     "cost_input_per_million": 2.5,
+     "cost_output_per_million": 0.0,
+     "cost_cache_write_per_million": null,
+     "cost_cache_hit_per_million": null
+    },
+    "loading": false,
+    "loaded": true,
+    "asleep": false,
+    "slot_stats": {
+     "total": 2,
+     "active": 0,
+     "queue_depth": 0
+    },
+    "slot_table": [
+     [
+      {
+       "id": 0,
+       "n_ctx": 32768,
+       "is_processing": false,
+       "state": "idle",
+       "api": null,
+       "model": null,
+       "tok_s": 0.0,
+       "generated": 0,
+       "max_tokens": null,
+       "prompt_tokens": 0,
+       "prefill_done": 0,
+       "reused": null,
+       "ttft_s": null,
+       "draft_len": null,
+       "ctx_used": 0,
+       "drafts_offered": null,
+       "drafts_accepted": null,
+       "started": null,
+       "path": null,
+       "prompt_ms": null,
+       "accept_pos": null,
+       "accept_hist": null,
+       "hit": null
+      },
+      {
+       "id": 1,
+       "n_ctx": 32768,
+       "is_processing": false,
+       "state": "idle",
+       "api": null,
+       "model": null,
+       "tok_s": 0.0,
+       "generated": 0,
+       "max_tokens": null,
+       "prompt_tokens": 0,
+       "prefill_done": 0,
+       "reused": null,
+       "ttft_s": null,
+       "draft_len": null,
+       "ctx_used": 0,
+       "drafts_offered": null,
+       "drafts_accepted": null,
+       "started": null,
+       "path": null,
+       "prompt_ms": null,
+       "accept_pos": null,
+       "accept_hist": null,
+       "hit": null
+      }
+     ],
+     []
+    ],
+    "load_progress": null,
+    "tok_s": 0.0,
+    "engine": {
+     "max_context": 32768,
+     "known_ctx": 0,
+     "gen": 1,
+     "info": {
+      "ram_experts_mib": 2048
+     },
+     "prefill_tok_s_mean": 1500.25,
+     "conversation": {},
+     "conversation_totals": {
+      "restores": 2,
+      "restored_tokens": 1024,
+      "restored_ms": 50.0
+     }
+    },
+    "telemetry": {
+     "now": {
+      "gpus": [
+       {
+        "index": 0,
+        "util": 42.0,
+        "mem_used": 12000000000,
+        "mem_total": 24000000000,
+        "temp": 55.0,
+        "power": 120.0,
+        "power_limit": 200.0,
+        "pcie_gen": 4,
+        "pcie_gen_max": 4,
+        "pcie_width": 16,
+        "pcie_rx_mb": 0.0,
+        "pcie_tx_mb": 0.0,
+        "sm_clock": 1500,
+        "mem_clock": 5000,
+        "throttle": 0
+       }
+      ],
+      "cpu": 12.5,
+      "ram_used": 8000000000,
+      "ram_total": 32000000000,
+      "cpu_cores": [
+       12.0,
+       10.5,
+       8.0,
+       9.5,
+       11.0,
+       7.5,
+       13.0,
+       10.0
+      ],
+      "ram_cached": 2000000000,
+      "disk_read_mb": 0.0,
+      "disk_hist": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "history": {
+      "tok_s": [
+       12.0,
+       13.0,
+       14.0
+      ],
+      "prefill_tok_s_mean": [
+       1500.0,
+       1500.0,
+       1500.0
+      ],
+      "slot_tok_s": [
+       [
+        12.0
+       ],
+       [
+        13.0
+       ],
+       [
+        14.0
+       ]
+      ],
+      "gpus": [
+       {
+        "index": 0,
+        "util": [
+         40.0,
+         41.0,
+         42.0
+        ],
+        "power": [
+         118.0,
+         119.0,
+         120.0
+        ],
+        "temp": [
+         54.0,
+         54.5,
+         55.0
+        ]
+       }
+      ]
+     },
+     "static": {
+      "gpus": [
+       {
+        "index": 0,
+        "name": "Test GPU",
+        "bus": "0000:01:00.0"
+       }
+      ],
+      "cpu_name": "Test CPU",
+      "cores": 8,
+      "threads": 16,
+      "driver": "550.54.15",
+      "cuda": "12.4"
+     }
+    },
+    "prom": {
+     "ttft": [
+      [
+       0.01,
+       0.025,
+       0.05,
+       0.1,
+       0.25,
+       0.5,
+       1.0,
+       2.5,
+       5.0,
+       10.0,
+       30.0,
+       60.0
+      ],
+      [
+       0,
+       0,
+       1,
+       1,
+       1,
+       2,
+       2,
+       3,
+       3,
+       3,
+       3,
+       3,
+       3
+      ],
+      1.85,
+      3
+     ],
+     "e2e": [
+      [
+       0.1,
+       0.25,
+       0.5,
+       1.0,
+       2.5,
+       5.0,
+       10.0,
+       30.0,
+       60.0,
+       120.0,
+       300.0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       1,
+       1,
+       1,
+       2,
+       2,
+       2,
+       2,
+       2
+      ],
+      32.0,
+      2
+     ],
+     "tpot": [
+      [
+       0.002,
+       0.005,
+       0.01,
+       0.02,
+       0.05,
+       0.1,
+       0.25,
+       0.5,
+       1.0
+      ],
+      [
+       0,
+       0,
+       0,
+       1,
+       2,
+       2,
+       2,
+       2,
+       2,
+       2
+      ],
+      0.07,
+      2
+     ],
+     "finished": {
+      "stop": 3
+     },
+     "drafts_offered": 0,
+     "drafts_accepted": 0
+    },
+    "gpu_index": 0
+   }
+  ],
+  "router": {
+   "pools": {
+    "model-a": [
+     "model-a-r1",
+     "model-a-r2"
+    ]
+   },
+   "replicas": [
+    {
+     "model": "model-a-r1",
+     "status": {
+      "busy": true,
+      "started": 1765411180.0,
+      "prompt_tokens": 768,
+      "generated": 64,
+      "first_token": 1765411182.0,
+      "queued": 0,
+      "phase": "answering"
+     },
+     "live_reqs": [],
+     "history": [
+      {
+       "id": "r_0001",
+       "path": "/v1/chat/completions",
+       "slot": 0,
+       "time": 1765410850.0,
+       "duration_s": 41.5,
+       "finish": "stop",
+       "prompt_tokens": 576,
+       "reused": 128,
+       "output_tokens": 288,
+       "prompt_ms": 425.5,
+       "decode_tok_s": 29.5,
+       "hit_rate": 0.222,
+       "pcie_share": null,
+       "ssd_share": null,
+       "drafts_offered": null,
+       "drafts_accepted": null,
+       "ttft_s": 0.45,
+       "draft_len": null
+      },
+      {
+       "id": "r_0002",
+       "path": "/v1/chat/completions",
+       "slot": 1,
+       "time": 1765410900.0,
+       "duration_s": 45.0,
+       "finish": "stop",
+       "prompt_tokens": 640,
+       "reused": 256,
+       "output_tokens": 320,
+       "prompt_ms": 451.0,
+       "decode_tok_s": 31.0,
+       "hit_rate": 0.4,
+       "pcie_share": null,
+       "ssd_share": null,
+       "drafts_offered": null,
+       "drafts_accepted": null,
+       "ttft_s": 0.48,
+       "draft_len": null
+      },
+      {
+       "id": "r_0003",
+       "path": "/v1/chat/completions",
+       "slot": 0,
+       "time": 1765410950.0,
+       "duration_s": 48.5,
+       "finish": "stop",
+       "prompt_tokens": 704,
+       "reused": 384,
+       "output_tokens": 352,
+       "prompt_ms": 476.5,
+       "decode_tok_s": 32.5,
+       "hit_rate": 0.545,
+       "pcie_share": null,
+       "ssd_share": null,
+       "drafts_offered": null,
+       "drafts_accepted": null,
+       "ttft_s": 0.51,
+       "draft_len": null
+      }
+     ],
+     "accounting": {
+      "started_at": 1765324800.0,
+      "requests_done": 3,
+      "totals": {
+       "prompt": 1920,
+       "reused": 768,
+       "written": 960,
+       "prompt_ms": 1353.0,
+       "decode_ms": 30916.1
+      },
+      "cost_input_per_million": 2.5,
+      "cost_output_per_million": 0.0,
+      "cost_cache_write_per_million": null,
+      "cost_cache_hit_per_million": null
+     },
+     "loading": false,
+     "loaded": true,
+     "asleep": false,
+     "slot_stats": {
+      "total": 2,
+      "active": 1,
+      "queue_depth": 1
+     },
+     "slot_table": [
+      [
+       {
+        "id": 0,
+        "n_ctx": 32768,
+        "is_processing": true,
+        "state": "decoding",
+        "api": "chat",
+        "model": "model-a",
+        "tok_s": 4.7,
+        "generated": 64,
+        "max_tokens": 256,
+        "prompt_tokens": 768,
+        "prefill_done": 768,
+        "reused": 256,
+        "ttft_s": 1.8,
+        "draft_len": null,
+        "ctx_used": 832,
+        "drafts_offered": null,
+        "drafts_accepted": null,
+        "started": 1765411180.0,
+        "path": "/v1/chat/completions",
+        "prompt_ms": 431.0,
+        "accept_pos": null,
+        "accept_hist": null,
+        "hit": null
+       },
+       {
+        "id": 1,
+        "n_ctx": 32768,
+        "is_processing": false,
+        "state": "idle",
+        "api": null,
+        "model": null,
+        "tok_s": 0.0,
+        "generated": 0,
+        "max_tokens": null,
+        "prompt_tokens": 0,
+        "prefill_done": 0,
+        "reused": null,
+        "ttft_s": null,
+        "draft_len": null,
+        "ctx_used": 0,
+        "drafts_offered": null,
+        "drafts_accepted": null,
+        "started": null,
+        "path": null,
+        "prompt_ms": null,
+        "accept_pos": null,
+        "accept_hist": null,
+        "hit": null
+       }
+      ],
+      [
+       {
+        "api": "chat",
+        "model": "model-a-r1",
+        "prompt_tokens": 300,
+        "waited_s": 4.0
+       }
+      ]
+     ],
+     "load_progress": null,
+     "tok_s": 4.7,
+     "engine": {
+      "max_context": 32768,
+      "known_ctx": 0,
+      "gen": 1,
+      "info": {
+       "ram_experts_mib": 2048
+      },
+      "prefill_tok_s_mean": 1500.25,
+      "conversation": {},
+      "conversation_totals": {
+       "restores": 1,
+       "restored_tokens": 512,
+       "restored_ms": 25.0
+      }
+     },
+     "telemetry": {
+      "now": {
+       "gpus": [
+        {
+         "index": 0,
+         "util": 42.0,
+         "mem_used": 12000000000,
+         "mem_total": 24000000000,
+         "temp": 55.0,
+         "power": 120.0,
+         "power_limit": 200.0,
+         "pcie_gen": 4,
+         "pcie_gen_max": 4,
+         "pcie_width": 16,
+         "pcie_rx_mb": 0.0,
+         "pcie_tx_mb": 0.0,
+         "sm_clock": 1500,
+         "mem_clock": 5000,
+         "throttle": 0
+        }
+       ],
+       "cpu": 12.5,
+       "ram_used": 8000000000,
+       "ram_total": 32000000000,
+       "cpu_cores": [
+        12.0,
+        10.5,
+        8.0,
+        9.5,
+        11.0,
+        7.5,
+        13.0,
+        10.0
+       ],
+       "ram_cached": 2000000000,
+       "disk_read_mb": 0.0,
+       "disk_hist": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "history": {
+       "tok_s": [
+        12.0,
+        13.0,
+        14.0
+       ],
+       "prefill_tok_s_mean": [
+        1500.0,
+        1500.0,
+        1500.0
+       ],
+       "slot_tok_s": [
+        [
+         12.0
+        ],
+        [
+         13.0
+        ],
+        [
+         14.0
+        ]
+       ],
+       "gpus": [
+        {
+         "index": 0,
+         "util": [
+          40.0,
+          41.0,
+          42.0
+         ],
+         "power": [
+          118.0,
+          119.0,
+          120.0
+         ],
+         "temp": [
+          54.0,
+          54.5,
+          55.0
+         ]
+        }
+       ]
+      },
+      "static": {
+       "gpus": [
+        {
+         "index": 0,
+         "name": "Test GPU",
+         "bus": "0000:01:00.0"
+        }
+       ],
+       "cpu_name": "Test CPU",
+       "cores": 8,
+       "threads": 16,
+       "driver": "550.54.15",
+       "cuda": "12.4"
+      }
+     },
+     "prom": {
+      "ttft": [
+       [
+        0.01,
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0,
+        60.0
+       ],
+       [
+        0,
+        0,
+        1,
+        1,
+        1,
+        2,
+        2,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+       ],
+       1.85,
+       3
+      ],
+      "e2e": [
+       [
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0,
+        60.0,
+        120.0,
+        300.0
+       ],
+       [
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        2,
+        2
+       ],
+       32.0,
+       2
+      ],
+      "tpot": [
+       [
+        0.002,
+        0.005,
+        0.01,
+        0.02,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0
+       ],
+       [
+        0,
+        0,
+        0,
+        1,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+       ],
+       0.07,
+       2
+      ],
+      "finished": {
+       "stop": 3
+      },
+      "drafts_offered": 0,
+      "drafts_accepted": 0
+     },
+     "gpu_index": 1
+    },
+    {
+     "model": "model-a-r2",
+     "status": {
+      "busy": true,
+      "started": 1765411192.0,
+      "prompt_tokens": 256,
+      "generated": 96,
+      "first_token": 1765411194.0,
+      "queued": 0,
+      "phase": "answering"
+     },
+     "live_reqs": [],
+     "history": [
+      {
+       "id": "r_0001",
+       "path": "/v1/chat/completions",
+       "slot": 0,
+       "time": 1765410850.0,
+       "duration_s": 41.5,
+       "finish": "stop",
+       "prompt_tokens": 576,
+       "reused": 128,
+       "output_tokens": 288,
+       "prompt_ms": 425.5,
+       "decode_tok_s": 29.5,
+       "hit_rate": 0.222,
+       "pcie_share": null,
+       "ssd_share": null,
+       "drafts_offered": null,
+       "drafts_accepted": null,
+       "ttft_s": 0.45,
+       "draft_len": null
+      },
+      {
+       "id": "r_0002",
+       "path": "/v1/chat/completions",
+       "slot": 1,
+       "time": 1765410900.0,
+       "duration_s": 45.0,
+       "finish": "stop",
+       "prompt_tokens": 640,
+       "reused": 256,
+       "output_tokens": 320,
+       "prompt_ms": 451.0,
+       "decode_tok_s": 31.0,
+       "hit_rate": 0.4,
+       "pcie_share": null,
+       "ssd_share": null,
+       "drafts_offered": null,
+       "drafts_accepted": null,
+       "ttft_s": 0.48,
+       "draft_len": null
+      },
+      {
+       "id": "r_0003",
+       "path": "/v1/chat/completions",
+       "slot": 0,
+       "time": 1765410950.0,
+       "duration_s": 48.5,
+       "finish": "stop",
+       "prompt_tokens": 704,
+       "reused": 384,
+       "output_tokens": 352,
+       "prompt_ms": 476.5,
+       "decode_tok_s": 32.5,
+       "hit_rate": 0.545,
+       "pcie_share": null,
+       "ssd_share": null,
+       "drafts_offered": null,
+       "drafts_accepted": null,
+       "ttft_s": 0.51,
+       "draft_len": null
+      }
+     ],
+     "accounting": {
+      "started_at": 1765324800.0,
+      "requests_done": 3,
+      "totals": {
+       "prompt": 1920,
+       "reused": 768,
+       "written": 960,
+       "prompt_ms": 1353.0,
+       "decode_ms": 30916.1
+      },
+      "cost_input_per_million": 2.5,
+      "cost_output_per_million": 0.0,
+      "cost_cache_write_per_million": null,
+      "cost_cache_hit_per_million": null
+     },
+     "loading": false,
+     "loaded": true,
+     "asleep": false,
+     "slot_stats": {
+      "total": 2,
+      "active": 1,
+      "queue_depth": 2
+     },
+     "slot_table": [
+      [
+       {
+        "id": 0,
+        "n_ctx": 32768,
+        "is_processing": true,
+        "state": "decoding",
+        "api": "chat",
+        "model": "model-a",
+        "tok_s": 3.1,
+        "generated": 96,
+        "max_tokens": 256,
+        "prompt_tokens": 256,
+        "prefill_done": 256,
+        "reused": 64,
+        "ttft_s": 2.0,
+        "draft_len": null,
+        "ctx_used": 352,
+        "drafts_offered": null,
+        "drafts_accepted": null,
+        "started": 1765411192.0,
+        "path": "/v1/chat/completions",
+        "prompt_ms": 158.0,
+        "accept_pos": null,
+        "accept_hist": null,
+        "hit": null
+       },
+       {
+        "id": 1,
+        "n_ctx": 32768,
+        "is_processing": false,
+        "state": "idle",
+        "api": null,
+        "model": null,
+        "tok_s": 0.0,
+        "generated": 0,
+        "max_tokens": null,
+        "prompt_tokens": 0,
+        "prefill_done": 0,
+        "reused": null,
+        "ttft_s": null,
+        "draft_len": null,
+        "ctx_used": 0,
+        "drafts_offered": null,
+        "drafts_accepted": null,
+        "started": null,
+        "path": null,
+        "prompt_ms": null,
+        "accept_pos": null,
+        "accept_hist": null,
+        "hit": null
+       }
+      ],
+      [
+       {
+        "api": "chat",
+        "model": "model-a-r2",
+        "prompt_tokens": 200,
+        "waited_s": 6.0
+       },
+       {
+        "api": "chat",
+        "model": "model-a-r2",
+        "prompt_tokens": 350,
+        "waited_s": 3.0
+       }
+      ]
+     ],
+     "load_progress": null,
+     "tok_s": 3.1,
+     "engine": {
+      "max_context": 32768,
+      "known_ctx": 0,
+      "gen": 1,
+      "info": {
+       "ram_experts_mib": 2048
+      },
+      "prefill_tok_s_mean": 1500.25,
+      "conversation": {},
+      "conversation_totals": null
+     },
+     "telemetry": {
+      "now": {
+       "gpus": [
+        {
+         "index": 0,
+         "util": 42.0,
+         "mem_used": 12000000000,
+         "mem_total": 24000000000,
+         "temp": 55.0,
+         "power": 120.0,
+         "power_limit": 200.0,
+         "pcie_gen": 4,
+         "pcie_gen_max": 4,
+         "pcie_width": 16,
+         "pcie_rx_mb": 0.0,
+         "pcie_tx_mb": 0.0,
+         "sm_clock": 1500,
+         "mem_clock": 5000,
+         "throttle": 0
+        }
+       ],
+       "cpu": 12.5,
+       "ram_used": 8000000000,
+       "ram_total": 32000000000,
+       "cpu_cores": [
+        12.0,
+        10.5,
+        8.0,
+        9.5,
+        11.0,
+        7.5,
+        13.0,
+        10.0
+       ],
+       "ram_cached": 2000000000,
+       "disk_read_mb": 0.0,
+       "disk_hist": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "history": {
+       "tok_s": [
+        12.0,
+        13.0,
+        14.0
+       ],
+       "prefill_tok_s_mean": [
+        1500.0,
+        1500.0,
+        1500.0
+       ],
+       "slot_tok_s": [
+        [
+         12.0
+        ],
+        [
+         13.0
+        ],
+        [
+         14.0
+        ]
+       ],
+       "gpus": [
+        {
+         "index": 0,
+         "util": [
+          40.0,
+          41.0,
+          42.0
+         ],
+         "power": [
+          118.0,
+          119.0,
+          120.0
+         ],
+         "temp": [
+          54.0,
+          54.5,
+          55.0
+         ]
+        }
+       ]
+      },
+      "static": {
+       "gpus": [
+        {
+         "index": 0,
+         "name": "Test GPU",
+         "bus": "0000:01:00.0"
+        }
+       ],
+       "cpu_name": "Test CPU",
+       "cores": 8,
+       "threads": 16,
+       "driver": "550.54.15",
+       "cuda": "12.4"
+      }
+     },
+     "prom": {
+      "ttft": [
+       [
+        0.01,
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0,
+        60.0
+       ],
+       [
+        0,
+        0,
+        1,
+        1,
+        1,
+        2,
+        2,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+       ],
+       1.85,
+       3
+      ],
+      "e2e": [
+       [
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+        30.0,
+        60.0,
+        120.0,
+        300.0
+       ],
+       [
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        2,
+        2
+       ],
+       32.0,
+       2
+      ],
+      "tpot": [
+       [
+        0.002,
+        0.005,
+        0.01,
+        0.02,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0
+       ],
+       [
+        0,
+        0,
+        0,
+        1,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+       ],
+       0.07,
+       2
+      ],
+      "finished": {
+       "stop": 3
+      },
+      "drafts_offered": 0,
+      "drafts_accepted": 0
+     },
+     "gpu_index": 2
+    }
+   ],
+   "queue": [],
+   "swap": null
+  }
+ },
+ "input_floats": [],
+ "expected": {
+  "metrics": {
+   "model-a": {
+    "engine": {
+     "model": "model-a",
+     "max_context": 32768,
+     "ram_experts_mib": 2048,
+     "spill": null,
+     "expert_total": null
+    },
+    "live": {
+     "state": "generating",
+     "load": null,
+     "queued": 3,
+     "slots": {
+      "total": 2,
+      "active": 1,
+      "queue_depth": 1
+     },
+     "queue": [
+      {
+       "api": "chat",
+       "model": "model-a-r1",
+       "prompt_tokens": 300,
+       "waited_s": 4.0
+      },
+      {
+       "api": "chat",
+       "model": "model-a-r2",
+       "prompt_tokens": 200,
+       "waited_s": 6.0
+      },
+      {
+       "api": "chat",
+       "model": "model-a-r2",
+       "prompt_tokens": 350,
+       "waited_s": 3.0
+      }
+     ],
+     "prompt_tokens": 768,
+     "generated": 64,
+     "elapsed_s": 20.0,
+     "tok_s": 7.8,
+     "phase": "answering",
+     "prefill_tok_s_mean": 1500.25
+    },
+    "requests": [
+     {
+      "id": "r_0003",
+      "path": "/v1/chat/completions",
+      "slot": 0,
+      "time": 1765410950.0,
+      "duration_s": 48.5,
+      "finish": "stop",
+      "prompt_tokens": 704,
+      "reused": 384,
+      "output_tokens": 352,
+      "prompt_ms": 476.5,
+      "decode_tok_s": 32.5,
+      "hit_rate": 0.545,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.51,
+      "draft_len": null
+     },
+     {
+      "id": "r_0002",
+      "path": "/v1/chat/completions",
+      "slot": 1,
+      "time": 1765410900.0,
+      "duration_s": 45.0,
+      "finish": "stop",
+      "prompt_tokens": 640,
+      "reused": 256,
+      "output_tokens": 320,
+      "prompt_ms": 451.0,
+      "decode_tok_s": 31.0,
+      "hit_rate": 0.4,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.48,
+      "draft_len": null
+     },
+     {
+      "id": "r_0001",
+      "path": "/v1/chat/completions",
+      "slot": 0,
+      "time": 1765410850.0,
+      "duration_s": 41.5,
+      "finish": "stop",
+      "prompt_tokens": 576,
+      "reused": 128,
+      "output_tokens": 288,
+      "prompt_ms": 425.5,
+      "decode_tok_s": 29.5,
+      "hit_rate": 0.222,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.45,
+      "draft_len": null
+     }
+    ],
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
+    "experts_map": null,
+    "gaps": null,
+    "totals": {
+     "since": 1765324800,
+     "requests": 3,
+     "prompt": 1920,
+     "reused": 768,
+     "written": 960,
+     "prompt_ms": 1353.0,
+     "decode_ms": 30916.1,
+     "cost_input_per_million": 2.5,
+     "cost_output_per_million": 0,
+     "cost_cache_write_per_million": 2.5,
+     "cost_cache_hit_per_million": 2.5,
+     "cost_usd": 0.0048
+    },
+    "conversation": {},
+    "hardware": {
+     "gpus": [
+      {
+       "index": 0,
+       "util": 42.0,
+       "mem_used": 12000000000,
+       "mem_total": 24000000000,
+       "temp": 55.0,
+       "power": 120.0,
+       "power_limit": 200.0,
+       "pcie_gen": 4,
+       "pcie_gen_max": 4,
+       "pcie_width": 16,
+       "pcie_rx_mb": 0.0,
+       "pcie_tx_mb": 0.0,
+       "sm_clock": 1500,
+       "mem_clock": 5000,
+       "throttle": 0,
+       "expert_slots": null,
+       "h2d_gbps": null,
+       "vram_parts": null
+      }
+     ],
+     "cpu": 12.5,
+     "ram_used": 8000000000,
+     "ram_total": 32000000000,
+     "disk_read_mb": 0.0,
+     "disk_hist": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "cpu_ccd": null,
+     "ram_parts": {
+      "experts": 2147483648,
+      "page_cache": 2000000000,
+      "other": 5852516352
+     }
+    },
+    "hardware_static": {
+     "gpus": [
+      {
+       "index": 0,
+       "name": "Test GPU",
+       "bus": "0000:01:00.0"
+      }
+     ],
+     "cpu_name": "Test CPU",
+     "cores": 8,
+     "threads": 16,
+     "driver": "550.54.15",
+     "cuda": "12.4"
+    },
+    "history": {
+     "tok_s": [
+      12.0,
+      13.0,
+      14.0
+     ],
+     "prefill_tok_s_mean": [
+      1500.0,
+      1500.0,
+      1500.0
+     ],
+     "slot_tok_s": [
+      [
+       12.0
+      ],
+      [
+       13.0
+      ],
+      [
+       14.0
+      ]
+     ],
+     "gpus": [
+      {
+       "index": 0,
+       "util": [
+        40.0,
+        41.0,
+        42.0
+       ],
+       "power": [
+        118.0,
+        119.0,
+        120.0
+       ],
+       "temp": [
+        54.0,
+        54.5,
+        55.0
+       ]
+      }
+     ]
+    },
+    "replicas": [
+     {
+      "gpu": 0,
+      "state": "idle",
+      "queued": 0,
+      "tok_s": null,
+      "load": null
+     },
+     {
+      "gpu": 1,
+      "state": "generating",
+      "queued": 1,
+      "tok_s": 4.7,
+      "load": null
+     },
+     {
+      "gpu": 2,
+      "state": "generating",
+      "queued": 2,
+      "tok_s": 3.1,
+      "load": null
+     }
+    ],
+    "models": [
+     {
+      "id": "model-a",
+      "object": "model",
+      "created": 1765324800,
+      "owned_by": "basalt",
+      "status": {
+       "value": "loaded"
+      },
+      "asleep": false,
+      "meta": {
+       "n_ctx": 32768
+      },
+      "architecture": {
+       "input_modalities": [
+        "text"
+       ],
+       "output_modalities": [
+        "text"
+       ]
+      }
+     }
+    ],
+    "swap": null
+   }
+  },
+  "metrics_slots": {
+   "model-a": {
+    "slots": [
+     {
+      "id": 0,
+      "n_ctx": 32768,
+      "is_processing": false,
+      "state": "idle",
+      "api": null,
+      "model": null,
+      "tok_s": 0.0,
+      "generated": 0,
+      "max_tokens": null,
+      "prompt_tokens": 0,
+      "prefill_done": 0,
+      "reused": null,
+      "ttft_s": null,
+      "draft_len": null,
+      "ctx_used": 0,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "started": null,
+      "path": null,
+      "prompt_ms": null,
+      "accept_pos": null,
+      "accept_hist": null,
+      "hit": null
+     },
+     {
+      "id": 1,
+      "n_ctx": 32768,
+      "is_processing": false,
+      "state": "idle",
+      "api": null,
+      "model": null,
+      "tok_s": 0.0,
+      "generated": 0,
+      "max_tokens": null,
+      "prompt_tokens": 0,
+      "prefill_done": 0,
+      "reused": null,
+      "ttft_s": null,
+      "draft_len": null,
+      "ctx_used": 0,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "started": null,
+      "path": null,
+      "prompt_ms": null,
+      "accept_pos": null,
+      "accept_hist": null,
+      "hit": null
+     }
+    ],
+    "engine": {
+     "model": "model-a",
+     "max_context": 32768,
+     "ram_experts_mib": 2048,
+     "spill": null,
+     "expert_total": null
+    },
+    "live": {
+     "state": "generating",
+     "load": null,
+     "queued": 3,
+     "slots": {
+      "total": 2,
+      "active": 1,
+      "queue_depth": 1
+     },
+     "queue": [
+      {
+       "api": "chat",
+       "model": "model-a-r1",
+       "prompt_tokens": 300,
+       "waited_s": 4.0
+      },
+      {
+       "api": "chat",
+       "model": "model-a-r2",
+       "prompt_tokens": 200,
+       "waited_s": 6.0
+      },
+      {
+       "api": "chat",
+       "model": "model-a-r2",
+       "prompt_tokens": 350,
+       "waited_s": 3.0
+      }
+     ],
+     "prompt_tokens": 768,
+     "generated": 64,
+     "elapsed_s": 20.0,
+     "tok_s": 7.8,
+     "phase": "answering",
+     "prefill_tok_s_mean": 1500.25
+    },
+    "requests": [
+     {
+      "id": "r_0003",
+      "path": "/v1/chat/completions",
+      "slot": 0,
+      "time": 1765410950.0,
+      "duration_s": 48.5,
+      "finish": "stop",
+      "prompt_tokens": 704,
+      "reused": 384,
+      "output_tokens": 352,
+      "prompt_ms": 476.5,
+      "decode_tok_s": 32.5,
+      "hit_rate": 0.545,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.51,
+      "draft_len": null
+     },
+     {
+      "id": "r_0002",
+      "path": "/v1/chat/completions",
+      "slot": 1,
+      "time": 1765410900.0,
+      "duration_s": 45.0,
+      "finish": "stop",
+      "prompt_tokens": 640,
+      "reused": 256,
+      "output_tokens": 320,
+      "prompt_ms": 451.0,
+      "decode_tok_s": 31.0,
+      "hit_rate": 0.4,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.48,
+      "draft_len": null
+     },
+     {
+      "id": "r_0001",
+      "path": "/v1/chat/completions",
+      "slot": 0,
+      "time": 1765410850.0,
+      "duration_s": 41.5,
+      "finish": "stop",
+      "prompt_tokens": 576,
+      "reused": 128,
+      "output_tokens": 288,
+      "prompt_ms": 425.5,
+      "decode_tok_s": 29.5,
+      "hit_rate": 0.222,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.45,
+      "draft_len": null
+     }
+    ],
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
+    "experts_map": null,
+    "gaps": null,
+    "totals": {
+     "since": 1765324800,
+     "requests": 3,
+     "prompt": 1920,
+     "reused": 768,
+     "written": 960,
+     "prompt_ms": 1353.0,
+     "decode_ms": 30916.1,
+     "cost_input_per_million": 2.5,
+     "cost_output_per_million": 0,
+     "cost_cache_write_per_million": 2.5,
+     "cost_cache_hit_per_million": 2.5,
+     "cost_usd": 0.0048
+    },
+    "conversation": {},
+    "hardware": {
+     "gpus": [
+      {
+       "index": 0,
+       "util": 42.0,
+       "mem_used": 12000000000,
+       "mem_total": 24000000000,
+       "temp": 55.0,
+       "power": 120.0,
+       "power_limit": 200.0,
+       "pcie_gen": 4,
+       "pcie_gen_max": 4,
+       "pcie_width": 16,
+       "pcie_rx_mb": 0.0,
+       "pcie_tx_mb": 0.0,
+       "sm_clock": 1500,
+       "mem_clock": 5000,
+       "throttle": 0,
+       "expert_slots": null,
+       "h2d_gbps": null,
+       "vram_parts": null
+      }
+     ],
+     "cpu": 12.5,
+     "ram_used": 8000000000,
+     "ram_total": 32000000000,
+     "disk_read_mb": 0.0,
+     "disk_hist": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "cpu_ccd": null,
+     "ram_parts": {
+      "experts": 2147483648,
+      "page_cache": 2000000000,
+      "other": 5852516352
+     }
+    },
+    "hardware_static": {
+     "gpus": [
+      {
+       "index": 0,
+       "name": "Test GPU",
+       "bus": "0000:01:00.0"
+      }
+     ],
+     "cpu_name": "Test CPU",
+     "cores": 8,
+     "threads": 16,
+     "driver": "550.54.15",
+     "cuda": "12.4"
+    },
+    "history": {
+     "tok_s": [
+      12.0,
+      13.0,
+      14.0
+     ],
+     "prefill_tok_s_mean": [
+      1500.0,
+      1500.0,
+      1500.0
+     ],
+     "slot_tok_s": [
+      [
+       12.0
+      ],
+      [
+       13.0
+      ],
+      [
+       14.0
+      ]
+     ],
+     "gpus": [
+      {
+       "index": 0,
+       "util": [
+        40.0,
+        41.0,
+        42.0
+       ],
+       "power": [
+        118.0,
+        119.0,
+        120.0
+       ],
+       "temp": [
+        54.0,
+        54.5,
+        55.0
+       ]
+      }
+     ]
+    },
+    "replicas": [
+     {
+      "gpu": 0,
+      "state": "idle",
+      "queued": 0,
+      "tok_s": null,
+      "load": null
+     },
+     {
+      "gpu": 1,
+      "state": "generating",
+      "queued": 1,
+      "tok_s": 4.7,
+      "load": null
+     },
+     {
+      "gpu": 2,
+      "state": "generating",
+      "queued": 2,
+      "tok_s": 3.1,
+      "load": null
+     }
+    ],
+    "models": [
+     {
+      "id": "model-a",
+      "object": "model",
+      "created": 1765324800,
+      "owned_by": "basalt",
+      "status": {
+       "value": "loaded"
+      },
+      "asleep": false,
+      "meta": {
+       "n_ctx": 32768
+      },
+      "architecture": {
+       "input_modalities": [
+        "text"
+       ],
+       "output_modalities": [
+        "text"
+       ]
+      }
+     }
+    ],
+    "swap": null
+   }
+  },
+  "metrics_queue": {
+   "model-a": {
+    "engine": {
+     "model": "model-a",
+     "max_context": 32768,
+     "ram_experts_mib": 2048,
+     "spill": null,
+     "expert_total": null
+    },
+    "live": {
+     "state": "generating",
+     "load": null,
+     "queued": 3,
+     "slots": {
+      "total": 2,
+      "active": 1,
+      "queue_depth": 1
+     },
+     "queue": [
+      {
+       "api": "chat",
+       "model": "model-a-r1",
+       "prompt_tokens": 300,
+       "waited_s": 4.0
+      },
+      {
+       "api": "chat",
+       "model": "model-a-r2",
+       "prompt_tokens": 200,
+       "waited_s": 6.0
+      },
+      {
+       "api": "chat",
+       "model": "model-a-r2",
+       "prompt_tokens": 350,
+       "waited_s": 3.0
+      }
+     ],
+     "prompt_tokens": 768,
+     "generated": 64,
+     "elapsed_s": 20.0,
+     "tok_s": 7.8,
+     "phase": "answering",
+     "prefill_tok_s_mean": 1500.25
+    },
+    "requests": [
+     {
+      "id": "r_0003",
+      "path": "/v1/chat/completions",
+      "slot": 0,
+      "time": 1765410950.0,
+      "duration_s": 48.5,
+      "finish": "stop",
+      "prompt_tokens": 704,
+      "reused": 384,
+      "output_tokens": 352,
+      "prompt_ms": 476.5,
+      "decode_tok_s": 32.5,
+      "hit_rate": 0.545,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.51,
+      "draft_len": null
+     },
+     {
+      "id": "r_0002",
+      "path": "/v1/chat/completions",
+      "slot": 1,
+      "time": 1765410900.0,
+      "duration_s": 45.0,
+      "finish": "stop",
+      "prompt_tokens": 640,
+      "reused": 256,
+      "output_tokens": 320,
+      "prompt_ms": 451.0,
+      "decode_tok_s": 31.0,
+      "hit_rate": 0.4,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.48,
+      "draft_len": null
+     },
+     {
+      "id": "r_0001",
+      "path": "/v1/chat/completions",
+      "slot": 0,
+      "time": 1765410850.0,
+      "duration_s": 41.5,
+      "finish": "stop",
+      "prompt_tokens": 576,
+      "reused": 128,
+      "output_tokens": 288,
+      "prompt_ms": 425.5,
+      "decode_tok_s": 29.5,
+      "hit_rate": 0.222,
+      "pcie_share": null,
+      "ssd_share": null,
+      "drafts_offered": null,
+      "drafts_accepted": null,
+      "ttft_s": 0.45,
+      "draft_len": null
+     }
+    ],
+    "best": {
+     "decode": {
+      "tok_s": 32.5,
+      "id": "r_0003",
+      "time": 1765410950.0,
+      "output_tokens": 352
+     }
+    },
+    "experts_map": null,
+    "gaps": null,
+    "totals": {
+     "since": 1765324800,
+     "requests": 3,
+     "prompt": 1920,
+     "reused": 768,
+     "written": 960,
+     "prompt_ms": 1353.0,
+     "decode_ms": 30916.1,
+     "cost_input_per_million": 2.5,
+     "cost_output_per_million": 0,
+     "cost_cache_write_per_million": 2.5,
+     "cost_cache_hit_per_million": 2.5,
+     "cost_usd": 0.0048
+    },
+    "conversation": {},
+    "hardware": {
+     "gpus": [
+      {
+       "index": 0,
+       "util": 42.0,
+       "mem_used": 12000000000,
+       "mem_total": 24000000000,
+       "temp": 55.0,
+       "power": 120.0,
+       "power_limit": 200.0,
+       "pcie_gen": 4,
+       "pcie_gen_max": 4,
+       "pcie_width": 16,
+       "pcie_rx_mb": 0.0,
+       "pcie_tx_mb": 0.0,
+       "sm_clock": 1500,
+       "mem_clock": 5000,
+       "throttle": 0,
+       "expert_slots": null,
+       "h2d_gbps": null,
+       "vram_parts": null
+      }
+     ],
+     "cpu": 12.5,
+     "ram_used": 8000000000,
+     "ram_total": 32000000000,
+     "disk_read_mb": 0.0,
+     "disk_hist": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "cpu_ccd": null,
+     "ram_parts": {
+      "experts": 2147483648,
+      "page_cache": 2000000000,
+      "other": 5852516352
+     }
+    },
+    "hardware_static": {
+     "gpus": [
+      {
+       "index": 0,
+       "name": "Test GPU",
+       "bus": "0000:01:00.0"
+      }
+     ],
+     "cpu_name": "Test CPU",
+     "cores": 8,
+     "threads": 16,
+     "driver": "550.54.15",
+     "cuda": "12.4"
+    },
+    "history": {
+     "tok_s": [
+      12.0,
+      13.0,
+      14.0
+     ],
+     "prefill_tok_s_mean": [
+      1500.0,
+      1500.0,
+      1500.0
+     ],
+     "slot_tok_s": [
+      [
+       12.0
+      ],
+      [
+       13.0
+      ],
+      [
+       14.0
+      ]
+     ],
+     "gpus": [
+      {
+       "index": 0,
+       "util": [
+        40.0,
+        41.0,
+        42.0
+       ],
+       "power": [
+        118.0,
+        119.0,
+        120.0
+       ],
+       "temp": [
+        54.0,
+        54.5,
+        55.0
+       ]
+      }
+     ]
+    },
+    "replicas": [
+     {
+      "gpu": 0,
+      "state": "idle",
+      "queued": 0,
+      "tok_s": null,
+      "load": null
+     },
+     {
+      "gpu": 1,
+      "state": "generating",
+      "queued": 1,
+      "tok_s": 4.7,
+      "load": null
+     },
+     {
+      "gpu": 2,
+      "state": "generating",
+      "queued": 2,
+      "tok_s": 3.1,
+      "load": null
+     }
+    ],
+    "models": [
+     {
+      "id": "model-a",
+      "object": "model",
+      "created": 1765324800,
+      "owned_by": "basalt",
+      "status": {
+       "value": "loaded"
+      },
+      "asleep": false,
+      "meta": {
+       "n_ctx": 32768
+      },
+      "architecture": {
+       "input_modalities": [
+        "text"
+       ],
+       "output_modalities": [
+        "text"
+       ]
+      }
+     }
+    ],
+    "swap": null
+   }
+  },
+  "prometheus": {
+   "all": "# HELP basalt_requests_running Number of requests currently running.\n# TYPE basalt_requests_running gauge\nbasalt_requests_running{model_name=\"model-a\"} 1\n# HELP basalt_requests_waiting Number of requests waiting to be processed.\n# TYPE basalt_requests_waiting gauge\nbasalt_requests_waiting{model_name=\"model-a\"} 3\n# HELP basalt_prompt_tokens_total Number of prefill tokens processed.\n# TYPE basalt_prompt_tokens_total counter\nbasalt_prompt_tokens_total{model_name=\"model-a\"} 1920\n# HELP basalt_generation_tokens_total Number of generation tokens processed.\n# TYPE basalt_generation_tokens_total counter\nbasalt_generation_tokens_total{model_name=\"model-a\"} 960\n# HELP basalt_prefix_cache_hit_tokens_total Number of prefix cache hit tokens.\n# TYPE basalt_prefix_cache_hit_tokens_total counter\nbasalt_prefix_cache_hit_tokens_total{model_name=\"model-a\"} 768\n# HELP basalt_prefix_cache_query_tokens_total Number of prefix cache queried tokens.\n# TYPE basalt_prefix_cache_query_tokens_total counter\nbasalt_prefix_cache_query_tokens_total{model_name=\"model-a\"} 1920\n# HELP basalt_requests_finished_total Count of finished requests by finish reason.\n# TYPE basalt_requests_finished_total counter\nbasalt_requests_finished_total{model_name=\"model-a\",finished_reason=\"stop\"} 3\n# HELP basalt_draft_tokens_total Total number of speculative draft tokens proposed.\n# TYPE basalt_draft_tokens_total counter\nbasalt_draft_tokens_total{model_name=\"model-a\"} 0\n# HELP basalt_draft_tokens_accepted_total Total number of speculative draft tokens accepted.\n# TYPE basalt_draft_tokens_accepted_total counter\nbasalt_draft_tokens_accepted_total{model_name=\"model-a\"} 0\n# HELP basalt_time_to_first_token_seconds Histogram of time to first token in seconds.\n# TYPE basalt_time_to_first_token_seconds histogram\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.01\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.025\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.05\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.1\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.25\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.5\"} 2\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"1\"} 2\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"2.5\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"5\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"10\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"30\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"60\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"+Inf\"} 3\nbasalt_time_to_first_token_seconds_sum{model_name=\"model-a\"} 1.85\nbasalt_time_to_first_token_seconds_count{model_name=\"model-a\"} 3\n# HELP basalt_request_duration_seconds Histogram of end to end request latency in seconds.\n# TYPE basalt_request_duration_seconds histogram\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"0.1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"0.25\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"0.5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"2.5\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"5\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"10\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"30\"} 2\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"60\"} 2\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"120\"} 2\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"300\"} 2\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"+Inf\"} 2\nbasalt_request_duration_seconds_sum{model_name=\"model-a\"} 32\nbasalt_request_duration_seconds_count{model_name=\"model-a\"} 2\n# HELP basalt_time_per_output_token_seconds Histogram of time per output token in seconds.\n# TYPE basalt_time_per_output_token_seconds histogram\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.002\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.005\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.01\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.02\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.05\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.1\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.25\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.5\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"1\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"+Inf\"} 2\nbasalt_time_per_output_token_seconds_sum{model_name=\"model-a\"} 0.07\nbasalt_time_per_output_token_seconds_count{model_name=\"model-a\"} 2\n# HELP basalt_model_state Current model state (1 for active state).\n# TYPE basalt_model_state gauge\nbasalt_model_state{model_name=\"model-a\",state=\"idle\"} 0\nbasalt_model_state{model_name=\"model-a\",state=\"reading\"} 0\nbasalt_model_state{model_name=\"model-a\",state=\"generating\"} 1\nbasalt_model_state{model_name=\"model-a\",state=\"loading\"} 0\nbasalt_model_state{model_name=\"model-a\",state=\"asleep\"} 0\nbasalt_model_state{model_name=\"model-a\",state=\"unloaded\"} 0\n# HELP basalt_decode_tokens_per_second Current live decode throughput in tokens per second.\n# TYPE basalt_decode_tokens_per_second gauge\nbasalt_decode_tokens_per_second{model_name=\"model-a\"} 7.8\n# HELP basalt_prefill_tokens_per_second Current live prefill throughput in tokens per second.\n# TYPE basalt_prefill_tokens_per_second gauge\nbasalt_prefill_tokens_per_second{model_name=\"model-a\"} 1500.25\n# HELP basalt_max_context_tokens Configured maximum context length in tokens.\n# TYPE basalt_max_context_tokens gauge\nbasalt_max_context_tokens{model_name=\"model-a\"} 32768\n# HELP basalt_prompt_seconds_total Total time spent in prompt processing in seconds.\n# TYPE basalt_prompt_seconds_total counter\nbasalt_prompt_seconds_total{model_name=\"model-a\"} 1.353\n# HELP basalt_decode_seconds_total Total time spent in token generation in seconds.\n# TYPE basalt_decode_seconds_total counter\nbasalt_decode_seconds_total{model_name=\"model-a\"} 30.9161\n# HELP basalt_conversation_cache_restores_total Conversation-cache restores since the engine started.\n# TYPE basalt_conversation_cache_restores_total counter\nbasalt_conversation_cache_restores_total{model_name=\"model-a\"} 3\n# HELP basalt_conversation_cache_restored_tokens_total Total tokens restored from the conversation cache since the engine started.\n# TYPE basalt_conversation_cache_restored_tokens_total counter\nbasalt_conversation_cache_restored_tokens_total{model_name=\"model-a\"} 1536\n# HELP basalt_conversation_cache_restore_seconds_total Total time spent restoring from the conversation cache in seconds since the engine started.\n# TYPE basalt_conversation_cache_restore_seconds_total counter\nbasalt_conversation_cache_restore_seconds_total{model_name=\"model-a\"} 0.075\n# HELP basalt_gpu_memory_used_bytes GPU memory used in bytes.\n# TYPE basalt_gpu_memory_used_bytes gauge\nbasalt_gpu_memory_used_bytes{gpu=\"0\",name=\"Test GPU\"} 12000000000\n# HELP basalt_gpu_memory_total_bytes GPU memory total in bytes.\n# TYPE basalt_gpu_memory_total_bytes gauge\nbasalt_gpu_memory_total_bytes{gpu=\"0\",name=\"Test GPU\"} 24000000000\n# HELP basalt_gpu_utilization_ratio GPU utilization ratio (0 to 1).\n# TYPE basalt_gpu_utilization_ratio gauge\nbasalt_gpu_utilization_ratio{gpu=\"0\",name=\"Test GPU\"} 0.42\n# HELP basalt_gpu_temperature_celsius GPU temperature in Celsius.\n# TYPE basalt_gpu_temperature_celsius gauge\nbasalt_gpu_temperature_celsius{gpu=\"0\",name=\"Test GPU\"} 55\n# HELP basalt_gpu_power_watts GPU power draw in Watts.\n# TYPE basalt_gpu_power_watts gauge\nbasalt_gpu_power_watts{gpu=\"0\",name=\"Test GPU\"} 120\n# HELP basalt_ram_used_bytes Host RAM used in bytes.\n# TYPE basalt_ram_used_bytes gauge\nbasalt_ram_used_bytes 8000000000\n# HELP basalt_ram_total_bytes Host RAM total in bytes.\n# TYPE basalt_ram_total_bytes gauge\nbasalt_ram_total_bytes 32000000000\n# HELP basalt_ram_part_bytes Host RAM breakdown in bytes by part.\n# TYPE basalt_ram_part_bytes gauge\nbasalt_ram_part_bytes{part=\"experts\"} 2147483648\nbasalt_ram_part_bytes{part=\"page_cache\"} 2000000000\nbasalt_ram_part_bytes{part=\"other\"} 5852516352\n",
+   "model-a": "# HELP basalt_requests_running Number of requests currently running.\n# TYPE basalt_requests_running gauge\nbasalt_requests_running{model_name=\"model-a\"} 1\n# HELP basalt_requests_waiting Number of requests waiting to be processed.\n# TYPE basalt_requests_waiting gauge\nbasalt_requests_waiting{model_name=\"model-a\"} 3\n# HELP basalt_prompt_tokens_total Number of prefill tokens processed.\n# TYPE basalt_prompt_tokens_total counter\nbasalt_prompt_tokens_total{model_name=\"model-a\"} 1920\n# HELP basalt_generation_tokens_total Number of generation tokens processed.\n# TYPE basalt_generation_tokens_total counter\nbasalt_generation_tokens_total{model_name=\"model-a\"} 960\n# HELP basalt_prefix_cache_hit_tokens_total Number of prefix cache hit tokens.\n# TYPE basalt_prefix_cache_hit_tokens_total counter\nbasalt_prefix_cache_hit_tokens_total{model_name=\"model-a\"} 768\n# HELP basalt_prefix_cache_query_tokens_total Number of prefix cache queried tokens.\n# TYPE basalt_prefix_cache_query_tokens_total counter\nbasalt_prefix_cache_query_tokens_total{model_name=\"model-a\"} 1920\n# HELP basalt_requests_finished_total Count of finished requests by finish reason.\n# TYPE basalt_requests_finished_total counter\nbasalt_requests_finished_total{model_name=\"model-a\",finished_reason=\"stop\"} 3\n# HELP basalt_draft_tokens_total Total number of speculative draft tokens proposed.\n# TYPE basalt_draft_tokens_total counter\nbasalt_draft_tokens_total{model_name=\"model-a\"} 0\n# HELP basalt_draft_tokens_accepted_total Total number of speculative draft tokens accepted.\n# TYPE basalt_draft_tokens_accepted_total counter\nbasalt_draft_tokens_accepted_total{model_name=\"model-a\"} 0\n# HELP basalt_time_to_first_token_seconds Histogram of time to first token in seconds.\n# TYPE basalt_time_to_first_token_seconds histogram\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.01\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.025\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.05\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.1\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.25\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"0.5\"} 2\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"1\"} 2\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"2.5\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"5\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"10\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"30\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"60\"} 3\nbasalt_time_to_first_token_seconds_bucket{model_name=\"model-a\",le=\"+Inf\"} 3\nbasalt_time_to_first_token_seconds_sum{model_name=\"model-a\"} 1.85\nbasalt_time_to_first_token_seconds_count{model_name=\"model-a\"} 3\n# HELP basalt_request_duration_seconds Histogram of end to end request latency in seconds.\n# TYPE basalt_request_duration_seconds histogram\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"0.1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"0.25\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"0.5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"2.5\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"5\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"10\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"30\"} 2\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"60\"} 2\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"120\"} 2\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"300\"} 2\nbasalt_request_duration_seconds_bucket{model_name=\"model-a\",le=\"+Inf\"} 2\nbasalt_request_duration_seconds_sum{model_name=\"model-a\"} 32\nbasalt_request_duration_seconds_count{model_name=\"model-a\"} 2\n# HELP basalt_time_per_output_token_seconds Histogram of time per output token in seconds.\n# TYPE basalt_time_per_output_token_seconds histogram\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.002\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.005\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.01\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.02\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.05\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.1\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.25\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"0.5\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"1\"} 2\nbasalt_time_per_output_token_seconds_bucket{model_name=\"model-a\",le=\"+Inf\"} 2\nbasalt_time_per_output_token_seconds_sum{model_name=\"model-a\"} 0.07\nbasalt_time_per_output_token_seconds_count{model_name=\"model-a\"} 2\n# HELP basalt_model_state Current model state (1 for active state).\n# TYPE basalt_model_state gauge\nbasalt_model_state{model_name=\"model-a\",state=\"idle\"} 0\nbasalt_model_state{model_name=\"model-a\",state=\"reading\"} 0\nbasalt_model_state{model_name=\"model-a\",state=\"generating\"} 1\nbasalt_model_state{model_name=\"model-a\",state=\"loading\"} 0\nbasalt_model_state{model_name=\"model-a\",state=\"asleep\"} 0\nbasalt_model_state{model_name=\"model-a\",state=\"unloaded\"} 0\n# HELP basalt_decode_tokens_per_second Current live decode throughput in tokens per second.\n# TYPE basalt_decode_tokens_per_second gauge\nbasalt_decode_tokens_per_second{model_name=\"model-a\"} 7.8\n# HELP basalt_prefill_tokens_per_second Current live prefill throughput in tokens per second.\n# TYPE basalt_prefill_tokens_per_second gauge\nbasalt_prefill_tokens_per_second{model_name=\"model-a\"} 1500.25\n# HELP basalt_max_context_tokens Configured maximum context length in tokens.\n# TYPE basalt_max_context_tokens gauge\nbasalt_max_context_tokens{model_name=\"model-a\"} 32768\n# HELP basalt_prompt_seconds_total Total time spent in prompt processing in seconds.\n# TYPE basalt_prompt_seconds_total counter\nbasalt_prompt_seconds_total{model_name=\"model-a\"} 1.353\n# HELP basalt_decode_seconds_total Total time spent in token generation in seconds.\n# TYPE basalt_decode_seconds_total counter\nbasalt_decode_seconds_total{model_name=\"model-a\"} 30.9161\n# HELP basalt_conversation_cache_restores_total Conversation-cache restores since the engine started.\n# TYPE basalt_conversation_cache_restores_total counter\nbasalt_conversation_cache_restores_total{model_name=\"model-a\"} 3\n# HELP basalt_conversation_cache_restored_tokens_total Total tokens restored from the conversation cache since the engine started.\n# TYPE basalt_conversation_cache_restored_tokens_total counter\nbasalt_conversation_cache_restored_tokens_total{model_name=\"model-a\"} 1536\n# HELP basalt_conversation_cache_restore_seconds_total Total time spent restoring from the conversation cache in seconds since the engine started.\n# TYPE basalt_conversation_cache_restore_seconds_total counter\nbasalt_conversation_cache_restore_seconds_total{model_name=\"model-a\"} 0.075\n# HELP basalt_gpu_memory_used_bytes GPU memory used in bytes.\n# TYPE basalt_gpu_memory_used_bytes gauge\nbasalt_gpu_memory_used_bytes{gpu=\"0\",name=\"Test GPU\"} 12000000000\n# HELP basalt_gpu_memory_total_bytes GPU memory total in bytes.\n# TYPE basalt_gpu_memory_total_bytes gauge\nbasalt_gpu_memory_total_bytes{gpu=\"0\",name=\"Test GPU\"} 24000000000\n# HELP basalt_gpu_utilization_ratio GPU utilization ratio (0 to 1).\n# TYPE basalt_gpu_utilization_ratio gauge\nbasalt_gpu_utilization_ratio{gpu=\"0\",name=\"Test GPU\"} 0.42\n# HELP basalt_gpu_temperature_celsius GPU temperature in Celsius.\n# TYPE basalt_gpu_temperature_celsius gauge\nbasalt_gpu_temperature_celsius{gpu=\"0\",name=\"Test GPU\"} 55\n# HELP basalt_gpu_power_watts GPU power draw in Watts.\n# TYPE basalt_gpu_power_watts gauge\nbasalt_gpu_power_watts{gpu=\"0\",name=\"Test GPU\"} 120\n# HELP basalt_ram_used_bytes Host RAM used in bytes.\n# TYPE basalt_ram_used_bytes gauge\nbasalt_ram_used_bytes 8000000000\n# HELP basalt_ram_total_bytes Host RAM total in bytes.\n# TYPE basalt_ram_total_bytes gauge\nbasalt_ram_total_bytes 32000000000\n# HELP basalt_ram_part_bytes Host RAM breakdown in bytes by part.\n# TYPE basalt_ram_part_bytes gauge\nbasalt_ram_part_bytes{part=\"experts\"} 2147483648\nbasalt_ram_part_bytes{part=\"page_cache\"} 2000000000\nbasalt_ram_part_bytes{part=\"other\"} 5852516352\n"
+  }
+ },
+ "floats": []
+}

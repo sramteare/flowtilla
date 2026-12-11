@@ -194,6 +194,12 @@ telemetry = ["telemetry::hw", "telemetry::registry"]
 "routes::monitor" = ["routes::body", "routes::gates", "telemetry::monitor"]
 "routes::pricing" = ["routes::body", "routes::gates", "telemetry::totals"]
 
+# TM5b: the monitor page and the files it loads - a handler as above, but it
+# asks no gate (Python checks no key before the page and the file branches,
+# `serve/handler.py` 466-503) and holds its own embedded-files table, so its
+# one edge is the shared `routes::body` the app's fallback 404 goes through.
+"routes::web" = ["routes::body"]
+
 # `startup` is the start-up settings (`serve/server.py:637-668`, LC5): it
 # builds the `ServerConfig` that lives in the `routes` root from the parsed
 # cli through the `security` helpers (both helper-facing, like `routes`' own
