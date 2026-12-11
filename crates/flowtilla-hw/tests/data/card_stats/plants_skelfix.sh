@@ -11,18 +11,12 @@ mkdir -p logs
 cp "$HW" "$ORIG"
 BASE_MD5=$(md5sum "$ORIG" | cut -d' ' -f1)
 
-run_tests() { # $1: log file; returns the test exit code (guard 75 = retry)
-    local log=$1 rc
-    while true; do
-        ~/dev/ws/flowtilla/logs/run-guarded.sh lanef choom -n 1000 -- \
-            systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
-            cargo nextest run --retries 0 -p flowtilla-hw \
-            --test card_stats_machine_reader >"$log" 2>&1
-        rc=$?
-        [ "$rc" -ne 75 ] && return "$rc"
-        echo "guard says a review window is open; waiting 60 s"
-        sleep 60
-    done
+run_tests() { # $1: log file; returns the test exit code
+    local log=$1
+    choom -n 1000 -- \
+        systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
+        cargo nextest run --retries 0 -p flowtilla-hw \
+        --test card_stats_machine_reader >"$log" 2>&1
 }
 
 restore() { cp "$ORIG" "$HW"; }
