@@ -25,7 +25,11 @@ import random
 import sys
 from pathlib import Path
 
-ROOT = Path(os.environ.get("BASALT_REF", str(Path.home() / "dev/basalt-builds/basalt-slots-live")))
+_REF = os.environ.get("BASALT_REF")
+if not _REF:
+    print(f"usage: BASALT_REF=<Basalt checkout> python3 tools/{Path(__file__).name}", file=sys.stderr)
+    sys.exit(2)
+ROOT = Path(_REF)
 sys.path.insert(0, str(ROOT))
 
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY

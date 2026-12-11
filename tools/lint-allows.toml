@@ -57,6 +57,11 @@ lints = ["clippy::disallowed_types"]
 reason = "test support / conformance mock only, not router state: the MockEngine's request log, turn counter and peak are shared by concurrent requests, as the Python MockEngine's threading.Condition state; no guard is held across an await"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/process/registry.rs"
+lints = ["clippy::disallowed_types"]
+reason = "LC5-F1 review M1 (integrator-approved): REAP_KILL_GATE, one std Mutex over the spawned engine leaders' (pid, start time) record, which orders an engine leader's reap against the registry's signals by its number and bounds the rule-5 fallback to engines - process-table ordering, not router state (plan section 7's ban guards router state owned by one task); only non-blocking calls run under it"
+
+[[allow]]
 path = "crates/flowtilla-engine/src/fake.rs"
 lints = ["clippy::disallowed_types"]
 reason = "the fakes share state across tasks with a std Mutex; not router code"

@@ -29,6 +29,7 @@
 pub mod exit;
 pub mod logs;
 pub mod port;
+pub mod registry;
 pub mod signal;
 pub mod spawn;
 pub mod stop;
