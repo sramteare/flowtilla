@@ -222,11 +222,20 @@ impl Backend for ServedBasalt {
         self.backend.slots()
     }
 
-    /// Delegates, as a default body would, but to [`BasaltBackend`]'s implementation wherever it
-    /// has one; `metrics` is the trait's `Unsupported` default. Delegating here is what keeps a
-    /// future override visible: a default body in [`ServedBasalt`] would hide it.
+    /// Delegates, as a default body would, but to [`BasaltBackend`]'s implementation -
+    /// which it has: `metrics` is TM9's (the figures the session task tallies, read by
+    /// another task). Delegating here is what keeps that implementation visible: a
+    /// default body in [`ServedBasalt`] would hide it.
     fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
         self.backend.metrics()
+    }
+
+    /// Delegates, as a default body would, but to [`BasaltBackend`]'s implementation -
+    /// which it has: `engine_info` is TM9's (the INFO word map, `Unsupported` before
+    /// the first INFO word - the backend's own gate). Delegating here is what keeps
+    /// that implementation visible: a default body in [`ServedBasalt`] would hide it.
+    fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
+        self.backend.engine_info()
     }
 
     /// Delegates to the backend's `tokenize` (the trait's `Unsupported` default today).

@@ -349,7 +349,19 @@ pub struct SlotRow {
 /// `None` where the engine reports none.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Metrics {
-    /// The prompt tokens read since the engine came up, cache hits excluded.
+    /// The prompt tokens READ since the engine came up, cache hits excluded: each
+    /// request's ending adds `prompt_tokens_seen(len(ids), last) - last.reused`, the
+    /// server's own `read = prompt - reused` quantity (`basalt @ 0db0a4faa
+    /// serve/service.py` 1280 - the prefill-rate record's figure, not the exposed
+    /// total). **`rust_differs`**: Python's exposed prompt counter is
+    /// `totals["prompt"]`, which INCLUDES the cache hits - the `finally` adds
+    /// `prompt += prompt_tokens_seen(len(ids), last)` (`serve/service.py`
+    /// 2304-2305) and `/metrics` exposes it as `basalt_prompt_tokens_total` beside
+    /// `basalt_prefix_cache_hit_tokens_total = totals["reused"]` (`serve/prometheus.py`
+    /// 189-195). So for a script with `reused > 0` this counter is Python's minus the
+    /// hits; the `ending_done_clamp` golden records both figures (Python's `prompt` 6,
+    /// the read 4) and `basalt_tm9_ending_done_cancel_clamps_the_prompt_read` pins
+    /// Rust to the read.
     pub prompt_tokens_total: u64,
     /// The reply tokens generated since the engine came up.
     pub generated_tokens_total: u64,
@@ -547,6 +559,15 @@ pub trait Backend: Send + Sync + 'static {
     /// [`EngineError::Unsupported`].
     fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
         std::future::ready(Err(EngineError::Unsupported("metrics")))
+    }
+
+    /// The engine's last `INFO` words as Python's `ProcessEngine.info` dict
+    /// (basalt @ 0db0a4faa serve/engine/process.py 110-121, 381, 523-526): keys in
+    /// arrival order, integers as integers, everything else as the engine sent it.
+    /// Frozen-interface change approved by the integrator (lane F, TM9). The generic
+    /// adapter keeps this default.
+    fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("engine_info")))
     }
 
     /// The text as token ids, for an engine that tokenizes on its own.
