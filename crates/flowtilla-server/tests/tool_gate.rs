@@ -345,30 +345,24 @@ fn get_request(path: &str) -> Vec<u8> {
 /// answer, not a panic: the health poll starts before the binary has bound
 /// its port.
 fn answer(port: u16, req: &[u8], deadline: Instant) -> Vec<u8> {
-    let left = || deadline.saturating_duration_since(Instant::now()).min(READ_WAIT);
-    let bound = left();
-    if bound.is_zero() {
+    let left = || bound_left(deadline, Instant::now());
+    let Some(bound) = left() else {
         return Vec::new();
-    }
+    };
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut socket) = TcpStream::connect_timeout(&addr, bound) else {
         return Vec::new();
     };
     // The write's bound is what is left AFTER the connect (ds-tg1c-r7 MEDIUM:
     // a slow connect must not hand the write a second full bound).
-    let bound = left();
-    if bound.is_zero() {
+    let Some(bound) = left() else {
         return Vec::new();
-    }
+    };
     socket.set_write_timeout(Some(bound)).expect("the write bound stands");
     socket.write_all(req).expect("the request is written");
     let mut data: Vec<u8> = Vec::new();
     let mut buf = [0_u8; 8192];
-    loop {
-        let bound = left();
-        if bound.is_zero() {
-            break;
-        }
+    while let Some(bound) = left() {
         socket.set_read_timeout(Some(bound)).expect("the read bound stands");
         match socket.read(&mut buf) {
             Ok(0) => break,
@@ -380,6 +374,19 @@ fn answer(port: u16, req: &[u8], deadline: Instant) -> Vec<u8> {
         }
     }
     data
+}
+
+/// The shortest socket timeout [`answer`] ever sets.
+const MIN_SOCKET_WAIT: Duration = Duration::from_millis(1);
+
+/// The bound one socket call of [`answer`] may take at `now`: the shorter of
+/// [`READ_WAIT`] and what is left before `deadline`, or `None` - expired -
+/// when that is under [`MIN_SOCKET_WAIT`] (ds-tg1c-r8 MEDIUM: std rounds a
+/// sub-microsecond timeout down to a zero timeval, which on Linux means NO
+/// timeout, so a read or write could block forever).
+fn bound_left(deadline: Instant, now: Instant) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(now).min(READ_WAIT);
+    (left >= MIN_SOCKET_WAIT).then_some(left)
 }
 
 /// The status code of an answer's status line.
@@ -1162,5 +1169,28 @@ fn the_cards_projection_keeps_each_card_and_a_list_stays_as_it_is() {
         compared("cards", &json!(["m", "m"])),
         json!(["m", "m"]),
         "a list is kept as it is"
+    );
+}
+
+/// ds-tg1c-r8 MEDIUM: a bound under a millisecond is expired, never a socket
+/// timeout (a sub-microsecond one would become "no timeout at all").
+#[test]
+fn a_sub_millisecond_bound_is_expired_not_a_timeout() {
+    let now = Instant::now();
+    assert_eq!(
+        bound_left(now + Duration::from_nanos(500), now),
+        None,
+        "500 ns left is expired"
+    );
+    assert_eq!(bound_left(now, now), None, "nothing left is expired");
+    assert_eq!(
+        bound_left(now + Duration::from_millis(2), now),
+        Some(Duration::from_millis(2)),
+        "2 ms left is a 2 ms bound"
+    );
+    assert_eq!(
+        bound_left(now + Duration::from_secs(60), now),
+        Some(READ_WAIT),
+        "a far deadline is READ_WAIT"
     );
 }
