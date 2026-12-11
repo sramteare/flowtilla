@@ -192,6 +192,11 @@ const SOCAT_GRACE: Duration = Duration::from_secs(20);
 // The waits before the teardown must keep a share of the budget.
 const _: () = assert!(TEST_BUDGET.as_secs() > STOP_WAIT.as_secs() + SOCAT_GRACE.as_secs() + REAP_WAIT.as_secs());
 
+/// nextest's termination of a test (`.config/nextest.toml`: 4 periods of
+/// 30 s). The whole budget, the drop's reap included, must end inside it.
+const NEXTEST_LIMIT: Duration = Duration::from_secs(120);
+const _: () = assert!(TEST_BUDGET.as_secs() + REAP_WAIT.as_secs() < NEXTEST_LIMIT.as_secs());
+
 /// The live processes of this test's own tree: every descendant of the test
 /// process ([`descendants`]) but a zombie, which has ended and only waits to
 /// be reaped (`/proc/<pid>/stat` state `Z`, or `X` while it goes away).
@@ -326,22 +331,33 @@ fn get_request(path: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Send `req` on a fresh socket and read the answer until EOF or the per-read
-/// [`READ_WAIT`] ends it. A refused connect is an empty answer, not a panic:
-/// the health poll starts before the binary has bound its port.
-fn answer(port: u16, req: &[u8]) -> Vec<u8> {
+/// Send `req` on a fresh socket and read the answer until EOF, the per-read
+/// [`READ_WAIT`] or the caller's absolute `deadline`, whichever comes first
+/// (ds-tg1c-r6 HIGH: with only a per-read bound, a server trickling a byte
+/// per read kept one answer going past nextest's limit, where the Boot's drop
+/// never runs). A refused connect, or a deadline already passed, is an empty
+/// answer, not a panic: the health poll starts before the binary has bound
+/// its port.
+fn answer(port: u16, req: &[u8], deadline: Instant) -> Vec<u8> {
+    let left = || deadline.saturating_duration_since(Instant::now()).min(READ_WAIT);
+    let bound = left();
+    if bound.is_zero() {
+        return Vec::new();
+    }
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut socket) = TcpStream::connect_timeout(&addr, READ_WAIT) else {
+    let Ok(mut socket) = TcpStream::connect_timeout(&addr, bound) else {
         return Vec::new();
     };
-    socket.set_read_timeout(Some(READ_WAIT)).expect("the read bound stands");
-    socket
-        .set_write_timeout(Some(READ_WAIT))
-        .expect("the write bound stands");
+    socket.set_write_timeout(Some(bound)).expect("the write bound stands");
     socket.write_all(req).expect("the request is written");
     let mut data: Vec<u8> = Vec::new();
     let mut buf = [0_u8; 8192];
     loop {
+        let bound = left();
+        if bound.is_zero() {
+            break;
+        }
+        socket.set_read_timeout(Some(bound)).expect("the read bound stands");
         match socket.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => data.extend_from_slice(&buf[..n]),
@@ -382,7 +398,7 @@ fn wait_health(boot: &mut Boot, within: Duration) {
             "flowtilla exited with {exited:?} before /health was 200: {}",
             boot.tails()
         );
-        let status = status_of(&answer(boot.port, &get_request("/health")));
+        let status = status_of(&answer(boot.port, &get_request("/health"), deadline));
         if status == Some(200) {
             return;
         }
@@ -409,7 +425,7 @@ fn wait_loaded(boot: &mut Boot, within: Duration) {
             "flowtilla exited with {exited:?} before the model loaded: {}",
             boot.tails()
         );
-        let body = answer(boot.port, &get_request("/metrics"));
+        let body = answer(boot.port, &get_request("/metrics"), deadline);
         if payload_of(&body)
             .windows(b"\"loaded\"".len())
             .any(|w| w == b"\"loaded\"")
@@ -565,8 +581,10 @@ fn run_driver(cmd: &mut Command, dir: &Path, within: Duration) -> (ExitStatus, S
 }
 
 /// The host-independent part of the `cards` map: the sorted residents of
-/// every card. The card numbers and their count are the host's (the gate runs
-/// on any machine), so the pin and the comparison use this projection.
+/// every card, a model on two cards listed twice (review LOW: one copy per
+/// card, so a model spread over two cards never collapses to one). The card
+/// numbers and their count are the host's (the gate runs on any machine), so
+/// the pin and the comparison use this projection.
 fn residents_of(cards: &Value) -> Value {
     let mut names: Vec<String> = cards
         .as_object()
@@ -578,7 +596,6 @@ fn residents_of(cards: &Value) -> Value {
         .map(str::to_string)
         .collect();
     names.sort();
-    names.dedup();
     Value::from(names)
 }
 
@@ -591,6 +608,31 @@ const CHECKED: [(&str, &str); 5] = [
     ("cards", "cards"),
     ("counters", "counters"),
 ];
+
+/// The golden's `known_gaps` entries by field (review LOW): an entry without
+/// a string `field` fails, and so does a field named twice (never last-wins).
+fn gap_map(entries: &[Value]) -> (BTreeMap<&str, &Value>, Vec<String>) {
+    let mut gaps = BTreeMap::new();
+    let mut failures = Vec::new();
+    for (index, gap) in entries.iter().enumerate() {
+        match gap.get("field").and_then(Value::as_str) {
+            Some(field) => {
+                if gaps.insert(field, gap).is_some() {
+                    failures.push(format!("known_gaps names {field} more than once"));
+                }
+            }
+            None => failures.push(format!("known_gaps entry {index} has no string field: {gap}")),
+        }
+    }
+    (gaps, failures)
+}
+
+/// The stop's share of what is `left` of the budget (ds-tg1c-r6 MEDIUM):
+/// [`STOP_WAIT`] at most, and never past the deadline less the tree check's
+/// [`SOCAT_GRACE`] and the drop's `REAP_WAIT`.
+fn stop_share(left: Duration) -> Duration {
+    STOP_WAIT.min(left.saturating_sub(SOCAT_GRACE + REAP_WAIT))
+}
 
 /// The golden's `known_gaps` against the checks (ds-tg1c-r5 M1): every gap
 /// must name a path the gate checks - a wrongly keyed gap would be ignored - and
@@ -613,11 +655,13 @@ fn gap_rule_failures(gaps: &BTreeMap<&str, &Value>, fields: &Value) -> Vec<Strin
     failures
 }
 
-/// A checked value as the gate compares it: `cards` on either side as the
-/// sorted residents of all cards (the card numbers are the host's), every
-/// other field as it is; a `null` stays `null` (an unpinned golden).
+/// A checked value as the gate compares it: a `cards` card map, on either
+/// side, as the sorted residents of all cards (the card numbers are the
+/// host's); a `cards` value that is already that list (a projected golden) is
+/// kept as it is (review LOW: never projected twice), and every other field
+/// as it is; a `null` stays `null` (an unpinned golden).
 fn compared(path: &str, value: &Value) -> Value {
-    if path == "cards" && !value.is_null() {
+    if path == "cards" && value.is_object() {
         residents_of(value)
     } else {
         value.clone()
@@ -648,7 +692,9 @@ fn check(
     want: Option<&Value>,
     err: Option<&str>,
 ) {
-    if let Some(msg) = err {
+    // The driver's error shape is a failure whether the caller found it on the
+    // field or it stands at the path itself (review LOW).
+    if let Some(msg) = err.or_else(|| got.and_then(error_of)) {
         failures.push(format!("driver error at {path}: {msg}"));
         return;
     }
@@ -754,15 +800,13 @@ fn tool_gate() {
         .get("fields")
         .filter(|fields| fields.is_object())
         .expect("the golden holds a fields object");
-    let gaps: BTreeMap<&str, &Value> = golden
+    let entries = golden
         .get("known_gaps")
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|gap| gap.get("field").and_then(Value::as_str).map(|f| (f, gap)))
-        .collect();
+        .map_or(&[][..], Vec::as_slice);
+    let (gaps, mut failures) = gap_map(entries);
     assert!(!gaps.is_empty(), "the golden's known_gaps is empty or malformed");
-    let mut failures = gap_rule_failures(&gaps, fields);
+    failures.extend(gap_rule_failures(&gaps, fields));
 
     for (path, field) in CHECKED {
         // `cards` is compared as its host-independent projection, on both sides.
@@ -778,12 +822,24 @@ fn tool_gate() {
         );
     }
 
+    // The comparison's failures are printed now, so a failing stop below can
+    // never hide them (review LOW); they are asserted after the clean end.
+    if !failures.is_empty() {
+        eprintln!(
+            "the tool gate's comparison failures (asserted after the stop):\n{}",
+            failures.join("\n")
+        );
+    }
+
     // The end: our own SIGTERM to the child we own and the clean exit; then no
     // live process may be left in this test's own tree WHILE THE FAKE STILL
     // SERVES (ds-tg1c-r4 MEDIUM: checked after the fake closed, a socat the
     // server leaked could exit only because its upstream hung up); then the
     // fake ends.
-    let status = stop_and_wait(&mut boot, STOP_WAIT);
+    let status = stop_and_wait(
+        &mut boot,
+        stop_share(deadline.saturating_duration_since(Instant::now())),
+    );
     assert!(
         status.success(),
         "flowtilla ended by our SIGTERM with {status}, not success: {}",
@@ -883,13 +939,7 @@ fn check_applies_the_known_gaps_rules() {
         "a driver error inside a gap fails, even one equal to the pin"
     );
     assert_eq!(
-        run(
-            "e",
-            Some(&json!({"error": "E: x"})),
-            Some(&Value::Null),
-            error_of(&json!({"error": "E: x"}))
-        )
-        .len(),
+        run("e", Some(&json!({"error": "E: x"})), Some(&Value::Null), None).len(),
         1,
         "an error-shaped value equal to the pin is a driver error, and fails"
     );
@@ -992,5 +1042,85 @@ fn the_skip_path_prints_its_line() {
         out.status.success() && stdout.contains(SKIP_LINE),
         "the skipped gate must pass and print {SKIP_LINE:?}: {}\n{stdout}",
         out.status
+    );
+}
+
+/// ds-tg1c-r6 HIGH: a server trickling one byte a second never lets one read
+/// reach READ_WAIT; `answer` must still return by its own deadline.
+#[test]
+fn answer_returns_by_its_deadline_from_a_trickling_server() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free local port");
+    let port = listener.local_addr().expect("the bound address").port();
+    std::thread::spawn(move || {
+        if let Ok((mut peer, _)) = listener.accept() {
+            for _ in 0..120 {
+                if peer.write_all(b"x").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let data = answer(port, &get_request("/"), Instant::now() + Duration::from_secs(3));
+        let _ = done_tx.send(data.len());
+    });
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "answer() did not return within 10 s of its 3 s deadline from a trickling server"
+    );
+}
+
+/// ds-tg1c-r6 MEDIUM: the stop takes STOP_WAIT at most, and never more than
+/// what is left of the budget less the tree check's and the drop's reserve.
+#[test]
+fn the_stop_draws_on_what_is_left_of_the_budget() {
+    assert_eq!(
+        stop_share(Duration::from_secs(100)),
+        STOP_WAIT,
+        "a full budget gives the whole STOP_WAIT"
+    );
+    let reserve = SOCAT_GRACE + REAP_WAIT;
+    assert_eq!(
+        stop_share(reserve + Duration::from_secs(5)),
+        Duration::from_secs(5),
+        "the stop takes only what is left above the reserve"
+    );
+    assert_eq!(
+        stop_share(reserve),
+        Duration::ZERO,
+        "nothing left above the reserve: no stop wait"
+    );
+}
+
+/// Review LOWs: a gap field named twice and an entry without a string
+/// `field` both fail.
+#[test]
+fn duplicate_and_malformed_gap_entries_fail() {
+    let entries = vec![
+        json!({"field": "a", "closes": "X", "flowtilla": null}),
+        json!({"field": "a", "closes": "Y", "flowtilla": 1}),
+        json!({"closes": "Z", "flowtilla": null}),
+    ];
+    let (gaps, failures) = gap_map(&entries);
+    assert_eq!(gaps.len(), 1, "one field named");
+    assert_eq!(
+        failures.len(),
+        2,
+        "the duplicate and the entry without a field fail: {failures:?}"
+    );
+}
+
+/// Review LOWs: a model on two cards stays listed twice, and an already
+/// projected golden list is not projected again.
+#[test]
+fn the_cards_projection_keeps_each_card_and_a_list_stays_as_it_is() {
+    let two_cards = json!({"0": {"residents": ["m"]}, "1": {"residents": ["m"]}});
+    assert_eq!(residents_of(&two_cards), json!(["m", "m"]), "one copy per card");
+    assert_eq!(
+        compared("cards", &json!(["m", "m"])),
+        json!(["m", "m"]),
+        "a list is kept as it is"
     );
 }
