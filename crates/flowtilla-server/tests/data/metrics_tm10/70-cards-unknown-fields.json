@@ -159,7 +159,7 @@
      "gen": 1,
      "info": {
       "ram_experts_mib": 2048,
-      "cards": "0:1:0.0/8/-/2048/-;garbage/1"
+      "cards": "0:1:0.0/8/-/2048/-;garbage/1;0:1:0.0/x/1.0/1/1"
      },
      "prefill_tok_s_mean": 1500.25,
      "conversation": {},

@@ -1,6 +1,6 @@
 {
  "name": "78-console-prom-totals",
- "note": "console_prom_totals is the value the stub engine's console answers to prom_totals; the merge into the snapshot is the real Service.prom_snapshot (service.py 1257-1259)",
+ "note": "console_prom_totals is the value the stub engine's console answers to prom_totals; the merge into the snapshot is the real Service.prom_snapshot (service.py 1257-1259). The stub console's expert_map and gaps answer None: the engine-console figures experts_map and gaps and their Prometheus families are a TM10 non-goal until an adapter reports them (docs/plan.md 505-508)",
  "input": {
   "now": 1765411200.0,
   "services": [

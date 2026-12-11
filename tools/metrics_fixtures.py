@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 79 case files plus `accept.json` into
+tool writes 85 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 79 cases (NN in this order; each changes only what it is about from `base()`):
+The 85 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -415,6 +415,16 @@ The 79 cases (NN in this order; each changes only what it is about from `base()`
   80 render-int-truncation
                            the renderer int()s float spill and conversation values (a
                            truncation); injected float shapes
+  81 pool-lead-idle-over-asleep
+                           idle leads asleep in the pool's state order
+  82 pool-lead-asleep-over-unloaded
+                           asleep leads unloaded in the pool's state order
+  83 ram-no-page-cache no ram_cached gives no RAM split; empty cpu_cores give no cpu_ccd;
+                           spill_experts True is printed as 1; injected shapes
+  84 gpu-no-mem-used   a card with no mem_used has no VRAM split; float conversation
+                           totals are int()ed; injected floats
+  85 l3-odd-forms      parse_l3 takes "7-" as core 7 and drops the empty range "7-3"
+  86 ram-parts-tie     equal experts: the RAM breakdown keeps the first entry (`>`)
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -1844,7 +1854,7 @@ def case_70():
     # (console.py 366-368); a malformed second part is skipped
     inp = copy.deepcopy(base())
     inp["services"][0]["engine"]["info"] = {"ram_experts_mib": 2048,
-                                            "cards": "0:1:0.0/8/-/2048/-;garbage/1"}
+                                            "cards": "0:1:0.0/8/-/2048/-;garbage/1;0:1:0.0/x/1.0/1/1"}
     return inp
 
 
@@ -1856,7 +1866,7 @@ def case_71():
     inp["services"][0]["engine"]["info"] = {
         "ram_experts_mib": 2048,
         "cards": "0:1:0.0/8/12.5/2048/4096",
-        "peer_slots": "0:1:0.0/1/2/3/4/5/6/7/8/9/-1",
+        "peer_slots": "0:1:0.0/1/2/3/4/5/6/7/8/9/-1;0:1:0.0/9/9/x/9/9/9/9/9/9/9",
     }
     return inp
 
@@ -1893,7 +1903,7 @@ def case_75():
     # and GPU 1 gets 4
     inp = case_18()
     s = inp["services"][0]
-    s["engine"]["info"]["cards"] = "0:c1:0.0/8/12.5/2048/4096;0:2:0.0/4/12.0/1024/2048"
+    s["engine"]["info"]["cards"] = "0:2:0.0/4/12.0/1024/2048;0:c1:0.0/8/12.5/2048/4096"
     s["telemetry"]["static"]["gpus"] = [
         {"index": 1, "name": "Test GPU B", "bus": "0000:02:00.0"},
         {"index": 0, "name": "Test GPU A", "bus": "00000000:C1:00.0"},
@@ -1962,6 +1972,64 @@ def case_80():
     e["info"] = {"ram_experts_mib": 2048, "spill_experts": 12, "spill_total": 512,
                  "spill_bytes": 3221225472.75}
     e["conversation"] = {"parked": 2.7, "bytes": 1024.9, "evictions": 1.5, "refused": 0.99}
+    return inp
+
+
+def case_81():
+    # the tail of the pool's lead order (router.py 803): idle before asleep; the pooled
+    # service is idle, r1 is asleep, so live.state is the service's "idle"
+    return _pool_states({"status": _IDLE}, [{"status": _IDLE, "asleep": True}])
+
+
+def case_82():
+    # asleep before unloaded (router.py 803): the pooled service is unloaded, r1 is asleep,
+    # so live.state is r1's "asleep"
+    return _pool_states({"status": _IDLE, "loaded": False}, [{"status": _IDLE, "asleep": True}])
+
+
+def case_83():
+    # host RAM is split only when the sampler reports the page cache too (console.py
+    # 380-381): ram_cached None (the sampler's fallback without psutil) gives ram_parts None
+    # and no basalt_ram_part_bytes lines. Two cheap edges ride along: empty cpu_cores give no
+    # cpu_ccd although cpu_l3 has two groups (console.py 375, `if cores`), and a spill_experts
+    # of True is an int above 0 to spill_of (service.py 2673), printed as 1; both injected.
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["engine"]["info"] = {"ram_experts_mib": 2048, "cpu_l3": "0-3;4-7", "spill_experts": True,
+                           "spill_total": 512, "spill_bytes": 1024}
+    now = s["telemetry"]["now"]
+    now["ram_cached"] = None
+    now["cpu_cores"] = []
+    return inp
+
+
+def case_84():
+    # a card whose memory query failed (mem_used None) has no VRAM split (console.py 365-366,
+    # `isinstance(used, int)`); the conversation totals' float figures are int()ed by the
+    # renderer (prometheus.py 276-284), 2.9 restores print as 2 and 1024.7 tokens as 1024
+    # (injected floats)
+    inp = case_18()
+    s = inp["services"][0]
+    s["telemetry"]["now"]["gpus"][0]["mem_used"] = None
+    s["engine"]["conversation_totals"] = {"restores": 2.9, "restored_tokens": 1024.7,
+                                          "restored_ms": 50.0}
+    return inp
+
+
+def case_85():
+    # parse_l3's odd forms (console.py 332-338): "7-" is the single core 7 (an empty upper
+    # bound counts as none), and "7-3" is an empty range, so its group is dropped. The groups
+    # are [0-3] and [4, 5, 7], so cpu_ccd is [11.5, 21.3].
+    return _l3_case("0-3;7-3;4-5,7-")
+
+
+def case_86():
+    # the RAM breakdown's `>` keeps the FIRST of entries with equal experts (prometheus.py
+    # 349): model-a and model-b both hold 2048 MiB of experts in RAM but report different page
+    # caches, so the printed page_cache is model-a's 2000000000, not model-b's
+    inp = copy.deepcopy(base())
+    _second_service(inp, "model-b", 1)
+    inp["services"][1]["telemetry"]["now"]["ram_cached"] = 3000000000
     return inp
 
 
@@ -2157,6 +2225,16 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
                 "80": ("spilled", "conversation", "parking")}[nn]
         return "; ".join(ln for ln in exp["prometheus"]["all"].splitlines()
                          if not ln.startswith("#") and any(k in ln for k in keys))
+    if nn in ("81", "82", "83", "84", "85"):
+        live, hw = m["live"], m["hardware"]
+        return {"81": lambda: f"state={live['state']}",
+                "82": lambda: f"state={live['state']}",
+                "83": lambda: f"ram_parts={hw['ram_parts']}, cpu_ccd={hw['cpu_ccd']}, spill={m['engine']['spill']}",
+                "84": lambda: f"vram_parts={hw['gpus'][0]['vram_parts']}",
+                "85": lambda: f"cpu_ccd={hw['cpu_ccd']}"}[nn]()
+    if nn == "86":
+        return "; ".join(ln for ln in exp["prometheus"]["all"].splitlines()
+                         if ln.startswith("basalt_ram_part_bytes"))
     return ""
 
 
@@ -2309,6 +2387,12 @@ CASES = [
     ("78", "console-prom-totals", case_78),
     ("79", "gpu-name-fallback", case_79),
     ("80", "render-int-truncation", case_80),
+    ("81", "pool-lead-idle-over-asleep", case_81),
+    ("82", "pool-lead-asleep-over-unloaded", case_82),
+    ("83", "ram-no-page-cache", case_83),
+    ("84", "gpu-no-mem-used", case_84),
+    ("85", "l3-odd-forms", case_85),
+    ("86", "ram-parts-tie", case_86),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -2370,14 +2454,21 @@ NOTES = {
            "snapshot (in Python it comes from the engine console); the case pins the renderer "
            "skipping a missing tier and spill_of with no spill_bytes"),
     "78": ("console_prom_totals is the value the stub engine's console answers to prom_totals; "
-           "the merge into the snapshot is the real Service.prom_snapshot (service.py 1257-1259)"),
+           "the merge into the snapshot is the real Service.prom_snapshot (service.py 1257-1259). "
+           "The stub console's expert_map and gaps answer None: the engine-console figures "
+           "experts_map and gaps and their Prometheus families are a TM10 non-goal until an "
+           "adapter reports them (docs/plan.md 505-508)"),
     "80": ("the float spill_bytes and conversation values are injected shapes (the engine reports "
            "integers); the case pins the renderer's int() truncation"),
+    "83": ("ram_cached None, empty cpu_cores and a spill_experts of True are injected shapes; the "
+           "case pins the RAM split's page-cache gate, the `if cores` gate and spill_of's int test"),
+    "84": ("mem_used None (NVML's memory query failed) and the float conversation totals are "
+           "injected shapes; the case pins the VRAM split's isinstance gate and int() truncation"),
 }
 
 
 def build_files():
-    """Every output file as text: the 79 case files plus accept.json, in order."""
+    """Every output file as text: the 85 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
