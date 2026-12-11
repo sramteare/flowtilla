@@ -182,9 +182,11 @@ fn named(pids: &[u32]) -> String {
     names.join(", ")
 }
 
-/// Reap every child of ours that has ended (`waitpid(-1, WNOHANG)`, rustix's
-/// `wait`: its `waitpid(None)` is pid 0, our own process group only, and an
-/// engine that leads its own group would stay a zombie). Answers `true` only
+/// Reap every child of ours that has ended through rustix's `wait`, which is
+/// `waitpid(-1, WNOHANG)`: ANY child of ours. Not rustix's `waitpid(None, ..)`:
+/// that is `waitpid(0, ..)`, the children in OUR process group only, and an
+/// engine that calls `setsid` leads a group of its own, so it would stay an
+/// unreaped zombie and the tree would never read empty. Answers `true` only
 /// when the kernel says we have no child at all (`ECHILD`): the authority on
 /// an empty tree. Any live descendant has an ancestor that is our child -
 /// alive, a zombie, or itself, reparented to us as the subreaper - so a
