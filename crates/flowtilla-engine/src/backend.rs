@@ -371,15 +371,16 @@ pub struct Metrics {
     /// request's ending adds `prompt_tokens_seen(len(ids), last) - last.reused`, the
     /// server's own `read = prompt - reused` quantity (`basalt @ 0db0a4faa
     /// serve/service.py` 1280 - the prefill-rate record's figure, not the exposed
-    /// total). **`rust_differs`**: Python's exposed prompt counter is
-    /// `totals["prompt"]`, which INCLUDES the cache hits - the `finally` adds
-    /// `prompt += prompt_tokens_seen(len(ids), last)` (`serve/service.py`
-    /// 2304-2305) and `/metrics` exposes it as `basalt_prompt_tokens_total` beside
-    /// `basalt_prefix_cache_hit_tokens_total = totals["reused"]` (`serve/prometheus.py`
-    /// 189-195). So for a script with `reused > 0` this counter is Python's minus the
-    /// hits; the `ending_done_clamp` golden records both figures (Python's `prompt` 6,
-    /// the read 4).
+    /// total). Python's exposed `basalt_prompt_tokens_total` includes the cache hits: it
+    /// is this plus [`Self::prefix_cache_hit_tokens_total`].
     pub prompt_tokens_total: u64,
+    /// The prompt tokens served from the engine's prefix cache since it came up, when
+    /// the engine reports them. Python's `basalt_prompt_tokens_total` =
+    /// `prompt_tokens_total` + this (`basalt @ 0db0a4faa serve/service.py` 2304-2305,
+    /// 2650-2655; `serve/prometheus.py` 189-195 exports this as
+    /// `basalt_prefix_cache_hit_tokens_total`). `None` for an engine that reports no
+    /// cache hits.
+    pub prefix_cache_hit_tokens_total: Option<u64>,
     /// The reply tokens generated since the engine came up.
     pub generated_tokens_total: u64,
     /// The requests running inside it.
