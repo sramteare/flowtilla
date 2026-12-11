@@ -275,7 +275,28 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
         // (`serve/handler.py` 921-922) and stands out of the answer.
         let slots = match answer {
             SlotsRead::NoEngine => continue,
-            SlotsRead::Rows(rows) => pad_short_table(rows, count),
+            // Python: `_engine_slots` (basalt @ 0db0a4faa `serve/service.py`
+            // 1089-1093) takes the engine's own slot table ONLY when its
+            // length equals `total = max(1, engine.batch)`; any other length -
+            // empty, short or long - is `None`, and `slot_table` (1095-1125)
+            // then builds every row from the router's own live requests
+            // (`slot_stats`, 1078-1087): the same fallback a failed read gets,
+            // without the warn, the engine having answered (ds-tg1b1-r2
+            // MEDIUM). An exact table stands in its order, renumbered so row N
+            // is the engine's slot N.
+            SlotsRead::Rows(rows) => {
+                if rows.len() == count {
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(position, mut row)| {
+                            row.id = u32::try_from(position).unwrap_or(u32::MAX);
+                            row
+                        })
+                        .collect()
+                } else {
+                    fallback_rows(count, target.in_flight)
+                }
+            }
             SlotsRead::Failed => {
                 tracing::warn!(replica = ?target.replica, "the engine's slots read failed");
                 fallback_rows(count, target.in_flight)
@@ -735,10 +756,14 @@ enum SlotsRead {
 /// concurrently, so one hung engine cannot stall the read) and answered as
 /// review M2 says:
 ///
-/// - [`SlotsRead::Rows`]: the engine's own rows stand; a table shorter than
-///   `max(1, facts.batch)` is padded with idle rows up to that count, ids
-///   continuing after the engine's highest (`serve/service.py` 1080, 1086,
-///   1144: Python always answers `max(1, batch)` rows).
+/// - [`SlotsRead::Rows`]: the engine's own table stands ONLY when its length
+///   equals `max(1, facts.batch)` - Python's `_engine_slots` (basalt @
+///   0db0a4faa `serve/service.py` 1089-1093) - and then its rows stand in
+///   their order, renumbered 0..count (row N is the engine's slot N). Any
+///   other length - empty, short or long - is `None`, and the read answers
+///   [`fallback_rows`]' rows from the router's own live requests (1095-1125),
+///   as a failed read does and without the warn: the engine answered
+///   (ds-tg1b1-r2 MEDIUM).
 /// - [`SlotsRead::Failed`], [`SlotsRead::Unsupported`] or
 ///   [`SlotsRead::TimedOut`]: the replica is loaded - it is in the core's
 ///   snapshot - so it answers `max(1, facts.batch)` rows (1 when there are no
@@ -777,34 +802,18 @@ async fn engine_slots(shared: &Shared, replica: ReplicaId) -> SlotsRead {
     }
 }
 
-/// The engine's own rows, padded with idle rows up to `count` (Python's
-/// `total = max(1, engine.batch)`, basalt @ 0db0a4faa `serve/service.py`
-/// 1080, 1086, 1144: Python always answers `max(1, batch)` rows), the pad's
-/// ids continuing after the engine's highest id (ds-tg1b1 MEDIUM).
-fn pad_short_table(rows: Vec<SlotRow>, count: usize) -> Vec<SlotRow> {
-    if rows.len() >= count {
-        return rows;
-    }
-    let mut rows = rows;
-    let mut id = rows.iter().map(|row| row.id).max().map_or(0, |id| id.saturating_add(1));
-    while rows.len() < count {
-        rows.push(SlotRow {
-            id,
-            busy: false,
-            n_ctx: 0,
-            n_past: 0,
-        });
-        id = id.saturating_add(1);
-    }
-    rows
-}
-
 /// The rows of a loaded replica whose engine did not answer the read (a
-/// failed, refused or timed-out read): `count = max(1, facts.batch)` rows,
-/// ids 0..count, and the first `min(in_flight, count)` of them busy, the rest
+/// failed, refused or timed-out read) - or answered a table of any length but
+/// `count` (ds-tg1b1-r2 MEDIUM): `count = max(1, facts.batch)` rows, ids
+/// 0..count, and the first `min(in_flight, count)` of them busy, the rest
 /// idle - Python's `slot_table` gives the oldest running requests the first
 /// rows when the engine has no slot view (basalt @ 0db0a4faa
 /// `serve/service.py` 1078-1087 `slot_stats`, 1095-1125 `slot_table`).
+///
+/// The busy count is capped at `count`: a replica with more requests in
+/// flight than its batch answers every row busy, and never more rows - the
+/// row count is Python's `total = max(1, engine.batch)`, fixed by the
+/// engine's facts and not by the load.
 ///
 /// A busy row's state is `"prefill"`: an APPROXIMATION until TG1b-2 brings the
 /// per-slot live figures (decoding/preempted) - the engine's [`SlotRow`]

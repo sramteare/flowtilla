@@ -380,9 +380,13 @@ async fn slots_n_ctx_is_the_wired_engine_facts_context() {
     );
 }
 
-/// TG1b-1 round 2 (a): the engine's own rows stand - the ids kept as the
-/// engine gave them, the busy one `is_processing` true with state `"prefill"`
-/// and `ctx_used` its `n_past`, the idle ones idle with `ctx_used` 0.
+/// TG1b-1 round 2 (a), round 3 renumbered: the engine's own rows stand when
+/// its table is the EXACT length of `max(1, facts.batch)` - wired here at 3,
+/// the table's own length, since round 3 an off-length table is answered by
+/// the fallback (ds-tg1b1-r2 MEDIUM) - in their order, renumbered 0..n (row N
+/// is the engine's slot N; the engine gave 0, 1, 2 here). The busy one is
+/// `is_processing` true with state `"prefill"` and `ctx_used` its `n_past`,
+/// the idle ones idle with `ctx_used` 0.
 #[tokio::test]
 async fn slots_answers_the_engine_s_own_rows() {
     let backend = FakeBackend::builder("A")
@@ -407,9 +411,16 @@ async fn slots_answers_the_engine_s_own_rows() {
             },
         ]))
         .build();
-    let server = TestServer::start(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>])
-        .await
-        .expect("server");
+    let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = Arc::new(|_| {
+            Some(Facts {
+                batch: 3,
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
     let (status, rows) = server.get_json("/slots").await;
     assert_eq!(status, 200, "{rows}");
     let rows = rows.as_array().expect("a list");
@@ -418,7 +429,7 @@ async fn slots_answers_the_engine_s_own_rows() {
     assert_eq!(
         ids,
         vec![json!(0), json!(1), json!(2)],
-        "the ids are the engine's: {rows:?}"
+        "row N is the engine's slot N: {rows:?}"
     );
     assert_eq!(rows[1]["is_processing"], json!(true), "the busy slot: {rows:?}");
     assert_eq!(rows[1]["state"], json!("prefill"), "the busy slot: {rows:?}");
@@ -504,18 +515,25 @@ async fn a_hung_engine_does_not_stall_slots() {
     let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
 }
 
-/// TG1b-1 round 2 (e): a short table is padded with idle rows up to
-/// `max(1, facts.batch)`, the pad's ids continuing after the engine's highest
-/// (ds-tg1b1 MEDIUM; basalt @ 0db0a4faa `serve/service.py` 1080, 1086, 1144:
-/// Python always answers `max(1, batch)` rows).
+/// TG1b-1 round 3, round 2's (e) reworked: round 2 padded a short table with
+/// idle rows and kept the engine's own rows; Python does not. `_engine_slots`
+/// (basalt @ 0db0a4faa `serve/service.py` 1089-1093) takes the engine's own
+/// slot table ONLY when its length equals `total = max(1, engine.batch)`, and
+/// any other length - empty, short or long - is `None`: `slot_table`
+/// (1095-1125) then builds every row from the router's own live requests
+/// (`slot_stats`, 1078-1087) - the fallback a failed read gets, no warn, the
+/// engine having answered (ds-tg1b1-r2 MEDIUM). So the one-row table under a
+/// batch of 4 with nothing in flight answers the FALLBACK: 4 idle rows, ids
+/// 0..3 - the engine's own row (busy here, so round 2's pad would have kept
+/// it busy) stands out.
 #[tokio::test]
-async fn a_short_table_is_padded_to_max_one_batch() {
+async fn a_short_table_is_answered_by_the_fallback_rows() {
     let backend = FakeBackend::builder("A")
         .slots_answer(FakeSlots::Rows(vec![SlotRow {
             id: 0,
-            busy: false,
+            busy: true,
             n_ctx: 4096,
-            n_past: 0,
+            n_past: 42,
         }]))
         .build();
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
@@ -531,11 +549,12 @@ async fn a_short_table_is_padded_to_max_one_batch() {
     let (status, rows) = server.get_json("/slots").await;
     assert_eq!(status, 200, "{rows}");
     let rows = rows.as_array().expect("a list");
-    assert_eq!(rows.len(), 4, "max(1, batch) rows: {rows:?}");
+    assert_eq!(rows.len(), 4, "max(1, batch) rows, the fallback's: {rows:?}");
     for (index, row) in rows.iter().enumerate() {
         assert_eq!(row["id"], json!(index), "the ids run 0..n: {rows:?}");
-        assert_eq!(row["is_processing"], json!(false), "the engine said idle: {rows:?}");
-        assert_eq!(row["state"], json!("idle"), "the engine said idle: {rows:?}");
+        assert_eq!(row["is_processing"], json!(false), "nothing is in flight: {rows:?}");
+        assert_eq!(row["state"], json!("idle"), "nothing is in flight: {rows:?}");
+        assert_eq!(row["ctx_used"], json!(0), "nothing is in flight: {rows:?}");
     }
 }
 
@@ -585,6 +604,317 @@ async fn a_configured_model_with_no_engine_stands_out_of_the_answer() {
     let rows = rows.as_array().expect("a list");
     assert_eq!(rows.len(), 1, "only the model with an engine answers: {rows:?}");
     assert_eq!(rows[0]["resident"], json!("A"), "{rows:?}");
+}
+
+/// TG1b-1 round 3 (f): a table one row short - the engine answers 2 rows
+/// under a batch of 3 - is not Python's `total`, so it is not the engine's
+/// table that answers: `_engine_slots` (basalt @ 0db0a4faa `serve/service.py`
+/// 1089-1093) takes the engine's own slot table ONLY when its length equals
+/// `total`, and `slot_table` (1095-1125) then builds every row from the
+/// router's own live requests (`slot_stats`, 1078-1087) - the fallback a
+/// failed read gets, no warn, the engine having answered (ds-tg1b1-r2
+/// MEDIUM). 3 rows, ids 0, 1, 2, the one request held in flight row 0 busy;
+/// round 2's pad kept the engine's two idle rows instead.
+#[tokio::test]
+async fn a_two_row_table_under_a_batch_of_three_answers_the_fallback_rows() {
+    let gate = Gate::new();
+    let backend = Arc::new(
+        FakeBackend::builder("A")
+            .gate_generate(Arc::clone(&gate))
+            .slots_answer(FakeSlots::Rows(vec![
+                SlotRow {
+                    id: 0,
+                    busy: false,
+                    n_ctx: 4096,
+                    n_past: 0,
+                },
+                SlotRow {
+                    id: 1,
+                    busy: false,
+                    n_ctx: 4096,
+                    n_past: 0,
+                },
+            ]))
+            .build(),
+    );
+    let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = Arc::new(|_| {
+            Some(Facts {
+                batch: 3,
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
+    server.raise().await.expect("the engines start");
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]}),
+            )
+            .await
+    });
+    let mut reached = false;
+    for _ in 0..300 {
+        if backend.generating() == 1 {
+            reached = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(reached, "the request never reached the engine");
+    let (status, rows) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert_eq!(rows.len(), 3, "max(1, batch) rows, the fallback's: {rows:?}");
+    let ids: Vec<Value> = rows.iter().map(|row| row["id"].clone()).collect();
+    assert_eq!(ids, vec![json!(0), json!(1), json!(2)], "the ids run 0..n: {rows:?}");
+    assert_eq!(rows[0]["is_processing"], json!(true), "the in-flight row: {rows:?}");
+    assert_eq!(rows[0]["state"], json!("prefill"), "the in-flight row: {rows:?}");
+    for index in [1_usize, 2] {
+        assert_eq!(rows[index]["is_processing"], json!(false), "the idle row: {rows:?}");
+        assert_eq!(rows[index]["state"], json!("idle"), "the idle row: {rows:?}");
+        assert_eq!(rows[index]["ctx_used"], json!(0), "the idle row: {rows:?}");
+    }
+    gate.release();
+    let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
+}
+
+/// TG1b-1 round 3 (g): an over-long table - the engine answers 4 rows under a
+/// batch of 2 - is not Python's `total` either: `_engine_slots` (basalt @
+/// 0db0a4faa `serve/service.py` 1089-1093) keeps the engine's table only at
+/// its exact length, so the read answers the fallback rows (ds-tg1b1-r2
+/// MEDIUM): 2 rows, ids 0, 1, idle with nothing in flight - round 2's pad
+/// kept all four rows, the busy one among them.
+#[tokio::test]
+async fn an_over_long_table_answers_the_fallback_rows() {
+    let backend = FakeBackend::builder("A")
+        .slots_answer(FakeSlots::Rows(vec![
+            SlotRow {
+                id: 0,
+                busy: false,
+                n_ctx: 4096,
+                n_past: 0,
+            },
+            SlotRow {
+                id: 1,
+                busy: true,
+                n_ctx: 4096,
+                n_past: 10,
+            },
+            SlotRow {
+                id: 2,
+                busy: false,
+                n_ctx: 4096,
+                n_past: 0,
+            },
+            SlotRow {
+                id: 3,
+                busy: false,
+                n_ctx: 4096,
+                n_past: 0,
+            },
+        ]))
+        .build();
+    let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = Arc::new(|_| {
+            Some(Facts {
+                batch: 2,
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
+    let (status, rows) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert_eq!(rows.len(), 2, "max(1, batch) rows, the fallback's: {rows:?}");
+    let ids: Vec<Value> = rows.iter().map(|row| row["id"].clone()).collect();
+    assert_eq!(ids, vec![json!(0), json!(1)], "the ids run 0..n: {rows:?}");
+    for row in rows {
+        assert_eq!(row["is_processing"], json!(false), "nothing is in flight: {rows:?}");
+        assert_eq!(row["state"], json!("idle"), "nothing is in flight: {rows:?}");
+        assert_eq!(row["ctx_used"], json!(0), "nothing is in flight: {rows:?}");
+    }
+}
+
+/// TG1b-1 round 3 (h): an exact table stands - but renumbered. Row N is the
+/// engine's slot N whatever id the engine gave it (basalt @ 0db0a4faa
+/// `serve/service.py` 1089-1093 `_engine_slots`, 1095-1125 `slot_table`): the
+/// engine's ids 7 and 9 answer as 0 and 1, the busy one's `ctx_used` keeping
+/// its `n_past`.
+#[tokio::test]
+async fn an_exact_table_is_renumbered_from_zero() {
+    let backend = FakeBackend::builder("A")
+        .slots_answer(FakeSlots::Rows(vec![
+            SlotRow {
+                id: 7,
+                busy: false,
+                n_ctx: 4096,
+                n_past: 0,
+            },
+            SlotRow {
+                id: 9,
+                busy: true,
+                n_ctx: 4096,
+                n_past: 50,
+            },
+        ]))
+        .build();
+    let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = Arc::new(|_| {
+            Some(Facts {
+                batch: 2,
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
+    let (status, rows) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert_eq!(rows.len(), 2, "the engine's two rows stand: {rows:?}");
+    let ids: Vec<Value> = rows.iter().map(|row| row["id"].clone()).collect();
+    assert_eq!(ids, vec![json!(0), json!(1)], "row N is the engine's slot N: {rows:?}");
+    assert_eq!(rows[0]["is_processing"], json!(false), "the idle slot: {rows:?}");
+    assert_eq!(rows[0]["state"], json!("idle"), "the idle slot: {rows:?}");
+    assert_eq!(rows[1]["is_processing"], json!(true), "the busy slot: {rows:?}");
+    assert_eq!(rows[1]["state"], json!("prefill"), "the busy slot: {rows:?}");
+    assert_eq!(rows[1]["ctx_used"], json!(50), "the busy slot's n_past: {rows:?}");
+}
+
+/// TG1b-1 round 3 (i): in flight above the batch - three requests held while
+/// the batch is 2 and the engine's read is `Unsupported` - the fallback's
+/// busy count is capped at the row count: 2 rows, both busy, never a third
+/// row (the row count is Python's `total = max(1, batch)`, fixed by the
+/// engine's facts, `serve/service.py` 1089-1093).
+#[tokio::test]
+async fn in_flight_above_the_batch_answers_every_row_busy() {
+    let gate = Gate::new();
+    let backend = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = Arc::new(|_| {
+            Some(Facts {
+                batch: 2,
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
+    server.raise().await.expect("the engines start");
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let driver = server.driver();
+        held.push(tokio::spawn(async move {
+            driver
+                .post(
+                    "/v1/chat/completions",
+                    json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]}),
+                )
+                .await
+        }));
+    }
+    let mut reached = false;
+    for _ in 0..300 {
+        if backend.generating() == 3 {
+            reached = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(reached, "the three requests never all reached the engine");
+    let (status, rows) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert_eq!(rows.len(), 2, "max(1, batch) rows, never more: {rows:?}");
+    for row in rows {
+        assert_eq!(row["is_processing"], json!(true), "every row busy: {rows:?}");
+        assert_eq!(row["state"], json!("prefill"), "every row busy: {rows:?}");
+    }
+    gate.release();
+    for held in held {
+        let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
+    }
+}
+
+/// TG1b-1 round 3 (j): a failed engine read still answers - the replica is
+/// loaded, so it stands in the answer with the fallback rows (2 idle rows,
+/// nothing in flight) and the route answers 200 (ds-tg1b1-r2 MEDIUM: the
+/// fallback is the answer of a read that failed too).
+#[tokio::test]
+async fn a_failed_slots_read_answers_the_fallback_rows() {
+    let backend = FakeBackend::builder("A")
+        .slots_answer(FakeSlots::Fail("the engine's slots read failed".to_string()))
+        .build();
+    let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = Arc::new(|_| {
+            Some(Facts {
+                batch: 2,
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
+    let (status, rows) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert_eq!(rows.len(), 2, "max(1, batch) rows, the fallback's: {rows:?}");
+    let ids: Vec<Value> = rows.iter().map(|row| row["id"].clone()).collect();
+    assert_eq!(ids, vec![json!(0), json!(1)], "the ids run 0..n: {rows:?}");
+    for row in rows {
+        assert_eq!(row["is_processing"], json!(false), "nothing is in flight: {rows:?}");
+        assert_eq!(row["state"], json!("idle"), "nothing is in flight: {rows:?}");
+    }
+}
+
+/// TG1b-1 round 3 (k): the two replicas' engine reads run CONCURRENTLY
+/// (review M1): a two-replica pool whose two engines both hang answers
+/// `GET /slots` within 1.5 * `SLOTS_READ_WAIT` - two serial reads would take
+/// twice the bound, the concurrent pair one.
+#[tokio::test]
+async fn two_hung_replicas_answer_together() {
+    // `SLOTS_READ_WAIT` of `routes/status.rs`, a private const: mirrored here
+    // so the elapsed assert stays honest (as in round 2's (b)).
+    const SLOTS_READ_WAIT: Duration = Duration::from_secs(2);
+    let backends: Vec<Arc<dyn ReplicaBackend>> = vec![
+        Arc::new(FakeBackend::builder("A").slots_answer(FakeSlots::Hang).build()),
+        Arc::new(FakeBackend::builder("A").slots_answer(FakeSlots::Hang).build()),
+    ];
+    let server = TestServer::start_pool_with("A", backends, |cfg| {
+        cfg.engine_facts = Arc::new(|_| {
+            Some(Facts {
+                batch: 2,
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
+    // The test's own bound: a stalled read fails here, never past nextest's.
+    let started = Instant::now();
+    let Ok((status, rows)) = tokio::time::timeout(Duration::from_secs(8), server.get_json("/slots")).await else {
+        panic!("GET /slots did not answer within 8 s: two hung replicas stalled it");
+    };
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs_f64(1.5 * SLOTS_READ_WAIT.as_secs_f64()),
+        "the read took {elapsed:?}, past 1.5 * SLOTS_READ_WAIT ({} s): {rows}",
+        1.5 * SLOTS_READ_WAIT.as_secs_f64()
+    );
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert_eq!(rows.len(), 4, "both replicas answer their max(1, batch) rows: {rows:?}");
+    for row in rows {
+        assert_eq!(row["is_processing"], json!(false), "nothing is in flight: {rows:?}");
+        assert_eq!(row["state"], json!("idle"), "nothing is in flight: {rows:?}");
+    }
 }
 
 /// Python: the `/v1/load` + `/v1/unload` round trip on the fake engine
