@@ -711,6 +711,7 @@ fn tool_gate() {
         ("info.ctx", "info"),
         ("cards", "cards"),
         ("counters", "counters"),
+        ("slots", "slots"),
     ] {
         // `cards` is compared as its host-independent projection.
         let got_value = at(&got, path).map(|value| {

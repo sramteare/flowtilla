@@ -19,6 +19,7 @@ use axum::extract::Request;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
 use flowtilla_router::api::ReplicaBackend;
+use flowtilla_server::facts::Facts;
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
 
@@ -201,9 +202,10 @@ async fn slots_unknown_model_is_404() {
 /// `gpu_mode`; without a filter, the co-resident server lists every loaded
 /// resident's rows (R5.3).
 ///
-/// The engine's own row fields come from the fake row `TestServer` hands
-/// (Python's fake engine answered `is_processing` from its batch); the port
-/// pins the tags the route adds - `id` and `is_processing` stay the row's.
+/// The rows themselves are the route's one idle row (Python's
+/// `max(1, engine.batch)`, `serve/service.py` 1080): the fake engine's
+/// `slots_op` reports no slot table, so the pad is what the read answers. The
+/// port pins the tags the route adds - `id` stays the row's.
 #[tokio::test]
 async fn slots_model_filter_narrows_to_one_residents_rows() {
     let server = TestServer::start_with(&["A", "B"], vec![fake_backend("A"), fake_backend("B")], |cfg| {
@@ -241,6 +243,140 @@ fn row_fields(rows: &Value, keys: &[&str]) -> Vec<Vec<Value>> {
             .map(|row| keys.iter().map(|key| row[*key].clone()).collect())
             .collect()
     })
+}
+
+/// Python's 23 `/slots` row keys, in the order the Python answers them:
+/// `serve/service.py` 1148-1155 (the row's own keys, then `**cons`) and
+/// `serve/console.py` 191-205 (the three console figures of a slot with no run
+/// of its own). A `card` key is never among them: `llm-stats` 1543 reads one
+/// and Python never sends it.
+const PYTHON_ROW_KEYS: [&str; 23] = [
+    "id",
+    "n_ctx",
+    "is_processing",
+    "state",
+    "api",
+    "model",
+    "tok_s",
+    "generated",
+    "max_tokens",
+    "prompt_tokens",
+    "prefill_done",
+    "reused",
+    "ttft_s",
+    "draft_len",
+    "ctx_used",
+    "drafts_offered",
+    "drafts_accepted",
+    "started",
+    "path",
+    "prompt_ms",
+    "accept_pos",
+    "accept_hist",
+    "hit",
+];
+
+/// The keys of one row of a `/slots` answer, in the order the answer carries
+/// them (the server's `serde_json` keeps the order it wrote).
+fn row_keys(row: &Value) -> Vec<&str> {
+    row.as_object()
+        .map_or_else(Vec::new, |fields| fields.keys().map(String::as_str).collect())
+}
+
+/// Python's 23 keys plus the three tags a `?model=` row carries
+/// (`serve/handler.py` 934-943 `_slot_rows`), in the order the route adds them.
+fn tagged_row_keys() -> Vec<&'static str> {
+    PYTHON_ROW_KEYS
+        .iter()
+        .chain(["resident", "cards", "gpu_mode"].iter())
+        .copied()
+        .collect()
+}
+
+/// Python: `serve/service.py` 1148-1155 and `serve/console.py` 191-205 - the
+/// row's own 23 keys, in their order, for a slot with no request in it - and
+/// `serve/handler.py` 934-943 for the three tags a `?model=` row carries on
+/// top of them. TG1b-1: the route reads the replica's engine and answers these
+/// rows instead of the empty list it answered before.
+#[tokio::test]
+async fn slots_answers_python_s_row_keys_in_the_python_order() {
+    let server = TestServer::start(&["A"], vec![fake_backend("A")])
+        .await
+        .expect("server");
+    let (status, rows) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert!(!rows.is_empty(), "the untagged rows of a loaded model: {rows:?}");
+    for row in rows {
+        assert_eq!(
+            row_keys(row).as_slice(),
+            PYTHON_ROW_KEYS,
+            "the untagged row's keys, in order: {row}"
+        );
+    }
+    let (status, rows) = server.get_json("/slots?model=A").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert!(!rows.is_empty(), "the tagged rows of a loaded model: {rows:?}");
+    let tagged = tagged_row_keys();
+    for row in rows {
+        assert_eq!(
+            row_keys(row).as_slice(),
+            tagged.as_slice(),
+            "the tagged row's keys, in order: {row}"
+        );
+    }
+}
+
+/// Python: `serve/service.py` 1080, 1086 - `total = max(1, engine.batch)`, so
+/// an engine with no slot of its own still gets ONE row, slot 0, idle. TG1b-1's
+/// pad, and the `TestServer`'s fake engine is exactly such an engine here:
+/// `flowtilla_engine::fake::FakeBackend` implements no `Backend::slots`, so
+/// `ReplicaBackend::slots_op` answers `Err(Unsupported)` and the replica's
+/// engine reports no row at all.
+#[tokio::test]
+async fn an_engine_that_reports_no_slot_answers_one_idle_row() {
+    let server = TestServer::start(&["A"], vec![fake_backend("A")])
+        .await
+        .expect("server");
+    let (status, rows) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert_eq!(
+        rows.len(),
+        1,
+        "the one row Python's max(1, batch) owes a non-batch engine: {rows:?}"
+    );
+    assert_eq!(rows[0]["id"], json!(0), "the padded row: {rows:?}");
+    assert_eq!(rows[0]["is_processing"], json!(false), "the padded row: {rows:?}");
+    assert_eq!(rows[0]["state"], json!("idle"), "the padded row: {rows:?}");
+}
+
+/// Python: `serve/service.py` 1148 - the row's `n_ctx` is the engine's
+/// `max_context`, not the slot's own context. TG1b-1 reads it from the wired
+/// engine facts (`Facts.n_ctx`, what `/props` and `/v1/models` read) and falls
+/// back to the slot's own context while no facts are wired (LC5's gap).
+#[tokio::test]
+async fn slots_n_ctx_is_the_wired_engine_facts_context() {
+    let server = TestServer::start_with(&["A"], vec![fake_backend("A")], |cfg| {
+        cfg.engine_facts = Arc::new(|_| {
+            Some(Facts {
+                n_ctx: 8192,
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
+    let (status, rows) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert!(!rows.is_empty(), "the rows: {rows:?}");
+    assert_eq!(
+        rows[0]["n_ctx"],
+        json!(8192),
+        "the row's n_ctx is the engine's, not the slot's: {rows:?}"
+    );
 }
 
 /// Python: the `/v1/load` + `/v1/unload` round trip on the fake engine

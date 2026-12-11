@@ -10,7 +10,8 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
-use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, Reply, RequestRecord, Views, RETRY_AFTER_S};
+use flowtilla_engine::backend::SlotRow;
+use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, Views, RETRY_AFTER_S};
 use serde_json::{json, Map, Value};
 
 use super::body::{await_reply, confused_reply, err_body, json_response, q, refusal_answer, router_error_response};
@@ -186,9 +187,12 @@ pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Respon
 /// the co-resident server lists every loaded resident, the plain one the
 /// shown model's rows untagged (R5.1-R5.4). The `(resident, replica, cards,
 /// mode)` snapshot is the core's (`views::slot_targets`); the per-slot engine
-/// rows are read outside it, per replica (R5.4, task 12d's engine seam).
+/// rows are read outside it, per replica, from that replica's engine
+/// (`RouterHandle::engine` -> `ReplicaBackend::slots_op`, R5.4) and are built
+/// by [`python_row`] - Python's 23 idle keys in Python's order (TG1b-1).
 ///
-/// Python: `serve/handler.py` 879-928.
+/// Python: `serve/handler.py` 879-928, the rows of `serve/service.py`
+/// 1095-1182.
 pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
@@ -251,14 +255,24 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
             .iter()
             .find(|(id, _)| *id == target.resident)
             .map_or_else(|| format!("model-{}", target.resident.0), |(_, name)| name.clone());
-        for row in (shared.cfg.slot_rows)(target.replica) {
-            let mut row = row;
+        // R5.4: the replica's engine rows, read outside the core's snapshot. A
+        // replica with no engine at all is Python's not-alive `[]`
+        // (`serve/handler.py` 921-922) and stands out of the answer.
+        let Some(slots) = engine_slots(&shared, target.replica).await else {
+            continue;
+        };
+        for row in slots {
+            // `serve/service.py` 1148: the row's `n_ctx` is the ENGINE's
+            // `max_context`, which the wired engine facts carry - the source
+            // `/props` and `/v1/models` already read (L23, L173). While LC5 has
+            // wired no facts the row falls back to the SLOT's own context: a
+            // known gap until the facts land, not Python's figure.
+            let n_ctx = (shared.cfg.engine_facts)(target.resident).map_or(u64::from(row.n_ctx), |facts| facts.n_ctx);
+            let mut row = python_row(&row, n_ctx);
             if tagged {
-                if let Value::Object(fields) = &mut row {
-                    tag_row(fields, &resident, &target.cards, target.gpu_mode);
-                }
+                tag_row(&mut row, &resident, &target.cards, target.gpu_mode);
             }
-            rows.push(row);
+            rows.push(Value::Object(row));
         }
     }
     json_response(
@@ -665,6 +679,90 @@ async fn history_rows(shared: &Shared, model: ModelId, route: &str) -> Result<Ve
     }
 }
 
+/// The one idle row an engine with no slot of its own still gets
+/// (`serve/service.py` 1080, 1086: `total = max(1, engine.batch)`): slot 0,
+/// nothing running in it, no context read.
+const IDLE_SLOT: SlotRow = SlotRow {
+    id: 0,
+    busy: false,
+    n_ctx: 0,
+    n_past: 0,
+};
+
+/// One replica's engine rows for the `/slots` read (rule R5.4: the engine rows
+/// are read per replica, outside the core's `(resident, replica, cards, mode)`
+/// snapshot), bounded by `control_wait` like every other engine answer.
+///
+/// `None` when the replica has no engine at all - the router holds no engine for
+/// it or its generation was never published - which is Python's not-alive `[]`
+/// (`serve/handler.py` 921-922). Otherwise the rows to answer: the engine's own
+/// table, or [`IDLE_SLOT`] when the table is empty, because Python answers
+/// `max(1, engine.batch)` rows for a LOADED service whatever its engine says of
+/// its slots (`serve/service.py` 1080, 1086). An engine that refuses the read
+/// (`EngineError::Unsupported` from a backend with no slot table, a failed read)
+/// or one that does not answer within the bound is that same zero-row engine:
+/// the replica is loaded - it is in the core's snapshot - so the row stands and
+/// the read goes on, the way a not-alive engine is the only case Python answers
+/// no row for.
+async fn engine_slots(shared: &Shared, replica: ReplicaId) -> Option<Vec<SlotRow>> {
+    let engine = shared.handle.engine(replica)?;
+    let rows = match tokio::time::timeout(shared.cfg.control_wait, engine.backend.slots_op()).await {
+        Ok(Ok(rows)) => rows,
+        // A refused read and a read that ran out are both "no rows from this
+        // engine"; the replica stays loaded, so [`IDLE_SLOT`] stands for it.
+        Ok(Err(_)) | Err(_) => Vec::new(),
+    };
+    Some(if rows.is_empty() { vec![IDLE_SLOT] } else { rows })
+}
+
+/// One engine slot row as Python's `/slots` answers it: the 23 keys of
+/// `serve/service.py` 1148-1155 in their order - then `**cons`, the console's
+/// own figures, `serve/console.py` 191-205, which for a slot with no run of its
+/// own are the three `null`s `accept_pos`, `accept_hist` and `hit` stand for.
+///
+/// Every figure is the IDLE one, which is all TG1b-1 closes: `is_processing` is
+/// the slot's `busy` and `ctx_used` the context it has already read
+/// (`n_past`, Python's `slot_view` `held`, `serve/service.py` 1150, 1157-1158).
+/// `state` is `"idle"` for a slot nothing runs in and `"prefill"` for one that
+/// does; the Python's `"decoding"` and `"preempted"` split
+/// (`serve/service.py` 1164-1177: decoding once the first token is out,
+/// `preempted` when the engine lists the slot) is TG1b-2's, which needs the
+/// per-slot live figures the engine's [`SlotRow`] does not carry yet.
+///
+/// `n_ctx` is the caller's - Python's row carries `self.engine.max_context`
+/// (`serve/service.py` 1148), not the slot's own context.
+///
+/// A `card` key is never emitted: `llm-stats` 1543 reads one and Python never
+/// sends it (the tool falls back to `/metrics`' `engine.slot_cards`).
+fn python_row(row: &SlotRow, n_ctx: u64) -> Map<String, Value> {
+    let state = if row.busy { "prefill" } else { "idle" };
+    let mut fields = Map::new();
+    fields.insert("id".to_string(), Value::from(row.id));
+    fields.insert("n_ctx".to_string(), Value::from(n_ctx));
+    fields.insert("is_processing".to_string(), Value::from(row.busy));
+    fields.insert("state".to_string(), Value::from(state));
+    fields.insert("api".to_string(), Value::Null);
+    fields.insert("model".to_string(), Value::Null);
+    fields.insert("tok_s".to_string(), Value::from(0.0_f64));
+    fields.insert("generated".to_string(), Value::from(0));
+    fields.insert("max_tokens".to_string(), Value::Null);
+    fields.insert("prompt_tokens".to_string(), Value::from(0));
+    fields.insert("prefill_done".to_string(), Value::from(0));
+    fields.insert("reused".to_string(), Value::Null);
+    fields.insert("ttft_s".to_string(), Value::Null);
+    fields.insert("draft_len".to_string(), Value::Null);
+    fields.insert("ctx_used".to_string(), Value::from(row.n_past));
+    fields.insert("drafts_offered".to_string(), Value::Null);
+    fields.insert("drafts_accepted".to_string(), Value::Null);
+    fields.insert("started".to_string(), Value::Null);
+    fields.insert("path".to_string(), Value::Null);
+    fields.insert("prompt_ms".to_string(), Value::Null);
+    fields.insert("accept_pos".to_string(), Value::Null);
+    fields.insert("accept_hist".to_string(), Value::Null);
+    fields.insert("hit".to_string(), Value::Null);
+    fields
+}
+
 /// R5.4: every row gets `resident` (the alias), `cards` (sorted; `null`
 /// where unknown) and `gpu_mode` (`"pool"` for a several-replica model - the
 /// core marks it - else the replica's gpu-mode, else `"single"`).
@@ -688,4 +786,50 @@ fn tag_row(
         Some(GpuMode::Pool) => "pool",
     };
     fields.insert("gpu_mode".to_string(), Value::String(mode.to_string()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::python_row;
+    use flowtilla_engine::backend::SlotRow;
+    use serde_json::Value;
+
+    /// TG1b-1 (a): an idle row is Python's own text - the 23 keys of
+    /// `serve/service.py` 1148-1155 in their order, the idle figures of
+    /// `serve/console.py` 191-205 for the console ones - and never a `card`
+    /// key (`llm-stats` 1543 reads one Python never sends). The `n_ctx` is the
+    /// argument's (8192), not the slot's own 4096: Python's row carries
+    /// `engine.max_context` (`serve/service.py` 1148).
+    #[test]
+    fn an_idle_row_is_python_s_own_text() {
+        let row = SlotRow {
+            id: 2,
+            busy: false,
+            n_ctx: 4096,
+            n_past: 17,
+        };
+        let answer = match serde_json::to_string(&Value::Object(python_row(&row, 8192))) {
+            Ok(answer) => answer,
+            Err(err) => panic!("the row serialises: {err}"),
+        };
+        assert_eq!(
+            answer,
+            concat!(
+                r#"{"id":2,"n_ctx":8192,"is_processing":false,"state":"idle","api":null,"model":null,"#,
+                r#""tok_s":0.0,"generated":0,"max_tokens":null,"prompt_tokens":0,"prefill_done":0,"#,
+                r#""reused":null,"ttft_s":null,"draft_len":null,"ctx_used":17,"drafts_offered":null,"#,
+                r#""drafts_accepted":null,"started":null,"path":null,"prompt_ms":null,"accept_pos":null,"#,
+                r#""accept_hist":null,"hit":null}"#
+            ),
+            "the row's text, key order included"
+        );
+        let fields = match serde_json::from_str::<Value>(&answer) {
+            Ok(fields) => fields,
+            Err(err) => panic!("the row's text is JSON: {err}"),
+        };
+        assert!(
+            !fields.as_object().is_some_and(|fields| fields.contains_key("card")),
+            "the row carries a `card` key Python never sends: {answer}"
+        );
+    }
 }

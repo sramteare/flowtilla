@@ -24,6 +24,7 @@ tool's own functions:
 | `info` | `server_info()` | `model` and `ctx` from `/v1/models`, falling back to `/props` |
 | `cards` | `server_cards()` | the `/v1/cards` map `{card: {reserved_by, residents}}` |
 | `counters` | `basalt_counters(get("/metrics"))` | the llama.cpp counter names the Basalt JSON `/metrics` `totals`/`live` blocks map onto |
+| `slots` | `get("/slots")`, then `model_groups(rows)` | every row projected on the keys `llm-stats` reads from one (`id`, `n_ctx`, `is_processing`, `state`, `ctx_used`, `tok_s`, `generated`, `max_tokens`, `prompt_tokens`, `prefill_done`, `reused`, `ttft_s`, `prompt_ms`, `started`, `drafts_offered`, `drafts_accepted`, `hit`), plus the group names the rows split into |
 
 Each field runs under a `try` that records `{"error": "<type>: <msg>"}`
 instead of crashing; a field the tool does not define is recorded the same
@@ -55,6 +56,7 @@ Python Basalt at `basalt-live-main 0db0a4faa`, as `llm-stats` parses it:
 | `info.ctx` | the model's `max_context` - **needs a Python capture** | `serve/service.py` 120-121: `meta.n_ctx` = `engine.max_context or known_ctx or configured_ctx`; `llm-stats` reads it from `/v1/models` (`serve/handler.py` 586-589) or `/props`' `default_generation_settings.n_ctx` (`serve/handler.py` 945-980) | `null` - no engine facts in this build | LC5 facts (`max_context`/`n_ctx`) |
 | `cards` | the machine's card map - **needs a Python capture** | `serve/handler.py` 607 answers `router.card_state()` (`serve/router.py` 1297): every card of the server, its residents and holder | machine-dependent; not compared while unpinned | TG1, the card view's parity |
 | `counters` | the seven zeros below | `serve/handler.py` 542 answers `router.metrics(shown)`; `serve/service.py` 1206 builds `totals` from the accounting (L252: `prompt`/`reused`/`written`/`prompt_ms`/`decode_ms` all `0` with no request), 1225 builds `live` from `slot_stats()` (1078-1087: `active` 0, `queue_depth` 0); `llm-stats`' `basalt_counters()` maps them | `{}` - `/metrics` carries no `totals`/`live` blocks yet | TG1b, the `/metrics` `engine`/`live`/`totals`/`requests` blocks (and the `/slots` rows) |
+| `slots` | `max(1, engine.batch)` rows of 23 keys each, every figure the idle one - **needs a Python capture** | `serve/handler.py` 879-940 answers `slot_table()[0]`; `serve/service.py` 1080, 1086 give the row count (`max(1, engine.batch)`), 1148-1155 the row's keys and their idle figures, `serve/console.py` 191-205 the three console `null`s; `llm-stats` reads the rows at 258-264, 960-1000, 1024-1140, 1580-1625 | TG1b-1's one idle row (`id` 0, `state` `"idle"`, every figure the idle one), untagged, in one `null` group - and its `n_ctx` is `0` while no engine facts are wired | LC5's engine facts (`n_ctx` = `max_context`, `serve/service.py` 1148) and a Python capture of the rows |
 
 The seven zeros of `counters`, as `llm-stats` parses Python's answer in that
 state:
@@ -101,3 +103,4 @@ fails the test by name, never skips. Every file the test writes lives under
 | `info.ctx` | LC5 facts - the engine's `n_ctx` reaches `/v1/models` meta and `/props` | needs a Python capture: the value is the captured model's `max_context` (`serve/service.py` 120-121), which no handler line alone fixes |
 | `cards` | TG1 - the card view's parity (the R2.9 rows against Python's `card_state`) | needs a Python capture: the rows name the machine's cards and the model's placement (`serve/router.py` 1297) |
 | `counters` | TG1b - the `/metrics` `engine`/`live`/`totals`/`requests` blocks (and the `/slots` rows) | Flowtilla's `/metrics` carries no `totals`/`live` blocks yet, so `basalt_counters()` maps no counter |
+| `slots` | a Python capture of the idle `/slots` rows (`n_ctx` = the engine's `max_context`, `serve/service.py` 1148; the row count `max(1, batch)`, :1080) | TG1b-1 made the route answer the row at all - it reads the replica's engine (`ReplicaBackend::slots_op`) and pads the one idle row Python's `max(1, batch)` owes when the engine reports no slot - but its `n_ctx` is `0` until LC5's facts are wired and the console figures (`hit`, `accept_pos`, `accept_hist`) stay `null` |
