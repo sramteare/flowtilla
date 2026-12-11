@@ -9,7 +9,7 @@ Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_fixtures.py [--check]
 
 Lane E writes the Rust `assemble_metrics()` against these files; nothing here is Rust. The
-tool writes 53 case files plus `accept.json` into
+tool writes 65 case files plus `accept.json` into
 `crates/flowtilla-server/tests/data/metrics_tm10/`:
 
     <NN>-<name>.json   {"name", "input", "input_floats", "expected", "floats"}   (that key
@@ -190,7 +190,7 @@ two scrape headers a stock Prometheus sends verbatim (as Prometheus sends them):
       application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,text/plain;version=0.0.4;q=0.3,*/*;q=0.2
       prometheus @ v3.5.0 scrape/scrape.go 795-811 acceptHeader; config/config.go 539-553 ScrapeProtocolsHeaders, DefaultScrapeProtocols; 176 MetricNameEscapingScheme allow-utf-8
 
-The 53 cases (NN in this order; each changes only what it is about from `base()`):
+The 65 cases (NN in this order; each changes only what it is about from `base()`):
 
   01 idle                  the base as it is: state idle
   02 loading               loading, with a load progress
@@ -366,6 +366,29 @@ The 53 cases (NN in this order; each changes only what it is about from `base()`
   53 totals-cost-term-order-c
                            distributing the write price gives 1.1751, not 1.175; injected
                            totals
+  55 live-elapsed-and-waited-round
+                           elapsed_s and waited_s are round(now - t, 1) on times that are not
+                           whole tenths
+  56 live-tok-s-round  the live tok_s is round(x, 1), half to even (25.66 -> 25.7,
+                           25.25 -> 25.2)
+  57 pool-no-rates     a pool where no member generates has tok_s None, not 0.0
+  58 pool-lead-reading the pool's lead follows the full state order: a reading replica
+                           leads a loading service
+  59 max-context-zero  max_context 0 (a start under way) falls back to known_ctx in the
+                           engine block and model_entry
+  60 spill-experts-zero
+                           spill_experts 0 gives spill None (`> 0`)
+  61 pool-lookups-and-draft-positions
+                           the pool merges expert_lookups per tier and accept_pos per
+                           position, and the renderer prints both; injected snapshot keys
+  62 gpu-util-ratio    GPU utilization prints as util / 100.0 (57 -> 0.57)
+  63 cpu-ccd-round     cpu_ccd is round(mean, 1) per L3 group, skipping core indices
+                           past the sampled list
+  64 finished-sorted   finished reasons print in sorted order
+  65 hardware-clamps   VRAM "other" is clamped at 0 and the RAM experts part at used RAM
+  66 started-zero-and-bool-total
+                           started 0 gives no elapsed_s; spill_total True is an int, so
+                           expert_total is True; injected shapes
 
 No local paths and no pack bytes go into any output; the outputs carry only the case's own
 values.
@@ -1565,6 +1588,160 @@ def case_53():
     return _cost_order_case(9090701, 1456541, 200543, 0.1, 0.2, 0.6)
 
 
+def _pool_case(lead_status, lead_loading, replica_statuses):
+    """The base service pooled with replicas r1.. (router.py 793-809): `lead_status` and
+    `lead_loading` set the pooled service's own state, each replica_statuses entry is
+    (status, tok_s) for one replica (cases 57, 58)."""
+    inp = copy.deepcopy(base())
+    lead = inp["services"][0]
+    lead["status"] = lead_status
+    lead["loading"] = lead_loading
+    reps = []
+    for n, (status, tok_s) in enumerate(replica_statuses, start=1):
+        r = copy.deepcopy(base()["services"][0])
+        r["model"] = f"model-a-r{n}"
+        r["gpu_index"] = n
+        r["status"] = status
+        r["tok_s"] = tok_s
+        reps.append(r)
+    inp["router"]["pools"] = {"model-a": [r["model"] for r in reps]}
+    inp["router"]["replicas"] = reps
+    return inp
+
+
+def case_55():
+    # elapsed_s and waited_s are round(now - t, 1) (service.py 1225, router.py 812): the
+    # request started at 1765411187.43 and the router turn arrived at 1765411195.63, neither a
+    # whole tenth before NOW, so the unrounded differences are 12.569999... and 4.369999...
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["status"] = {"busy": True, "started": 1765411187.43, "prompt_tokens": 512, "generated": 64,
+                   "first_token": 1765411189.0, "queued": 0, "phase": "answering"}
+    s["tok_s"] = 25.6
+    inp["router"]["queue"] = [{"model": "model-a", "at": 1765411195.63, "holds": True}]
+    return inp
+
+
+def case_56():
+    # the live tok_s is round(_tok_s(), 1) (service.py 1229) with Python's half to even:
+    # model-a generates at 25.66 tok/s, shown as 25.7, and model-b at exactly 25.25, shown as
+    # 25.2 (half-up would give 25.3)
+    inp = copy.deepcopy(base())
+    gen = {"busy": True, "started": NOW - 30.0, "prompt_tokens": 512, "generated": 256,
+           "first_token": NOW - 28.0, "queued": 0, "phase": "answering"}
+    s = inp["services"][0]
+    s["status"] = dict(gen)
+    s["tok_s"] = 25.66
+    _second_service(inp, "model-b", 1)
+    inp["services"][1]["tok_s"] = 25.25
+    return inp
+
+
+def case_57():
+    # a pool where no member generates: every live tok_s is None, so the pool's tok_s is
+    # None, not 0.0 (router.py 808-809: `round(sum(rates), 1) if rates else None`)
+    idle = {"busy": False, "queued": 0}
+    return _pool_case(dict(idle), False, [(dict(idle), 0.0), (dict(idle), 0.0)])
+
+
+def case_58():
+    # the pool's lead follows the full state order generating < reading < loading < idle
+    # (router.py 803-804): the pooled service is loading, r1 reads its prompt, r2 is idle, so
+    # live.state is r1's "reading", not the service's own "loading"
+    reading = {"busy": True, "started": NOW - 5.0, "prompt_tokens": 2048, "generated": 0,
+               "queued": 0, "phase": "reading the prompt"}
+    return _pool_case({"busy": False, "queued": 0}, True,
+                      [(reading, 0.0), ({"busy": False, "queued": 0}, 0.0)])
+
+
+def case_59():
+    # a start under way reads max_context 0 (service.py 1233 comment): 0 is falsy, so the
+    # engine block and model_entry's n_ctx (service.py 120-121) take known_ctx, 16384
+    inp = copy.deepcopy(base())
+    e = inp["services"][0]["engine"]
+    e["max_context"] = 0
+    e["known_ctx"] = 16384
+    return inp
+
+
+def case_60():
+    # spill_of needs spill_experts above 0 (service.py 2673, `experts > 0`): 0 spilled experts
+    # give spill None; the three spill words are still popped from the engine block
+    inp = copy.deepcopy(base())
+    inp["services"][0]["engine"]["info"] = {"ram_experts_mib": 2048, "spill_experts": 0,
+                                            "spill_total": 512, "spill_bytes": 0}
+    return inp
+
+
+def case_61():
+    # the pool's prom_snapshot merges expert_lookups (summed per tier) and accept_pos
+    # (summed per position, as long as the longest list) across members (router.py 826-835),
+    # and the renderer prints both (prometheus.py 241-258). The real values come from the
+    # engine console's prom_totals; the corpus's engines have no console, so they are injected
+    # into the accounting snapshot here: model-a has [[3, 5]], r1 has [[1, 2], [4, 4]], so
+    # position 1 is (4, 7) and position 2 is (4, 4)
+    idle = {"busy": False, "queued": 0}
+    inp = _pool_case(dict(idle), False, [(dict(idle), 0.0)])
+    inp["services"][0]["prom"]["expert_lookups"] = {"vram": 100, "peer": 0, "ram": 20, "ssd": 5}
+    inp["services"][0]["prom"]["accept_pos"] = [[3, 5]]
+    r1 = inp["router"]["replicas"][0]
+    r1["prom"]["expert_lookups"] = {"vram": 40, "ram": 7}
+    r1["prom"]["accept_pos"] = [[1, 2], [4, 4]]
+    return inp
+
+
+def case_62():
+    # GPU utilization is printed as util / 100.0 (prometheus.py 333): 57 gives 0.57, where
+    # util * 0.01 gives 0.5700000000000001
+    inp = copy.deepcopy(base())
+    inp["services"][0]["telemetry"]["now"]["gpus"][0]["util"] = 57.0
+    return inp
+
+
+def case_63():
+    # cpu_ccd is round(mean, 1) per L3 group (console.py 376-378), and a core index past the
+    # sampled list is skipped (`i < len(cores)`): group 0 averages 11.4375, shown as 11.4;
+    # group 1 lists cores 4-9 but only 4-7 were sampled
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["engine"]["info"] = {"ram_experts_mib": 2048, "cpu_l3": "0-3;4-9"}
+    s["telemetry"]["now"]["cpu_cores"] = [11.0, 11.5, 11.25, 12.0, 20.0, 21.0, 22.0, 23.0]
+    return inp
+
+
+def case_64():
+    # the finished reasons are printed in sorted order (prometheus.py 198): the snapshot
+    # holds stop before length, the text prints length first
+    inp = copy.deepcopy(base())
+    inp["services"][0]["prom"]["finished"] = {"stop": 2, "length": 1}
+    return inp
+
+
+def case_65():
+    # the two hardware clamps (console.py 368, 382): card 0's used VRAM (1000 bytes) is less
+    # than its experts plus KV cache, so its "other" part is max(0, ...) = 0; used RAM (1 GiB)
+    # is less than the engine's 2048 MiB expert tier, so the experts part is min(used, ...)
+    inp = case_18()
+    now = inp["services"][0]["telemetry"]["now"]
+    now["gpus"][0]["mem_used"] = 1000
+    now["ram_used"] = 1073741824
+    return inp
+
+
+def case_66():
+    # two edges of the engine and live blocks: a busy status with started 0 has no
+    # elapsed_s (service.py 1225, `s.get("started")` is falsy), and a spill_total of True
+    # is an int to isinstance, so expert_total is True (service.py 1237). Both are injected
+    # shapes the real engine never sends.
+    inp = copy.deepcopy(base())
+    s = inp["services"][0]
+    s["status"] = {"busy": True, "started": 0, "prompt_tokens": 512, "generated": 64,
+                   "first_token": NOW - 1.0, "queued": 0, "phase": "answering"}
+    s["tok_s"] = 20.0
+    s["engine"]["info"] = {"ram_experts_mib": 2048, "spill_total": True}
+    return inp
+
+
 # ------------------------------------------------------------------------------------------------ the summaries
 
 def _state(exp, model="model-a", key="metrics"):
@@ -1722,6 +1899,21 @@ def _summarize(nn, inp, exp, floats=None, input_floats=None):
         return f"prefill best={exp['metrics']['model-a']['best'].get('prefill')}"
     if nn in ("49", "50", "51", "52", "53"):
         return f"cost_usd={exp['metrics']['model-a']['totals']['cost_usd']}"
+    if nn in ("55", "56", "57", "58", "59", "60", "62", "63", "65", "66"):
+        live, eng, hw = m["live"], m["engine"], m["hardware"]
+        return {"55": lambda: f"elapsed_s={live['elapsed_s']}, waited_s={live['queue'][-1]['waited_s']}",
+                "56": lambda: f"tok_s={live['tok_s']}, model-b {exp['metrics']['model-b']['live']['tok_s']}",
+                "57": lambda: f"state={live['state']}, tok_s={live['tok_s']}",
+                "58": lambda: f"state={live['state']}",
+                "59": lambda: f"max_context={eng['max_context']}, n_ctx={m['models'][0]['meta']['n_ctx']}",
+                "60": lambda: f"spill={eng.get('spill')}",
+                "62": lambda: f"util={hw['gpus'][0]['util']}",
+                "63": lambda: f"cpu_ccd={hw['cpu_ccd']}",
+                "65": lambda: f"vram_parts={hw['gpus'][0]['vram_parts']}, ram_parts={hw['ram_parts']}",
+                "66": lambda: f"elapsed_s={live['elapsed_s']}, expert_total={eng['expert_total']}"}[nn]()
+    if nn in ("61", "64"):
+        return "; ".join(ln for ln in exp["prometheus"]["all"].splitlines()
+                         if not ln.startswith("#") and ("position" in ln or "finished_reason" in ln))
     return ""
 
 
@@ -1848,6 +2040,18 @@ CASES = [
     ("51", "totals-cost-term-order-a", case_51),
     ("52", "totals-cost-term-order-b", case_52),
     ("53", "totals-cost-term-order-c", case_53),
+    ("55", "live-elapsed-and-waited-round", case_55),
+    ("56", "live-tok-s-round", case_56),
+    ("57", "pool-no-rates", case_57),
+    ("58", "pool-lead-reading", case_58),
+    ("59", "max-context-zero", case_59),
+    ("60", "spill-experts-zero", case_60),
+    ("61", "pool-lookups-and-draft-positions", case_61),
+    ("62", "gpu-util-ratio", case_62),
+    ("63", "cpu-ccd-round", case_63),
+    ("64", "finished-sorted", case_64),
+    ("65", "hardware-clamps", case_65),
+    ("66", "started-zero-and-bool-total", case_66),
 ]
 
 # A case file may carry a top-level "note" right after "name" (cases 13, 26 and 28 have one).
@@ -1897,11 +2101,17 @@ NOTES = {
            "((A + B) + C) / 1e6 (serve/totals.py 118-119) against (B + C) + A"),
     "53": ("the accounting totals are injected; the case pins (given - held) * write as one "
            "term (serve/totals.py 118) against given * write - held * write"),
+    "61": ("expert_lookups and accept_pos are injected into the accounting snapshot: in Python "
+           "they come from the engine console's prom_totals (service.py 1257-1259), and the "
+           "corpus's engines have no console; the case pins the pool merge (router.py 826-835) "
+           "and the render"),
+    "66": ("a busy status with started 0 and a spill_total of True are injected shapes the real "
+           "engine never sends; the case pins the truthy started test and isinstance on a bool"),
 }
 
 
 def build_files():
-    """Every output file as text: the 53 case files plus accept.json, in order."""
+    """Every output file as text: the 65 case files plus accept.json, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
