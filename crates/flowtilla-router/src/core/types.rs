@@ -788,11 +788,100 @@ pub struct TurnFigures {
     pub prompt_ms_tenths: std::sync::atomic::AtomicU32,
     /// Prompt tokens reused from the cache; [`TurnFigures::UNKNOWN`] without one.
     pub reused: std::sync::atomic::AtomicU32,
+    /// Each delivered token's unix time in ns, token `n` at `(n - 1) % RATE_SAMPLES`: Python's
+    /// per-request `rate` deque of `(time.time(), n)` samples, one per token, the newest
+    /// [`TurnFigures::RATE_SAMPLES`] kept (`basalt @ 0db0a4faa serve/service.py` 76, 1647). Written
+    /// only by [`TurnFigures::note_token`], read only by [`TurnFigures::tok_s`].
+    pub token_times: RateRing,
 }
 
 impl TurnFigures {
     /// The value of a figure nobody told yet.
     pub const UNKNOWN: u32 = u32::MAX;
+    /// Python's `RATE_SAMPLES` (`basalt @ 0db0a4faa serve/service.py` 76): the samples a request
+    /// keeps for its rate.
+    pub const RATE_SAMPLES: u32 = 1024;
+    /// Python's `RATE_WINDOW_S` (75), in ns: the rate is taken over the samples this recent.
+    const RATE_WINDOW_NS: u64 = 2_000_000_000;
+    /// Python's `RATE_MIN_SPAN_S` (84), in ns: below this span there is no windowed rate yet.
+    const RATE_MIN_SPAN_NS: u64 = 250_000_000;
+
+    /// The ring slot of token `n` (counted from 1).
+    fn rate_slot(n: u32) -> usize {
+        usize::try_from(n.saturating_sub(1) % Self::RATE_SAMPLES).unwrap_or(0)
+    }
+
+    /// One delivered token at `unix_ns` (Python's `_note` appends `(time.time(), n)` for every
+    /// token, `basalt @ 0db0a4faa serve/service.py` 1647): its stamp takes token `n`'s ring slot,
+    /// THEN `generated` rises to `n` with `Release`, so a reader that loads `generated` with
+    /// `Acquire` sees every stamp up to it. The route is the one writer. A slot the writer laps
+    /// (a token [`TurnFigures::RATE_SAMPLES`] later) only ever holds a newer whole stamp - each slot
+    /// is one `AtomicU64`, never torn - and [`TurnFigures::tok_s`] drops it.
+    pub fn note_token(&self, unix_ns: u64) {
+        use std::sync::atomic::Ordering;
+        let n = self.generated.load(Ordering::Relaxed).saturating_add(1);
+        self.token_times.0[Self::rate_slot(n)].store(unix_ns, Ordering::Relaxed);
+        self.generated.store(n, Ordering::Release);
+    }
+
+    /// Python's `_rate_of` at `now_unix_ns` (`basalt @ 0db0a4faa serve/service.py` 1660-1668),
+    /// unrounded: 0.0 before the first token; else, over the newest
+    /// [`TurnFigures::RATE_SAMPLES`] samples, `newest` the last one and `oldest` the first not
+    /// older than the 2 s window - when both exist and span at least 0.25 s, `max(0, (newest.n -
+    /// oldest.n) / (newest.t - oldest.t))`; otherwise `generated / max(0.25 s, now -
+    /// first_token)`. The samples are copied out first and the ones the writer reused while they
+    /// were read are dropped (no lock: the route never waits for a reader).
+    #[must_use]
+    pub fn tok_s(&self, now_unix_ns: u64) -> f64 {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        let n = self.generated.load(Ordering::Acquire);
+        let first = self.first_token_unix_ns.load(Ordering::Relaxed);
+        if n == 0 || first == 0 {
+            return 0.0;
+        }
+        let low = n.saturating_sub(Self::RATE_SAMPLES - 1).max(1);
+        let copied: Vec<(u32, u64)> = (low..=n)
+            .map(|k| (k, self.token_times.0[Self::rate_slot(k)].load(Ordering::Relaxed)))
+            .collect();
+        let after = self.generated.load(Ordering::Acquire);
+        let kept = after.saturating_sub(Self::RATE_SAMPLES - 1).max(1);
+        let samples: Vec<(u32, u64)> = copied.into_iter().filter(|(k, _)| *k >= kept).collect();
+        let newest = samples.last().copied();
+        let oldest = samples
+            .iter()
+            .copied()
+            .find(|(_, t)| now_unix_ns.saturating_sub(*t) <= Self::RATE_WINDOW_NS);
+        if let (Some((n_new, t_new)), Some((n_old, t_old))) = (newest, oldest) {
+            let span = t_new.saturating_sub(t_old);
+            if span >= Self::RATE_MIN_SPAN_NS {
+                let rate = f64::from(n_new.saturating_sub(n_old)) / Duration::from_nanos(span).as_secs_f64();
+                return rate.max(0.0);
+            }
+        }
+        let since = now_unix_ns.saturating_sub(first).max(Self::RATE_MIN_SPAN_NS);
+        f64::from(n) / Duration::from_nanos(since).as_secs_f64()
+    }
+}
+
+/// [`TurnFigures::token_times`]' storage: [`TurnFigures::RATE_SAMPLES`] atomics, so the route
+/// writes a token's stamp without a lock. Its `Debug` names its size only.
+pub struct RateRing(Box<[std::sync::atomic::AtomicU64]>);
+
+impl Default for RateRing {
+    fn default() -> Self {
+        Self(
+            (0..TurnFigures::RATE_SAMPLES)
+                .map(|_| std::sync::atomic::AtomicU64::new(0))
+                .collect(),
+        )
+    }
+}
+
+impl std::fmt::Debug for RateRing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RateRing({} samples)", self.0.len())
+    }
 }
 
 impl Default for TurnFigures {
@@ -804,6 +893,7 @@ impl Default for TurnFigures {
             max_tokens: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
             prompt_ms_tenths: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
             reused: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
+            token_times: RateRing::default(),
         }
     }
 }

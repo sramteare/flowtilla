@@ -1381,7 +1381,14 @@ impl Events<'_> {
                         }
                     }
                     guard.delivered = guard.delivered.saturating_add(1);
-                    guard.figures.generated.fetch_add(1, Ordering::Release);
+                    // Python's `_note` appends `(time.time(), n)` for EVERY token (`basalt @
+                    // 0db0a4faa serve/service.py` 1647), the rate window `/slots` reads: the
+                    // stamp, then `generated` with `Release` (after the first token's stamp
+                    // above, as before).
+                    let now_ns = UNIX_EPOCH
+                        .elapsed()
+                        .map_or(0, |since| u64::try_from(since.as_nanos()).unwrap_or(u64::MAX));
+                    guard.figures.note_token(now_ns);
                 }
                 match &event {
                     Some(GenEvent::Delta(_)) if guard.first_token.is_none() => {
