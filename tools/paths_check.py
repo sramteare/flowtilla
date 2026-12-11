@@ -115,12 +115,21 @@ PATTERNS = [
 # entry: it builds every fixture path from pieces (see _TL, _HM and the rest).
 ALLOW: list[tuple[str, str, str, str]] = []
 
+# An ALLOW substring needs at least this many visible characters, so an entry
+# cannot be broad; a shorter one is reported as a `short-allow` hit.
+ALLOW_MIN = 8
+
+
+def _allow_ok(sub: str) -> bool:
+    """True when an ALLOW substring has at least ALLOW_MIN visible characters."""
+    return len(sub.strip()) >= ALLOW_MIN
+
 
 def _allow_matches(allow, path: str, name: str, line: str) -> list[int]:
     """The indexes of every ALLOW entry that suppresses this hit (empty when none)."""
     return [
         i for i, (p, n, sub, _why) in enumerate(allow)
-        if sub and p == path and n == name and sub in line
+        if _allow_ok(sub) and p == path and n == name and sub in line
     ]
 
 # Sentinel: "read the username from `id -un` at run time". The self-test injects
@@ -237,8 +246,11 @@ def scan_repo(root: Path, username= _RUNTIME, allow=None):
                 else:
                     used.update(idxs)
     for i, (p, n, sub, _why) in enumerate(allow):
-        if not sub:
+        if not sub.strip():
             hits.append((p, 0, "empty-allow", f"ALLOW entry ({n}) has an empty substring"))
+        elif not _allow_ok(sub):
+            hits.append((p, 0, "short-allow",
+                         f"ALLOW entry ({n}, {sub!r}) is shorter than {ALLOW_MIN} visible characters"))
         elif i not in used:
             hits.append((p, 0, "stale-allow", f"ALLOW entry ({n}, {sub!r}) suppressed no hit"))
     return hits, False
@@ -254,8 +266,8 @@ def main(argv) -> int:
         return 2
     for path, lineno, name, line in hits:
         print(f"{path}:{lineno}: {name}: {line.strip()[:160]}")
-    stale = sum(1 for h in hits if h[2] == "stale-allow")
-    print(f"note: {len(ALLOW) - stale} of {len(ALLOW)} ALLOW entries matched", file=sys.stderr)
+    unmatched = sum(1 for h in hits if h[2] in ("stale-allow", "empty-allow", "short-allow"))
+    print(f"note: {len(ALLOW) - unmatched} of {len(ALLOW)} ALLOW entries matched", file=sys.stderr)
     return 1 if hits else 0
 
 
@@ -269,6 +281,17 @@ _US = "/" + "Users"
 _HV = "$" + "HOME"
 _RG = "logs/" + "run-guarded"
 _PH = "Path." + "home()"
+# Fixture user names are built from pieces too, so that on a machine whose
+# account has one of these names the username rule does not hit this file.
+_N_ALICE = "al" + "ice"
+_N_ZED = "ze" + "d"
+_N_DANA = "da" + "na"
+_N_USERX = "user" + "x"
+_N_TEST = "zz-test" + "-user"
+_N_FAKE = "zz-fake" + "-user"
+_N_GIT = "paths" + "-selftest"
+# every user name the self-test uses, checked by the self-clean case
+FIXTURE_NAMES = (_N_ALICE, _N_ZED, _N_DANA, "root", _N_USERX, _N_TEST, _N_FAKE, _N_GIT)
 
 
 def _git_env() -> dict:
@@ -298,22 +321,22 @@ def _git(repo: Path, *args) -> None:
 def _id_un_subprocess_case(repo_default: Path, tmp: Path):
     """Prove the run-time username comes from `id -un`.
 
-    Builds a throwaway repo with one tracked file holding `zz-fake-user`, puts
-    an executable `id` that prints `zz-fake-user` for `-un` first on PATH (both
+    Builds a throwaway repo with one tracked file holding the fake name, puts
+    an executable `id` that prints that name for `-un` first on PATH (both
     under the throwaway tmp dir), and runs this script as a subprocess on that
     repo. Returns (returncode, combined output).
     """
     fakebin = tmp / "fakebin"
     fakebin.mkdir()
     idsh = fakebin / "id"
-    idsh.write_text('#!/bin/sh\nif [ "$1" = "-un" ]; then echo zz-fake-user; fi\n')
+    idsh.write_text('#!/bin/sh\nif [ "$1" = "-un" ]; then echo ' + _N_FAKE + '; fi\n')
     idsh.chmod(0o755)
     repo2 = tmp / "repo2"
     repo2.mkdir()
     _git(repo2, "init", "-q")
-    _git(repo2, "config", "user.name", "paths-selftest")
-    _git(repo2, "config", "user.email", "paths-selftest@example.invalid")
-    (repo2 / "who.txt").write_text("zz-fake-user\n")
+    _git(repo2, "config", "user.name", _N_GIT)
+    _git(repo2, "config", "user.email", _N_GIT + "@example.invalid")
+    (repo2 / "who.txt").write_text(_N_FAKE + "\n")
     _git(repo2, "add", "-A")
     _git(repo2, "commit", "-q", "-m", "id-un fixture")
     script = repo_default / "tools" / "paths_check.py"
@@ -328,31 +351,31 @@ def _id_un_subprocess_case(repo_default: Path, tmp: Path):
 def self_test() -> int:
     logs_tmp = REPO_DEFAULT / "logs" / "tmp"
     logs_tmp.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix="paths-selftest-", dir=str(logs_tmp)))
+    tmp = Path(tempfile.mkdtemp(prefix=_N_GIT + "-", dir=str(logs_tmp)))
     failures: list[str] = []
     try:
         repo = tmp / "repo"
         repo.mkdir()
         _git(repo, "init", "-q")
-        _git(repo, "config", "user.name", "paths-selftest")
-        _git(repo, "config", "user.email", "paths-selftest@example.invalid")
+        _git(repo, "config", "user.name", _N_GIT)
+        _git(repo, "config", "user.email", _N_GIT + "@example.invalid")
         files = {
             "hit_tilde_dev.txt": "alpha\nbeta\n" + _TL + "/dev/gamma\n",
             "hit_tilde_local.txt": "tool at " + _TL + "/.local/bin/foo\n",
             "hit_home_dev.txt": "export X=" + _HV + "/dev/x\n",
-            "hit_home_path.txt": "path " + _HM + "/alice/data\n",
-            "hit_home_username.txt": "path " + _HM + "/userx/data\n",
+            "hit_home_path.txt": "path " + _HM + "/" + _N_ALICE + "/data\n",
+            "hit_home_username.txt": "path " + _HM + "/" + _N_USERX + "/data\n",
             "hit_run_guarded.txt": "sh " + _RG + ".sh x\n",
-            "hit_username.txt": "user zz-test-user logged in\n",
+            "hit_username.txt": "user " + _N_TEST + " logged in\n",
             # new spellings of the workspace roots and the per-user home
             "hit_home_py.txt": "p = " + _PH + ' / "dev/x"\n',
             "hit_home_dev_quoted.txt": 'export D="' + _HV + '"/ws/x\n',
             "hit_tilde_ws.txt": "work in " + _TL + "/ws/x\n",
             "hit_tilde_dev_eol.txt": "cd " + _TL + "/dev\n",
-            "hit_home_path_eol.txt": "HOME=" + _HM + "/alice\n",
-            "hit_home_path_quote.txt": 'export D="' + _HM + '/alice"\n',
-            "hit_users_path.txt": "ls " + _US + "/alice/x\n",
-            "hit_username_caps.txt": "user ZZ-TEST-USER logged in\n",
+            "hit_home_path_eol.txt": "HOME=" + _HM + "/" + _N_ALICE + "\n",
+            "hit_home_path_quote.txt": 'export D="' + _HM + "/" + _N_ALICE + '"\n',
+            "hit_users_path.txt": "ls " + _US + "/" + _N_ALICE + "/x\n",
+            "hit_username_caps.txt": "user " + _N_TEST.upper() + " logged in\n",
             "neg_home_u.txt": "path /home/u/data\n",
             "neg_home_user.txt": "path /home/user/data\n",
             "neg_cargo.txt": "cargo at ~/.cargo/registry\n",
@@ -361,18 +384,18 @@ def self_test() -> int:
             "neg_runner.txt": "path /home/runner/work/x\n",
             "neg_home_user_x.txt": "path /home/user/x\n",
             "hit_url_home.txt": "see https://example.com" + _HM + "/about\n",
-            "allowed_api_home.txt": "route /api" + _HM + "/settings\nsee " + _HM + "/zed/x\n",
-            "hit_note_home.txt": "see note://x" + _HM + "/alice\n",
-            "hit_flag_home.txt": "cc -I" + _HM + "/alice/include\n",
-            "hit_var_home.txt": "path /var" + _HM + "/alice/x\n",
-            "hit_export_home.txt": "path /export" + _HM + "/alice/x\n",
-            "hit_mnt_home.txt": "path /mnt" + _HM + "/alice/x\n",
-            "hit_url_port_home.txt": "see http://host:8080" + _HM + "/alice\n",
-            "hit_pathlist_home.txt": "PATH=/a:" + _HM + "/alice/bin\n",
-            "hit_file_url_home.txt": "open file://" + _HM + "/alice/x\n",
+            "allowed_api_home.txt": "route /api" + _HM + "/settings\nsee " + _HM + "/" + _N_ZED + "/x\n",
+            "hit_note_home.txt": "see note://x" + _HM + "/" + _N_ALICE + "\n",
+            "hit_flag_home.txt": "cc -I" + _HM + "/" + _N_ALICE + "/include\n",
+            "hit_var_home.txt": "path /var" + _HM + "/" + _N_ALICE + "/x\n",
+            "hit_export_home.txt": "path /export" + _HM + "/" + _N_ALICE + "/x\n",
+            "hit_mnt_home.txt": "path /mnt" + _HM + "/" + _N_ALICE + "/x\n",
+            "hit_url_port_home.txt": "see http://host:8080" + _HM + "/" + _N_ALICE + "\n",
+            "hit_pathlist_home.txt": "PATH=/a:" + _HM + "/" + _N_ALICE + "/bin\n",
+            "hit_file_url_home.txt": "open file://" + _HM + "/" + _N_ALICE + "/x\n",
             "hit_tilde_src.txt": "cd " + _TL + "/src/x\n",
             "hit_home_py_projects.txt": "p = " + _PH + " / 'projects/x'\n",
-            "allow_one.txt": _TL + "/dev/x\n",
+            "allow_one.txt": "see " + _TL + "/dev/xyz\n",
             "allow_other.txt": _TL + "/dev/y\n",
         }
         for name, content in files.items():
@@ -383,12 +406,12 @@ def self_test() -> int:
         (repo / "untracked.txt").write_text(_TL + "/dev/z\n")
 
         allow = [
-            ("allow_one.txt", "tilde-dev", _TL + "/dev/x",
+            ("allow_one.txt", "tilde-dev", _TL + "/dev/xyz",
              "self-test: prove the allowlist suppresses a hit"),
             ("allowed_api_home.txt", "home-path", "/api" + _HM + "/settings",
              "self-test: a reviewed false positive, allowed by its line"),
         ]
-        hits, git_failed = scan_repo(repo, username="zz-test-user", allow=allow)
+        hits, git_failed = scan_repo(repo, username=_N_TEST, allow=allow)
         if git_failed:
             failures.append("case setup: `git ls-files` failed on the throwaway repo")
 
@@ -412,7 +435,7 @@ def self_test() -> int:
         check(("hit_run_guarded.txt", "run-guarded") in hitset,
               "case run-guarded: expected a run-guarded hit in hit_run_guarded.txt")
         check(("hit_username.txt", "username") in hitset,
-              "case username: expected a username hit in hit_username.txt (injected zz-test-user)")
+              "case username: expected a username hit in hit_username.txt (the injected test name)")
         # allowed home-path placeholders: the generic test homes /home/u/ and
         # /home/user/; any other name, even one starting with `user`, still hits
         check(not any(p == "neg_home_u.txt" for (p, _ln, _n, _line) in hits),
@@ -421,7 +444,7 @@ def self_test() -> int:
               "case home-path-user: /home/user/x must NOT hit (neg_home_user.txt was reported)")
         check(("hit_home_username.txt", "home-path") in hitset,
               "case home-path-username: expected a home-path hit in hit_home_username.txt "
-              "(userx under the home root is not the placeholder `user`; the lookahead must not "
+              "(a longer name under the home root is not the placeholder `user`; the lookahead must not "
               "swallow longer names)")
         check(not any(p == "untracked.txt" for (p, _ln, _n, _line) in hits),
               "case untracked: an untracked file with a hit must NOT be reported")
@@ -513,44 +536,69 @@ def self_test() -> int:
         own_names = file_pattern_names(own_path.read_text(encoding="utf-8"))
         check(not own_names,
               f"case self-clean: the gate's own file trips {sorted(own_names)}")
+        # the username rule, run with every fixture name as the user, does not
+        # hit the gate's own file either
+        own_lines = own_path.read_text(encoding="utf-8").splitlines()
+        for fname in FIXTURE_NAMES:
+            generic = fname.lower() in GENERIC_USERNAMES or len(fname) < 3
+            rx = username_regex(fname, generic=generic)
+            bad = [i for i, ln in enumerate(own_lines, 1) if rx.search(ln)]
+            check(not bad,
+                  f"case self-clean-names: the username rule for a fixture name hits the "
+                  f"gate's own file on lines {bad}")
         check(not any(n == "username" for (_p, n, _s, _j) in ALLOW),
               "case self-allowlist: the username pattern must never be allowlisted")
 
         # a generic account name (root) matches only as ~root: "repo root",
-        # /root/x and /home/root/x are ordinary text; a plain name (data) is
-        # matched as a word, so data under the home root is a hit
+        # /root/x and /home/root/x are ordinary text; a plain name is matched as
+        # a word, so that name under the home root is a hit
         (repo / "generic.txt").write_text("repo root\n/root/x\n/home/root/x\n")
-        (repo / "tilde_root.txt").write_text("cd ~root/x\n")
-        (repo / "data_home.txt").write_text("path " + _HM + "/data/x\n")
+        (repo / "tilde_root.txt").write_text("cd " + _TL + "root/x\n")
+        (repo / "data_home.txt").write_text("path " + _HM + "/" + _N_DANA + "/x\n")
         _git(repo, "add", "generic.txt", "tilde_root.txt", "data_home.txt")
         _git(repo, "commit", "-q", "-m", "username fixtures")
         hits_root, _ = scan_repo(repo, username="root", allow=allow)
         check(not any(p == "generic.txt" and n == "username" for (p, _ln, n, _line) in hits_root),
               "case generic-username: a generic account name (root) must match only "
-              "~root, but generic.txt (repo root, /root/x, /home/root/x) was reported")
+              "the tilde form, but generic.txt (repo root, /root/x, /home/root/x) was reported")
         check(("tilde_root.txt", "username") in {(p, n) for (p, _ln, n, _line) in hits_root},
-              "case generic-tilde: expected a username hit for ~root in tilde_root.txt")
-        hits_data, _ = scan_repo(repo, username="data", allow=allow)
+              "case generic-tilde: expected a username hit for the tilde form in tilde_root.txt")
+        hits_data, _ = scan_repo(repo, username=_N_DANA, allow=allow)
         check(("data_home.txt", "username") in {(p, n) for (p, _ln, n, _line) in hits_data},
-              "case data-home: expected a username hit for data under the home root "
-              "(plain name data)")
+              "case data-home: expected a username hit for a plain name under the home "
+              "root")
 
         # an ALLOW entry with an empty substring is itself a hit
-        empty_allow = allow + [("allow_other.txt", "tilde-dev", "", "self-test: empty")]
-        hits_empty, _ = scan_repo(repo, username="zz-test-user", allow=empty_allow)
+        empty_allow = allow + [("allow_other.txt", "tilde-dev", "", "self-test: empty"),
+                               ("allow_other.txt", "home-path", "   ", "self-test: blank")]
+        hits_empty, _ = scan_repo(repo, username=_N_TEST, allow=empty_allow)
         check(("allow_other.txt", "empty-allow") in {(p, n) for (p, _ln, n, _line) in hits_empty},
               "case allow-empty: an ALLOW entry with an empty substring must be reported "
               "as empty-allow")
+        n_empty = sum(1 for (_p, _ln, n, _line) in hits_empty if n == "empty-allow")
+        check(n_empty == 2,
+              f"case allow-blank: a whitespace-only substring is empty too (expected 2 "
+              f"empty-allow hits, got {n_empty})")
+        # a substring shorter than ALLOW_MIN visible characters is a hit and
+        # suppresses nothing
+        short_allow = allow + [("allow_other.txt", "tilde-dev", "/dev/y", "self-test: short")]
+        hits_short, _ = scan_repo(repo, username=_N_TEST, allow=short_allow)
+        shortset = {(p, n) for (p, _ln, n, _line) in hits_short}
+        check(("allow_other.txt", "short-allow") in shortset,
+              "case allow-short: an ALLOW substring under ALLOW_MIN visible characters must "
+              "be reported as short-allow")
+        check(("allow_other.txt", "tilde-dev") in shortset,
+              "case allow-short-match: a too-short ALLOW entry must not suppress its hit")
         # two entries that both match one line are both used: neither is stale
-        shadow_allow = allow + [("allow_one.txt", "tilde-dev", "/dev/", "self-test: shadowed")]
-        hits_shadow, _ = scan_repo(repo, username="zz-test-user", allow=shadow_allow)
+        shadow_allow = allow + [("allow_one.txt", "tilde-dev", "see " + _TL + "/dev", "self-test: shadowed")]
+        hits_shadow, _ = scan_repo(repo, username=_N_TEST, allow=shadow_allow)
         check(not any(n == "stale-allow" for (_p, _ln, n, _line) in hits_shadow),
               "case allow-shadow: a second entry matching the same line must count as "
               "used, not stale")
 
         # an ALLOW entry that suppresses nothing is reported as stale
         stale_allow = allow + [("allow_one.txt", "tilde-dev", "no such line", "self-test: stale")]
-        hits_stale, _ = scan_repo(repo, username="zz-test-user", allow=stale_allow)
+        hits_stale, _ = scan_repo(repo, username=_N_TEST, allow=stale_allow)
         check(("allow_one.txt", "stale-allow") in {(p, n) for (p, _ln, n, _line) in hits_stale},
               "case allow-stale: an ALLOW entry that suppresses no hit must be reported "
               "as stale-allow")
