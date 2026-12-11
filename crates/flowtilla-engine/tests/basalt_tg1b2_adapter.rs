@@ -510,9 +510,10 @@ async fn the_batch_counted_comes_with_the_prompt_reply_and_no_cap() {
     run.unload().await;
 }
 
-/// Point B.3-B.5: the read figures ride the FIRST Delta that carries a token and no other -
-/// `prompt_ms` rounded to one decimal as Python's `round(ms, 1)`, `reused` the FIRST `RESUME`
-/// capped by the request's own prompt, and a later pass's `RESUME` never overwrites it.
+/// Point B.3-B.5 and L1: the read figures ride the FIRST Delta that carries a token and no other -
+/// `prompt_ms` rounded to one decimal as Python's `round(ms, 1)`, and `reused` the LAST `RESUME`
+/// taken before that Delta (Python's `pp["cache"]` is the current run's last resume, L1), capped by
+/// the request's own prompt.
 #[tokio::test]
 async fn the_first_delta_that_carries_a_token_takes_the_read_figures() {
     let plan = [
@@ -559,8 +560,10 @@ async fn the_first_delta_that_carries_a_token_takes_the_read_figures() {
     );
     assert_eq!(
         deltas[first].reused,
-        Some(5),
-        "the FIRST RESUME (20) capped by the request's own 5-id prompt, not the second pass's 3"
+        Some(3),
+        "the LAST RESUME before that Delta - the second pass's 3, the shaper having held the first \
+         pass's token back so no Delta had taken the first one's 20 yet - capped by the request's \
+         own 5-id prompt"
     );
     assert!(
         deltas[first + 1..]
@@ -753,8 +756,9 @@ async fn the_slot_rows_sum_the_finished_passes_windows() {
          to zero - not the core's window count of the pass that ended: {rows:?}"
     );
     assert_eq!(
-        second.live.window_tokens, 6,
-        "the tokens the finished pass's run delivered: {rows:?}"
+        second.live.window_tokens, 7,
+        "the tokens the finished pass DELIVERED (M1): the six of its two `BT` windows beside the \
+         one its `T` line carried outside any of them - {rows:?}"
     );
     std::fs::write(&hold2, b"").expect("the second pass finishes");
     let (_, counted) = collect(&mut stream).await;
@@ -762,6 +766,202 @@ async fn the_slot_rows_sum_the_finished_passes_windows() {
         counted, 1,
         "the request is counted once, on the first PROMPT reply: the second pass's sent none"
     );
+    run.unload().await;
+}
+
+/// M1-a (TG1b-2 fix round 3): a finished pass whose `BDONE` carries a `windows` figure while the
+/// pass DELIVERED more tokens than its `BT` lines carried - here the one token the engine's own
+/// `T` line delivered outside any window. The finished row's `window_tokens` is the pass's WHOLE
+/// delivered count (`basalt @ 0db0a4faa serve/service.py` 2116-2121 and 2543-2546,
+/// `window_tokens += n - n_pass0`: every token the request got in that pass, a slot run's and a
+/// solo run's alike), never the core's last `BT`-line snapshot, which would read the three tokens
+/// of the one window and lose the fourth.
+#[tokio::test]
+async fn a_finished_pass_sums_every_token_it_delivered_not_only_its_windows_tokens() {
+    let dir = scratch("slot-windows-delivered");
+    let (hold1, hold2) = (dir.join("hold1"), dir.join("hold2"));
+    let plan = [
+        "PROMPTI 0|PROMPT 1 5".to_string(),
+        "PROMPTI 1|PROMPT 2 7".to_string(),
+        "PMATCH 0|PMATCH 1 0:0 0:0".to_string(),
+        "PMATCH 1|PMATCH 2 0:0 0:0".to_string(),
+        "BGEN 0|T 104".to_string(),
+        "BGEN 0|DONE 1 5 5.0 20.0 length 0 0 0".to_string(),
+        "BGEN 0|BADM $S 1".to_string(),
+        "BGEN 0|BT $S 44 32 100".to_string(),
+        hold_line("BGEN 0", &hold1),
+        "BGEN 0|BDONE $S 4 length 1.0 0 0 7".to_string(),
+        hold_line("BGEN 1", &hold2),
+        "BGEN 1|T 107".to_string(),
+        "BGEN 1|DONE 1 7 5.0 20.0 length 0 0 0".to_string(),
+        "BGEN 1|BADM $S 1".to_string(),
+        "BGEN 1|BDONE $S 1 length 1.0 0 0 0".to_string(),
+    ]
+    .join("\n");
+    let run = Run::start(
+        "slot-windows-delivered",
+        &["--slots", "2", "--continuous"],
+        &plan,
+        pass_sinks(false, 1, false),
+    )
+    .await;
+    let mut stream = run.generate(tagged(&IDS, 8)).await;
+    // The pass's one `BT` window, held: the row is the RUN's own snapshot, the window's three
+    // tokens and nothing of the delivered fourth.
+    let row = owned_row(&run, "the first pass to read its one window", |live| {
+        live.windows == 1 && live.window_tokens == 3
+    })
+    .await;
+    assert_eq!(
+        (row.live.windows, row.live.window_tokens),
+        (1, 3),
+        "the run in progress is the core's own window counter: one `BT` window of three tokens"
+    );
+    std::fs::write(&hold1, b"").expect("the first pass ends on its BDONE");
+    // The second pass, held before its first output: the finished pass's figures join a run that
+    // starts at zero, and the tokens that join are the ones the finished pass DELIVERED.
+    run.wait_logged("BGEN", 2).await;
+    let row = owned_row(&run, "the second pass to own its slot", |_| true).await;
+    assert_eq!(
+        row.live.windows, 7,
+        "the finished pass's own BDONE windows figure: {:?}",
+        row.live
+    );
+    assert_eq!(
+        row.live.window_tokens, 4,
+        "the four tokens the finished pass DELIVERED - the three of its `BT` window beside the one \
+         its `T` line carried outside any window: {:?}",
+        row.live
+    );
+    std::fs::write(&hold2, b"").expect("the second pass finishes");
+    let (_, counted) = collect(&mut stream).await;
+    assert_eq!(counted, 1, "the request is counted once: {counted}");
+    run.unload().await;
+}
+
+/// M1-b (TG1b-2 fix round 3): a finished pass whose DONE carries NO `windows` figure adds NOTHING
+/// to the request's window sums - Python's `if windows:` gate (`basalt @ 0db0a4faa
+/// serve/service.py` 2116-2121 and 2543-2546): the four tokens this pass delivered stay out of
+/// `window_tokens` and the run's own window out of `windows`, so the finished row reads the zeros
+/// of a request whose passes reported no window figure.
+#[tokio::test]
+async fn a_finished_pass_with_no_windows_figure_adds_nothing_to_the_sums() {
+    let dir = scratch("slot-windows-none");
+    let (hold1, hold2) = (dir.join("hold1"), dir.join("hold2"));
+    let plan = [
+        "PROMPTI 0|PROMPT 1 5".to_string(),
+        "PROMPTI 1|PROMPT 2 7".to_string(),
+        "PMATCH 0|PMATCH 1 0:0 0:0".to_string(),
+        "PMATCH 1|PMATCH 2 0:0 0:0".to_string(),
+        "BGEN 0|T 104".to_string(),
+        "BGEN 0|DONE 1 5 5.0 20.0 length 0 0 0".to_string(),
+        "BGEN 0|BADM $S 1".to_string(),
+        "BGEN 0|BT $S 44 32 100".to_string(),
+        hold_line("BGEN 0", &hold1),
+        "BGEN 0|BDONE $S 4 length 1.0".to_string(),
+        hold_line("BGEN 1", &hold2),
+        "BGEN 1|T 107".to_string(),
+        "BGEN 1|DONE 1 7 5.0 20.0 length 0 0 0".to_string(),
+        "BGEN 1|BADM $S 1".to_string(),
+        "BGEN 1|BDONE $S 1 length 1.0".to_string(),
+    ]
+    .join("\n");
+    let run = Run::start(
+        "slot-windows-none",
+        &["--slots", "2", "--continuous"],
+        &plan,
+        pass_sinks(false, 1, false),
+    )
+    .await;
+    let mut stream = run.generate(tagged(&IDS, 8)).await;
+    // The pass's one window is the RUN's, and the row reads it while the pass runs.
+    let row = owned_row(&run, "the first pass to read its one window", |live| {
+        live.windows == 1 && live.window_tokens == 3
+    })
+    .await;
+    assert_eq!(
+        (row.live.windows, row.live.window_tokens),
+        (1, 3),
+        "the run in progress is the core's own window counter: {row:?}"
+    );
+    std::fs::write(&hold1, b"").expect("the first pass ends on its windowless BDONE");
+    run.wait_logged("BGEN", 2).await;
+    let row = owned_row(&run, "the second pass to own its slot", |_| true).await;
+    assert_eq!(
+        (row.live.windows, row.live.window_tokens),
+        (0, 0),
+        "a pass whose DONE carried no `windows` figure sums nothing, however many tokens it \
+         delivered: {:?}",
+        row.live
+    );
+    std::fs::write(&hold2, b"").expect("the second pass finishes");
+    let (_, counted) = collect(&mut stream).await;
+    assert_eq!(counted, 1, "the request is counted once: {counted}");
+    run.unload().await;
+}
+
+/// L1 (TG1b-2 fix round 3): Python's `pp["cache"]` is the LAST resume of the current run
+/// (`_note_resume` overwrites it and `_reset_read` empties it per run, `basalt @ 0db0a4faa
+/// serve/service.py` 2138-2140), so two `RESUME` figures before the first token leave the SECOND
+/// one to the first Delta that carries a token - still capped by the request's own prompt length.
+#[tokio::test]
+async fn l1_the_last_resume_before_the_first_token_is_the_one_the_delta_reports() {
+    let plan = [
+        "GEN 0|RESUME 2",
+        "GEN 0|RESUME 500",
+        "GEN 0|@20 T 104",
+        "GEN 0|DONE 1 5 5.0 20.0 stop 0 0 0",
+    ]
+    .join("\n");
+    let run = Run::start("last-resume", &["--slots", "0"], &plan, pass_sinks(false, 0, false)).await;
+    let mut stream = run.generate(tagged(&IDS, 8)).await;
+    let (deltas, _) = collect(&mut stream).await;
+    assert_eq!(
+        first_text_delta(&deltas).reused,
+        Some(5),
+        "the SECOND resume (500), capped at the request's own 5-id prompt - not the first one's 2"
+    );
+    run.unload().await;
+}
+
+/// L2 (TG1b-2 fix round 3): Python shows `min(progress, prompt)` while the request reads
+/// (`basalt @ 0db0a4faa serve/service.py` 1162-1163), so a `PP` position ABOVE the count the
+/// engine gave the prompt reads as the prompt's own length, never as the engine's bigger figure.
+#[tokio::test]
+async fn l2_a_read_position_above_the_counted_prompt_reads_as_the_prompt_length() {
+    let dir = scratch("slot-row-cap");
+    let hold = dir.join("hold");
+    let plan = [
+        "PROMPTI 0|PROMPT 1 5".to_string(),
+        "PMATCH 0|PMATCH 1 0:0 0:0".to_string(),
+        "BGEN 0|PP 9 5 12.34".to_string(),
+        hold_line("BGEN 0", &hold),
+        "BGEN 0|DONE 0 5 5.0 0.0 length 0 0 0".to_string(),
+        "BGEN 0|BADM $S 1".to_string(),
+        "BGEN 0|BDONE $S 0 length 1.0".to_string(),
+    ]
+    .join("\n");
+    let run = Run::start(
+        "slot-row-cap",
+        &["--slots", "2", "--continuous"],
+        &plan,
+        pass_sinks(false, 0, false),
+    )
+    .await;
+    let mut stream = run.generate(tagged(&IDS, 8)).await;
+    let row = owned_row(&run, "the row to report a capped progress", |live| {
+        live.prefill_done.is_some()
+    })
+    .await;
+    assert_eq!(
+        row.live.prefill_done,
+        Some(5),
+        "the `PP`'s read position of 9, capped at the counted prompt of 5 (Python's \
+         `min(progress, prompt)`): {:?}",
+        row.live
+    );
+    std::fs::write(&hold, b"").expect("the request ends");
+    let _ = collect(&mut stream).await;
     run.unload().await;
 }
 

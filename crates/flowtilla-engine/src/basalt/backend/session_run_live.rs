@@ -65,15 +65,27 @@ pub(super) struct RequestSide {
     /// The last `ReadNote::Read`'s `ms` - a Read that carries no `ms` keeps the previous value.
     /// Never reset at a pass boundary.
     pub(super) read_ms: Option<f64>,
-    /// The FIRST `ReadNote::Cached { n }` of the request as the engine wrote it, UNCAPPED and never
-    /// overwritten afterwards; the cap (Python's `min(int(...), len(ids))`, S2138-2140) is applied by
-    /// [`prompt_len`] at the first Delta that carries a token. Never reset at a pass boundary.
+    /// The `ReadNote::Cached { n }` of the request as the engine wrote it, UNCAPPED: Python's
+    /// `pp["cache"]` is the LAST resume of the current run (`_note_resume` overwrites it and
+    /// `_reset_read` empties it per run, `basalt @ 0db0a4faa serve/service.py` 2138-2140), so every
+    /// Cached figure taken while no token-carrying Delta has gone out REPLACES the last one, and the
+    /// first Delta that carries a token takes it for good. The cap (Python's `min(int(...),
+    /// len(ids))`, S2138-2140) is applied by [`prompt_len`] at that first Delta. Never reset at a
+    /// pass boundary.
     pub(super) reused_raw: Option<u32>,
     /// The last `ReadNote::Read`'s `read`: the prompt tokens read so far, the engine's own
     /// progress figure (`serve/service.py` 1162-1163). Never reset at a pass boundary.
     pub(super) prefill_done: Option<u32>,
-    /// The FINISHED passes' windows and the tokens they delivered: `windows` is that pass `DONE`'s
-    /// own figure, `window_tokens` the run's snapshot when the pass ended.
+    /// The tokens the request's CURRENT pass has delivered: `act`'s Token arm raises it by one at
+    /// every token the pass delivers, whatever line carried it (a `BT` window's id, a solo run's
+    /// `T`), and the pass end sets it back to 0. These are the tokens a finished pass's `windows`
+    /// figure is summed with (`basalt @ 0db0a4faa serve/service.py` 2116-2121, 2543-2546:
+    /// `window_tokens += n - n_pass0`, every token the pass delivered), never the core's snapshot.
+    pub(super) pass_tokens: u32,
+    /// The FINISHED passes' windows and the tokens those passes delivered: `windows` is a finished
+    /// pass `DONE`/`BDONE`'s own figure and `window_tokens` what that pass delivered
+    /// ([`pass_tokens`](Self::pass_tokens)), and a pass whose DONE carries no `windows` figure
+    /// adds nothing to either (the gate of `serve/service.py` 2116-2121).
     pub(super) win_done: (u32, u32),
     /// The run in progress, snapshotted at every delivered token from the core's
     /// [`Core::window_stats`]; back to `(0, 0)` at a pass end, as a new pass's core starts there.
@@ -95,15 +107,21 @@ impl RequestSide {
     pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last, draining: bool) {
         let (engine_finish, usage, timings) = cost_of(last);
         self.passes.note(&usage, &timings, last.reused, last.prompt_ms);
-        // The finished pass's window figures join the request's sums (TG1b-2): the WINDOWS are
-        // that pass `DONE`/`BDONE`'s own figure (`serve/service.py` 1164-1167), never the core's
-        // running counter, and the TOKENS are what that pass's run delivered. The run in progress
-        // is over with the pass: a new pass's core starts at `(0, 0)`.
-        self.win_done.0 = self
-            .win_done
-            .0
-            .saturating_add(u32::try_from(last.windows.unwrap_or(0).max(0)).unwrap_or(u32::MAX));
-        self.win_done.1 = self.win_done.1.saturating_add(self.win_run.1);
+        // The finished pass's window figures join the request's sums (TG1b-2) behind the ONE gate
+        // Python puts them behind (`basalt @ 0db0a4faa serve/service.py` 2116-2121 and
+        // 2543-2546, `if windows:`): ONLY when that pass's `DONE`/`BDONE` carries a truthy
+        // `windows` figure do the WINDOWS (its own figure, `serve/service.py` 1164-1167, never the
+        // core's running counter) and the TOKENS the pass DELIVERED (`pass_tokens`, its `n -
+        // n_pass0` - a solo run's tokens and a token outside any `BT` line delivered all the same,
+        // where the core's last snapshot would read 0) join the sums. A pass whose DONE carries no
+        // windows adds nothing to either. The run in progress is over with the pass: a new pass's
+        // core starts at `(0, 0)`.
+        let windows = last.windows.map_or(0, whole);
+        if windows > 0 {
+            self.win_done.0 = self.win_done.0.saturating_add(windows);
+            self.win_done.1 = self.win_done.1.saturating_add(self.pass_tokens);
+        }
+        self.pass_tokens = 0;
         self.win_run = (0, 0);
         // The producer's end is owed here and in `finish`: `finish_between_passes` ends it for
         // the cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is

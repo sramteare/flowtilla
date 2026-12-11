@@ -173,6 +173,7 @@ impl Task {
                     read_ms: None,
                     reused_raw: None,
                     prefill_done: None,
+                    pass_tokens: 0,
                     win_done: (0, 0),
                     win_run: (0, 0),
                 }),
@@ -261,6 +262,11 @@ impl Task {
                     {
                         req.bound = Bound::Stall { at: stall_at };
                         let mut delta = req.sink.push(u32::try_from(token).unwrap_or(u32::MAX), logprobs);
+                        // The token is delivered to this request's pass, whatever line carried it
+                        // (TG1b-2 M1): the count the pass's `DONE` `windows` figure is summed with
+                        // at the pass end (`basalt @ 0db0a4faa serve/service.py` 2116-2121,
+                        // 2543-2546's `n - n_pass0`), raised here where the delivery happens.
+                        req.pass_tokens = req.pass_tokens.saturating_add(1);
                         req.win_run = (whole(windows.0), whole(windows.1));
                         // The FIRST Delta that carries a token takes the request's read figures
                         // (Python's `_note`, `basalt @ 0db0a4faa serve/service.py` 1637-1645);
@@ -313,8 +319,8 @@ impl Task {
                 // is the request's own display: R6. Its figures are the request's read state
                 // (TG1b-2): the position is the slot's progress (`basalt @ 0db0a4faa
                 // serve/service.py` 1162-1163), the `ms` what the first Delta reports, and the
-                // FIRST `RESUME` the request's `reused` (capped by the prompt's length at the
-                // first Delta that carries a token, S2138-2140).
+                // LAST `RESUME` taken before the first Delta that carries a token the request's
+                // `reused` (capped by the prompt's length at that Delta, S2138-2140).
                 Output::Progress(note) => {
                     let stall_at = Now(self.now().0 + self.bounds.stall);
                     if let Some(req) = self
@@ -333,10 +339,15 @@ impl Task {
                                 }
                             }
                             ReadNote::Cached { n } => {
-                                if req.reused_raw.is_none() {
-                                    // UNCAPPED here: the cap is the prompt's own length, which the
-                                    // count may not have arrived by yet. The first Delta that
-                                    // carries a token applies it (`serve/service.py` 1644-1645).
+                                // Python's `pp["cache"]` is the LAST resume of the current run
+                                // (`_note_resume` overwrites it, `_reset_read` empties it per run),
+                                // so every Cached figure taken before the first token-carrying
+                                // Delta REPLACES the one before it, and that Delta takes it for
+                                // good (`basalt @ 0db0a4faa serve/service.py` 2138-2140).
+                                // UNCAPPED here: the cap is the prompt's own length, which the
+                                // count may not have arrived by yet. The first Delta that
+                                // carries a token applies it (`serve/service.py` 1644-1645).
+                                if !req.sent.first_sent {
                                     req.reused_raw = Some(whole(n));
                                 }
                             }

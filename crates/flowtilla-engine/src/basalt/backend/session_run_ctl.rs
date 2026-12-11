@@ -181,9 +181,11 @@ impl Task {
 /// live of that request (TG1b-2; Python's `owners` and busy-row figures,
 /// `basalt @ 0db0a4faa serve/service.py` 1104, 1162-1167): the tag of the request
 /// the routing table puts in the slot, and - while it has a request side - the
-/// prompt read so far (the request's own `prefill_done`, or its prompt length
-/// [`prompt_len`] gives once a token went out, since a request that decodes has read
-/// its prompt) and the draft windows of the finished passes beside the run in progress.
+/// prompt read so far (Python's `min(progress, prompt)` while the request reads: the
+/// request's own `prefill_done`, capped at the prompt length [`prompt_len`] gives when
+/// the length is known; and the prompt's own length once a token went out, since a
+/// request that decodes has read its prompt - `Some(0)` when nobody knows its length)
+/// and the draft windows of the finished passes beside the run in progress.
 /// A slot with no owner, or whose core is draining (`live.req` is `None`: its consumer
 /// already heard the last word), answers no owner and the default figures; this read
 /// never unwraps.
@@ -200,18 +202,30 @@ fn slot_rows(task: &Task) -> Vec<SlotRow> {
                 .and_then(Option::as_ref)
                 .and_then(|live| live.req.as_ref());
             let (owner, live) = match live_req {
-                Some(req) => (
-                    req.request.tag,
-                    SlotLive {
-                        prefill_done: if req.sent.first_sent {
-                            prompt_len(req)
-                        } else {
-                            req.prefill_done
+                Some(req) => {
+                    // Python's busy-row progress (`basalt @ 0db0a4faa serve/service.py`
+                    // 1162-1163): `min(progress, prompt)` while the request reads its prompt and
+                    // the prompt's own count once it decodes - a request that is decoding has read
+                    // its whole prompt, and a prompt whose length nobody knows reads as the 0 of
+                    // an uncounted prompt, never as no figure at all.
+                    let counting = prompt_len(req);
+                    let reading = match counting {
+                        Some(len) => req.prefill_done.map(|read| read.min(len)),
+                        None => req.prefill_done,
+                    };
+                    (
+                        req.request.tag,
+                        SlotLive {
+                            prefill_done: if req.sent.first_sent {
+                                Some(counting.unwrap_or(0))
+                            } else {
+                                reading
+                            },
+                            windows: req.win_done.0.saturating_add(req.win_run.0),
+                            window_tokens: req.win_done.1.saturating_add(req.win_run.1),
                         },
-                        windows: req.win_done.0.saturating_add(req.win_run.0),
-                        window_tokens: req.win_done.1.saturating_add(req.win_run.1),
-                    },
-                ),
+                    )
+                }
                 None => (None, SlotLive::default()),
             };
             SlotRow {

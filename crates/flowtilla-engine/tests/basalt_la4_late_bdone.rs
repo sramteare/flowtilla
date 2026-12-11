@@ -263,14 +263,24 @@ async fn a_core_waits_for_the_late_bdone_before_the_slot_is_free() {
     engine.unload().await;
 }
 
-/// A short bounded window on the waiting stream: `true` when no TOKEN came. The request's
-/// `Counted` is not a token - the held prompt is counted while the request still waits for a
-/// slot (TG1b-2, the engine's `PROMPT <handle> <n>` reply) - so only a Delta breaks the window.
+/// A short bounded window on the waiting stream: `true` when the window passed with nothing
+/// but the request's `Counted`. The held prompt is counted while the request still waits for a
+/// slot (TG1b-2, the engine's `PROMPT <handle> <n>` reply), so a LEADING `Counted` is skipped and
+/// the wait goes on; anything else - a Delta, an end, an error, a Done - answers `false`, and so
+/// does the deadline passing.
 async fn bounded_ish(stream: &mut GenStream) -> bool {
-    !matches!(
-        tokio::time::timeout(Duration::from_millis(500), stream.next()).await,
-        Ok(Some(GenEvent::Delta(_)))
-    )
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, stream.next()).await {
+            // the window passed: nothing but the request's own `Counted` came, or nothing at all
+            Err(_) => return true,
+            // a leading `Counted` is not the run's first word: the wait goes on to the deadline
+            Ok(Some(GenEvent::Counted { .. })) => {}
+            // a Delta, an end, an error or a Done: the window is broken
+            Ok(_) => return false,
+        }
+    }
 }
 
 /// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
