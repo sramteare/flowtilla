@@ -37,6 +37,12 @@ impl Task {
                 // control lines the request was not sent, and it must not create a core or
                 // write GEN/PROMPT to a dead door.
                 if self.ctl_closed {
+                    // TM9: the engine took this request - Python's `busy=True` is set before
+                    // `engine.generate` (serve/service.py 1852, 1925) and the not-sent raise
+                    // is inside it (process.py 2024) - so the `finally` (2282-2309) adds the
+                    // figures for this ending: the whole prompt (`last = {}`, no DONE),
+                    // nothing written. No core ran: no live count moved, only the figures.
+                    self.note_not_sent(&request);
                     request.producer.error(EngineError::Died {
                         note: super::session_task::NOT_SENT.to_string(),
                     });
@@ -59,11 +65,17 @@ impl Task {
                 // The state is copied out: no watch borrow may reach an await.
                 let book = *self.suspend.borrow();
                 if book != SuspendState::Awake {
+                    // TM9: no figures - Python wakes first (serve/service.py 489-491) and a
+                    // failed wake's GpuBusy clears `busy` before the raise (1881-1885), so
+                    // its `finally` (2282) adds nothing.
                     request.producer.error(EngineError::Asleep);
                     request.producer.end();
                     return;
                 }
                 if self.ctl_pending.is_some() {
+                    // TM9: no figures - Python holds this request on the FIFO before
+                    // `busy=True` (serve/service.py 1826, 1852); the `finally` never runs for
+                    // a request still queued.
                     request.producer.error(EngineError::Busy);
                     request.producer.end();
                     return;

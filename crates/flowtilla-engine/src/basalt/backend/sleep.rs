@@ -213,10 +213,13 @@ impl BasaltBackend {
             .unwrap_or_else(|_| CtlOutcome::Dead("the engine ended".to_string()))
     }
 
-    /// `self.info.update(...)` and `self.info["vram"] = out` (P852-853): the two
-    /// figures the `VRAM` line carries join the info map, and the whole line goes
-    /// under `vram` - the Python's nested dict, flattened here.
+    /// `self.info.update(...)` and `self.info["vram"] = out`
+    /// (`basalt @ 0db0a4faa serve/engine/process.py` 855-861): the answer joins the
+    /// INFO map through [`crate::basalt::metrics_agg::InfoWords::note_vram`] - the figures with the int rule, the
+    /// whole answer under `vram` - and the sleep family's own flat record of the last
+    /// answer (TM8's `info()` readers) keeps its string form.
     pub(super) fn note_figures(&self, figures: &[(String, String)]) {
+        self.tm9.info.send_modify(|info| info.note_vram(figures));
         let joined = figures
             .iter()
             .map(|(k, v)| format!("{k}={v}"))

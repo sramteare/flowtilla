@@ -6,12 +6,14 @@
 //! this request was not sent"`). A stream the task drops silent would leave its consumer
 //! waiting for a terminal event that never comes.
 
+use std::sync::atomic::Ordering;
+
 use tokio::sync::mpsc;
 
 use crate::outcome::EngineError;
 
 use super::session_run::{Bound, Task};
-use super::session_task::{SessionJob, NOT_SENT};
+use super::session_task::{not_sent_prompt_len, SessionJob, SessionRequest, NOT_SENT};
 
 impl Task {
     /// The loop's exit over a closed engine (the `events` channel ended, or its request
@@ -19,7 +21,25 @@ impl Task {
     /// request channel and the solo queue, all with the not-sent `Died`.
     pub(super) fn abandon(&mut self, requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
         self.end_queued();
-        drain_requests(requests);
+        self.drain_requests(requests);
+    }
+
+    /// TM9: the figures a NOT-SENT refusal adds - the request the engine took and
+    /// refused before a core ran. Python's `busy=True` is set BEFORE `engine.generate`
+    /// (`basalt @ 0db0a4faa serve/service.py` 1852, the generate at 1925), so the
+    /// `finally` (2282-2309) adds them for this ending too: the whole prompt
+    /// (`prompt_tokens_seen(len(ids), last)` over `last = {}` - no DONE arrived,
+    /// 2286-2288) and nothing written. No core ran, so no live count moved: only the
+    /// figures. The generation guard is the one `note_ending` runs (Python's
+    /// `if self.proc is proc`, process.py 525): an ending that lands after a respawn
+    /// adds nothing to the new process's figures.
+    pub(super) fn note_not_sent(&self, request: &SessionRequest) {
+        if self.tm9.generation.load(Ordering::SeqCst) != self.generation {
+            return;
+        }
+        self.tm9
+            .metrics
+            .note_figures(u64::from(not_sent_prompt_len(&request.request)), 0);
     }
 
     /// The queued solo requests and any live core left at the loop's exit get the not-sent
@@ -31,10 +51,34 @@ impl Task {
             self.end_core(id);
         }
         while let Some(request) = self.solo_q.pop_front() {
+            // TM9: the queued request was taken by the engine and never sent - its figures
+            // land before its terminal (busy was set before `engine.generate`, service.py
+            // 1852; the not-sent raise is inside generate, process.py 2024 /
+            // `_take_control`'s, P1355-1357).
+            self.note_not_sent(&request);
             request.producer.error(EngineError::Died {
                 note: NOT_SENT.to_string(),
             });
             request.producer.end();
+        }
+    }
+
+    /// Close and drain the request channel: a `SessionJob::Request` that was submitted but
+    /// never reached a core was not sent (P2020,2024); the slot-table reads and control commands
+    /// answer their own receivers and are dropped with the task.
+    pub(super) fn drain_requests(&mut self, requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
+        requests.close();
+        while let Ok(job) = requests.try_recv() {
+            if let SessionJob::Request(request) = job {
+                // TM9: the buffered request was taken by the engine and never sent - its
+                // figures land before its terminal (busy was set before `engine.generate`,
+                // service.py 1852; the not-sent raise is inside generate, process.py 2024).
+                self.note_not_sent(&request);
+                request.producer.error(EngineError::Died {
+                    note: NOT_SENT.to_string(),
+                });
+                request.producer.end();
+            }
         }
     }
 
@@ -50,6 +94,10 @@ impl Task {
             .and_then(|live| live.req.as_mut())
         {
             req.bound = Bound::Over;
+            // TM9: the death ending adds the request's figures before its terminal - the
+            // `ending` flag keeps a request that already ended (a stalled stream, an error
+            // end) from adding them twice.
+            req.note_ending(None);
             if !req.stalled {
                 req.producer.error(EngineError::Died {
                     note: NOT_SENT.to_string(),
@@ -57,26 +105,15 @@ impl Task {
                 req.producer.end();
             }
         }
+        // TM9: the live count follows REQUESTS, not cores - the `note_ending` above
+        // decrements it once for a core whose request side is live, and a core whose
+        // request side is gone already ended its request, so the death path adds no
+        // count change of its own.
         if let Some(slot) = self.cores.get_mut(id) {
             *slot = None;
         }
         // `LE1b` r1d M3 (stop table B23): the core's routing claims go with it, as in
         // `drop_core` - no stale `slot_owner`/`ctl_owner`/`prompt_q` entry names a gone id.
         self.release_claims(id);
-    }
-}
-
-/// Close and drain the request channel: a `SessionJob::Request` that was submitted but
-/// never reached a core was not sent (P2020,2024); the slot-table reads and control commands
-/// answer their own receivers and are dropped with the task.
-fn drain_requests(requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
-    requests.close();
-    while let Ok(job) = requests.try_recv() {
-        if let SessionJob::Request(request) = job {
-            request.producer.error(EngineError::Died {
-                note: NOT_SENT.to_string(),
-            });
-            request.producer.end();
-        }
     }
 }

@@ -3,9 +3,12 @@
 //! (`LE1b` r1b): the figures of every pass that ran, summed the way the Python sums them between
 //! the passes of one request.
 
+use std::sync::atomic::Ordering;
+
+use crate::basalt::metrics_agg::{prompt_tokens_seen, Tm9Cell};
 use crate::basalt::session::Now;
 use crate::basalt::session::{Core, SessionSpec};
-use crate::generate::{FinishReason, GenRequest, Producer, Timings, Usage};
+use crate::generate::{FinishReason, GenRequest, Producer, Prompt, Timings, Usage};
 
 use super::session_map::{cost_of, pass_spec_of};
 use super::session_task::TokenSink;
@@ -51,6 +54,24 @@ pub(super) struct RequestSide {
     pub(super) request: GenRequest,
     /// What the passes that ended have cost (their figures are the one `Done`'s).
     pub(super) passes: PassTally,
+    /// The counters the request's end adds (TM9), with the generation of the process
+    /// the request was taken on: the end writes them only while the cell still
+    /// belongs to that generation, Python's `if self.proc is proc` (process.py 525) -
+    /// an ending that lands after a respawn adds nothing to the new process's figures.
+    pub(super) tm9: Tm9Cell,
+    /// The generation the request was taken on - the number its ending is guarded with.
+    pub(super) generation: u64,
+    /// TM9: the tokens the loop wrote - the deltas the producer took
+    /// (`Producer::delta`'s `Ok`). This stops at the cancel or the leaving exactly as the
+    /// reference's loop stops writing (`n` in the `finally`, `serve/service.py` 2306).
+    pub(super) delivered: u32,
+    /// TM9: the request's last DONE/BDONE - the reference's `engine.last` when it changed
+    /// during this request (`serve/service.py` 2286-2288), `None` when no DONE arrived.
+    pub(super) last_done: Option<crate::basalt::wire::Last>,
+    /// TM9: the ending figures went in - [`note_ending`](Self::note_ending) is guarded by
+    /// it, so overlapping endings (a death landing on a core whose request already ended)
+    /// still add the figures exactly once per request.
+    pub(super) ending: bool,
     /// The pass waiting for this pass's END (`LE1b` r1b, `LE1b` r1c F1): set when the sink's
     /// `next_pass` said `Some`, taken when the request moves to the next pass's core.
     pub(super) next: Option<SessionSpec>,
@@ -70,13 +91,21 @@ impl RequestSide {
     /// next spec is the request's error, ending it as any other spec error does.
     pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last, draining: bool) {
         let (engine_finish, usage, timings) = cost_of(last);
+        // TM9: the request's last DONE - the reference's `engine.last` once this pass's line
+        // arrived (`serve/service.py` 2286-2288 keeps it when the engine's `last` changed).
+        self.last_done = Some(last.clone());
         self.passes.note(&usage, &timings, last.reused, last.prompt_ms);
         // The producer's end is owed here and in `finish`: `finish_between_passes` ends it for
         // the cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is
         // waiting (`next` is `None`), leaving it open when one is.
         if let Some(words) = self.sink.next_pass(engine_finish) {
             match pass_spec_of(&self.request, &words) {
-                Err(error) => self.producer.error(error),
+                Err(error) => {
+                    // TM9: the request's ending figures land before its error terminal -
+                    // Python's `finally` adds them for this ending too (service.py 2282-2309).
+                    self.note_ending(None);
+                    self.producer.error(error);
+                }
                 Ok(spec) => self.next = Some(spec),
             }
         } else if draining && (self.producer.cancelled() || self.producer.state().consumer_left()) {
@@ -90,6 +119,9 @@ impl RequestSide {
             // IR-2: the engine's DONE line has no reasoning count - the sink's
             // `thinking_n` fills the usage (S2011/S2381).
             let usage = counted(self.passes.usage_at(end.reasoning_tokens), end.completion_tokens);
+            // TM9: the request's ending figures - every ending adds them exactly once
+            // (`note_ending`), this one through the sink's `Done`.
+            self.note_ending(end.completion_tokens);
             // IR-1: the stop string that ended the reply rides on the Done (S2383).
             self.producer.delta(&end.delta).ok();
             let finish = self.reported(end.finish);
@@ -105,11 +137,81 @@ impl RequestSide {
     pub(super) fn finish_between_passes(&mut self) {
         let end = self.sink.finish(FinishReason::Cancel);
         let usage = counted(self.passes.usage_at(end.reasoning_tokens), end.completion_tokens);
+        // TM9: the cancelled ending adds its figures here - every caller of this method
+        // (the draining `pass_done`, the `CancelledBetween` pass end, the silent-stop cancel,
+        // the wait-end's cancel) ends the request through this one line.
+        self.note_ending(end.completion_tokens);
         self.producer.delta(&end.delta).ok();
         let finish = self.reported(end.finish);
         self.producer
             .done_stopped(finish, usage, self.passes.timings(), end.stop_sequence);
         self.producer.end();
+    }
+
+    /// TM9: the request's ending figures, added EXACTLY ONCE for every ending of a request
+    /// the engine took - the normal `Done`, the cancelled between-passes end, an engine
+    /// error, the engine's death, a stalled stream: Python's `finally` adds them for every
+    /// one of those endings (`serve/service.py` 2282-2309):
+    ///
+    /// - `prompt += prompt_tokens_seen(len(ids), last)` - the prompt the request got
+    ///   through, `last` the request's last DONE or `{}` when no DONE arrived, with
+    ///   `reused` REPLACED by `reused0` - the first pass's value, clamped by the
+    ///   prompt's length (S2138-2140) - when the replacement holds (S2291-2292,
+    ///   [`effective_last`](PassTally::effective_last));
+    /// - `reused += last.reused or 0` - the cache hits of that DONE, the same replaced
+    ///   figure;
+    /// - `written += n` - the tokens the loop wrote: [`delivered`](Self::delivered), the
+    ///   deltas the producer took, which stop at the cancel or the leaving exactly as the
+    ///   reference's loop stops writing.
+    ///
+    /// The Rust counters fold the first two into the prompt read (the server's own
+    /// `read = prompt - reused`, `serve/service.py` 1280). The `ending` flag is what makes
+    /// "exactly once" hold where the endings overlap: a death landing on a core whose
+    /// request already ended adds nothing. The same guard drops the live REQUEST count by
+    /// one - the count follows requests, not cores, so a request that moves to another core
+    /// between passes is still one, and a drained core with no request is not running.
+    pub(super) fn note_ending(&mut self, sink_n: Option<u32>) {
+        if self.ending {
+            return;
+        }
+        self.ending = true;
+        // TM9 (Python's `if self.proc is proc`, `basalt @ 0db0a4faa serve/engine/process.py`
+        // 525): the counters belong to the LIVE process - a respawn's `reset_for_spawn`
+        // stores the new generation in the cell, and this request's ending, landing
+        // after it, adds nothing to the new process's figures and cannot wrap its
+        // fresh count. The `ending` flag is already set above: this request's ending
+        // is spent, whoever's cell it lands on.
+        if self.tm9.generation.load(Ordering::SeqCst) != self.generation {
+            return;
+        }
+        // Python's replacement (S2291-2292): the ending reads the last DONE with
+        // `reused` REPLACED by `reused0` - the first pass's value - so a multi-pass
+        // request's figures are the reference's for the same script.
+        let last = self.passes.effective_last(self.last_done.as_ref());
+        let seen = prompt_tokens_seen(self.ending_prompt_len(), last.as_ref());
+        let reused = u32::try_from(last.as_ref().and_then(|last| last.reused).unwrap_or(0).max(0)).unwrap_or(u32::MAX);
+        let generated = sink_n.unwrap_or(self.delivered);
+        self.tm9
+            .metrics
+            .note_figures(u64::from(seen.saturating_sub(reused)), u64::from(generated));
+        // TM9: the live REQUEST count goes down here - exactly once per request, at its
+        // ending - so the count follows requests, not cores (a moved request is still one,
+        // a drained core with no request is not running). The `ending` guard above is what
+        // makes an end without a start impossible.
+        self.tm9.metrics.request_ended();
+    }
+
+    /// The prompt length the ending's `seen` counts from: the request's own ids (the engine
+    /// read them); for a text prompt the engine tokenizes, the engine's own count from the
+    /// DONEs it sent - 0 before any, a documented divergence (the request side never learns
+    /// the encoded length of a text prompt without a DONE, where Python's `len(ids)` is the
+    /// service's own encoding); `Messages` never reaches a core (`session_map.rs` 95).
+    fn ending_prompt_len(&self) -> u32 {
+        match &self.request.input {
+            Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            Prompt::Text(_) => self.passes.usage_at(0).prompt_tokens,
+            Prompt::Messages(_) => 0,
+        }
     }
 
     /// The finish the reply reports (`LE1b` r1d F2, stop table S7/S8/B7/B8): a cancel raised
@@ -207,6 +309,24 @@ impl PassTally {
     /// last.get("reused") is not None`).
     fn replaced(&self) -> bool {
         self.reused0.is_some() && self.last_reused.is_some()
+    }
+
+    /// The `last` the ENDING's figures read (the restart note's item 7;
+    /// `basalt @ 0db0a4faa serve/service.py` 2291-2292): the request's last DONE as
+    /// the engine wrote it, with `reused` REPLACED by `reused0` - the first pass's
+    /// value, clamped by the prompt's length (S2138-2140) - when the replacement
+    /// holds. `prompt_tokens_seen`' cancel clamp and the totals' `reused` both read
+    /// the replaced figure, so a multi-pass request's prompt figure is the
+    /// reference's for the same script. `prompt_ms`' replacement (S2293-2294)
+    /// touches no figure the counters read, so it is not ported here.
+    pub(super) fn effective_last(&self, last: Option<&crate::basalt::wire::Last>) -> Option<crate::basalt::wire::Last> {
+        let mut last = last.cloned()?;
+        if self.replaced() {
+            if let Some(reused0) = self.reused0 {
+                last.reused = Some(i64::from(reused0));
+            }
+        }
+        Some(last)
     }
 
     /// The one `Usage` the reply's `Done` reports, with the sink's reasoning count (IR-2).

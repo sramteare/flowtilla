@@ -38,7 +38,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::backend::SlotRow;
 use crate::basalt::session::Now;
 use crate::basalt::wire::Logprobs;
-use crate::generate::{Delta, FinishReason, GenRequest, Producer};
+use crate::generate::{Delta, FinishReason, GenRequest, Prompt, Producer};
 use crate::outcome::EngineError;
 
 mod pass_words;
@@ -89,6 +89,21 @@ impl SilenceBounds {
 /// `raise EngineDied("the engine is unavailable; this request was not sent")` (P2025): the answer
 /// of a `generate` whose engine is not running.
 pub(super) const NOT_SENT: &str = "the engine is unavailable; this request was not sent";
+
+/// The prompt figure a NOT-SENT refusal's ending adds (TM9): the request was taken by the
+/// engine layer and refused before a core ran - Python's `busy=True` is set BEFORE
+/// `engine.generate` (`basalt @ 0db0a4faa serve/service.py` 1852, the generate at 1925), so
+/// its `finally` (2282-2309) adds the figures for this ending too: `prompt +=
+/// prompt_tokens_seen(len(ids), last)` with `last = {}` (no DONE arrived - 2286-2288), i.e.
+/// the WHOLE prompt, and `written += n` with `n = 0` (nothing was written). The prompt length
+/// is the request's own ids; a text prompt's encoded length is the engine's - unknown without
+/// a DONE, 0 here, the same documented divergence as `RequestSide::ending_prompt_len`.
+pub(super) fn not_sent_prompt_len(request: &GenRequest) -> u32 {
+    match &request.input {
+        Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
+        Prompt::Text(_) | Prompt::Messages(_) => 0,
+    }
+}
 
 /// A request's sink: token ids in, [`Delta`]s out (design decision 4). The wiring puts the
 /// detokenizer, the parser and the [`Shaper`](crate::shaping) behind it; the session task only

@@ -145,6 +145,18 @@ impl BasaltBackend {
         // figures of the previous process survive it (Python resets only
         // the totals here). `send_modify` answers in place.
         self.conv_figures.send_modify(ConvFigures::new_process);
+        // A new engine process starts its counters fresh; the restart SAVES the old
+        // INFO map apart (Python's `restart` saves it P719, `__init__` rebuilds a
+        // fresh one `self.info = {}` P322 - basalt @ 0db0a4faa,
+        // serve/engine/process.py): until this start's READY the words are the new
+        // process's alone, a successful start merges the save at its end (P748,
+        // below) and a failed one drops it - the old words are lost with the failed
+        // process. `reset` seeds the BUILD.json version, read here, where Python
+        // reads it. The cell's generation is stored here too: Python's `self.proc` is
+        // replaced by the new start, and the old `_pump`'s every write guards with
+        // `if self.proc is proc` (P525) - the old task's and side task's late writes
+        // are stale from this store on.
+        self.tm9.reset_for_spawn(&self.engine_bin, generation.0).await;
         self.launch
             .send(Some(Launch {
                 fingerprint: forked.fingerprint,
@@ -162,14 +174,34 @@ impl BasaltBackend {
         // the queue the handshake reads and R3 reads on from.
         let mut guard = forked.guard;
         let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
-        match ready::handshake(forked.stdout, &control_tx, control_rx, bounds.ready_s, &self.video).await {
+        match ready::handshake(
+            forked.stdout,
+            &control_tx,
+            control_rx,
+            bounds.ready_s,
+            &self.video,
+            &self.tm9.info,
+        )
+        .await
+        {
             Ok(ok) if ok.max_context > 0 => {
                 // Python's `_ready_pump` logged every unparsed line as it read
                 // it, the good start included (P502-503): the handshake's
                 // collected lines go to the log before anything else, so they
                 // stand there when `start` returns.
                 owner::startfail::flush_unparsed(&self.log_path(), &ok.unparsed);
-                self.after_ready(ok, &mut guard, control_tx, pids, generation).await
+                let result = self.after_ready(ok, &mut guard, control_tx, pids, generation).await;
+                // The restart's merge (P748 `self.info = {**info, **self.info}`) runs
+                // at the END of a successful start - after READY and the post-READY
+                // set-up. A start that failed never reaches it: the saved old map is
+                // dropped and the old words are lost with the failed process (P719's
+                // save is a local of the failed `restart`).
+                if result.is_ok() {
+                    self.tm9.info.send_modify(|words| words.merge_saved());
+                } else {
+                    self.tm9.info.send_modify(|words| words.drop_saved());
+                }
+                result
             }
             Ok(no_context) => {
                 // The engine answered `READY` with no usable context: Python's
@@ -178,9 +210,13 @@ impl BasaltBackend {
                 // then end the child it just forked and refuse the start.
                 owner::startfail::flush_unparsed(&self.log_path(), &no_context.unparsed);
                 drop(no_context);
+                self.tm9.info.send_modify(|words| words.drop_saved());
                 Err(self.zero_ready_failure(&mut guard, bounds).await)
             }
-            Err(fail) => Err(self.start_failure(fail, &mut guard, bounds).await),
+            Err(fail) => {
+                self.tm9.info.send_modify(|words| words.drop_saved());
+                Err(self.start_failure(fail, &mut guard, bounds).await)
+            }
         }
     }
 

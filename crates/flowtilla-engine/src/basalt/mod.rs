@@ -3,6 +3,7 @@
 
 pub mod argv;
 pub mod backend;
+pub mod metrics_agg;
 pub mod probe;
 pub mod sampling;
 pub mod served;

@@ -154,9 +154,21 @@ impl Task {
                     sink_stop: false,
                     request,
                     passes: PassTally::default(),
+                    tm9: self.tm9.clone(),
+                    generation: self.generation,
+                    delivered: 0,
+                    last_done: None,
+                    ending: false,
                     next: None,
                 }),
             });
+        }
+        // TM9: the request runs from here - the live count `metrics()` reads. Python's
+        // `if self.proc is proc` (process.py 525): the counters belong to the LIVE
+        // process - a request this task takes after a respawn's `reset_for_spawn` is
+        // not the new process's to count, and its ending is guarded the same way.
+        if self.tm9.generation.load(Ordering::SeqCst) == self.generation {
+            self.tm9.metrics.request_started();
         }
         self.act(id, start).await;
     }
@@ -212,6 +224,17 @@ impl Task {
             // passes, starts the next one here (`LE1b` r1b, `session_run_passes`).
             self.end_pass_or_drop(id).await;
         }
+        // TM9: the board's waiting figures ride the counters' cell - the read-time active
+        // count (Python's `slots.active`, `basalt @ 0db0a4faa serve/service.py`
+        // 1078-1087) subtracts the board's `queue_depth()` (process.py 1941-1944) from the
+        // started count, so a request still waiting for a slot or KV room - placed before
+        // its `board.admission.arrive()` (batch_end.rs) - is not counted as processing.
+        // Every board change happens inside a core's step (the one `core.step` caller), so
+        // the mirror is exact between steps, where `metrics()` reads.
+        self.tm9.metrics.note_queue(
+            u32::try_from(self.board.queue_depth().max(0)).unwrap_or(u32::MAX),
+            u32::try_from(self.board.batch).unwrap_or(u32::MAX),
+        );
     }
 
     /// Everything the world owes the cores for one batch of [`Output`]s.
@@ -237,7 +260,10 @@ impl Task {
                         // A full channel is the too-slow request: `Producer::delta` raises the
                         // cancel itself, the stop watch hands it to the core as `Input::Cancel`,
                         // and the request ends on the engine's own `DONE` behind the STOP.
-                        req.producer.delta(&delta).ok();
+                        // TM9: the deltas the producer took are the request's written count -
+                        // Python's `n` in the `finally` (service.py 2306) - and a delta the
+                        // producer refuses (cancelled, left, too slow) was never written.
+                        req.delivered += u32::from(req.producer.delta(&delta).is_ok());
                         // A sink stop is NOT a client cancel: raising the producer's cancel bit
                         // here would make `Producer::delta` (generate.rs 820) refuse the tail the
                         // `finish` releases at the end. The task remembers the stop and
@@ -321,6 +347,9 @@ impl Task {
             return;
         }
         self.cores[id] = None;
+        // TM9: no count change here - the live count follows REQUESTS, not cores. A
+        // request's ending decrements it once (`note_ending`); a core is dropped after
+        // its request ended, or while the request moves on to another core.
         self.release_claims(id);
     }
 
