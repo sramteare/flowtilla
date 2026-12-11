@@ -49,6 +49,8 @@ fn idle_rows(count: u32) -> Vec<SlotRow> {
             busy: false,
             n_ctx: 4096,
             n_past: 0,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         })
         .collect()
 }

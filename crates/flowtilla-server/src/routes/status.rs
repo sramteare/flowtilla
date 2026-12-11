@@ -877,6 +877,8 @@ fn fallback_rows(count: usize) -> Vec<SlotRow> {
             busy: false,
             n_ctx: 0,
             n_past: 0,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         })
         .collect()
 }
@@ -1124,6 +1126,8 @@ mod tests {
                 busy: *busy,
                 n_ctx: 0,
                 n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             })
             .collect()
     }
@@ -1169,6 +1173,7 @@ mod tests {
                 model: Arc::from("A"),
                 max_tokens: None,
                 total,
+                figures: std::sync::Arc::default(),
             };
             if let Err(err) = handle.turn_started(turn, start) {
                 panic!("the start reaches the actor: {err}");
@@ -1218,6 +1223,8 @@ mod tests {
             busy: false,
             n_ctx: 4096,
             n_past: 17,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         };
         let answer = match serde_json::to_string(&Value::Object(python_row(&row, 8192, None))) {
             Ok(answer) => answer,
@@ -1387,6 +1394,8 @@ mod tests {
             busy: true,
             n_ctx: 4096,
             n_past: 17,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         };
         let fields = python_row(&row, 8192, Some(&live[0]));
         let Some(started) = fields.get("started").and_then(Value::as_f64) else {
@@ -1434,6 +1443,8 @@ mod tests {
                 busy,
                 n_ctx: 4096,
                 n_past: 17,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             };
             let (expected, text) = tg1b1_row(2, 8192, 17, busy);
             let answer = python_row(&row, 8192, None);

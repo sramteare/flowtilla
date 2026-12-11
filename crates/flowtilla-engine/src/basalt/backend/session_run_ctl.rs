@@ -182,6 +182,8 @@ fn slot_rows(board: &crate::basalt::session::SlotBoard, slot_context: Option<i64
             busy: board.busy[slot],
             n_ctx: u32::try_from(slot_context.unwrap_or(0)).unwrap_or(0),
             n_past: u32::try_from(board.held[slot]).unwrap_or(0),
+            owner: None,
+            live: crate::backend::SlotLive::default(),
         })
         .collect()
 }

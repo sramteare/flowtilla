@@ -54,7 +54,7 @@ pub use crate::core::types::{
     Card, Cards, Generation, ModelId, ModelStatus, ModelValue, OpResult, Outcome, PlacementId, RamNeeds, ReplicaId,
     Reply, RequestRecord, ReserveAnswer, SleepResult, TurnId, Views,
 };
-pub use crate::core::types::{LiveTurn, TurnStart};
+pub use crate::core::types::{LiveTurn, TurnFigures, TurnStart};
 pub use crate::ram_store::serialize_ledger;
 pub use crate::records::{
     figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, row, rows, summary_of, Figures,

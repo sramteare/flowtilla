@@ -502,6 +502,17 @@ impl RouterHandle {
         self.report(Event::TurnStarted { turn, start })
     }
 
+    /// A `/slots` read saw an engine row owned by `turn` (TG1b-2): the report
+    /// channel, as `turn_started` rides it - never dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn slot_seen(&self, turn: TurnId, slot: u32) -> Result<(), RouterError> {
+        self.report(Event::SlotSeen { turn, slot })
+    }
+
     /// A holder's process was observed gone (R2.7).
     ///
     /// # Errors

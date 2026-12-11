@@ -315,6 +315,8 @@ fn slots_llama_fixture_both_shapes() {
                 busy: true,
                 n_ctx: 16384,
                 n_past: 120,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             // The slot that never had a task: only id/n_ctx/speculative/
             // is_processing - its n_past is 0.
@@ -323,6 +325,8 @@ fn slots_llama_fixture_both_shapes() {
                 busy: false,
                 n_ctx: 16384,
                 n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
         ]
     );
@@ -493,7 +497,9 @@ async fn slots_replays_the_fixture_over_http() {
             id: 0,
             busy: true,
             n_ctx: 16384,
-            n_past: 120
+            n_past: 120,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         }
     );
     assert_eq!(
@@ -502,7 +508,9 @@ async fn slots_replays_the_fixture_over_http() {
             id: 1,
             busy: false,
             n_ctx: 16384,
-            n_past: 0
+            n_past: 0,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         }
     );
 }

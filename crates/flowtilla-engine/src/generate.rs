@@ -442,6 +442,11 @@ pub struct GenRequest {
     /// and the Anthropic route the same (`serve/api/anthropic.py` 47); the
     /// Responses route keeps the default true (`serve/handler.py` 1155).
     pub stream_tools: bool,
+    /// The server's opaque owner tag for this request (its `TurnId`), so the
+    /// engine's slot rows can name their owner (TG1b-2). Internal only: never
+    /// sent to an engine, never logged; `None` from every caller but the
+    /// server's turn path.
+    pub tag: Option<u64>,
 }
 
 impl GenRequest {
@@ -464,6 +469,7 @@ impl GenRequest {
             reasoning: ReasoningSpec::default(),
             // S1719: `Service.run`'s default is `stream_tools: bool = True`.
             stream_tools: true,
+            tag: None,
         }
     }
 
@@ -576,6 +582,16 @@ pub struct Delta {
     pub tool_calls: Vec<ToolCallDelta>,
     /// The tokens' logprobs, when the request asked for them.
     pub logprobs: Vec<TokenLogprob>,
+    /// The engine's prompt read time at the first delivered token, in ms: set
+    /// only on the FIRST Delta that carries a token or text (Python's `_note`,
+    /// basalt @ 0db0a4faa `serve/service.py` 1637-1643), `None` on every other
+    /// Delta and from an engine that does not know it. Internal: never part of
+    /// an API answer (TG1b-2).
+    pub prompt_ms: Option<f64>,
+    /// The prompt tokens reused from the cache, as the engine told them before
+    /// the first delivered token: set only on that FIRST Delta (`_note`,
+    /// `serve/service.py` 1644-1645), `None` otherwise. Internal (TG1b-2).
+    pub reused: Option<u32>,
 }
 
 /// One thing a generation reports.
@@ -616,6 +632,11 @@ pub enum GenEvent {
     Counted {
         /// What the engine counted the prompt to be.
         prompt_tokens: u32,
+        /// The ENGINE's own cut of the answer for the counted prompt (Basalt's
+        /// `PT <n> <max_new>`), `None` where the engine gives none; the route
+        /// settles the request's cap from it (basalt @ 0db0a4faa
+        /// `serve/service.py` 1946-1965) (TG1b-2).
+        max_new_engine: Option<u32>,
     },
 }
 
@@ -936,14 +957,28 @@ impl Producer {
         }
     }
 
-    /// Send `Counted` once. Returns false and sends nothing when one was already sent, a Delta already went out, or
-    /// the request already ended.
+    /// Send `Counted` once, with no engine cut. Returns false and sends nothing when one was already sent, a Delta
+    /// already went out, or the request already ended.
     #[must_use]
     pub fn counted(&self, prompt_tokens: u32) -> bool {
+        self.counted_cut(prompt_tokens, None)
+    }
+
+    /// Send `Counted` once with the engine's own cut of the answer (TG1b-2). Returns false and sends nothing when
+    /// one was already sent, a Delta already went out, or the request already ended.
+    #[must_use]
+    pub fn counted_cut(&self, prompt_tokens: u32, max_new_engine: Option<u32>) -> bool {
         if !self.state.count_can_send() {
             return false;
         }
-        if self.tx.try_send(GenEvent::Counted { prompt_tokens }).is_err() {
+        if self
+            .tx
+            .try_send(GenEvent::Counted {
+                prompt_tokens,
+                max_new_engine,
+            })
+            .is_err()
+        {
             return false;
         }
         self.state.note_counted_sent();
@@ -1061,6 +1096,7 @@ mod tests {
             session: None,
             reasoning: ReasoningSpec::default(),
             stream_tools: true,
+            tag: None,
         };
         assert_eq!(built, literal);
         assert_eq!(built, GenRequest::text("p".into(), 7));
@@ -1105,7 +1141,7 @@ mod tests {
         assert!(!producer.counted(12));
         assert!(matches!(
             stream.events.try_recv(),
-            Ok(GenEvent::Counted { prompt_tokens: 11 })
+            Ok(GenEvent::Counted { prompt_tokens: 11, .. })
         ));
         assert!(matches!(
             stream.events.try_recv(),

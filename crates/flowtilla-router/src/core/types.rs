@@ -723,7 +723,7 @@ pub struct CardRow {
 
 /// A granted request's start as the route stamped it (TG1b-2): carried by
 /// [`Event::TurnStarted`] and kept on the turn's [`TurnLive`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct TurnStart {
     /// The route's ONE clock read of the start, unix seconds, unrounded: the
     /// record's `time` (TM8's `TurnGuard::started`), so a `/slots` row's
@@ -742,6 +742,70 @@ pub struct TurnStart {
     /// The replica's slot count: Python's `total = max(1, engine.batch)`
     /// (1080, 1661).
     pub total: u32,
+    /// The request's live figures, kept by its route as it runs (TG1b-2 run
+    /// (ii)); shared, so a `/slots` read sees them without a message per token.
+    pub figures: std::sync::Arc<TurnFigures>,
+}
+
+/// Equal by value, and `figures` by identity (`Arc::ptr_eq`): two starts are
+/// the same start when they share the route's figures. The stamp compares by
+/// its bits, as the tests that pin it do.
+impl PartialEq for TurnStart {
+    fn eq(&self, other: &Self) -> bool {
+        self.started_unix_s.to_bits() == other.started_unix_s.to_bits()
+            && self.path == other.path
+            && self.model == other.model
+            && self.max_tokens == other.max_tokens
+            && self.total == other.total
+            && std::sync::Arc::ptr_eq(&self.figures, &other.figures)
+    }
+}
+
+/// A started request's live figures, kept by its route as the request runs
+/// (TG1b-2 run (ii)) and read by `/slots`: Python's per-request `st` (basalt @
+/// 0db0a4faa `serve/service.py` 1630-1645, 1887, 1975). Plain atomics, so the
+/// route updates them without a lock and without a message per token.
+///
+/// Ordering: every store is `Relaxed` except one pair - the route stores
+/// `first_token_unix_ns` BEFORE its `generated` increment, which is `Release`,
+/// and a reader loads `generated` with `Acquire` BEFORE it reads
+/// `first_token_unix_ns`, so a reader that sees a token sees the first token's
+/// stamp. The other figures are independent display values: a reader may see
+/// one a moment before another, as a poll between two updates would.
+#[derive(Debug)]
+pub struct TurnFigures {
+    /// Tokens delivered so far (Python's `n`).
+    pub generated: std::sync::atomic::AtomicU32,
+    /// The first delivered token's unix time in ns; 0 before it.
+    pub first_token_unix_ns: std::sync::atomic::AtomicU64,
+    /// The engine's count of the prompt; [`TurnFigures::UNKNOWN`] until told.
+    pub prompt_tokens: std::sync::atomic::AtomicU32,
+    /// The cap settled once the engine counted the prompt;
+    /// [`TurnFigures::UNKNOWN`] until then (the start's cap stands).
+    pub max_tokens: std::sync::atomic::AtomicU32,
+    /// The engine's prompt read time at the first token, in tenths of a ms;
+    /// [`TurnFigures::UNKNOWN`] without one.
+    pub prompt_ms_tenths: std::sync::atomic::AtomicU32,
+    /// Prompt tokens reused from the cache; [`TurnFigures::UNKNOWN`] without one.
+    pub reused: std::sync::atomic::AtomicU32,
+}
+
+impl TurnFigures {
+    /// The value of a figure nobody told yet.
+    pub const UNKNOWN: u32 = u32::MAX;
+}
+
+impl Default for TurnFigures {
+    fn default() -> Self {
+        Self {
+            generated: std::sync::atomic::AtomicU32::new(0),
+            first_token_unix_ns: std::sync::atomic::AtomicU64::new(0),
+            prompt_tokens: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
+            max_tokens: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
+            prompt_ms_tenths: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
+            reused: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
+        }
+    }
 }
 
 /// A started request's live entry on its turn (TG1b-2): its start and the
@@ -1300,6 +1364,16 @@ pub enum Event {
         turn: TurnId,
         /// The start.
         start: TurnStart,
+    },
+    /// A `/slots` read saw an engine row owned by this turn (TG1b-2): the
+    /// turn's live slot becomes that row, as Python's `slot_table` writes
+    /// `st["slot"] = owners[thread]` (basalt @ 0db0a4faa `serve/service.py`
+    /// 1110-1113). Ignored for a turn that no longer runs.
+    SlotSeen {
+        /// The turn.
+        turn: TurnId,
+        /// The engine row's slot.
+        slot: u32,
     },
     /// A process was observed gone (design.md §4.1).
     ProcessExited {

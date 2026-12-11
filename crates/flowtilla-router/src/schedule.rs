@@ -1280,6 +1280,13 @@ pub fn on_turn_started(core: &mut Core, turn: TurnId, start: TurnStart) -> Vec<E
     Vec::new()
 }
 
+/// A `/slots` read saw an engine row owned by `turn` (TG1b-2,
+/// `Event::SlotSeen`): filled by TG1b-2 run (ii).
+pub fn on_slot_seen(core: &mut Core, turn: TurnId, slot: u32) -> Vec<Effect> {
+    let _ = (core, turn, slot);
+    Vec::new()
+}
+
 /// Give a replica's started requests the slots the turn that just left freed
 /// (TG1b-2).
 ///

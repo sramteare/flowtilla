@@ -1162,6 +1162,7 @@ impl Run {
             model: Arc::from("fuzz"),
             max_tokens,
             total: u32::try_from(self.rng.between(1, 4)).unwrap_or(1),
+            figures: std::sync::Arc::default(),
         }
     }
 
@@ -2492,6 +2493,7 @@ fn describe_event(event: &Event) -> String {
         Event::OpDone { op, result } => format!("op {op:?} answered {result:?}"),
         Event::RequestEnded { turn, replica, .. } => format!("the engine released {turn:?} on {replica:?}"),
         Event::TurnStarted { turn, start } => format!("the route started {turn:?} at {}", start.started_unix_s),
+        Event::SlotSeen { turn, slot } => format!("a /slots read saw {turn:?} on slot {slot}"),
         Event::ProcessExited { pid, .. } => format!("process {pid} exited"),
         Event::KillRequested { pid } => format!("a kill of {pid}"),
         Event::HolderExited { identity } => format!("holder pid {} exited", identity.pid),
@@ -2532,6 +2534,7 @@ fn event_kind(event: &Event) -> &'static str {
         Event::OpDone { .. } => "OpDone",
         Event::RequestEnded { .. } => "RequestEnded",
         Event::TurnStarted { .. } => "TurnStarted",
+        Event::SlotSeen { .. } => "SlotSeen",
         Event::ProcessExited { .. } => "ProcessExited",
         Event::KillRequested { .. } => "KillRequested",
         Event::HolderExited { .. } => "HolderExited",
@@ -2776,6 +2779,7 @@ fn the_fuzz_draws_every_event_variant() {
                 model: Arc::from("fuzz"),
                 max_tokens: None,
                 total: 1,
+                figures: std::sync::Arc::default(),
             },
         },
         Event::ProcessExited {

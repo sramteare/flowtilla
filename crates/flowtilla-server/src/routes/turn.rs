@@ -28,7 +28,8 @@ use flowtilla_engine::outcome::{EngineError, ENGINE_ERROR_KIND};
 use flowtilla_engine::shaping::CTX_SLACK;
 use flowtilla_router::api::{
     figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, summary_of, Generation, ModelId,
-    Outcome, ReplicaId, Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnId, TurnStart,
+    Outcome, ReplicaId, Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnFigures, TurnId,
+    TurnStart,
 };
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
@@ -951,6 +952,10 @@ async fn start_generation(
             .find(|(known, _)| *known == model)
             .map_or("", |(_, name)| name.as_str()),
     );
+    // TG1b-2: the engine's slot rows name their owner by this tag; it never
+    // reaches an engine line or a log.
+    let mut gen_request = gen_request;
+    gen_request.tag = Some(turn.0);
     let mut guard = TurnGuard::new(&shared.handle, turn, replica, arrived, format.path());
     // A token-id prompt is counted by the client that sent it, so the engine
     // never reports a `Counted` for it ([`waits_for_count`]) - the route knows
@@ -1332,7 +1337,7 @@ impl Events<'_> {
                             stop_sequence: stop_sequence.clone(),
                         });
                     }
-                    Some(GenEvent::Counted { prompt_tokens }) if guard.counted.is_none() => {
+                    Some(GenEvent::Counted { prompt_tokens, .. }) if guard.counted.is_none() => {
                         guard.counted = Some(*prompt_tokens);
                     }
                     Some(
@@ -1415,6 +1420,9 @@ pub(super) struct TurnGuard {
     /// Python's `n` (`basalt @ 0db0a4faa serve/service.py` 2285-2336): the
     /// Deltas the route read, counted as [`Events`] hands them out.
     delivered: u32,
+    /// The request's live figures, shared with the router's live entry so a
+    /// `/slots` read sees them (TG1b-2 run (ii)); updated as the events arrive.
+    figures: Arc<TurnFigures>,
 }
 
 impl TurnGuard {
@@ -1436,6 +1444,7 @@ impl TurnGuard {
             counted: None,
             prompt_len: None,
             delivered: 0,
+            figures: Arc::default(),
         }
     }
 
@@ -1465,6 +1474,7 @@ impl TurnGuard {
                 model,
                 max_tokens,
                 total,
+                figures: Arc::clone(&self.figures),
             },
         );
     }

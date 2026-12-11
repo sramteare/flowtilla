@@ -62,6 +62,7 @@ fn start_of(started_unix_s: f64, max_tokens: Option<u32>, total: u32) -> TurnSta
         model: Arc::from("tg1b2"),
         max_tokens,
         total,
+        figures: std::sync::Arc::default(),
     }
 }
 
@@ -254,6 +255,7 @@ fn t1_a_turn_started_on_a_running_request_takes_the_lowest_free_slot() {
         model: Arc::from("served"),
         max_tokens: Some(7),
         total: 4,
+        figures: std::sync::Arc::default(),
     };
     driver.step(Event::TurnStarted {
         turn,
