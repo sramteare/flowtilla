@@ -1431,3 +1431,19 @@ why = "the kit tests' tiny tokenizer fixtures (LC5b)"
 glob = "crates/flowtilla-engine/tests/lc5f1_registry.rs"
 owner = "LC5"
 why = "the engine-child registry tests (LC5-F1)"
+
+# 2026-12-10: TG1d (the tool gate run as `basalt`, lane B/C)
+[[own]]
+glob = "crates/flowtilla-server/tests/tg1d_identity.rs"
+owner = "TG1"
+why = "the tools see flowtilla launched as basalt (TG1d)"
+
+[[own]]
+glob = "tools/flowtilla-as-basalt"
+owner = "TG1"
+why = "the launcher that runs flowtilla with argv0 basalt (TG1d)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/support/proc_guard.rs"
+owner = "TG1"
+why = "shared test teardown: signal only recorded (pid, start time) entries (TG1d; used by TG1c and BP1)"
