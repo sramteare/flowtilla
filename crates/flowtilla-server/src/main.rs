@@ -2494,7 +2494,8 @@ mod tests {
         Ok(stop_rig(sigint, sigterm, drain_tx, first, served_until_open(drain_rx)))
     }
 
-    /// Raise `sig`, then hand the runtime the beats that deliver it.
+    /// Raise `sig`, then wait through `wait_until_landed` (bounded by
+    /// `budget`) for `landed`.
     async fn raise_and_wait_until(
         rig: &StopRig,
         sig: rustix::process::Signal,
@@ -2506,7 +2507,24 @@ mod tests {
             tokio::task::yield_now().await;
         }
         raise_self(sig, name)?;
-        Ok(rig.beat_until(landed, budget).await)
+        Ok(wait_until_landed(rig, landed, budget).await)
+    }
+
+    /// Wait in REAL time (bounded by `budget`) for `landed`, yielding so the
+    /// runtime turns its IO driver and the kernel delivers the signal. A
+    /// virtual-time bound (LC5-F2) would let the paused clock's auto-advance
+    /// expire it before that delivery.
+    async fn wait_until_landed(rig: &StopRig, landed: impl Fn(usize) -> bool, budget: Duration) -> bool {
+        let deadline = std::time::Instant::now() + budget;
+        loop {
+            if landed(rig.force_count.load(Ordering::SeqCst)) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return landed(rig.force_count.load(Ordering::SeqCst));
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     /// M1: a `served` that ended on its own already put the stop into the
@@ -2792,6 +2810,50 @@ mod tests {
         )
         .await?;
         assert!(forced, "a Ctrl+C after the wait lands in the close loop and forces");
+        let code = (&mut rig.join)
+            .await
+            .map_err(|err| format!("the stop task ended: {err}"))?;
+        assert_eq!(code, BOOT_ERROR_RC, "the force keeps the rc 1 set after the wait");
+        assert_eq!(rig.force_count.load(Ordering::SeqCst), 2, "one force, one reap pass");
+        Ok(())
+    }
+
+    /// The LC5-F2 fix pinned at ANY load: this test raises its SIGINT 200 ms
+    /// of REAL time late, from a `std::thread` of its own, while the wait runs
+    /// against a 2 s REAL-time bound. A `beat_until`-style wait would answer
+    /// `false` every time: its 1 ms virtual sleeps run on the paused clock
+    /// under `start_paused`, so that clock auto-advances through the whole 2 s
+    /// budget in a few real milliseconds, long before the raise could land.
+    ///
+    /// No signal mask keeps the raise for later: this file is
+    /// `#![forbid(unsafe_code)]` and rustix's sigprocmask is `unsafe`. The
+    /// SIGINT listener `gated_rig` installs is what catches it, and it is
+    /// armed BEFORE the raiser thread starts, so the raise can never take the
+    /// default action and kill the test process. nextest runs each test in a
+    /// process of its own, so that late SIGINT reaches only this test's own
+    /// listener.
+    ///
+    /// COUPLING: the raise comes 200 ms late and the real-time bound is 2 s.
+    /// Anyone shrinking the bound must keep it well above that 200 ms delay,
+    /// or this fixed wait fails too.
+    #[tokio::test(start_paused = true)]
+    async fn a_ctrl_c_delivered_late_still_lands_inside_the_real_time_bound() -> Result<(), String> {
+        let _signals = signal_lock();
+        let mut rig = gated_rig(First::BootFailed)?;
+        tokio::time::sleep(BOOT_ERROR_WAIT + Duration::from_millis(10)).await;
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        let raiser = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            raise_self(rustix::process::Signal::INT, "SIGINT")
+        });
+        let forced = wait_until_landed(&rig, |count| count >= 1, Duration::from_secs(2)).await;
+        raiser.join().map_err(|_| "the raiser thread panicked".to_string())??;
+        assert!(
+            forced,
+            "a Ctrl+C delivered 200 ms late still lands inside the 2 s real-time bound"
+        );
         let code = (&mut rig.join)
             .await
             .map_err(|err| format!("the stop task ended: {err}"))?;
