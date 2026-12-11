@@ -43,6 +43,7 @@ mod responses;
 mod status;
 mod turn;
 mod util;
+pub mod web;
 
 /// What the routes need beyond the router handle: the configured models and
 /// their never-reused ids (assigned with the `Core` by the start-up wiring),
