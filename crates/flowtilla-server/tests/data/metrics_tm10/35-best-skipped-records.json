@@ -1,5 +1,6 @@
 {
  "name": "35-best-skipped-records",
+ "note": "r_0005's prompt_ms 0.0 is skipped by the falsy guard (service.py 1281, `and r[\"prompt_ms\"]`) before any division: Python neither divides nor raises, and a port must skip it the same way rather than divide by zero",
  "input": {
   "now": 1765411200.0,
   "services": [
