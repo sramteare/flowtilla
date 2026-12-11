@@ -128,6 +128,7 @@ impl BasaltBackend {
             BackendLinks {
                 door,
                 figures: Arc::clone(&self.conv_figures),
+                tm9: Arc::clone(&self.tm9),
                 suspend: self.suspend.watch_state(),
             },
             replica,
