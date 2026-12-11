@@ -36,10 +36,10 @@ use std::path::{Path, PathBuf};
 /// The golden corpus root, relative to the crate (the generator writes here).
 const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/metrics_tm10");
 
-/// Every golden-driven loop asserts a minimum count: the corpus must not
-/// silently shrink to nothing.
-const MIN_CASES: usize = 102;
-const MIN_ACCEPT_ROWS: usize = 28;
+/// The corpus is fixed: exactly this many case files and accept rows, so a
+/// moved, shrunk or grown corpus fails instead of checking less.
+const CASE_COUNT: usize = 102;
+const ACCEPT_ROW_COUNT: usize = 28;
 
 fn read(path: &Path) -> String {
     match fs::read_to_string(path) {
@@ -359,6 +359,42 @@ fn check_family(family: &str, query: MetricsQuery) {
         let Some(models) = expected_case.get(family).and_then(Value::as_object) else {
             panic!("{stem}: expected.{family} is not an object");
         };
+        // Every service the input names has its dict, in the input's order:
+        // an empty or partial family would check nothing for the missing ones.
+        let named: Vec<&str> = input_value
+            .get("services")
+            .and_then(Value::as_array)
+            .map(|services| {
+                services
+                    .iter()
+                    .filter_map(|service| service.get("model").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let keys: Vec<&str> = models.keys().map(String::as_str).collect();
+        if named.is_empty() || keys != named {
+            failures.push(format!(
+                "{stem}: expected.{family} has the models {keys:?}, the input's services name {named:?}"
+            ));
+        }
+        // Every non-finite float the case records for this family belongs to
+        // one of its models: an entry no model prefix takes would never be
+        // required of `nonfinite`.
+        let family_prefix = format!("/{family}/");
+        for (pointer, _) in floats_of(&case, "floats", &stem) {
+            let Some(rest) = pointer.strip_prefix(&family_prefix) else {
+                continue;
+            };
+            let owned = keys.iter().any(|model| {
+                rest.strip_prefix(&model.replace('~', "~0").replace('/', "~1"))
+                    .is_some_and(|tail| tail.starts_with('/'))
+            });
+            if !owned {
+                failures.push(format!(
+                    "{stem}: floats entry {pointer} belongs to no model of expected.{family}"
+                ));
+            }
+        }
         for (model, expected) in models {
             match assemble_metrics(&input, model, query) {
                 Ok(got) => {
@@ -376,24 +412,49 @@ fn check_family(family: &str, query: MetricsQuery) {
     );
 }
 
-/// The corpus is all there: at least [`MIN_CASES`] case files (a digit run,
+/// The corpus is all there: exactly [`CASE_COUNT`] case files (a digit run,
 /// `-`, then the slug; `accept.json` excluded), sorted by file name, every
-/// one carrying the five case keys, and at least [`MIN_ACCEPT_ROWS`] accept
-/// rows.
+/// one carrying the five case keys, every `floats` pointer a null hole in a
+/// metrics family of `expected` and every `input_floats` pointer a null hole
+/// of `input`, and exactly [`ACCEPT_ROW_COUNT`] accept rows.
 #[test]
 fn the_corpus_is_all_there() {
     let mut failures: Vec<String> = Vec::new();
     let cases = corpus();
-    if cases.len() < MIN_CASES {
+    if cases.len() != CASE_COUNT {
         failures.push(format!(
-            "the corpus shrank: expected at least {MIN_CASES} cases in {DATA}, found {}",
+            "the corpus changed: expected exactly {CASE_COUNT} cases in {DATA}, found {}",
             cases.len()
         ));
     }
     for (stem, case) in &cases {
+        let mut complete = true;
         for key in ["name", "input", "input_floats", "expected", "floats"] {
             if case.get(key).is_none() {
                 failures.push(format!("{stem}: the case has no {key} field"));
+                complete = false;
+            }
+        }
+        if !complete {
+            continue;
+        }
+        for (pointer, _) in floats_of(case, "floats", stem) {
+            let family_ok = ["/metrics/", "/metrics_slots/", "/metrics_queue/"]
+                .iter()
+                .any(|prefix| pointer.starts_with(prefix));
+            let hole = case.get("expected").and_then(|expected| expected.pointer(pointer));
+            if !family_ok || hole != Some(&Value::Null) {
+                failures.push(format!(
+                    "{stem}: floats entry {pointer} is not a null hole in a metrics family of expected (found {hole:?})"
+                ));
+            }
+        }
+        for (pointer, _) in floats_of(case, "input_floats", stem) {
+            let hole = case.get("input").and_then(|input| input.pointer(pointer));
+            if hole != Some(&Value::Null) {
+                failures.push(format!(
+                    "{stem}: input_floats entry {pointer} is not a null hole of input (found {hole:?})"
+                ));
             }
         }
     }
@@ -403,9 +464,9 @@ fn the_corpus_is_all_there() {
         .get("rows")
         .and_then(Value::as_array)
         .map_or_else(|| panic!("accept.json: no rows array"), Vec::clone);
-    if rows.len() < MIN_ACCEPT_ROWS {
+    if rows.len() != ACCEPT_ROW_COUNT {
         failures.push(format!(
-            "accept.json shrank: expected at least {MIN_ACCEPT_ROWS} rows, found {}",
+            "accept.json changed: expected exactly {ACCEPT_ROW_COUNT} rows, found {}",
             rows.len()
         ));
     }
