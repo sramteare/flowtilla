@@ -10,7 +10,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
-use flowtilla_engine::backend::SlotRow;
+use flowtilla_engine::backend::{SlotRow, SlotTable};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, Views, RETRY_AFTER_S};
 use futures_util::future::join_all;
@@ -283,20 +283,9 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
             // (`slot_stats`, 1078-1087): the same fallback a failed read gets,
             // without the warn, the engine having answered (ds-tg1b1-r2
             // MEDIUM). An exact table stands in its order, renumbered so row N
-            // is the engine's slot N.
-            SlotsRead::Rows(rows) => {
-                if rows.len() == count {
-                    rows.into_iter()
-                        .enumerate()
-                        .map(|(position, mut row)| {
-                            row.id = u32::try_from(position).unwrap_or(u32::MAX);
-                            row
-                        })
-                        .collect()
-                } else {
-                    fallback_rows(count, target.in_flight)
-                }
-            }
+            // is the engine's slot N ([`engine_table`]); the requests the
+            // engine still queues take no row ([`active`]).
+            SlotsRead::Rows(table) => engine_table(table.rows, count, active(target.in_flight, table.queue_depth)),
             SlotsRead::Failed => {
                 tracing::warn!(replica = ?target.replica, "the engine's slots read failed");
                 fallback_rows(count, target.in_flight)
@@ -739,8 +728,8 @@ enum SlotsRead {
     /// its generation was never published - which is Python's not-alive `[]`
     /// (`serve/handler.py` 921-922), out of the answer.
     NoEngine,
-    /// The engine answered its rows.
-    Rows(Vec<SlotRow>),
+    /// The engine answered its rows, with its queue depth when it reports one.
+    Rows(SlotTable),
     /// The engine refused the read (`EngineError::Unsupported`): no slot
     /// table - the normal answer of an engine with none, never warned.
     Unsupported,
@@ -785,8 +774,8 @@ async fn engine_slots(shared: &Shared, replica: ReplicaId) -> SlotsRead {
     let Some(engine) = shared.handle.engine(replica) else {
         return SlotsRead::NoEngine;
     };
-    match tokio::time::timeout(SLOTS_READ_WAIT, engine.backend.slots_op()).await {
-        Ok(Ok(rows)) => SlotsRead::Rows(rows),
+    match tokio::time::timeout(SLOTS_READ_WAIT, engine.backend.slot_table_op()).await {
+        Ok(Ok(table)) => SlotsRead::Rows(table),
         Ok(Err(err)) => match err {
             EngineError::Unsupported(_) => SlotsRead::Unsupported,
             EngineError::Start(_)
@@ -800,6 +789,48 @@ async fn engine_slots(shared: &Shared, replica: ReplicaId) -> SlotsRead {
         },
         Err(_) => SlotsRead::TimedOut,
     }
+}
+
+/// The requests that run in the engine's slots: Python's `active =
+/// max(0, min(total, running - waiting))` with `waiting` the engine's
+/// `queue_depth()` (basalt @ 0db0a4faa `serve/service.py` 1078-1087;
+/// ds-tg1b1-r3 MEDIUM). `in_flight` is the router's count of the replica's
+/// requests (Python's `running`); a request the engine still queues sits in
+/// no slot. An engine that reports no queue depth leaves `in_flight` as it is
+/// (a known gap: only Basalt's board reports one). The `total` cap is the
+/// row builders'.
+fn active(in_flight: u64, queue_depth: Option<u32>) -> u64 {
+    in_flight.saturating_sub(queue_depth.map_or(0, u64::from))
+}
+
+/// The rows of an engine that answered its slot table: a table of exactly
+/// `count` rows stands in its order, renumbered so row N is the engine's slot
+/// N; any other length answers [`fallback_rows`] (basalt @ 0db0a4faa
+/// `serve/service.py` 1089-1093 `_engine_slots`). Python takes the engine's
+/// busy rows only when some row of its view has an owner (`if owners:`,
+/// 1108); otherwise the oldest live requests take rows 0..active
+/// (`running = live[:active]`, 1115-1116). A busy row stands for an owner
+/// here, so an exact table with no busy row gets the fallback's busy pattern:
+/// the first `min(active, count)` rows (review MEDIUM, TG1b-1 r3).
+fn engine_table(rows: Vec<SlotRow>, count: usize, active: u64) -> Vec<SlotRow> {
+    if rows.len() != count {
+        return fallback_rows(count, active);
+    }
+    let mut rows: Vec<SlotRow> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(position, mut row)| {
+            row.id = u32::try_from(position).unwrap_or(u32::MAX);
+            row
+        })
+        .collect();
+    if !rows.iter().any(|row| row.busy) {
+        let busy = usize::try_from(active).unwrap_or(usize::MAX).min(count);
+        for row in rows.iter_mut().take(busy) {
+            row.busy = true;
+        }
+    }
+    rows
 }
 
 /// The rows of a loaded replica whose engine did not answer the read (a
