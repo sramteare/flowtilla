@@ -1502,3 +1502,9 @@ why = "TM9 test data: Python-generated DONE/INFO goldens and plant scripts"
 glob = "crates/flowtilla-hw/src/nvml_read.rs"
 owner = "TM1"
 why = "NVML card reads for card_stats and card_static, split out of card_stats to keep the module graph acyclic (TM1)"
+
+# 2026-12-11: TM8 golden data (lane F)
+[[own]]
+glob = "crates/flowtilla-router/tests/data/records_tm8/**"
+owner = "TM8"
+why = "TM8 test data: Python-generated record goldens and plant scripts"
