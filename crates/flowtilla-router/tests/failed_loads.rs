@@ -274,6 +274,7 @@ fn released(driver: &mut Driver, turn: TurnId) {
         turn,
         replica,
         generation,
+        summary: None,
     });
 }
 

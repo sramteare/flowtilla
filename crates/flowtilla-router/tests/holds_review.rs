@@ -356,6 +356,7 @@ fn end_turn(driver: &mut Driver, turn: flowtilla_router::core::types::TurnId) {
         turn,
         replica,
         generation,
+        summary: None,
     });
 }
 

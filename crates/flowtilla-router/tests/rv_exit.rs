@@ -144,6 +144,7 @@ fn an_engine_that_dies_under_a_running_turn_is_cold_once_the_turn_ends() {
         turn: running,
         replica: ra,
         generation,
+        summary: None,
     });
     d.assert_invariants();
     assert_eq!(
@@ -251,6 +252,7 @@ fn a_pool_engine_that_dies_while_its_sibling_serves_is_not_granted_and_goes_cold
         turn: first,
         replica: r1,
         generation,
+        summary: None,
     });
     d.assert_invariants();
     assert_eq!(
@@ -306,6 +308,7 @@ fn a_pool_engine_that_dies_with_no_turn_of_its_own_is_cold_at_once() {
         turn: first,
         replica: r1,
         generation,
+        summary: None,
     });
     d.assert_invariants();
 
@@ -335,6 +338,7 @@ fn a_pool_engine_that_dies_with_no_turn_of_its_own_is_cold_at_once() {
         turn: second,
         replica: r2,
         generation: resident_generation(d.core(), r2),
+        summary: None,
     });
     let next = d.join(a);
     assert_eq!(running_on_of(&d, next), r2, "the engine that is up serves it");

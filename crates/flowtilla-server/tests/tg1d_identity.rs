@@ -41,6 +41,8 @@
     clippy::unwrap_used
 )]
 
+#[path = "support/boot_port.rs"]
+mod boot_port;
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
 #[path = "support/proc_guard.rs"]
@@ -48,7 +50,7 @@ mod proc_guard;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -133,12 +135,6 @@ fn require_program(name: &str, hint: &str) {
         Step::Stall,
         Step::Close,
     );
-}
-
-/// A free port on loopback (never 8000, never 8013).
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free loopback port");
-    listener.local_addr().expect("the bound address").port()
 }
 
 /// The one-profile `--config` of `boot_openai_child.rs`: the child is a
@@ -360,38 +356,49 @@ impl Boot {
         // spawns, so every orphan of the server stays in our tree for Drop.
         become_subreaper();
         let config = write_config(dir, fake_port);
-        let port = free_port();
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
         let out_log = dir.join("flowtilla.out.log");
         let err_log = dir.join("flowtilla.err.log");
-        let out = fs::File::create(&out_log).expect("the stdout log opens");
-        let err = fs::File::create(&err_log).expect("the stderr log opens");
-        let mut cmd = if with_setsid {
-            let mut c = Command::new("setsid");
-            c.arg(launcher_path());
-            c
-        } else {
-            Command::new(launcher_path())
-        };
-        if let Some(path) = path {
-            cmd.env("PATH", path);
-        }
-        let child = cmd
-            .arg(env!("CARGO_BIN_EXE_flowtilla"))
-            .arg("--config")
-            .arg(&config)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .current_dir(dir)
-            .env("XDG_CACHE_HOME", &cache)
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::from(out))
-            .stderr(Stdio::from(err))
-            .spawn()
-            .expect("the launcher spawns");
+        // The port race of 2026-12-11: a free port is dropped before the
+        // child binds it, so a concurrent gate can take it in between - the
+        // helper retries a candidate the child refuses as taken.
+        let (child, port) = boot_port::spawn_on_fresh_port(
+            |port| {
+                let out = fs::File::create(&out_log).expect("the stdout log opens");
+                let err = fs::File::create(&err_log).expect("the stderr log opens");
+                let mut cmd = if with_setsid {
+                    let mut c = Command::new("setsid");
+                    c.arg(launcher_path());
+                    c
+                } else {
+                    Command::new(launcher_path())
+                };
+                if let Some(path) = path {
+                    cmd.env("PATH", path);
+                }
+                let child = cmd
+                    .arg(env!("CARGO_BIN_EXE_flowtilla"))
+                    .arg("--config")
+                    .arg(&config)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(port.to_string())
+                    .current_dir(dir)
+                    .env("XDG_CACHE_HOME", &cache)
+                    .env("RUST_LOG", "info")
+                    .stdout(Stdio::from(out))
+                    .stderr(Stdio::from(err))
+                    .spawn()
+                    .expect("the launcher spawns");
+                boot_port::Spawned {
+                    child,
+                    err_log: err_log.clone(),
+                }
+            },
+            boot_port::fresh_ports(),
+        );
         let boot = Self {
             child,
             pid: 0,

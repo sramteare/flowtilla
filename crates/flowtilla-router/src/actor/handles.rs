@@ -26,6 +26,7 @@ use crate::core::types::{
     Card, Event, Generation, IdSource, Join, Load, ModelId, Preload, Release, ReplicaId, Reserve, SleepControl, TurnId,
     Unload, Views,
 };
+use crate::records::RequestSummary;
 use crate::registry::{Checked, Registry, StartupView};
 
 /// The router's one actor: [`Router::spawn`] takes the `Core` and its backends
@@ -466,17 +467,26 @@ impl RouterHandle {
 
     /// The engine session's word that a request ended and the engine released
     /// it (design.md §3.2: the session names the turn, the replica and the
-    /// generation the request ran on).
+    /// generation the request ran on). The summary the route reports, if it
+    /// reports one, rides along: the router stores it on the record and never
+    /// reads it.
     ///
     /// # Errors
     ///
     /// [`RouterError::Closed`] once the actor has ended; the unbounded
     /// channel it rides never answers busy.
-    pub fn request_ended(&self, turn: TurnId, replica: ReplicaId, generation: Generation) -> Result<(), RouterError> {
+    pub fn request_ended(
+        &self,
+        turn: TurnId,
+        replica: ReplicaId,
+        generation: Generation,
+        summary: Option<RequestSummary>,
+    ) -> Result<(), RouterError> {
         self.report(Event::RequestEnded {
             turn,
             replica,
             generation,
+            summary: summary.map(Box::new),
         })
     }
 

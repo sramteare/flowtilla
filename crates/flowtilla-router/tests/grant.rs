@@ -107,6 +107,7 @@ fn ended(driver: &mut Driver, turn: TurnId) -> Vec<Effect> {
         turn,
         replica,
         generation,
+        summary: None,
     })
 }
 
@@ -1032,6 +1033,7 @@ fn a_request_ended_on_an_older_generation_is_refused() {
         turn,
         replica,
         generation: stale,
+        summary: None,
     });
     assert_eq!(logs(driver.effects_since(mark)).len(), 1, "the stale lease is logged");
     assert!(
@@ -1047,6 +1049,7 @@ fn a_request_ended_on_an_older_generation_is_refused() {
         turn,
         replica,
         generation,
+        summary: None,
     });
     assert!(logs(driver.effects_since(mark)).is_empty(), "{:?}", driver.effects());
     assert_eq!(driver.core().turns.get(&turn).map(|t| &t.state), Some(&TurnState::Left));
