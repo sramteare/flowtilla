@@ -1338,22 +1338,60 @@ fn an_unreadable_stat_is_an_error_not_an_ended_process() {
 /// ds-tg1d-r8 MEDIUM 2: a parent that exits right after forking leaves its
 /// child to be reparented to us while `end_tree` runs - a snapshot taken
 /// mid-reparent may not link it. The tree counts as empty only on an empty
-/// snapshot AND the kernel's `ECHILD`, so no sleeper may outlive `end_tree`,
-/// whatever the timing; 50 rounds give the race its chances.
+/// snapshot AND the kernel's `ECHILD`, so no sleeper may outlive `end_tree`.
+///
+/// The positive control (ds-tg1d-r9 MEDIUM): every round first sees the
+/// marked sleeper alive in our tree, then lets its parent exit through a go
+/// file. Even rounds wait until the sleeper is reparented to us before
+/// `end_tree` - so the reparent path is certainly exercised, and counted; odd
+/// rounds call `end_tree` at once, racing the parent's exit. No sleeper may
+/// survive any round, and at least one round must have run reparented.
 #[test]
 fn end_tree_leaves_no_child_of_a_parent_that_exits_right_after_forking() {
     become_subreaper();
+    let dir = scratch("fork_race");
+    let mut reparented_rounds = 0;
     for round in 0..50 {
         let mark = format!("tg1d-race-{}-{round}", own_pid());
+        let go = dir.join(format!("go-{round}")).to_string_lossy().into_owned();
         let mut parent = Command::new("bash")
-            .args(["-c", "(exec -a \"$1\" sleep 60) & exit 0", "bash", &mark])
+            .args([
+                "-c",
+                "(exec -a \"$1\" sleep 60) & while [ ! -e \"$2\" ]; do sleep 0.01; done; exit 0",
+                "bash",
+                &mark,
+                &go,
+            ])
             .spawn()
             .expect("the forking parent spawns");
+        let sleeper = wait_marked(&mark);
+        assert!(
+            descendants(own_pid()).contains(&sleeper),
+            "round {round}: the sleeper {sleeper} is not in our tree before its parent exits"
+        );
+        fs::write(&go, b"go").expect("the go file writes");
+        if round % 2 == 0 {
+            let deadline = std::time::Instant::now() + BOOT_WAIT;
+            while ppid_of(sleeper) != Some(own_pid()) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "round {round}: the sleeper {sleeper} was never reparented to us"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        if ppid_of(sleeper) == Some(own_pid()) {
+            reparented_rounds += 1;
+        }
         end_tree(REAP_WAIT);
         let _ = parent.wait();
         let left = marked(&mark);
         assert!(left.is_empty(), "round {round}: the sleeper {left:?} outlived end_tree");
     }
+    assert!(
+        reparented_rounds >= 1,
+        "no round ran end_tree with the sleeper reparented to us: the path was never exercised"
+    );
 }
 
 /// The one-test-per-process guard: outside nextest's process-per-test mode
