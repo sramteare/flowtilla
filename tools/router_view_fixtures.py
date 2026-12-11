@@ -21,9 +21,12 @@ The tool writes one JSON file per case into
 path, nothing lane D's corpus needs:
 
     {"now": <float>,
-     "models": [{"name": <str>, "gpu": <int>, "pool": null | [<str>, ...]}],
+     "models": [{"name": <str>, "gpu": <int>, "pool": null | [<str>, ...],
+                 "status": <dict>, "slot_stats": <dict>, "tok_s": <float>,
+                 "loading": null | "weights" | "wake", "load_status": <dict>}],
      "queue": [{"model": <str>, "at": <float>, "holds": <bool>}],
-     "swap": null | {"svc": <str>, "from": <str|null>, "phase": <str>, "since": <float>}}
+     "swap": null | {"svc": <str>, "from": <str|null>, "phase": <str>, "since": <float>,
+                     "failed": <bool>}}
 
 Every name a `pool` lists (the lead first, then its replicas in pool order) is one of `models`,
 so the replica gpu indices are readable in order from the pool list; a model outside any pool
@@ -31,11 +34,30 @@ carries `"pool": null`. `swap.svc` names the model being loaded, `swap.from` the
 (`null` for a load beside). `queue` is the router's waiting queue in order, `at` the turn's
 `Turn.at` (basalt @ 0db0a4faa `serve/router.py` 255-262).
 
+A model may carry its own live figures - `"status"`, `"slot_stats"`, `"tok_s"`, `"loading"`,
+`"load_status"` - over the corpus base, so a pool member stands at its own figures (case 09); a
+model without them stands at the base every other case uses. `"loading"` is `null` (not loading)
+or a `load_kind` word, `"weights"` or `"wake"`; a `"weights"` load also carries `"load_status"`,
+the engine's `{"percent", "gib"}`. A loading member's `load` is then the REAL
+`Service.load_progress` (basalt @ 0db0a4faa serve/service.py 444-448) bound onto its stub. A case
+may carry a `"note"` inside its `input`, for a note the neutral input itself has to carry.
+
+A neutral `swap` carries `"failed": true|false`: Python's swap dict has no such field and
+swap_status never reads it (basalt @ 0db0a4faa `serve/router.py` 784-790: the phase is never
+rewritten on failure, and `serve/router.py` 1561-1588 clears `self.swap` in the same cv section
+after `_swap` returns), so the expected value is the plain half's; the marker exists only so the
+Rust test builds `SwapPhase::Failing`. A case whose swap is null stays null.
+
+`elapsed_s` and `waited_s` are `round(now - since, 1)` and `round(now - t.at, 1)` on doubles: at
+this magnitude (NOW near 1.7e9) the subtraction carries an ulp of about 2.4e-7, so the Rust side
+must compute `now - since` / `now - at` in f64 from the same doubles to match.
+
 `expected` is the captured output of the real functions, recorded exactly as produced:
 
     swap cases    {"swap": <Router.swap_status()>}          the dict or null
     queue rows    {"queue": ..., "queue_model_queue": ...}  metrics(svc)["live"]["queue"]
-    pool          {"replicas": ...}                         metrics(lead)["replicas"]
+    pool          {"replicas": ..., "live": ...}            metrics(lead)["replicas"] and the
+                                                            merged lead block (805-809)
 
 What runs (the REAL functions, imported from the reference tree, never copied):
 
@@ -58,6 +80,13 @@ What runs (the REAL functions, imported from the reference tree, never copied):
                                     (build_router, lane D): the three attributes basalt @
                                     0db0a4faa `serve/router.py` 257-261 sets on a real turn, and
                                     the only ones 784-817 reads.
+  serve.service.Service.load_progress
+                                    basalt @ 0db0a4faa `serve/service.py` 444-448, bound onto each
+                                    loading pool member's stub with `types.MethodType` - a member
+                                    whose neutral `"loading"` is `"weights"` or `"wake"`: `None`
+                                    when not loading, else `{"kind": load_kind}` plus the engine's
+                                    `load_status` for `"weights"`. `"weights"` | `"wake"` are the
+                                    `load_kind` words the Rust `LoadKind::as_str` answers.
 
 `time.time` is patched (`unittest.mock.patch` on the `time.time` the two modules use,
 `serve.service.time.time` and `serve.router.time.time`) to return the case's `now` for the whole
@@ -105,6 +134,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import metrics_fixtures  # noqa: E402  (lane D: imported, never edited)
 from serve.router import Router  # noqa: E402
+from serve.service import Service  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT = REPO_ROOT / "crates/flowtilla-router/tests/data/views_tm10b/golden"
@@ -123,10 +153,14 @@ def _pinned(now):
 
 
 def _service(model, template):
-    """One service input of lane D's corpus: the shared base retargeted to this model and card."""
+    """One service input of lane D's corpus: the shared base retargeted to this model and card,
+    with the case's own live figures over the base where the neutral input carries them."""
     s = copy.deepcopy(template)
     s["model"] = model["name"]
     s["gpu_index"] = model["gpu"]
+    for key in ("status", "slot_stats", "tok_s", "loading"):
+        if key in model:
+            s[key] = model[key]
     return s
 
 
@@ -163,6 +197,29 @@ def _metrics_input(case):
     return inp
 
 
+def _bind_load_progress(case, router, services):
+    """For each pool member the neutral input marks loading, bind the REAL
+    `Service.load_progress` (basalt @ 0db0a4faa `serve/service.py` 444-448) onto its stub and set
+    exactly the attributes that function reads: `loading = True`, `load_kind` = the word, and the
+    engine's `load_status` - the input's `{percent, gib}` for a `"weights"` load, `{}` for a wake
+    (448 spreads it only when `load_kind == "weights"`). A member the input leaves unloading keeps
+    lane D's stub, whose `load_progress` answers the base's null. `load_progress` reads nothing
+    else, so nothing else is set."""
+    by_name = {s.model: s for s in services}
+    for group in router.pools.values():
+        for stub in group:
+            by_name[stub.model] = stub
+    for m in case["models"]:
+        kind = m.get("loading")
+        if kind is None:
+            continue
+        stub = by_name[m["name"]]
+        stub.loading = True
+        stub.load_kind = kind
+        stub.engine.load_status = m.get("load_status", {})
+        stub.load_progress = types.MethodType(Service.load_progress, stub)
+
+
 def _stub(case):
     """The stub router of one neutral case, with the REAL `Router.swap_status` bound onto it.
 
@@ -180,6 +237,7 @@ def _stub(case):
         "phase": swap["phase"], "since": swap["since"],
     }
     router.swap_status = types.MethodType(Router.swap_status, router)
+    _bind_load_progress(case, router, services)
     return router, by_model
 
 
@@ -204,14 +262,20 @@ def capture_queue(case):
 
 
 def capture_replicas(case):
-    """`metrics(lead)["replicas"]`: one row per pool member, `self.pools[svc]` order (router.py 796-802)."""
-    return {"replicas": _metrics(case, "model-a")["replicas"]}
+    """`metrics(lead)["replicas"]` in full, and the merged lead block the same call builds:
+    one row per pool member in `self.pools[svc]` order (router.py 796-802), then `live` updated
+    with the best member's block, `queued` summed and `tok_s` summed over the rates (805-809)."""
+    m = _metrics(case, "model-a")
+    return {"replicas": m["replicas"],
+            "live": {"state": m["live"]["state"], "queued": m["live"]["queued"], "tok_s": m["live"]["tok_s"]}}
 
 
 # ------------------------------------------------------------------------------------------------ the cases
 
-def _model(name, gpu, pool=None):
-    return {"name": name, "gpu": gpu, "pool": pool}
+def _model(name, gpu, pool=None, **live):
+    m = {"name": name, "gpu": gpu, "pool": pool}
+    m.update(live)
+    return m
 
 
 def case_01():
@@ -226,50 +290,66 @@ def case_02():
             "queue": [{"model": "model-a", "at": NOW - 30.0, "holds": True},
                       {"model": "model-b", "at": NOW - 20.0, "holds": False},
                       {"model": "model-a", "at": NOW - 10.0, "holds": True}],
-            "swap": {"svc": "model-b", "from": "model-a", "phase": "unloading", "since": NOW - 4.5}}
+            "swap": {"svc": "model-b", "from": "model-a", "phase": "unloading", "since": NOW - 4.5,
+                     "failed": False}}
 
 
 def case_03():
     """A load beside: nothing to end, so `from` is null and the phase starts at "loading"
     (router.py 1552, `"unloading" if olds else "loading"`)."""
     return {"now": NOW, "models": [_model("model-a", 0), _model("model-b", 1)], "queue": [],
-            "swap": {"svc": "model-b", "from": None, "phase": "loading", "since": NOW - 2.0}}
+            "swap": {"svc": "model-b", "from": None, "phase": "loading", "since": NOW - 2.0,
+                     "failed": False}}
 
 
 def case_04():
-    """A load that failed while unloading: Python has no failing phase. `_swap`'s handler returns
-    the failure without writing `phase` (router.py 1666-1697), so the swap keeps the half it was
-    in - the word the read answers is the phase itself, never "failing"."""
+    """A load that failed while unloading: Python's swap dict has no such field and `swap_status`
+    never reads it (router.py 784-790: the phase is never rewritten on failure, router.py
+    1561-1588 clears `self.swap` in the same cv section after `_swap` returns), so the swap keeps
+    the half it was in - the expected value is the plain half's and the `"failed": true` marker
+    exists only so the Rust test builds `SwapPhase::Failing`."""
     return {"now": NOW, "models": [_model("model-a", 0), _model("model-b", 1)], "queue": [],
-            "swap": {"svc": "model-b", "from": "model-a", "phase": "unloading", "since": NOW - 7.0}}
+            "swap": {"svc": "model-b", "from": "model-a", "phase": "unloading", "since": NOW - 7.0,
+                     "failed": True}}
 
 
 def case_05():
-    """The same for a load that failed after the olds were out: the phase stands at "loading"
-    (router.py 1662-1665 set it, 1666-1697 left it)."""
+    """The same for a load that failed after the olds were out: Python's swap dict has
+    no such field and `swap_status` never reads it (router.py 1662-1665 set the phase,
+    1561-1588 cleared `self.swap` after `_swap` returned), so the phase stands at "loading" -
+    the expected value is the plain half's and the `"failed": true` marker exists only so the
+    Rust test builds `SwapPhase::Failing`."""
     return {"now": NOW, "models": [_model("model-a", 0), _model("model-b", 1)], "queue": [],
-            "swap": {"svc": "model-b", "from": "model-a", "phase": "loading", "since": NOW - 1.5}}
+            "swap": {"svc": "model-b", "from": "model-a", "phase": "loading", "since": NOW - 1.5,
+                     "failed": True}}
 
 
 def case_06():
     """`elapsed_s` on a binary tie: 12.25 is exact, and `round(12.25, 1)` is banker's - 12.2.
     Recorded as Python gives it, whichever way that falls (router.py 789)."""
     return {"now": NOW, "models": [_model("model-a", 0), _model("model-b", 1)], "queue": [],
-            "swap": {"svc": "model-b", "from": "model-a", "phase": "loading", "since": NOW - 12.25}}
+            "swap": {"svc": "model-b", "from": "model-a", "phase": "loading", "since": NOW - 12.25,
+                     "failed": False}}
 
 
 def case_07():
-    """`elapsed_s` on a fractional second: 3.35 is not exact in binary, so the round falls the
-    other way from case 06's tie. Recorded as Python gives it (router.py 789)."""
+    """`elapsed_s` on a fractional second: this and case 06's tie both round DOWN (12.2, 3.3),
+    but for different reasons. 12.25 is an exact binary tie and `round(12.25, 1)` is half-even,
+    -> 12.2; 3.35 is not exact in binary and the reason is magnitude: NOW - 3.35 near 1.7e9 has
+    an ulp of about 2.4e-7, so `now - since` is 3.34999990..., which rounds down. Recorded as
+    Python gives it (router.py 789)."""
     return {"now": NOW, "models": [_model("model-a", 0), _model("model-b", 1)], "queue": [],
-            "swap": {"svc": "model-b", "from": "model-a", "phase": "loading", "since": NOW - 3.35}}
+            "swap": {"svc": "model-b", "from": "model-a", "phase": "loading", "since": NOW - 3.35,
+                     "failed": False}}
 
 
 def case_08():
     """The waiting rows: turns for this model and another, holding and not, `at` a fractional
-    offset each - 0.25 and 0.05 are the .x5 ties of `round(now - t.at, 1)` (router.py 812-813).
-    `queue` is the console's read (every held turn), `queue_model_queue` the scrape's (this
-    model's turns only)."""
+    offset each (router.py 812-813). 0.25 is an exact binary tie and `round(0.25, 1)` is
+    half-even, -> 0.2; 0.15 and 0.05 are not ties at that magnitude - NOW - 0.15 near 1.7e9 has
+    an ulp of about 2.4e-7, so `now - t.at` lands off the tie and 0.15 rounds up to 0.2 only
+    because of the same representation error. `queue` is the console's read (every held turn),
+    `queue_model_queue` the scrape's (this model's turns only)."""
     return {"now": NOW, "models": [_model("model-a", 0), _model("model-b", 1)],
             "queue": [{"model": "model-a", "at": NOW - 0.25, "holds": True},
                       {"model": "model-b", "at": NOW - 0.15, "holds": True},
@@ -280,14 +360,36 @@ def case_08():
 
 
 def case_09():
-    """A three-member pool on cards 2, 0 and 1 in that order: `replicas` is one row per member in
-    `self.pools[svc]` order, each carrying its own `gpu_index` (router.py 796-802). Every member
-    stands at the corpus base - idle, nothing queued, no load - so the rows differ by their card
-    alone and the case pins the order and the gpu field."""
+    """A three-member pool on cards 2, 0 and 1 in that order, each member at its own live figure:
+    `replicas` is one row per member in `self.pools[svc]` order, each carrying its own `gpu_index`
+    and the member's own `state`, `queued`, `tok_s` and `load` (router.py 796-802, the member's
+    `live` block, basalt @ 0db0a4faa `serve/service.py` 1225-1231): the lead generates with a
+    tok_s, rep-1 loads `"weights"` and rep-2 is a waking member `"wake"`, so the rows differ by
+    their state and not by their card alone. A member's `load` is the REAL `Service.load_progress`
+    (basalt @ 0db0a4faa `serve/service.py` 444-448) bound onto its stub: `"weights"` | `"wake"`
+    are both Python's `load_kind` words and the Rust `LoadKind::as_str` words; a `"weights"` load
+    carries the engine's `percent`/`gib` from the input's `load_status`, a `"wake"` carries no
+    figures. The merged lead block the same call builds (router.py 805-809) takes the best
+    member's state, the summed queued and the summed tok_s. The router view (Rust
+    `Views::Telemetry`) carries the order, gpu, generation and load kind; the per-member live
+    fields come from each replica's service and are compared by TM10b-2's live-input test against
+    this golden."""
     return {"now": NOW,
-            "models": [_model("model-a", 2, ["model-a", "rep-1", "rep-2"]),
-                       _model("rep-1", 0), _model("rep-2", 1)],
-            "queue": [], "swap": None}
+            "models": [_model("model-a", 2, ["model-a", "rep-1", "rep-2"],
+                              status={"busy": True, "queued": 0, "first_token": 128,
+                                      "started": NOW - 9.0},
+                              tok_s=18.5),
+                       _model("rep-1", 0, loading="weights",
+                              load_status={"percent": 42.0, "gib": 14.5}),
+                       _model("rep-2", 1, loading="wake",
+                              slot_stats={"total": 2, "active": 0, "queue_depth": 3})],
+            "queue": [], "swap": None,
+            "note": "the router view (Rust `Views::Telemetry`) carries the order, gpu, generation "
+                    "and load kind; each member's `load` is the real Service.load_progress "
+                    "(basalt @ 0db0a4faa serve/service.py 444-448), where \"weights\" | \"wake\" "
+                    "are Python's `load_kind` words and the Rust `LoadKind::as_str` words; the "
+                    "per-member live fields come from each replica's service and are compared by "
+                    "TM10b-2's live-input test against this golden"}
 
 
 # (number, slug, note, the neutral input, the capture)
@@ -348,8 +450,10 @@ def _summarize(expected):
     if "replicas" in expected:
         rows = ", ".join(f"{r['gpu']}:{r['state']}" for r in expected["replicas"])
         return f"replicas [{rows}]"
-    return (f"queue {[r['waited_s'] for r in expected['queue']]} "
-            f"queue_model_queue {[r['waited_s'] for r in expected['queue_model_queue']]}")
+    def qrows(rs):
+        return [f"{r['model']}={r['waited_s']}" for r in rs]
+    return (f"queue {qrows(expected['queue'])} "
+            f"queue_model_queue {qrows(expected['queue_model_queue'])}")
 
 
 def main() -> int:

@@ -20,7 +20,8 @@
    "svc": "model-b",
    "from": "model-a",
    "phase": "unloading",
-   "since": 1765411193.0
+   "since": 1765411193.0,
+   "failed": true
   }
  },
  "input_floats": [],
