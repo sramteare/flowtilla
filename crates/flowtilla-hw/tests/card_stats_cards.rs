@@ -1,0 +1,424 @@
+//! The card side of the telemetry readings: the `Hardware::card_stats` round
+//! trip through the fake, the procfs reader's `Unsupported`, the card list's
+//! dedupe / drop / keep contract, the throttle words and the NVML unit figures:
+//! everything behind the sampler's card figures that needs no driver (basalt @
+//! 0db0a4faa serve/util/telemetry.py 113-121, 158-199, 202-203, 258-259,
+//! 279-281).
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::cell::Cell;
+
+use flowtilla_hw::card_stats::{
+    card_list, dedupe_indices, kb_per_s_to_mb_per_s, milliwatts_to_watts, sample_cards, throttle_names, CardStats,
+    GpuStatic, KeptCards, StaticInfo,
+};
+use flowtilla_hw::fake::FakeHardware;
+use flowtilla_hw::hardware::{Hardware, HwError};
+use flowtilla_hw::procfs::ProcFs;
+
+/// A card with every `GPU_KEYS` figure read, to round-trip through the fake.
+/// `CardStats` holds the index and the `GPU_KEYS` only (basalt @ 0db0a4faa
+/// serve/util/telemetry.py 258-259); the name and the bus live in the static
+/// block's `GpuStatic` (telemetry.py 288-290), not here.
+fn full_card(index: u32) -> CardStats {
+    CardStats {
+        index: Some(index),
+        util: Some(42),
+        mem_used: Some(1024),
+        mem_total: Some(8192),
+        temp: Some(55),
+        power: Some(150.0),
+        power_limit: Some(250.0),
+        pcie_gen: Some(4),
+        pcie_gen_max: Some(4),
+        pcie_width: Some(16),
+        pcie_rx_mb: Some(1.5),
+        pcie_tx_mb: Some(2.5),
+        sm_clock: Some(1500),
+        mem_clock: Some(5000),
+        throttle: Some("power cap".to_owned()),
+    }
+}
+
+/// The fake is the integrator's hook (`FakeHardware::set_card_stats`): what it
+/// scripts is what `Hardware::card_stats` answers, and `None` answers
+/// `Unsupported`.
+///
+/// adapted: Basalt's `Telemetry.sample` reads each card alone and keeps the
+/// keys of `GPU_KEYS` (telemetry.py 258-259, 329-331); the fake stands in for
+/// the card reader in the round trip.
+#[test]
+fn the_fake_round_trips_card_stats() {
+    let hw = FakeHardware::new();
+    hw.set_card_stats(Some(vec![full_card(0), full_card(1)]));
+    assert_eq!(
+        hw.card_stats(&[0, 1]).expect("the fake answers"),
+        vec![full_card(0), full_card(1)]
+    );
+    hw.set_card_stats(None);
+    let err = hw.card_stats(&[0]).expect_err("None answers Unsupported");
+    assert!(matches!(err, HwError::Unsupported), "got {err:?}");
+}
+
+/// The procfs reader has no cards: the trait's default answers `Unsupported`
+/// without touching the filesystem and without panicking - Basalt has no
+/// procfs card path either (cards are NVML's, vram.py).
+///
+/// adapted: `Hardware::card_stats`'s default (hardware.rs) against Basalt's
+/// NVML-only `gpu_reader` (telemetry.py 206-208).
+#[test]
+fn procfs_answers_unsupported() {
+    let hw = ProcFs::new();
+    let err = hw.card_stats(&[0]).expect_err("procfs has no cards");
+    assert!(matches!(err, HwError::Unsupported), "got {err:?}");
+}
+
+/// The card list dedupes the indices keeping the first occurrence and reads
+/// each unique index once: `[0, 0, 1]` reads cards 0 and 1, not three cards
+/// (basalt @ 0db0a4faa serve/util/telemetry.py 279's `dict.fromkeys`).
+#[test]
+fn card_list_dedupes_indices_keeping_the_first() {
+    let calls = Cell::new(0u32);
+    let cards = card_list(&[0, 0, 1], |index| {
+        calls.set(calls.get() + 1);
+        Some(CardStats {
+            util: Some(index * 10),
+            ..CardStats::default()
+        })
+    });
+    assert_eq!(cards.len(), 2, "[0, 0, 1] is the two cards 0 and 1");
+    assert_eq!(cards[0].index, Some(0));
+    assert_eq!(cards[0].util, Some(0));
+    assert_eq!(cards[1].index, Some(1));
+    assert_eq!(cards[1].util, Some(10));
+    assert_eq!(calls.get(), 2, "each unique index is read once");
+}
+
+/// An empty index list means `[0]`: Basalt's `gpu_indices or [0]`
+/// (basalt @ 0db0a4faa serve/util/telemetry.py 279).
+#[test]
+fn card_list_empty_reads_card_zero() {
+    let cards = card_list(&[], |_| {
+        Some(CardStats {
+            util: Some(7),
+            ..CardStats::default()
+        })
+    });
+    assert_eq!(cards.len(), 1, "an empty list reads card 0");
+    assert_eq!(cards[0].index, Some(0));
+    assert_eq!(cards[0].util, Some(7));
+}
+
+/// A card whose handle cannot be opened is dropped: `read` answering `None`
+/// (NVML's `device_by_index` failing) removes the card from the list, as
+/// Basalt's `if g.ok()` does (basalt @ 0db0a4faa serve/util/telemetry.py 279).
+#[test]
+fn card_list_drops_a_card_that_cannot_be_opened() {
+    let cards = card_list(&[0, 1, 2], |index| {
+        if index == 1 {
+            None
+        } else {
+            Some(CardStats {
+                util: Some(index),
+                ..CardStats::default()
+            })
+        }
+    });
+    assert_eq!(cards.len(), 2, "the unopenable card 1 is dropped");
+    assert_eq!(cards[0].index, Some(0));
+    assert_eq!(cards[1].index, Some(2));
+}
+
+/// A card that opened but whose read fails keeps its index with every field
+/// `None`: `read` answering `Some` with the figures unset (NVML opened the
+/// device but every call failed) keeps the card, as Basalt's sampler keeps a
+/// card whose `read` raised with its `GPU_KEYS` all `None` (basalt @ 0db0a4faa
+/// serve/util/telemetry.py 329-331).
+#[test]
+fn card_list_keeps_a_failed_read_with_nones() {
+    let cards = card_list(&[0, 1], |index| {
+        if index == 1 {
+            Some(CardStats::default())
+        } else {
+            Some(CardStats {
+                util: Some(5),
+                ..CardStats::default()
+            })
+        }
+    });
+    assert_eq!(cards.len(), 2, "the failed card is kept, not dropped");
+    assert_eq!(cards[1].index, Some(1), "it keeps its index");
+    assert_eq!(cards[1].util, None);
+    assert_eq!(cards[1].mem_used, None);
+    assert_eq!(cards[1].throttle, None);
+}
+
+/// The dedupe Basalt does once at start-up (`dict.fromkeys(gpu_indices or
+/// [0])`, basalt @ 0db0a4faa serve/util/telemetry.py 279) keeps the input
+/// order - `[1, 0, 1]` gives `[1, 0]`, not a sorted `[0, 1]` - and an empty
+/// list means `[0]`. One function serves both [`card_list`] and
+/// `read_nvml_static`.
+#[test]
+fn dedupe_keeps_the_input_order_not_a_sort() {
+    assert_eq!(dedupe_indices(&[1, 0, 1]), vec![1, 0], "order kept, not sorted");
+    assert_eq!(dedupe_indices(&[0, 1, 0, 1, 0]), vec![0, 1]);
+    assert_eq!(dedupe_indices(&[]), vec![0], "an empty list means [0]");
+}
+
+/// A card that opened when the list was built and fails on a later sample
+/// stays in every sample with its index and every other key `None`: Basalt
+/// builds `self.gpus` once at start-up (telemetry.py 279) and its `sample`
+/// reads each kept card alone, a read that raised giving `r = {}` so the card
+/// keeps its index with all `GPU_KEYS` `None` (telemetry.py 326-331). The
+/// closure stands in for the card reader: it opens and reads, and answers
+/// `None` once the card has died.
+#[test]
+fn a_card_that_died_after_the_list_was_built_is_kept_with_none_keys() {
+    let dead = Cell::new(false);
+    let open_and_read = |index: u32| {
+        if dead.get() && index == 1 {
+            None
+        } else {
+            Some(full_card(index))
+        }
+    };
+    // Start-up: both cards open, the list keeps them in order.
+    let list = card_list(&[1, 0], open_and_read);
+    assert_eq!(
+        list.iter().map(|card| card.index).collect::<Vec<_>>(),
+        vec![Some(1), Some(0)]
+    );
+    // The card dies after start-up: every later read of it fails.
+    dead.set(true);
+    let sample = sample_cards(&list, open_and_read);
+    assert_eq!(sample.len(), 2, "the dead card stays in every sample");
+    assert_eq!(
+        sample[0],
+        CardStats {
+            index: Some(1),
+            ..CardStats::default()
+        },
+        "it keeps its index, every other key None"
+    );
+    assert_eq!(sample[1], full_card(0), "the healthy card reads as usual");
+}
+
+/// A card that could not be opened when the list was built never appears in a
+/// sample: Basalt's `if g.ok()` filters it out of `self.gpus` at start-up
+/// (telemetry.py 279), and `sample` iterates only that list (telemetry.py
+/// 326) - a card that would open later is not added back.
+#[test]
+fn a_card_that_failed_at_start_never_appears_in_a_sample() {
+    let open_and_read = |index: u32| {
+        if index == 2 {
+            None
+        } else {
+            Some(full_card(index))
+        }
+    };
+    let list = card_list(&[0, 1, 2], open_and_read);
+    assert_eq!(
+        list.iter().map(|card| card.index).collect::<Vec<_>>(),
+        vec![Some(0), Some(1)],
+        "the unopenable card 2 is dropped at start-up"
+    );
+    let sample = sample_cards(&list, open_and_read);
+    assert_eq!(
+        sample.iter().map(|card| card.index).collect::<Vec<_>>(),
+        vec![Some(0), Some(1)],
+        "the dropped card is never read, even though it would open now"
+    );
+}
+
+/// The kept list through [`KeptCards`]: a card that opened when the list was
+/// built and fails on a later sample stays in every sample with its index and
+/// every other key `None`. Basalt keeps `self.gpus` between samples (telemetry.py
+/// 279) and its `sample` reads each kept card alone, a read that raised giving
+/// `r = {}` (telemetry.py 326-331) - so the open failure that would have dropped
+/// the card at build time only empties its figures once the card is kept. The
+/// sample number is what the scripted `open` reads to fail one card later on.
+#[test]
+fn kept_cards_keep_a_card_that_dies_later_with_none_keys() {
+    let kept = KeptCards::default();
+    let sample_number = Cell::new(1u32);
+    let open = |index: u32| {
+        if sample_number.get() >= 2 && index == 1 {
+            None
+        } else {
+            Some(full_card(index))
+        }
+    };
+    // The first call builds the list: all three cards open.
+    let first = kept.sample(&[0, 1, 2], open);
+    assert_eq!(
+        first,
+        vec![full_card(0), full_card(1), full_card(2)],
+        "the first sample is the list just built"
+    );
+    // Card 1 dies: the kept list keeps it, its read failing gives None keys.
+    sample_number.set(2);
+    let second = kept.sample(&[0, 1, 2], open);
+    assert_eq!(second.len(), 3, "the card that died stays in the sample");
+    assert_eq!(
+        second[1],
+        CardStats {
+            index: Some(1),
+            ..CardStats::default()
+        },
+        "it keeps its index with every other key None"
+    );
+    assert_eq!(second[0], full_card(0), "the healthy cards read as usual");
+    assert_eq!(second[2], full_card(2), "the healthy cards read as usual");
+}
+
+/// A card that failed when the list was first built is not in it, so it never
+/// appears in a later sample either: Basalt's `if g.ok()` filters it out at
+/// start-up (telemetry.py 279) and `sample` iterates only the kept list
+/// (telemetry.py 326) - a card that would open later is not added back. Through
+/// [`KeptCards`] the same holds across the two `sample` calls, the second one
+/// taking the stored list and not rebuilding it.
+#[test]
+fn kept_cards_leave_out_a_card_that_failed_at_the_first_build() {
+    let kept = KeptCards::default();
+    let sample_number = Cell::new(1u32);
+    let open = |index: u32| {
+        if sample_number.get() == 1 && index == 1 {
+            None
+        } else {
+            Some(full_card(index))
+        }
+    };
+    let first = kept.sample(&[0, 1], open);
+    sample_number.set(2);
+    let second = kept.sample(&[0, 1], open);
+    assert_eq!(
+        first.iter().map(|card| card.index).collect::<Vec<_>>(),
+        vec![Some(0)],
+        "the card that failed at the first build is not in the first sample"
+    );
+    assert_eq!(
+        second.iter().map(|card| card.index).collect::<Vec<_>>(),
+        vec![Some(0)],
+        "the card that opens later is not added to the kept list"
+    );
+    assert_eq!(first, vec![full_card(0)]);
+    assert_eq!(second, vec![full_card(0)], "the kept card reads as usual");
+}
+
+/// The throttle words: the bits Basalt lists (`THROTTLE_REASONS`, telemetry.py
+/// 202-203), joined with ", " in that table's order; no reason set is the empty
+/// string, while NVML being unable to say is the `None` the caller keeps
+/// (`read_card`'s `Option`, telemetry.py 113-121). The idle and
+/// applications-clocks bits are not throttling reasons (telemetry.py 201).
+///
+/// Python: `_Nvml.throttle` and `THROTTLE_REASONS` (telemetry.py 113-121,
+/// 201-203).
+#[test]
+fn throttle_names_follow_the_table_and_skip_idle() {
+    assert_eq!(throttle_names(0), "", "no reason set is the empty string");
+    assert_eq!(
+        throttle_names(0x1 | 0x2),
+        "",
+        "idle and application clocks are not reasons"
+    );
+    assert_eq!(throttle_names(0x4 | 0x40), "power cap, hardware thermal");
+    assert_eq!(
+        throttle_names(0x80 | 0x4),
+        "power cap, power brake",
+        "the table's order"
+    );
+    assert_eq!(
+        throttle_names(0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80),
+        "power cap, hardware slowdown, sync boost, thermal, hardware thermal, power brake"
+    );
+}
+
+/// The NVML unit figures, each divided as Basalt divides them: milliwatts to
+/// watts (telemetry.py 184-187) and the `PCIe` throughput's KB/s by 1024 into
+/// the `pcie_rx_mb`/`pcie_tx_mb` figures (telemetry.py 191-194). A field that
+/// failed to read stays `None` at the card, never 0 - the conversion sees a
+/// number only once NVML has answered one.
+///
+/// Python: `_Nvml.read` (telemetry.py 184-187, 191-194).
+#[test]
+fn power_and_pcie_figures_are_divided_as_nvml_reports_them() {
+    assert_eq!(Some(milliwatts_to_watts(150_000)), Some(150.0));
+    assert_eq!(Some(milliwatts_to_watts(0)), Some(0.0));
+    assert_eq!(Some(kb_per_s_to_mb_per_s(1024)), Some(1.0));
+    assert_eq!(Some(kb_per_s_to_mb_per_s(2048)), Some(2.0));
+}
+
+/// The fake is the integrator's hook for the static block too
+/// (`FakeHardware::set_card_static`): what it scripts is what
+/// `Hardware::card_static` answers, and `None` answers `Unsupported`.
+///
+/// adapted: Basalt builds the static block once in `Telemetry.__init__`
+/// (telemetry.py 287-296); the fake stands in for the reader in the round trip.
+#[test]
+fn the_fake_round_trips_card_static() {
+    let hw = FakeHardware::new();
+    let info = StaticInfo {
+        gpus: vec![GpuStatic {
+            index: 3,
+            name: Some("Tesla T4".to_owned()),
+            bus: Some("0000:3b:00.0".to_owned()),
+        }],
+        cpu_name: Some("Intel(R) Xeon(R) CPU E5-2620 v4 @ 2.10GHz".to_owned()),
+        cores: Some(8),
+        threads: Some(16),
+        driver: Some("535.129.03".to_owned()),
+        cuda: Some("12.2".to_owned()),
+    };
+    hw.set_card_static(Some(info.clone()));
+    assert_eq!(hw.card_static(&[0, 1]).expect("the fake answers"), info);
+    hw.set_card_static(None);
+    let err = hw.card_static(&[0]).expect_err("None answers Unsupported");
+    assert!(matches!(err, HwError::Unsupported), "got {err:?}");
+}
+
+/// The procfs reader has no static card block either: the trait's default
+/// answers `Unsupported` without touching the filesystem and without
+/// panicking - Basalt's static block reads the cards only through the NVML
+/// reader (telemetry.py 286-295, 206-208).
+///
+/// adapted: `Hardware::card_static`'s default (hardware.rs) against Basalt's
+/// NVML-only card side of the static block.
+#[test]
+fn procfs_answers_unsupported_card_static() {
+    let hw = ProcFs::new();
+    let err = hw.card_static(&[0]).expect_err("procfs has no static block");
+    assert!(matches!(err, HwError::Unsupported), "got {err:?}");
+}
+
+/// `StaticInfo` and `GpuStatic` carry exactly Basalt's static-block keys, and
+/// the destructurings below (no `..`) are the assertion: a field added,
+/// renamed or removed makes this test file fail to compile.
+///
+/// Python: `Telemetry.__init__`'s `self.static` (basalt @ 0db0a4faa
+/// serve/util/telemetry.py 288-296) is the dict
+/// `{"gpus": [{"index": i, "name": ..., "bus": ...}, ...], "cpu_name": ...,
+/// "cores": ..., "threads": ..., "driver": ..., "cuda": ...}` - the card list
+/// with its `index`/`name`/`bus` per card (telemetry.py 288-290), then
+/// `cpu_name`, `cores`, `threads`, `driver` and `cuda`.
+#[test]
+fn static_info_has_basalts_keys() {
+    let StaticInfo {
+        gpus,
+        cpu_name,
+        cores,
+        threads,
+        driver,
+        cuda,
+    } = StaticInfo::default();
+    assert!(gpus.is_empty(), "\"gpus\" is Basalt's list of index/name/bus");
+    assert_eq!(cpu_name, None, "\"cpu_name\" is Basalt's _cpu_name()");
+    assert_eq!(cores, None, "\"cores\" is psutil's cpu_count(logical=False)");
+    assert_eq!(threads, None, "\"threads\" is os.cpu_count()");
+    assert_eq!(driver, None, "\"driver\" is the NVML driver version");
+    assert_eq!(cuda, None, "\"cuda\" is the driver's newest CUDA");
+    let GpuStatic { index, name, bus } = GpuStatic::default();
+    assert_eq!(index, 0, "\"index\" is the NVML index (telemetry.py 289)");
+    assert_eq!(name, None, "\"name\" is g.name() (telemetry.py 289)");
+    assert_eq!(bus, None, "\"bus\" is g.bus_id() (telemetry.py 289)");
+}

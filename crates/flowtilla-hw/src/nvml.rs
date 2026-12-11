@@ -66,6 +66,8 @@ pub fn cuda_indices_of(addresses: &[Option<PciAddress>]) -> Vec<Option<u32>> {
 /// The NVML reader: cards, their VRAM and the processes holding them.
 pub struct Nvml {
     nvml: NvmlLib,
+    /// The cards `card_stats` keeps between samples (TM1): built on its first call, then sampled.
+    kept: crate::card_stats::KeptCards,
 }
 
 impl Nvml {
@@ -77,7 +79,22 @@ impl Nvml {
     /// permission to talk to it.
     pub fn new() -> Result<Self, HwError> {
         let nvml = NvmlLib::init().map_err(|e| Self::fail("init", &e))?;
-        Ok(Self { nvml })
+        Ok(Self {
+            nvml,
+            kept: crate::card_stats::KeptCards::default(),
+        })
+    }
+
+    /// The NVML handle, for the crate's own readers. Crate-visible only: a second
+    /// `NvmlLib::init()` is not an option, because its `Drop` calls `nvmlShutdown`
+    /// for every user of the library.
+    pub(crate) fn lib(&self) -> &NvmlLib {
+        &self.nvml
+    }
+
+    /// The kept card list, for `nvml_read::read_nvml` only.
+    pub(crate) fn kept(&self) -> &crate::card_stats::KeptCards {
+        &self.kept
     }
 
     fn fail(what: &str, e: &NvmlError) -> HwError {
@@ -171,6 +188,10 @@ impl Hardware for Nvml {
     }
 
     fn card_stats(&self, indices: &[u32]) -> Result<Vec<crate::card_stats::CardStats>, HwError> {
-        crate::card_stats::read_nvml(self, indices)
+        Ok(crate::nvml_read::read_nvml(self, indices))
+    }
+
+    fn card_static(&self, indices: &[u32]) -> Result<crate::card_stats::StaticInfo, HwError> {
+        Ok(crate::nvml_read::read_nvml_static(self, indices))
     }
 }
