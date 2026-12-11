@@ -1324,6 +1324,11 @@ owner = "TM5"
 why = "TM5 test data: golden generators, fixtures, plant scripts"
 
 [[own]]
+glob = "crates/flowtilla-server/tests/data/hw_tm7/**"
+owner = "TM7"
+why = "TM7 test data: golden generator, goldens, plant script"
+
+[[own]]
 glob = "crates/flowtilla-server/tests/data/logs_tm6/**"
 owner = "TM6"
 why = "TM6 test data: golden generators, fixtures, plant scripts"

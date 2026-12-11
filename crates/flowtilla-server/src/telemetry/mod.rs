@@ -63,6 +63,8 @@ pub enum TelemetryMsg {
         labels: Vec<(String, String)>,
         by: u64,
     },
+    /// One hardware sample from the sampler (`telemetry::hw`), taken off every runtime thread; the hub folds it into the last reading and the 60-sample history (basalt @ 0db0a4faa serve/util/telemetry.py 354-366).
+    Hardware(Box<hw::HwSample>),
     #[doc(hidden)]
     /// The test-only gate: the hub signals `entered`, then blocks on `release`
     /// until it arrives. TM2's tests use it to hold the hub while the inbox
@@ -93,6 +95,8 @@ pub struct TelemetrySnapshot {
     /// read that one.
     pub dropped: u64,
     pub handled_on: Option<String>,
+    /// The hardware view in Python's `Telemetry.snapshot()` shape (`{now, history, static}`), rebuilt only when a `Hardware` message is handled; `None` before the first sample or with no sampler.
+    pub hardware: Option<Arc<serde_json::Value>>,
 }
 
 impl TelemetrySnapshot {
@@ -104,6 +108,7 @@ impl TelemetrySnapshot {
             gauges: Vec::new(),
             dropped: 0,
             handled_on: None,
+            hardware: None,
         }
     }
 }
@@ -114,6 +119,7 @@ struct HubState {
     registry: Registry,
     dropped: Arc<AtomicU64>,
     snapshots: watch::Sender<Arc<TelemetrySnapshot>>,
+    hardware: hw::HwState,
 }
 
 /// The one place a message is handled: only the hub task calls it, and after
@@ -149,6 +155,9 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
         TelemetryMsg::Counter { name, labels, by } => {
             state.registry.record_counter(&name, labels, by);
         }
+        TelemetryMsg::Hardware(sample) => {
+            state.hardware.apply(*sample);
+        }
         TelemetryMsg::Gate { entered, release } => {
             let _ = entered.send(());
             let _ = release.recv();
@@ -164,6 +173,7 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
         gauges: registry.gauges,
         dropped: state.dropped.load(Ordering::Relaxed),
         handled_on: std::thread::current().name().map(str::to_owned),
+        hardware: state.hardware.view(),
     });
     let _ = state.snapshots.send(snapshot);
 }
@@ -303,6 +313,7 @@ impl Telemetry {
             registry: Registry::new(),
             dropped,
             snapshots,
+            hardware: hw::HwState::default(),
         };
         let spawned = std::thread::Builder::new().name(THREAD_NAME.to_owned()).spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_time().build() {
