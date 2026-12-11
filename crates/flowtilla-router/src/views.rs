@@ -23,7 +23,7 @@ use flowtilla_config::placements::GpuMode;
 use crate::core::state::Core;
 use crate::core::types::{
     Card, CardRow, Cards, Effect, ModelId, ModelStatus, ModelValue, ReplicaId, ReplicaState, Reply, RequestRecord,
-    SlotTarget, Views,
+    SlotTarget, TelemetryView, Views,
 };
 
 /// A read-only view (rules R2.9, R5): the rows the core can answer with, in one
@@ -37,8 +37,17 @@ pub fn on_views(core: &mut Core, views: Views, _now: Instant) -> Vec<Effect> {
         Views::Cards => Reply::Cards(card_rows(core)),
         Views::Metrics => Reply::Metrics(model_statuses(core)),
         Views::History(model) => Reply::History(history_of(core, model)),
+        Views::Telemetry => Reply::Telemetry(telemetry_of(core)),
     };
     vec![Effect::Reply(reply)]
+}
+
+/// The router's own `/metrics` figures (TM10b-1, G2). STUB in the hooks
+/// commit: the TM10b-1 run fills it from the models' replicas, their in-flight
+/// load or wake ops, `core.queue` and `core.swap`, measuring `waited`/`elapsed` against the read's `now`.
+fn telemetry_of(core: &Core) -> TelemetryView {
+    let _ = core;
+    TelemetryView::default()
 }
 
 /// One model's finished-request records, newest last (F3's `requests` row,

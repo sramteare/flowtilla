@@ -874,6 +874,7 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
         | Reply::Slots(_)
         | Reply::Metrics(_)
         | Reply::History(_)
+        | Reply::Telemetry(_)
         | Reply::Stopped => {
             let error = Error::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2732,6 +2733,7 @@ async fn grant_and_start(
             | Reply::Slots(_)
             | Reply::Metrics(_)
             | Reply::History(_)
+            | Reply::Telemetry(_)
             | Reply::Stopped => Grant::Refused(refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
