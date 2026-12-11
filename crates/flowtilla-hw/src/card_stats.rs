@@ -222,46 +222,87 @@ pub fn sample_cards(kept: &[CardStats], read: impl Fn(u32) -> Option<CardStats>)
         .collect()
 }
 
+/// How a kept card is found again each sample: by its NVML UUID, else by its
+/// PCI bus id, else by its index (the last can name another card after NVML
+/// renumbers; it is used only for a card with neither identity).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardId {
+    Uuid(String),
+    Bus(String),
+    Index,
+}
+
+/// The identity a kept card is found by: its UUID when one was read, else its PCI bus id, else its index (the last can name another card after NVML renumbers).
+#[must_use]
+pub fn choose_id(uuid: Option<String>, bus: Option<String>) -> CardId {
+    match (uuid, bus) {
+        (Some(uuid), _) => CardId::Uuid(uuid),
+        (None, Some(bus)) => CardId::Bus(bus),
+        (None, None) => CardId::Index,
+    }
+}
+
 /// The card list Basalt builds once when its sampler starts and then keeps:
 /// `Telemetry.__init__`'s `self.gpus` (basalt @ 0db0a4faa
 /// serve/util/telemetry.py 279) is built there once, as `(index, device
-/// handle)` pairs, and never rebuilt; every later `sample` reads that kept
-/// list alone (telemetry.py 324-331), so a card identified at the build whose
-/// read fails now stays in the sample with its index and every figure `None`
-/// (telemetry.py 329-331's `r = {}` over the kept pair) instead of dropping
-/// out, and a card the build dropped never joins it. The kept pair's identity
-/// is the card itself, and it is what every sample reads: NVML can renumber
-/// its devices after a GPU is lost, but `self.gpus` still names the dead
-/// card's handle, and the sample shows that index with every figure `None` -
-/// never the live device NVML now answers under the freed index.
+/// handle)` pairs - every card whose handle opened is kept, the `g.ok()`
+/// (telemetry.py 80-83, 92-93, 279) asks only that the handle opened, never
+/// whether NVML will give a UUID for it - and never rebuilt; every later
+/// `sample` reads that kept list alone (telemetry.py 324-331), so a card kept
+/// at the build whose read fails now stays in the sample with its index and
+/// every figure `None` (telemetry.py 329-331's `r = {}` over the kept pair)
+/// instead of dropping out, and a card the build dropped never joins it.
 /// `nvml_wrapper::Device` borrows the `Nvml` handle, so a handle cannot be
-/// stored; the kept identity is the card's NVML UUID string instead, read
-/// back with `device_by_uuid`. A kept pair is `(index, identity)`, and the
-/// index is never used to look a card up again after the build.
+/// stored; a kept pair is `(index, identity)`, and the identity is a
+/// [`CardId`] read at the build: the card's NVML UUID where one read, else its
+/// PCI bus id where `pci_info` answered (vGPU, MIG, restricted containers fail
+/// the UUID read while the handle opened, and the bus id usually still does),
+/// else its index - the last, for a card with neither. A card kept by UUID or
+/// bus id is found again by that identity, so a device NVML renumbered after a
+/// GPU was lost cannot take a dead card's place; only a `CardId::Index` card
+/// is found again by its index, and that lookup can name another card after a
+/// renumbering. It is the best available for such a card without the handle:
+/// Basalt reads the handle it kept, and a handle cannot renumber.
+/// The kept pair: the index the card was built under and its [`CardId`], the
+/// identity `identify` answered at the build. One alias for the tuple keeps
+/// the kept list a readable type.
+type KeptPair = (u32, CardId);
+
 #[allow(clippy::disallowed_types)] // the reason is the lint-allows.toml entry for this file
 #[derive(Debug, Default)]
-pub struct KeptCards(std::sync::Mutex<Option<Vec<(u32, String)>>>);
+pub struct KeptCards(std::sync::Mutex<Option<Vec<KeptPair>>>);
 
 impl KeptCards {
     /// One sample. The first call builds the list and the list is never built
-    /// again: it identifies every index of [`dedupe_indices`] with `identify`
-    /// (the index's NVML UUID) and keeps the `Some` pairs; a card whose
-    /// `identify` answers `None` is dropped forever, as Basalt's `if g.ok()`
-    /// drops it when `self.gpus` is built (telemetry.py 279). Every call, the
+    /// again: it asks `identify` for every index of [`dedupe_indices`], and
+    /// `identify` answers `None` when the card's handle does not open - that
+    /// card is dropped forever, as Basalt's `if g.ok()` drops it when
+    /// `self.gpus` is built (telemetry.py 279) - `Some(id)` otherwise, `id`
+    /// the card's [`CardId`]: its NVML UUID, else its PCI bus id, else its
+    /// index. The build keeps every `Some(..)` as `(index, CardId)`: Basalt
+    /// keeps every card whose handle opened without asking whether NVML will
+    /// give a UUID for it (telemetry.py 80-83, 92-93, 279), so a card with no
+    /// readable UUID is kept here too and never rebuilt away. Every call, the
     /// first included, then takes the kept pairs whose index the caller lists
-    /// (in kept order) and reads each kept identity with `read` alone - the
-    /// index is not used to look a card up, so a device NVML renumbered after
-    /// a GPU was lost cannot take a dead card's place. `Some(stats)` from
-    /// `read` gets the kept index; `None` - the card cannot be read now -
-    /// gives the card its index with every figure `None` (telemetry.py
-    /// 324-331). `identify` is called once per deduped index at the build,
-    /// `read` once per included kept card and never for a dropped one.
+    /// (in kept order) and reads each kept card with `read(index, &id)` alone,
+    /// by the identity in the order it was read: a `CardId::Uuid` card is
+    /// found again by its UUID and a `CardId::Bus` card by its bus id, so a
+    /// device NVML renumbered after a GPU was lost cannot take a dead card's
+    /// place; a `CardId::Index` card - neither of those - is found by its
+    /// index, the one lookup that can name another card after a renumbering,
+    /// accepted because Basalt reads the handle it kept, a handle cannot
+    /// renumber, and neither stable identity exists for this card.
+    /// `Some(stats)` from `read` gets the kept index; `None` - the card cannot
+    /// be read now - gives the card its index with every figure `None`
+    /// (telemetry.py 324-331). `identify` is called once per deduped index at
+    /// the build, `read` once per included kept card and never for a dropped
+    /// one.
     #[must_use]
     pub fn sample(
         &self,
         indices: &[u32],
-        identify: impl Fn(u32) -> Option<String>,
-        read: impl Fn(&str) -> Option<CardStats>,
+        identify: impl Fn(u32) -> Option<CardId>,
+        read: impl Fn(u32, &CardId) -> Option<CardStats>,
     ) -> Vec<CardStats> {
         let mut kept = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let list = kept.get_or_insert_with(|| {
@@ -273,7 +314,7 @@ impl KeptCards {
         let wanted = dedupe_indices(indices);
         list.iter()
             .filter(|(index, _)| wanted.contains(index))
-            .map(|(index, id)| match read(id) {
+            .map(|(index, id)| match read(*index, id) {
                 Some(mut stats) => {
                     stats.index = Some(*index);
                     stats

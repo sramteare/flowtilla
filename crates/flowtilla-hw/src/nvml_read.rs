@@ -64,15 +64,21 @@ pub(crate) fn read_card(device: &nvml_wrapper::Device<'_>) -> crate::card_stats:
 /// caller - hands over its NVML handle and its kept-cards state, so this module
 /// names no type of the `nvml` module (plain text on purpose: naming it here
 /// would make `nvml` and `nvml_read` reference each other). The build of the
-/// first call identifies each listed index by the card's NVML UUID
-/// (`device_by_index` then `uuid`) and drops a card whose device will not
-/// identify; every sample then reads the kept UUIDs with `device_by_uuid`, so
-/// the index is never used to look a card up again and a device NVML renumbered
-/// after a GPU was lost cannot take a dead card's place. The kept pairs live in
+/// first call opens each listed index with `device_by_index` and keeps every
+/// card that opened - as Basalt keeps every handle that passed `g.ok()`
+/// (telemetry.py 80-83, 92-93, 279); only a card whose handle will not open is
+/// dropped - with its [`crate::card_stats::CardId`]: the card's NVML UUID
+/// where `uuid` reads one, else its PCI bus id where `pci_info` answers (a
+/// vGPU, a MIG instance, a restricted container fail the UUID read while the
+/// bus id still reads), else its index where neither does. Every sample then
+/// looks each kept card up again by that identity: `device_by_uuid` for a
+/// UUID, `device_by_pci_bus_id` for a bus id - so a device NVML renumbered
+/// after a GPU was lost cannot take a dead card's place - and, for the one
+/// card with neither identity, `device_by_index`, the lookup that can name
+/// another card after a renumbering. The kept pairs live in
 /// the [`crate::card_stats::KeptCards`], as Basalt keeps `self.gpus` from
-/// `Telemetry.__init__` and samples only it (basalt @ 0db0a4faa
-/// serve/util/telemetry.py 279, 324-331): a kept card that cannot be read now
-/// keeps its index with every figure `None`.
+/// `Telemetry.__init__` and samples only it (telemetry.py 279, 324-331): a
+/// kept card that cannot be read now keeps its index with every figure `None`.
 ///
 /// This reader cannot fail: no index list makes it fail, because Basalt's
 /// sampler catches every reading failure per card and keeps the card, and its
@@ -88,10 +94,22 @@ pub fn read_nvml(
     kept: &crate::card_stats::KeptCards,
     indices: &[u32],
 ) -> Vec<crate::card_stats::CardStats> {
+    use crate::card_stats::{choose_id, CardId};
     kept.sample(
         indices,
-        |index| lib.device_by_index(index).ok().and_then(|device| device.uuid().ok()),
-        |uuid| lib.device_by_uuid(uuid).ok().map(|device| read_card(&device)),
+        |index| {
+            lib.device_by_index(index)
+                .ok()
+                .map(|device| choose_id(device.uuid().ok(), device.pci_info().ok().map(|pci| pci.bus_id)))
+        },
+        |index, id| {
+            match id {
+                CardId::Uuid(uuid) => lib.device_by_uuid(uuid.as_str()).ok(),
+                CardId::Bus(bus) => lib.device_by_pci_bus_id(bus.as_str()).ok(),
+                CardId::Index => lib.device_by_index(index).ok(),
+            }
+            .map(|device| read_card(&device))
+        },
     )
 }
 

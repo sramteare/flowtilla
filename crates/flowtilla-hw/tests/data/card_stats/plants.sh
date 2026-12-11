@@ -255,13 +255,15 @@ edit '        let list = kept.get_or_insert_with(|| {
         let list = kept.get_or_insert_with(Vec::new);'
 plant p17
 
-# P18 (round 4, item B; re-anchored in round 7): the first build keeps a card
-# that cannot be identified - Basalt's `if g.ok()` filter of telemetry.py 279
-# gone, the unidentifiable card enters the kept list with an empty identity and
-# then sits in every sample with its index and None figures.
+# P18 (round 4, item B; re-anchored in round 7 and in round 10 to the CardId
+# sample - same mutation, unwrap_or_default() has no Default on CardId): the
+# first build keeps a card that cannot be identified - Basalt's `if g.ok()`
+# filter of telemetry.py 279 gone, the unidentifiable card enters the kept list
+# with the Index fallback identity and then sits in every sample with its index
+# and its figures.
 echo "== P18: the first build keeps a card that cannot be identified =="
 edit '                .filter_map(|index| identify(index).map(|id| (index, id)))' \
-     '                .map(|index| (index, identify(index).unwrap_or_default()))'
+     '                .map(|index| (index, identify(index).unwrap_or(CardId::Index)))'
 plant p18
 
 # P19 (round 5, item 8): the slab adjustment of psutil's `calculate_avail_vmem`
@@ -308,14 +310,16 @@ edit '        let list = kept.get_or_insert_with(|| {
         let list = kept.get_or_insert_with(Vec::new);'
 plant p21
 
-# P22 (round 7, item 1b): a sample reads by index instead of by kept identity -
-# identify(index) runs again at each sample, so after NVML renumbers its devices
-# over a lost GPU the live device under the dead card's index is read into the
-# dead card's place, where Basalt's kept pair (telemetry.py 279) shows every
-# figure None (telemetry.py 329-331).
+# P22 (round 7, item 1b; re-anchored in round 9 to the Option-identity sample
+# and in round 10 to the CardId sample - same mutation): a sample reads by
+# index instead of by kept identity - identify(index) runs again at each
+# sample, so after NVML renumbers its devices over a lost GPU the live device
+# under the dead card's index is read into the dead card's place, where
+# Basalt's kept pair (telemetry.py 279) shows every figure None
+# (telemetry.py 329-331).
 echo "== P22: a sample reads by index, not by kept identity =="
-edit '            .map(|(index, id)| match read(id) {' \
-     '            .map(|(index, _id)| match identify(*index).and_then(|now| read(&now)) {'
+edit '            .map(|(index, id)| match read(*index, id) {' \
+     '            .map(|(index, _id)| match read(*index, &identify(*index).unwrap_or(CardId::Index)) {'
 plant p22
 
 # P23 (round 7, item 3): the `cpu cores` sum without the u64 widening - a corrupt
@@ -337,6 +341,41 @@ echo "== P24: the sample filters on the raw indices again =="
 edit '            .filter(|(index, _)| wanted.contains(index))' \
      '            .filter(|(index, _)| indices.contains(index))'
 plant p24
+
+# P25 (round 9, item 1; re-anchored in round 10 to the CardId sample - same
+# mutation): the build drops a card that opened but has neither identity - it
+# keeps no CardId::Index - where Basalt keeps every card whose handle opened
+# (telemetry.py 80-83, 92-93, 279 never ask NVML for a UUID), so such a card
+# would be dropped forever here.
+# a_card_with_neither_identity_falls_back_to_its_index and
+# a_card_without_a_readable_uuid_is_kept_and_sampled_by_index fail.
+echo "== P25: the build drops a card with neither identity =="
+edit '                .filter_map(|index| identify(index).map(|id| (index, id)))' \
+     '                .filter_map(|index| identify(index).filter(|id| !matches!(id, CardId::Index)).map(|id| (index, id)))'
+plant p25
+
+# P26 (round 10, item 4): the build stores CardId::Index instead of the
+# CardId::Bus it was given - the identify closure of read_nvml is behind the
+# nvml feature and cannot be planted in the default-feature run, so the plant
+# corrupts the stored identity in KeptCards, where the same decision lands: a
+# card whose UUID failed but whose PCI bus id read is kept as if it had neither
+# identity, so every later sample looks it up by index - and after NVML
+# renumbers, the index answers another card.
+# a_card_without_a_uuid_is_found_again_by_its_bus_id fails.
+echo "== P26: the build stores Index instead of the kept Bus identity =="
+edit '                .filter_map(|index| identify(index).map(|id| (index, id)))' \
+     '                .filter_map(|index| identify(index).map(|id| (index, if matches!(id, CardId::Bus(_)) { CardId::Index } else { id })))'
+plant p26
+
+# P27 (round 11, item 4): choose_id drops the bus arm - a card whose UUID
+# failed but whose PCI bus id read is identified by its index, so every later
+# sample looks it up by index and after NVML renumbers the index answers
+# another card. The read_nvml identify closure is behind the nvml feature and
+# runs only with a GPU, so the choice is planted where it now lives, in the
+# pure choose_id: choose_id_prefers_uuid_then_bus_then_index fails.
+echo "== P27: choose_id drops the bus arm =="
+edit '        (None, Some(bus)) => CardId::Bus(bus),' '        (None, Some(_)) => CardId::Index,'
+plant p27
 
 FINAL_MD5=$(md5sum "$CS" | cut -d' ' -f1)
 echo "md5 orig  : $BASE_MD5"

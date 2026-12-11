@@ -12,8 +12,8 @@ use std::fs;
 use std::path::Path;
 
 use flowtilla_hw::card_stats::{
-    card_list, cpu_count_cores, dedupe_indices, kb_per_s_to_mb_per_s, milliwatts_to_watts, sample_cards,
-    throttle_names, CardStats, GpuStatic, KeptCards, StaticInfo,
+    card_list, choose_id, cpu_count_cores, dedupe_indices, kb_per_s_to_mb_per_s, milliwatts_to_watts, sample_cards,
+    throttle_names, CardId, CardStats, GpuStatic, KeptCards, StaticInfo,
 };
 use flowtilla_hw::fake::FakeHardware;
 use flowtilla_hw::hardware::{Hardware, HwError};
@@ -233,17 +233,29 @@ fn a_card_that_failed_at_start_never_appears_in_a_sample() {
     );
 }
 
-/// The id a scripted `identify` gives card `n`: the identity `KeptCards` keeps
-/// is the NVML UUID, named `GPU-<n>` in these tests.
-fn gpu_id(index: u32) -> String {
-    format!("GPU-{index}")
+/// The [`CardId`] a scripted `identify` gives card `n`: its NVML UUID, named
+/// `GPU-<n>` in these tests - `identify` answers `Some(gpu_id(n))` for a card
+/// whose UUID reads.
+fn gpu_id(index: u32) -> CardId {
+    CardId::Uuid(format!("GPU-{index}"))
 }
 
 /// The scripted `read` of the kept-card tests: answers `full_card(n)` for the
-/// id `GPU-<n>`.
+/// id string `GPU-<n>`.
 fn read_gpu(id: &str) -> Option<CardStats> {
     let digits = id.strip_prefix("GPU-")?;
     digits.parse::<u32>().ok().map(full_card)
+}
+
+/// The scripted `read` of the kept-card tests, in the shape
+/// [`KeptCards::sample`] takes: answers by the kept id's string where the card
+/// has one, and by the index for `CardId::Index`, as `read_nvml` looks a card
+/// with neither identity up by its index.
+fn read_kept(index: u32, id: &CardId) -> Option<CardStats> {
+    match id {
+        CardId::Uuid(id) | CardId::Bus(id) => read_gpu(id),
+        CardId::Index => Some(full_card(index)),
+    }
 }
 
 /// The kept list through [`KeptCards`]: a card that was identified when the
@@ -259,11 +271,11 @@ fn kept_cards_keep_a_card_that_dies_later_with_none_keys() {
     let kept = KeptCards::default();
     let sample_number = Cell::new(1u32);
     let identify = |index: u32| Some(gpu_id(index));
-    let read = |id: &str| {
-        if id == "GPU-1" && sample_number.get() >= 2 {
+    let read = |index: u32, id: &CardId| {
+        if *id == gpu_id(1) && sample_number.get() >= 2 {
             None
         } else {
-            read_gpu(id)
+            read_kept(index, id)
         }
     };
     // The first call builds the list: all three cards identify.
@@ -306,9 +318,9 @@ fn kept_cards_leave_out_a_card_that_failed_at_the_first_build() {
             Some(gpu_id(index))
         }
     };
-    let first = kept.sample(&[0, 1], identify, read_gpu);
+    let first = kept.sample(&[0, 1], identify, read_kept);
     sample_number.set(2);
-    let second = kept.sample(&[0, 1], identify, read_gpu);
+    let second = kept.sample(&[0, 1], identify, read_kept);
     assert_eq!(
         first.iter().map(|card| card.index).collect::<Vec<_>>(),
         vec![Some(0)],
@@ -335,11 +347,11 @@ fn kept_cards_never_rebuild_on_a_different_order() {
     let kept = KeptCards::default();
     let gpu1_dead = Cell::new(false);
     let identify = |index: u32| Some(gpu_id(index));
-    let read = |id: &str| {
-        if id == "GPU-1" && gpu1_dead.get() {
+    let read = |index: u32, id: &CardId| {
+        if *id == gpu_id(1) && gpu1_dead.get() {
             None
         } else {
-            read_gpu(id)
+            read_kept(index, id)
         }
     };
     let first = kept.sample(&[0, 1, 2], identify, read);
@@ -377,11 +389,11 @@ fn kept_cards_never_rebuild_on_a_subset() {
     let kept = KeptCards::default();
     let gpu1_dead = Cell::new(false);
     let identify = |index: u32| Some(gpu_id(index));
-    let read = |id: &str| {
-        if id == "GPU-1" && gpu1_dead.get() {
+    let read = |index: u32, id: &CardId| {
+        if *id == gpu_id(1) && gpu1_dead.get() {
             None
         } else {
-            read_gpu(id)
+            read_kept(index, id)
         }
     };
     let first = kept.sample(&[0, 1, 2], identify, read);
@@ -408,13 +420,13 @@ fn kept_cards_never_rebuild_on_a_subset() {
 fn kept_cards_with_no_indices_sample_card_zero() {
     let kept = KeptCards::default();
     let identify = |index: u32| Some(gpu_id(index));
-    let first = kept.sample(&[], identify, read_gpu);
+    let first = kept.sample(&[], identify, read_kept);
     assert_eq!(
         first,
         vec![full_card(0)],
         "an empty index list samples card 0, the dedupe's implicit one"
     );
-    let second = kept.sample(&[], identify, read_gpu);
+    let second = kept.sample(&[], identify, read_kept);
     assert_eq!(
         second,
         vec![full_card(0)],
@@ -437,10 +449,10 @@ fn a_card_dropped_at_the_first_build_never_returns() {
             Some(gpu_id(index))
         }
     };
-    let first = kept.sample(&[0, 1], identify, read_gpu);
+    let first = kept.sample(&[0, 1], identify, read_kept);
     sample_number.set(2);
-    let second = kept.sample(&[1, 0], identify, read_gpu);
-    let third = kept.sample(&[1], identify, read_gpu);
+    let second = kept.sample(&[1, 0], identify, read_kept);
+    let third = kept.sample(&[1], identify, read_kept);
     assert_eq!(first, vec![full_card(0)], "the drop happens at the build");
     assert_eq!(
         second,
@@ -470,14 +482,14 @@ fn a_renumbered_device_does_not_take_a_dead_cards_place() {
             _ => Some(gpu_id(index)),
         }
     };
-    let read = |id: &str| {
-        if id == "GPU-2" {
+    let read = |index: u32, id: &CardId| {
+        if *id == gpu_id(2) {
             read_gpu2.set(true);
         }
-        if id == "GPU-1" && sample_number.get() >= 2 {
+        if *id == gpu_id(1) && sample_number.get() >= 2 {
             None
         } else {
-            read_gpu(id)
+            read_kept(index, id)
         }
     };
     let first = kept.sample(&[0, 1], identify, read);
@@ -496,6 +508,177 @@ fn a_renumbered_device_does_not_take_a_dead_cards_place() {
     assert!(
         !read_gpu2.get(),
         "the sample reads kept identities, never the index's new one"
+    );
+}
+
+/// A card whose handle opens at the build but whose identity cannot be read -
+/// a vGPU, a MIG instance, a restricted container: the UUID read fails while
+/// `g.ok()` holds - is kept like every other opened card (basalt @ 0db0a4faa
+/// serve/util/telemetry.py 80-83, 92-93, 279 keep every card whose handle
+/// opened, without asking NVML for a UUID) and sampled by its index from then
+/// on: `identify` answers `Some(CardId::Index)` for it, the build keeps it,
+/// and every sample reads it as `read(index, &CardId::Index)`. When that read
+/// starts failing the
+/// card stays, with index 1 and every figure `None` (telemetry.py 329-331's
+/// `r = {}` over the kept pair), like a kept card with an identity whose read
+/// fails. Dropping it at the build - keeping only `Some(Some(_))` - is what
+/// the Python never does and this test does not allow.
+#[test]
+fn a_card_without_a_readable_uuid_is_kept_and_sampled_by_index() {
+    let kept = KeptCards::default();
+    let gpu1_dead = Cell::new(false);
+    let identify = |index: u32| {
+        if index == 1 {
+            Some(CardId::Index)
+        } else {
+            Some(gpu_id(index))
+        }
+    };
+    let read = |index: u32, id: &CardId| {
+        if index == 1 && *id == CardId::Index && gpu1_dead.get() {
+            None
+        } else {
+            read_kept(index, id)
+        }
+    };
+    let first = kept.sample(&[0, 1], identify, read);
+    assert_eq!(
+        first,
+        vec![full_card(0), full_card(1)],
+        "the card without a readable identity is kept at the build and read through read(1, &CardId::Index)"
+    );
+    gpu1_dead.set(true);
+    let second = kept.sample(&[0, 1], identify, read);
+    assert_eq!(second.len(), 2, "the card without an identity stays in the sample");
+    assert_eq!(second[0], full_card(0), "the card with an identity reads as usual");
+    assert_eq!(
+        second[1],
+        CardStats {
+            index: Some(1),
+            ..CardStats::default()
+        },
+        "the card that stopped answering keeps index 1 with every figure None"
+    );
+}
+
+/// [`choose_id`] picks the identity in the order NVML gave it: a UUID that
+/// read wins over a bus id that read too and over no bus id at all, the bus
+/// id is the identity when only it read, and only a card with neither falls
+/// to `CardId::Index` - the one identity that can name another card after
+/// NVML renumbers.
+#[test]
+fn choose_id_prefers_uuid_then_bus_then_index() {
+    let uuid = "GPU-1".to_owned();
+    let bus = "0000:02:00.0".to_owned();
+    assert_eq!(
+        choose_id(Some(uuid.clone()), Some(bus.clone())),
+        CardId::Uuid(uuid.clone()),
+        "a UUID that read wins even when the bus id read too"
+    );
+    assert_eq!(
+        choose_id(Some(uuid.clone()), None),
+        CardId::Uuid(uuid),
+        "a UUID that read wins when the bus id did not read"
+    );
+    assert_eq!(
+        choose_id(None, Some(bus.clone())),
+        CardId::Bus(bus),
+        "the bus id is the identity when the UUID did not read"
+    );
+    assert_eq!(
+        choose_id(None, None),
+        CardId::Index,
+        "a card with neither identity is found by its index"
+    );
+}
+
+/// A card whose UUID cannot be read but whose PCI bus id can - a vGPU, a MIG
+/// instance, a restricted container: the UUID read fails while the handle
+/// opened and `pci_info` still answers - identifies as `CardId::Bus` at the
+/// build (basalt @ 0db0a4faa serve/util/telemetry.py 80-83, 92-93, 279 keep
+/// every card whose handle opened) and is found again by that bus id on every
+/// sample: the bus id survives an NVML renumbering just like the UUID, so the
+/// renumbered device NVML now answers under index 1 - a different card here -
+/// must not take card 1's place, and `read` must never be called with
+/// `CardId::Index` for card 1. Storing `CardId::Index` for a card that has a
+/// bus id - or reading the kept bus-id card by index - is what this test does
+/// not allow.
+#[test]
+fn a_card_without_a_uuid_is_found_again_by_its_bus_id() {
+    let kept = KeptCards::default();
+    let bus = "0000:02:00.0";
+    let asked_by_index = Cell::new(false);
+    let identify = |index: u32| match index {
+        1 => Some(CardId::Bus(bus.to_owned())),
+        _ => Some(gpu_id(index)),
+    };
+    let read = |_index: u32, id: &CardId| match id {
+        CardId::Uuid(uuid) => read_gpu(uuid),
+        CardId::Bus(b) => {
+            assert_eq!(b, bus, "the only kept bus id is card 1's");
+            Some(full_card(1))
+        }
+        CardId::Index => {
+            // NVML renumbered: index 1 now answers a different card - one
+            // with a figure no other card here has. `sample` overwrites the
+            // index with the kept one, so a card differing from full_card(1)
+            // only by its index (the old full_card(9)) would equal
+            // full_card(1) and the equality below could not tell the two
+            // cards apart; the distinct mem_used can.
+            asked_by_index.set(true);
+            Some(CardStats {
+                mem_used: Some(999_999),
+                ..full_card(1)
+            })
+        }
+    };
+    let first = kept.sample(&[0, 1], identify, read);
+    assert_eq!(
+        first,
+        vec![full_card(0), full_card(1)],
+        "the card without a UUID is kept under its bus id"
+    );
+    let second = kept.sample(&[0, 1], identify, read);
+    assert_eq!(
+        second,
+        vec![full_card(0), full_card(1)],
+        "card 1 answers its own figures again through its bus id, not the renumbered index's card"
+    );
+    assert!(
+        !asked_by_index.get(),
+        "read is never called with CardId::Index for a card kept under its bus id"
+    );
+}
+
+/// A card with neither identity - the UUID read fails and `pci_info` fails
+/// too - falls back to the last identity, `CardId::Index`: `identify` answers
+/// `Some(CardId::Index)` (the handle opened, so the card is kept like every
+/// other, telemetry.py 80-83, 92-93, 279), the build stores the index, and
+/// every sample reads it as `read(index, &CardId::Index)`, whose answer gets
+/// the kept index. This is the one identity that can name another card after
+/// NVML renumbers - accepted only because no better identity exists for this
+/// card, where Basalt's kept handle could not renumber.
+#[test]
+fn a_card_with_neither_identity_falls_back_to_its_index() {
+    let kept = KeptCards::default();
+    let identify = |index: u32| {
+        if index == 1 {
+            Some(CardId::Index)
+        } else {
+            Some(gpu_id(index))
+        }
+    };
+    let first = kept.sample(&[0, 1], identify, read_kept);
+    assert_eq!(
+        first,
+        vec![full_card(0), full_card(1)],
+        "read(1, &CardId::Index) answers card 1's figures and they get the kept index"
+    );
+    let second = kept.sample(&[0, 1], identify, read_kept);
+    assert_eq!(
+        second,
+        vec![full_card(0), full_card(1)],
+        "a later sample finds the index card by its index again"
     );
 }
 
