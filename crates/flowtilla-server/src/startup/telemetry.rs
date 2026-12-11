@@ -1,13 +1,41 @@
 #[cfg(not(feature = "otel"))]
 use tracing_subscriber::layer::Identity;
-use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::layer::{Layer as _, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
+
+#[cfg(feature = "otel")]
+use tracing_subscriber::filter::{LevelFilter, Targets};
 
 #[cfg(feature = "otel")]
 use opentelemetry::trace::TracerProvider as _;
 #[cfg(feature = "otel")]
 use opentelemetry_sdk::trace::SdkTracerProvider;
+
+/// The `tracing` target of the span definitions this server exports: the module
+/// that opens `http.server`, `router.grant`, `engine.generate` and
+/// `engine.lifecycle`. The OpenTelemetry layer's filter is spelled against it
+/// (see [`exported_spans`]); the string is the crate name as Rust sees it, so a
+/// rename of the crate has to be made here too.
+#[cfg(feature = "otel")]
+const SPAN_TARGET: &str = "flowtilla_server::telemetry::spans";
+
+/// The OpenTelemetry layer's OWN filter, and the reason it is not the
+/// `RUST_LOG` one: a filter on the REGISTRY applies to every layer, so
+/// `RUST_LOG=warn` dropped the `info` spans of the definitions before the
+/// bridge ever saw them and a quiet console also meant a silent collector.
+/// This filter keeps the exported spans at `INFO` whatever the console is told
+/// to print, and nothing else: the four definitions are the only spans the
+/// server opens, so the collector receives exactly them. One trade-off,
+/// named: the `Targets` admits only that one target's callsites, and round 1's
+/// unfiltered layer also exported the INFO+ events of other targets - a
+/// handler's `error!` line arrived as a span event on the request's span - so
+/// those events are dropped now.
+#[cfg(feature = "otel")]
+#[must_use]
+fn exported_spans() -> Targets {
+    Targets::new().with_target(SPAN_TARGET, LevelFilter::INFO)
+}
 
 /// The OTLP collector's base URL: `OTEL_EXPORTER_OTLP_ENDPOINT` read through
 /// the given lookup and trimmed, `None` when absent or blank (plan §12 item 3,
@@ -79,8 +107,7 @@ impl Drop for Telemetry {
 }
 
 /// Installs the global `tracing` subscriber exactly once (plan §12 item 3,
-/// docs/design.md line 9): a `fmt` layer to stderr filtered by an `EnvFilter`
-/// from `RUST_LOG` read through `var` (default `info`), plus - `otel` feature
+/// docs/design.md line 9): a `fmt` layer to stderr, plus - `otel` feature
 /// compiled in AND [`traces_endpoint`] answering `Some` - an OTLP http/proto
 /// span exporter on the stable `BatchSpanProcessor` (its own worker thread),
 /// bridged by `tracing_opentelemetry::layer()`. Without an endpoint no
@@ -88,6 +115,13 @@ impl Drop for Telemetry {
 /// name resource of the provider is `flowtilla`. Basalt's `[server]` console
 /// lines are not kept (docs/design.md line 87): every line goes through
 /// `tracing`.
+///
+/// The two layers are filtered SEPARATELY and never through the registry: the
+/// `fmt` layer carries the `EnvFilter` built from `RUST_LOG` read through `var`
+/// (default `info`), so the console does exactly what `RUST_LOG` says, and the
+/// OpenTelemetry layer carries [`exported_spans`], which keeps the exported
+/// spans at `INFO` whatever `RUST_LOG` says. A filter on the registry would
+/// reach both layers and would let a quiet console silence the collector.
 ///
 /// Call it BEFORE a tokio runtime is built (`main.rs` will do so in a later
 /// run): with an endpoint the exporter's blocking reqwest client is created
@@ -105,15 +139,20 @@ pub fn init_telemetry(var: impl Fn(&str) -> Option<String>) -> Result<Telemetry,
     #[cfg(feature = "otel")]
     let provider = traces_endpoint(&var).map(|url| otlp_provider(&url)).transpose()?;
     #[cfg(feature = "otel")]
-    let otel_layer = provider
-        .as_ref()
-        .map(|provider| tracing_opentelemetry::layer().with_tracer(provider.tracer("flowtilla")));
+    let otel_layer = provider.as_ref().map(|provider| {
+        tracing_opentelemetry::layer()
+            .with_tracer(provider.tracer("flowtilla"))
+            .with_filter(exported_spans())
+    });
     #[cfg(not(feature = "otel"))]
     let otel_layer: Option<Identity> = None;
 
     let subscriber = tracing_subscriber::registry()
-        .with(filter)
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_filter(filter),
+        )
         .with(otel_layer);
     subscriber
         .try_init()
