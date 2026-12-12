@@ -163,12 +163,13 @@ pub struct ChatMessage {
     pub tool_call_id: Option<String>,
     /// The tool's name (a tool turn).
     pub name: Option<String>,
-    /// The thinking an earlier assistant turn echoed back: Python's
-    /// `reasoning_content` message key (basalt @ 0db0a4faa serve/frontend.py
-    /// 690-695, 803-817; serve/api/responses.py 175-208). `None` = the key is
-    /// absent; `Some("")` is kept, because an Anthropic empty thinking block
-    /// sets it to "" in Python (frontend.py 816-817) and templates test
-    /// `reasoning_content is string`.
+    /// The thinking an earlier turn echoed back: Python's `reasoning_content`
+    /// message key (basalt @ 0db0a4faa serve/frontend.py 690-695, 803-817;
+    /// serve/api/responses.py 175-208). It is carried on ANY role, not only an
+    /// assistant's - the read at 690-695 is per message, whatever the role.
+    /// `None` = the key is absent; `Some("")` is dropped by the Basalt render's
+    /// message dict (render/messages.rs), as Python's `if rc:` (frontend.py
+    /// 694) drops the empty string, so it reaches no template.
     pub reasoning_content: Option<String>,
 }
 
@@ -392,6 +393,15 @@ pub struct ReasoningSpec {
     /// `Delta::content` (golden 030 carries the `</think>` inside its `text`;
     /// Python: `serve/handler.py` `_completions`). Default `false`.
     pub raw: bool,
+    /// `chat_template_kwargs.preserve_reasoning` as the client sent it
+    /// (`serve/frontend.py` 155-161, 743): None = absent, the template's
+    /// default; `Some(true)`/`Some(false)` name the ask. The Qwen4 template
+    /// reads it as `preserve_thinking`, whose default is true when absent
+    /// (`serve/models/qwen4_encoding.py` 147-151); false clears every
+    /// ASSISTANT message's thinking before the last user turn (170-183).
+    /// Only the `OpenAI` chat translation sets it; every other route leaves
+    /// it None.
+    pub preserve: Option<bool>,
 }
 
 impl Default for ReasoningSpec {
@@ -405,6 +415,7 @@ impl Default for ReasoningSpec {
             budget_tokens: None,
             thinking: true,
             raw: false,
+            preserve: None,
         }
     }
 }

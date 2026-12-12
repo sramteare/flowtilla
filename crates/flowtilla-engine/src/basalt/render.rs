@@ -262,7 +262,10 @@ pub fn render_text(
                     // above; an on request names no switch.
                     enable_thinking: if thinking { None } else { Some(false) },
                     reasoning_effort: effort.clone(),
-                    preserve_thinking: base.preserve_thinking,
+                    // serve/frontend.py 743 + serve/models/qwen4_encoding.py
+                    // 147-151: the request's preserve_reasoning over the
+                    // template's own default (None = absent).
+                    preserve_thinking: req.reasoning.preserve.or(base.preserve_thinking),
                 },
             )
             .map_err(|e| request_error(e.to_string()))?;

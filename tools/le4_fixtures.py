@@ -210,6 +210,7 @@ def openai_cases():
         ("effort_none", req(ONE_USER, reasoning_effort="none")),
         ("effort_low", req(ONE_USER, reasoning_effort="low")),
         ("effort_high", req(ONE_USER, reasoning_effort="high")),
+        ("effort_int", req(ONE_USER, reasoning_effort=7)),   # a number: Python's int, which Qwen4 refuses (qwen4.py 131-132)
         ("max_tokens_64", req(ONE_USER, max_tokens=64)),
         ("stop_list", req(ONE_USER, stop=["END", "gamma"])),
         # a user turn of two text parts: the Qwen4 encoder renders each part as its own segment
@@ -238,6 +239,22 @@ def openai_cases():
         # a user turn's reasoning_content: Python keeps it on any role (serve/frontend.py 690-695)
         ("user_reasoning_content", {"model": "basalt", "messages": [
             {"role": "user", "content": "q1", "reasoning_content": "mine"}]}),
+        # chat_template_kwargs.preserve_reasoning (serve/frontend.py 155-161, 743)
+        ("preserve_reasoning_false", {"model": "basalt", "chat_template_kwargs": {"preserve_reasoning": False}, "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "A1", "reasoning_content": "hmm"},
+            {"role": "user", "content": "q2"}]}),
+        ("preserve_reasoning_true", {"model": "basalt", "chat_template_kwargs": {"preserve_reasoning": True}, "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "A1", "reasoning_content": "hmm"},
+            {"role": "user", "content": "q2"}]}),
+        ("preserve_reasoning_not_a_bool", {"model": "basalt", "chat_template_kwargs": {"preserve_reasoning": "yes"}, "messages": [
+            {"role": "user", "content": "q1"}]}),
+        ("preserve_reasoning_false_tool_loop", {"model": "basalt", "chat_template_kwargs": {"preserve_reasoning": False}, "tools": [WEATHER], "messages": [
+            {"role": "user", "content": "weather in Paris?"},
+            {"role": "assistant", "content": "", "reasoning_content": "checking", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "17C, clear"}]}),
     ]
 
 

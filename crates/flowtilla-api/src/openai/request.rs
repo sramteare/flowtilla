@@ -343,6 +343,25 @@ pub fn chat_request(
 ) -> Result<GenRequest, String> {
     // serve/handler.py 1037: openai_to_messages - the messages and the tools.
     let messages = messages_to_chat(fields)?;
+    // M2 (serve/frontend.py 743): Python reads `chat_template_kwargs` inside
+    // `openai_to_messages`, so `preserve_reasoning`'s refusal answers here -
+    // before the handler's tool_choice, format, sampling, `n`, cap and grammar
+    // checks (handler.py 1090-1101) - not in `reasoning_of` after them. The
+    // value still flows into `ReasoningSpec.preserve` through `reasoning_of`.
+    // Follow-up (pre-existing): the effort and budget checks stay in
+    // `reasoning_of`; Python reads them inside `openai_to_messages` too
+    // (frontend.py 719-735), so moving them is a separate step.
+    if let Some(Value::Object(template_kw)) = fields.get("chat_template_kwargs") {
+        match template_kw.get("preserve_reasoning") {
+            None | Some(Value::Null | Value::Bool(_)) => {}
+            Some(value) => {
+                return Err(format!(
+                    "preserve_reasoning: expected true or false, not {}",
+                    py_repr(value)
+                ));
+            }
+        }
+    }
     let tools = tools_of(fields)?;
     // 1038: forced_call(tool_choice, tools, ...) - a bad choice is a 400.
     let tool_choice = tool_choice_of(fields, &tools)?;
@@ -385,6 +404,10 @@ pub fn chat_request(
     // The server's sampling defaults under the request's own values (F2):
     // Service.with_defaults (serve/service.py 344-354).
     let sampling = with_defaults(&sampling, &defaults.sampling);
+    // The document gate reads the DECODED message list - the same `messages_of`
+    // decode `messages_to_chat` ran - so a double-encoded `messages` string is
+    // gated on its parts instead of being missed (H1).
+    let decoded = messages_of(fields)?;
     Ok(GenRequest {
         input: Prompt::Messages(messages),
         max_new,
@@ -400,12 +423,18 @@ pub fn chat_request(
         // the same `stream` read the handler's `truthy` (serve/handler.py 1053, 1061) is.
         stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
         tag: None,
-        // The gate (C): this route's translation now carries everything Python's
-        // render reads - the messages down to a non-empty `reasoning_content` of
-        // ANY role (`serve/frontend.py` 690-695), the tools and the choice with
-        // them - so every chat request may be rendered. The Anthropic and
-        // Responses routes stay closed until their LD-R steps.
-        render_ok: true,
+        // The gate (C): this route's translation carries the messages down to a
+        // non-empty `reasoning_content` of ANY role (`serve/frontend.py`
+        // 690-695), the tools and the choice with them. The one gap left: a
+        // document part (`document`, `file`, `input_file`), which Python
+        // expands into text and page images before the template
+        // (`serve/frontend.py` 220-226 `_parts_of` -> `expand_documents`) and
+        // this translation drops (`parts_of`). Follow-up: OpenAI document
+        // parts: expand_documents, frontend.py 220-226. Until then a request
+        // naming one stays unrendered, and the session answers spec_of's 501,
+        // as before this slice. The Anthropic and Responses routes stay closed
+        // until their LD-R steps.
+        render_ok: !has_document_part(&decoded),
     })
 }
 
@@ -863,9 +892,44 @@ pub(crate) fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, Stri
         }
         // A document part, or a part with no known type, carries no frozen
         // part here (phase 3): `_parts_of` expands a document to its text and
-        // page images, which the frozen part cannot stand in for.
+        // page images, which the frozen part cannot stand in for. Follow-up:
+        // OpenAI document parts: expand_documents, frontend.py 220-226; until
+        // then [`chat_request`'s] gate keeps such a request unrendered.
     }
     Ok(parts)
+}
+
+/// Whether any message's content names a document part (`document`, `file`,
+/// `input_file`: basalt @ 0db0a4faa serve/api/documents.py 25 `DOCUMENT_PARTS`,
+/// 48-53 `is_document`/`has_document`). Python's `_parts_of` expands such a
+/// part into text and page images before the template (serve/frontend.py
+/// 220-226); this translation drops it, so [`chat_request`] gates the request
+/// unrendered until the expansion is ported (the follow-up named there).
+///
+/// The list is the DECODED `messages` - the result of `messages_of`, the same
+/// decode `messages_to_chat` runs - not the raw field, so a double-encoded
+/// JSON-string `messages` (Python's `_object_list` decodes it, serve/frontend.py
+/// 563-566) is gated on its parts too.
+fn has_document_part(messages: &[Value]) -> bool {
+    messages.iter().any(|message| {
+        let Value::Object(message) = message else { return false };
+        match message.get("content") {
+            // `_parts_of` takes a list as it stands and a dict as a one-item
+            // list, so both shapes can name a document part.
+            Some(Value::Array(parts)) => parts.iter().filter_map(Value::as_object).any(part_has_document_type),
+            Some(Value::Object(part)) => part_has_document_type(part),
+            _ => false,
+        }
+    })
+}
+
+/// A part whose `type` is one of `DOCUMENT_PARTS` (`serve/api/documents.py`
+/// 25, 48-49).
+fn part_has_document_type(part: &Map<String, Value>) -> bool {
+    matches!(
+        part.get("type").and_then(Value::as_str),
+        Some("document" | "file" | "input_file")
+    )
 }
 
 /// `IMAGE_PARTS` (`serve/frontend.py` 94): `image_url`, `input_image`,
@@ -2004,7 +2068,8 @@ pub(crate) fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64
 /// `unknown reasoning effort {value!r}: use none, low, medium, high or max`,
 /// `reasoning_budget: expected a whole number (0 = off, -1 = unbounded), not
 /// {value!r}`, `reasoning_budget_tokens: expected a whole number (0 = none),
-/// not {value!r}` and `chat_template_kwargs must be an object`, the Python's
+/// not {value!r}`, `preserve_reasoning: expected true or false, not
+/// {value!r}` and `chat_template_kwargs must be an object`, the Python's
 /// own.
 pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<ReasoningSpec, String> {
     // `chat_template_kwargs` (`serve/frontend.py` 717-719): an object.
@@ -2083,6 +2148,20 @@ pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults)
             }
         }
     }
+    // serve/frontend.py 743, after the thinking words above and before the
+    // handler's reasoning_budget cap (handler.py 1090 runs openai_to_messages,
+    // 1102 the cap): `preserve_kwargs` (155-161) - the key passes through as
+    // the bool it is, absent or null is nothing, anything else raises.
+    let preserve = match template_kw.get("preserve_reasoning") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(keep)) => Some(*keep),
+        Some(value) => {
+            return Err(format!(
+                "preserve_reasoning: expected true or false, not {}",
+                py_repr(value)
+            ))
+        }
+    };
     // The raw cap (serve/service.py S345-373), the request's then the server's.
     // An explicit `Some(0)` opt-out is left alone by `.or`, so a request that
     // named 0 or less gets no default. And a server default of 0 or less is no
@@ -2098,6 +2177,7 @@ pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults)
         budget_tokens: budget,
         thinking: !off,
         raw: false,
+        preserve,
     })
 }
 

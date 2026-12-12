@@ -284,6 +284,9 @@ fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> R
             )
         }),
         raw: false,
+        // The Anthropic route never names preserve_reasoning (ReasoningSpec's
+        // own doc): None, the template's default.
+        preserve: None,
     }
 }
 
@@ -1788,6 +1791,7 @@ fn test_anthropic_thinks_only_when_asked() {
             budget_tokens: Some(2048),
             thinking: true,
             raw: false,
+            preserve: None,
         }
     );
     // A `reasoning_budget_tokens` or a `thinking_budget_tokens` asks for thinking too.
@@ -2335,6 +2339,7 @@ fn the_count_route_carries_no_reasoning_budget() {
             budget_tokens: None,
             thinking: true,
             raw: false,
+            preserve: None,
         }
     );
     // The request route keeps both.
@@ -2346,6 +2351,7 @@ fn the_count_route_carries_no_reasoning_budget() {
             budget_tokens: Some(30),
             thinking: true,
             raw: false,
+            preserve: None,
         }
     );
     // A budget the request spells out itself, and the server's default under it.
