@@ -1875,7 +1875,7 @@ fn hold_drain(core: &mut Core, id: HoldId, now: Instant, effects: &mut Vec<Effec
     // R2.3: the worker commits - a `booked` hold becomes `draining`, its turn
     // taken for the drain (`serve/router.py` L1378-1379, under the lock and
     // before the drain runs outside it).
-    crate::holds::drain::begin(core, id, effects);
+    crate::holds::drain::begin(core, id, olds.first().copied(), now, effects);
     // R2.4 step 2's guard, before step 1: an old the hold cannot end fails it at
     // once, and a hold that will fail ends no parked copy
     // (`test_a_failing_hold_ends_no_parked_copy`).

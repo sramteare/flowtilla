@@ -109,6 +109,7 @@ fn hold(core: &mut Core, cards: &[u32], holder: &str, state: HoldState) -> HoldI
             state,
             reason: None,
             turn,
+            drain: None,
         },
     );
     id

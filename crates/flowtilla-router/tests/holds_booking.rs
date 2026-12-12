@@ -231,6 +231,7 @@ fn hand_hold(driver: &mut Driver, cards: &[Card], holder: &str, state: HoldState
             state,
             reason: None,
             turn,
+            drain: None,
         },
     );
     id

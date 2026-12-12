@@ -414,6 +414,25 @@ pub struct Hold {
     pub reason: Option<String>,
     /// Its preload turn, queued like any model's (R2.3).
     pub turn: TurnId,
+    /// Its drain, once it went `draining` (TM10b-2a): when, and the first old it
+    /// ends - what Python's swap block shows for a hold head (basalt @
+    /// 0db0a4faa serve/router.py 1548-1553: the hold's `_swap` sets
+    /// `{"svc": hold, "from": olds[0].model if olds else None, "since": ..}`).
+    /// `None` before the drain began. Read it only while `state` is
+    /// [`HoldState::Draining`]: it is never cleared, so it goes stale once the
+    /// hold moves on.
+    pub drain: Option<HoldDrain>,
+}
+
+/// A hold's drain as it began (TM10b-2a): read by the `/metrics` swap block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldDrain {
+    /// When the hold went `draining` (Python's `swap["since"]`).
+    pub since: Instant,
+    /// The first old the drain ends, in `residents` order (Python's
+    /// `olds[0].model`), captured at the commit: the olds leave `residents` as
+    /// they end. `None` when the hold ended no old.
+    pub from: Option<ModelId>,
 }
 
 /// Which half of a swap is running (S2).
@@ -1038,7 +1057,14 @@ pub struct TelemetryView {
     /// The turns waiting in the queue (`TurnState::Queued`), in queue order;
     /// the `holds` filter (router.py 812) is the reader's.
     pub queue: Vec<QueuedTurn>,
-    /// The swap under way, or `None` (router.py 784-791).
+    /// The swap under way, or `None` (router.py 784-791). A card hold's drain
+    /// shows here too, as Python shows it: the hold head runs through `_swap`
+    /// (router.py 1548-1553), so its swap block is `to` = the hold's model
+    /// `"hold:<holder>"` (router.py 293), `from` = the first old it ends (or
+    /// `None`), phase `unloading` (`loading` when it ends none), `elapsed`
+    /// from [`HoldDrain::since`], `waiting` the queue's length now. The P2 run
+    /// of TM10b-2a builds it from the `draining` hold's [`Hold::drain`] when no
+    /// model swap stands.
     pub swap: Option<SwapView>,
 }
 
