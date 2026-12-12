@@ -275,14 +275,25 @@ impl Served {
         std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"))
     }
 
+    /// The recording as far as the tee has written it: empty while the tee has not created its
+    /// `--record` file yet (`tee_engine.py` opens it after starting the child), which a wait that
+    /// polls from the request's start can see. Any other read error is a failure.
+    pub fn recording_so_far(&self) -> Vec<u8> {
+        match std::fs::read(&self.rec) {
+            Ok(bytes) => bytes,
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(why) => panic!("the recording reads: {why}"),
+        }
+    }
+
     /// The lines of the engine's stdin that start a run (`GEN`, `BGEN`, `SGEN`), in order.
     pub fn runs(&self) -> Vec<String> {
-        let bytes = self.recording();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter(|line| line.starts_with("GEN ") || line.starts_with("BGEN ") || line.starts_with("SGEN "))
-            .map(str::to_string)
-            .collect()
+        run_lines(&self.recording())
+    }
+
+    /// [`Self::runs`] over [`Self::recording_so_far`]: no runs while the file is not there yet.
+    pub fn runs_so_far(&self) -> Vec<String> {
+        run_lines(&self.recording_so_far())
     }
 
     /// The engine was asked to end, and did.
@@ -293,6 +304,15 @@ impl Served {
             self.dir.display()
         );
     }
+}
+
+/// The run lines (`GEN`, `BGEN`, `SGEN`) of a stdin recording, in order.
+fn run_lines(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter(|line| line.starts_with("GEN ") || line.starts_with("BGEN ") || line.starts_with("SGEN "))
+        .map(str::to_string)
+        .collect()
 }
 
 /// What a read-to-end stream answered: every Delta's reasoning, content and tool-call
