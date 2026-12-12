@@ -32527,6 +32527,74 @@
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq1<|im_end|>\n<|im_start|>assistant\n<think></think>A1<|im_end|>\n<|im_start|>user\nq2<|im_end|>\n<|im_start|>assistant\n<think>",
    "thinking": true
+  },
+  {
+   "body": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq1<|im_end|>\n<|im_start|>assistant\n<think>",
+   "clip": true,
+   "cuts": [
+    19,
+    51,
+    62,
+    79,
+    81,
+    92,
+    114
+   ],
+   "header_words": " plain=19:51,79:81 cut=19,51,62,79,81,92,114",
+   "ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    80,
+    16,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "max_new": 262136,
+   "name": "openai-user_reasoning_content",
+   "nbytes": 121,
+   "plain": [
+    [
+     19,
+     51
+    ],
+    [
+     79,
+     81
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": "q1",
+      "reasoning_content": "mine",
+      "role": "user"
+     }
+    ],
+    "model": "basalt"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"q1\", \"reasoning_content\": \"mine\"}]}",
+   "route": "openai",
+   "tail": "",
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq1<|im_end|>\n<|im_start|>assistant\n<think>",
+   "thinking": true
   }
  ],
  "header": {

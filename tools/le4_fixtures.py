@@ -235,6 +235,9 @@ def openai_cases():
             {"role": "user", "content": "q1"},
             {"role": "assistant", "content": [{"type": "text", "text": "A"}, {"type": "text", "text": "1"}]},
             {"role": "user", "content": "q2"}]}),
+        # a user turn's reasoning_content: Python keeps it on any role (serve/frontend.py 690-695)
+        ("user_reasoning_content", {"model": "basalt", "messages": [
+            {"role": "user", "content": "q1", "reasoning_content": "mine"}]}),
     ]
 
 
