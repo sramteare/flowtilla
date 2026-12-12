@@ -139,9 +139,10 @@ pub fn init_telemetry(var: impl Fn(&str) -> Option<String>) -> Result<Telemetry,
 }
 
 /// [`init_telemetry`] plus the log ring's "srv" tee (`serve/server.py` 609-611:
-/// the server's own output goes to the ring as well as the console). The
-/// layer is UNFILTERED by `RUST_LOG`: Python's tee copies every line it
-/// prints, and the layer itself drops DEBUG/TRACE.
+/// the server's own output goes to the ring as well as the console). The tee
+/// carries its OWN filter - the logs module's `srv_targets`, flowtilla targets
+/// at `INFO` and up - independent of `RUST_LOG`: it neither follows the
+/// console's filter nor raises the registry's global max level.
 ///
 /// # Errors
 ///
@@ -172,7 +173,7 @@ pub fn init_telemetry_with(
                 .with_filter(filter),
         )
         .with(otel_layer)
-        .with(srv_tee);
+        .with(srv_tee.map(|layer| layer.with_filter(crate::telemetry::logs::srv_targets())));
     subscriber
         .try_init()
         .map_err(|_| "telemetry is already set up".to_owned())?;
