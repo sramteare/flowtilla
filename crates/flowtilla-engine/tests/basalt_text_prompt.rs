@@ -16,6 +16,10 @@
 //!   coded context `ERR` on a Text spec is shown in the server's words (and sets `n`), on an
 //!   Ids spec the engine's own message stands; the `REQUEST_ERRS` classification keeps using
 //!   the stripped message either way.
+//! - The re-hold tests drive the room wait to its re-hold (process.py 1718-1722) the way
+//!   `tests/data/basalt_session_la3/left_now.rs` does: the re-hold's `PROMPT ERR` is explained
+//!   on a Text spec - Python's `overflow_error` text, `n` set from the engine's fields - and
+//!   stays the engine's on an Ids spec.
 
 use std::fs;
 use std::time::Duration;
@@ -510,5 +514,144 @@ fn solo_plain_err_on_a_gent_run_is_shown_as_the_engine_worded_it() {
             message: "the sampler exploded".to_string(),
             raw: "the sampler exploded".to_string(),
         }))],
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// (d) The batch core: explain on the room wait's re-hold PROMPT ERR (process.py 1718-1722,
+// 1913-1915)
+// ---------------------------------------------------------------------------------------------
+
+/// The engine's own overflow wording starts with `prompt (` - a `REQUEST_ERRS` prefix - so the
+/// re-hold's ERR ends the request as the request's fault; the coded fields are the ones
+/// `explain` rewrites (the `overflow_all_fields` case of `cases.json`).
+const REHOLD_ERR: &str =
+    "context_overflow prompt=100 max_new=200 context=256: prompt (100 tokens) does not fit the context";
+
+/// Drive a core to the room wait's re-hold the way `tests/data/basalt_session_la3/left_now.rs`
+/// does: `max_new` 1 goes straight to part B (P1491-1508), a `BWAIT` refusal parks the request
+/// (P1695-1706), and a slot end (a BDONE elsewhere, P459) makes the ask due (P1709-1710): the
+/// `PFREE` + re-`PROMPT` of P1720-P1721 go out - `held` is that re-hold's own send - and the
+/// core waits at the re-hold.
+fn to_rehold(spec: &SessionSpec, held: Command) -> (BatchCore, SlotBoard) {
+    let mut board = SlotBoard::new(2);
+    board.busy[1] = true; // a run elsewhere keeps the engine from idling (P1709)
+    let (mut core, _start) = BatchCore::start(spec, &facts(4096), t(1.0));
+    let out = step(
+        &mut core,
+        &mut board,
+        2.0,
+        Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5 }),
+    );
+    assert_eq!(
+        out,
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })],
+        "the first hold counts the prompt and takes the lines (P1481)"
+    );
+    let out = step(
+        &mut core,
+        &mut board,
+        2.0,
+        Input::Ctl(EngineLine::Pmatch {
+            handle: 1,
+            pairs: Some(vec![(0, 0)]),
+        }),
+    );
+    assert_eq!(
+        out,
+        vec![Output::Send(Command::BGen {
+            slot: 0,
+            max_new: 1,
+            keys: String::new(),
+            more: false,
+            ids: Ids::Held {
+                handle: 1,
+                extra: Vec::new(),
+            },
+        })],
+        "P1667, P1672-1674: the admission of the free slot 0 is open"
+    );
+    let out = step(&mut core, &mut board, 2.5, Input::Ctl(EngineLine::parse("BWAIT 0")));
+    assert!(out.is_empty(), "P1695-1706: the refusal sends nothing: {out:?}");
+    board.slot_ends += 1; // a BDONE elsewhere (P459): the stamp is stale, the ask is due
+    let out = step(&mut core, &mut board, 3.0, Input::BoardChanged);
+    assert_eq!(
+        out,
+        vec![
+            Output::Send(Command::PFree { handle: 1 }), // P1720
+            Output::Send(held),                         // P1721
+        ],
+        "P1720-P1721: the prompt goes back to the engine"
+    );
+    (core, board)
+}
+
+/// The re-hold's coded `context_overflow` PROMPT ERR on a Text spec ends with Python's
+/// `overflow_error` text and the engine's fields' count (process.py 1721 re-holds through
+/// `_hold_prompt`, whose ERR is explained at 1913-1915); the finally still PFREEs the held
+/// prompt, and the engine's own wording - a `REQUEST_ERRS` prefix - makes it the request's.
+#[test]
+fn batch_rehold_prompt_err_overflow_is_explained_on_text_only() {
+    let (mut core, mut board) = to_rehold(
+        &text_spec(false, 1),
+        Command::Prompt {
+            plain: Vec::new(),
+            cuts: Vec::new(),
+            body: b"hello".to_vec(),
+        },
+    );
+    let out = step(
+        &mut core,
+        &mut board,
+        4.0,
+        Input::Prompt(EngineLine::PromptErr(REHOLD_ERR.to_string())),
+    );
+    assert_eq!(
+        out,
+        vec![
+            Output::Send(Command::PFree { handle: 1 }),
+            Output::End(End::Error(SessionError::Request {
+                message: overflow_error_text(100, 200, 256),
+                raw: REHOLD_ERR.to_string(),
+            })),
+        ],
+        "the re-hold shows the server's words (process.py 1915), raw keeps the engine's line"
+    );
+    assert_eq!(core.prompt_len(), 100, "explain set `n` from the engine's fields");
+    assert!(core.finished());
+}
+
+/// The same ERR on an Ids spec: no explain - the engine's own (stripped) message stands, and
+/// `n` is what the first hold counted.
+#[test]
+fn batch_rehold_prompt_err_on_ids_keeps_the_engine_message() {
+    let (mut core, mut board) = to_rehold(
+        &ids_spec(1),
+        Command::PromptI {
+            ids: vec![104, 101, 108, 108, 111],
+            img: false,
+        },
+    );
+    let out = step(
+        &mut core,
+        &mut board,
+        4.0,
+        Input::Prompt(EngineLine::PromptErr(REHOLD_ERR.to_string())),
+    );
+    assert_eq!(
+        out,
+        vec![
+            Output::Send(Command::PFree { handle: 1 }),
+            Output::End(End::Error(SessionError::Request {
+                message: "prompt (100 tokens) does not fit the context".to_string(),
+                raw: REHOLD_ERR.to_string(),
+            })),
+        ],
+        "ids prompts show the engine's message on the re-hold too"
+    );
+    assert_eq!(
+        core.prompt_len(),
+        5,
+        "no explain, no new `n`: the first hold's count stands"
     );
 }
