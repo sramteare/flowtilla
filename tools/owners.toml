@@ -1550,3 +1550,44 @@ why = "TM10b live input seam and totals registry"
 glob = "tools/router_view_fixtures.py"
 owner = "TM10"
 why = "TM10b-1 golden generator over Python's real Router"
+
+# 2026-12-11: TM10b-1 lane E (telemetry boot, watched cards)
+[[own]]
+glob = "crates/flowtilla-server/tests/telemetry_boot_tm10b.rs"
+owner = "TM10"
+why = "TM10b-1 telemetry boot tests (in-process)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/telemetry_boot_tm10b_bin.rs"
+owner = "TM10"
+why = "TM10b-1 telemetry boot test through the real binary"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/telemetry_boot_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 telemetry boot plants"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/watched_cards_tm10b_config.rs"
+owner = "TM10"
+why = "TM10b-1 watched cards from the settings"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/watched_cards_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 watched cards goldens (from Python) and plants"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/watched_cards_tm10b.rs"
+owner = "TM10"
+why = "TM10b-1 router watched cards tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/watched_cards_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 router watched cards goldens and plants"
+
+[[own]]
+glob = "tools/watched_cards_fixtures.py"
+owner = "TM10"
+why = "TM10b-1 golden generator over Python's gpus_in_play and _watched_cards"
