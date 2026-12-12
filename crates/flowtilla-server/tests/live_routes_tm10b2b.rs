@@ -75,8 +75,12 @@ fn stamp() -> f64 {
 }
 
 /// A scratch dir of this test under `logs/tmp/` (the task rule: no `/tmp`).
+/// The dir carries THIS process's id: twelve copies of the test run at once in
+/// one worktree, and a fixed dir would have each `remove_dir_all` the others'
+/// files out from under their tails.
 fn scratch() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/tm10b2b2b/in-process");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/tm10b2b2b");
+    let dir = root.join(format!("in-process-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("the scratch dir creates: {err}"));
     dir
@@ -228,18 +232,34 @@ fn write_tail(path: &Path, lines: &[String]) {
 /// is the file's last one - and then for the lines the skip let through to be
 /// the last ones the ring holds.
 ///
-/// The tail follows a file from its END (`serve/util/logbuf.py` 143-146), so a
-/// line written before the task took its start position is never read. The
-/// task is spawned before the write and the runtime runs it as soon as this
-/// test awaits; should the first write still have been missed, the file is
-/// emptied and written again - logbuf.py 152-154 rereads a shrunk file from 0,
-/// whatever position the tail took - and the wait runs once more. A tail that
+/// The tail follows a file from its END (`serve/util/logbuf.py` 145: the start
+/// position is the file's length), so a line written before the task took that
+/// position is never read. The task is spawned before the write and the
+/// runtime runs it as soon as this test awaits; should the first write still
+/// have been missed, the SAME lines are APPENDED to the file. Append, not
+/// empty-and-rewrite: the file only grows, so `size > pos` (logbuf.py 154-156)
+/// holds and the tail reads the appended copy from where it stands. Emptying
+/// and rewriting left the file exactly as long as before - no shrink for
+/// logbuf.py 152-153 to reset `pos` on and no new byte for 154 to read - so a
+/// tail that did not poll between the two writes never saw the retry at all
+/// (FLAKE-LIVE-ROUTES-L3-TAIL). The appended copy ends with the same lines, so
+/// the wait below still ends on the lines the skip let through. A tail that
 /// delivers nothing at all after both writes fails here, not silently.
 async fn wait_tail(ring: &LogRing, path: &Path, lines: &[String]) {
     let last = lines.last().map(String::as_str).unwrap_or_default();
     if !tail_delivered(ring, last).await {
-        fs::write(path, Vec::<u8>::new()).unwrap_or_else(|err| panic!("the log file empties: {err}"));
-        write_tail(path, lines);
+        let mut again = Vec::new();
+        for line in lines {
+            again.extend_from_slice(line.as_bytes());
+            again.push(b'\n');
+        }
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .unwrap_or_else(|err| panic!("the log file opens for the append: {err}"));
+        file.write_all(&again)
+            .unwrap_or_else(|err| panic!("the log file takes the appended lines: {err}"));
     }
     assert!(
         tail_delivered(ring, last).await,
