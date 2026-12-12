@@ -206,6 +206,80 @@ fn host_names_of(settings: &ModelSettings, allowed_hosts: &[String]) -> BTreeSet
     )
 }
 
+/// The cards the hardware sampler watches: every configured model's `--gpu`
+/// cards, in config order, first sight of a card winning and the order never
+/// sorted.
+///
+/// Python: a plain model's engine cards are set at start-up with
+/// `svc.gpu_indices = gpus_in_play(cfg, ...)` - "the cards /metrics reads"
+/// (`serve/server.py:514 @ basalt 0db0a4faa`) - and the sampler's list is the
+/// union `cards = list(dict.fromkeys(i for svc in self.engines for i in
+/// _watched_cards(svc)))` (`serve/router.py:1382 @ basalt 0db0a4faa`): every
+/// engine in order, `_watched_cards` per engine (`serve/router.py:119-129`, a
+/// plain engine's is `getattr(svc, "gpu_indices", None) or [0]`), the
+/// `dict.fromkeys` the dedup - first seen first, never a sort.
+///
+/// The cards come from the model SETTINGS, not the router books: in this build
+/// a plain model's replica is booked on its FIRST `--gpu` card only (`first_card`
+/// in `main.rs`, placements are refused), so the books cannot give `--gpu 1,0`'s
+/// card 0. (`flowtilla_router::views::watched_union` stays the books' union, for
+/// when placements book.)
+///
+/// The `--gpu` word is read the way this build's engine start reads it: the
+/// FIRST `--gpu` word of the merged words, the choice `first_card` (`main.rs`)
+/// makes with `values("--gpu").next()`; `basalt_backend` and the launch spec
+/// read no other `--gpu`.
+#[must_use]
+pub fn watched_cards(settings: &[ModelSettings]) -> Vec<u32> {
+    let mut watched: Vec<u32> = Vec::new();
+    for model in settings {
+        for card in model_cards(model) {
+            if !watched.contains(&card) {
+                watched.push(card);
+            }
+        }
+    }
+    watched
+}
+
+/// One model's cards: `gpus_in_play` of its `--gpu` word (`serve/engine/
+/// vision.py:800-805 @ basalt 0db0a4faa`). Its `gpu_smi` reading is ALWAYS
+/// empty in this build - `gpu_smi` is set only by Python's placement/plan paths
+/// (`serve/server.py:181, 299 @ basalt 0db0a4faa`), which this build refuses -
+/// so the cards are `gpu_list` of the word: `gpu_text` trims it ("" when
+/// absent, `serve/engine/vision.py:741-747`), `gpu_list` splits on commas,
+/// trims each item and drops the empty ones ("" or "all" name none,
+/// `serve/engine/vision.py:788-793`), and `gpus_in_play` keeps the numbers
+/// only - `isinstance(i, int)`, so a UUID item drops - or `[0]` when none is.
+fn model_cards(model: &ModelSettings) -> Vec<u32> {
+    let text = gpu_text(model.values("--gpu").into_iter().next());
+    if text.is_empty() || text == "all" {
+        return vec![0];
+    }
+    let cards: Vec<u32> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .filter(|item| item.chars().all(|c| c.is_ascii_digit()))
+        .filter_map(|item| item.parse::<u32>().ok())
+        .collect();
+    if cards.is_empty() {
+        vec![0]
+    } else {
+        cards
+    }
+}
+
+/// Python's `gpu_text` (`serve/engine/vision.py:741-747 @ basalt 0db0a4faa`)
+/// for the one shape this build's settings carry: the value is a single word or
+/// absent, never a list - the config schema joins a list `gpu` into one comma
+/// word (`flowtilla-config` `schema.rs` `option_words`) - so the list branch is
+/// unreachable and the value is the word trimmed, "" when absent.
+#[must_use]
+fn gpu_text(value: Option<&str>) -> String {
+    value.map(str::trim).unwrap_or_default().to_string()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

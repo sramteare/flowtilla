@@ -1,0 +1,52 @@
+[
+ {
+  "name": "vram_basic",
+  "line": "VRAM expert_slots=2 vram_free_mib=50",
+  "out": {
+   "expert_slots": 2,
+   "vram_free_mib": 50
+  },
+  "merged": {
+   "expert_slots": 2,
+   "vram_free_mib": 50,
+   "vram": {
+    "expert_slots": 2,
+    "vram_free_mib": 50
+   }
+  }
+ },
+ {
+  "name": "vram_extra",
+  "line": "VRAM expert_slots=4 vram_free_mib=900 expert_count=8",
+  "out": {
+   "expert_slots": 4,
+   "vram_free_mib": 900,
+   "expert_count": 8
+  },
+  "merged": {
+   "expert_slots": 4,
+   "vram_free_mib": 900,
+   "vram": {
+    "expert_slots": 4,
+    "vram_free_mib": 900,
+    "expert_count": 8
+   }
+  }
+ },
+ {
+  "name": "vram_string",
+  "line": "VRAM expert_slots=2 vram_free_mib=abc",
+  "out": {
+   "expert_slots": 2,
+   "vram_free_mib": "abc"
+  },
+  "merged": {
+   "expert_slots": 2,
+   "vram_free_mib": "abc",
+   "vram": {
+    "expert_slots": 2,
+    "vram_free_mib": "abc"
+   }
+  }
+ }
+]

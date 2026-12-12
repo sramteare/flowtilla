@@ -2,6 +2,32 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## TM10b-1 review LOWs (lane A, 2026-12-11, agent review of 231618b)
+
+- TM10b-2a, REQUIRED (not deferrable; a /metrics parity gap): a card hold never opens a Rust `Swap`, so `views::telemetry_of` answers `swap: None` during a hold's drain; Python
+  sets `self.swap` with the CardHold as `svc`, so `swap_status` shows `{"to": "hold:<holder>", "phase": "unloading"}`
+  (basalt @ 0db0a4faa serve/router.py 293, 1552). The TM10b-2a view must report the hold drain as Python's swap block does.
+- `EngineView`'s maps are JSON `Value`s, so a non-finite conversation float is `null` there; Python's `/metrics` writes
+  `Infinity`/`NaN`. TM10b-2 carries non-finite floats in its pointer list and must take them from the figures, not
+  from the view's nulls.
+- `tests/data/views_tm10b/plants.sh` has no plant on `SwapPhase::half()` itself: lane D planted its `Failing` arm ->
+  `Loading` by hand in core/types.rs and golden 04 caught it (the failed marker reaches the Failing path). Add that
+  plant to the script (it needs a types.rs backup beside the views.rs one). (lane D, 2026-12-11)
+- flowtilla-engine relies on serde_json `preserve_order` arriving through flowtilla-config/flowtilla-models for its
+  key-order behaviour (INFO words, conversation figures); it does not enable the feature itself.
+- `tests/data/basalt_tm10b_engine_view/gen.py` retypes the pump's inline 6-line merge (process.py 532-541): it has no
+  callable entry point; the golden would not follow a change to it.
+
+## TM10b-1 SwapHalf (lane A, 2026-12-11)
+
+- `schedule/fail.rs` `cleanup_opened`'s Failing->Failing branch (the `answered` keep and the `during` carry-over) and
+  a standing `Failing { during: Unloading }` are unreachable at the event level today: every entry into `Failing`
+  releases the target's load claims (`release_load_claims`), a standing `Failing` swap is held by its cleanup op
+  (`FailingSwapIdle`), and `Unloading` has no `Resident` target. Kept as defensive (it matches Python if a second
+  end ever opens). Its 3 plants (always-`Loading` at the `fail_swap` and `cleanup_opened` writes, `answered=false`
+  in `cleanup_opened`) are uncaught by construction (`tests/swap_half_tm10b.rs`). Revisit if a path ever opens a
+  second end on a `Failing` swap.
+
 ## IR-11 GenEvent::Counted (2026-12-09, agent review)
 
 - `tests/basalt_la4_fix_la4_fb1_solo_die.rs` `terminal()` returns any non-Delta event, so a Basalt engine that
@@ -456,3 +482,11 @@ Test dependencies
 - /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
 - The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).
 - LE1b race (ds-le1b-race2 N1): fake_ext logs a stdin line after its readline returns and the BDONE release just before the write, both under one lock; the event order is that lock order, the receipt order only up to the reader thread taking the lock. The test does not depend on it (it releases only after PFREE 1 is logged).
+
+## LA4-FA2b fork-to-READY window (lane A, 2026-12-11)
+- sleep_end.rs unload, the `None` branch (the owner thread gone or never answered): no test covers it for any state; Running, Starting and Forked answer TimedOut by construction only. Needs a test with an owner that does not answer a Stop (a fake owner or a held owner thread).
+- served.rs `runs_generation`'s Forked arm is unreachable today (a failed attach runs only after `start` promoted Forked to Running); it is kept defensively, with no test and no plant.
+- LA4-FA2b agent review LOWs: the fork-window test hard-codes the golden's values (golden.json is checked by gen.py --check but not read by the Rust test); a start answers Ok for an engine that died after READY and before the promotion (pre-existing, matches Python's READY-clears-ended); the test's KillGuard is armed only after the window signal.
+- Flake candidate basalt_la4_silent::the_fatal_line_is_the_death_note (2026-12-11, load 31): fatal_after_ready.sh prints READY and the fatal ERR at once; the backend ends the engine on the ERR, and when that lands before the test helper's spawn_session_with, the attach is refused ("the task attaches to the running process"). Test-only fix: print the ERR after the first stdin line, or skip the attach in that test. Not the fork-window race.
+- Flake candidate basalt_la4_quit::a_quit_past_its_rung_reaches_the_term_rung (2026-12-11, load 45): the 12 s ladder timing under load; passes alone.
+- ds-la4-fa2b LOW: gen.py takes the before-READY snapshot once the stub's pid file exists, which can precede `ProcessEngine` setting `self.proc` (process.py 356-357); a regeneration on a loaded host could record `proc_set: false`. Poll until `engine.proc` is set instead (`--check` would catch the drift; the committed golden is right).

@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable,
-    SpawnReport,
+    Backend, EngineView, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow,
+    SlotTable, SpawnReport,
 };
 use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
@@ -161,9 +161,16 @@ impl ServedBasalt {
 }
 
 /// Whether `state` is the running process of `generation` - the one engine a failed attach of
-/// that generation may stop.
+/// that generation may stop. `Forked` counts too (LA4-FA2b), defensively: a failed attach runs
+/// only after `start` answered, and `start` promotes its `Forked` to `Running` before it
+/// answers, so no attach sees `Forked` today; if one ever did, the process it names is this
+/// generation's and is stopped like any other.
 fn runs_generation(state: &RunState, generation: Generation) -> bool {
-    matches!(state, RunState::Running { generation: running, .. } if *running == generation)
+    matches!(
+        state,
+        RunState::Running { generation: running, .. } | RunState::Forked { generation: running, .. }
+            if *running == generation
+    )
 }
 
 impl Backend for ServedBasalt {
@@ -229,11 +236,26 @@ impl Backend for ServedBasalt {
         self.backend.slot_table()
     }
 
-    /// Delegates, as a default body would, but to [`BasaltBackend`]'s implementation wherever it
-    /// has one; `metrics` is the trait's `Unsupported` default. Delegating here is what keeps a
-    /// future override visible: a default body in [`ServedBasalt`] would hide it.
+    /// Delegates, as a default body would, but to [`BasaltBackend`]'s implementation -
+    /// which it has: `metrics` is TM9's (the figures the session task tallies, read by
+    /// another task). Delegating here is what keeps that implementation visible: a
+    /// default body in [`ServedBasalt`] would hide it.
     fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
         self.backend.metrics()
+    }
+
+    /// Delegates, as a default body would, but to [`BasaltBackend`]'s implementation -
+    /// which it has: `engine_info` is TM9's (the INFO word map, `Unsupported` before
+    /// the first INFO word - the backend's own gate). Delegating here is what keeps
+    /// that implementation visible: a default body in [`ServedBasalt`] would hide it.
+    fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
+        self.backend.engine_info()
+    }
+
+    /// Delegates to [`BasaltBackend`]'s `engine_view` (TM10b-1, G1), for the same reason
+    /// as `engine_info`: a default body here would hide the backend's own figures.
+    fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
+        self.backend.engine_view()
     }
 
     /// Delegates to the backend's `tokenize` (the trait's `Unsupported` default today).

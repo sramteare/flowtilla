@@ -395,6 +395,7 @@ impl Rig {
             turn,
             replica,
             generation,
+            summary: None,
         });
         self.seen.extend(effects);
     }

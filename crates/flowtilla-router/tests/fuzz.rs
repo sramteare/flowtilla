@@ -1361,6 +1361,7 @@ impl Run {
                 turn,
                 replica,
                 generation,
+                summary: None,
             };
             self.record(&ended);
             let effects = self.driver.step(ended);
@@ -1489,6 +1490,7 @@ impl Run {
                             turn,
                             replica,
                             generation,
+                            summary: None,
                         });
                         self.free_slot(turn);
                     }
@@ -2218,6 +2220,7 @@ impl Run {
                         turn,
                         replica,
                         generation,
+                        summary: None,
                     };
                     self.record(&release);
                     let effects = self.driver.step(release);
@@ -2683,6 +2686,7 @@ fn the_fuzz_draws_every_event_variant() {
             turn: TurnId(0),
             replica: ReplicaId(0),
             generation: Generation(1),
+            summary: None,
         },
         Event::ProcessExited {
             pid: 0,

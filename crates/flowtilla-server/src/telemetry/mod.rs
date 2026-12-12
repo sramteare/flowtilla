@@ -2,6 +2,7 @@
 
 pub mod assemble;
 pub mod hw;
+pub mod live_input;
 pub mod logs;
 pub mod monitor;
 pub mod prom;
@@ -9,12 +10,14 @@ pub mod registry;
 pub mod spans;
 pub mod totals;
 
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use flowtilla_hw::hardware::Hardware;
 use futures_util::future::Either;
 use tokio::sync::{mpsc, watch};
 
@@ -22,6 +25,17 @@ use crate::telemetry::registry::{CounterSnapshot, Drafts, GaugeSnapshot, ModelSn
 
 /// The bound [`TelemetryThread::shutdown`] waits for the thread to join.
 pub const SHUTDOWN_JOIN_BOUND: Duration = Duration::from_secs(10);
+
+/// The gap between two hardware samples: Python's 1.0 s sampler tick
+/// (basalt @ 0db0a4faa serve/util/telemetry.py 371).
+pub const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
+
+/// How long [`hw::Sampler::start`] waits for one blocking card read - the
+/// one-off static read and each tick's read - before reporting that tick
+/// without its figures. Generous against a slow NVML: past it the sampler
+/// reports `None` figures and carries on, so a hung read never stalls the
+/// hub or the server's stop.
+pub const SAMPLE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The name of the one thread the hub runs on.
 const THREAD_NAME: &str = "flowtilla-telemetry";
@@ -63,6 +77,8 @@ pub enum TelemetryMsg {
         labels: Vec<(String, String)>,
         by: u64,
     },
+    /// One hardware sample from the sampler (`telemetry::hw`), taken off every runtime thread; the hub folds it into the last reading and the 60-sample history (basalt @ 0db0a4faa serve/util/telemetry.py 354-366).
+    Hardware(Box<hw::HwSample>),
     #[doc(hidden)]
     /// The test-only gate: the hub signals `entered`, then blocks on `release`
     /// until it arrives. TM2's tests use it to hold the hub while the inbox
@@ -93,6 +109,8 @@ pub struct TelemetrySnapshot {
     /// read that one.
     pub dropped: u64,
     pub handled_on: Option<String>,
+    /// The hardware view in Python's `Telemetry.snapshot()` shape (`{now, history, static}`), rebuilt only when a `Hardware` message is handled; `None` before the first sample or with no sampler.
+    pub hardware: Option<Arc<serde_json::Value>>,
 }
 
 impl TelemetrySnapshot {
@@ -104,6 +122,7 @@ impl TelemetrySnapshot {
             gauges: Vec::new(),
             dropped: 0,
             handled_on: None,
+            hardware: None,
         }
     }
 }
@@ -114,6 +133,7 @@ struct HubState {
     registry: Registry,
     dropped: Arc<AtomicU64>,
     snapshots: watch::Sender<Arc<TelemetrySnapshot>>,
+    hardware: hw::HwState,
 }
 
 /// The one place a message is handled: only the hub task calls it, and after
@@ -149,6 +169,9 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
         TelemetryMsg::Counter { name, labels, by } => {
             state.registry.record_counter(&name, labels, by);
         }
+        TelemetryMsg::Hardware(sample) => {
+            state.hardware.apply(*sample);
+        }
         TelemetryMsg::Gate { entered, release } => {
             let _ = entered.send(());
             let _ = release.recv();
@@ -164,6 +187,7 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
         gauges: registry.gauges,
         dropped: state.dropped.load(Ordering::Relaxed),
         handled_on: std::thread::current().name().map(str::to_owned),
+        hardware: state.hardware.view(),
     });
     let _ = state.snapshots.send(snapshot);
 }
@@ -303,6 +327,7 @@ impl Telemetry {
             registry: Registry::new(),
             dropped,
             snapshots,
+            hardware: hw::HwState::default(),
         };
         let spawned = std::thread::Builder::new().name(THREAD_NAME.to_owned()).spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_time().build() {
@@ -322,5 +347,73 @@ impl Telemetry {
                 stop: Some(stop),
             },
         )
+    }
+}
+
+/// What a server start boots: the hub on its thread and the hardware sampler
+/// feeding it. Both ends are held here so one `shutdown` ends them in the
+/// order that races nothing.
+pub struct TelemetryBoot {
+    /// The inference path's side of the hub: a cloneable sender that never
+    /// blocks, and the reader of the latest snapshot.
+    pub handle: TelemetryHandle,
+    thread: TelemetryThread,
+    sampler: hw::Sampler,
+}
+
+impl TelemetryBoot {
+    /// Start the hub with an inbox bound of `cap`, then the sampler on its own
+    /// thread: `hardware` reports the cards, `indices` are the cards to sample,
+    /// `host_root` is the root the host reader reads, `period` is the gap
+    /// between ticks and `deadline` how long a blocking card read may take
+    /// ([`SAMPLE_PERIOD`] and [`SAMPLE_DEADLINE`] are the server's pair).
+    ///
+    /// Every sample goes to the hub through a clone of the handle. The send is
+    /// non-blocking: [`TelemetryHandle::send`] tries the inbox once and drops
+    /// and counts a message the inbox could not take, so a full or closed inbox
+    /// never stalls the sampler.
+    ///
+    /// # Panics
+    ///
+    /// As [`Telemetry::start`] and [`hw::Sampler::start`]: when either thread
+    /// cannot start, a hub or a sampler that never ran would silently drop
+    /// every measurement, so the start fails loudly.
+    #[must_use]
+    pub fn start(
+        cap: usize,
+        hardware: Arc<dyn Hardware>,
+        indices: Vec<u32>,
+        host_root: PathBuf,
+        period: Duration,
+        deadline: Duration,
+    ) -> TelemetryBoot {
+        let (handle, thread) = Telemetry::start(cap);
+        let sender = handle.clone();
+        let sampler = hw::Sampler::start(
+            hardware,
+            indices,
+            host_root,
+            // The speeds come with the live wiring (TM10b-2): Python's extra is
+            // the shown model's `telemetry_extra()` (basalt @ 0db0a4faa
+            // serve/router.py 1383). Until then every sample carries no speeds.
+            Box::new(hw::Extra::default),
+            Box::new(move |sample| sender.send(TelemetryMsg::Hardware(Box::new(sample)))),
+            period,
+            deadline,
+        );
+        TelemetryBoot {
+            handle,
+            thread,
+            sampler,
+        }
+    }
+
+    /// End the SAMPLER first, so no send races the hub's end, then the hub
+    /// thread. `true` only when the hub joined cleanly within
+    /// [`SHUTDOWN_JOIN_BOUND`], as [`TelemetryThread::shutdown`] answers.
+    #[must_use]
+    pub fn shutdown(self) -> bool {
+        self.sampler.stop();
+        self.thread.shutdown()
     }
 }

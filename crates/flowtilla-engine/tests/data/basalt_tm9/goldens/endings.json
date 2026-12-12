@@ -1,0 +1,68 @@
+[
+ {
+  "name": "ending_cancel",
+  "prompt_len": 3,
+  "done": null,
+  "written": 1,
+  "prompt": 3,
+  "reused": 0,
+  "prompt_read": 3
+ },
+ {
+  "name": "ending_disconnect",
+  "prompt_len": 3,
+  "done": null,
+  "written": 1,
+  "prompt": 3,
+  "reused": 0,
+  "prompt_read": 3
+ },
+ {
+  "name": "ending_error",
+  "prompt_len": 3,
+  "done": null,
+  "written": 0,
+  "prompt": 3,
+  "reused": 0,
+  "prompt_read": 3
+ },
+ {
+  "name": "ending_death",
+  "prompt_len": 3,
+  "done": null,
+  "written": 1,
+  "prompt": 3,
+  "reused": 0,
+  "prompt_read": 3
+ },
+ {
+  "name": "ending_done_clamp",
+  "prompt_len": 10,
+  "done": "DONE 0 10 5.0 0.0 cancel 0 0 2 0 0 0 0 0 4",
+  "written": 0,
+  "prompt": 6,
+  "reused": 2,
+  "prompt_read": 4
+ },
+ {
+  "name": "ending_multipass_reused0",
+  "prompt_len": 10,
+  "first_reused": 2,
+  "done": "DONE 1 10 5.0 20.0 cancel 0 0 7 0 0 0 0 0 4",
+  "written": 1,
+  "prompt": 6,
+  "reused": 2,
+  "prompt_read": 4
+ },
+ {
+  "name": "ending_over_reuse_capped",
+  "prompt_len": 3,
+  "raw_reused": 50,
+  "done_prompt_tokens": 60,
+  "done": "DONE 1 60 5.0 20.0 stop 0 0 50 0 0 0 0 0 0",
+  "written": 1,
+  "prompt": 3,
+  "reused": 3,
+  "prompt_read": 0
+ }
+]
