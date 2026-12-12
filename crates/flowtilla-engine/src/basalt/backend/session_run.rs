@@ -42,7 +42,7 @@ pub struct SessionTask;
 
 /// The handles of the backend the task borrows: the stdin door, the
 /// [`ConvFigures`](super::conv::ConvFigures) cell of the side drain (R5a) and the sleep book's
-/// state, grouped because [`SessionTask::spawn`] takes eight parameters.
+/// state, grouped because [`SessionTask::spawn`] takes seven parameters.
 pub(crate) struct BackendLinks {
     /// The command channel to the owner thread of the live process.
     pub(crate) door: Sender<owner::Command>,
@@ -56,6 +56,10 @@ pub(crate) struct BackendLinks {
     /// re-check b NEW-1; Python's FIFO and `sleep_lock` hold requests back across the whole
     /// sleep, `basalt @ 0db0a4faa, serve/engine/process.py` P788-805, P793).
     pub(crate) suspend: watch::Receiver<SuspendState>,
+    /// The model's chat render (C1a): not the backend's own but the served wrapper's
+    /// ([`ServedBasalt::with_render`](crate::basalt::served::ServedBasalt::with_render)), carried
+    /// here with the other hand-overs. `None` leaves a message list refused.
+    pub(crate) render: Option<Arc<RenderModel>>,
 }
 
 impl SessionTask {
@@ -72,13 +76,7 @@ impl SessionTask {
     /// which knows the stdin door and the live generation.
     /// The per-request silence bounds (R3b concern 3) travel with the task: production takes
     /// [`SilenceBounds::production`], a test shrinks them.
-    /// The model's chat render (C1a) travels with it too, on the path `sinks` takes:
-    /// [`ServedBasalt::with_render`](crate::basalt::served::ServedBasalt::with_render) hands it over, and
-    /// `None` leaves a message list refused.
-    // Eight hand-overs, each one a distinct fact of the process this task owns; `BackendLinks`
-    // already groups the four the backend lends, and the render is not one of them (it is the
-    // served wrapper's, C1a).
-    #[allow(clippy::too_many_arguments)]
+    /// The model's chat render (C1a) travels in `handles` ([`BackendLinks::render`]).
     #[must_use]
     pub(crate) fn spawn(
         lines: Lines,
@@ -88,9 +86,9 @@ impl SessionTask {
         generation: u64,
         sinks: SinkMaker,
         bounds: SilenceBounds,
-        render: Option<Arc<RenderModel>>,
     ) -> SessionHandle {
         let figures = handles.figures.clone();
+        let render = handles.render.clone();
         let tm9 = handles.tm9.clone();
         let Lines {
             control,
@@ -125,8 +123,8 @@ impl SessionTask {
         ));
         let (requests_tx, requests) = mpsc::unbounded_channel();
         let mut task = Task::new(handles, ready, can_stop, sinks, slot_ends, bounds, generation);
-        // C1a: the render travels with the task on the path `sinks` takes. It is set here and not
-        // a `Task::new` parameter so the task's own unit tests keep building one without it.
+        // C1a: the render comes in `handles`. It is set here and not read by `Task::new`, so the
+        // task's own unit tests keep building one without it.
         task.render = render;
         tokio::spawn(task.run(events, requests));
         SessionHandle::new(requests_tx, replica, generation)

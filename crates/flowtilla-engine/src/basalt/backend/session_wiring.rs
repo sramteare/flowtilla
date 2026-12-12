@@ -164,12 +164,12 @@ impl BasaltBackend {
                 figures: Arc::clone(&self.conv_figures),
                 tm9: Arc::clone(&self.tm9),
                 suspend: self.suspend.watch_state(),
+                render,
             },
             replica,
             generation,
             sinks,
             bounds,
-            render,
         );
         self.attach_session(handle.clone());
         Some(handle)

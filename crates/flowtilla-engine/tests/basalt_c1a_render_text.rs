@@ -11,8 +11,12 @@
 //! stand-in tokenizer and the sentinel no-think lead.
 //!
 //! Every expected byte is computed by calling `render()` in the test and building the header with
-//! `wire::Command::Prompt { .. }.to_parts()`; no prompt is hand-typed. Two traps of this wire make
-//! the tests read the recording's RAW BYTES rather than its `\n`-split lines: a prompt's body
+//! `wire::Command::Prompt { .. }.to_parts()`; no prompt is hand-typed. Test (f) is the one
+//! exception, and the point of round 2b: its expected bytes come from the LA5 encoding corpus the
+//! real Python generated, so the wire is checked against Python and not against this crate alone.
+//!
+//! Two traps of this wire make the tests read the recording's RAW BYTES rather than its `\n`-split
+//! lines: a prompt's body
 //! carries no trailing newline (the byte trap, process.py:1877-1878), and a rendered body carries
 //! newlines of its own, so neither the next command's head nor a line of the body stands alone.
 //!
@@ -43,13 +47,25 @@ use flowtilla_models::bpe::Bpe;
 use flowtilla_models::qwen4_encoding::EncodeOptions;
 
 /// The LE4b test models, whole - as `tests/basalt_le4_render.rs` 35-36 and
-/// `tests/basalt_le4_render_route.rs` 17-18 include them. `base_effort` belongs to the base
-/// dialect's model those files build and this one has no use for, so the module's dead-code lint
-/// is off here rather than the shared data file carrying an attribute for one caller.
-#[allow(dead_code)]
+/// `tests/basalt_le4_render_route.rs` 17-18 include them.
 #[path = "data/basalt_le4/render_models.rs"]
 mod render_models;
 
+/// The LA5 corpus reader and its `GenRequest` conversion (`tests/basalt_le4_render.rs` 32-33), the
+/// only way into `crates/flowtilla-models/tests/data/qwen4/encoding_corpus.jsonl` this file uses.
+#[path = "data/basalt_le4/render_helpers.rs"]
+mod render_helpers;
+
+/// `base_effort` is the base dialect's level, which this file's Qwen4 model does not read; naming
+/// it here keeps the shared module whole without a dead-code allow.
+const _: fn(&str) -> Result<String, String> = render_models::base_effort;
+
+/// The two pack-side helpers of the shared module: this file's cases all go over the wire, so no
+/// test here reads a pack. Naming them keeps the module whole without a dead-code allow.
+const _: fn() -> Result<Option<Bpe>, String> = render_helpers::pack_bpe_or_skip;
+const _: fn() -> Bpe = render_helpers::junction_bpe;
+
+use render_helpers::{corpus_cases, request_from_case};
 use render_models::{fake_bpe, qwen4_effort, qwen_forced_opening};
 
 /// The bound of every await: the fake decodes one token per 20 ms (`fake_batch.py:20, 240`).
@@ -444,6 +460,39 @@ fn find(hay: &[u8], want: &[u8], why: &str) -> usize {
         .unwrap_or_else(|| panic!("{why}: the recording holds {shown}"))
 }
 
+/// Every PROMPT of a recording, in order: the header line and exactly the `<nbytes>` body bytes
+/// that follow it. The wire writes the header, its `\n` and the raw body with NO newline after it
+/// (process.py 1889-1891, `session_run_steps.rs` 481-487), so the next command's head merges with
+/// the body's last line and only the header's own count can say where one prompt ends. Reading the
+/// count also keeps a body's own text - a case may carry the word `PROMPT` - out of the search.
+fn prompts_of(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
+    const HEAD: &[u8] = b"PROMPT ";
+    let mut records = Vec::new();
+    let mut at = 0usize;
+    while let Some(found) = raw[at..].windows(HEAD.len()).position(|window| window == HEAD) {
+        let head_at = at + found;
+        let Some(break_at) = raw[head_at..].iter().position(|byte| *byte == b'\n') else {
+            break;
+        };
+        let head = String::from_utf8_lossy(&raw[head_at..head_at + break_at]).to_string();
+        let word = head
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_else(|| panic!("a PROMPT header carries a byte count: {head:?}"));
+        let nbytes = word
+            .parse::<usize>()
+            .unwrap_or_else(|why| panic!("the byte count {word:?} of {head:?} is a number: {why}"));
+        let body_at = head_at + break_at + 1;
+        let body = raw
+            .get(body_at..body_at + nbytes)
+            .unwrap_or_else(|| panic!("the recording ends inside the {nbytes}-byte body of {head:?}"))
+            .to_vec();
+        records.push((head, body));
+        at = body_at + nbytes;
+    }
+    records
+}
+
 // -------------------------------------------------------------------------------- the tests
 
 /// (a) A `Prompt::Messages` request on an engine with a render and `text_prompt`: the engine is
@@ -597,4 +646,68 @@ async fn a_render_error_is_a_400_and_nothing_is_sent() {
         "no PROMPT is sent for a request the render refused: {}",
         String::from_utf8_lossy(&raw)
     );
+}
+
+/// (f) C1a round 2b: the PROMPT bytes above are Rust against Rust - both sides come from this
+/// crate's `render()`. This test compares the engine's stdin with the bytes the REAL Python made:
+/// every case of `crates/flowtilla-models/tests/data/qwen4/encoding_corpus.jsonl` (generated by
+/// `gen_qwen4_corpora.py` over basalt @ 0db0a4faa) that `request_from_case` can carry goes to ONE
+/// served engine in order, and the i-th PROMPT of the recording must be the corpus' own header
+/// (`PROMPT <len(prompt as UTF-8)><header_words>`, process.py 1889-1891 over `header_words`) and
+/// its own `prompt` as UTF-8 bytes. These cases carry no forced-call tail, so `prompt` is the whole
+/// body. Each request's `max_new` is 1 so the fake answers fast - neither the header nor the body
+/// reads it - and every stream is drained before the next case is sent.
+#[tokio::test]
+async fn every_encoding_corpus_case_reaches_the_engine_as_pythons_prompt_bytes() {
+    let engine = Served::rendered("corpus_prompt");
+    let _guard = engine.start(1).await;
+    let cases = corpus_cases();
+    // One entry per case sent, in send order: the case's name, the header line Python's own
+    // `prompt` and `header_words` build, and the prompt's UTF-8 bytes.
+    let mut sent: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let mut skipped = 0usize;
+    for case in &cases {
+        let name = case["name"].as_str().unwrap_or("<unnamed>").to_string();
+        let Some(mut request) = request_from_case(case) else {
+            skipped += 1;
+            continue;
+        };
+        request.max_new = 1;
+        let prompt = case["prompt"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: the corpus case carries no prompt"));
+        let words = case["header_words"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: the corpus case carries no header_words"));
+        let mut stream = engine.generate(request, 1).await;
+        // Most of these prompts leave the fake's context no room, so the settle ends the request
+        // with an Error AFTER the prompt is held; `drain` reads to either end.
+        drain(&mut stream).await;
+        sent.push((
+            name,
+            format!("PROMPT {}{}", prompt.len(), words),
+            prompt.as_bytes().to_vec(),
+        ));
+    }
+    let raw = engine.raw();
+    engine.unload().await;
+    let prompts = prompts_of(&raw);
+    assert_eq!(
+        prompts.len(),
+        sent.len(),
+        "one PROMPT per case sent, in order: {} prompts for {} cases",
+        prompts.len(),
+        sent.len()
+    );
+    for (index, (name, want_head, want_body)) in sent.iter().enumerate() {
+        let (head, body) = &prompts[index];
+        assert_eq!(head, want_head, "{name}: the header line of PROMPT #{}", index + 1);
+        assert_eq!(body, want_body, "{name}: the body bytes of PROMPT #{}", index + 1);
+    }
+    assert!(
+        sent.len() > 40,
+        "more than 40 cases were sent, only {} were",
+        sent.len()
+    );
+    println!("sent {} cases, skipped {} of {}", sent.len(), skipped, cases.len());
 }
