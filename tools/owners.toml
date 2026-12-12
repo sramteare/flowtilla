@@ -1514,3 +1514,39 @@ why = "TM8 test data: Python-generated record goldens and plant scripts"
 glob = "crates/flowtilla-server/tests/data/assemble_tm10/**"
 owner = "TM10"
 why = "TM10a plant script for the /metrics assembly"
+
+# 2026-12-11: TM10b-1 lane A (engine view, router telemetry view, swap half)
+[[own]]
+glob = "crates/flowtilla-router/tests/data/views_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 router telemetry view goldens (from Python's real Router) and plants"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/swap_half_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 swap-half plants"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/views_tm10b_goldens.rs"
+owner = "TM10"
+why = "TM10b-1 router view and swap-half tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/views_tm10b_telemetry.rs"
+owner = "TM10"
+why = "TM10b-1 router view and swap-half tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/swap_half_tm10b.rs"
+owner = "TM10"
+why = "TM10b-1 router view and swap-half tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/live_input.rs"
+owner = "TM10"
+why = "TM10b live input seam and totals registry"
+
+[[own]]
+glob = "tools/router_view_fixtures.py"
+owner = "TM10"
+why = "TM10b-1 golden generator over Python's real Router"
