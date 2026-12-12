@@ -384,6 +384,7 @@ fn rows_returns_the_golden_view_newest_first() {
             turn: TurnId(turn),
             replica: ReplicaId(turn),
             summary: None,
+            number: None,
         })
         .collect();
     for case in shown {
@@ -432,6 +433,7 @@ fn rows_takes_the_newest_first_at_most_shown_and_skips_summaryless() {
                     ..RequestSummary::default()
                 })
             },
+            number: None,
         })
         .collect();
     let shown = rows(&records, REQUESTS_SHOWN);
