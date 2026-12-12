@@ -17,7 +17,7 @@ use tokio::sync::watch;
 
 use crate::facts::EngineFacts;
 use crate::telemetry::hw::Extra;
-use crate::telemetry::totals::{CliPrices, RequestAdds};
+use crate::telemetry::totals::{CliPrices, RequestAdds, TotalsHandle};
 use crate::telemetry::TelemetryHandle;
 
 /// What [`live_snapshot`] and [`telemetry_extra`] read, borrowed from the
@@ -175,5 +175,20 @@ impl TotalsRegistry {
     /// STUB: drops the counters.
     pub fn add_request(&self, model: &str, adds: RequestAdds) {
         let _ = (model, adds);
+    }
+
+    /// One model's totals owner, for the routes that act on one service's
+    /// books: `/api/pricing` and `/api/totals-reset` take the SHOWN model's
+    /// (`shown = router.shown()`, basalt @ 0db0a4faa serve/handler.py 705-744,
+    /// then `set_prices` / the reset on that service alone). The registry
+    /// keeps one [`TotalsHandle`] per configured model - the single owner of
+    /// that model's books and file, never a second one - and this answers a
+    /// clone of it. `None` for a name the registry does not hold.
+    ///
+    /// STUB: answers `None`.
+    #[must_use]
+    pub fn handle(&self, model: &str) -> Option<TotalsHandle> {
+        let _ = model;
+        None
     }
 }
