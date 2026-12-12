@@ -316,6 +316,78 @@ fn a_reserve_unloads_the_model_on_the_card() {
     assert_eq!(reserved_by(&driver, 1).as_deref(), Some("seedvr2"));
 }
 
+/// A resident whose cards are unknown is an old the hold ends: `_clash` answers
+/// `True` when either side is unknown, so the drain opens its ending and waits.
+///
+/// Python: `Router._swap` picks its olds with `_conflict` (`serve/router.py`
+/// L1520-1521, a hold itself never an old), and `_conflict` is `_clash`
+/// (L553-555, L100-102): two sets of cards cannot be held together when they
+/// intersect **or when either is unknown**. Against a hold on `frozenset({1})` the
+/// goldens are unknown `True`, `{1}` `True`, `{0, 1}` `True`, `{0}` `False`, `{}`
+/// `False`; the `{0}` row is `a_reserve_leaves_a_resident_beside_the_card_alone` and
+/// the `{1}` row is `a_reserve_unloads_the_model_on_the_card`. `_holds` (L1330-1333: unknown =
+/// on no card) is a DIFFERENT rule - Python reads it only for `_cannot_end` and the
+/// parked copies' `_holds_own`, never for the drain's olds.
+#[test]
+fn a_reserve_drains_a_resident_whose_cards_are_unknown() {
+    let mut driver = driver_co();
+    let (b, b_replica) = resident(&mut driver, "B", None);
+    let effects = reserve(&mut driver, &[1], "seedvr2", None);
+    let hold = hold_on(&driver, 1);
+    assert!(
+        started_any_op(&effects),
+        "unknown cards clash with the hold, so the drain opened B's ending"
+    );
+    assert!(reserved(&effects).is_empty(), "the answer waits for the hold (R2.5)");
+    let op = *driver
+        .core()
+        .ops
+        .iter()
+        .find(|(_, record)| record.target == b_replica)
+        .expect("the ending is booked")
+        .0;
+    driver.complete_op(op, Ok(OpResult::Done));
+    assert!(!driver.core().residents.contains(&b), "B is out: `_clash` ended it");
+    assert_eq!(
+        driver.core().holds.get(&hold).expect("the hold").state,
+        HoldState::Resident
+    );
+    assert_eq!(
+        reserved(driver.effects()),
+        vec![(hold, ReserveAnswer::Ok)],
+        "the Python's 200 ok"
+    );
+}
+
+/// A resident beside the card is left alone: `{0}` does not meet `{1}` and neither
+/// side is unknown, so `_clash` is `False` and the hold lands in the same pass.
+///
+/// Python: `Router._swap`'s olds (`serve/router.py` L1520-1521) through `_conflict`
+/// and `_clash` (L553-555, L100-102) - the `{0}` row of the golden table in
+/// `a_reserve_drains_a_resident_whose_cards_are_unknown`.
+#[test]
+fn a_reserve_leaves_a_resident_beside_the_card_alone() {
+    let mut driver = driver_co();
+    let (b, _b_replica) = resident(&mut driver, "B", Some(BTreeSet::from([0])));
+    let effects = reserve(&mut driver, &[1], "seedvr2", None);
+    let hold = hold_on(&driver, 1);
+    assert!(
+        !started_any_op(&effects),
+        "no old stands on card 1, so nothing is ended"
+    );
+    assert_eq!(
+        driver.core().holds.get(&hold).expect("the hold").state,
+        HoldState::Resident,
+        "the hold landed in the pass the reserve's event ends with"
+    );
+    assert!(driver.core().residents.contains(&b), "B keeps its card");
+    assert_eq!(
+        reserved(&effects),
+        vec![(hold, ReserveAnswer::Ok)],
+        "the Python's 200 ok"
+    );
+}
+
 /// A holder that has already exited keeps no cards: the reserve is refused and
 /// nothing is booked, and the card is still free for the next reserve.
 ///
