@@ -41,23 +41,7 @@ use crate::telemetry::monitor::{self, py_dumps, Model, MonitorRing};
 /// be cleared only from the server's own page.
 const CLEAR_WHAT: &str = "the request monitor can be cleared";
 
-/// What the routes read: every configured model's monitor answer and the
-/// clear over all of them - `serve/monitor.py` 325-341 behind the handler's
-/// two doors. The hub that stores the rings implements this (with its own
-/// lock); a test implements it over plain rings.
-pub trait MonitorHub: Send + Sync {
-    /// `serve/monitor.py` 330-341 `gather` over every model: `Some` with the
-    /// list or the found detail, `None` when `request_id` is set and no model
-    /// holds the record. Answered asynchronously: a hub that stores its rings
-    /// behind an actor answers over a channel, and the handler awaits it
-    /// without holding a worker. The id is owned so the future borrows
-    /// nothing from the request.
-    fn gather(&self, request_id: Option<String>) -> futures_util::future::BoxFuture<'_, Option<Value>>;
-
-    /// `serve/monitor.py` 325-327 `clear` over every model: `{"remaining": n}`.
-    /// Answered asynchronously like [`MonitorHub::gather`].
-    fn clear(&self) -> futures_util::future::BoxFuture<'_, Value>;
-}
+pub use crate::telemetry::monitor::MonitorHub;
 
 /// The state the routes carry: the app's `Shared` - what the gates read
 /// ([`gates::check_auth`], [`gates::post_gates`]) - beside the hub - what the

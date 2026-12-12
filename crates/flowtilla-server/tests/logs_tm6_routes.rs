@@ -5,6 +5,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +15,9 @@ use axum::extract::Request;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::StatusCode;
 use axum::Router;
-use flowtilla_server::routes::logs::{router, LogsState};
+use flowtilla_router::api::{Config, Hooks, Setup};
+use flowtilla_server::routes::logs::{router, LogsRoutes, LogsState};
+use flowtilla_server::routes::ServerConfig;
 use flowtilla_server::telemetry::logs::{LogRing, CMD_CHANNEL_CAPACITY, LOG_FIRST_LINES, MAX_LOG_STREAMS};
 use futures_util::TryStreamExt;
 use serde_json::{json, Value};
@@ -42,24 +45,34 @@ async fn replay(g: &Value, which: &str) -> Arc<LogRing> {
     ring
 }
 
+/// The routes state over a test router handle and a keyless config: the key
+/// gate reads the config only (`ServerConfig::default()` carries no key, the
+/// Python's keyless server), and the handle rides along as `Shared` needs it -
+/// built the way `tests/monitor_tm5_routes.rs` builds a `MonitorState`.
+fn over(state: LogsState) -> LogsRoutes {
+    let setup = Setup::new(Config::default());
+    let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+    LogsRoutes::new(handle, ServerConfig::default(), state)
+}
+
 /// The routes with defaults (200 ms poll, 10 s heartbeat) on `ring`. The
 /// stop signal is never flipped here (its sender drops with the helper), so
 /// these streams run their course.
 fn app_on(ring: Arc<LogRing>) -> Router {
     let (_stop, stop) = watch::channel(false);
-    router(LogsState::new(ring, stop))
+    router(over(LogsState::new(ring, stop)))
 }
 
 /// The routes with a short poll and heartbeat for the frame tests.
 fn app_fast(ring: Arc<LogRing>) -> Router {
     let (_stop, stop) = watch::channel(false);
-    router(LogsState {
+    router(over(LogsState {
         logs: ring,
         clients: Arc::new(Semaphore::new(MAX_LOG_STREAMS)),
         poll: Duration::from_millis(20),
         heartbeat: Duration::from_millis(100),
         stop,
-    })
+    }))
 }
 
 /// One GET, its whole body as text (the answer must be a fixed one).
@@ -418,13 +431,13 @@ async fn serve_on(app: Router) -> u16 {
 /// heartbeat, so three seconds of silence hold two heartbeats.
 fn app_real(ring: Arc<LogRing>) -> Router {
     let (_stop, stop) = watch::channel(false);
-    router(LogsState {
+    router(over(LogsState {
         logs: ring,
         clients: Arc::new(Semaphore::new(MAX_LOG_STREAMS)),
         poll: Duration::from_millis(200),
         heartbeat: Duration::from_secs(1),
         stop,
-    })
+    }))
 }
 
 /// One piece of the answer, handed from the blocking client task to the test:
@@ -706,13 +719,13 @@ async fn logs_tm6_stream_ends_when_the_stop_signal_flips() {
     let (ring, ring_task) = LogRing::with_instance("88888888888888888888888888888888");
     tokio::spawn(ring_task.run());
     let (stop_tx, stop) = watch::channel(false);
-    let app = router(LogsState {
+    let app = router(over(LogsState {
         logs: ring,
         clients: Arc::new(Semaphore::new(MAX_LOG_STREAMS)),
         poll: Duration::from_millis(200),
         heartbeat: Duration::from_secs(1),
         stop,
-    });
+    }));
     let port = serve_on(app).await;
     let mut client = SseClient::get(port, "/api/logs/stream").await;
     let initial = tokio::time::timeout(Duration::from_secs(5), client.next_chunk())
