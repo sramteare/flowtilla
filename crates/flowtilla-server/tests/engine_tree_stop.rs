@@ -63,6 +63,11 @@ const MARKER_WAIT: Duration = Duration::from_secs(10);
 /// The bound of the leftover assertion: the tree must be gone within 5 s of
 /// the stop (the flake left its `socat` alive 20 s and more).
 const LEFTOVER_WAIT: Duration = Duration::from_secs(5);
+/// The bound of the wait for the W1-unload child's TERM trap to fire: the
+/// trap runs during the stop ladder's TERM rung and the unload answer comes
+/// after the ladder, so the trap's file is there before `unload_model`
+/// answers; the wait is the premise's proof, bounded.
+const TRAP_FILE_WAIT: Duration = Duration::from_secs(10);
 /// The bound of waiting for flowtilla's exit in R2: its leader ignores `TERM`,
 /// so the stop ladder's `TERM` rung alone runs its full 20 s bound before the
 /// `KILL` rung ends the tree.
@@ -162,6 +167,26 @@ fn stat_fields(target: u32) -> Option<(char, u32, u32)> {
     let mut fields = after_comm.split_whitespace();
     let state = fields.next()?.chars().next()?;
     Some((state, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+}
+
+/// The pid of `parent`'s one direct child, read from each process's
+/// `/proc/<pid>/stat` ppid field: the engine leader is the profile's command,
+/// a direct child of the server. `None` when the server has no direct child or
+/// more than one - the caller's test names a single engine.
+fn direct_child_of(parent: u32) -> Option<u32> {
+    let entries = fs::read_dir("/proc").ok()?;
+    let mut found = None;
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if let Some((_, ppid, _)) = stat_fields(pid) {
+            if ppid == parent && found.replace(pid).is_some() {
+                return None;
+            }
+        }
+    }
+    found
 }
 
 /// One line naming a pid for a failure message: its pid, ppid and pgid (from
@@ -718,6 +743,25 @@ async fn wait_for_marker(marker: &str) {
     }
 }
 
+/// Wait (bounded) until `path` exists: the W1-unload child's TERM trap creates
+/// it as its first word, so its appearance proves the trap ran - and with it
+/// that the `setsid` grandchild was started.
+async fn wait_for_file(path: &Path) {
+    let deadline = tokio::time::Instant::now() + TRAP_FILE_WAIT;
+    loop {
+        if path.exists() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the TERM trap file {} never appeared within {} s",
+            path.display(),
+            TRAP_FILE_WAIT.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Assert within [`LEFTOVER_WAIT`] that no non-zombie process carrying any of
 /// `markers` is alive; the failure names every leftover's pid, ppid and pgid.
 async fn assert_no_leftovers(markers: &[String], context: &str) {
@@ -1008,6 +1052,168 @@ async fn r4_per_connection_socat_child_ends_with_the_stop() {
     // only exits when its upstream closes would then be hidden by the cleanup.
     assert_no_socats(fake_port, "R4 (per-connection socat child)").await;
     drop(held);
+    fake.kill();
+    drop(fake);
+}
+
+/// W1-unload (the engine-tree reaper's window): the child that orphans at its
+/// death. A child with a TERM trap starts a TERM-ignoring grandchild with
+/// `setsid` - a new session, so no group signal reaches it - and exits. The
+/// grandchild is born after the last tree read, so it is in no snapshot, and
+/// when the child dies it reparents to flowtilla (the child subreaper). Unload
+/// the model; within 5 s no process carrying the test's marker is alive.
+/// Before the sweep this test FAILS: the subreaper mark alone reparents the
+/// grandchild to flowtilla, which never reaps it, and it outlives the stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn w1u_child_orphans_a_setsid_worker_on_term_and_the_stop_ends_it() {
+    require_program("socat");
+    require_program("setsid");
+    let dir = scratch("w1u_child_orphans_a_setsid_worker_on_term_and_the_stop_ends_it");
+    let chat = vec![Step::SseHead(200), chat_chunk("ok"), chat_done()];
+    let fake = start(vec![health_route(), Route::post("/v1/chat/completions", vec![chat])]);
+    let fake_port = fake.port;
+    let digits = marker_digits();
+    let marker = format!("600.1{digits}");
+    // The child: a TERM trap that proves it ran (the trap file), starts the
+    // TERM-ignoring `setsid` grandchild in the background, and exits. The
+    // grandchild's argv carries the unique marker; its environment carries
+    // flowtilla's engine marker, inherited from the profile's child.
+    let script = format!(
+        "( trap ': > \"$ETS_SCRATCH/w1un\"; setsid sh -c \"trap \\\"\\\" TERM; exec sleep 600.1$ETS_MARKER\" & exit 0' TERM\n\
+         while :; do sleep 0.2; done ) &\n\
+         exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n"
+    );
+    let scratch_str = dir.to_string_lossy().into_owned();
+    let env = [("ETS_MARKER", digits.as_str()), ("ETS_SCRATCH", scratch_str.as_str())];
+    let mut boot = Boot::start(&dir, &script, &env, fake_port, vec![marker.clone()]);
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    chat_complete(&boot, "free the engine").await;
+    unload_model(&mut boot).await;
+    // The premise: the child's TERM trap ran (the file is its first word), so
+    // the setsid grandchild was started.
+    wait_for_file(&dir.join("w1un")).await;
+    assert_no_leftovers(
+        &[marker],
+        "W1-unload (TERM orphan, setsid grandchild born after the last tree read)",
+    )
+    .await;
+    let status = stop_and_wait(&mut boot, BOOT_WAIT).await;
+    assert!(
+        status.success(),
+        "flowtilla ended by our SIGTERM with {status}, not success: {}",
+        boot.tails()
+    );
+    fake.kill();
+    drop(fake);
+}
+
+/// W1-stop (the engine-tree reaper's window): the birth that no tree ever saw.
+/// The leader double-forks its birthing child - `( setsid sh -c '<loop>' & exit
+/// 0 ) &` - so the middle subshell exits and the birther REPARENTS to flowtilla
+/// (the child subreaper), out of the engine's tree: no tree read of the leader
+/// ever sees it or its offspring, and the stop's kill paths (the leader's
+/// pidfd, its group, the snapshot members) never reach them. The birther - its
+/// own session, ignoring TERM - keeps starting TERM-ignoring `setsid`
+/// grandchildren, one every 100 ms, each `sleep 600.<marker>`, capped at 600,
+/// so some are ALWAYS born after the last tree read (the tree is re-read every
+/// 250 ms while the leader lives, and these births are in no tree at all).
+/// SIGTERM flowtilla; after its exit, within 5 s, nothing with the marker is
+/// alive. Before the sweep this test FAILS: the hook alone reparents the
+/// birther and its grandchildren to flowtilla, which never reaps them, and they
+/// outlive it. The digits are inline in the script (not via `ETS_MARKER`) so the
+/// birther's own cmdline carries the marker and this test's drop guard ends it
+/// too - it outlives the leader, so a marker scan that only matched the
+/// exec'd grandchildren would leak it.
+#[tokio::test(flavor = "multi_thread")]
+async fn w1_stop_setsid_grandchildren_born_after_the_last_tree_read_end_with_the_server() {
+    require_program("socat");
+    require_program("setsid");
+    let dir = scratch("w1_stop_setsid_grandchildren_born_after_the_last_tree_read_end_with_the_server");
+    let fake = start(vec![health_route()]);
+    let fake_port = fake.port;
+    let digits = marker_digits();
+    let marker = format!("600.2{digits}");
+    // The double-fork: the middle subshell `( ... & exit 0 ) &` exits at once,
+    // reparenting the birther to flowtilla. The birther (its own session,
+    // ignoring TERM) births a TERM-ignoring `setsid` grandchild every 100 ms -
+    // the inner `sh` traps TERM so the `exec`ed `sleep` keeps it ignored. The
+    // digits are inline so the birther's cmdline carries the marker (see the
+    // doc above).
+    let script = format!(
+        "( setsid sh -c 'trap \"\" TERM\n\
+         i=0\n\
+         while [ $i -lt 600 ]; do\n\
+         setsid sh -c \"trap \\\"\\\" TERM; exec sleep 600.2{digits}\" &\n\
+         i=$((i+1))\n\
+         sleep 0.1\n\
+         done' & exit 0 ) &\n\
+         exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n"
+    );
+    let mut boot = Boot::start(&dir, &script, &[], fake_port, vec![marker.clone()]);
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    // The premise: the birthing child is running and its first grandchild is
+    // alive, so more are being born while the stop begins.
+    wait_for_marker(&marker).await;
+    let status = stop_and_wait(&mut boot, BOOT_WAIT).await;
+    assert!(
+        status.success(),
+        "flowtilla ended by our SIGTERM with {status}, not success: {}",
+        boot.tails()
+    );
+    assert_no_leftovers(
+        &[marker],
+        "W1-stop (SIGTERM stop, setsid grandchildren born after the last tree read)",
+    )
+    .await;
+    fake.kill();
+    drop(fake);
+}
+
+/// P-a, the parity floor: the `openai_child` profile's command runs in a
+/// process group of its own, not flowtilla's. Basalt gives the engine its own
+/// group (`serve/engine/lifeline.py` L10-11 @ 0db0a4faa), and flowtilla's
+/// spawn does the same - `CommandExt::process_group(0)` (`spawn.rs`) - so the
+/// leader is its group's leader and its group id is its own pid. The stop
+/// ladder signals the engine's GROUP to end its workers, and that signal is
+/// the engine's only if the engine owns its group: a group id shared with
+/// flowtilla would put the server's own processes in the blast radius. The
+/// leader is flowtilla's direct child (the profile's command, `socat` after
+/// its `exec`); this reads its group id from `/proc/<pid>/stat` and compares
+/// it with flowtilla's.
+#[tokio::test(flavor = "multi_thread")]
+async fn pa_the_engine_command_runs_in_a_process_group_of_its_own() {
+    require_program("socat");
+    let dir = scratch("pa_the_engine_command_runs_in_a_process_group_of_its_own");
+    let fake = start(vec![health_route()]);
+    let fake_port = fake.port;
+    let script = format!("exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n");
+    let mut boot = Boot::start(&dir, &script, &[], fake_port, Vec::new());
+    wait_health(&mut boot).await;
+    let Some(leader) = direct_child_of(boot.child.id()) else {
+        panic!("the engine leader is flowtilla's one direct child: {}", boot.tails());
+    };
+    let Some((_, _, leader_pgid)) = stat_fields(leader) else {
+        panic!("the engine leader has a stat line");
+    };
+    let Some((_, _, server_pgid)) = stat_fields(boot.child.id()) else {
+        panic!("flowtilla has a stat line");
+    };
+    assert_eq!(
+        leader_pgid, leader,
+        "the engine command is its own process group's leader (process_group(0)): its PGID {leader_pgid} should be its own pid {leader}"
+    );
+    assert_ne!(
+        leader_pgid, server_pgid,
+        "the engine command's group ({leader_pgid}) must be its own, not flowtilla's ({server_pgid}): the stop ladder's group signal ends the engine's workers only if the engine owns its group (the parity floor, basalt lifeline.py L10-11)"
+    );
+    let status = stop_and_wait(&mut boot, BOOT_WAIT).await;
+    assert!(
+        status.success(),
+        "flowtilla ended by our SIGTERM with {status}, not success: {}",
+        boot.tails()
+    );
     fake.kill();
     drop(fake);
 }

@@ -280,6 +280,37 @@ fn ppid_of(pid: u32) -> Option<u32> {
     fields.next()?.parse().ok()
 }
 
+/// One line naming a leftover pid for a failure message: its pid, ppid, pgid,
+/// state and start time from `/proc/<pid>/stat`, and its argv - so a leftover
+/// names itself the way the engine-tree reprokers' describes do, instead of as
+/// a bare pid.
+fn describe_pid(pid: u32) -> String {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return format!("pid {pid} (no /proc stat line)");
+    };
+    let Some(close) = stat.rfind(')') else {
+        return format!("pid {pid} (no stat comm)");
+    };
+    let mut fields = stat[close + 1..].split_whitespace();
+    let state = fields.next().unwrap_or("?");
+    let parent = fields.next().unwrap_or("?");
+    let group = fields.next().unwrap_or("?");
+    // Field 22 is the start time in clock ticks since boot: the pgid (field 5)
+    // is the third token after the comm, so the start time is the seventeenth
+    // token past it.
+    let starttime = fields.nth(16).unwrap_or("?");
+    let argv = fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|raw| {
+            raw.split(|byte| *byte == 0)
+                .filter(|word| !word.is_empty())
+                .map(|word| String::from_utf8_lossy(word).into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    format!("pid {pid} ppid {parent} pgid {group} state {state} starttime {starttime} argv: {argv}")
+}
+
 /// True when `/proc/<pid>/cmdline` names `socat`.
 fn is_socat(pid: u32) -> bool {
     fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|raw| {
@@ -746,8 +777,9 @@ async fn assert_no_orphans(fake_port: u16) {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "socat processes {left:?} still forward to the fake's port {fake_port} after {} s",
-            SOCAT_GRACE.as_secs()
+            "socat processes still forward to the fake's port {fake_port} after {} s:\n{}\n",
+            SOCAT_GRACE.as_secs(),
+            left.iter().map(|pid| describe_pid(*pid)).collect::<Vec<_>>().join("\n")
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
