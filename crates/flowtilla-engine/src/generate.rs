@@ -447,6 +447,14 @@ pub struct GenRequest {
     /// sent to an engine, never logged; `None` from every caller but the
     /// server's turn path.
     pub tag: Option<u64>,
+    /// Whether an engine-side chat render may render this request's message
+    /// list. A route sets it only when its translation carries everything
+    /// Python's render reads; every other request (`false`, the default) keeps
+    /// a message list refused on an engine that renders. TEMPORARY: lane D's
+    /// LD-R item opens the routes one by one, and its last step removes this
+    /// field, or keeps it with the reason if a route still can't carry
+    /// everything.
+    pub render_ok: bool,
 }
 
 impl GenRequest {
@@ -470,6 +478,7 @@ impl GenRequest {
             // S1719: `Service.run`'s default is `stream_tools: bool = True`.
             stream_tools: true,
             tag: None,
+            render_ok: false,
         }
     }
 
@@ -1078,6 +1087,7 @@ mod tests {
             reasoning: ReasoningSpec::default(),
             stream_tools: true,
             tag: None,
+            render_ok: false,
         };
         assert_eq!(built, literal);
         assert_eq!(built, GenRequest::text("p".into(), 7));

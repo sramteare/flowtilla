@@ -29,6 +29,7 @@ use super::backend::life::BasaltBackend;
 use super::backend::lines::{Lines, LinesInbox};
 use super::backend::session_task::SinkMaker;
 use super::backend::state::RunState;
+use super::render::RenderModel;
 
 /// A [`BasaltBackend`] that attaches its session task on every successful start.
 ///
@@ -48,6 +49,10 @@ pub struct ServedBasalt {
     replica: u64,
     /// The sink maker handed to every attached session (integrator decision 4: one sink per request).
     sinks: SinkMaker,
+    /// The model's chat render (Python `Service.prepare`'s TEXT path, basalt @ 0db0a4faa
+    /// serve/service.py 1487-1504): a `Prompt::Messages` request is rendered in the session before
+    /// it goes out. `None` keeps a message list refused (`session_map.rs`).
+    render: Option<Arc<RenderModel>>,
     /// How many session tasks this wrapper attached: one per started process, never one per wake.
     attached: AtomicU64,
 }
@@ -63,8 +68,16 @@ impl ServedBasalt {
             keeper: InboxKeeper::new(inbox),
             replica,
             sinks,
+            render: None,
             attached: AtomicU64::new(0),
         }
+    }
+
+    /// The same served backend with the model's chat render (see the field).
+    #[must_use]
+    pub fn with_render(mut self, render: Arc<RenderModel>) -> Self {
+        self.render = Some(render);
+        self
     }
 
     /// The wrapped backend (tests and the wiring read its state through it).
@@ -126,7 +139,13 @@ impl ServedBasalt {
         };
         if self
             .backend
-            .spawn_session(lines, &ready, self.replica, Arc::clone(&self.sinks))
+            .spawn_session_rendered(
+                lines,
+                &ready,
+                self.replica,
+                Arc::clone(&self.sinks),
+                self.render.clone(),
+            )
             .is_some()
         {
             self.attached.fetch_add(1, Ordering::SeqCst);

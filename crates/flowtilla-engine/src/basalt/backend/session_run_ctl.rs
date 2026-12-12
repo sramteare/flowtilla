@@ -126,7 +126,9 @@ impl Task {
                     let _ = pending.reply.send(CtlOutcome::Dead("the engine ended".to_string()));
                 }
             }
-            Event::Slot(..) | Event::Prompt(_) | Event::Closed(_) => {}
+            // The background encode's answer (C1a round 3b) is not a control line: a command in
+            // flight holds the control lines alone, and the encode owes it nothing.
+            Event::Slot(..) | Event::Prompt(_) | Event::Closed(_) | Event::Encoded(_) => {}
         }
         self.on_event(event).await;
     }
