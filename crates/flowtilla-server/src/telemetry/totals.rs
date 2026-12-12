@@ -972,6 +972,19 @@ impl TotalsState {
         self.decode_ms = decode_ms;
         self.save();
     }
+
+    /// One ACCOUNTED request (TM10b-2a): the five counters added exactly as
+    /// [`TotalsState::add_request`] adds them (one private helper both call,
+    /// so the two cannot drift), the books' `requests` SET to `number` - the
+    /// router core's `requests_done` after its `+= 1` (basalt @ 0db0a4faa
+    /// serve/service.py 2304, the one counter `Model::requests_done`) -
+    /// then `_save_totals`. The totals registry calls this, in the core's
+    /// number order, for every request the core stored as a history row.
+    ///
+    /// STUB in the TM10b-2a hooks commit: the P1a run fills it.
+    pub fn account(&mut self, number: u64, adds: &RequestAdds) {
+        let _ = (number, adds);
+    }
 }
 
 /// The bound every await of the owner's answer carries: the Python's save is
@@ -991,6 +1004,7 @@ enum TotalsOp {
     Reset(oneshot::Sender<Result<Value, (u16, Value)>>),
     Snapshot(oneshot::Sender<Value>),
     AddRequest(Box<RequestAdds>, oneshot::Sender<()>),
+    Account(u64, Box<RequestAdds>, oneshot::Sender<()>),
 }
 
 /// One operation that saves, run on the blocking pool: the state goes in and
@@ -1071,6 +1085,14 @@ impl TotalsOwner {
                             None => break,
                         }
                     }
+                    TotalsOp::Account(number, adds, reply) => {
+                        match on_pool(&mut state, move |mut owned| (owned.account(number, &adds), owned)).await {
+                            Some(()) => {
+                                let _ = reply.send(());
+                            }
+                            None => break,
+                        }
+                    }
                 }
             }
         });
@@ -1145,6 +1167,18 @@ impl TotalsHandle {
     /// gone.
     pub async fn add_request(&self, adds: RequestAdds) -> Result<(), OwnerGone> {
         self.ask(|reply| TotalsOp::AddRequest(Box::new(adds), reply)).await
+    }
+
+    /// [`TotalsState::account`] on the owner's state (TM10b-2a): the totals
+    /// registry's per-model forwarder awaits it, one request at a time, in the
+    /// router core's number order.
+    ///
+    /// # Errors
+    ///
+    /// `OwnerGone` when the owner did not answer within [`OWNER_BOUND`] or is
+    /// gone.
+    pub async fn account(&self, number: u64, adds: RequestAdds) -> Result<(), OwnerGone> {
+        self.ask(|reply| TotalsOp::Account(number, Box::new(adds), reply)).await
     }
 }
 
