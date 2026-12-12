@@ -106,7 +106,27 @@ The A/A run (the same binary as both sides) PASSes at the same settings:
 The A/A decode change (about 1% here) is the noise floor on a shared host; the 3% decode margin leaves room for it,
 but a busy host can exceed it. Run the record on a quiet host, and repeat an A/A next to it.
 
-## 5. The record
+## 5. The off switch
+
+BASE and CANDIDATE are the SAME binary: BASE runs with `FLOWTILLA_TELEMETRY=off` (passed with `--base-env
+FLOWTILLA_TELEMETRY=off`), CANDIDATE with the variable unset. Python has no such switch: Basalt always runs its telemetry
+(basalt @ 0db0a4faa serve/server.py 816). The switch exists only for this record and is not in `--help`.
+
+- It is read once, at boot. Only the exact value `off` turns telemetry off; unset, empty, `OFF`, `0` and every other
+  value leave it on.
+- An OFF boot logs one warning line naming what does not run: the hardware sampler, the telemetry hub, the monitor
+  rings and the engine-log tails, and the routes `/api/logs`, `/api/logs/stream`, `/api/monitor` and
+  `/api/monitor/clear`, which then answer the fallback's 404.
+- Everything else is the ON server's: the books, the registry, the loads and every other route. A chat answer is the
+  same on and off (`crates/flowtilla-server/tests/telemetry_off_switch_bin.rs`).
+- `/metrics` answers normally in an OFF boot: today it is built from the router core's own state (the status rows the
+  actor reports), not from the telemetry hub, so the switch does not touch it. When TM10b-2 wires the hub into
+  `/metrics`, the switch has to cover that block too: the warning names it and the test asserts what it answers.
+- Two telemetry pieces still run in an OFF boot, so BASE pays for them and the record understates their cost: the
+  `srv` log tee (the tracing layer installed at start-up, before the switch is read; with no ring task its sends
+  return at once) and the per-request spans (`telemetry/spans.rs`; exported only when an OTLP endpoint is set).
+
+## 6. The record
 
 To be filled in after TM8 and TM10 merge: the telemetry-on/off run at the defaults, with BASE and CANDIDATE built
 from the same commit, the commit named, and an A/A taken next to it. The margin read before PB1's performance gate
@@ -115,3 +135,4 @@ is the CANDIDATE's change on each gated row.
 ## Changes
 
 - TM12: the harness, the plant proof and the A/A.
+- TM12: the `FLOWTILLA_TELEMETRY` off switch (section 5).
