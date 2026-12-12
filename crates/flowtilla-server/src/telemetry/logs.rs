@@ -788,6 +788,27 @@ pub struct LogLine {
 /// fit.
 pub type LineSink = Arc<dyn Fn(LogLine) + Send + Sync>;
 
+/// The "srv" tee's OWN filter: ONE directive - `INFO` for the target
+/// `flowtilla`, `OFF` for everything else (`Targets`' default). `Targets`
+/// matches a target by PREFIX (`meta.target().starts_with(target)`,
+/// tracing-subscriber 0.3.23 `src/filter/directive.rs`), so this one directive
+/// covers `"flowtilla"` and every `"flowtilla_*"` crate, including crates added
+/// later; the known edge is any target that merely starts with `flowtilla`
+/// (say `flowtillaish`), harmless since no dependency is named so. Python's
+/// tee copies only the process's OWN prints into the ring - `serve/server.py`
+/// 609-611 wraps `sys.stdout`/`sys.stderr` in `TeeStream`, and `TeeStream`
+/// (basalt @ 0db0a4faa `serve/util/logbuf.py` 66-81) adds each complete line
+/// the process prints to the buffer as `"srv"` - so a dependency's warning (a
+/// failing OTLP export, a hyper error) is not flowtilla's own print and must
+/// not reach `/api/logs`. Filtering the tee also keeps the registry's max
+/// level at the console's `info` instead of raising it to `TRACE`, so hyper's,
+/// h2's, tokio's and reqwest's `trace!`/`debug!` never become live.
+#[must_use]
+pub fn srv_targets() -> tracing_subscriber::filter::Targets {
+    use tracing_subscriber::filter::{LevelFilter, Targets};
+    Targets::new().with_target("flowtilla", LevelFilter::INFO)
+}
+
 /// A `tracing` layer that only SENDS: each event's `message` text becomes
 /// one [`LogLine`] for the sink, which the wiring turns into
 /// `ring.add("srv", ...)`. WARN and ERROR events carry the marker Python's
@@ -815,6 +836,17 @@ impl TracingLogLayer {
 
 impl<S: Subscriber> Layer<S> for TracingLogLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        // Read the level FIRST and drop DEBUG/TRACE before `event.record`
+        // formats the fields: the layer's hot path runs on every request and
+        // every SSE chunk, and must not pay to `format!("{value:?}")` lines it
+        // is about to drop. Python's ring holds stream output - `TeeStream`,
+        // `tail_file`, `stderr_sink` (logbuf.py 69-81, 141-172; server.py 488)
+        // - and the server writes no DEBUG/TRACE lines to it, so the layer
+        // drops those events rather than invent lines Python never had.
+        let level = *event.metadata().level();
+        if matches!(level, tracing::Level::DEBUG | tracing::Level::TRACE) {
+            return;
+        }
         // The server's own events only: Python's ring receives `[server] `
         // lines through the server's stdout/stderr tee alone
         // (`basalt @ 0db0a4faa serve/server.py 610-611`), never a
@@ -827,14 +859,10 @@ impl<S: Subscriber> Layer<S> for TracingLogLayer {
         let Some(message) = visitor.message else {
             return;
         };
-        let text = match *event.metadata().level() {
+        let text = match level {
             tracing::Level::WARN => format!("[server] warning: {message}"),
             tracing::Level::ERROR => format!("[server] error: {message}"),
             tracing::Level::INFO => format!("[server] {message}"),
-            // Python's ring holds stream output - `TeeStream`, `tail_file`,
-            // `stderr_sink` (logbuf.py 69-81, 141-172; server.py 488) - and
-            // the server writes no DEBUG/TRACE lines to it, so the layer
-            // drops those events rather than invent lines Python never had.
             tracing::Level::DEBUG | tracing::Level::TRACE => return,
         };
         (self.sink)(LogLine { src: "srv", text });

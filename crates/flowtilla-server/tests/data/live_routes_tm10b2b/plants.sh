@@ -38,6 +38,7 @@ MAIN=crates/flowtilla-server/src/main.rs
 LOGS=crates/flowtilla-server/src/telemetry/logs.rs
 HUB=crates/flowtilla-server/src/telemetry/mod.rs
 ROUTES=crates/flowtilla-server/src/routes/logs.rs
+TELEMETRY=crates/flowtilla-server/src/startup/telemetry.rs
 OUT=target/plants/tm10b2b1
 SELECT=(-E 'binary(/live_routes_tm10b2b_bin/)')
 # The one run of every plant: the real-binary test file, five tests, one per
@@ -48,6 +49,7 @@ BASELINE_MAIN=$(md5sum "$MAIN" | sort)
 BASELINE_LOGS=$(md5sum "$LOGS" | sort)
 BASELINE_HUB=$(md5sum "$HUB" | sort)
 BASELINE_ROUTES=$(md5sum "$ROUTES" | sort)
+BASELINE_TELEMETRY=$(md5sum "$TELEMETRY" | sort)
 
 # Snapshots (integrator rule, 2026-12-11): this run copies the source it plants
 # FRESH from the working file and restores only from copies it made itself. A
@@ -66,11 +68,13 @@ cp "$MAIN" "$BK/main.rs"
 cp "$LOGS" "$BK/telemetry-logs.rs"
 cp "$HUB" "$BK/telemetry-mod.rs"
 cp "$ROUTES" "$BK/routes-logs.rs"
+cp "$TELEMETRY" "$BK/telemetry-startup.rs"
 restore_all() {
     cp "$BK/main.rs" "$MAIN"
     cp "$BK/telemetry-logs.rs" "$LOGS"
     cp "$BK/telemetry-mod.rs" "$HUB"
     cp "$BK/routes-logs.rs" "$ROUTES"
+    cp "$BK/telemetry-startup.rs" "$TELEMETRY"
 }
 trap 'restore_all; exit 130' INT
 trap 'restore_all; exit 143' TERM
@@ -218,6 +222,27 @@ plant P7-logs-gate-removed "$ROUTES" \
 plant P8-stream-gate-removed "$ROUTES" \
     '/^async fn stream_get/,/^}$/ { /^    if let Some(deny) = gates::check_auth(&routes\.shared, req\.headers()) {$/,/^    }$/d }'
 
+# P9 (round 3, TM10b-2b-1): the "srv" tee's OWN filter is removed - the tee is
+# installed unfiltered again, the exact defect this round fixes. The "ready
+# http://" binary test still passes (the ready line is a flowtilla info! event,
+# which any filter admits), so P9 is judged by logs_tm10b2b_tee_filter.rs:
+# test (a) sees the registry max level raised to TRACE and test (b) sees a
+# dependency's warn (the OTLP exporter) reach the ring. This is the last plant,
+# so RUN/SELECT are re-pointed at the tee-filter test file here.
+RUN=(cargo nextest run --retries 0 -p flowtilla-server --test logs_tm10b2b_tee_filter)
+SELECT=(-E 'binary(/logs_tm10b2b_tee_filter/)')
+plant P9-tee-filter-removed "$TELEMETRY" \
+    's|layer\.with_filter(crate::telemetry::logs::srv_targets())|layer|'
+
+# P10 (round 3b, TM10b-2b-1): the prefix rule is narrowed to one crate name -
+# the directive reads "flowtilla_server" instead of "flowtilla", so targets of
+# other flowtilla_* crates and the flowtillaish edge stop reaching the ring.
+# Test (c) of logs_tm10b2b_tee_filter.rs goes red: its `future` and `no` lines
+# (and the bare-`flowtilla` warn) are missing from the sink, while `hello`
+# survives. RUN/SELECT are still the tee-filter file P9 re-pointed them at.
+plant P10-prefix-narrowed "$LOGS" \
+    's|with_target("flowtilla", LevelFilter::INFO)|with_target("flowtilla_server", LevelFilter::INFO)|'
+
 if [ "$(md5sum "$MAIN" | sort)" = "$BASELINE_MAIN" ] && [ "$(md5sum "$LOGS" | sort)" = "$BASELINE_LOGS" ] && [ "$(md5sum "$HUB" | sort)" = "$BASELINE_HUB" ]; then
     echo "restored: all three source files match their pre-plant md5"
 else
@@ -228,6 +253,12 @@ if [ "$(md5sum "$ROUTES" | sort)" = "$BASELINE_ROUTES" ]; then
     echo "restored: routes/logs.rs matches its pre-plant md5"
 else
     echo "RESTORE-FAILED: routes/logs.rs differs from its pre-plant md5"
+    broken=$((broken + 1))
+fi
+if [ "$(md5sum "$TELEMETRY" | sort)" = "$BASELINE_TELEMETRY" ]; then
+    echo "restored: startup/telemetry.rs matches its pre-plant md5"
+else
+    echo "RESTORE-FAILED: startup/telemetry.rs differs from its pre-plant md5"
     broken=$((broken + 1))
 fi
 echo "plants: not_caught=$not_caught md5-broken=$broken"
