@@ -1102,6 +1102,12 @@ pub struct TelemetryView {
     /// of TM10b-2a builds it from the `draining` hold's [`Hold::drain`] when no
     /// model swap stands.
     pub swap: Option<SwapView>,
+    /// The model the status routes show (basalt @ 0db0a4faa serve/router.py
+    /// 748-754 `Router.shown`): the swap's target, else the externally held
+    /// model, else the current one - a card hold serves no request - else the
+    /// front ([`crate::core::state::Core::front`]). Its name, as the HTTP layer
+    /// keys the totals books and the routes by name; `None` with no model.
+    pub shown: Option<String>,
 }
 
 /// One model and every replica it has, the primary first (`Model::replicas`;
@@ -1306,8 +1312,10 @@ pub enum Reply {
     /// A model's finished-request history (F3's `requests` row): the records
     /// the core kept for it, newest last, bounded by `HISTORY_LIMIT`.
     History(Vec<RequestRecord>),
-    /// The router's own `/metrics` figures (TM10b-1, G2).
-    Telemetry(TelemetryView),
+    /// The router's own `/metrics` figures (TM10b-1, G2), boxed: the view is
+    /// the largest reply, and an unboxed one would make every `Effect` carry
+    /// its size (clippy `large_enum_variant`).
+    Telemetry(Box<TelemetryView>),
     /// A stop answered (F11).
     Stopped,
     /// A command with no turn of its own was refused: a preload's `GpuBusy`

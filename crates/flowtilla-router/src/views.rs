@@ -38,7 +38,7 @@ pub fn on_views(core: &mut Core, views: Views, now: Instant) -> Vec<Effect> {
         Views::Cards => Reply::Cards(card_rows(core)),
         Views::Metrics => Reply::Metrics(model_statuses(core)),
         Views::History(model) => Reply::History(history_of(core, model)),
-        Views::Telemetry => Reply::Telemetry(telemetry_of(core, now)),
+        Views::Telemetry => Reply::Telemetry(Box::new(telemetry_of(core, now))),
     };
     vec![Effect::Reply(reply)]
 }
@@ -133,6 +133,9 @@ fn telemetry_of(core: &Core, now: Instant) -> TelemetryView {
                 waiting: core.queue.len(),
             })
         }),
+        shown: shown(core)
+            .and_then(|model| core.models.get(&model))
+            .map(|entry| entry.name.clone()),
     }
 }
 

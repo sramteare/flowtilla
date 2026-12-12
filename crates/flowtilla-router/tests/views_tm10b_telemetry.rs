@@ -111,7 +111,7 @@ fn queued_turn(driver: &mut Driver, model: ModelId, holds: bool, at: Instant, no
 /// The one telemetry reply of a read's effects.
 fn telemetry(effects: &[Effect]) -> TelemetryView {
     match effects {
-        [Effect::Reply(Reply::Telemetry(view))] => view.clone(),
+        [Effect::Reply(Reply::Telemetry(view))] => (**view).clone(),
         other => panic!("the telemetry read answers one Telemetry reply, got {other:?}"),
     }
 }

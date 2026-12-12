@@ -424,6 +424,16 @@ pub struct Core {
     pub in_flight: BTreeMap<ReplicaId, u64>,
     /// The model whose turns run now: the last loaded (T12).
     pub current: Option<ModelId>,
+    /// The front: the model the status routes show while none is loaded
+    /// (basalt @ 0db0a4faa serve/router.py 346, 683-685, 707: `_front` is the
+    /// FIRST service the router took - `services[0]` for the models it was
+    /// built with, else the first `add_service` at READY - not the config's
+    /// first model). `None` until a model joins the books.
+    ///
+    /// HOOK in the TM10b-2a shown commit: nothing sets it yet; the run that
+    /// fills it sets it where a model first joins the books (`Setup`'s booking
+    /// and `registry::on_registered`) and `views::shown` falls back to it.
+    pub front: Option<ModelId>,
     /// The loaded models, in load order (T12).
     pub residents: Vec<ModelId>,
     /// The swap under way; at most one, and no other decision is made while it
@@ -562,6 +572,7 @@ impl Core {
             running_by: BTreeMap::new(),
             in_flight: BTreeMap::new(),
             current: None,
+            front: None,
             residents: Vec::new(),
             swap: None,
             unloading: None,
