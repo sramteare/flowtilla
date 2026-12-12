@@ -15,10 +15,12 @@
 //! - G4 during a restart, after the spawn and before READY: `max_context` 0,
 //!   `known_ctx` and `batch` still the previous start's
 //!
-//! G1 diverges here on purpose: `BasaltBackend::new` is handed no argv (the
-//! launch argv arrives with each `LaunchSpec`), so there is no `--max-context`
-//! word to read and the backend starts at `LiveFacts::default()`, `(0, 0, 0)` -
-//! the field's own doc comment says so, citing P317.
+//! G1 is covered twice: `new` alone seeds the default (T1), because it is handed
+//! no argv (the launch argv arrives with each `LaunchSpec`), and
+//! `with_configured_context` seeds the model's own `--max-context` before any
+//! start (T6) - the figure Python's lazy engine already holds at P317. A start
+//! still zeroes it at the claim (P351), so a failed FIRST start leaves the seed
+//! gone (T7).
 //!
 //! `BasaltBackend::engine_bin` is fixed at `new`, and G3 and G4 are about figures
 //! that SURVIVE a restart, so every start here goes through
@@ -57,8 +59,9 @@ const ZERO_READY: &str = "zero_ready_engine.sh";
 /// `or 0`), not the previous start's 4.
 const SLOW_READY: &str = "slow_ready_engine.sh";
 /// The seconds [`SLOW_READY`] sleeps before answering - long enough to read the
-/// window while the start is still in flight, short enough for the bound.
-const READY_DELAY_S: u32 = 5;
+/// window while the start is still in flight, short enough for the bound
+/// (`bounds`' `ready_s` is 20 s).
+const READY_DELAY_S: u32 = 15;
 
 macro_rules! bounded {
     ($wait:expr) => {
@@ -182,11 +185,13 @@ impl Modes {
     }
 }
 
-/// G1's divergence, stated: before any start the backend publishes the default.
-/// Python's lazy engine has already read `--max-context 8192` at P317 and would
-/// answer `(8192, 0, 0)`; `BasaltBackend::new` is handed no argv (the launch argv
-/// arrives with each `LaunchSpec`), so there is no flag to read here and the
-/// watch starts at `(0, 0, 0)` - and it is the backend's OWN watch, not `None`.
+/// A backend built by `new` ALONE publishes the default before any start:
+/// `BasaltBackend::new` is handed no argv (the launch argv arrives with each
+/// `LaunchSpec`), so there is no `--max-context` word to read here and the watch
+/// starts at `(0, 0, 0)` - and it is the backend's OWN watch, not `None`. The
+/// seed Python's lazy engine already holds at P317 arrives through
+/// `with_configured_context` instead, which
+/// [`a_configured_context_seeds_the_facts_before_any_start`] reads back.
 #[tokio::test]
 async fn a_backend_before_any_start_publishes_the_default() {
     let dir = scratch("t1-before-any-start");
@@ -202,7 +207,8 @@ async fn a_backend_before_any_start_publishes_the_default() {
             known_ctx: 0,
             batch: 0
         },
-        "G1 diverges on purpose: no argv at `new`, so the figures are the default's (P317)"
+        "no argv at `new`, so the figures are the default's; P317's seed arrives \
+         through `with_configured_context` (P317)"
     );
 }
 
@@ -404,4 +410,76 @@ async fn the_watch_is_the_backends_own() {
         "a second call hands out a receiver of the same watch"
     );
     bounded!(backend.unload()).expect("the engine ends");
+}
+
+/// G1: a backend seeded with the context its engine is configured with reads
+/// `(8192, 0, 0)` BEFORE any start - Python's lazy engine holds `self.max_context`
+/// off the `--max-context` word from the moment it is built
+/// (basalt @ 0db0a4faa serve/engine/process.py P317), and `known_ctx` and `batch`
+/// stay 0 because no engine has answered yet.
+#[tokio::test]
+async fn a_configured_context_seeds_the_facts_before_any_start() {
+    let dir = scratch("t6-configured-context");
+    let (backend, _inbox) = BasaltBackend::new(dispatch_bin(), dir.clone(), "engine", None, options(&dir));
+    let backend = backend.with_bounds(bounds()).with_configured_context(8192);
+    let Some(facts) = backend.live_facts() else {
+        panic!("the Basalt backend publishes its live facts; it does not answer None");
+    };
+    assert_eq!(
+        *facts.borrow(),
+        LiveFacts {
+            max_context: 8192,
+            known_ctx: 0,
+            batch: 0
+        },
+        "G1: the seed is the configured context, and nothing else is known yet (P317)"
+    );
+}
+
+/// A start still zeroes `max_context` at the claim (P351), so a FAILED first
+/// start - one whose engine answers `READY 0` - leaves the seed gone: `(0, 0, 0)`,
+/// with no previous READY ever to keep (`known_ctx` and `batch` were 0 anyway).
+#[tokio::test]
+async fn a_failed_first_start_drops_the_seed() {
+    let dir = scratch("t7-failed-first-start");
+    let modes = Modes::new(&dir);
+    modes.set(ZERO_READY);
+    let (backend, _inbox) = BasaltBackend::new(dispatch_bin(), dir.clone(), "engine", None, options(&dir));
+    let backend = backend.with_bounds(bounds()).with_configured_context(8192);
+    let facts = backend.live_facts().expect("the backend publishes its own watch");
+    assert_eq!(
+        *facts.borrow(),
+        LiveFacts {
+            max_context: 8192,
+            known_ctx: 0,
+            batch: 0
+        },
+        "G1 before the start: the seed is there"
+    );
+
+    let (report, mut spawned) = spawn_report();
+    let outcome = bounded!(backend.start(&spec(&modes, &[]), Generation(1), report));
+    let Err(error) = outcome else {
+        panic!("a `READY 0` engine names no usable context and must fail the start, got Ok");
+    };
+    assert!(
+        matches!(error, EngineError::Start(_)),
+        "a zero context is a start failure, not {error:?}"
+    );
+    let child = bounded!(spawned.recv()).expect("the failed start's child was reported");
+    let _guard = KillGuard::new(child.pids[0]);
+    assert!(
+        bounded!(wait_gone(child.pids[0])),
+        "the failed start ended the child it forked"
+    );
+
+    assert_eq!(
+        *facts.borrow(),
+        LiveFacts {
+            max_context: 0,
+            known_ctx: 0,
+            batch: 0
+        },
+        "P351 zeroed the seed at the claim and no READY published anything after it"
+    );
 }

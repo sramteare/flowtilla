@@ -94,13 +94,13 @@ pub struct BasaltBackend {
     /// Written at the claim (P351, `start`) and once at READY (P399, P436,
     /// P447, `after_ready`).
     ///
-    /// `new` seeds it with [`LiveFacts::default`], i.e. `(0, 0, 0)`. Python
-    /// seeds `max_context` from the `--max-context` flag when the engine object
-    /// is built (basalt @ 0db0a4faa serve/engine/process.py P317), so golden G1
-    /// reads `(8192, 0, 0)` there - a divergence this backend takes on purpose:
+    /// `new` seeds it with [`LiveFacts::default`], i.e. `(0, 0, 0)`, because
     /// `BasaltBackend::new` is handed no argv (the launch argv arrives with each
-    /// [`LaunchSpec`]), so there is no flag to read here and no way to invent
-    /// one without changing the constructor's contract.
+    /// [`LaunchSpec`]). Python seeds `max_context` from the `--max-context` flag
+    /// when the engine object is built (basalt @ 0db0a4faa serve/engine/process.py
+    /// P317), so golden G1 reads `(8192, 0, 0)` there: that figure now arrives
+    /// through [`Self::with_configured_context`], the builder the server calls with
+    /// the model's own words, and `new` keeps its constructor's contract.
     pub(super) facts: watch::Sender<LiveFacts>,
     /// The highest generation [`Backend::exited`] already returned, 0 when
     /// none: a watcher armed before a restart waits for the NEW process.
@@ -153,7 +153,8 @@ impl BasaltBackend {
         let (session, keep_session) = watch::channel(None);
         let (silent, keep_silent) = watch::channel(None);
         // The engine's live figures start at the default: P317's `--max-context`
-        // seed has no argv to read here (see [`BasaltBackend::facts`]).
+        // seed has no argv to read here, it arrives through
+        // [`BasaltBackend::with_configured_context`] (see [`BasaltBackend::facts`]).
         let (facts, _) = watch::channel(LiveFacts::default());
         let (inbox, lines_tx) = lines::inbox_channel();
         (
@@ -195,6 +196,20 @@ impl BasaltBackend {
     #[must_use]
     pub fn with_bounds(mut self, bounds: Bounds) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    /// A backend whose live facts already carry the context its engine is
+    /// launched with: `max_context` becomes `max_context`, while `known_ctx` and
+    /// `batch` stay 0 - nothing has run yet. Python reads the `--max-context`
+    /// word when it builds the engine object
+    /// (basalt @ 0db0a4faa serve/engine/process.py P317), so golden G1's lazy
+    /// engine with `--max-context 8192` reads `(8192, 0, 0)`; a start still
+    /// zeroes `max_context` at the claim (P351), so the seed lives only until
+    /// the first spawn.
+    #[must_use]
+    pub fn with_configured_context(self, max_context: u64) -> Self {
+        self.facts.send_modify(|facts| facts.max_context = max_context);
         self
     }
 

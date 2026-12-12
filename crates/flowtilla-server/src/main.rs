@@ -1544,7 +1544,17 @@ fn checked_books(
     // built - keyed per replica, so a pool's replicas keep their own. A model
     // whose checks fail has no backend and so no watch.
     let mut live = BTreeMap::new();
+    // ENGINE-FACTS P2: the models whose `--fit-max-tokens` is on - a per-model
+    // switch (`basalt @ 0db0a4faa serve/config.py:785-786`) the Python carries to
+    // `Service.fit_max_tokens` at `serve/server.py:501`.
+    let mut fit = std::collections::BTreeSet::new();
     for entry in &booked {
+        if settings
+            .get(entry.index)
+            .is_some_and(|model| model.has("--fit-max-tokens"))
+        {
+            fit.insert(entry.model);
+        }
         let outcome = check_model(
             &loaded.models[entry.index],
             settings.get(entry.index),
@@ -1564,7 +1574,7 @@ fn checked_books(
         }
     }
     // The table is filled here, before the spawn and before `cfg` is shared.
-    cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, std::collections::BTreeSet::new());
+    cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, fit);
     Ok((booked, backends, failures))
 }
 
@@ -1653,12 +1663,28 @@ fn basalt_backend(
     // any other dialect, or a pack this cannot read, gets no render, so its message lists stay
     // refused until that dialect is ported.
     let render = qwen4_render_of(Path::new(&spec.entry.path), kit.tok);
+    // P317's seed: the model's own `--max-context`, read off the merged words
+    // before any start (a start zeroes it at the claim, P351).
+    let backend = backend.with_configured_context(configured_context(model));
     let served = ServedBasalt::new(backend, inbox, replica, shaper_sinks(Arc::new(kit)));
     let served = match render {
         Some(render) => served.with_render(Arc::new(render)),
         None => served,
     };
     Ok(Arc::new(served) as Arc<dyn ReplicaBackend>)
+}
+
+/// The context the model's engine is configured with, 0 when it names none:
+/// the LAST `--max-context` word of the merged argv, the rule
+/// `flag_value` states (basalt @ 0db0a4faa serve/engine/flags.py:10-13, read at
+/// `serve/engine/process.py:317` for `self.max_context`). A word that is not a
+/// number reads 0, as the engine's `int(... or 0)` reads it, and a model with no
+/// settings at all reads 0 too.
+fn configured_context(model: Option<&ModelSettings>) -> u64 {
+    model
+        .and_then(|m| m.get("--max-context"))
+        .and_then(|word| word.parse::<u64>().ok())
+        .unwrap_or(0)
 }
 
 /// The vision a Basalt model launches: the model's `--vision` mode
@@ -2028,11 +2054,11 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        basalt_cache_dir, basalt_vision, book_settings, cache_root, check_model, config_multi, drain_deadline,
-        eager_may_start, eager_outcome, eager_poll_name, first_card, first_event, first_of, grammar_on, guarded,
-        guarded_books, kill_engine_children, lazy_vision, startup_registry, stop_after_first, stop_step, vision_of,
-        Act, Duration, EagerRow, First, Future, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT,
-        DRAIN_GRACE, REFUSED,
+        basalt_cache_dir, basalt_vision, book_settings, cache_root, check_model, checked_books, config_multi,
+        configured_context, drain_deadline, eager_may_start, eager_outcome, eager_poll_name, first_card, first_event,
+        first_of, grammar_on, guarded, guarded_books, kill_engine_children, lazy_vision, startup_registry,
+        stop_after_first, stop_step, vision_of, Act, Duration, EagerRow, First, Future, Phase, StopEvent, StopState,
+        Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -2500,6 +2526,75 @@ mod tests {
         assert!(
             err.contains("no shaping dialect wired yet"),
             "the refusal carries the dialect's words, not the tokenizer's: {err}"
+        );
+        Ok(())
+    }
+
+    /// ENGINE-FACTS P2a: the `--max-context` the model's engine is launched
+    /// with, read off the merged words the way `flag_value` reads a flag
+    /// (basalt @ 0db0a4faa serve/engine/flags.py:10-13) for `self.max_context`
+    /// at `serve/engine/process.py:317` - the LAST word wins, a word that is
+    /// not a number reads 0, and no word at all reads 0.
+    #[test]
+    fn configured_context_reads_the_last_max_context() -> Result<(), String> {
+        assert_eq!(
+            configured_context(Some(&settings(&["--max-context", "8192"])?)),
+            8192,
+            "the flag's own word"
+        );
+        assert_eq!(
+            configured_context(Some(&settings(&["--max-context", "4096", "--max-context", "8192"])?)),
+            8192,
+            "the LAST --max-context wins, flag_value's rule"
+        );
+        assert_eq!(
+            configured_context(Some(&settings(&[])?)),
+            0,
+            "no --max-context word names no context"
+        );
+        assert_eq!(
+            configured_context(Some(&settings(&["--max-context", "many"])?)),
+            0,
+            "a word that is not a number reads 0"
+        );
+        assert_eq!(configured_context(None), 0, "a model with no settings reads 0");
+        Ok(())
+    }
+
+    /// ENGINE-FACTS P2a's fit set: `checked_books` hands
+    /// `EngineFacts::from_table` the models whose merged words carry
+    /// `--fit-max-tokens` (a per-model switch, basalt @ 0db0a4faa
+    /// serve/config.py:785-786, which the Python carries to
+    /// `Service.fit_max_tokens` at serve/server.py:501) and leaves the others
+    /// out. Both entries book for real here: the tiny qwen4 pack at
+    /// `tests/data/lc5b_tok` builds the kit, so the table is the production
+    /// one, not a refusal's.
+    #[test]
+    fn the_fit_set_names_the_models_whose_words_ask_for_it() -> Result<(), String> {
+        let tokenizer = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok");
+        let text = format!(
+            r#"{{"server": {{"tokenizer": "{}"}}, "models": [{{"model": "packs/fit.basalt",
+               "fit-max-tokens": true}}, {{"model": "packs/nofit.basalt"}}]}}"#,
+            tokenizer.display()
+        );
+        let (loaded, path) = write_config(&text, "efp2a_fit.json")?;
+        let mut words = vec!["--config".to_string(), path.display().to_string()];
+        words.push("--engine-bin".to_string());
+        words.push("/nowhere/basalt".to_string());
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/efp2a_fit_logs");
+        let _books = checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir)?;
+        let (fit, nofit) = (cfg.models[0].0, cfg.models[1].0);
+        assert!(
+            cfg.engine_facts.fit_max_tokens(fit),
+            "the model whose words carry --fit-max-tokens is in the set"
+        );
+        assert!(
+            !cfg.engine_facts.fit_max_tokens(nofit),
+            "a model without the switch is not in the set"
         );
         Ok(())
     }
