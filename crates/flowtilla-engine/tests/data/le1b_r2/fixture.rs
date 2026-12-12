@@ -162,7 +162,7 @@ pub struct Served {
     dir: PathBuf,
     rec: PathBuf,
     words: Vec<String>,
-    /// The `--hold-bdone` gate's file (C1a round 3b run 3b): `Some` only for a fake built by
+    /// The `--gate-bdone` gate's file (C1a round 3b run 3b): `Some` only for a fake built by
     /// [`Served::tee_rendered_gating_bdone`], and it EXISTS from [`Served::hold_bdone`] on.
     gate: Option<PathBuf>,
 }
@@ -184,7 +184,7 @@ impl Served {
     }
 
     /// The tee'd fake WITH the render AND a `BDONE` gate (C1a round 3b run 3b): the wrapper is
-    /// started with `--hold-bdone <file>` under this test's scratch dir, so while that file
+    /// started with `--gate-bdone <file>` under this test's scratch dir, so while that file
     /// EXISTS every `BDONE ` line the child writes is held and never reaches the session
     /// (`tests/basalt_la4/tee_engine.py`) - a slot's release drain runs out at `BDONE_WAIT_S`
     /// and the request's core stays DRAINING past its run's `DONE`. [`Served::hold_bdone`]
@@ -231,7 +231,7 @@ impl Served {
 
     /// The gate file of a fake built with [`Served::tee_rendered_gating_bdone`].
     fn gate_path(&self) -> &Path {
-        self.gate.as_deref().expect("this fake carries no --hold-bdone gate")
+        self.gate.as_deref().expect("this fake carries no --gate-bdone gate")
     }
 
     /// Start one generation through the `Backend` method, its `on_spawn` pid under a [`KillGuard`].
@@ -242,7 +242,7 @@ impl Served {
         });
         let mut words = self.words.clone();
         if let Some(gate) = &self.gate {
-            words.push("--hold-bdone".to_string());
+            words.push("--gate-bdone".to_string());
             words.push(gate.display().to_string());
         }
         words.extend([

@@ -158,17 +158,7 @@ impl Task {
                 req.next = None;
                 req.finish_between_passes();
             }
-            if self
-                .cores
-                .get(id)
-                .and_then(Option::as_ref)
-                .is_some_and(|live| live.core.finished())
-            {
-                self.drop_core(id);
-                self.pump_solo().await;
-            } else if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
-                live.req = None;
-            }
+            self.leave_place(id).await;
             return;
         }
         let (next, parked) = {
@@ -214,6 +204,14 @@ impl Task {
         {
             req.producer.end();
         }
+        self.leave_place(id).await;
+    }
+
+    /// A request side that ended between passes leaves its place (C1a round 3b): over a
+    /// finished core the place goes at once and the next queued solo request may have the
+    /// engine; over one still draining only the request side goes, and the core keeps its claims
+    /// to its own `BDONE` (`finish`'s drain path).
+    async fn leave_place(&mut self, id: usize) {
         if self
             .cores
             .get(id)

@@ -1,4 +1,4 @@
-//! The `--hold-bdone` join of `tests/basalt_la4/tee_engine.py`: a `BDONE` the gate holds when
+//! The `--gate-bdone` join of `tests/basalt_la4/tee_engine.py`: a `BDONE` the gate holds when
 //! the child exits must still reach the wrapper's `stdout`. `main` joins the forwarder thread
 //! (35 s at most, past the 30 s give-up) after `child.wait()`; without the join Python kills
 //! the daemon thread at `main`'s return, and the child's last line dies with it.
@@ -60,7 +60,7 @@ fn a_bdone_held_when_the_child_exits_still_arrives() {
         .arg(tee_bin())
         .arg("--record")
         .arg(&rec)
-        .arg("--hold-bdone")
+        .arg("--gate-bdone")
         .arg(&gate)
         .args(["--max-running", "2", "--ready", "512"])
         .stdin(Stdio::piped())

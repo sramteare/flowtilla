@@ -2,7 +2,7 @@
 """Wrapper around conformance/fake-engine/fake_batch.py that records the raw
 bytes written to the engine's stdin.
 
-Removes `--record <file>`, the optional `--hold-gen <file>` and the optional `--hold-bdone <file>`
+Removes `--record <file>`, the optional `--hold-gen <file>` and the optional `--gate-bdone <file>`
 from its own arguments, starts fake_batch.py with the remaining arguments, copies its stdout to the
 wrapper's stdout, and appends every chunk read from stdin to <file> as raw bytes before writing it
 on to the child.
@@ -14,7 +14,8 @@ at most, after which it forwards as usual) BEFORE appending the chunk to the rec
 writing it on to the child, so the recording shows what the child got and when. Without the flag
 nothing is ever held and the bytes travel exactly as before.
 
-`--hold-bdone <file>` is the same gate on the child's STDOUT, for a test that has to hold a slot
+`--gate-bdone <file>` (not `--hold-bdone`: `basalt_le1b_passes/fake_ext.py` re-enters this main with
+its own bare `--hold-bdone` flag) is the same gate on the child's STDOUT, for a test that has to hold a slot
 draining past its run's `DONE`: while that file EXISTS, a line the child writes that begins with
 `BDONE ` is held back. ONLY with this flag does the wrapper give the child a stdout pipe of its
 own and forward it line by line from a thread (every line flushed); without it the child keeps
@@ -74,7 +75,7 @@ def wait_for_release(path):
 def forward(child, hold):
     """The child's stdout to this wrapper's, a line at a time, every line flushed.
 
-    `hold` is the `--hold-bdone` file: while it EXISTS, a line that begins `BDONE ` waits for it
+    `hold` is the `--gate-bdone` file: while it EXISTS, a line that begins `BDONE ` waits for it
     to go away (`wait_for_release`) before it travels. Every other line travels at once.
     """
     out = sys.stdout.buffer
@@ -95,11 +96,11 @@ def main():
     record, rest = pop_option(sys.argv[1:], "--record")
     hold_gen, rest = pop_option(rest, "--hold-gen")
     hold = Path(hold_gen) if hold_gen else None
-    hold_bdone, rest = pop_option(rest, "--hold-bdone")
+    hold_bdone, rest = pop_option(rest, "--gate-bdone")
     if record is None:
         sys.exit("tee_engine.py: a --record <file> argument is required")
     # The child's stdout is inherited - and so travels to whoever spawned this wrapper - unless a
-    # `--hold-bdone` gate has to read it, which is the one case a pipe is given.
+    # `--gate-bdone` gate has to read it, which is the one case a pipe is given.
     forwarder = None
     if hold_bdone is None:
         child = subprocess.Popen([sys.executable, str(FAKE), *rest], stdin=subprocess.PIPE)
