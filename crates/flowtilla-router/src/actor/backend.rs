@@ -21,7 +21,8 @@ use flowtilla_engine::backend::{
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
 
-use crate::core::types::{OpResult, Outcome, RamNeeds};
+use crate::core::types::{Generation, OpResult, Outcome, RamNeeds};
+use crate::records::RequestSummary;
 
 /// A future the actor can hold over a `dyn` backend: the concrete backend's
 /// `impl Future` boxed where its type is known (the blanket implementation
@@ -195,8 +196,20 @@ pub trait PersistHook: Send + Sync + 'static {
     fn persist(&self, needs: &RamNeeds) -> Result<(), String>;
 }
 
-/// The actor's machine seams: how it kills and how it persists. They are the
-/// two effects the actor cannot do through a [`ReplicaBackend`] or the
+/// The accounting seam (TM10b-2a): where the server's totals books take each
+/// accounted request and each totals reset, in the order the core emitted
+/// them (`Effect::RequestAccounted`, `Effect::TotalsReset`). The actor calls
+/// it on its own loop, so neither call may block: hand the work to a task.
+pub trait AccountingHook: Send + Sync {
+    /// A request accounted as `model`'s history row `number`.
+    fn accounted(&self, model: &str, number: u64, generation: Option<Generation>, summary: &RequestSummary);
+    /// `model`'s totals were reset; `ticket` names the route's wait.
+    fn totals_reset(&self, model: &str, ticket: u64);
+}
+
+/// The actor's machine seams: how it kills, how it persists and where the
+/// totals books take accounted requests. They are the effects the actor
+/// cannot do through a [`ReplicaBackend`] or the
 /// [`flowtilla_hw::hardware::Hardware`] reader.
 #[derive(Clone)]
 pub struct Hooks {
@@ -204,6 +217,22 @@ pub struct Hooks {
     pub kill: Arc<dyn KillHook>,
     /// The ledger seam (`Effect::PersistRamNeeds`).
     pub persist: Arc<dyn PersistHook>,
+    /// The accounting seam (`Effect::RequestAccounted`, `Effect::TotalsReset`).
+    pub accounting: Arc<dyn AccountingHook>,
+}
+
+/// An accounting hook that only logs: the stand-in until the server wires its
+/// totals registry.
+struct LogAccounting;
+
+impl AccountingHook for LogAccounting {
+    fn accounted(&self, model: &str, number: u64, _generation: Option<Generation>, _summary: &RequestSummary) {
+        tracing::debug!("no accounting hook is wired; {model} request {number} was only logged");
+    }
+
+    fn totals_reset(&self, model: &str, _ticket: u64) {
+        tracing::warn!("no accounting hook is wired; the totals reset of {model} was only logged");
+    }
 }
 
 /// A kill hook that only logs: the stand-in until the server wires real
@@ -234,6 +263,7 @@ impl Hooks {
         Self {
             kill: Arc::new(LogKill),
             persist: Arc::new(LogPersist),
+            accounting: Arc::new(LogAccounting),
         }
     }
 }

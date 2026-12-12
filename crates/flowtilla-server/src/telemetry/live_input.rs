@@ -11,13 +11,13 @@
 //! STUBS in the `TM10b-2a` hooks commit: every signature here is final; the
 //! bodies answer empty values until the `TM10b-2a` run fills them.
 
-use flowtilla_router::api::{ModelId, RouterHandle, StartupView};
+use flowtilla_router::api::{AccountingHook, Generation, ModelId, RequestSummary, RouterHandle, StartupView};
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use crate::facts::EngineFacts;
 use crate::telemetry::hw::Extra;
-use crate::telemetry::totals::{CliPrices, RequestAdds, TotalsHandle};
+use crate::telemetry::totals::{CliPrices, TotalsHandle};
 use crate::telemetry::TelemetryHandle;
 
 /// What [`live_snapshot`] and [`telemetry_extra`] read, borrowed from the
@@ -154,27 +154,67 @@ impl TotalsRegistry {
         }
     }
 
-    /// One finished request's counters for `model` (basalt @ 0db0a4faa
-    /// `serve/service.py` 2303-2309 and 2582-2588): the feed the route calls
-    /// once per finished request - wherever it reports the request's end to the
-    /// core with a TM8 `RequestSummary` (Python accounts every request that
-    /// reached its run, whatever its finish, in the same block that appends the
-    /// history row the summary feeds). Never blocks the route.
+    /// One accounted request for `model` (basalt @ 0db0a4faa
+    /// `serve/service.py` 2303-2309, 2325-2337): its counters into the model's
+    /// books, its row's best figures, and the books' `requests` SET to
+    /// `number` - the router core's `requests_done` after its `+= 1`, the one
+    /// counter (`Model::requests_done`), never counted here on its own.
     ///
-    /// The `RequestAdds` from the summary (`flowtilla_router::records::RequestSummary`),
-    /// key by key as Python adds them (`account.totals[key] += add`):
-    /// - `prompt` = `summary.prompt_tokens` (Python's `seen`,
-    ///   `prompt_tokens_seen(len(ids), last)`, the row's `prompt_tokens`), a JSON int;
-    /// - `reused` = `summary.reused`, or 0 when `None` (`last.get("reused") or 0`), a JSON int;
-    /// - `written` = `summary.output_tokens` (Python's `n`, the row's `output_tokens`), a JSON int;
-    /// - `prompt_ms` = `summary.prompt_ms`, or 0.0 when `None` (`last.get("prompt_ms") or 0.0`), a JSON float;
-    /// - `decode_ms` = `summary.decode_ms`, or 0.0 when `None` (`last.get("decode_ms") or 0.0`), a JSON float.
+    /// The router core calls it through [`AccountingHook::accounted`] in the
+    /// order it numbered the requests (`Effect::RequestAccounted`): only a
+    /// request whose summary the core stored as a history row, so a request
+    /// that never ran is not here and leaves no gap. Never blocks: the books,
+    /// the file and the best are the model's owner task's.
     ///
-    /// `requests` (Python's `requests_done += 1`) is counted here, not passed in.
+    /// The counters from the summary, key by key as Python adds them
+    /// (`account.totals[key] += add`):
+    /// - `prompt` = `summary.prompt_tokens` (Python's `seen`), a JSON int;
+    /// - `reused` = `summary.reused`, or 0 when `None`, a JSON int;
+    /// - `written` = `summary.output_tokens` (Python's `n`), a JSON int;
+    /// - `prompt_ms` = `summary.prompt_ms`, or 0.0 when `None`, a JSON float;
+    /// - `decode_ms` = `summary.decode_ms`, or 0.0 when `None`, a JSON float.
     ///
-    /// STUB: drops the counters.
-    pub fn add_request(&self, model: &str, adds: RequestAdds) {
-        let _ = (model, adds);
+    /// The best (`_note_best`, 1272-1286, on the row `records::row` builds from
+    /// this summary as `r_{number:04}`): first dropped when `generation` is not
+    /// the one the model's best was taken on (`_drop_stale_best`, 1265-1270),
+    /// then the decode record when `output_tokens >= BEST_MIN_OUT` (256) and
+    /// the row's `decode_tok_s` beats it, the prefill record when the read
+    /// tokens (`prompt_tokens - reused`) reach `BEST_MIN_READ` (4096) and
+    /// their rate, rounded to 0.1 and at most `BEST_MAX_READ_TOK_S` (200000),
+    /// beats it. `generation` is the engine generation the request ran on
+    /// (`None`: the best is not touched).
+    ///
+    /// STUB: counts nothing.
+    pub fn add_request(&self, model: &str, summary: &RequestSummary, number: u64, generation: Option<Generation>) {
+        let _ = (model, summary, number, generation);
+    }
+
+    /// The route's side of `/api/totals-reset` (basalt @ 0db0a4faa
+    /// `serve/handler.py` 731-744): a ticket and the receiver of the reset's
+    /// answer, before the route sends `RouterHandle::totals_reset(model,
+    /// ticket)`. The books reset when the core's `Effect::TotalsReset` reaches
+    /// [`AccountingHook::totals_reset`] with that ticket, after every request
+    /// numbered before it; the answer is Python's `{"status": "reset",
+    /// "previous": <path or null>}`, or `(400, no totals file configured)`.
+    /// `None` for a model the registry does not hold.
+    ///
+    /// STUB: answers `None`.
+    #[must_use]
+    pub fn expect_reset(&self, model: &str) -> Option<(u64, ResetAnswer)> {
+        let _ = model;
+        None
+    }
+
+    /// The model's best whole requests as `/metrics` shows them (`best`,
+    /// `serve/service.py` 1241-1243): `{"decode": {..}, "prefill": {..}}`,
+    /// each present once recorded; empty when `current` is not the generation
+    /// they were taken on (`_drop_stale_best` runs at every read too).
+    ///
+    /// STUB: answers an empty map.
+    pub async fn best(&self, model: &str, current: Option<Generation>) -> serde_json::Map<String, Value> {
+        std::future::ready(()).await;
+        let _ = (model, current);
+        serde_json::Map::new()
     }
 
     /// One model's totals owner, for the routes that act on one service's
@@ -190,5 +230,23 @@ impl TotalsRegistry {
     pub fn handle(&self, model: &str) -> Option<TotalsHandle> {
         let _ = model;
         None
+    }
+}
+
+/// The answer of one totals reset, as `/api/totals-reset` sends it: `Ok` the
+/// body, `Err` the status and the body (`TotalsState::reset`'s shape).
+pub type ResetAnswer = oneshot::Receiver<Result<Value, (u16, Value)>>;
+
+/// The router core's accounting seam, installed by the server in its `Hooks`:
+/// each accounted request and each totals reset reach the registry in the
+/// order the core emitted them.
+impl AccountingHook for TotalsRegistry {
+    fn accounted(&self, model: &str, number: u64, generation: Option<Generation>, summary: &RequestSummary) {
+        self.add_request(model, summary, number, generation);
+    }
+
+    /// STUB: the reset is dropped until the `TM10b-2a` run.
+    fn totals_reset(&self, model: &str, ticket: u64) {
+        let _ = (model, ticket);
     }
 }

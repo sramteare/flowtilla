@@ -1382,7 +1382,14 @@ fn attach_or_push_record(
             tracing::debug!("turn {turn:?} already carries a summary: the second report is dropped");
         }
     } else {
-        records.push_back(RequestRecord { turn, replica, summary });
+        // TM10b-2a: the number is taken when the summary is stored; the P1 run
+        // numbers it (and keeps accounted records in number order).
+        records.push_back(RequestRecord {
+            turn,
+            replica,
+            summary,
+            number: None,
+        });
         while records.len() > HISTORY_LIMIT {
             records.pop_front();
         }

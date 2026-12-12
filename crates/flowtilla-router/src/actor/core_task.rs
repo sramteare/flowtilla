@@ -606,6 +606,13 @@ impl Actor {
             Effect::PidProbe { identity, deadline } => self.spawn_pid_probe(identity, deadline, now),
             Effect::ApplyVramReserve { replica, reserve_mib } => self.apply_vram_reserve(replica, reserve_mib),
             Effect::Log { line } => tracing::warn!("router: {line}"),
+            Effect::RequestAccounted {
+                model,
+                number,
+                generation,
+                summary,
+            } => self.hooks.accounting.accounted(&model, number, generation, &summary),
+            Effect::TotalsReset { model, ticket } => self.hooks.accounting.totals_reset(&model, ticket),
         }
     }
 

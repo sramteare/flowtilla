@@ -1130,7 +1130,9 @@ impl Run {
                 Effect::Kill { .. }
                 | Effect::PersistRamNeeds
                 | Effect::PidProbe { .. }
-                | Effect::ApplyVramReserve { .. } => {}
+                | Effect::ApplyVramReserve { .. }
+                | Effect::RequestAccounted { .. }
+                | Effect::TotalsReset { .. } => {}
             }
         }
     }
@@ -1320,6 +1322,8 @@ impl Run {
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
                 | Effect::ApplyVramReserve { .. }
+                | Effect::RequestAccounted { .. }
+                | Effect::TotalsReset { .. }
                 | Effect::Log { .. } => None,
             })
             .expect("the read answers its rows");
@@ -2515,6 +2519,7 @@ fn describe_event(event: &Event) -> String {
         Event::Reserve(reserve) => format!("reserve {:?} by {:?}", reserve.cards, reserve.holder),
         Event::Release(release) => format!("release {:?} by {:?}", release.cards, release.holder),
         Event::VramReserve { reserve_mib } => format!("every engine keeps {reserve_mib} MiB free"),
+        Event::TotalsReset { model, ticket } => format!("totals reset of {model:?} (ticket {ticket})"),
         Event::SleepControl(control) => (if control.wake { "/wake" } else { "/sleep" }).to_string(),
         Event::Stop => "stop".to_string(),
         Event::Views(_) => "a read".to_string(),
@@ -2557,6 +2562,7 @@ fn event_kind(event: &Event) -> &'static str {
         Event::Release(_) => "Release",
         Event::SleepControl(_) => "SleepControl",
         Event::VramReserve { .. } => "VramReserve",
+        Event::TotalsReset { .. } => "TotalsReset",
         Event::Stop => "Stop",
         Event::Views(_) => "Views",
         Event::Registered { .. } => "Registered",

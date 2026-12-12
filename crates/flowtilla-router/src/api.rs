@@ -48,7 +48,8 @@ use flowtilla_engine::backend::LaunchSpec;
 use flowtilla_hw::hardware::Hardware;
 
 pub use crate::actor::{
-    Hooks, KillHook, PersistHook, RegistryCtl, ReplicaBackend, ReplyWaiter, Router, RouterError, RouterHandle,
+    AccountingHook, Hooks, KillHook, PersistHook, RegistryCtl, ReplicaBackend, ReplyWaiter, Router, RouterError,
+    RouterHandle,
 };
 pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RETRY_AFTER_S};
 pub use crate::core::state::Config;
@@ -214,6 +215,17 @@ impl Setup {
     /// to the name-only spec it builds today. Call before [`Setup::spawn`].
     pub fn launch_spec(&mut self, model: ModelId, spec: LaunchSpec) {
         self.launch_specs.insert(model, spec);
+    }
+
+    /// The model's accounted requests so far (TM10b-2a): the `requests` its
+    /// totals file restored (basalt @ 0db0a4faa serve/service.py 310-311), the
+    /// seed of [`Model::requests_done`](crate::core::state::Model::requests_done),
+    /// so the first history row after a restart is `r_{seed + 1:04}`. Call
+    /// before [`Setup::spawn`]; a model never seeded starts at zero.
+    pub fn seed_requests(&mut self, model: ModelId, done: u64) {
+        if let Some(entry) = self.core.models.get_mut(&model) {
+            entry.requests_done = done;
+        }
     }
 
     /// The cards the hardware sampler watches, over every engine of the state as

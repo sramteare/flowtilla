@@ -96,6 +96,12 @@ impl Core {
             Event::SleepControl(control) => {
                 effects.extend(crate::sleep::on_sleep_control(self, control, now));
             }
+            // TM10b-2a: zero the model's counter, emit `Effect::TotalsReset`.
+            // STUB in the hooks commit: the P1 run fills it.
+            Event::TotalsReset { model, ticket } => {
+                let _ = (model, ticket);
+                decides = false;
+            }
             Event::Stop => {
                 effects.extend(crate::schedule::on_stop(self, now));
                 decides = false;

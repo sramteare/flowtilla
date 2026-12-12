@@ -1012,6 +1012,13 @@ pub struct RequestRecord {
     /// What the route reported when the request ended; `None` when it reported
     /// nothing. The router never reads it.
     pub summary: Option<RequestSummary>,
+    /// Its number once accounted (TM10b-2a): the model's
+    /// [`Model::requests_done`](crate::core::state::Model::requests_done)
+    /// after the `+= 1` taken when its summary was stored - the history row's
+    /// `r_{number:04}`. `None` until then. The store keeps accounted records
+    /// in number order (Python counts and appends in one block, service.py
+    /// 2303-2325).
+    pub number: Option<u64>,
 }
 
 /// The history row `records::rows` reads: implemented here, where the record
@@ -1021,6 +1028,10 @@ pub struct RequestRecord {
 impl crate::records::HistoryRow for RequestRecord {
     fn turn_no(&self) -> u64 {
         self.turn.0
+    }
+
+    fn number(&self) -> Option<u64> {
+        self.number
     }
 
     fn summary(&self) -> Option<&RequestSummary> {
@@ -1359,6 +1370,31 @@ pub enum SleepResult {
 pub enum Effect {
     /// Answer a command's oneshot (T10, R2.5, R2.6, F10, E1, R2.9, R5).
     Reply(Reply),
+    /// A request was accounted (TM10b-2a): its summary stored as the model's
+    /// history row number `number`. The actor hands it to the accounting hook
+    /// ([`crate::actor::backend::AccountingHook`]) in emission order, so the
+    /// totals books see requests in number order. Python: the accounting block
+    /// (basalt @ 0db0a4faa serve/service.py 2303-2309).
+    RequestAccounted {
+        /// The model's name.
+        model: String,
+        /// Its number (`requests_done` after the `+= 1`).
+        number: u64,
+        /// The engine generation it ran on.
+        generation: Option<Generation>,
+        /// What the route reported.
+        summary: Box<RequestSummary>,
+    },
+    /// A model's totals were reset (TM10b-2a, `/api/totals-reset`): its
+    /// counter is zero from here, and the accounting hook resets the books.
+    /// It rides the same order as `RequestAccounted`, so no request numbered
+    /// before the reset lands after it. `ticket` names the route's wait.
+    TotalsReset {
+        /// The model's name.
+        model: String,
+        /// The route's ticket, handed back to the hook.
+        ticket: u64,
+    },
     /// Start an engine operation on a replica (design.md §4.1).
     StartOp {
         /// The op's never-reused id.
@@ -1555,6 +1591,15 @@ pub enum Event {
     },
     /// The server is stopping (F11).
     Stop,
+    /// Reset a model's totals (TM10b-2a, `/api/totals-reset`, basalt @
+    /// 0db0a4faa serve/handler.py 731-744): its `requests_done` goes to zero
+    /// and `Effect::TotalsReset` carries `ticket` to the accounting hook.
+    TotalsReset {
+        /// The model.
+        model: ModelId,
+        /// The route's ticket.
+        ticket: u64,
+    },
     /// A read-only view (R2.9, R5).
     Views(Views),
     /// A start-up slot registered its model (rule 12c, `add_service`): the

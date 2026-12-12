@@ -776,7 +776,9 @@ fn lines(effects: &[Effect]) -> Vec<String> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
-            | Effect::ApplyVramReserve { .. } => None,
+            | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. } => None,
         })
         .collect()
 }

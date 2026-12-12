@@ -379,6 +379,7 @@ fn hooks(kill: Arc<Killed>) -> Hooks {
     Hooks {
         kill,
         persist: Hooks::logging().persist,
+        accounting: Hooks::logging().accounting,
     }
 }
 
@@ -562,7 +563,9 @@ fn a_stale_opdone_is_ignored_with_a_log_and_moves_no_book() {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
-            | Effect::ApplyVramReserve { .. }) => {
+            | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }) => {
                 panic!("a stale completion answered with {other:?}, not with a log")
             }
         }

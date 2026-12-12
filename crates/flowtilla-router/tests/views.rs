@@ -780,6 +780,8 @@ fn open_op(effects: &[Effect]) -> (flowtilla_router::core::types::OpId, OpKind) 
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the step opened an op")
@@ -873,6 +875,8 @@ fn reload_after_idle_unload_loads_through_the_same_state() {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the join opened the reload");

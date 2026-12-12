@@ -154,6 +154,14 @@ pub struct Model {
     /// replica carries no engine argv of its own, so a pool's replicas share one
     /// key until an event of its own carries each engine's words.
     pub flags: Option<Vec<String>>,
+    /// The requests this model has accounted (TM10b-2a): Python's
+    /// `account.requests_done` (basalt @ 0db0a4faa serve/service.py 251), the
+    /// ONE counter - the history row's number (`r_{requests_done:04d}`, 2326)
+    /// and the totals books' `requests` both come from it. Seeded at start
+    /// from the model's totals file (`load_totals`, 310-311,
+    /// [`crate::api::Setup::seed_requests`]); a totals reset zeroes it
+    /// (`Event::TotalsReset`).
+    pub requests_done: u64,
 }
 
 impl Model {
@@ -176,6 +184,7 @@ impl Model {
             sleep_refused_at: None,
             pack: None,
             flags: None,
+            requests_done: 0,
         }
     }
 }

@@ -502,6 +502,18 @@ impl RouterHandle {
         })
     }
 
+    /// Reset `model`'s totals (TM10b-2a, `/api/totals-reset`): the core zeroes
+    /// its `requests_done` and hands `ticket` to the accounting hook in the
+    /// order of the accounted requests. Rides the report channel: never
+    /// dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn totals_reset(&self, model: ModelId, ticket: u64) -> Result<(), RouterError> {
+        self.report(Event::TotalsReset { model, ticket })
+    }
+
     /// The route stamped a granted request's start (TG1b-2): the report
     /// channel, as `request_ended` rides it, so the start is never dropped,
     /// never waits, and always reaches the core before the turn's own end.
