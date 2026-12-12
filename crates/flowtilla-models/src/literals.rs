@@ -289,3 +289,38 @@ pub fn mark_think_literals(
     }
     (out, tools.map(|t| mark_deep_with(t, tags)), true)
 }
+
+use crate::bpe::Bpe;
+
+/// Python `control_literals` (basalt @ 0db0a4faa `serve/util/text.py` 43-49),
+/// the SECOND branch: the tokenizer has no `control_tokens`, so the control
+/// literals are read off `special_tokens` — the special literals that are read
+/// as tokens only when asked to parse them. For each special literal in
+/// [`Bpe::special_literals`] order (the Python dict's first-insertion order),
+/// the non-empty ones are kept when their encoding differs between
+/// `parse_special` off and on: a type 4 (`USER_DEFINED`) literal always matches,
+/// so both encodings agree and it is dropped; a type 3 (`CONTROL`) literal only
+/// matches with `parse_special` on, so the two differ and it is kept. Both
+/// encodings are the no-span call (empty `plain` spans and `cuts`). An `Err`
+/// from either side never happens for a special's own text — that text is a
+/// vocabulary entry — so this returns only the Ok-and-different literals; the
+/// Python would raise on an `Err` instead.
+#[must_use]
+pub fn control_literals(tok: &Bpe) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in tok.special_literals() {
+        if s.is_empty() {
+            continue;
+        }
+        let Ok(plain_ids) = tok.encode(s, false, &[], &[]) else {
+            continue;
+        };
+        let Ok(parsed_ids) = tok.encode(s, true, &[], &[]) else {
+            continue;
+        };
+        if plain_ids != parsed_ids {
+            out.push(s.clone());
+        }
+    }
+    out
+}
