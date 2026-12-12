@@ -342,6 +342,7 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     let log = OpenOptions::new().create(true).append(true).open(&log_path)?;
 
     let (argv, warnings) = start_argv_with(&req.argv, setpriv_path(&req.env).as_deref());
+    let marker = crate::process::reaper::next_engine_marker();
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
     if let Some(cwd) = &req.cwd {
@@ -373,6 +374,9 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
             Stdout::Piped => Stdio::piped(),
         })
         .stderr(Stdio::from(log))
+        // The engine instance's tree marker (`process::reaper`): inherited by
+        // every descendant, so the orphan sweep reaps this tree and nothing else.
+        .env(crate::process::reaper::ENGINE_MARKER_VAR, &marker)
         // The child's own process group (docs/design.md §5.1): the stop
         // ladder signals the group, and a terminal Ctrl+C reaches the
         // server only.
@@ -430,6 +434,7 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     }
     Ok(Supervised {
         pid,
+        marker,
         child,
         stdin,
         stdout,
@@ -519,6 +524,8 @@ fn spawn_on_anchor(command: Command) -> io::Result<Child> {
 #[derive(Debug)]
 pub struct Supervised {
     pid: u32,
+    /// This engine instance's tree marker (`process::reaper::next_engine_marker`).
+    marker: String,
     child: Child,
     stdin: Option<ChildStdin>,
     /// The child's stdout pipe, held until the caller takes it
@@ -561,6 +568,13 @@ impl Supervised {
     #[must_use]
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// This engine instance's tree marker: the value of
+    /// [`crate::process::reaper::ENGINE_MARKER_VAR`] its whole tree carries.
+    #[must_use]
+    pub fn marker(&self) -> &str {
+        &self.marker
     }
 
     /// The per-replica log file's path.

@@ -115,6 +115,11 @@ fn main() -> ExitCode {
             return ExitCode::from(REFUSED);
         }
     };
+    // a2. the engine-tree orphan reaper's subreaper mark, before any engine
+    // is spawned (`flowtilla_engine::process::reaper`; spec, not port).
+    if let Err(err) = flowtilla_engine::process::reaper::adopt_orphans() {
+        tracing::warn!("cannot become the child subreaper ({err}): an orphaned engine-tree process would go to init");
+    }
     // b. the command line (`serve/config.py`'s parse; a refusal is its text).
     let words: Vec<String> = std::env::args().skip(1).collect();
     let cli = match parse_server_cli(&words) {
