@@ -253,6 +253,11 @@ lints = ["clippy::too_many_lines"]
 reason = "the Python's one table over every option"
 
 [[allow]]
+path = "crates/flowtilla-engine/tests/basalt_tm9.rs"
+lints = ["dead_code"]
+reason = "the shared basalt_la4/write_stub.rs module's writer is dead here: this file uses only start_failure"
+
+[[allow]]
 path = "crates/flowtilla-engine/tests/common/mod.rs"
 lints = [
   "dead_code",
