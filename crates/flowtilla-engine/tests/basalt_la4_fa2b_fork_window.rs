@@ -14,6 +14,11 @@
 //! seam: `start` calls the `on_spawn` report synchronously between the fork
 //! and the READY handshake, so the test's report closure blocks there and the
 //! hold ends only when the test releases it - no sleep races a scheduler.
+//! The window is known open from that same signal: the owner publishes
+//! `Forked` before it answers the fork, so when `on_spawn` runs the state
+//! already reads `Forked` and names the pid; the tests take the pid from the
+//! report (`wait_entered`), never from the stub's pid file, which the stub
+//! writes before the owner has published.
 //!
 //! Every await sits under [`tokio::time::timeout`] and the started child
 //! carries a [`KillGuard`].
@@ -24,7 +29,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flowtilla_engine::backend::{Backend, Generation, Health, LaunchSpec, SpawnReport};
+use flowtilla_engine::backend::{Backend, Generation, Health, LaunchSpec, Ready, SpawnReport};
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::state::{Bounds, RunState};
@@ -128,14 +133,16 @@ fn release(release_tx: &mpsc::Sender<()>) {
     }
 }
 
-async fn wait_pidfile(pidfile: &Path) -> u32 {
-    loop {
-        if let Ok(text) = std::fs::read_to_string(pidfile) {
-            if let Ok(pid) = text.trim().parse::<u32>() {
-                return pid;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+/// The window is open: the `on_spawn` report runs only after the owner's fork
+/// reply, and the owner publishes `Forked` before that reply, so the state
+/// already reads `Forked` when this returns - the engine's pid, the tree's
+/// first. The receive blocks on a blocking thread: the report closure holds
+/// the start task until the test releases it.
+async fn wait_entered(rx: mpsc::Receiver<u32>) -> u32 {
+    match tokio::task::spawn_blocking(move || rx.recv()).await {
+        Ok(Ok(pid)) => pid,
+        Ok(Err(_e)) => panic!("the start never entered the fork window: the report's entered sender was dropped"),
+        Err(e) => panic!("the entered signal is received on a blocking thread: {e:?}"),
     }
 }
 
@@ -165,27 +172,43 @@ async fn wait_exited(backend: &BasaltBackend) -> bool {
 
 /// The hold: the `on_spawn` report blocks the start task between the fork and
 /// the READY handshake - the module's own synchronous seam, so the window is
-/// held deterministically. Returns the report and the release sender.
-fn held_report() -> (SpawnReport, mpsc::Sender<()>) {
+/// held deterministically. The closure's first act is the entered signal: the
+/// owner publishes `Forked` before it answers the fork, so by the time the
+/// report runs the window is known open and the state already names the pid -
+/// the test learns the pid from this signal, not from the stub's pid file
+/// (which the stub writes before the owner has published). Returns the report,
+/// the release sender and the entered receiver.
+fn held_report() -> (SpawnReport, mpsc::Sender<()>, mpsc::Receiver<u32>) {
     let (release_tx, release_rx) = mpsc::channel::<()>();
-    let report: SpawnReport = Box::new(move |_spawned| match release_rx.recv() {
-        Ok(()) => {}
-        Err(e) => panic!("the test releases the start: {e:?}"),
+    let (entered_tx, entered_rx) = mpsc::channel::<u32>();
+    let report: SpawnReport = Box::new(move |spawned| {
+        match entered_tx.send(spawned.pids[0]) {
+            Ok(()) => {}
+            Err(e) => panic!("the test takes the entered signal: {e:?}"),
+        }
+        match release_rx.recv() {
+            Ok(()) => {}
+            Err(e) => panic!("the test releases the start: {e:?}"),
+        }
     });
-    (report, release_tx)
+    (report, release_tx, entered_rx)
 }
 
-/// Start the stub with the start task held in the fork window; returns the
-/// backend, the release sender and the start task. The caller waits for the
-/// stub's pid file to learn the child's pid.
-fn held_backend(
-    dir: &Path,
-    pidfile: &Path,
-) -> (
+/// The held start: the backend, the release sender, the start task and the
+/// entered receiver - the report's first act names the window open and the
+/// engine's pid, the tree's first.
+type HeldStart = (
     Arc<BasaltBackend>,
     mpsc::Sender<()>,
-    tokio::task::JoinHandle<Result<flowtilla_engine::backend::Ready, EngineError>>,
-) {
+    tokio::task::JoinHandle<Result<Ready, EngineError>>,
+    mpsc::Receiver<u32>,
+);
+
+/// Start the stub with the start task held in the fork window; returns the
+/// backend, the release sender, the start task and the entered receiver. The
+/// caller waits for the entered signal (`wait_entered`) to learn the child's
+/// pid - the report closure names the window open the moment it runs.
+fn held_backend(dir: &Path, pidfile: &Path) -> HeldStart {
     let words = vec![
         "--pid-file".to_string(),
         pidfile.display().to_string(),
@@ -194,11 +217,11 @@ fn held_backend(
     ];
     let (backend, _inbox) = BasaltBackend::new(stub_bin(), dir.to_path_buf(), "engine", None, options(dir));
     let backend = Arc::new(backend.with_bounds(bounds()));
-    let (report, release_tx) = held_report();
+    let (report, release_tx, entered_rx) = held_report();
     let starter = Arc::clone(&backend);
     let spec = LaunchSpec::new("A", "/packs/A.basalt").with_engine_words(words);
     let task = tokio::spawn(async move { starter.start(&spec, Generation(1), report).await });
-    (backend, release_tx, task)
+    (backend, release_tx, task, entered_rx)
 }
 
 /// While the start task is held in the fork window the state reads as the
@@ -210,8 +233,8 @@ fn held_backend(
 async fn the_fork_window_reads_as_a_load() {
     let dir = scratch("held-window");
     let pidfile = dir.join("child.pid");
-    let (backend, release_tx, task) = held_backend(&dir, &pidfile);
-    let pid = bounded!(wait_pidfile(&pidfile));
+    let (backend, release_tx, task, entered_rx) = held_backend(&dir, &pidfile);
+    let pid = bounded!(wait_entered(entered_rx));
     let _guard = KillGuard::new(pid);
 
     // The window is open: the owner published `Forked` at the fork, the start
@@ -279,8 +302,8 @@ async fn the_fork_window_reads_as_a_load() {
 async fn a_death_in_the_held_window_lands_exited() {
     let dir = scratch("death-in-window");
     let pidfile = dir.join("child.pid");
-    let (backend, release_tx, task) = held_backend(&dir, &pidfile);
-    let pid = bounded!(wait_pidfile(&pidfile));
+    let (backend, release_tx, task, entered_rx) = held_backend(&dir, &pidfile);
+    let pid = bounded!(wait_entered(entered_rx));
     let _guard = KillGuard::new(pid);
 
     kill(pid);
@@ -317,8 +340,8 @@ async fn a_death_in_the_held_window_lands_exited() {
 async fn a_death_after_a_buffered_ready_is_never_covered() {
     let dir = scratch("ready-buffered-death");
     let pidfile = dir.join("child.pid");
-    let (backend, release_tx, task) = held_backend(&dir, &pidfile);
-    let pid = bounded!(wait_pidfile(&pidfile));
+    let (backend, release_tx, task, entered_rx) = held_backend(&dir, &pidfile);
+    let pid = bounded!(wait_entered(entered_rx));
     let _guard = KillGuard::new(pid);
 
     // Past the stub's pre-READY sleep by a full second: its INFO and READY are
