@@ -203,7 +203,7 @@ fn a_reaped_engine_is_gone_from_live_leaders() {
     let mut engine = spawn_engine(dir, vec!["sh".into(), "-c".into(), "exit 0".into()], "lc5f1_d_reaped");
     let pid = engine.pid();
     assert!(
-        live_leaders().contains(&pid),
+        live_leaders().unwrap_or_default().contains(&pid),
         "the registered engine leads before the reap: {:?}",
         live_leaders()
     );
@@ -214,7 +214,7 @@ fn a_reaped_engine_is_gone_from_live_leaders() {
     let status = engine.reap().expect("the reap answers").expect("the engine ended");
     assert!(status.success(), "the engine exited 0: {status:?}");
     assert!(
-        !live_leaders().contains(&pid),
+        !live_leaders().unwrap_or_default().contains(&pid),
         "a reaped engine is gone from live_leaders (rule 2)"
     );
 }

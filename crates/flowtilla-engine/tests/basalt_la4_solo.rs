@@ -232,7 +232,7 @@ async fn collect(stream: &mut GenStream) -> (String, usize, FinishReason, Usage)
     let mut text = String::new();
     let mut deltas = 0;
     loop {
-        match bounded!(stream.next()) {
+        match next_event(stream).await {
             Some(GenEvent::Delta(delta)) => {
                 text.push_str(&delta.content);
                 if !delta.content.is_empty() {
@@ -319,7 +319,7 @@ async fn a_cancelled_solo_request_ends_on_the_stops_done() {
     let mut stream = engine.generate("ab").await;
     let mut text = String::new();
     for _ in 0..3 {
-        match bounded!(stream.next()) {
+        match next_event(&mut stream).await {
             Some(GenEvent::Delta(delta)) => text.push_str(&delta.content),
             other => panic!("expected one of the first three deltas, got {other:?}"),
         }
@@ -328,7 +328,7 @@ async fn a_cancelled_solo_request_ends_on_the_stops_done() {
     stream.cancel();
     let mut deltas_after = 0;
     let (reason, usage) = loop {
-        match bounded!(stream.next()) {
+        match next_event(&mut stream).await {
             Some(GenEvent::Delta(_)) => deltas_after += 1,
             Some(GenEvent::Done {
                 finish_reason, usage, ..
@@ -365,7 +365,7 @@ async fn a_dropped_solo_request_stops_the_engine_and_frees_it() {
     let state = stream.state().clone();
     for _ in 0..2 {
         assert!(
-            matches!(bounded!(stream.next()), Some(GenEvent::Delta(_))),
+            matches!(next_event(&mut stream).await, Some(GenEvent::Delta(_))),
             "the stub streams T lines one per token"
         );
     }
@@ -393,4 +393,17 @@ async fn a_dropped_solo_request_stops_the_engine_and_frees_it() {
     );
     assert!(!log.contains("PROMPTI"), "no held-prompt hold on a solo engine: {log}");
     engine.unload().await;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

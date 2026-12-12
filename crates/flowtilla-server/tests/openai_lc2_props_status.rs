@@ -48,6 +48,7 @@ fn basalt_facts() -> Facts {
         dialect_caps: caps.as_object().expect("an object").clone(),
         batch: 0,
         elastic_kv_ceiling: None,
+        fit_max_tokens: false,
     }
 }
 

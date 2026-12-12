@@ -40,11 +40,11 @@ fn logs_tm6_events_become_srv_lines_in_the_sink() {
     let capture: Captured = Arc::new(tx);
     let subscriber = subscriber_to(&capture);
     tracing::subscriber::with_default(subscriber, || {
-        tracing::info!("plain {}", 7);
-        tracing::warn!("careful");
-        tracing::error!("boom");
-        tracing::debug!("quiet");
-        tracing::trace!("tracier");
+        tracing::info!(target: "flowtilla_server", "plain {}", 7);
+        tracing::warn!(target: "flowtilla_server", "careful");
+        tracing::error!(target: "flowtilla_server", "boom");
+        tracing::debug!(target: "flowtilla_server", "quiet");
+        tracing::trace!(target: "flowtilla_server", "tracier");
     });
     let lines: Vec<LogLine> = rx.try_iter().collect();
     let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
@@ -70,9 +70,9 @@ async fn logs_tm6_marker_lines_carry_the_python_server_levels() {
     });
     let subscriber = Registry::default().with(TracingLogLayer::new(sink));
     tracing::subscriber::with_default(subscriber, || {
-        tracing::warn!("careful");
-        tracing::error!("boom");
-        tracing::info!("plain");
+        tracing::warn!(target: "flowtilla_server", "careful");
+        tracing::error!(target: "flowtilla_server", "boom");
+        tracing::info!(target: "flowtilla_server", "plain");
     });
     let entries = ring.since(0, 10).await.0;
     let read: Vec<(&str, &str)> = entries.iter().map(|e| (e.lvl.as_str(), e.msg.as_str())).collect();
@@ -91,12 +91,43 @@ fn logs_tm6_an_event_without_a_message_field_is_not_sent() {
     let capture: Captured = Arc::new(tx);
     let subscriber = subscriber_to(&capture);
     tracing::subscriber::with_default(subscriber, || {
-        tracing::info!(foo = 7, "named thing bar = 1");
-        tracing::warn!(foo = 8);
+        tracing::info!(target: "flowtilla_server", foo = 7, "named thing bar = 1");
+        // Both events carry the server target: the message-less one must be
+        // dropped for having no message, not for its target.
+        tracing::warn!(target: "flowtilla_server", foo = 8);
     });
     let lines: Vec<LogLine> = rx.try_iter().collect();
     assert_eq!(lines.len(), 1, "only the event with a message");
     assert_eq!(lines[0].text, "[server] named thing bar = 1");
+}
+
+/// The layer carries the SERVER's own events only: Python's ring receives
+/// `[server] ` lines through the server's stdout/stderr tee alone
+/// (`basalt @ 0db0a4faa serve/server.py 610-611`), never a dependency's log,
+/// so a `tracing` layer over the whole subscriber must drop events whose
+/// target is not the server's. The fixture moves every class: three
+/// dependency targets excluded (nested `hyper::proto`, exact `tower`, short
+/// `h2`) and two server targets included (exact `flowtilla_server`, nested
+/// `flowtilla_server::routes`).
+#[test]
+fn logs_tm6_the_layer_carries_only_flowtilla_targets() {
+    let (tx, rx) = sync_channel::<LogLine>(64);
+    let capture: Captured = Arc::new(tx);
+    let subscriber = subscriber_to(&capture);
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!(target: "hyper::proto", "dependency nested");
+        tracing::info!(target: "tower", "dependency exact");
+        tracing::info!(target: "h2", "dependency short");
+        tracing::info!(target: "flowtilla_server", "server own");
+        tracing::info!(target: "flowtilla_server::routes", "server nested");
+    });
+    let lines: Vec<LogLine> = rx.try_iter().collect();
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["[server] server own", "[server] server nested"],
+        "exactly the two flowtilla lines, in order; the three dependency events never reach the sink"
+    );
 }
 
 /// The sink contract is non-blocking, and a bounded sink full to the brim

@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use crate::backend::{SlotRow, SlotTable};
+use crate::backend::{SlotLive, SlotRow, SlotTable};
 use crate::basalt::session::Now;
 
 use crate::basalt::wire;
@@ -16,6 +16,7 @@ use crate::outcome::EngineError;
 
 use super::owner_send;
 use super::session_run::{Channel, Event, Task};
+use super::session_run_live::prompt_len;
 use super::session_task::{CtlCommand, CtlOutcome, PendingCtl, SessionJob};
 use super::sleep_book::SuspendState;
 
@@ -89,7 +90,7 @@ impl Task {
                 // a solo session's board also counts control-line waiters, so
                 // it reports no depth, the trait default (lane A review).
                 let _ = reply.send(SlotTable {
-                    rows: slot_rows(&self.board, self.facts.slot_context),
+                    rows: slot_rows(self),
                     queue_depth: (self.board.batch > 0).then(|| depth_of(self.board.queue_depth())),
                 });
             }
@@ -185,13 +186,66 @@ impl Task {
 /// opened - busy as the board holds it, `n_past` the `slot_held` count already
 /// read (never negative), `n_ctx` the slot's context the INFO named (0 without
 /// one); an engine without slots answers the empty table.
-fn slot_rows(board: &crate::basalt::session::SlotBoard, slot_context: Option<i64>) -> Vec<SlotRow> {
+///
+/// On top of the board's own view a row names its OWNER and what the engine knows
+/// live of that request (TG1b-2; Python's `owners` and busy-row figures,
+/// `basalt @ 0db0a4faa serve/service.py` 1104, 1162-1167): the tag of the request
+/// the routing table puts in the slot, and - while it has a request side - the
+/// prompt read so far (Python's `min(progress, prompt)` while the request reads: the
+/// request's own `prefill_done`, capped at the prompt length [`prompt_len`] gives when
+/// the length is known; and the prompt's own length once a token went out, since a
+/// request that decodes has read its prompt - `Some(0)` when nobody knows its length)
+/// and the draft windows of the finished passes beside the run in progress.
+/// A slot with no owner, or whose core is draining (`live.req` is `None`: its consumer
+/// already heard the last word), answers no owner and the default figures; this read
+/// never unwraps.
+fn slot_rows(task: &Task) -> Vec<SlotRow> {
+    let board = &task.board;
     (0..board.batch)
-        .map(|slot| SlotRow {
-            id: u32::try_from(slot).unwrap_or(u32::MAX),
-            busy: board.busy[slot],
-            n_ctx: u32::try_from(slot_context.unwrap_or(0)).unwrap_or(0),
-            n_past: u32::try_from(board.held[slot]).unwrap_or(0),
+        .map(|slot| {
+            let live_req = task
+                .slot_owner
+                .get(slot)
+                .copied()
+                .flatten()
+                .and_then(|id| task.cores.get(id))
+                .and_then(Option::as_ref)
+                .and_then(|live| live.req.as_ref());
+            let (owner, live) = match live_req {
+                Some(req) => {
+                    // Python's busy-row progress (`basalt @ 0db0a4faa serve/service.py`
+                    // 1162-1163): `min(progress, prompt)` while the request reads its prompt and
+                    // the prompt's own count once it decodes - a request that is decoding has read
+                    // its whole prompt, and a prompt whose length nobody knows reads as the 0 of
+                    // an uncounted prompt, never as no figure at all.
+                    let counting = prompt_len(req);
+                    let reading = match counting {
+                        Some(len) => req.prefill_done.map(|read| read.min(len)),
+                        None => req.prefill_done,
+                    };
+                    (
+                        req.request.tag,
+                        SlotLive {
+                            prefill_done: if req.sent.first_sent {
+                                Some(counting.unwrap_or(0))
+                            } else {
+                                reading
+                            },
+                            windows: req.win_done.0.saturating_add(req.win_run.0),
+                            window_tokens: req.win_done.1.saturating_add(req.win_run.1),
+                        },
+                    )
+                }
+                None => (None, SlotLive::default()),
+            };
+            SlotRow {
+                id: u32::try_from(slot).unwrap_or(u32::MAX),
+                busy: board.busy[slot],
+                n_ctx: u32::try_from(task.facts.slot_context.unwrap_or(0)).unwrap_or(0),
+                n_past: u32::try_from(board.held[slot]).unwrap_or(0),
+                owner,
+                live,
+            }
         })
         .collect()
 }

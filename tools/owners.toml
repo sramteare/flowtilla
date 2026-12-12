@@ -1289,6 +1289,11 @@ owner = "TM13"
 why = "the tool gate's telemetry rows"
 
 [[own]]
+glob = "crates/flowtilla-server/tests/tool_gate_telemetry*.rs"
+owner = "TM13"
+why = "the tool gate's telemetry rows"
+
+[[own]]
 glob = "docs/telemetry.md"
 owner = "TM10"
 why = "the telemetry doc with the Prometheus scrape job"
@@ -1602,3 +1607,119 @@ why = "LA4-FA2b fork-window tests (TM10b-2a prerequisite)"
 glob = "crates/flowtilla-engine/tests/data/basalt_la4_fa2b/**"
 owner = "TM10"
 why = "LA4-FA2b golden (from Python's real ProcessEngine), generator and plants"
+
+# 2026-12-12: engine-tree stop (lane B/C; user-approved telemetry dependency)
+[[own]]
+glob = "crates/flowtilla-server/tests/engine_tree_stop.rs"
+owner = "P1"
+why = "engine-tree stop real-binary guards (late child, mid-ladder exit, setsid, two engines, probe untouched)"
+# 2026-12-11: TG1b-2 (lane B/C: /slots live rows, TurnFigures)
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_tg1b2_adapter.rs"
+owner = "TG1"
+why = "TG1b-2 Basalt Counted and slot table adapter tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/slots_live_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 router live slot tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/turn_figures_rate_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 TurnFigures rate tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/slots_tg1b2/**"
+owner = "TG1"
+why = "TG1b-2 /slots goldens from Python's slot_table"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/slots_tg1b2_engine/**"
+owner = "TG1"
+why = "TG1b-2 real-binary fake engine"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/records_tm8_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 record figures tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/slots_live_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 server live slot tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/slots_real_binary_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 /slots through the real binary"
+
+[[own]]
+glob = "tools/slots_fixtures.py"
+owner = "TG1"
+why = "TG1b-2 golden generator over Python's slot_table"
+
+# 2026-12-12: Basalt chat step S (lane D): the engine-side text-prompt settle
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/session/text_prompt.rs"
+owner = "LE4"
+why = "Python's PromptText settle and explain (prompt.py)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_s_text_cap.rs"
+owner = "LE4"
+why = "S: the resolved text-prompt cap"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_text_prompt.rs"
+owner = "LE4"
+why = "S: settle goldens from Python's serve.prompt"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_text_prompt/**"
+owner = "LE4"
+why = "S: Python-generated settle cases"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/basalt_s_binary.rs"
+owner = "LE4"
+why = "S: overflow and cap through the real binary"
+
+[[own]]
+glob = "tools/text_prompt_fixtures.py"
+owner = "LE4"
+why = "S: golden generator over Python's serve.prompt"
+
+# 2026-12-11: TM10b-2b-1 lane F (the four live routes, mounted)
+[[own]]
+glob = "crates/flowtilla-server/tests/live_routes_tm10b2b.rs"
+owner = "TM10"
+why = "TM10b-2b-1 the four live routes replayed against the goldens"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/live_routes_tm10b2b_bin.rs"
+owner = "TM10"
+why = "TM10b-2b-1 the four live routes in the started binary"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/live_routes_tm10b2b_units.rs"
+owner = "TM10"
+why = "TM10b-2b-1 load_progress, the ring sink and the monitor hub"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/live_routes_tm10b2b/**"
+owner = "TM10"
+why = "TM10b-2b-1 live routes goldens (from Python) and plants"
+
+[[own]]
+glob = "tools/live_routes_fixtures.py"
+owner = "TM10"
+why = "TM10b-2b-1 golden generator over Python's real server"
+
+# 2026-12-12: TM10b-2b-1 round 3 (lane F)
+[[own]]
+glob = "crates/flowtilla-server/tests/logs_tm10b2b_tee_filter.rs"
+owner = "TM10"
+why = "the srv tee filter: only flowtilla targets at INFO reach the log ring, global max level unchanged"

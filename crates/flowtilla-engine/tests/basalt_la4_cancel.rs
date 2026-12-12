@@ -222,7 +222,7 @@ async fn collect(stream: &mut GenStream) -> (String, usize, FinishReason) {
     let mut text = String::new();
     let mut deltas = 0;
     loop {
-        match bounded!(stream.next()) {
+        match next_event(stream).await {
             Some(GenEvent::Delta(delta)) => {
                 text.push_str(&delta.content);
                 if !delta.content.is_empty() {
@@ -249,7 +249,7 @@ async fn a_cancel_in_a_slot_stream_ends_on_its_bstops_bdone() {
     let mut other = engine.generate("Xok, do", 32).await;
     let mut text = String::new();
     for _ in 0..3 {
-        match bounded!(first.next()) {
+        match next_event(&mut first).await {
             Some(GenEvent::Delta(delta)) => text.push_str(&delta.content),
             event => panic!("expected one of the first three deltas, got {event:?}"),
         }
@@ -257,7 +257,7 @@ async fn a_cancel_in_a_slot_stream_ends_on_its_bstops_bdone() {
     first.cancel();
     let mut extra = 0;
     let reason = loop {
-        match bounded!(first.next()) {
+        match next_event(&mut first).await {
             Some(GenEvent::Delta(_)) => extra += 1,
             Some(GenEvent::Done { finish_reason, .. }) => break finish_reason,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
@@ -295,7 +295,7 @@ async fn a_drop_in_a_slot_stream_sends_bstop_and_frees_the_slot() {
     let other_task = tokio::spawn(async move { collect(&mut other).await });
     for _ in 0..2 {
         assert!(
-            matches!(bounded!(first.next()), Some(GenEvent::Delta(_))),
+            matches!(next_event(&mut first).await, Some(GenEvent::Delta(_))),
             "the stub streams one BT token per window"
         );
     }
@@ -317,4 +317,17 @@ async fn a_drop_in_a_slot_stream_sends_bstop_and_frees_the_slot() {
     assert_eq!(other_finish, FinishReason::Stop, "the untouched slot finished its run");
     assert_eq!(other_text.chars().count(), 200);
     engine.unload().await;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

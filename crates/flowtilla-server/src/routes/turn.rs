@@ -25,9 +25,11 @@ use flowtilla_engine::generate::{
     channel, Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt, Timings, Usage,
 };
 use flowtilla_engine::outcome::{EngineError, ENGINE_ERROR_KIND};
+use flowtilla_engine::shaping::CTX_SLACK;
 use flowtilla_router::api::{
     figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, summary_of, Generation, ModelId,
-    Outcome, ReplicaId, Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnId,
+    Outcome, ReplicaId, Reply, ReplyWaiter, RequestSummary, RouterError, RouterHandle, Times, TurnFigures, TurnId,
+    TurnStart,
 };
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
@@ -913,7 +915,78 @@ async fn start_generation(
     format: &dyn Format,
     arrived: Instant,
 ) -> Result<(Answer, TurnGuard), Refusal> {
+    // TG1b-2's live entry: Python's `max_tokens=max_new` (basalt @ 0db0a4faa
+    // `serve/service.py` 1855) is never null while a request runs, because
+    // `prepare` resolves an unset cap BEFORE the run - `max_new = ctx -
+    // CTX_SLACK` (`serve/service.py` 1499-1502; the raw paths do
+    // `max(0, ctx - CTX_SLACK)`, `serve/handler.py` 1418-1420 and 1512-1514).
+    // The Basalt render resolves `max_new == 0` the same way (`crates/
+    // flowtilla-engine/src/basalt/render.rs` 219-223), so the route answers what
+    // the engine's own context leaves, `n_ctx - CTX_SLACK` fitted in i64 as the
+    // shaper does; a room of 0 or below, or one that does not fit, is `None`
+    // rather than `Some(0)`, which would read as no room.
+    //
+    // The `Counted` arm of [`Events::next`] then settles the live figure exactly
+    // as Python's `PromptText.settle` does (`serve/prompt.py` 100-111, called at
+    // `serve/engine/process.py` 1432, shown by `serve/service.py` 1946-1965):
+    // the clip case - `clip = unset or fit_max_tokens` (`serve/service.py`
+    // 1502; `serve/handler.py` 1422, 1515) - fits the cap to the room the
+    // counted prompt leaves, and a cap the client set stands where the clip does
+    // not run, because Python refuses an over-long cap (its `overflow_error`)
+    // rather than lowering it. `fit_max_tokens` is a per-model server flag
+    // (`--fit-max-tokens`, `serve/server.py` 501 -> `serve/service.py` 210)
+    // Flowtilla cannot configure yet (a filed followup), so the facts carry
+    // Python's default, `false`.
+    //
+    // `rust_differs`: with no engine facts the route cannot know the context, so
+    // the cap is `null`; Python's fit (`serve/service.py` 1623-1627) always has
+    // the context to hand.
+    //
+    // `total = max(1, engine.batch)` (`serve/service.py` 1080).
+    let facts = (shared.cfg.engine_facts)(model);
+    // TG1b-2: the context window the clip case's room is fitted against, read
+    // before `total` takes the facts (`basalt @ 0db0a4faa serve/service.py`
+    // 1499-1502).
+    let n_ctx = facts.as_ref().filter(|facts| facts.n_ctx > 0).map(|facts| facts.n_ctx);
+    // TG1b-2: the model's `fit_max_tokens` - the clip case's other half
+    // (`clip = unset or fit_max_tokens`, `basalt @ 0db0a4faa serve/service.py`
+    // 1502) - read from the same facts before `total` takes them; `false` where
+    // no facts say (Python's default until Flowtilla can configure it).
+    let fit_max_tokens = facts.as_ref().is_some_and(|facts| facts.fit_max_tokens);
+    let max_tokens = if gen_request.max_new > 0 {
+        Some(gen_request.max_new)
+    } else {
+        let room = facts
+            .as_ref()
+            .filter(|facts| facts.n_ctx > 0)
+            .map(|facts| i64::try_from(facts.n_ctx).unwrap_or(i64::MAX) - CTX_SLACK);
+        room.and_then(|room| u32::try_from(room).ok()).filter(|cap| *cap > 0)
+    };
+    let total = facts.map_or(1, |facts| facts.batch.max(1));
+    // The served name, as the answer names itself ([`answer_meta`]): Python's
+    // `request_ctx.model = self.svc.model` (`serve/handler.py` 817).
+    let served: Arc<str> = Arc::from(
+        shared
+            .cfg
+            .models
+            .iter()
+            .find(|(known, _)| *known == model)
+            .map_or("", |(_, name)| name.as_str()),
+    );
+    // TG1b-2: the engine's slot rows name their owner by this tag; it never
+    // reaches an engine line or a log.
+    let mut gen_request = gen_request;
+    gen_request.tag = Some(turn.0);
     let mut guard = TurnGuard::new(&shared.handle, turn, replica, arrived, format.path());
+    // TG1b-2: the cap the `Counted` event settles the live figure from, whether
+    // the request left it unset (`max_new == 0`, the clip case - `basalt @
+    // 0db0a4faa serve/service.py` 1502, resolved by `prepare` at 1499-1502), the
+    // model's `fit_max_tokens` - the clip case's other half (1502), from the
+    // same facts, `false` where the facts say nothing - and the context window
+    // that clip case is fitted against (1499-1502).
+    guard.cap = max_tokens;
+    guard.clip = gen_request.max_new == 0 || fit_max_tokens;
+    guard.n_ctx = n_ctx;
     // A token-id prompt is counted by the client that sent it, so the engine
     // never reports a `Counted` for it ([`waits_for_count`]) - the route knows
     // the length itself. Python takes the same `ids` as given and stores their
@@ -925,7 +998,7 @@ async fn start_generation(
     };
     match start_generation_inner(shared, turn, replica, model, gen_request, format).await {
         Ok((answer, stream)) => {
-            guard.started(answer.generation, stream);
+            guard.started(answer.generation, stream, served, max_tokens, total);
             Ok((answer, guard))
         }
         // The guard goes out of scope here: its `Drop` sends the
@@ -1273,8 +1346,50 @@ impl Events<'_> {
             Events::Engine(guard) => {
                 let sub = guard.submitted.as_mut()?;
                 let event = sub.stream.next().await;
-                if matches!(event, Some(GenEvent::Delta(_))) {
+                if let Some(GenEvent::Delta(delta)) = &event {
+                    // TG1b-2: the figures a `/slots` read shows, in the order
+                    // [`TurnFigures`] names - the first token's stamp and the
+                    // engine's own prompt figures go in BEFORE `generated`
+                    // rises, and that rise is the `Release`, so a reader that
+                    // sees a token sees its stamp with it.
+                    if guard.first_token.is_none() {
+                        // Python's `st["first_token"]`, on the same first Delta
+                        // the arm below stamps (`basalt @ 0db0a4faa
+                        // serve/service.py` 2313). Never 0: 0 is what "no token
+                        // yet" reads as.
+                        let ns = UNIX_EPOCH
+                            .elapsed()
+                            .map_or(0, |since| u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+                            .max(1);
+                        guard.figures.first_token_unix_ns.store(ns, Ordering::Relaxed);
+                        // Python's `prompt_ms0` and `reused0`, `_note`
+                        // (`basalt @ 0db0a4faa serve/service.py` 1637-1645):
+                        // the engine's own prompt read time and the reused
+                        // prefix, on the first Delta that carries a token.
+                        if let Some(prompt_ms) = delta.prompt_ms {
+                            // `(ms * 10).round()`, taken through its decimal
+                            // text - the way past a float's cast and its lints
+                            // (`telemetry/monitor.rs`'s `float_slot`) - and
+                            // saturated below [`TurnFigures::UNKNOWN`]: a
+                            // figure the engine told is a figure, never the
+                            // "nobody told" one.
+                            let tenths = (prompt_ms * 10.0).round().max(0.0);
+                            let stored = tenths.to_string().parse::<u32>().unwrap_or(u32::MAX - 1);
+                            guard.figures.prompt_ms_tenths.store(stored, Ordering::Relaxed);
+                        }
+                        if let Some(reused) = delta.reused {
+                            guard.figures.reused.store(reused, Ordering::Relaxed);
+                        }
+                    }
                     guard.delivered = guard.delivered.saturating_add(1);
+                    // Python's `_note` appends `(time.time(), n)` for EVERY token (`basalt @
+                    // 0db0a4faa serve/service.py` 1647), the rate window `/slots` reads: the
+                    // stamp, then `generated` with `Release` (after the first token's stamp
+                    // above, as before).
+                    let now_ns = UNIX_EPOCH
+                        .elapsed()
+                        .map_or(0, |since| u64::try_from(since.as_nanos()).unwrap_or(u64::MAX));
+                    guard.figures.note_token(now_ns);
                 }
                 match &event {
                     Some(GenEvent::Delta(_)) if guard.first_token.is_none() => {
@@ -1296,6 +1411,48 @@ impl Events<'_> {
                     }
                     Some(GenEvent::Counted { prompt_tokens }) if guard.counted.is_none() => {
                         guard.counted = Some(*prompt_tokens);
+                        // TG1b-2: the engine counted the prompt, so the live
+                        // figures take its count. The count carries the prompt's
+                        // count and nothing else - the engine's cut of the answer
+                        // is not part of it - and the cap the request runs with is
+                        // settled from it here.
+                        guard.figures.prompt_tokens.store(*prompt_tokens, Ordering::Relaxed);
+                        // Python's `PromptText.settle` (basalt @ 0db0a4faa
+                        // `serve/prompt.py` 100-111), which the batched glue calls
+                        // at `serve/engine/process.py` 1432 (solo engines settle
+                        // the same way) and `serve/service.py` 1946-1965 then
+                        // shows: the cap settles once the engine counted the
+                        // prompt exactly. `clip = unset or fit_max_tokens`
+                        // (`serve/service.py` 1502; `serve/handler.py` 1422,
+                        // 1515), so only the clip case - an unset cap, or one the
+                        // model's `fit_max_tokens` flag clips (`serve/server.py`
+                        // 501 -> `serve/service.py` 210) - is fitted to the room
+                        // `room = ctx - CTX_SLACK - n`. A cap the client SET where
+                        // the clip does not run keeps standing: a cap above the
+                        // room is the engine's overflow refusal
+                        // (`overflow_error`), not a lowering. A room below 1 is
+                        // Python's `room_error`, which refuses that request: the
+                        // settle never runs on it, and the cap stands.
+                        //
+                        // Later passes never re-settle: Python sets `pt_settled`
+                        // once per request (`serve/service.py` 1900, 1946-1947),
+                        // and its `st` rewrite at 1973-1975 reads only the first
+                        // pass's `PromptText` - later passes run on a token list
+                        // (2258, `serve/prompt.py` 60-61).
+                        let mut cap = guard.cap;
+                        if guard.clip {
+                            if let Some(n_ctx) = guard.n_ctx {
+                                let room =
+                                    i64::try_from(n_ctx).unwrap_or(i64::MAX) - CTX_SLACK - i64::from(*prompt_tokens);
+                                if room >= 1 {
+                                    let room = u32::try_from(room).unwrap_or(u32::MAX);
+                                    cap = Some(cap.map_or(room, |current| current.min(room)));
+                                }
+                            }
+                        }
+                        if let Some(settled) = cap {
+                            guard.figures.max_tokens.store(settled, Ordering::Relaxed);
+                        }
                     }
                     Some(
                         GenEvent::Delta(_) | GenEvent::Error(_) | GenEvent::Counted { .. } | GenEvent::Done { .. },
@@ -1377,6 +1534,31 @@ pub(super) struct TurnGuard {
     /// Python's `n` (`basalt @ 0db0a4faa serve/service.py` 2285-2336): the
     /// Deltas the route read, counted as [`Events`] hands them out.
     delivered: u32,
+    /// The cap on new tokens as the route resolved it before the engine saw the
+    /// prompt: Python's `max_tokens=max_new` (`basalt @ 0db0a4faa
+    /// serve/service.py` 1855), `None` where the context leaves no room. The
+    /// `Counted` event settles the live figure from it (`serve/service.py`
+    /// 1946-1965), so the guard keeps the figure the start carried.
+    cap: Option<u32>,
+    /// Whether the clip case runs: the request's cap was UNSET (`max_new == 0`)
+    /// or the model's `fit_max_tokens` (`crate::facts::Facts::fit_max_tokens`,
+    /// Python's per-model `--fit-max-tokens`, `basalt @ 0db0a4faa
+    /// serve/server.py` 501 -> `serve/service.py` 210) asks it - `clip = unset
+    /// or fit_max_tokens` (`basalt @ 0db0a4faa serve/service.py` 1502) that
+    /// `prepare` resolves before the run (1499-1502). Once the engine counts the
+    /// prompt the room left after it fits the cap, on the unset one and on the
+    /// `fit_max_tokens` one alike: `true` clips a cap the client SET to the room
+    /// too. `fit_max_tokens` is `false`, Python's default, until Flowtilla can
+    /// configure it (a filed followup), so the route clips only an unset cap.
+    clip: bool,
+    /// The engine's context window when the facts know one (`> 0`), for that
+    /// clip case's room - Python's `ctx - CTX_SLACK`
+    /// (`basalt @ 0db0a4faa serve/service.py` 1499-1502); `None` where no facts
+    /// say, which is the `rust_differs` of a cap the route cannot fit.
+    n_ctx: Option<u64>,
+    /// The request's live figures, shared with the router's live entry so a
+    /// `/slots` read sees them (TG1b-2 run (ii)); updated as the events arrive.
+    figures: Arc<TurnFigures>,
 }
 
 impl TurnGuard {
@@ -1398,6 +1580,10 @@ impl TurnGuard {
             counted: None,
             prompt_len: None,
             delivered: 0,
+            cap: None,
+            clip: false,
+            n_ctx: None,
+            figures: Arc::default(),
         }
     }
 
@@ -1405,10 +1591,31 @@ impl TurnGuard {
     /// record's start stands - Python sets `busy` and `started` when the
     /// prompt goes to the engine (`basalt @ 0db0a4faa serve/service.py`
     /// 1852-1853, 2459-2460).
-    fn started(&mut self, generation: Generation, stream: GenStream) {
+    fn started(
+        &mut self,
+        generation: Generation,
+        stream: GenStream,
+        model: Arc<str>,
+        max_tokens: Option<u32>,
+        total: u32,
+    ) {
         self.submitted = Some(Submitted { generation, stream });
         self.started_unix_s = UNIX_EPOCH.elapsed().map_or(0.0, |since| since.as_secs_f64());
         self.started = Some(Instant::now());
+        // TG1b-2: the router's live slot table takes the same stamp,
+        // unrounded, so a `/slots` row's `started` equals the record's `time`
+        // exactly; the report channel never drops or waits.
+        let _ = self.handle.turn_started(
+            self.turn,
+            TurnStart {
+                started_unix_s: self.started_unix_s,
+                path: self.path,
+                model,
+                max_tokens,
+                total,
+                figures: Arc::clone(&self.figures),
+            },
+        );
     }
 
     /// Where this turn's events come from: the engine's stream under the lease,
@@ -1476,15 +1683,10 @@ impl TurnGuard {
     /// the finish word through [`history_finish`], the history row's word and
     /// not the API's - and Python's own word for the endings that never
     /// reached one (`basalt @ 0db0a4faa serve/service.py` 2097-2131, 2275-2280,
-    /// 2277, 2531). The slot the request landed on is the router's own
-    /// reading and never reaches the route: `None`.
-    ///
-    /// `rust_differs`: the row's `slot` stays `None`. Python's `_slot_of`
-    /// (`basalt @ 0db0a4faa serve/service.py` 1659-1667) is the server's
-    /// sticky slot assignment, and the `/slots` pairing over the history rows
-    /// (1137-1139) reads that figure; TG1b-2 fills the field from its
-    /// live-turn table (`store_ended_summary`), so until then the pairing
-    /// cannot happen.
+    /// 2277, 2531). The route passes `None` for the slot: it is the router's own
+    /// reading, and the router writes it from the turn's live entry when the
+    /// request ends (TG1b-2; Python's `_slot_of`, `basalt @ 0db0a4faa
+    /// serve/service.py` 1659-1667, 2326).
     fn record_summary(&self, no_end: NoEnd) -> RequestSummary {
         let finish = match &self.end {
             Some(end) => history_finish(end.finish_reason).to_string(),
@@ -5027,5 +5229,547 @@ mod tests {
         let summaries = wait_for_summaries(&shared.handle, model, wanted.len()).await;
         let stored: Vec<&str> = summaries.iter().map(|summary| summary.path.as_str()).collect();
         assert_eq!(stored, wanted, "each record carries its route's normalized path");
+    }
+
+    // --- TG1b-2 run (ii): the guard's live figures, as a `/slots` read sees them ----
+
+    use flowtilla_engine::generate::Producer;
+
+    /// The figures rig: the router's actor over no engine, a [`TurnGuard`] that
+    /// already holds a stream, and the [`Producer`] that feeds it. [`Events::next`]
+    /// then runs over hand-drawn events exactly as the collect loop runs it, and
+    /// the guard's [`TurnFigures`] - the same `Arc` the start handed the router -
+    /// is the test's to read.
+    fn figures_rig() -> (TurnGuard, Producer) {
+        use std::collections::BTreeMap;
+
+        use flowtilla_router::api::{Config, Hooks, Setup};
+
+        let mut setup = Setup::new(Config::default());
+        let (_model, replica, generation) = setup.resident("basalt", 0, 10_000);
+        let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+        let (stream, producer) = channel();
+        let mut guard = TurnGuard::new(&handle, TurnId(7), replica, Instant::now(), "/v1/chat/completions");
+        guard.submitted = Some(Submitted { generation, stream });
+        (guard, producer)
+    }
+
+    /// One event off the guard's stream, read the way the collect loop reads it.
+    async fn one_event(guard: &mut TurnGuard) -> Option<GenEvent> {
+        let mut events = guard.events();
+        events.next().await
+    }
+
+    /// R1: the first Delta stamps the live figures - Python's `n` counts it, and
+    /// the first token's unix stamp, the engine's prompt read time in tenths of a
+    /// ms and its reused prefix all go in with it (`basalt @ 0db0a4faa
+    /// serve/service.py` 1637-1645, 2313).
+    ///
+    /// The property: `generated` is 1, `first_token_unix_ns` is not 0, `prompt_ms`
+    /// 12.34 is stored as 123 tenths and `reused` 5 as 5.
+    #[tokio::test]
+    async fn r1_the_first_delta_stamps_the_live_figures() {
+        let (mut guard, producer) = figures_rig();
+        producer
+            .delta(&Delta {
+                prompt_ms: Some(12.34),
+                reused: Some(5),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        assert!(
+            matches!(one_event(&mut guard).await, Some(GenEvent::Delta(_))),
+            "R1: the route reads the Delta it stamped"
+        );
+        assert_eq!(
+            guard.figures.generated.load(Ordering::Relaxed),
+            1,
+            "R1: Python's `n` counts the first Delta"
+        );
+        assert_ne!(
+            guard.figures.first_token_unix_ns.load(Ordering::Relaxed),
+            0,
+            "R1: the first token's stamp is never the `no token yet` 0"
+        );
+        assert_eq!(
+            guard.figures.prompt_ms_tenths.load(Ordering::Relaxed),
+            123,
+            "R1: 12.34 ms is 123 tenths of a ms"
+        );
+        assert_eq!(
+            guard.figures.reused.load(Ordering::Relaxed),
+            5,
+            "R1: the engine's reused prefix is kept as it told it"
+        );
+    }
+
+    /// R2: a later Delta raises the count only - Python's `_note` stamps
+    /// `first_token`, `prompt_ms0` and `reused0` on the FIRST token-carrying
+    /// Delta alone (`basalt @ 0db0a4faa serve/service.py` 1637-1645), while `n`
+    /// counts every one (2224-2226).
+    ///
+    /// The property: `generated` is 2 and the stamp, the tenths and the reused
+    /// count are what the first Delta left.
+    #[tokio::test]
+    async fn r2_a_later_delta_raises_the_count_only() {
+        let (mut guard, producer) = figures_rig();
+        producer
+            .delta(&Delta {
+                prompt_ms: Some(12.34),
+                reused: Some(5),
+                ..Delta::default()
+            })
+            .expect("the engine's first step reaches the stream");
+        one_event(&mut guard).await;
+        let stamp = guard.figures.first_token_unix_ns.load(Ordering::Relaxed);
+        producer
+            .delta(&Delta {
+                content: "b".to_string(),
+                ..Delta::default()
+            })
+            .expect("the engine's second step reaches the stream");
+        assert!(
+            matches!(one_event(&mut guard).await, Some(GenEvent::Delta(_))),
+            "R2: the route reads the second Delta"
+        );
+        assert_eq!(
+            guard.figures.generated.load(Ordering::Relaxed),
+            2,
+            "R2: `n` counts the second Delta too"
+        );
+        assert_eq!(
+            guard.figures.first_token_unix_ns.load(Ordering::Relaxed),
+            stamp,
+            "R2: the first token's stamp stands"
+        );
+        assert_eq!(
+            guard.figures.prompt_ms_tenths.load(Ordering::Relaxed),
+            123,
+            "R2: a Delta with no prompt read leaves the figure"
+        );
+        assert_eq!(
+            guard.figures.reused.load(Ordering::Relaxed),
+            5,
+            "R2: a Delta with no reused count leaves the figure"
+        );
+    }
+
+    /// R3: the client set the cap and the model does not clip - `fit_max_tokens`
+    /// false, Python's default (`clip = unset or fit_max_tokens`, `basalt @
+    /// 0db0a4faa serve/service.py` 1502) - so the cap stands whatever the room
+    /// is: Python's non-clip rule, where a cap above the room is the engine's
+    /// overflow refusal (`overflow_error`), not a lowering.
+    ///
+    /// The property: `max_tokens` stays the 200 the request runs with, where the
+    /// room `4096 - CTX_SLACK - 3990` is 98.
+    #[tokio::test]
+    async fn r3_a_set_cap_without_clip_is_not_lowered() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(200);
+        guard.clip = false;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted(3990), "R3: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            200,
+            "R3: a set cap without the clip stays 200 over the room of 98"
+        );
+    }
+
+    /// R4: the request left its cap unset - the clip case, `clip = unset or
+    /// fit_max_tokens` (`basalt @ 0db0a4faa serve/service.py` 1502) - so once the
+    /// engine counts the prompt the cap is fitted to the room the context leaves
+    /// after it: `n_ctx - CTX_SLACK - prompt_tokens` (1499-1502).
+    ///
+    /// The property: with `n_ctx` 4096 and 1000 prompt tokens, `max_tokens`
+    /// settles at 4096 - 8 - 1000 = 3088.
+    #[tokio::test]
+    async fn r4_an_unset_cap_is_fitted_to_the_room_the_context_leaves() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(4096 - 8);
+        guard.clip = true;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted(1000), "R4: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.prompt_tokens.load(Ordering::Relaxed),
+            1000,
+            "R4: the engine's count of the prompt"
+        );
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            3088,
+            "R4: 4096 - CTX_SLACK - 1000 is the room the answer has"
+        );
+    }
+
+    /// R5: the client set the cap and the model does not clip, and the count
+    /// carries the prompt's count and nothing else - so nothing lowers the cap,
+    /// even though the counted prompt leaves a room BELOW it: Python's non-clip
+    /// rule, `clip = unset or fit_max_tokens` (`basalt @ 0db0a4faa
+    /// serve/service.py` 1502) with `fit_max_tokens` false (its default), where
+    /// a cap above the room is the engine's overflow refusal, not a lowering.
+    ///
+    /// The property: `max_tokens` stays the 77 the request runs with, where the
+    /// room `4096 - CTX_SLACK - 4050` is 38.
+    #[tokio::test]
+    async fn r5_a_set_cap_with_no_engine_cut_stays_what_it_was() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(77);
+        guard.clip = false;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted(4050), "R5: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            77,
+            "R5: a count and no unset cap leave the cap of 77 over the room of 38"
+        );
+    }
+
+    /// R6: a request that never reached a `Counted` - a token-id prompt the client
+    /// counted, or an engine that cannot tell - leaves the two figures nobody told
+    /// ([`TurnFigures::UNKNOWN`]), not zeros that would read as a real count.
+    ///
+    /// The property: `prompt_tokens` and `max_tokens` are both [`TurnFigures::UNKNOWN`].
+    #[tokio::test]
+    async fn r6_no_counted_leaves_the_prompt_figures_unknown() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(77);
+        guard.clip = false;
+        guard.n_ctx = Some(4096);
+        producer
+            .delta(&Delta {
+                content: "a".to_string(),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.prompt_tokens.load(Ordering::Relaxed),
+            TurnFigures::UNKNOWN,
+            "R6: no Counted, so no prompt count"
+        );
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            TurnFigures::UNKNOWN,
+            "R6: no Counted, so no settled cap"
+        );
+    }
+
+    /// R7: the model's facts ask `fit_max_tokens` (`--fit-max-tokens`,
+    /// `basalt @ 0db0a4faa serve/server.py` 501 -> `serve/service.py` 210), so
+    /// the clip case runs on a cap the client SET too
+    /// (`clip = unset or fit_max_tokens`, `serve/service.py` 1502): the cap
+    /// clips to the room `PromptText.settle` leaves (`serve/prompt.py` 100-111).
+    ///
+    /// The property: `max_tokens` settles at the room `4096 - CTX_SLACK - 3990`
+    /// = 98, under the 200 the request ran with.
+    #[tokio::test]
+    async fn r7_fit_max_tokens_clips_a_set_cap_to_the_room() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(200);
+        guard.clip = true;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted(3990), "R7: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            98,
+            "R7: 4096 - CTX_SLACK - 3990 is the room the clip fits the 200 to"
+        );
+    }
+
+    /// R8: the clip case where the counted prompt leaves a room below 1 -
+    /// Python's `room_error` (`serve/prompt.py` 100-111), which refuses that
+    /// request: the settle never runs on it, so nothing is lowered and the
+    /// start's cap stands.
+    ///
+    /// The property: with `n_ctx` 4096 and 4090 prompt tokens the room is -2,
+    /// and `max_tokens` stays the 4088 the start resolved (`n_ctx - CTX_SLACK`,
+    /// `serve/service.py` 1499-1502).
+    #[tokio::test]
+    async fn r8_a_room_below_one_leaves_the_cap() {
+        let (mut guard, producer) = figures_rig();
+        guard.cap = Some(4096 - 8);
+        guard.clip = true;
+        guard.n_ctx = Some(4096);
+        assert!(producer.counted(4090), "R8: the engine's Counted goes out");
+        one_event(&mut guard).await;
+        assert_eq!(
+            guard.figures.max_tokens.load(Ordering::Relaxed),
+            4096 - 8,
+            "R8: a room of -2 refuses the request in Python: the start's cap stands"
+        );
+    }
+
+    // --- TG1b-2 run (ii-c): the integrator's checks, C-1..C-3 -------------------
+
+    /// [`wait_for_first_event`] under a bound of its own: a wait that never
+    /// ends fails the test instead of hanging it.
+    async fn bounded_wait(
+        events: &mut Events<'_>,
+        frames: &Frames,
+        bound: Duration,
+        held: &mut Vec<GenEvent>,
+    ) -> Waited {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_for_first_event(events, frames, bound, held),
+        )
+        .await
+        .expect("the primed wait never ended")
+    }
+
+    /// C-1: the driver's primed wait ends at the engine's count - the headers
+    /// can go out without waiting for a Delta or the bound - and it never
+    /// hangs: a request whose engine never counts ends its wait at the bound,
+    /// and a token that arrives before the count ends it at the first event
+    /// (`basalt @ 0db0a4faa serve/prompt.py` 136-162; the count lands before
+    /// the first token, so nothing observable waits past it).
+    #[tokio::test]
+    async fn c1_the_primed_wait_ends_at_the_count_and_never_hangs() {
+        // The count: the wait ends at it, holding nothing, far inside the bound.
+        let (mut guard, producer) = figures_rig();
+        assert!(producer.counted(300), "C-1: the engine's Counted goes out");
+        let (tx, _staying) = mpsc::channel::<Bytes>(1);
+        let frames = Frames {
+            tx,
+            read: Arc::new(Reading::new()),
+        };
+        let mut events = guard.events();
+        let mut held: Vec<GenEvent> = Vec::new();
+        let began = Instant::now();
+        let waited = bounded_wait(&mut events, &frames, Duration::from_secs(30), &mut held).await;
+        assert!(matches!(waited, Waited::Bound), "C-1: the count ends the wait");
+        assert!(
+            held.is_empty(),
+            "C-1: the count makes no frame and hands nothing to the pump: {held:?}"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "C-1: the wait ended at the count, not at the 30 s bound: {:?}",
+            began.elapsed()
+        );
+        // No event at all: the wait stands to its bound and ends there - no
+        // hang, and the bound is the only thing that ends it.
+        let (mut guard, _producer) = figures_rig();
+        let (tx, _staying) = mpsc::channel::<Bytes>(1);
+        let frames = Frames {
+            tx,
+            read: Arc::new(Reading::new()),
+        };
+        let mut events = guard.events();
+        let mut held: Vec<GenEvent> = Vec::new();
+        let bound = Duration::from_millis(300);
+        let began = Instant::now();
+        let waited = bounded_wait(&mut events, &frames, bound, &mut held).await;
+        assert!(matches!(waited, Waited::Bound), "C-1: the bound ends the wait");
+        assert!(held.is_empty(), "C-1: no event was held: {held:?}");
+        assert!(
+            began.elapsed() >= bound / 2,
+            "C-1: the wait stood to its bound, it did not end early: {:?}",
+            began.elapsed()
+        );
+        // A token before the count: the wait ends at the first event and holds
+        // it for the pump.
+        let (mut guard, producer) = figures_rig();
+        producer
+            .delta(&Delta {
+                content: "a".to_string(),
+                ..Delta::default()
+            })
+            .expect("C-1: the engine's step reaches the stream");
+        let (tx, _staying) = mpsc::channel::<Bytes>(1);
+        let frames = Frames {
+            tx,
+            read: Arc::new(Reading::new()),
+        };
+        let mut events = guard.events();
+        let mut held: Vec<GenEvent> = Vec::new();
+        let began = Instant::now();
+        let waited = bounded_wait(&mut events, &frames, Duration::from_secs(30), &mut held).await;
+        assert!(matches!(waited, Waited::Bound), "C-1: the first event ends the wait");
+        assert_eq!(held.len(), 1, "C-1: the token is held for the pump: {held:?}");
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "C-1: the wait ended at the token, not at the bound: {:?}",
+            began.elapsed()
+        );
+    }
+
+    /// The leak tests' writer: the frames of what it is asked to write, worded
+    /// from the fields a chat answer carries - the Delta's content and
+    /// reasoning, the finish's word and the counts. The Delta's prompt figures
+    /// and the engine's count are internal (`Delta`'s own words, TG1b-2): they
+    /// never reach an answer, and a frame they add - or a content they change -
+    /// shows in these bytes.
+    #[derive(Default)]
+    struct LeakAnswer {
+        /// The answer's content, joined.
+        content: String,
+        /// The finish frame, once the writer was asked for one.
+        finished: Option<String>,
+    }
+
+    impl AnswerWriter for LeakAnswer {
+        fn opening(&mut self) -> Vec<String> {
+            vec!["opening".to_string()]
+        }
+
+        fn delta(&mut self, delta: &Delta) -> Vec<String> {
+            self.content.push_str(&delta.content);
+            vec![format!("delta:{}:{}", delta.content, delta.reasoning)]
+        }
+
+        fn finish(&mut self, end: &End) -> Vec<String> {
+            let frame = format!("finish:{}:{}", end.finish_reason.as_str(), end.usage.prompt_tokens);
+            self.finished = Some(frame.clone());
+            vec![frame]
+        }
+
+        fn failed(&mut self, _error: &Error) -> Vec<String> {
+            vec!["failed".to_string()]
+        }
+
+        fn idle(&mut self) -> String {
+            String::new()
+        }
+
+        fn idle_every(&self) -> Duration {
+            Duration::from_secs(3600)
+        }
+
+        fn collected(&mut self) -> String {
+            match &self.finished {
+                Some(finished) => format!("{}:{}", self.content, finished),
+                None => self.content.clone(),
+            }
+        }
+    }
+
+    /// One answer's bytes, streamed and collected: the engine's events - the
+    /// script's - through the pump's frames and through the collect reader's
+    /// body, each on its own rig.
+    async fn answer_bytes(script: fn(&Producer)) -> (Vec<String>, String) {
+        // Streamed: the pump's frames, read back off the channel.
+        let (mut guard, producer) = figures_rig();
+        script(&producer);
+        let (tx, mut rx) = mpsc::channel::<Bytes>(FRAME_CHANNEL);
+        let frames = Frames {
+            tx,
+            read: Arc::new(Reading::new()),
+        };
+        let mut writer = LeakAnswer::default();
+        let mut events = guard.events();
+        let end = pump(&mut writer, &mut events, &frames, Vec::new()).await;
+        assert!(end.is_none(), "the reply ran to its Done");
+        let mut streamed = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            streamed.push(String::from_utf8_lossy(&frame).into_owned());
+        }
+        // Collected: a second rig, the same events through the collect reader.
+        let (mut guard, producer) = figures_rig();
+        script(&producer);
+        let mut writer = LeakAnswer::default();
+        let mut events = guard.events();
+        let read = read_answer(&mut writer, &mut events).await;
+        assert!(matches!(read, Read::Done(_)), "the collect read the Done");
+        (streamed, writer.collected())
+    }
+
+    /// C-2's first Delta carrying the engine's prompt figures
+    /// (`basalt @ 0db0a4faa serve/service.py` 1637-1645 keeps them on the
+    /// request's `st`, never on the answer).
+    fn with_figures(producer: &Producer) {
+        producer
+            .delta(&Delta {
+                content: "hi".to_string(),
+                prompt_ms: Some(12.34),
+                reused: Some(5),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        producer.done(FinishReason::Stop, Usage::default(), Timings::default());
+    }
+
+    /// C-2's first Delta carrying nothing.
+    fn without_figures(producer: &Producer) {
+        producer
+            .delta(&Delta {
+                content: "hi".to_string(),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        producer.done(FinishReason::Stop, Usage::default(), Timings::default());
+    }
+
+    /// C-2: no leak - a chat answer, streamed and collected alike, is
+    /// byte-identical whether the first Delta carries `prompt_ms`/`reused` or
+    /// not: the figures are the engine's internal ones, and the answer's bytes
+    /// are the writer's off the content, the reasoning and the `Done`.
+    #[tokio::test]
+    async fn c2_the_first_delta_s_prompt_figures_never_reach_the_answer() {
+        let (with, collected_with) = answer_bytes(with_figures).await;
+        let (without, collected_without) = answer_bytes(without_figures).await;
+        assert_eq!(
+            with, without,
+            "C-2: the streamed answer is byte-identical: {with:?} vs {without:?}"
+        );
+        assert_eq!(
+            collected_with, collected_without,
+            "C-2: the collected answer is byte-identical: {collected_with:?} vs {collected_without:?}"
+        );
+    }
+
+    /// C-3's answer body, which both of its variants share: one delta, then
+    /// the `Done` carrying the same 300.
+    fn c3_answer(producer: &Producer) {
+        producer
+            .delta(&Delta {
+                content: "hi".to_string(),
+                ..Delta::default()
+            })
+            .expect("the engine's step reaches the stream");
+        producer.done(
+            FinishReason::Stop,
+            Usage {
+                prompt_tokens: 300,
+                ..Usage::default()
+            },
+            Timings::default(),
+        );
+    }
+
+    /// C-3's answer with a leading `Counted { prompt_tokens: 300 }`.
+    fn with_count(producer: &Producer) {
+        assert!(producer.counted(300), "the engine's Counted goes out");
+        c3_answer(producer);
+    }
+
+    /// C-3's answer without the leading count - the same `Done`, carrying the
+    /// same 300.
+    fn without_count(producer: &Producer) {
+        c3_answer(producer);
+    }
+
+    /// C-3: the same answer is byte-identical with and without a leading
+    /// `Counted { prompt_tokens: 300 }` when the `Done`'s usage carries the
+    /// same 300: the count writes no frame and no collected word
+    /// (`basalt @ 0db0a4faa serve/prompt.py` 136-162 reads it inside `primed`;
+    /// the pump's and the collect reader's own Counted arms hold it).
+    #[tokio::test]
+    async fn c3_a_leading_count_never_reaches_the_answer() {
+        let (with, collected_with) = answer_bytes(with_count).await;
+        let (without, collected_without) = answer_bytes(without_count).await;
+        assert_eq!(
+            with, without,
+            "C-3: the streamed answer is byte-identical: {with:?} vs {without:?}"
+        );
+        assert_eq!(
+            collected_with, collected_without,
+            "C-3: the collected answer is byte-identical: {collected_with:?} vs {collected_without:?}"
+        );
     }
 }

@@ -715,7 +715,7 @@ async fn settled_metrics(served: &Served) -> Metrics {
 async fn basalt_tm9_ending_cancel_mid_decode_adds_its_figures() {
     let served = Bounded::start("ending_cancel", "nodone_engine.sh", Vec::new(), short_stall()).await;
     let mut stream = served.generate(vec![97, 98, 99], 5).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "the engine decoded a token before the cancel"
@@ -752,7 +752,7 @@ async fn basalt_tm9_ending_cancel_mid_decode_adds_its_figures() {
 async fn basalt_tm9_ending_disconnect_adds_its_figures() {
     let served = Bounded::start("ending_disconnect", "nodone_engine.sh", Vec::new(), short_stall()).await;
     let mut stream = served.generate(vec![97, 98, 99], 5).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "the engine decoded a token before the consumer left"
@@ -780,7 +780,7 @@ async fn basalt_tm9_ending_engine_error_adds_its_figures() {
     let served = Served::fake("ending_error", stub_bin("err_engine.sh"), Vec::new(), plain_sinks());
     let _guard = served.start(1).await;
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let event = bounded!(stream.next());
+    let event = bounded!(first_event(&mut stream));
     assert!(
         matches!(event, Some(GenEvent::Error(_))),
         "the ERR line ends the request as an error: {event:?}"
@@ -810,7 +810,7 @@ async fn basalt_tm9_ending_engine_death_adds_its_figures() {
     let served = Served::fake("ending_death", stub_bin("death_engine.sh"), Vec::new(), plain_sinks());
     let _guard = served.start(1).await;
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "the engine delivered its one token before dying"
@@ -846,7 +846,7 @@ async fn basalt_tm9_ending_engine_death_adds_its_figures() {
 async fn basalt_tm9_ending_stall_adds_its_figures() {
     let served = Bounded::start("ending_stall", "silence_engine.sh", Vec::new(), short_stall()).await;
     let mut stream = served.generate(vec![97, 98, 99], 5).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "the engine decoded a token, then went silent"
@@ -1057,7 +1057,7 @@ async fn basalt_tm9_counting_follows_requests_not_cores() {
     let _guard = served.start(1).await;
     let mut a = served.generate(vec![97, 98, 99], 2, 1).await;
     let mut b = served.generate(vec![113], 300, 1).await;
-    let first_b = bounded!(b.next());
+    let first_b = bounded!(first_event(&mut b));
     assert!(matches!(first_b, Some(GenEvent::Delta(_))), "B is decoding beside A");
     let metrics = wait_processing(&served, 2).await;
     assert_eq!(
@@ -1097,7 +1097,7 @@ async fn basalt_tm9_count_is_one_during_a_decode() {
     let served = Served::fake("decode_count", stub_bin("decode_engine.sh"), Vec::new(), plain_sinks());
     let _guard = served.start(1).await;
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(matches!(first, Some(GenEvent::Delta(_))), "the engine is decoding");
     let metrics = wait_processing(&served, 1).await;
     assert_eq!(metrics.requests_processing, 1, "one request is live during its decode");
@@ -1126,7 +1126,7 @@ async fn basalt_tm9_count_leaves_out_the_request_waiting_for_admission() {
     let _guard = served.start(1).await;
     // A: the continuous run in the ONE slot.
     let mut a = served.generate(vec![97, 98, 99], 150, 1).await;
-    let first_a = bounded!(a.next());
+    let first_a = bounded!(first_event(&mut a));
     assert!(
         matches!(first_a, Some(GenEvent::Delta(_))),
         "A is decoding in the slot: {first_a:?}"
@@ -1162,7 +1162,7 @@ async fn basalt_tm9_count_leaves_out_the_request_waiting_for_admission() {
         metrics.requests_processing, 1,
         "B took the slot: the count is B decoding alone"
     );
-    let first_b = bounded!(b.next());
+    let first_b = bounded!(first_event(&mut b));
     assert!(
         matches!(first_b, Some(GenEvent::Delta(_))),
         "B is decoding in the slot now: {first_b:?}"
@@ -1483,7 +1483,7 @@ async fn basalt_tm9_info_after_ready_shows_up() {
     let mut info = bounded!(served.backend.engine_info()).unwrap_or_else(|err| panic!("the start-up words: {err:?}"));
     assert!(info.get("late").is_none(), "the word is not a start-up one: {info:?}");
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(matches!(first, Some(GenEvent::Delta(_))), "the engine is decoding");
     // The word rides the side task's queue: polled to its ARRIVAL - the bound
     // only ever fails the test, a timeout never makes the read succeed.
@@ -1562,7 +1562,7 @@ async fn basalt_tm9_late_ending_after_respawn_adds_nothing() {
     let _guard1 = KillGuard::new(main_pid);
 
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(matches!(first, Some(GenEvent::Delta(_))), "the request is mid-decode");
     let metrics = wait_processing(&served, 1).await;
     assert_eq!(metrics.requests_processing, 1, "the request runs");
@@ -1726,7 +1726,7 @@ async fn basalt_tm9_queued_request_of_a_dead_engine_adds_no_figures() {
     let _guard = served.start(1).await;
     // A: the request in flight - one token, then the engine dies 0.6 s later.
     let mut a = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(a.next());
+    let first = bounded!(first_event(&mut a));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "A decoded its token: {first:?}"
@@ -1813,4 +1813,14 @@ async fn basalt_tm9_hits_are_capped_at_the_prompt_seen() {
     );
     assert_eq!(metrics.requests_processing, 0, "the request is no longer running");
     served.unload().await;
+}
+
+/// A Basalt stream's first event after the request's own `Counted`: TG1b-2's adapter counts a
+/// prompt before its first Delta (`basalt @ 0db0a4faa serve/service.py` 1630, `tokens_known`), and
+/// these tests are about what comes after it.
+async fn first_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    match stream.next().await {
+        Some(GenEvent::Counted { .. }) => stream.next().await,
+        other => other,
+    }
 }

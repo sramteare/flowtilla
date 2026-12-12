@@ -10,7 +10,7 @@ use super::*;
 #[test]
 fn spec_of_plain_text_request_is_pinned() {
     let req = GenRequest::text("hi".to_string(), 16);
-    let Ok(spec) = spec_of(&req) else {
+    let Ok(spec) = spec_of(&req, None) else {
         panic!("a text request is supported");
     };
     assert_eq!(
@@ -42,7 +42,7 @@ fn spec_of_sampling_bias_grammar_is_pinned() {
     req.sampling.top_k = Some(40);
     req.sampling.logit_bias = vec![(5, -1.0)];
     req.grammar = Some(r#"{"type":"object"}"#.to_string());
-    let Ok(spec) = spec_of(&req) else {
+    let Ok(spec) = spec_of(&req, None) else {
         panic!("an ids request is supported");
     };
     assert_eq!(spec.prompt, SessionPrompt::Ids(vec![7, 8]));
@@ -62,7 +62,7 @@ fn spec_of_sampling_bias_grammar_is_pinned() {
 fn spec_of_session_key_and_pin_are_pinned() {
     let mut req = GenRequest::text("go".to_string(), 8);
     req.session = Some("conv-1".to_string());
-    let Ok(spec) = spec_of(&req) else {
+    let Ok(spec) = spec_of(&req, None) else {
         panic!("a text request is supported");
     };
     assert_eq!(spec.max_new, 8);
@@ -83,7 +83,7 @@ fn pass_spec_of_continuation_sends_ids_and_reply() {
         reply_at: Some(11),
         grammar_at: None,
     };
-    let Ok(spec) = pass_spec_of(&req, &pass) else {
+    let Ok(spec) = pass_spec_of(&req, &pass, None) else {
         panic!("a text request with an ids continuation is supported");
     };
     assert_eq!(spec.prompt, SessionPrompt::Ids(vec![1, 2, 3]));
@@ -104,7 +104,7 @@ fn pass_spec_of_ban_replaces_the_requests_bias_value() {
         reply_at: None,
         grammar_at: None,
     };
-    let Ok(spec) = pass_spec_of(&req, &pass) else {
+    let Ok(spec) = pass_spec_of(&req, &pass, None) else {
         panic!("an ids request is supported");
     };
     assert_eq!(spec.keys, " logit_bias=5:-100,9:-100");
@@ -124,7 +124,7 @@ fn pass_spec_of_grammar_at_without_a_grammar_sends_nothing() {
         reply_at: None,
         grammar_at: Some(4),
     };
-    let Ok(spec) = pass_spec_of(&req, &pass) else {
+    let Ok(spec) = pass_spec_of(&req, &pass, None) else {
         panic!("a text request is supported");
     };
     assert_eq!(spec.keys, "");
@@ -143,7 +143,7 @@ fn pass_spec_of_grammar_at_with_a_grammar_sends_gprompt() {
         reply_at: None,
         grammar_at: Some(4),
     };
-    let Ok(spec) = pass_spec_of(&req, &pass) else {
+    let Ok(spec) = pass_spec_of(&req, &pass, None) else {
         panic!("a text request is supported");
     };
     assert_eq!(spec.keys, " grammar={\"type\":\"object\"} gprompt=4");
@@ -163,7 +163,7 @@ fn grammar_pass(prompt: Option<Vec<u32>>, grammar_at: Option<u32>, grammar: bool
         reply_at: None,
         grammar_at,
     };
-    let Ok(spec) = pass_spec_of(&req, &pass) else {
+    let Ok(spec) = pass_spec_of(&req, &pass, None) else {
         panic!("an ids request is supported");
     };
     spec.keys

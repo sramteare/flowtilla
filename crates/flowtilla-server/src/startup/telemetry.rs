@@ -4,6 +4,8 @@ use tracing_subscriber::layer::{Layer as _, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
+use crate::telemetry::logs::TracingLogLayer;
+
 #[cfg(feature = "otel")]
 use tracing_subscriber::filter::{LevelFilter, Targets};
 
@@ -133,6 +135,23 @@ impl Drop for Telemetry {
 /// - the exporter half fails to build (`otlp_provider`'s text);
 /// - a subscriber is already installed: `"telemetry is already set up"`.
 pub fn init_telemetry(var: impl Fn(&str) -> Option<String>) -> Result<Telemetry, String> {
+    init_telemetry_with(var, None)
+}
+
+/// [`init_telemetry`] plus the log ring's "srv" tee (`serve/server.py` 609-611:
+/// the server's own output goes to the ring as well as the console). The tee
+/// carries its OWN filter - the logs module's `srv_targets`, flowtilla targets
+/// at `INFO` and up - independent of `RUST_LOG`: it neither follows the
+/// console's filter nor raises the registry's global max level.
+///
+/// # Errors
+///
+/// As [`init_telemetry`]: the same three refusals, the tee changing none of
+/// them.
+pub fn init_telemetry_with(
+    var: impl Fn(&str) -> Option<String>,
+    srv_tee: Option<TracingLogLayer>,
+) -> Result<Telemetry, String> {
     let filter = EnvFilter::try_new(var("RUST_LOG").unwrap_or_else(|| "info".to_owned()))
         .map_err(|err| format!("RUST_LOG: {err}"))?;
 
@@ -153,7 +172,8 @@ pub fn init_telemetry(var: impl Fn(&str) -> Option<String>) -> Result<Telemetry,
                 .with_writer(std::io::stderr)
                 .with_filter(filter),
         )
-        .with(otel_layer);
+        .with(otel_layer)
+        .with(srv_tee.map(|layer| layer.with_filter(crate::telemetry::logs::srv_targets())));
     subscriber
         .try_init()
         .map_err(|_| "telemetry is already set up".to_owned())?;

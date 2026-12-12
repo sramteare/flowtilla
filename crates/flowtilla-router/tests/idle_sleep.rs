@@ -604,6 +604,7 @@ fn nothing_sleeps_while_a_turn_runs_or_is_queued_or_a_control_holds() {
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     d.core_mut().queue.push_back(hold_turn);

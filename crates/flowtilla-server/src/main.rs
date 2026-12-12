@@ -46,9 +46,11 @@ use flowtilla_router::api::{
     Setup, StartupView, Views,
 };
 use flowtilla_server::basalt_kit::{qwen4_shape_model, KitSettings};
-use flowtilla_server::routes::{self, ServerConfig};
+use flowtilla_server::routes::{self, monitor::MonitorHub, ServerConfig};
 use flowtilla_server::startup;
 use flowtilla_server::telemetry;
+use flowtilla_server::telemetry::logs::{self, LogRing, RingTask, TracingLogLayer};
+use flowtilla_server::telemetry::monitor::{MonitorConfig, MonitorRing};
 use sha2::{Digest, Sha256};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
@@ -67,6 +69,19 @@ const DRAIN_GRACE: Duration = Duration::from_secs(10);
 /// @ basalt 0db0a4faa`), a detached thread that ends the process with the
 /// decided code in case a runtime task still holds the process.
 const EXIT_BACKSTOP: Duration = Duration::from_secs(10);
+
+/// The engine-tree exit sweep's bound at `Done`: the sweep ends the orphans an
+/// engine's end left reparented to this server, pass after pass until a whole
+/// scan finds the tree clear. The bound is a safety cap - a wedged orphan is
+/// remembered for a later pass, not waited on forever - and stands well under
+/// the exit backstop.
+const EXIT_SWEEP_BOUND: Duration = Duration::from_secs(5);
+
+/// The engine-tree periodic sweep's beat: while the server serves, a gone
+/// engine's orphan - a worker that outlived its engine's end sweep and
+/// reparented to this server - is ended here, one slow tick at a time. The
+/// exit sweep at `Done` is the last word; this is the backstop between.
+const REAPER_TICK: Duration = Duration::from_secs(2);
 
 /// The two seconds a failed eager first load lets the server serve before
 /// the stop begins, so the requests already waiting on the load receive the
@@ -115,14 +130,28 @@ const TELEMETRY_CAP: usize = 1024;
 /// [`startup::Telemetry`] it returns must stay alive until the end so its drop
 /// flushes the batch exporter.
 fn main() -> ExitCode {
+    // The log ring (`serve/server.py` 608-611): made before the subscriber so
+    // the "srv" tee feeds it from the first line; its task starts in `run`.
+    let (log_ring, ring_task) = LogRing::new();
     // a. telemetry first (plan §12 item 3, docs/design.md line 9).
-    let _telemetry = match startup::init_telemetry(|key| std::env::var(key).ok()) {
+    let _telemetry = match startup::init_telemetry_with(
+        |key| std::env::var(key).ok(),
+        Some(TracingLogLayer::new(log_ring.sink())),
+    ) {
         Ok(telemetry) => telemetry,
         Err(err) => {
             eprintln!("flowtilla: {err}");
             return ExitCode::from(REFUSED);
         }
     };
+    // a2. the engine-tree orphan reaper's subreaper mark, before any engine
+    // is spawned (`flowtilla_engine::process::reaper`; spec, not port).
+    if let Err(err) = flowtilla_engine::process::reaper::adopt_orphans() {
+        tracing::warn!("cannot become the child subreaper ({err}): an orphaned engine-tree process would go to init");
+    }
+    // a3. the engine-tree periodic sweep, started with the mark and before
+    // any engine is spawned: it ends only ended engines' orphans.
+    spawn_reaper_tick();
     // b. the command line (`serve/config.py`'s parse; a refusal is its text).
     let words: Vec<String> = std::env::args().skip(1).collect();
     let cli = match parse_server_cli(&words) {
@@ -150,7 +179,7 @@ fn main() -> ExitCode {
             return ExitCode::from(REFUSED);
         }
     };
-    let code = runtime.block_on(run(&cli, Path::new(&config_path)));
+    let code = runtime.block_on(run(&cli, Path::new(&config_path), log_ring, ring_task));
     // The hard backstop, armed once the exit code is decided: the Python's
     // `__main__` timer (`serve/server.py:905-909 @ basalt 0db0a4faa`) calls
     // `os._exit(code)` ten seconds after `main` returns, because "a thread
@@ -169,6 +198,20 @@ fn main() -> ExitCode {
         tracing::warn!("no exit backstop timer: a task that outlives the stop could hold the process");
     }
     ExitCode::from(code)
+}
+
+/// The engine-tree periodic sweep, on a thread of its own: a detached loop
+/// ends a gone engine's reparented orphans one slow tick at a time and runs
+/// until the process ends. It needs no runtime, and `Scope::Gone` matches only
+/// the markers of engines that have ended, so it may start before any engine
+/// exists. The exit sweep at `Done` is the last word, and a sweep never reaps a
+/// registered leader or a live engine's worker, so this backstop and the stop
+/// never conflict.
+fn spawn_reaper_tick() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(REAPER_TICK);
+        let _ = flowtilla_engine::process::reaper::sweep(&flowtilla_engine::process::reaper::Scope::Gone);
+    });
 }
 
 /// The runtime-side steps (task LC5 e-l): the machine, the config, the router
@@ -191,7 +234,7 @@ fn main() -> ExitCode {
 /// machine's `Fatal` step decides the rc 2; the router's registry seam reports
 /// INTO the actor only, so the published [`StartupView`] is the one door back
 /// out and it is watched here.
-async fn run(cli: &Cli, config_path: &Path) -> u8 {
+async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: RingTask) -> u8 {
     // e. the machine: NVML for the cards, `/proc` for the RAM (docs/plan.md
     // §12a); without NVML there are no cards to assume, `/proc` alone.
     let hardware: Arc<dyn Hardware> = match Nvml::new() {
@@ -294,9 +337,15 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
             return REFUSED;
         }
     };
-    // m. the telemetry hub and the hardware sampler (TM10b-1), after every
-    // start-up refusal above, so no `return REFUSED` leaves a thread running.
-    let telemetry = telemetry_boot(&hardware, watched);
+    // m. the telemetry hub and the hardware sampler (TM10b-1): Python starts one
+    // sampler at server start (`serve/server.py:816 @ basalt 0db0a4faa` ->
+    // `serve/router.py:1377-1385`), every 1.0 s (`serve/util/telemetry.py:371 @
+    // basalt 0db0a4faa`). After every start-up refusal above, so no `return
+    // REFUSED` leaves a thread running, and every card reported is sampled.
+    // TM10b-2 wires `telemetry` into `app()`; this item only boots it.
+    let telemetry = boot_telemetry(&cfg, Arc::clone(&hardware), watched);
+    let (drain_tx, drain_rx) =
+        wire_live_routes(&mut cfg, &log_ring, ring_task, telemetry.handle.monitor_hub(), &log_dir);
     let api_key = cfg.api_key.clone();
     let app = routes::app(handle.clone(), cfg);
     ready_line(&host, port, &api_key);
@@ -312,7 +361,7 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // closers run in order, `router.stop()` returns before `httpd.shutdown()`
     // (`serve/server.py:884-890 @ basalt 0db0a4faa`): HTTP keeps serving
     // through the stop.
-    let (drain_tx, served) = drain_gate(listener, app);
+    let served = drain_gate(listener, app, drain_rx);
     tokio::pin!(served);
     // k. the eager first load unless the first model's settings say `--lazy`
     // (`serve/server.py:824-834 @ basalt 0db0a4faa`). Its outcome is the
@@ -448,23 +497,6 @@ fn ready_line(host: &str, port: u16, api_key: &str) {
     if flowtilla_config::cli::exposed_without_key(host, api_key) {
         tracing::warn!("no api key, open to the network (--api-key KEY)");
     }
-}
-
-/// m. the telemetry hub and the hardware sampler (TM10b-1): Python starts one
-/// sampler at server start (`serve/server.py:816 @ basalt 0db0a4faa` ->
-/// `serve/router.py:1377-1385`), every 1.0 s (`serve/util/telemetry.py:371 @
-/// basalt 0db0a4faa`). [`run`] starts it after every start-up refusal, so no
-/// `return REFUSED` leaves a thread running, and every card reported is
-/// sampled. TM10b-2 wires `telemetry` into `app()`; this item only boots it.
-fn telemetry_boot(hardware: &Arc<dyn Hardware>, watched: Vec<u32>) -> telemetry::TelemetryBoot {
-    telemetry::TelemetryBoot::start(
-        TELEMETRY_CAP,
-        Arc::clone(hardware),
-        watched,
-        PathBuf::from("/"),
-        telemetry::SAMPLE_PERIOD,
-        telemetry::SAMPLE_DEADLINE,
-    )
 }
 
 /// The published start-up registry's fatal as a serve-loop arm: it completes
@@ -660,11 +692,8 @@ enum First {
 fn drain_gate(
     listener: tokio::net::TcpListener,
     app: axum::Router,
-) -> (
-    tokio::sync::watch::Sender<bool>,
-    impl Future<Output = Result<(), std::io::Error>>,
-) {
-    let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+    drain_rx: tokio::sync::watch::Receiver<bool>,
+) -> impl Future<Output = Result<(), std::io::Error>> {
     let served = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let mut gate = drain_rx;
@@ -678,7 +707,74 @@ fn drain_gate(
             }
         })
         .into_future();
-    (drain_tx, served)
+    served
+}
+
+/// One monitor ring per configured model, in the config's order: a replica
+/// shares its primary's ring (`serve/service.py` 264, 287), and `cfg.models` is
+/// one row per model. The hub owns them, so `GET /api/monitor` and
+/// `POST /api/monitor/clear` read and clear them on the hub's own thread.
+fn monitor_rings(cfg: &ServerConfig) -> Vec<MonitorRing> {
+    cfg.models
+        .iter()
+        .map(|(_, name)| MonitorRing::new(serde_json::json!(name), MonitorConfig::default()))
+        .collect()
+}
+
+/// The telemetry hub and the hardware sampler of step `m` (TM10b-1), booted
+/// with the monitor rings of TM10b-2b-1.
+fn boot_telemetry(cfg: &ServerConfig, hardware: Arc<dyn Hardware>, watched: Vec<u32>) -> telemetry::TelemetryBoot {
+    telemetry::TelemetryBoot::start_with_monitors(
+        TELEMETRY_CAP,
+        hardware,
+        watched,
+        PathBuf::from("/"),
+        telemetry::SAMPLE_PERIOD,
+        telemetry::SAMPLE_DEADLINE,
+        monitor_rings(cfg),
+    )
+}
+
+/// The start-up wiring of the four live routes (TM10b-2b-1), in the Python's
+/// order: the ring's task, the state the app mounts - the ring's logs state and
+/// the hub that owns the monitor rings - one engine-log tail per model, and the
+/// drain signal the log streams wait on. Python's
+/// `log_stop` is set by `httpd.shutdown()` (`serve/handler.py` 1663-1664), the
+/// drain: the log streams end when the drain gate opens, or the drain would wait
+/// on them until its grace ran out.
+///
+/// "eng": each tail follows its model's engine log from its end, dropping the
+/// load-bar lines (`serve/server.py` 481-485; logbuf.py 141 poll 0.25 s). The
+/// Rust engines always log to `<log_dir>/<name>.log` (`life.rs` 197,
+/// `openai_child/backend.rs` 327), so Python's no-log `stderr_sink` branch (488)
+/// has no counterpart. Rust-only: Python has no OpenAI-child backend, so that
+/// half of the loop follows no Python line; a Basalt model's lines come out
+/// exactly as `serve/server.py` 481-485 makes them - the same `eng` source and
+/// the same load-bar skip.
+fn wire_live_routes(
+    cfg: &mut ServerConfig,
+    log_ring: &Arc<LogRing>,
+    ring_task: RingTask,
+    hub: Arc<dyn MonitorHub>,
+    log_dir: &Path,
+) -> (tokio::sync::watch::Sender<bool>, tokio::sync::watch::Receiver<bool>) {
+    tokio::spawn(ring_task.run());
+    let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+    cfg.live = routes::LiveRoutes {
+        logs: Some(routes::logs::LogsState::new(Arc::clone(log_ring), drain_rx.clone())),
+        monitor: Some(hub),
+    };
+    for (_, name) in &cfg.models {
+        let skip: logs::Skip = Arc::new(|line: &str| logs::load_progress(line).is_some());
+        tokio::spawn(logs::tail_file(
+            Arc::clone(log_ring),
+            log_dir.join(format!("{name}.log")),
+            "eng".to_owned(),
+            logs::ENGINE_TAIL_POLL,
+            Some(skip),
+        ));
+    }
+    (drain_tx, drain_rx)
 }
 
 /// Where the stop stands. The phases are the Python's main loop and its
@@ -1018,6 +1114,10 @@ where
             state = next;
             if state.phase == Phase::Done {
                 final_reap(&force);
+                let _ = flowtilla_engine::process::reaper::sweep_until_clear(
+                    &flowtilla_engine::process::reaper::Scope::All,
+                    EXIT_SWEEP_BOUND,
+                );
                 return state.rc;
             }
         }
