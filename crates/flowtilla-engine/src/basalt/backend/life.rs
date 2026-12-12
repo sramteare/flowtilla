@@ -202,7 +202,7 @@ impl BasaltBackend {
     /// start claimed this backend.
     pub(super) fn commands(&self) -> Option<Sender<Command>> {
         match self.state() {
-            RunState::Running { .. } | RunState::Starting { .. } => self.ctl.borrow().clone(),
+            RunState::Running { .. } | RunState::Forked { .. } | RunState::Starting { .. } => self.ctl.borrow().clone(),
             RunState::Down | RunState::Exited { .. } => None,
         }
     }
@@ -257,6 +257,11 @@ impl BasaltBackend {
                 pid,
                 generation,
                 "the backend went away with the engine still running".to_string(),
+            ),
+            RunState::Forked { pid, generation, .. } => (
+                pid,
+                generation,
+                "the backend went away with the engine still starting".to_string(),
             ),
             RunState::Starting { generation } => (
                 0,

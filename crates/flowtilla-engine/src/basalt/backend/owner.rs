@@ -130,7 +130,7 @@ pub(crate) enum Command {
 
 /// The one owner of a child process: the sole holder of its
 /// [`crate::process::spawn::Supervised`] handle, one of the writers of the
-/// [`RunState`] (publishes `Running` right after the fork and `Exited` when
+/// [`RunState`] (publishes `Forked` right after the fork and `Exited` when
 /// the child is gone), and the only thread that may signal it - its stdin
 /// writes run on the writer thread the fork starts, so they can never park
 /// the commands served here.
@@ -272,7 +272,7 @@ pub(crate) fn spawn_owner(name: String, owner: Owner) -> Result<(), String> {
 }
 
 /// The fork half of [`Owner::run`]: the child, its writer thread, the
-/// `Running` publish and the spawn answer. `None` means this thread is
+/// `Forked` publish and the spawn answer. `None` means this thread is
 /// done: the failure states went to `run` and the failure answers to
 /// `reply` here, exactly like the branches they come from.
 fn start_child(
@@ -310,11 +310,15 @@ fn start_child(
     // The tree: the engine plus the children it forked, so the report
     // covers them and the ladder signals the whole group.
     let pids = read_tree(pid).unwrap_or_else(|_| vec![pid]);
-    // The owner is the writer of this process's `Running` - published
+    // The owner is the writer of this process's `Forked` - published
     // before the answer below, so a child that died at once is already
     // `Exited` by the time `start` resumes, and can never be covered
-    // back over.
-    run.send(RunState::Running {
+    // back over. The fork-to-READY window is a load from here on:
+    // `health_of` reads `Forked` as `Loading`, the pid is known (kill,
+    // `held_mib`), and only start's after-READY step promotes to
+    // `Running`. Python: `ended` stays True until READY (basalt @
+    // 0db0a4faa serve/engine/process.py 311, 336, 440).
+    run.send(RunState::Forked {
         pid,
         pids: pids.clone(),
         generation,
