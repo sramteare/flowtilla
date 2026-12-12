@@ -369,10 +369,16 @@ fn model_file_name(model: &ModelSettings) -> String {
 
 /// One model's configured context: `--max-context` off the command line's
 /// engine words, then the file's, then 0 (`serve/server.py:683 @ basalt
-/// 0db0a4faa`).
+/// 0db0a4faa`). Python's `int(a or b or 0)`: an EMPTY word is falsy and falls
+/// through to the next side, so an empty (or all-whitespace) word is skipped at
+/// each step before parsing.
 fn max_context_of(model: &ModelSettings) -> u64 {
-    flowtilla_config::schema::flag_value(&model.cli_words, "--max-context")
-        .or_else(|| flowtilla_config::schema::flag_value(&model.file_words, "--max-context"))
+    let cli_word =
+        flowtilla_config::schema::flag_value(&model.cli_words, "--max-context").filter(|word| !word.trim().is_empty());
+    let file_word =
+        flowtilla_config::schema::flag_value(&model.file_words, "--max-context").filter(|word| !word.trim().is_empty());
+    cli_word
+        .or(file_word)
         .and_then(|word| word.parse::<u64>().ok())
         .unwrap_or(0)
 }
@@ -692,5 +698,43 @@ mod tests {
             router.co_resident,
             "the command line's --co-resident must reach the router through the merged words"
         );
+    }
+
+    // L3 (prep 2, lane E): Python's `int(a or b or 0)`
+    // (`serve/server.py:683`) - an EMPTY `--max-context` word is falsy and
+    // falls through to the file's, a real command-line word wins over the
+    // file's, and neither side gives one reads 0.
+    #[test]
+    fn an_empty_max_context_word_falls_through_to_the_file() {
+        let with_context = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt", "max-context": "4096"}]
+        });
+        let (_cli, settings) = file_settings(
+            &["--max-context", ""],
+            &with_context,
+            "lc5-max_context_empty_cli_word.json",
+        );
+        assert_eq!(
+            max_context_of(&settings),
+            4096,
+            "the command line's empty --max-context word must fall through to the file's 4096"
+        );
+        let (_cli, settings) = file_settings(
+            &["--max-context", "8192"],
+            &with_context,
+            "lc5-max_context_cli_wins.json",
+        );
+        assert_eq!(
+            max_context_of(&settings),
+            8192,
+            "the command line's --max-context must win over the file's 4096"
+        );
+        let without_context = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}]
+        });
+        let (_cli, settings) = file_settings(&[], &without_context, "lc5-max_context_neither.json");
+        assert_eq!(max_context_of(&settings), 0, "no --max-context anywhere must give 0");
     }
 }
