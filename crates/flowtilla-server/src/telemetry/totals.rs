@@ -953,37 +953,30 @@ impl TotalsState {
         Ok(Value::Object(reply))
     }
 
-    /// One finished request's accounting (basalt @ 0db0a4faa
-    /// serve/service.py 2304-2309): `requests_done += 1`, each counter
-    /// `+= add` with the int/float kinds the Python keeps, then
-    /// `_save_totals`. The hub (TM10) calls this after every request.
-    pub fn add_request(&mut self, adds: &RequestAdds) {
-        let requests = add_number(Some(&self.requests), &Value::from(1));
-        let prompt = add_number(Some(&self.prompt), &adds.prompt);
-        let reused = add_number(Some(&self.reused), &adds.reused);
-        let written = add_number(Some(&self.written), &adds.written);
-        let prompt_ms = add_number(Some(&self.prompt_ms), &adds.prompt_ms);
-        let decode_ms = add_number(Some(&self.decode_ms), &adds.decode_ms);
-        self.requests = requests;
-        self.prompt = prompt;
-        self.reused = reused;
-        self.written = written;
-        self.prompt_ms = prompt_ms;
-        self.decode_ms = decode_ms;
-        self.save();
+    /// The five counters one finished request adds (basalt @ 0db0a4faa
+    /// serve/service.py 2305-2308, `account.totals[key] += add`) and nothing
+    /// else: `requests` is not touched and nothing is saved. Private, and
+    /// [`TotalsState::account`] is its only caller, so the two cannot drift.
+    fn add_request(&mut self, adds: &RequestAdds) {
+        self.prompt = add_number(Some(&self.prompt), &adds.prompt);
+        self.reused = add_number(Some(&self.reused), &adds.reused);
+        self.written = add_number(Some(&self.written), &adds.written);
+        self.prompt_ms = add_number(Some(&self.prompt_ms), &adds.prompt_ms);
+        self.decode_ms = add_number(Some(&self.decode_ms), &adds.decode_ms);
     }
 
     /// One ACCOUNTED request (TM10b-2a): the five counters added exactly as
-    /// [`TotalsState::add_request`] adds them (one private helper both call,
-    /// so the two cannot drift), the books' `requests` SET to `number` - the
+    /// `add_request` adds them, the books' `requests` SET to `number` - the
     /// router core's `requests_done` after its `+= 1` (basalt @ 0db0a4faa
-    /// serve/service.py 2304, the one counter `Model::requests_done`) -
-    /// then `_save_totals`. The totals registry calls this, in the core's
-    /// number order, for every request the core stored as a history row.
+    /// serve/service.py 2304, the one counter `Model::requests_done`) - then
+    /// `_save_totals` (2309), which the Python runs after every request.
     ///
-    /// STUB in the TM10b-2a hooks commit: the P1a run fills it.
+    /// The totals registry calls this, in the core's number order, for every
+    /// request the core stored as a history row.
     pub fn account(&mut self, number: u64, adds: &RequestAdds) {
-        let _ = (number, adds);
+        self.add_request(adds);
+        self.requests = Value::from(number);
+        self.save();
     }
 }
 
@@ -1003,7 +996,6 @@ enum TotalsOp {
     SetPrices(Value, oneshot::Sender<Result<Value, String>>),
     Reset(oneshot::Sender<Result<Value, (u16, Value)>>),
     Snapshot(oneshot::Sender<Value>),
-    AddRequest(Box<RequestAdds>, oneshot::Sender<()>),
     Account(u64, Box<RequestAdds>, oneshot::Sender<()>),
 }
 
@@ -1077,14 +1069,6 @@ impl TotalsOwner {
                         state = Some(owned);
                         let _ = reply.send(answer);
                     }
-                    TotalsOp::AddRequest(adds, reply) => {
-                        match on_pool(&mut state, move |mut owned| (owned.add_request(&adds), owned)).await {
-                            Some(()) => {
-                                let _ = reply.send(());
-                            }
-                            None => break,
-                        }
-                    }
                     TotalsOp::Account(number, adds, reply) => {
                         match on_pool(&mut state, move |mut owned| (owned.account(number, &adds), owned)).await {
                             Some(()) => {
@@ -1157,16 +1141,6 @@ impl TotalsHandle {
     /// gone.
     pub async fn snapshot(&self) -> Result<Value, OwnerGone> {
         self.ask(TotalsOp::Snapshot).await
-    }
-
-    /// [`TotalsState::add_request`] on the owner's state.
-    ///
-    /// # Errors
-    ///
-    /// `OwnerGone` when the owner did not answer within [`OWNER_BOUND`] or is
-    /// gone.
-    pub async fn add_request(&self, adds: RequestAdds) -> Result<(), OwnerGone> {
-        self.ask(|reply| TotalsOp::AddRequest(Box::new(adds), reply)).await
     }
 
     /// [`TotalsState::account`] on the owner's state (TM10b-2a): the totals
