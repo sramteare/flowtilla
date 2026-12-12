@@ -108,6 +108,20 @@ impl EngineFacts {
         }
     }
 
+    /// Test hook, not API: `self` with `live` as its replicas' live-facts watches, so a test keeps
+    /// [`EngineFacts::from_fn`]'s static facts and adds live ones (production builds with [`EngineFacts::from_table`]).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_live(
+        self,
+        live: std::collections::BTreeMap<flowtilla_router::api::ReplicaId, tokio::sync::watch::Receiver<LiveFacts>>,
+    ) -> Self {
+        Self {
+            live: std::sync::Arc::new(live),
+            ..self
+        }
+    }
+
     /// The production table: each replica's live-facts watch and the models
     /// whose `--fit-max-tokens` is on. The static part answers `None` until
     /// ENGINE-FACTS P3 gives its fields real sources.

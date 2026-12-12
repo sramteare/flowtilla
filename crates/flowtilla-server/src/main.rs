@@ -1678,8 +1678,9 @@ fn basalt_backend(
 /// the LAST `--max-context` word of the merged argv, the rule
 /// `flag_value` states (basalt @ 0db0a4faa serve/engine/flags.py:10-13, read at
 /// `serve/engine/process.py:317` for `self.max_context`). A word that is not a
-/// number reads 0, as the engine's `int(... or 0)` reads it, and a model with no
-/// settings at all reads 0 too.
+/// number reads 0 where Python's `int(... or 0)` would raise at construction
+/// (`rust_differs`, LOW: the engine refuses such a flag at launch), and a model
+/// with no settings at all reads 0 too.
 fn configured_context(model: Option<&ModelSettings>) -> u64 {
     model
         .and_then(|m| m.get("--max-context"))

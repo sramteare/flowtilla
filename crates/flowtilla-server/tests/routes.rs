@@ -11,18 +11,20 @@
     clippy::unwrap_used
 )]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::Request;
-use flowtilla_engine::backend::SlotRow;
+use flowtilla_engine::backend::{LiveFacts, SlotRow};
 use flowtilla_engine::fake::{FakeBackend, FakeSlots};
 use flowtilla_engine::fake_api::Gate;
-use flowtilla_router::api::ReplicaBackend;
+use flowtilla_router::api::{ReplicaBackend, ReplicaId};
 use flowtilla_server::facts::{EngineFacts, Facts};
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
+use tokio::sync::watch::{Receiver, Sender};
 
 /// Python: `serve/tests/test_sleep_control.py::SleepControl::test_controls_require_auth_and_safe_json_origin`
 /// (`basalt-slots-live`). Every check of that test, in its order: a foreign
@@ -294,6 +296,28 @@ fn tagged_row_keys() -> Vec<&'static str> {
         .collect()
 }
 
+/// The replica ids `TestServer::start_with` / `start_pool_with` book, in the
+/// order their `models` / pool stand them: `Setup::resident` and `Setup::pool`
+/// take the next replica id each, and `IdSource` hands out 1 first (`core/
+/// types.rs`), so the first model of the list is `ReplicaId(1)`, the second
+/// `ReplicaId(2)`. `/slots` reads a replica's LIVE facts by that id, so a
+/// fixture's watch has to be keyed by it.
+const FIRST_REPLICA: ReplicaId = ReplicaId(1);
+const SECOND_REPLICA: ReplicaId = ReplicaId(2);
+
+/// One replica's live-facts watch as its backend would publish it: the
+/// `(max_context, known_ctx, batch)` the `/slots` read takes off the replica's
+/// LIVE engine facts (ENGINE-FACTS P2b), `known_ctx` being the last READY's
+/// context and so this fixture's `max_context`. The sender comes back with the
+/// receiver and the test binds it `_`, so it lives as long as the server does.
+fn live_watch(batch: u32, max_context: u64) -> (Sender<LiveFacts>, Receiver<LiveFacts>) {
+    tokio::sync::watch::channel(LiveFacts {
+        max_context,
+        known_ctx: max_context,
+        batch,
+    })
+}
+
 /// Python: `serve/service.py` 1148-1155 and `serve/console.py` 191-205 - the
 /// row's own 23 keys, in their order, for a slot with no request in it - and
 /// `serve/handler.py` 934-943 for the three tags a `?model=` row carries on
@@ -359,13 +383,15 @@ async fn an_engine_that_reports_no_slot_answers_one_idle_row() {
 /// back to the slot's own context while no facts are wired (LC5's gap).
 #[tokio::test]
 async fn slots_n_ctx_is_the_wired_engine_facts_context() {
+    let (_live_tx, live_rx) = live_watch(0, 8192);
     let server = TestServer::start_with(&["A"], vec![fake_backend("A")], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 n_ctx: 8192,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -377,6 +403,49 @@ async fn slots_n_ctx_is_the_wired_engine_facts_context() {
         rows[0]["n_ctx"],
         json!(8192),
         "the row's n_ctx is the engine's, not the slot's: {rows:?}"
+    );
+}
+
+/// The twin of `slots_n_ctx_is_the_wired_engine_facts_context` on the NO-live-facts
+/// path: a replica whose backend publishes no live facts keeps `/slots` on the
+/// SLOT's own context and ONE row, whatever the static `Facts` say - `routes/status.rs`
+/// reads `engine_facts.live(replica)` and falls back to `row.n_ctx` and a count of 1
+/// where that is `None`. The static part alone no longer feeds the read.
+#[tokio::test]
+async fn a_replica_with_no_live_facts_answers_one_row_on_the_slot_s_own_context() {
+    let backend = FakeBackend::builder("A")
+        .slots_answer(FakeSlots::Rows(vec![SlotRow {
+            id: 0,
+            busy: false,
+            n_ctx: 4096,
+            n_past: 0,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
+        }]))
+        .build();
+    let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
+            Some(Facts {
+                n_ctx: 8192,
+                batch: 3,
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
+    let (status, rows) = server.get_json("/slots").await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().expect("a list");
+    assert_eq!(
+        rows.len(),
+        1,
+        "no live facts: one row, never the static batch of 3: {rows:?}"
+    );
+    assert_eq!(
+        rows[0]["n_ctx"],
+        json!(4096),
+        "the slot's own context, not the static facts' 8192: {rows:?}"
     );
 }
 
@@ -417,13 +486,15 @@ async fn slots_answers_the_engine_s_own_rows() {
             },
         ]))
         .build();
+    let (_live_tx, live_rx) = live_watch(3, 0);
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 3,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -465,6 +536,7 @@ async fn a_hung_engine_does_not_stall_slots() {
             .slots_answer(FakeSlots::Hang)
             .build(),
     );
+    let (_live_tx, live_rx) = live_watch(2, 0);
     let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
         // High on purpose: a read bounded by `control_wait` (the plant P1)
         // cannot pass this test's own bound - the read must be bounded by
@@ -475,7 +547,8 @@ async fn a_hung_engine_does_not_stall_slots() {
                 batch: 2,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -544,13 +617,15 @@ async fn a_short_table_is_answered_by_the_fallback_rows() {
             live: flowtilla_engine::backend::SlotLive::default(),
         }]))
         .build();
+    let (_live_tx, live_rx) = live_watch(4, 0);
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 4,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -573,13 +648,15 @@ async fn a_short_table_is_answered_by_the_fallback_rows() {
 /// 1080, 1086), ids 0..n, and with nothing in flight every one of them idle.
 #[tokio::test]
 async fn an_unsupported_engine_answers_max_one_batch_idle_rows() {
+    let (_live_tx, live_rx) = live_watch(4, 0);
     let server = TestServer::start_with(&["A"], vec![fake_backend("A")], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 4,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -649,13 +726,15 @@ async fn a_two_row_table_under_a_batch_of_three_answers_the_fallback_rows() {
             ]))
             .build(),
     );
+    let (_live_tx, live_rx) = live_watch(3, 0);
     let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 3,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -739,13 +818,15 @@ async fn an_over_long_table_answers_the_fallback_rows() {
             },
         ]))
         .build();
+    let (_live_tx, live_rx) = live_watch(2, 0);
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -789,13 +870,15 @@ async fn an_exact_table_is_renumbered_from_zero() {
             },
         ]))
         .build();
+    let (_live_tx, live_rx) = live_watch(2, 0);
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -821,13 +904,15 @@ async fn an_exact_table_is_renumbered_from_zero() {
 async fn in_flight_above_the_batch_answers_every_row_busy() {
     let gate = Gate::new();
     let backend = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let (_live_tx, live_rx) = live_watch(2, 0);
     let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -876,13 +961,15 @@ async fn a_failed_slots_read_answers_the_fallback_rows() {
     let backend = FakeBackend::builder("A")
         .slots_answer(FakeSlots::Fail("the engine's slots read failed".to_string()))
         .build();
+    let (_live_tx, live_rx) = live_watch(2, 0);
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");
@@ -912,13 +999,19 @@ async fn two_hung_replicas_answer_together() {
         Arc::new(FakeBackend::builder("A").slots_answer(FakeSlots::Hang).build()),
         Arc::new(FakeBackend::builder("A").slots_answer(FakeSlots::Hang).build()),
     ];
+    let (_live_tx_a, live_rx_a) = live_watch(2, 0);
+    let (_live_tx_b, live_rx_b) = live_watch(2, 0);
     let server = TestServer::start_pool_with("A", backends, |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([
+            (FIRST_REPLICA, live_rx_a),
+            (SECOND_REPLICA, live_rx_b),
+        ]));
     })
     .await
     .expect("server");
@@ -1239,14 +1332,20 @@ async fn held_slots(batch: u32, in_flight: usize, queue_depth: Option<u32>) -> V
             .queue_depth(queue_depth)
             .build(),
     );
-    let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = EngineFacts::from_fn(move |_| {
-            Some(Facts {
-                batch,
-                ..Facts::default()
+    let (_live_tx, live_rx) = live_watch(batch, 0);
+    let server = TestServer::start_with(
+        &["A"],
+        vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>],
+        move |cfg| {
+            cfg.engine_facts = EngineFacts::from_fn(move |_| {
+                Some(Facts {
+                    batch,
+                    ..Facts::default()
+                })
             })
-        });
-    })
+            .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
+        },
+    )
     .await
     .expect("server");
     server.raise().await.expect("the engines start");
@@ -1292,13 +1391,15 @@ async fn an_empty_table_answers_the_fallback_rows() {
             .slots_answer(FakeSlots::Rows(Vec::new()))
             .build(),
     );
+    let (_live_tx, live_rx) = live_watch(2, 0);
     let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
         cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(FIRST_REPLICA, live_rx)]));
     })
     .await
     .expect("server");

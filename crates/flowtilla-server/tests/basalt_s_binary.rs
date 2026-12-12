@@ -168,6 +168,29 @@ fn write_config(dir: &Path) -> PathBuf {
     path
 }
 
+/// The v2 `--config` of the never-loaded test: the same ONE Basalt model, configured
+/// `--max-context 8192` and with no `"ready"` word, under `"server": {"lazy": true}` - the word
+/// that keeps the eager first load (`main.rs` 360-369) from running. The model is registered and
+/// shown like any other (`/health` answers 200 on it), and no engine is ever spawned for it.
+fn write_lazy_config(dir: &Path) -> PathBuf {
+    let model = dir.join("model.basalt");
+    fs::write(&model, b"").expect("the empty model file writes");
+    let config = json!({
+        "version": 2,
+        "server": {"tokenizer": tokenizer().display().to_string(), "lazy": true},
+        "engine": {},
+        "models": [{
+            "model": model.display().to_string(),
+            "alias": ALIAS,
+            "max-context": 8192,
+        }],
+    });
+    let path = dir.join("config-lazy.json");
+    let text = serde_json::to_string_pretty(&config).expect("the config is valid JSON");
+    fs::write(&path, text).expect("the config file writes");
+    path
+}
+
 /// The last bytes of one of the binary's log files, for every assertion message: a refused
 /// start-up is visible in the test failure itself (`tool_gate.rs` 181-185).
 fn tail(path: &Path) -> String {
@@ -200,10 +223,22 @@ impl Boot {
     /// `port <N> is in use (--port <N>)`; [`boot_port::spawn_on_fresh_port`] retries a candidate
     /// whose child exits saying its port is taken. `boot_port_race.rs` pins the helper itself.
     fn start_on(dir: &Path, ports: impl Iterator<Item = u16>) -> Self {
+        Self::over_on(dir, &write_config(dir), ports)
+    }
+
+    /// The same spawn over a config the caller wrote itself: the subreaper, the engine script, the
+    /// port, the logs and the `Drop` are [`Boot::start`]'s, and only the `--config` differs. A test
+    /// needs it for the one word that keeps the eager first load (`main.rs` 360-369) from running,
+    /// so a model stays configured and unloaded: `"server": {"lazy": true}`.
+    fn over(dir: &Path, config: &Path) -> Self {
+        Self::over_on(dir, config, boot_port::fresh_ports())
+    }
+
+    /// [`Boot::over`] over the candidate ports of `ports`: [`Boot::start_on`]'s retry, over the caller's config.
+    fn over_on(dir: &Path, config: &Path, ports: impl Iterator<Item = u16>) -> Self {
         // Before the spawn: every process the server starts, and every orphan of one, stays in
         // this test's own tree for `Drop`'s `end_tree`.
         become_subreaper();
-        let config = write_config(dir);
         let bin = engine_bin(dir);
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
@@ -215,7 +250,7 @@ impl Boot {
                 let err = fs::File::create(&err_log).expect("the stderr log opens");
                 let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
                     .arg("--config")
-                    .arg(&config)
+                    .arg(config)
                     .arg("--engine-bin")
                     .arg(&bin)
                     .arg("--host")
@@ -965,4 +1000,106 @@ fn a_boot_whose_first_candidate_port_is_taken_retries_on_the_next() {
          boot must have retried on the next one: {}",
         boot.tails()
     );
+}
+
+/// ENGINE-FACTS P2b: `GET /slots` reads each replica's LIVE engine facts, ONE read per replica.
+///
+/// Python (`basalt @ 0db0a4faa serve/service.py`): `total = int(getattr(self.engine, "batch", 0)
+/// or 0)` (1080) and `return {"total": max(1, total), ...}` (1086), and `slot_table` takes that
+/// `total` as its row count (1101) - so the row count is `max(1, batch)`; and every row's `n_ctx`
+/// is `self.engine.max_context` (1148), 0 between a restart's spawn and its READY.
+///
+/// The fake answers `INFO ... batch_slots=2` and `READY <CTX>` (`engine_bin`'s `--max-running 2
+/// --ready <CTX>`), so a LOADED model answers TWO rows, each `n_ctx` = CTX: the count is the
+/// engine's batch and not the 1 a read with no facts answers, and the context is the engine's and
+/// not the row's own. The wait is for the load itself (`/health`'s `loaded`, `serve/service.py`
+/// 290) and not only for the start-up 503 to lift: the facts land at the engine's READY, and a
+/// read before it would answer the seed's `batch` of 0 - one row.
+#[test]
+fn slots_rows_follow_the_engines_live_facts() {
+    let mut rig = Rig::new("slots_live_facts");
+    let deadline = rig.deadline;
+    loop {
+        let health = exchange(rig.boot.port, &wire("GET", "/health", &[]), deadline);
+        if health.status == 200 {
+            let body: Value = serde_json::from_slice(&health.body).expect("the health answer is JSON");
+            if body["loaded"].as_bool() == Some(true) {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the model never loaded, so its engine's facts never landed: {}",
+            rig.boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let rows = slot_rows(&rig.boot, deadline);
+    let batch = usize::try_from(SLOTS).expect("the fake's slots fit a usize");
+    assert_eq!(
+        rows.len(),
+        batch,
+        "the row count is the engine's batch, max(1, batch): {rows:?} {}",
+        rig.boot.tails()
+    );
+    for row in &rows {
+        assert_eq!(
+            row["n_ctx"],
+            json!(CTX),
+            "every row's n_ctx is the engine's max_context: {row:?} {}",
+            rig.boot.tails()
+        );
+    }
+    rig.ended();
+}
+
+/// ENGINE-FACTS P2b: a Basalt model that is configured but NEVER loaded answers NO slot rows -
+/// the empty JSON array, not one row built from the configured context.
+///
+/// Golden, the real reference (`basalt @ 0db0a4faa`, a lazy never-loaded service): the `/slots`
+/// ROUTE answers `[]` with and without `--max-context`, because `serve/handler.py`'s `_slots`
+/// gates every branch on liveness - 909-911 a named model that is not loaded is `[]`, 920-923
+/// `shown.slot_table()[0] if loaded else []`, 924-928 only loaded residents and replicas - even
+/// though `Service.slot_table()` on its own would build one row with `n_ctx` 8192 (or 0). The
+/// facts watch reading `(8192, 0, 0)` of a configured never-started engine is already proved by
+/// the engine test T6 (`crates/flowtilla-engine/tests/basalt_engine_facts_p1.rs`); this test pins
+/// that `/slots` does NOT show it.
+///
+/// The boot is [`Boot::start`]'s over [`write_lazy_config`]: `"server": {"lazy": true}` keeps the
+/// eager first load (`main.rs` 360-369) from running, so the model is registered and shown while
+/// no engine is ever spawned for it.
+#[test]
+fn a_never_loaded_model_answers_no_slot_rows() {
+    let dir = scratch("never_loaded");
+    let config = write_lazy_config(&dir);
+    let boot = Boot::over(&dir, &config);
+    let mut rig = Rig {
+        dir,
+        boot,
+        deadline: Instant::now() + TEST_BUDGET,
+    };
+    wait_health(&mut rig.boot, BOOT_WAIT);
+    let health = exchange(rig.boot.port, &wire("GET", "/health", &[]), rig.deadline);
+    let body: Value = serde_json::from_slice(&health.body).expect("the health answer is JSON");
+    assert_eq!(
+        body["loaded"],
+        Value::Bool(false),
+        "the lazy model is registered and not loaded, or this proves nothing: {body} {}",
+        rig.boot.tails()
+    );
+    let reply = exchange(rig.boot.port, &wire("GET", "/slots", &[]), rig.deadline);
+    assert_eq!(
+        reply.status,
+        200,
+        "the route answers 200 for a model it shows: {}",
+        rig.boot.tails()
+    );
+    let rows: Value = serde_json::from_slice(&reply.body).expect("the answer is JSON");
+    assert_eq!(
+        rows,
+        json!([]),
+        "a configured but never-loaded model answers no slot rows: {}",
+        rig.boot.tails()
+    );
+    rig.ended();
 }
