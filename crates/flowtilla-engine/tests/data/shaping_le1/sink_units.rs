@@ -45,6 +45,7 @@ pub fn facts() -> SinkFacts {
         prompt_len: 4,
         prompt_ids: None,
         prompt_ids_later: None,
+        prompt_clips: false,
         batched: false,
     }
 }
@@ -107,6 +108,7 @@ pub fn sink_for(m: &ShapeModel<ByteTokenizer, OutputParser>, req: &GenRequest, f
         prompt_len,
         prompt_ids,
         prompt_ids_later,
+        prompt_clips,
         batched,
     } = facts;
     Box::new(ShaperSink::for_request(
@@ -117,6 +119,7 @@ pub fn sink_for(m: &ShapeModel<ByteTokenizer, OutputParser>, req: &GenRequest, f
             prompt_len,
             prompt_ids,
             prompt_ids_later,
+            prompt_clips,
             batched,
         },
     ))

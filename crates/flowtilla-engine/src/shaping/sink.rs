@@ -53,6 +53,17 @@ use raw::RawSink;
 /// `LE1b` r2 pass state the session's loop drives: pass 1's plan and the request's own
 /// words, the facts the continuations are built from, the ids and the prompt each pass
 /// extends, and the `end_pass` the hooks already took.
+/// How pass 1's words are chosen for a prompt the session holds no ids for (C1a round 3b run 2b,
+/// `basalt @ 0db0a4faa, serve/service.py` 1910-1916).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PassOne {
+    /// The request's own words and cap: a text prompt with no cell, or a rendered one that clips
+    /// (it learns its budget from the engine's count, 1966-1971).
+    Own,
+    /// The plan's words, the budget's cap included: a rendered prompt that does not clip.
+    Planned,
+}
+
 struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> {
     shaper: Shaper<'static, T, P>,
     /// `Shaper::new`'s opening events: the forced call's announced opening,
@@ -79,6 +90,9 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     /// background by the session. The sink reads the cell at a pass end that may continue and
     /// parks on it (`pass_step`/`resume_pass`) until the ids are there.
     prompt_ids_later: Option<PromptIdsCell>,
+    /// C1a round 3b run 2b: how `first_pass` picks pass 1's words for a prompt the session holds
+    /// no ids for, decided once from `SinkFacts.prompt_ids_later` and `SinkFacts.prompt_clips`.
+    pass_one: PassOne,
     /// The engine finish remembered while `pass_step` parked on an empty cell (C1a round 3b):
     /// `resume_pass` re-runs `pass_step` with it once the cell is filled.
     waiting: Option<FinishReason>,
@@ -148,6 +162,11 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 own: PassWords::of_request(req),
                 prompt_ids: facts.prompt_ids.as_deref().map(<[u32]>::to_vec),
                 prompt_ids_later: facts.prompt_ids_later.clone(),
+                pass_one: if facts.prompt_ids_later.is_some() && !facts.prompt_clips {
+                    PassOne::Planned
+                } else {
+                    PassOne::Own
+                },
                 waiting: None,
                 batched: facts.batched,
                 pass_ids: Vec::new(),
@@ -250,10 +269,18 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
         let Some(Inner::Shaped(s)) = self.inner.as_mut() else {
             return None;
         };
-        // A text prompt is a pass this sink could never continue (the session holds no ids for
-        // it; LE4 brings the rendered ones), so it keeps the request's own words and cap, as
-        // before r2: a budget's cap would stop pass 1 with no answer and no way to go on.
-        s.prompt_ids.as_ref()?;
+        // A prompt the session holds no ids for keeps the request's own words and cap - UNLESS it is
+        // a rendered one that may continue AND does not clip: Python's budget rule runs for it
+        // exactly as for an ids prompt (`basalt @ 0db0a4faa, serve/service.py` 1910-1916: the rule's
+        // third arm is `not (isinstance(ids, PromptText) and ids.clip)`), so pass 1 takes the plan's
+        // words and the budget's cap. A prompt that CLIPS learns its budget from the engine's count
+        // instead (1966-1971, at the settle) and keeps the request's own cap here; a text prompt with
+        // no cell is a pass this sink could never continue, and a budget's cap would stop pass 1 with
+        // no answer and no way to go on.
+        let continues = s.pass_one == PassOne::Planned;
+        if s.prompt_ids.is_none() && !continues {
+            return None;
+        }
         let words = pass_words(&s.plan, s.batched, None);
         (words != s.own).then_some(words)
     }

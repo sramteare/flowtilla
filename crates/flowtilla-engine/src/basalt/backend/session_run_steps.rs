@@ -114,7 +114,10 @@ impl Task {
         // The sink is made BEFORE the core (LE1b r1b): its `first_pass` words may REPLACE the
         // request's own for the first GEN (session_task.rs 109-116), and the `SinkFacts` it is
         // made from do not depend on the core (`sink_facts`).
-        let facts = self.sink_facts(&request, cell.clone());
+        // The clip the sink's `first_pass` reads (C1a round 3b run 2b, service.py 1914): the own
+        // prompt's word alone - an ids prompt, and a prompt that was not rendered, never clip.
+        let prompt_clips = matches!(&own, Some(SessionPrompt::Text(text)) if text.clip);
+        let facts = self.sink_facts(&request, cell.clone(), prompt_clips);
         // A request `spec_of` refuses (a message list) ends before its sink is made: the maker
         // runs for accepted requests only (the sink maker's contract, review finding 3).
         let own_spec = match spec_of(&request, own.as_ref()) {
@@ -233,8 +236,13 @@ impl Task {
     /// (`LE1b` r1b): the engine's READY context (`EngineFacts::max_context`, the
     /// `i64::from(ready.max_context)` of `session_map.rs` 44) and the prompt's token count when the
     /// input is ids - and, C1a round 3b, the cell a rendered prompt's background encode lands its
-    /// ids in.
-    fn sink_facts(&self, request: &GenRequest, cell: Option<PromptIdsCell>) -> super::session_task::SinkFacts {
+    /// ids in. `prompt_clips` is the own prompt's clip word, which [`Task::start`] reads off it.
+    fn sink_facts(
+        &self,
+        request: &GenRequest,
+        cell: Option<PromptIdsCell>,
+        prompt_clips: bool,
+    ) -> super::session_task::SinkFacts {
         super::session_task::SinkFacts {
             max_context: u32::try_from(self.facts.max_context).unwrap_or(u32::MAX),
             prompt_len: match &request.input {
@@ -253,6 +261,9 @@ impl Task {
             // encode runs (`shaping/sink.rs`'s `pass_step`/`resume_pass`). No other prompt carries
             // one.
             prompt_ids_later: cell,
+            // The clip of the request's own prompt (service.py 1914): the sink's `first_pass` reads
+            // it to tell a rendered prompt that clips from one that carries its own cap.
+            prompt_clips,
             // The session's own batch answer (S2241: a batched engine skips the reasoning ban).
             batched: !self.solo,
         }
@@ -659,7 +670,9 @@ enum MessagePrompt {
 /// The gate (C): [`GenRequest::render_ok`] is the route's word that its translation carries
 /// everything Python's render reads. A request whose route has not earned it yet - today every
 /// Anthropic and Responses request, and an `OpenAI` one whose assistant turn carries prior
-/// reasoning - is untouched here too, so `spec_of` keeps answering its 501 exactly as before.
+/// reasoning - is untouched here too, so the request keeps today's refusal: `spec_of`'s `Unsupported`,
+/// which each route answers through its own error table - 501 on `/v1/chat/completions`, 500 on
+/// `/v1/messages` and `/v1/responses`.
 ///
 /// # Errors
 ///
@@ -682,7 +695,8 @@ fn resolve_message_prompt(
     }
     // The gate (C), lane D's LD-R item: a route whose translation does not carry everything Python's
     // render reads keeps its message list refused here, exactly as an engine with no render does -
-    // `spec_of`'s 501 is what the caller answers with.
+    // the caller answers `spec_of`'s `Unsupported` through its own error table: 501 on
+    // `/v1/chat/completions`, 500 on `/v1/messages` and `/v1/responses`.
     if !request.render_ok {
         return Ok(MessagePrompt::Untouched(request));
     }

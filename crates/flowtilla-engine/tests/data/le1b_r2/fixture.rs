@@ -312,6 +312,7 @@ pub fn sink_for(req: &GenRequest, prompt_ids: Option<&[u32]>) -> ShaperSink<Byte
         prompt_len: u32::try_from(prompt_ids.map_or(0, <[u32]>::len)).unwrap_or(u32::MAX),
         prompt_ids: prompt_ids.map(std::sync::Arc::from),
         prompt_ids_later: None,
+        prompt_clips: false,
         batched: false,
     };
     ShaperSink::for_request(&model(""), req, &facts)
@@ -326,6 +327,7 @@ pub fn sink_with_cell(req: &GenRequest, cell: PromptIdsCell) -> ShaperSink<ByteT
         prompt_len: 0,
         prompt_ids: None,
         prompt_ids_later: Some(cell),
+        prompt_clips: false,
         batched: false,
     };
     ShaperSink::for_request(&model(""), req, &facts)

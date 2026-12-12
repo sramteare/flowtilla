@@ -354,6 +354,11 @@ pub struct SinkFacts {
     /// for every other prompt. Run 2 wires the session's encoder; the sink reads the cell at a
     /// pass end that may continue.
     pub prompt_ids_later: Option<PromptIdsCell>,
+    /// The request's own prompt is a text prompt the engine may clip (Python's `PromptText.clip`);
+    /// false for ids. C1a round 3b run 2b: the sink's `first_pass` reads it - a prompt that clips
+    /// keeps the request's own cap on pass 1, one that does not clip takes the plan's words and the
+    /// budget's cap (`basalt @ 0db0a4faa, serve/service.py` 1910-1916).
+    pub prompt_clips: bool,
     /// The engine runs a batch: the session's own `!self.solo`. Python skips the reasoning ban
     /// on a batched engine (`basalt @ 0db0a4faa, serve/service.py` 2241: one bias map serves
     /// every slot of the batch).
