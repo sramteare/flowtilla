@@ -984,7 +984,7 @@ impl TotalsState {
 /// one small file write, and the bound only keeps a wedged owner from parking
 /// a route forever (the 503 of an answer that never comes,
 /// `docs/design.md` §3.1).
-const OWNER_BOUND: Duration = Duration::from_secs(30);
+pub(crate) const OWNER_BOUND: Duration = Duration::from_secs(30);
 
 /// The queue depth of the owner: a full queue is back-pressure (the sender
 /// waits within [`OWNER_BOUND`]), never a drop.

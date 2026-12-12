@@ -27,7 +27,7 @@ use crate::facts::EngineFacts;
 use crate::telemetry::hw::Extra;
 use crate::telemetry::totals::{
     totals_path_for_model, totals_path_of, totals_reset_file, CliPrices, RequestAdds, TotalsHandle, TotalsOwner,
-    TotalsState,
+    TotalsState, OWNER_BOUND,
 };
 use crate::telemetry::TelemetryHandle;
 
@@ -144,7 +144,18 @@ pub struct TotalsStart {
 /// parking a route forever - the 503 of an answer that never comes
 /// (`docs/design.md` §3.1) - as `OWNER_BOUND` does for the owner's own awaits
 /// (basalt @ 0db0a4faa serve/handler.py 731-744).
-const RESET_BOUND: Duration = Duration::from_secs(30);
+///
+/// M3: it is `OWNER_BOUND` plus 5 s, because the owner's own awaits of the
+/// reset carry `OWNER_BOUND`: the route's 503 must not be able to race a reset
+/// the owner is still applying - the route gives up strictly after the
+/// owner's bound, never within it, so a reset that is about to be answered is
+/// never reported to the route as never answered.
+const RESET_BOUND: Duration = Duration::from_secs(OWNER_BOUND.as_secs() + 5);
+
+/// M3: the route's bound is strictly the owner's bound plus the 5 s - a 503
+/// that raced a reset the owner was still applying would tell the route a
+/// reset failed while the books were about to be reset.
+const _: () = assert!(RESET_BOUND.as_secs() > OWNER_BOUND.as_secs());
 
 /// The output tokens a finished request needs to be a candidate for the best
 /// decode rate (basalt @ 0db0a4faa serve/service.py 81).
@@ -358,13 +369,15 @@ struct ModelEntry {
 
 /// What the registry shares between its clones. No lock anywhere (plan §7, and
 /// `clippy.toml`'s banned types): the model map is built once at start-up and
-/// never written again, the ticket counter is an atomic, and the waiting
-/// reset senders belong to the ticket keeper task alone.
+/// never written again, the ticket counter is an atomic, the waiting reset
+/// senders belong to the ticket keeper task alone, and the attached router
+/// rides a `watch` channel the forwarders read without a lock.
 struct RegistryInner {
     models: Arc<HashMap<String, ModelEntry>>,
     tickets: Option<mpsc::UnboundedSender<Ticket>>,
     ticket: AtomicU64,
     reset_bound: Duration,
+    router: watch::Sender<Option<RouterHandle>>,
 }
 
 impl Default for RegistryInner {
@@ -374,6 +387,7 @@ impl Default for RegistryInner {
             tickets: None,
             ticket: AtomicU64::new(0),
             reset_bound: RESET_BOUND,
+            router: watch::channel(None).0,
         }
     }
 }
@@ -428,6 +442,7 @@ impl TotalsRegistry {
     #[must_use = "the registry is the server's totals; dropping it loses them"]
     pub fn spawn(setup: &TotalsSetup<'_>) -> TotalsStart {
         let (tickets, held) = mpsc::unbounded_channel();
+        let (router, router_watch) = watch::channel(None);
         tokio::spawn(keep_tickets(held));
         let mut models: HashMap<String, ModelEntry> = HashMap::new();
         let mut refusals: Vec<(usize, String)> = Vec::new();
@@ -484,7 +499,7 @@ impl TotalsRegistry {
             }
             let handle = TotalsOwner::spawn(TotalsState::load(file.clone(), setup.now, &setup.prices));
             let (forwarder, rx) = mpsc::unbounded_channel();
-            tokio::spawn(forward(handle.clone(), rx, tickets.clone()));
+            tokio::spawn(forward(handle.clone(), rx, tickets.clone(), router_watch.clone()));
             models.insert(
                 name.clone(),
                 ModelEntry {
@@ -500,6 +515,7 @@ impl TotalsRegistry {
                 tickets: Some(tickets),
                 ticket: AtomicU64::new(0),
                 reset_bound: RESET_BOUND,
+                router,
             }),
         };
         TotalsStart {
@@ -634,10 +650,8 @@ impl TotalsRegistry {
     /// start-up attaches the router's handle once it is spawned. A reset whose
     /// outcome finds no router attached is reported to no one, and the core's
     /// sweep ends it as failed.
-    ///
-    /// STUB in the M2 hooks commit: the fix run fills it.
     pub fn attach_router(&self, router: RouterHandle) {
-        drop(router);
+        self.inner.router.send_replace(Some(router));
     }
 
     /// One model's entry: the map is written once at start-up and only read
@@ -669,11 +683,16 @@ async fn keep_tickets(mut rx: mpsc::UnboundedReceiver<Ticket>) {
 }
 
 /// One model's forwarder: the only task that writes its books, one message at a
-/// time, in the order the router core emitted the effects.
+/// time, in the order the router core emitted the effects. A totals reset's
+/// outcome is reported to the attached router (`RouterHandle::totals_reset_done`)
+/// before the route's ticket is answered: the core holds the model's numbering
+/// until that report, so a reset answered without one would leave the core
+/// waiting for its sweep (TM10b-2a M2).
 async fn forward(
     handle: TotalsHandle,
     mut rx: mpsc::UnboundedReceiver<Forward>,
     tickets: mpsc::UnboundedSender<Ticket>,
+    mut router: watch::Receiver<Option<RouterHandle>>,
 ) {
     let mut book = BestBook::default();
     while let Some(message) = rx.recv().await {
@@ -697,6 +716,14 @@ async fn forward(
                     Ok(inner) => inner,
                     Err(_) => Err(not_answered()),
                 };
+                let ok = answer.is_ok();
+                if let Some(router) = router.borrow_and_update().clone() {
+                    if let Err(err) = router.totals_reset_done(ticket, ok) {
+                        tracing::debug!(
+                            "the router is gone: the reset's outcome of ticket {ticket} is not reported: {err}"
+                        );
+                    }
+                }
                 if tickets.send(Ticket::Answer { ticket, answer }).is_err() {
                     tracing::debug!("the ticket keeper is gone: the reset's ticket {ticket} is not answered");
                 }
@@ -726,7 +753,10 @@ impl AccountingHook for TotalsRegistry {
     /// resets its books and answers the ticket. A model with no forwarder
     /// (refused or unknown) has no book to reset, so the waiting route is
     /// answered Python's `(400, no totals file configured)` (handler.py
-    /// 733-735) instead of being left to the bound.
+    /// 733-735) instead of being left to the bound - and the outcome is
+    /// reported to the attached router (`totals_reset_done(ticket, false)`)
+    /// either way: the core may hold that model and would otherwise wait for
+    /// its sweep (TM10b-2a M2).
     fn totals_reset(&self, model: &str, ticket: u64) {
         let sent = self
             .entry(model)
@@ -737,6 +767,11 @@ impl AccountingHook for TotalsRegistry {
         tracing::debug!(
             "the totals registry holds no forwarder for {model}: the reset's ticket {ticket} is answered here"
         );
+        if let Some(router) = self.inner.router.borrow().clone() {
+            if let Err(err) = router.totals_reset_done(ticket, false) {
+                tracing::debug!("the router is gone: the reset of ticket {ticket} is not reported: {err}");
+            }
+        }
         if let Some(tickets) = &self.inner.tickets {
             if tickets
                 .send(Ticket::Answer {
