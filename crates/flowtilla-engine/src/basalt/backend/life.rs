@@ -23,8 +23,8 @@ use std::sync::mpsc::Sender;
 use tokio::sync::watch;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable,
-    SpawnReport,
+    Backend, EngineView, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow,
+    SlotTable, SpawnReport,
 };
 use crate::basalt::backend::session_task::SessionHandle;
 use crate::basalt::metrics_agg::{new_cell, Tm9Cell};
@@ -356,6 +356,34 @@ impl Backend for BasaltBackend {
             Some(words) => Ok(words),
             None => Err(EngineError::Unsupported("engine_info")),
         })
+    }
+
+    /// The engine's whole face (TM10b-1, G1a): the INFO words, the
+    /// conversation-cache figures and their restore totals - Python's
+    /// `ProcessEngine.info` holds the `version` seed `__init__` writes right
+    /// after `self.info = {}` (basalt @ 0db0a4faa serve/engine/process.py
+    /// 322, 330-333: `null` where the engine's folder has no BUILD.json), so
+    /// it is NEVER `{}` once the engine object exists; the words merge per
+    /// INFO line (P525-526), `conversation` (P324, merged per CONV line
+    /// P532-535) and `conversation_totals` (P325, summed per `restored` line
+    /// P536-541); the engine block spreads all three (serve/service.py
+    /// 1229-1235, 1250, 1257-1262). Where [`Backend::engine_info`] owes
+    /// `Unsupported` before the first INFO word (TM9's gate), this answers
+    /// the whole word map - seed included - with `Ok`: the conversation
+    /// figures still show. `console_prom_totals` and `prefill_tok_s_mean`
+    /// stay `None`: the console port and the read-rate figure are later
+    /// runs'.
+    fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
+        let (conversation, conversation_totals) =
+            super::conv_read::engine_view_figures(&self.conversation(), self.conversation_totals());
+        let info = self.tm9.info.borrow().map().clone();
+        std::future::ready(Ok(EngineView {
+            info,
+            conversation,
+            conversation_totals,
+            console_prom_totals: None,
+            prefill_tok_s_mean: None,
+        }))
     }
 
     /// The engine's counters (TM9): the finished requests' figures the session task

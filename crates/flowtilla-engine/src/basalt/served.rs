@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable,
-    SpawnReport,
+    Backend, EngineView, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow,
+    SlotTable, SpawnReport,
 };
 use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
@@ -243,6 +243,12 @@ impl Backend for ServedBasalt {
     /// that implementation visible: a default body in [`ServedBasalt`] would hide it.
     fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
         self.backend.engine_info()
+    }
+
+    /// Delegates to [`BasaltBackend`]'s `engine_view` (TM10b-1, G1), for the same reason
+    /// as `engine_info`: a default body here would hide the backend's own figures.
+    fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
+        self.backend.engine_view()
     }
 
     /// Delegates to the backend's `tokenize` (the trait's `Unsupported` default today).
