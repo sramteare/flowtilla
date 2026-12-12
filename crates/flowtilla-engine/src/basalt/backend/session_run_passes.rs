@@ -179,6 +179,10 @@ impl Task {
             // claims and its `BDONE` - so the whole request side MOVES to a new core exactly as
             // `finish`'s drain path does, and starting a pass on the draining id would release the
             // old core's claims while its slot is still owed a `BDONE`.
+            // A defensive mirror of `finish`'s drain path, and unreachable today: a core only
+            // drains after a release entered with THIS request's own cancel set
+            // (`session/batch_release.rs` 44-48, 84-97), and `encoded` ends a cancelled request
+            // first, before any resume reaches here.
             if draining {
                 if let Some(req) = self
                     .cores

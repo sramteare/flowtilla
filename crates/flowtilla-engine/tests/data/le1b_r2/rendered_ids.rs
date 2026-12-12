@@ -22,9 +22,10 @@
 //! path call alone ((m2)).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use flowtilla_engine::basalt::backend::session_task::{PromptIdsCell, SinkFacts, SinkMaker};
 use flowtilla_engine::basalt::render::{encode_rendered, render_text, RenderModel, RenderTemplate};
 use flowtilla_engine::basalt::session::text_prompt;
 use flowtilla_engine::generate::{
@@ -166,19 +167,19 @@ pub async fn refusal(stream: &mut GenStream) -> EngineError {
 /// Wait, bounded, until the recording holds `count` run lines.
 pub async fn wait_for_runs(engine: &Served, count: usize) {
     for _ in 0..600 {
-        if engine.runs().len() >= count {
+        if engine.runs_so_far().len() >= count {
             return;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!("the engine never wrote {count} run line(s): {:?}", engine.runs());
+    panic!("the engine never wrote {count} run line(s): {:?}", engine.runs_so_far());
 }
 
 /// Wait, bounded, until the recording holds a line that starts with `head` - one of the session's
 /// own writes to the engine (`BSTOP` is the slot release's, `GEN`/`BGEN` a run's).
 async fn wait_for_line(engine: &Served, head: &str) {
     for _ in 0..600 {
-        if String::from_utf8_lossy(&engine.recording())
+        if String::from_utf8_lossy(&engine.recording_so_far())
             .lines()
             .any(|line| line.starts_with(head))
         {
@@ -188,7 +189,7 @@ async fn wait_for_line(engine: &Served, head: &str) {
     }
     panic!(
         "the recording never held a line starting with {head:?}: {}",
-        String::from_utf8_lossy(&engine.recording())
+        String::from_utf8_lossy(&engine.recording_so_far())
     );
 }
 
@@ -332,18 +333,26 @@ fn a_rendered_prompt_waits_for_its_ids_then_continues() {
     });
 }
 
-/// (c1) C1a round 3b run 3b, M1: a client cancel while the request is PARKED on its prompt's ids
-/// sends NO second GEN. Python polls the cancel before the next `generate`
-/// (basalt @ 0db0a4faa, serve/service.py 2073: `ids()` is synchronous, then the cancel check, then
-/// the generate), so the encode's answer is the first word this loop hears of it - and it ENDS the
-/// request as a cancelled one does, not with the tallied figures of a reply that completed: the
-/// `Done{Cancel}` of `finish_between_passes`, exactly as `PassEnd::CancelledBetween` ends it
-/// (`tests/basalt_le1b_passes/drain.rs` 143-166).
+/// (c1) C1a round 3b run 3b, M1: a cancel while the request is PARKED ON A FINISHED CORE ends
+/// through the session's STEP path and sends NO second GEN. `deliver_stops` steps every live core,
+/// the finished ones too (`session_run_watch.rs` 50-52), and `step` hands every core it steps to
+/// `end_pass_or_drop` once the core reports `finished()` (`session_run_steps.rs` 337-346) - so the
+/// cancel raised on the parked request is read THERE: `end_pass_or_drop`'s parked arm answers
+/// `PassEnd::CancelledBetween` (`session_run_passes.rs` 58-64, 86) and ends the request as a
+/// cancelled one does, the `Done{Cancel}` of `finish_between_passes` and not the tallied figures of
+/// a reply that completed (`tests/basalt_le1b_passes/drain.rs` 143-166).
+///
+/// WHAT THIS TEST DOES NOT PROVE: M1 is `encoded`'s own cancel check, and this test never reaches
+/// it - the step path ends the request before the encode answers, so `encoded` finds no parked
+/// request and returns. (c2) is the test that catches M1: over a DRAINING core the `End` leaves the
+/// core un-finished, the request stays parked, and the encode's answer is the first word this loop
+/// hears of the cancel. With `encoded`'s cancel check planted always false THIS test stays green
+/// and (c2) fails.
 ///
 /// (s2)'s setup, over the FINISHED core of an inline run: pass 1's DONE parked the request, the
 /// client cancelled, and the encode answered afterwards.
 #[test]
-fn a_cancel_while_parked_sends_no_second_gen() {
+fn a_cancel_while_parked_on_a_finished_core_ends_through_the_step_path() {
     let runtime = gated_runtime();
     runtime.block_on(async {
         let engine = served("rendered-cancel-parked");
@@ -560,6 +569,18 @@ async fn a_failed_encode_fails_the_rendered_request() {
 /// asked for fails nobody: thinking OFF leaves pass 1 with nothing to wrap and nothing to extend,
 /// `may_continue` is false, the cell is never consulted and the ONE `Done` carries the reply. The
 /// test above (thinking ON, so the pass CONTINUES) still fails with the 500.
+///
+/// THE ORDER IS FORCED, NOT LEFT TO TIMING: M2 is proved only when the failed encode is ALREADY in
+/// the cell when pass 1's end reaches `pass_step` - a pass end that got there first would park the
+/// request on the empty cell, and the encode's `Event::Encoded` would then fail it instead. So this
+/// runs over the BATCHED words with the `BDONE` gate closed (`Served::tee_rendered_gating_bdone`,
+/// `hold_bdone` before the engine starts, as (c2) does): the core's drain - and with it the run's
+/// `End::Done`, the one input `act` turns into `pass_done` -> `pass_step`
+/// (`session_run_passes.rs` 263-273) - cannot reach the session while the gate is closed. The sink
+/// maker is wrapped to hand the test the request's own cell (`facts.prompt_ids_later`), and the
+/// test polls that cell, bounded by [`WAIT`] in 10 ms steps, until it answers `Err`; ONLY then does
+/// `release_bdone` let pass 1's end through, so `pass_step` meets the failed cell with
+/// `may_continue` false and answers `End`.
 #[tokio::test]
 async fn an_untokenizable_prompt_whose_reply_ends_returns_its_reply() {
     let mut request = messages_req();
@@ -568,14 +589,49 @@ async fn an_untokenizable_prompt_whose_reply_ends_returns_its_reply() {
     // the moment the junction tokenizer answers a render - so the reply below comes back WITHOUT a
     // failure that was available to be reported.
     encode_failure_for(&request);
-    let engine = Served::tee_rendered(
+    // The maker of [`maker`], wrapped to keep the cell this request's sink will read. No lock -
+    // `clippy.toml` bans every one of them workspace-wide - so the capture is an `OnceLock` the
+    // maker fills once and the test reads.
+    let seen: Arc<OnceLock<PromptIdsCell>> = Arc::new(OnceLock::new());
+    let inner = maker("");
+    let sinks: SinkMaker = {
+        let seen = Arc::clone(&seen);
+        Arc::new(move |req: &GenRequest, facts: &SinkFacts| {
+            if let Some(cell) = &facts.prompt_ids_later {
+                let _ = seen.set(Arc::clone(cell));
+            }
+            inner(req, facts)
+        })
+    };
+    let engine = Served::tee_rendered_gating_bdone(
         "rendered-no-continue",
-        maker(""),
-        &WORDS,
+        sinks,
+        &BATCHED_WORDS,
         Arc::new(rendered_model(Box::leak(Box::new(junction_bpe())))),
     );
+    // The gate is closed BEFORE the engine starts, so every `BDONE ` is held from the first.
+    engine.hold_bdone();
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(request, 1).await;
+    // Pass 1 speaks behind the gate and its end cannot arrive; wait for the background encode to
+    // fill the cell with its failure.
+    let mut waited = Duration::ZERO;
+    let answered = loop {
+        if seen.get().is_some_and(|cell| matches!(cell.get(), Some(Err(_)))) {
+            break true;
+        }
+        if waited >= WAIT {
+            break false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        waited += Duration::from_millis(10);
+    };
+    assert!(
+        answered,
+        "the failed encode reaches the cell within {WAIT:?}, while pass 1's end is still held"
+    );
+    // The cell holds the failure: now - and only now - pass 1's end may reach `pass_step`.
+    engine.release_bdone();
     // `collect` fails the test on an `Error` event: the reply has to come back as a `Done`.
     let ended = collect(&mut stream).await;
     let runs = engine.runs();
