@@ -1,14 +1,17 @@
 #!/usr/bin/bash
-# TM10b-1 plants: mutate the boot hook one behaviour at a time, prove the
-# telemetry_boot_tm10b tests catch it, restore, verify md5.
+# TM10b-1 plants: mutate one behaviour at a time, prove the tests catch it,
+# restore, verify md5.
 #
-# Two files are planted, one behaviour each: the hook itself in
-# src/telemetry/mod.rs (P1-P3) and its CALL in src/main.rs (P4, the boot the
-# started server makes). Every plant runs both test binaries - the in-process
-# telemetry_boot_tm10b and the real-binary telemetry_boot_tm10b_bin - because
-# only the second one can see a hook the binary never calls: P1-P3 leave the
-# call in place and are caught by the in-process cases, P4 leaves the hook
-# intact and is caught by the real-binary one alone.
+# Three files are planted, one behaviour each: the boot hook itself in
+# src/telemetry/mod.rs (P1-P3), its CALL in src/main.rs (P4, the boot the
+# started server makes), and the watched-cards port in src/startup/mod.rs
+# (P5-P7). Every plant runs all three test binaries - the in-process
+# telemetry_boot_tm10b, the real-binary telemetry_boot_tm10b_bin, and the
+# settings-level watched_cards_tm10b_config - because each plant is caught by
+# a different one: P1-P3 leave the call in place and are caught by the
+# in-process cases, P4 leaves the hook intact and is caught by the real-binary
+# one alone, and P5-P7 plant the watched-cards port and are caught by the
+# settings-level cases alone.
 #
 # Plain cargo: this script names no runner, no guard and no memory cap - the
 # caller wraps the whole script in one. Scratch copies and the per-plant test
@@ -24,14 +27,17 @@ set -u
 cd "$(git rev-parse --show-toplevel)"
 MOD=crates/flowtilla-server/src/telemetry/mod.rs
 MAIN=crates/flowtilla-server/src/main.rs
+STARTUP=crates/flowtilla-server/src/startup/mod.rs
 OUT=target/plants/tm10b1
-SELECT=(-E 'binary(/telemetry_boot_tm10b/)')
-# The one run of every plant: both test binaries, the in-process hook and the
-# real-binary boot, so a plant is judged against the whole of TM10b-1's tests.
-RUN=(cargo nextest run --retries 0 -p flowtilla-server --test telemetry_boot_tm10b --test telemetry_boot_tm10b_bin)
+SELECT=(-E 'binary(/telemetry_boot_tm10b|watched_cards_tm10b_config/)')
+# The one run of every plant: all three test binaries - the in-process hook, the
+# real-binary boot, and the settings-level watched-cards port - so a plant is
+# judged against the whole of TM10b-1's tests.
+RUN=(cargo nextest run --retries 0 -p flowtilla-server --test telemetry_boot_tm10b --test telemetry_boot_tm10b_bin --test watched_cards_tm10b_config)
 mkdir -p "$OUT"
 BASELINE_MOD=$(md5sum "$MOD" | sort)
 BASELINE_MAIN=$(md5sum "$MAIN" | sort)
+BASELINE_STARTUP=$(md5sum "$STARTUP" | sort)
 
 # Snapshots (integrator rule, 2026-12-11): this run copies the source it plants
 # FRESH from the working file and restores only from copies it made itself. A
@@ -48,9 +54,11 @@ done
 mkdir -p "$BK"
 cp "$MOD" "$BK/telemetry-mod.rs"
 cp "$MAIN" "$BK/main.rs"
+cp "$STARTUP" "$BK/startup-mod.rs"
 restore_all() {
     cp "$BK/telemetry-mod.rs" "$MOD"
     cp "$BK/main.rs" "$MAIN"
+    cp "$BK/startup-mod.rs" "$STARTUP"
 }
 trap 'restore_all; exit 130' INT
 trap 'restore_all; exit 143' TERM
@@ -162,8 +170,28 @@ plant P3-start-ignores-indices "$MOD" \
 plant P4-no-boot-in-main "$MAIN" \
     '/^    let telemetry = telemetry::TelemetryBoot::start($/,/^    );$/d;/^    if !telemetry\.shutdown() {$/,/^    }$/d'
 
-if [ "$(md5sum "$MOD" | sort)" = "$BASELINE_MOD" ] && [ "$(md5sum "$MAIN" | sort)" = "$BASELINE_MAIN" ]; then
-    echo "restored: both source files match their pre-plant md5"
+# P5 the watched-cards result sorted at the end: the union comes out in card
+# order instead of first-seen order, which no Python reading does
+# (`dict.fromkeys` keeps the order seen). `watched_cards_matches_every_golden`
+# fails: the "1,0" row reads [0, 1] where the Python owes [1, 0].
+plant P5-watched-cards-sorted-at-the-end "$STARTUP" \
+    's/^    watched$/    { let mut sorted = watched; sorted.sort(); sorted }/'
+
+# P6 only the first `--gpu` item taken: the comma list is cut to its first item
+# right after the split, so `--gpu 1,0` watches card 1 alone. Scoped to
+# `model_cards` (the range) so the session-headers split is untouched.
+# `watched_cards_matches_every_golden` fails: the "1,0" row reads [1].
+plant P6-only-first-gpu-item "$STARTUP" \
+    "/fn model_cards/,/^}/ s/^        \.split(',')$/        .split(',').take(1)/"
+
+# P7 the dedup dropped: the `contains` guard goes, so every card is pushed and a
+# card two models share is watched twice. `watched_cards_matches_every_golden`
+# fails: the "1" then "0,1" row reads [1, 0, 1] where the Python owes [1, 0].
+plant P7-watched-cards-dedup-dropped "$STARTUP" \
+    's/^            if !watched\.contains(&card) {$/            if true {/'
+
+if [ "$(md5sum "$MOD" | sort)" = "$BASELINE_MOD" ] && [ "$(md5sum "$MAIN" | sort)" = "$BASELINE_MAIN" ] && [ "$(md5sum "$STARTUP" | sort)" = "$BASELINE_STARTUP" ]; then
+    echo "restored: all three source files match their pre-plant md5"
 else
     echo "RESTORE-FAILED: a source file differs from its pre-plant md5"
     broken=$((broken + 1))
