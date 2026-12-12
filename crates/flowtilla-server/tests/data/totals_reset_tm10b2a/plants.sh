@@ -111,6 +111,101 @@ PY
 plant_run p_ok_on_error
 restore p_ok_on_error "$LIVE"
 
+# --- TM10b-2a F-server (lane A): the unit-test plants -------------------------
+#
+# The same helpers as above; the FILTER below selects the lib's unit tests
+# (crates/flowtilla-server/src/telemetry/live_input.rs, `mod tests`), so each
+# plant_run below runs the five new tests and requires the run to FAIL with
+# tests run. TOTALS is this run's second planted file.
+
+FILTER='binary(flowtilla_server) & test(/telemetry::live_input::tests/)'
+TOTALS='crates/flowtilla-server/src/telemetry/totals.rs'
+
+# p_timer_from_expect_reset: the keeper arms RESET_BOUND at Hold instead of
+# the outer cap -> test a: the 503 fires at 35 s, before the owner's Ok at
+# 40 s; the route hears a failure instead of the owner's answer.
+echo "== p_timer_from_expect_reset: the route's timer runs from expect_reset"
+cp "$LIVE" "$OUT/p_timer_from_expect_reset.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "arm_timer(&tickets, ticket, epoch, outer_cap());"
+plant = "arm_timer(&tickets, ticket, epoch, RESET_BOUND);"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_timer_from_expect_reset
+restore p_timer_from_expect_reset "$LIVE"
+
+# p_reset_give_up: the forwarder uses `reset` (the 30 s give-up) instead of
+# `reset_awaited` -> test b: the forwarder answers a failure at 30 s while
+# the owner answers Ok at 40 s; the route hears the failure.
+echo "== p_reset_give_up: the forwarder uses the 30 s give-up reset"
+cp "$LIVE" "$OUT/p_reset_give_up.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "let answer = match handle.reset_awaited(deadline).await {"
+plant = "let _ = deadline;\n                let answer = match handle.reset().await {"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_reset_give_up
+restore p_reset_give_up "$LIVE"
+
+# p_no_outer_cap: the keeper arms no timer at Hold -> test c: with no
+# forwarder taking the reset and no Started, the route is never answered;
+# the test's outer-cap bound expires as a failure.
+echo "== p_no_outer_cap: the keeper arms no timer at Hold"
+cp "$LIVE" "$OUT/p_no_outer_cap.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "                arm_timer(&tickets, ticket, epoch, outer_cap());\n"
+plant = ""
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_no_outer_cap
+restore p_no_outer_cap "$LIVE"
+
+# p_epoch_unchecked: the keeper answers ANY expiry for a waiting ticket,
+# whatever epoch it was armed under -> test d: the stale outer-cap expiry
+# (fired after Started re-armed the ticket) preempts the owner's answer.
+echo "== p_epoch_unchecked: the keeper answers any expiry"
+cp "$LIVE" "$OUT/p_epoch_unchecked.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "let stale = waiting.get(&ticket).is_none_or(|waiting| waiting.epoch != fired);"
+plant = "let stale = waiting.get(&ticket).is_none_or(|_waiting| false);"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_epoch_unchecked
+restore p_epoch_unchecked "$LIVE"
+
+# p_owner_no_deadline: the owner never refuses a reset past its deadline ->
+# test e: the late owner applies the reset; the file is moved and zeroed
+# while the core keeps its count - the M2 inconsistency.
+echo "== p_owner_no_deadline: the owner never refuses a late reset"
+cp "$TOTALS" "$OUT/p_owner_no_deadline.orig"
+python3 - "$TOTALS" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "if deadline.is_some_and(|at| Instant::now() >= at) {"
+plant = "if false {"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_owner_no_deadline
+restore p_owner_no_deadline "$TOTALS"
+
 echo "== final md5s"
 md5sum "$LIVE" "$OUT/p_no_report.orig" "$OUT/p_ok_on_error.orig" "$SCHED" "$OUT/p_zero_first.orig"
 exit "$fail"

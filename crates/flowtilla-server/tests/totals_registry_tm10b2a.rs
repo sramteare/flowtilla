@@ -33,9 +33,9 @@ const NOW: i64 = 1_700_000_000;
 /// against a hang, never what makes the read succeed.
 const READ_BOUND: Duration = Duration::from_secs(30);
 
-/// The bound of the 503 case, in the paused clock's own seconds: the registry's
-/// reset bound is shorter than this, so the 503 arrives first.
-const UNANSWERED_BOUND: Duration = Duration::from_secs(90);
+/// The bound of the 503 case, in the paused clock's own seconds: above the registry's outer cap
+/// (`TOTALS_RESET_DEADLINE` + `RESET_BOUND` = 155 s, `live_input.rs` `outer_cap`), so the 503 arrives first.
+const UNANSWERED_BOUND: Duration = Duration::from_secs(170);
 
 /// The accounting calls of the never-blocks case.
 const MANY: u64 = 10_000;

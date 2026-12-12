@@ -32,6 +32,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flowtilla_models::pyfmt;
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 /// The counter names the file keeps, in the file's order.
 ///
@@ -917,6 +918,14 @@ impl TotalsState {
     /// `(400, ...)` - the bare-message body of handler.py 733-735 - when no
     /// totals file is configured; `(500, ...)` when the move itself fails with
     /// an I/O error (the handler's outer arm, 855-856).
+    ///
+    /// Declared difference (`rust_differs`, integrator decision 2026-12-12,
+    /// recorded in `tests/data/totals_reset_tm10b2a/golden.json`): Python
+    /// sends NO response here - the rename's `OSError` escapes `do_POST`,
+    /// whose arms catch only `EngineError` and `BadBody` (basalt @ 0db0a4faa
+    /// serve/handler.py 852-860) - while Flowtilla answers `(500,
+    /// server_error)` with the error text. The route must keep this answer
+    /// when `/api/totals-reset` is mounted.
     pub fn reset(&mut self, now: i64) -> Result<Value, (u16, Value)> {
         let Some(path) = self.path.clone() else {
             let mut error = Map::new();
@@ -992,11 +1001,33 @@ const OP_QUEUE: usize = 64;
 
 /// One operation for the owner task: the Python's `status_lock` as a message
 /// (basalt @ 0db0a4faa serve/handler.py 721-728, 737-743).
-enum TotalsOp {
+pub(crate) enum TotalsOp {
     SetPrices(Value, oneshot::Sender<Result<Value, String>>),
-    Reset(oneshot::Sender<Result<Value, (u16, Value)>>),
+    /// The reset op. `Some(deadline)`: the owner refuses the reset WITHOUT
+    /// touching the file when `Instant::now() >= deadline`, answering
+    /// [`reset_past_deadline`]'s failure - so a reset the core's sweep has
+    /// already ended as failed is never applied to the file (TM10b-2a M2).
+    /// `None`: no deadline - [`TotalsHandle::reset`]'s other callers keep
+    /// working as before.
+    Reset(Option<Instant>, oneshot::Sender<Result<Value, (u16, Value)>>),
     Snapshot(oneshot::Sender<Value>),
     Account(u64, Box<RequestAdds>, oneshot::Sender<()>),
+}
+
+/// The `(status, body)` of a reset the owner refuses because its deadline has
+/// passed: the 503's bare-message body, the shape of the other reset failures
+/// (`no totals file configured`'s). The owner answers this WITHOUT touching
+/// the file: the refusal is reported as a failure and the core keeps its
+/// count, so the file and the core agree.
+fn reset_past_deadline() -> (u16, Value) {
+    let mut error = Map::new();
+    error.insert(
+        "message".to_string(),
+        Value::from("the totals reset ran past its deadline"),
+    );
+    let mut body = Map::new();
+    body.insert("error".to_string(), Value::Object(error));
+    (503, Value::Object(body))
 }
 
 /// One operation that saves, run on the blocking pool: the state goes in and
@@ -1055,12 +1086,20 @@ impl TotalsOwner {
                             None => break,
                         }
                     }
-                    TotalsOp::Reset(reply) => {
-                        match on_pool(&mut state, |mut owned| (owned.reset(now_int_seconds()), owned)).await {
-                            Some(answer) => {
-                                let _ = reply.send(answer);
+                    TotalsOp::Reset(deadline, reply) => {
+                        // The owner's deadline check, right before the file is
+                        // touched: past it, the reset is refused WITHOUT
+                        // touching the file, so whichever side gives up first
+                        // the file and the core agree (TM10b-2a step 2b).
+                        if deadline.is_some_and(|at| Instant::now() >= at) {
+                            let _ = reply.send(Err(reset_past_deadline()));
+                        } else {
+                            match on_pool(&mut state, |mut owned| (owned.reset(now_int_seconds()), owned)).await {
+                                Some(answer) => {
+                                    let _ = reply.send(answer);
+                                }
+                                None => break,
                             }
-                            None => break,
                         }
                     }
                     TotalsOp::Snapshot(reply) => {
@@ -1130,7 +1169,30 @@ impl TotalsHandle {
     /// gone. The `Err` inside the `Ok` is the `(status, body)` of
     /// [`TotalsState::reset`].
     pub async fn reset(&self) -> Result<Result<Value, (u16, Value)>, OwnerGone> {
-        self.ask(TotalsOp::Reset).await
+        self.ask(|reply| TotalsOp::Reset(None, reply)).await
+    }
+
+    /// [`TotalsState::reset`] on the owner's state, AWAITED with NO timeout:
+    /// the totals registry's forwarder uses it for a reset the core has
+    /// started, so the forwarder hears the owner's real answer - Ok or the
+    /// refusal of a past-deadline reset - and never a failure of its own
+    /// (TM10b-2a step 2: the outcome reported to the router is always the one
+    /// the owner applied). A dead owner is still covered by the core's sweep
+    /// (`TOTALS_RESET_DEADLINE`).
+    ///
+    /// # Errors
+    ///
+    /// `OwnerGone` ONLY when the owner's channel is closed (the owner task is
+    /// gone): there is no bound here, so a slow owner is awaited, not given
+    /// up on. The `Err` inside the `Ok` is the `(status, body)` of
+    /// [`TotalsState::reset`] - including the past-deadline refusal.
+    pub(crate) async fn reset_awaited(&self, deadline: Instant) -> Result<Result<Value, (u16, Value)>, OwnerGone> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(TotalsOp::Reset(Some(deadline), tx))
+            .await
+            .map_err(|_| OwnerGone)?;
+        rx.await.map_err(|_| OwnerGone)
     }
 
     /// The owner's current snapshot.
@@ -1153,6 +1215,15 @@ impl TotalsHandle {
     /// gone.
     pub async fn account(&self, number: u64, adds: RequestAdds) -> Result<(), OwnerGone> {
         self.ask(|reply| TotalsOp::Account(number, Box::new(adds), reply)).await
+    }
+}
+
+#[cfg(test)]
+impl TotalsHandle {
+    /// A handle over a channel the test drains: the test IS the owner, and
+    /// answers the ops when it likes (TM10b-2a F-server's unit tests).
+    pub(crate) fn from_channel(tx: mpsc::Sender<TotalsOp>) -> TotalsHandle {
+        TotalsHandle { tx }
     }
 }
 

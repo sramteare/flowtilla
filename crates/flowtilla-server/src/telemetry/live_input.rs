@@ -19,9 +19,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flowtilla_models::pyfmt;
-use flowtilla_router::api::{row, AccountingHook, Generation, ModelId, RequestSummary, RouterHandle, StartupView};
+use flowtilla_router::api::{
+    row, AccountingHook, Generation, ModelId, RequestSummary, RouterHandle, StartupView, TOTALS_RESET_DEADLINE,
+};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 use crate::facts::EngineFacts;
 use crate::telemetry::hw::Extra;
@@ -157,6 +160,22 @@ const RESET_BOUND: Duration = Duration::from_secs(OWNER_BOUND.as_secs() + 5);
 /// reset failed while the books were about to be reset.
 const _: () = assert!(RESET_BOUND.as_secs() > OWNER_BOUND.as_secs());
 
+/// The margin between the core's sweep deadline and the owner's refusal of a
+/// reset (TM10b-2a step 2b): the owner's deadline is
+/// `stamped + TOTALS_RESET_DEADLINE - RESET_MARGIN`, never LATER than the
+/// core's (the property is stated at the stamp in
+/// [`AccountingHook::totals_reset`]).
+const RESET_MARGIN: Duration = Duration::from_secs(5);
+
+/// The cap the ticket keeper arms at `Hold`: the core's sweep deadline plus
+/// the route's bound. It is past the owner's latest possible answer (the
+/// owner refuses a reset at `stamped + TOTALS_RESET_DEADLINE - RESET_MARGIN`,
+/// and the stamp is at or after the hold by the effect's delivery time), so
+/// the route's 503 can only mean "never answered", never "answered late".
+fn outer_cap() -> Duration {
+    TOTALS_RESET_DEADLINE + RESET_BOUND
+}
+
 /// The output tokens a finished request needs to be a candidate for the best
 /// decode rate (basalt @ 0db0a4faa serve/service.py 81).
 const BEST_MIN_OUT: u64 = 256;
@@ -180,8 +199,12 @@ enum Forward {
         generation: Option<Generation>,
         summary: Box<RequestSummary>,
     },
-    /// The model's books were reset: `ticket` names the route that waits.
-    Reset { ticket: u64 },
+    /// The model's books were reset: `ticket` names the route that waits and
+    /// `stamped` is the instant the core's effect reached the hook (the
+    /// owner's deadline is `stamped + TOTALS_RESET_DEADLINE - RESET_MARGIN`,
+    /// TM10b-2a step 2b - stamped in the hook, NOT when the forwarder takes
+    /// the message: the forwarder can sit behind a backlog of accounts).
+    Reset { ticket: u64, stamped: Instant },
     /// A read of the best: `current` is the engine generation now, and the
     /// answer comes on `reply`.
     Best {
@@ -190,18 +213,32 @@ enum Forward {
     },
 }
 
-/// One message to the registry's ticket keeper: a route's ticket is taken, or a
-/// ticket is answered. The keeper is the only owner of the waiting senders, so
-/// the registry holds no lock (plan §7: the state is owned by one task).
+/// One message to the registry's ticket keeper: a route's ticket is taken, a
+/// ticket's reset is started, a ticket is answered, or a ticket's timer has
+/// fired. The keeper is the only owner of the waiting senders and of the
+/// timers, so the registry holds no lock (plan §7: the state is owned by one
+/// task).
 enum Ticket {
     /// A route waits on `ticket`; its sender is kept until an answer comes.
+    /// The keeper arms the outer cap ([`outer_cap`]) from this message.
     Hold { ticket: u64, sender: AnswerSender },
+    /// The model's forwarder has TAKEN `ticket`'s reset (before it asks the
+    /// owner): the keeper re-arms the route's bound from now, when that is
+    /// later than the cap already armed. `Started` is about the ROUTE's wait;
+    /// the owner's deadline is stamped in the hook.
+    Started { ticket: u64 },
     /// `ticket` is answered - by the model's forwarder, by its bound, or by the
     /// hook for a model with no forwarder.
     Answer {
         ticket: u64,
         answer: Result<Value, (u16, Value)>,
     },
+    /// A timer armed for `ticket` under `epoch` has fired. The keeper ignores
+    /// it when the ticket's current epoch is newer (the ticket was re-armed
+    /// since, so a later timer owns the bound) or when the ticket is gone
+    /// (already answered): one answer per ticket, and a 503 that means
+    /// "never answered", never "answered late".
+    Expired { ticket: u64, epoch: u64 },
 }
 
 /// The sender half of a reset ticket's answer.
@@ -376,7 +413,6 @@ struct RegistryInner {
     models: Arc<HashMap<String, ModelEntry>>,
     tickets: Option<mpsc::UnboundedSender<Ticket>>,
     ticket: AtomicU64,
-    reset_bound: Duration,
     router: watch::Sender<Option<RouterHandle>>,
 }
 
@@ -386,7 +422,6 @@ impl Default for RegistryInner {
             models: Arc::new(HashMap::new()),
             tickets: None,
             ticket: AtomicU64::new(0),
-            reset_bound: RESET_BOUND,
             router: watch::channel(None).0,
         }
     }
@@ -443,7 +478,7 @@ impl TotalsRegistry {
     pub fn spawn(setup: &TotalsSetup<'_>) -> TotalsStart {
         let (tickets, held) = mpsc::unbounded_channel();
         let (router, router_watch) = watch::channel(None);
-        tokio::spawn(keep_tickets(held));
+        tokio::spawn(keep_tickets(tickets.clone(), held));
         let mut models: HashMap<String, ModelEntry> = HashMap::new();
         let mut refusals: Vec<(usize, String)> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
@@ -514,7 +549,6 @@ impl TotalsRegistry {
                 models: Arc::new(models),
                 tickets: Some(tickets),
                 ticket: AtomicU64::new(0),
-                reset_bound: RESET_BOUND,
                 router,
             }),
         };
@@ -582,8 +616,11 @@ impl TotalsRegistry {
     /// file configured)` (handler.py 733-735) and the route sends NOTHING to
     /// the core: there is no book to reset, so no effect can come and none is
     /// asked for. A held model with a path gets a fresh ticket and a receiver
-    /// that is answered when the effect arrives, or - when no effect arrives
-    /// within [`RESET_BOUND`] - `(503, the totals reset was not answered)`.
+    /// that is answered when the effect arrives, or by the ticket keeper's
+    /// bound: the outer cap ([`outer_cap`]) armed at the `Hold`, re-armed
+    /// [`RESET_BOUND`] from the forwarder's TAKE when that is later - so the
+    /// `(503, the totals reset was not answered)` means "never answered",
+    /// never "answered late" (TM10b-2a step 1).
     #[must_use = "the ticket and the answer are the route's; dropping them loses the reset"]
     pub fn expect_reset(&self, model: &str) -> Option<(u64, ResetAnswer)> {
         let tickets = self.inner.tickets.clone()?;
@@ -598,15 +635,6 @@ impl TotalsRegistry {
             tracing::debug!("the ticket keeper is gone: the reset's ticket {ticket} is not taken");
             return None;
         }
-        let bound = self.inner.reset_bound;
-        let later = tickets.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(bound).await;
-            let _ = later.send(Ticket::Answer {
-                ticket,
-                answer: Err(not_answered()),
-            });
-        });
         Some((ticket, answer))
     }
 
@@ -661,19 +689,75 @@ impl TotalsRegistry {
     }
 }
 
+/// One waiting ticket's state in the keeper: the route's sender, the epoch
+/// its live timer was armed under, and the deadline that timer fires at.
+struct Waiting {
+    sender: AnswerSender,
+    epoch: u64,
+    deadline: Instant,
+}
+
 /// The ticket keeper: the only owner of the waiting reset senders, one message
 /// per operation, so no route's ticket is answered twice and no lock stands
 /// between two resets (plan §7).
-async fn keep_tickets(mut rx: mpsc::UnboundedReceiver<Ticket>) {
-    let mut waiting: HashMap<u64, AnswerSender> = HashMap::new();
+///
+/// The keeper owns the route's timers, and why (TM10b-2a step 1): the 503 of
+/// a reset must mean "never answered", never "answered late". A bound that
+/// ran from `expect_reset` alone could fire while the reset sat queued behind
+/// another (the core queues them) or behind the forwarder's backlog of
+/// accounts - the route would hear 503 for a reset the owner was about to
+/// apply. So `Hold` arms the OUTER cap ([`outer_cap`], past the owner's
+/// latest possible answer), and `Started` - sent when the forwarder TAKES the
+/// reset - re-arms [`RESET_BOUND`] from now when that is LATER: the bound
+/// runs from the take, and never shortens below the cap already armed. A
+/// timer that fires sends an expiry carrying the epoch it was armed under;
+/// the keeper ignores an expiry whose epoch is not the ticket's current one
+/// (it was re-armed since, so a later timer owns the bound) and an answer for
+/// a ticket already answered. The timers are spawned sleep tasks sending
+/// messages here - no lock type, the state stays with one task.
+async fn keep_tickets(tickets: mpsc::UnboundedSender<Ticket>, mut rx: mpsc::UnboundedReceiver<Ticket>) {
+    let mut waiting: HashMap<u64, Waiting> = HashMap::new();
+    let mut epoch: u64 = 0;
     while let Some(message) = rx.recv().await {
         match message {
             Ticket::Hold { ticket, sender } => {
-                waiting.insert(ticket, sender);
+                epoch += 1;
+                let deadline = Instant::now() + outer_cap();
+                waiting.insert(
+                    ticket,
+                    Waiting {
+                        sender,
+                        epoch,
+                        deadline,
+                    },
+                );
+                arm_timer(&tickets, ticket, epoch, outer_cap());
+            }
+            Ticket::Started { ticket } => {
+                if let Some(waiting) = waiting.get_mut(&ticket) {
+                    let later = Instant::now() + RESET_BOUND;
+                    if later > waiting.deadline {
+                        epoch += 1;
+                        waiting.epoch = epoch;
+                        waiting.deadline = later;
+                        arm_timer(&tickets, ticket, epoch, RESET_BOUND);
+                    }
+                }
             }
             Ticket::Answer { ticket, answer } => {
-                if let Some(sender) = waiting.remove(&ticket) {
-                    if sender.send(answer).is_err() {
+                if let Some(waiting) = waiting.remove(&ticket) {
+                    if waiting.sender.send(answer).is_err() {
+                        tracing::debug!("the route that asked for the totals reset of ticket {ticket} went away");
+                    }
+                }
+            }
+            Ticket::Expired { ticket, epoch: fired } => {
+                let stale = waiting.get(&ticket).is_none_or(|waiting| waiting.epoch != fired);
+                if stale {
+                    continue;
+                }
+                if let Some(waiting) = waiting.remove(&ticket) {
+                    if waiting.sender.send(Err(not_answered())).is_err() {
                         tracing::debug!("the route that asked for the totals reset of ticket {ticket} went away");
                     }
                 }
@@ -682,12 +766,30 @@ async fn keep_tickets(mut rx: mpsc::UnboundedReceiver<Ticket>) {
     }
 }
 
+/// One timer: a spawned sleep that sends the expiry carrying the epoch it was
+/// armed under when it fires.
+fn arm_timer(tickets: &mpsc::UnboundedSender<Ticket>, ticket: u64, epoch: u64, after: Duration) {
+    let tickets = tickets.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(after).await;
+        let _ = tickets.send(Ticket::Expired { ticket, epoch });
+    });
+}
+
 /// One model's forwarder: the only task that writes its books, one message at a
 /// time, in the order the router core emitted the effects. A totals reset's
 /// outcome is reported to the attached router (`RouterHandle::totals_reset_done`)
 /// before the route's ticket is answered: the core holds the model's numbering
 /// until that report, so a reset answered without one would leave the core
 /// waiting for its sweep (TM10b-2a M2).
+///
+/// The outcome reported to the router is ALWAYS the one the owner applied
+/// (TM10b-2a step 2): a reset is awaited with no give-up
+/// ([`TotalsHandle::reset_awaited`]), so the forwarder never reports a failure
+/// the owner did not answer, and the owner refuses a reset past its deadline
+/// instead of applying it late - so the file and the core agree on every path.
+/// A dead owner is still covered by the core's sweep
+/// ([`TOTALS_RESET_DEADLINE`]).
 async fn forward(
     handle: TotalsHandle,
     mut rx: mpsc::UnboundedReceiver<Forward>,
@@ -711,8 +813,20 @@ async fn forward(
                 let row = row(&summary, &format!("r_{number:04}"));
                 book.note(&row);
             }
-            Forward::Reset { ticket } => {
-                let answer = match handle.reset().await {
+            Forward::Reset { ticket, stamped } => {
+                // The route's bound runs from the TAKE: the keeper re-arms it
+                // before the owner is asked (TM10b-2a step 1).
+                if tickets.send(Ticket::Started { ticket }).is_err() {
+                    tracing::debug!("the ticket keeper is gone: the reset's ticket {ticket} is not re-armed");
+                }
+                // The owner's deadline, stamped in the hook when the core's
+                // effect arrived: the owner applies only before it, so
+                // whichever side gives up first the file and the core agree
+                // (TM10b-2a step 2b).
+                let deadline = stamped + TOTALS_RESET_DEADLINE - RESET_MARGIN;
+                // Awaited with NO give-up: the outcome reported is always the
+                // one the owner applied (TM10b-2a step 2).
+                let answer = match handle.reset_awaited(deadline).await {
                     Ok(inner) => inner,
                     Err(_) => Err(not_answered()),
                 };
@@ -758,9 +872,31 @@ impl AccountingHook for TotalsRegistry {
     /// either way: the core may hold that model and would otherwise wait for
     /// its sweep (TM10b-2a M2).
     fn totals_reset(&self, model: &str, ticket: u64) {
-        let sent = self
-            .entry(model)
-            .is_some_and(|entry| entry.forwarder.send(Forward::Reset { ticket }).is_ok());
+        // The stamp is taken INSIDE the hook, when the core's effect arrives -
+        // NOT when the forwarder takes the message (the forwarder can sit
+        // behind a backlog of accounts).
+        //
+        // The property the integrator asked to be stated: the owner's deadline
+        // is never LATER than the core's. The core arms
+        // `now + TOTALS_RESET_DEADLINE` when the reset becomes running and
+        // emits `Effect::TotalsReset` in the same step; the actor calls this
+        // hook while executing that effect, so the stamp is after the core's
+        // arm by the effect's delivery time only, and the 5 s RESET_MARGIN
+        // covers that delivery plus the outcome's way back. A reset queued in
+        // the core gets its effect only when it becomes running, so the same
+        // holds. If any path could deliver the effect more than 5 s after the
+        // core armed its deadline, the right fix is to carry the core's
+        // deadline in `Effect::TotalsReset` (an approved API change, not done
+        // here).
+        let sent = self.entry(model).is_some_and(|entry| {
+            entry
+                .forwarder
+                .send(Forward::Reset {
+                    ticket,
+                    stamped: Instant::now(),
+                })
+                .is_ok()
+        });
         if sent {
             return;
         }
@@ -780,8 +916,398 @@ impl AccountingHook for TotalsRegistry {
                 })
                 .is_err()
             {
-                tracing::debug!("the ticket keeper is gone: the reset's ticket {ticket} is not answered");
+                tracing::debug!("the ticket keeper is gone: the reset of ticket {ticket} is not answered");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The route's bound and the owner's deadline (TM10b-2a F-server): the
+    //! 503 of a reset must mean "never answered", never "answered late", and
+    //! the file and the core must agree on every path. A-d run on virtual
+    //! time over a fake owner (the test drains the ops channel); e runs over
+    //! a REAL owner on the real clock with an explicit past deadline - the
+    //! brief's fallback, because virtual time cannot cross the owner's
+    //! blocking-pool work.
+
+    use std::fs;
+    use std::path::Path;
+
+    use flowtilla_router::api::TOTALS_RESET_DEADLINE;
+    use tokio::sync::oneshot::error::TryRecvError;
+    use tokio::time::Instant;
+
+    use super::*;
+    use crate::telemetry::totals::TotalsOp;
+
+    /// The cap the keeper arms at `Hold`: the core's sweep deadline plus the
+    /// route's bound.
+    fn outer_cap() -> Duration {
+        TOTALS_RESET_DEADLINE + RESET_BOUND
+    }
+
+    /// One finished request's figures: the five the accounting adds, and
+    /// nothing else the books read.
+    fn summary(prompt: u32, reused: Option<u32>, out: u32) -> RequestSummary {
+        RequestSummary {
+            path: "/v1/chat/completions".to_string(),
+            slot: Some(0),
+            started_unix_s: 1_765_411_200.0,
+            duration_s: 41.5,
+            finish: "stop".to_string(),
+            prompt_tokens: prompt,
+            reused,
+            output_tokens: out,
+            prompt_ms: None,
+            decode_ms: None,
+            generated: None,
+            ttft_s: None,
+            drafts_offered: None,
+            drafts_accepted: None,
+            hit_rate: None,
+            pcie_share: None,
+            ssd_share: None,
+            draft_len: None,
+        }
+    }
+
+    /// The body of a file reset that succeeded.
+    fn reset_ok() -> Value {
+        let mut reply = Map::new();
+        reply.insert("status".to_string(), Value::from("reset"));
+        reply.insert("previous".to_string(), Value::Null);
+        Value::Object(reply)
+    }
+
+    /// A handle over a channel the test drains: the test IS the owner and
+    /// answers the ops when it likes.
+    fn fake_owner() -> (TotalsHandle, mpsc::Receiver<TotalsOp>) {
+        let (tx, rx) = mpsc::channel(8);
+        (TotalsHandle::from_channel(tx), rx)
+    }
+
+    /// A registry over ONE model, the keeper and the forwarder spawned as
+    /// `TotalsRegistry::spawn` spawns them. `dead_forwarder`: the forwarder
+    /// task is NOT spawned and its receiver is returned, so the hook's send
+    /// still succeeds (the message queues) and nothing ever takes it.
+    fn model_registry(
+        handle: TotalsHandle,
+        path: Option<PathBuf>,
+        dead_forwarder: bool,
+    ) -> (TotalsRegistry, Option<mpsc::UnboundedReceiver<Forward>>) {
+        let (tickets, held) = mpsc::unbounded_channel();
+        tokio::spawn(keep_tickets(tickets.clone(), held));
+        let (forwarder, rx) = mpsc::unbounded_channel();
+        let (router, router_watch) = watch::channel(None);
+        let entry_handle = handle.clone();
+        let mut models = HashMap::new();
+        models.insert(
+            "m".to_string(),
+            ModelEntry {
+                handle,
+                forwarder,
+                path,
+            },
+        );
+        let registry = TotalsRegistry {
+            inner: Arc::new(RegistryInner {
+                models: Arc::new(models),
+                tickets: Some(tickets.clone()),
+                ticket: AtomicU64::new(0),
+                router,
+            }),
+        };
+        if dead_forwarder {
+            (registry, Some(rx))
+        } else {
+            tokio::spawn(forward(entry_handle, rx, tickets, router_watch));
+            (registry, None)
+        }
+    }
+
+    /// The fake owner's next op: the channel carries only the ops the
+    /// forwarder sends.
+    async fn next_op(ops: &mut mpsc::Receiver<TotalsOp>) -> TotalsOp {
+        match ops.recv().await {
+            Some(op) => op,
+            None => panic!("the owner's channel closed"),
+        }
+    }
+
+    /// The route's answer within the bound, as the owner's Ok: the shared
+    /// bound, the failure arms and the owner-task join of tests a, b and d
+    /// live here once.
+    async fn route_ok(answer: ResetAnswer, owner: tokio::task::JoinHandle<()>) -> Value {
+        let timed = tokio::time::timeout(Duration::from_secs(60), answer).await;
+        let Ok(inner) = timed else {
+            panic!("the route is not answered within the bound");
+        };
+        owner.abort();
+        let Ok(answer) = inner else {
+            panic!("the keeper dropped the route's sender");
+        };
+        match answer {
+            Ok(body) => body,
+            Err((status, body)) => panic!("the route heard a failure instead of the owner's Ok: {status}: {body}"),
+        }
+    }
+
+    /// Tests a and b share this: the answer is the owner's Ok, and it arrives
+    /// at least `waited` after `began` - the forwarder answered only after
+    /// the owner did.
+    async fn answer_is_the_owners_ok(
+        answer: ResetAnswer,
+        owner: tokio::task::JoinHandle<()>,
+        began: Instant,
+        waited: Duration,
+    ) {
+        let body = route_ok(answer, owner).await;
+        assert_eq!(body, reset_ok(), "the route hears the owner's Ok");
+        assert!(
+            Instant::now() - began >= waited,
+            "the route heard an answer before the owner gave it at {waited:?}"
+        );
+    }
+
+    /// a. Queued behind a slow owner: the account holds the forwarder 40 s
+    /// (virtual), the reset waits behind it, and the owner's Ok reaches the
+    /// route - not the 503 of a bound that ran from `expect_reset`.
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_reset_is_answered_with_the_owners_ok_not_a_503() {
+        let (handle, mut ops) = fake_owner();
+        let (registry, _kept) = model_registry(handle, Some(PathBuf::from("m.json")), false);
+        let Some((ticket, answer)) = registry.expect_reset("m") else {
+            panic!("a held model has a ticket");
+        };
+        registry.add_request("m", &summary(7, None, 3), 1, None);
+        AccountingHook::totals_reset(&registry, "m", ticket);
+
+        let owner = tokio::spawn(async move {
+            match next_op(&mut ops).await {
+                TotalsOp::Account(number, _adds, reply) => {
+                    assert_eq!(number, 1, "the core's number reaches the books");
+                    tokio::time::sleep(Duration::from_secs(40)).await;
+                    let _ = reply.send(());
+                }
+                TotalsOp::Reset(_, _reply) => panic!("the reset arrived before the account the owner holds"),
+                TotalsOp::SetPrices(_, _reply) => panic!("a SetPrices arrived"),
+                TotalsOp::Snapshot(reply) => {
+                    let _ = reply.send(Value::Null);
+                }
+            }
+            match next_op(&mut ops).await {
+                TotalsOp::Reset(_deadline, reply) => {
+                    let _ = reply.send(Ok(reset_ok()));
+                }
+                TotalsOp::Account(_, _, _reply) => panic!("the account arrived after the reset"),
+                TotalsOp::SetPrices(_, _reply) => panic!("a SetPrices arrived after the account and the reset"),
+                TotalsOp::Snapshot(reply) => {
+                    let _ = reply.send(Value::Null);
+                }
+            }
+        });
+
+        let began = Instant::now();
+        answer_is_the_owners_ok(answer, owner, began, Duration::from_secs(40)).await;
+    }
+
+    /// b. A slow reset is AWAITED: the owner answers Ok at 40 s (virtual) and
+    /// the forwarder waits for it - the route hears the owner's Ok, never the
+    /// failure of a 30 s give-up.
+    #[tokio::test(start_paused = true)]
+    async fn b_a_slow_reset_is_awaited_past_the_thirty_second_give_up() {
+        let (handle, mut ops) = fake_owner();
+        let (registry, _kept) = model_registry(handle, Some(PathBuf::from("m.json")), false);
+        let Some((ticket, answer)) = registry.expect_reset("m") else {
+            panic!("a held model has a ticket");
+        };
+        AccountingHook::totals_reset(&registry, "m", ticket);
+
+        let owner = tokio::spawn(async move {
+            match next_op(&mut ops).await {
+                TotalsOp::Reset(_deadline, reply) => {
+                    tokio::time::sleep(Duration::from_secs(40)).await;
+                    let _ = reply.send(Ok(reset_ok()));
+                }
+                TotalsOp::Account(_, _, _reply) => panic!("an account arrived"),
+                TotalsOp::SetPrices(_, _reply) => panic!("a SetPrices arrived"),
+                TotalsOp::Snapshot(reply) => {
+                    let _ = reply.send(Value::Null);
+                }
+            }
+        });
+
+        let began = Instant::now();
+        answer_is_the_owners_ok(answer, owner, began, Duration::from_secs(40)).await;
+    }
+
+    /// c. A dead forwarder: nothing takes the reset, so the route is answered
+    /// 503 at the OUTER cap - not before [`RESET_BOUND`], and never never.
+    #[tokio::test(start_paused = true)]
+    async fn c_a_dead_forwarder_is_answered_503_at_the_outer_cap() {
+        let (handle, _ops) = fake_owner();
+        let (registry, kept) = model_registry(handle, Some(PathBuf::from("m.json")), true);
+        let Some((ticket, mut answer)) = registry.expect_reset("m") else {
+            panic!("a held model has a ticket");
+        };
+        AccountingHook::totals_reset(&registry, "m", ticket);
+        let Some(_kept) = kept else {
+            panic!("a dead forwarder keeps its receiver");
+        };
+
+        let Some(before) = RESET_BOUND.checked_sub(Duration::from_secs(1)) else {
+            panic!("RESET_BOUND is shorter than a second");
+        };
+        tokio::time::sleep(before).await;
+        match answer.try_recv() {
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Closed) => panic!("the keeper dropped the route's sender"),
+            Ok(answer) => panic!("the route was answered before RESET_BOUND: {answer:?}"),
+        }
+        let timed = tokio::time::timeout(outer_cap() + Duration::from_secs(10), answer).await;
+        let Ok(inner) = timed else {
+            panic!("a dead forwarder is answered at the outer cap, never never");
+        };
+        let Ok(inner) = inner else {
+            panic!("the keeper dropped the route's sender");
+        };
+        match inner {
+            Err((status, _body)) => assert_eq!(status, 503, "a never-answered reset is the 503"),
+            Ok(body) => panic!("the route heard a success from a dead forwarder: {body}"),
+        }
+    }
+
+    /// d. One answer per ticket: the outer-cap timer armed at `Hold` fires
+    /// AFTER `Started` re-armed the ticket (150 s in, so the re-arm reaches
+    /// 185 s); the stale epoch-1 expiry at 155 s is ignored, and the owner's
+    /// answer at 156 s is the only one the route hears.
+    #[tokio::test(start_paused = true)]
+    async fn d_an_old_epochs_expiry_after_started_is_ignored() {
+        let (handle, mut ops) = fake_owner();
+        let (registry, _kept) = model_registry(handle, Some(PathBuf::from("m.json")), false);
+        let Some((ticket, answer)) = registry.expect_reset("m") else {
+            panic!("a held model has a ticket");
+        };
+
+        tokio::time::sleep(Duration::from_secs(150)).await;
+        AccountingHook::totals_reset(&registry, "m", ticket);
+
+        let owner = tokio::spawn(async move {
+            match next_op(&mut ops).await {
+                TotalsOp::Reset(_deadline, reply) => {
+                    // The stale outer-cap timer fires at 155 s, inside this
+                    // sleep, and must be ignored.
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                    let _ = reply.send(Ok(reset_ok()));
+                }
+                TotalsOp::Account(_, _, _reply) => panic!("an account arrived"),
+                TotalsOp::SetPrices(_, _reply) => panic!("a SetPrices arrived"),
+                TotalsOp::Snapshot(reply) => {
+                    let _ = reply.send(Value::Null);
+                }
+            }
+        });
+
+        let body = route_ok(answer, owner).await;
+        assert_eq!(body, reset_ok(), "the stale expiry did not preempt the owner's answer");
+    }
+
+    /// e. The owner refuses a reset past its deadline, and the file and the
+    /// core agree: over a REAL owner with a totals file holding requests 3, a
+    /// reset whose deadline is past is answered as a failure WITHOUT touching
+    /// the file (still requests 3, no `.prev.json`), and a following account
+    /// with number 4 leaves the file at requests 4 with the totals added -
+    /// consistent with the core keeping its count (the router's
+    /// `a_failed_reset_keeps_the_count` pins the core's side).
+    ///
+    /// The brief's fallback, recorded: virtual time cannot cross the owner's
+    /// blocking-pool work (the account's save), so this test runs on the real
+    /// clock and builds the reset with an EXPLICIT past deadline instead of
+    /// holding the owner past `TOTALS_RESET_DEADLINE`.
+    #[tokio::test]
+    async fn e_the_owner_refuses_a_reset_past_its_deadline_and_the_file_agrees() {
+        // `CARGO_TARGET_TMPDIR` is set for integration tests only, so the
+        // scratch dir hangs off the crate's own target: the workspace's
+        // `target/`, inside this worktree.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fserver_e");
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("the scratch dir is made: {e}");
+        }
+        let path = dir.join("totals.json");
+        let prev = dir.join("totals.prev.json");
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&prev);
+        if let Err(e) = fs::write(&path, b"{\"requests\": 3}") {
+            panic!("the totals file is written: {e}");
+        }
+
+        let handle = TotalsOwner::spawn(TotalsState::load(
+            Some(path.clone()),
+            1_765_411_200,
+            &CliPrices::default(),
+        ));
+
+        // The deadline is past before the owner is even asked: the refusal.
+        let past = Instant::now() - Duration::from_secs(1);
+        let Ok(refused) = handle.reset_awaited(past).await else {
+            panic!("a live owner answers");
+        };
+        match refused {
+            Err((503, body)) => {
+                let message = body
+                    .get("error")
+                    .and_then(|error| error.get("message"))
+                    .and_then(Value::as_str);
+                assert_eq!(
+                    message,
+                    Some("the totals reset ran past its deadline"),
+                    "the refusal's shape"
+                );
+            }
+            other => panic!("a reset past its deadline is refused as a failure, got {other:?}"),
+        }
+
+        // The refused reset did NOT touch the file.
+        let Ok(text) = fs::read_to_string(&path) else {
+            panic!("the totals file is still there");
+        };
+        let Ok(loaded) = serde_json::from_str::<Value>(&text) else {
+            panic!("the file is JSON");
+        };
+        assert_eq!(
+            loaded.get("requests"),
+            Some(&Value::from(3)),
+            "the refused reset left the file alone"
+        );
+        assert!(!prev.exists(), "the refused reset did not move the file");
+
+        // The core keeps its count: the next account is number 4, and the
+        // books take it.
+        let adds = RequestAdds {
+            prompt: Value::from(10),
+            reused: Value::from(0),
+            written: Value::from(5),
+            prompt_ms: Value::from(0.0),
+            decode_ms: Value::from(0.0),
+        };
+        if let Err(e) = handle.account(4, adds).await {
+            panic!("a live owner answers the account: {e:?}");
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            panic!("the totals file is saved");
+        };
+        let Ok(saved) = serde_json::from_str::<Value>(&text) else {
+            panic!("the file is JSON");
+        };
+        assert_eq!(
+            saved.get("requests"),
+            Some(&Value::from(4)),
+            "the file ends at the core's count"
+        );
+        assert_eq!(saved.get("prompt"), Some(&Value::from(10)), "the totals were added");
+        assert_eq!(saved.get("written"), Some(&Value::from(5)), "the totals were added");
+        assert!(!prev.exists(), "the account did not move the file");
     }
 }

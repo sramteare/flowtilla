@@ -159,12 +159,13 @@ plant p_counters_kind "$LIVE" \
 # `requests_done` and `started_at` only, so the engine's best stands - clearing
 # it here makes the reset case red.
 plant p_reset_touches_best "$LIVE" \
-    's/^            Forward::Reset { ticket } => {$/            Forward::Reset { ticket } => {\n                book.records = Map::new();/'
+    's/^            Forward::Reset { ticket, stamped } => {$/            Forward::Reset { ticket, stamped } => {\n                book.records = Map::new();/'
 
-# P6 no timer on a reset ticket: a reset whose effect never arrives is never
-# answered, so the 503 case runs out its own bound and is red.
+# P6 the outer-cap timer line of Ticket::Hold is removed: the outer cap never
+# fires, so a reset whose effect never arrives is never answered and the 503
+# case runs out its own bound and is red.
 plant p_no_reset_bound "$LIVE" \
-    '/^        let bound = self\.inner\.reset_bound;$/,/^        });$/d'
+    '/^                arm_timer(&tickets, ticket, epoch, outer_cap());$/d'
 
 # P7 the hook drops an unknown model's reset silently instead of answering the
 # waiting route: the ticket case is red (its 5 s bound runs out).
