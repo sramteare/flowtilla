@@ -4,9 +4,10 @@
 //!
 //! [`BatchCore::start`] is `_hold_prompt` (P1883-1898): the prompt goes to the engine once, as
 //! `PROMPT <bytes><header_words>` + body for a text prompt or `PROMPTI[ img] <ids>` for ids,
-//! and the core waits for the reply.  A text prompt's `settle` clamp of `max_new`
-//! (prompt.py:100-112, P1433) is the glue's tokenizer business: the core assumes ids, or a
-//! `max_new` the glue already settled.  Then come the control lines through the board's
+//! and the core waits for the reply.  The reply settles a text prompt's `max_new`
+//! (prompt.py:100-111, P1428-1434, [`super::text_prompt::settle`]): cut to the room the
+//! context leaves when clipping, refused with the server's words when it does not fit - an
+//! ids prompt keeps the `max_new` it was given.  Then come the control lines through the board's
 //! fairness (`enter_waiting`/`try_take`, P1345-1387), the `attach` PMATCH (P1452-1460) and the
 //! alone decision (P1491-1508); the solo run proper, its BYIELD rule and the after-DONE
 //! housekeeping are in [`batch_solo`](super::batch_solo).  Continuing in a slot (P1584+) is
@@ -39,7 +40,8 @@ use super::batch_back::{prompt_reply, AttachBack, BatchState, Phase, PromptReply
 use super::ctl::{CtlRun, PollEvents, LOST_STEP};
 use super::err_kind::request_or_engine;
 use super::tally::Tally;
-use super::{Core, End, EngineFacts, Input as I, Now, Output, SessionError, SessionSpec, SlotBoard};
+use super::text_prompt;
+use super::{Core, End, EngineFacts, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard};
 
 /// The held prompt said nothing for `silence_s`: `_hold_prompt`'s `_batch_timeout`
 /// (P1905-1906) with the `; the server ended the engine` suffix (P1068).
@@ -116,8 +118,9 @@ pub struct BatchCore {
 
 impl BatchCore {
     /// `_hold_prompt`'s send (P1883-1898): ids go as `PROMPTI[ img] <ids>`, a text prompt as
-    /// `PROMPT <bytes><header_words>` with the body on the next line.  The text path's
-    /// `settle` (P1432-1434) is the glue's: the core takes `max_new` as already settled.
+    /// `PROMPT <bytes><header_words>` with the body on the next line.  A text prompt's
+    /// `settle` (P1428-1434) runs on the reply's count, not on the send: `spec.max_new` goes
+    /// in as the request gave it and [`BatchCore::step_holding`] settles it there.
     #[must_use]
     pub fn start(spec: &SessionSpec, facts: &EngineFacts, now: Now) -> (Self, Vec<Output>) {
         let cmd = super::batch_admit::hold_prompt_command(spec);
@@ -289,6 +292,33 @@ impl BatchCore {
                     self.handle = handle;
                     self.held_ok = true;
                     self.n = n;
+                    // `settle` (P1428-1434): the engine counted the prompt, so a text prompt's
+                    // answer cap is settled now - cut to the room the context leaves when
+                    // clipping, refused with the server's words when it does not fit.  An ids
+                    // prompt keeps its `max_new` as it is.  The refusal ends the request before
+                    // the count goes out (a refusal the count finds is an error with no count,
+                    // TG1b-2): no `Output::Counted`, no take loop - and the finally still PFREEs
+                    // the held prompt (P1436-P1441), which `finish_run` sends.
+                    if let Prompt::Text(t) = &self.spec.prompt {
+                        let clip = t.clip;
+                        match text_prompt::settle(n, self.spec.max_new, self.facts.max_context, clip) {
+                            Ok(m) => {
+                                self.spec.max_new = m;
+                                self.left = m;
+                            }
+                            Err(text) => {
+                                self.finish_run(
+                                    End::Error(SessionError::Request {
+                                        message: text.clone(),
+                                        raw: text,
+                                    }),
+                                    true,
+                                    out,
+                                );
+                                return;
+                            }
+                        }
+                    }
                     // The reply counts the prompt (P1896-1905), and the count is the prompt's own
                     // count alone (TG1b-2). Before the take loop's outputs, so the count reaches the
                     // producer ahead of the request's first Delta.
@@ -296,14 +326,27 @@ impl BatchCore {
                     self.enter_wait_ctl(now, None, board, out); // P1481
                 }
                 PromptReply::Err(err) => {
-                    // `request_err(err)` (P1905-1907, P1913-1915) with `split_err`
+                    // `request_err(err, shown)` (P1905-1907, P1913-1915) with `split_err`
                     // (errors.py:8-20): the code prefix is stripped first, and BOTH the
                     // `REQUEST_ERRS` classification and the message use the stripped message;
-                    // only `raw` keeps the unsplit text (as `err_of` does, wire.rs).  No hold
-                    // ever completed: the finally never saw a handle, so no PFREE, nothing to
-                    // release.
+                    // only `raw` keeps the unsplit text (as `err_of` does, wire.rs).  A text
+                    // prompt's coded context ERR is shown in the server's words
+                    // (`PromptText.explain`, prompt.py:118-128), which also sets `n`; any
+                    // other error - and every error of an ids prompt - keeps the stripped
+                    // message, `shown` being None there.  No hold ever completed: the finally
+                    // never saw a handle, so no PFREE, nothing to release.
                     let message = split_err(&err).2;
                     let request = REQUEST_ERRS.iter().any(|p| message.starts_with(p));
+                    let message = match &self.spec.prompt {
+                        Prompt::Text(_) => match text_prompt::explain(&err) {
+                            Some((shown, n)) => {
+                                self.n = n;
+                                shown
+                            }
+                            None => message,
+                        },
+                        Prompt::Ids(_) => message,
+                    };
                     self.state = BatchState::Ended;
                     out.push(Output::End(End::Error(request_or_engine(request, message, err))));
                 }
