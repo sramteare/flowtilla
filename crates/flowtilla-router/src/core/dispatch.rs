@@ -96,10 +96,12 @@ impl Core {
             Event::SleepControl(control) => {
                 effects.extend(crate::sleep::on_sleep_control(self, control, now));
             }
-            // TM10b-2a: zero the model's counter, emit `Effect::TotalsReset`.
-            // STUB in the hooks commit: the P1 run fills it.
+            // TM10b-2a: zero the model's counter and emit `Effect::TotalsReset`
+            // (`schedule::on_totals_reset`); the route's wait is answered even
+            // for a model the core does not hold. It decides nothing, as
+            // `VramReserve` does.
             Event::TotalsReset { model, ticket } => {
-                let _ = (model, ticket);
+                effects.extend(crate::schedule::on_totals_reset(self, model, ticket));
                 decides = false;
             }
             Event::Stop => {
