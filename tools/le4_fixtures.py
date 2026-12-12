@@ -212,6 +212,29 @@ def openai_cases():
         ("effort_high", req(ONE_USER, reasoning_effort="high")),
         ("max_tokens_64", req(ONE_USER, max_tokens=64)),
         ("stop_list", req(ONE_USER, stop=["END", "gamma"])),
+        # a user turn of two text parts: the Qwen4 encoder renders each part as its own segment
+        ("content_text_parts", {"model": "basalt", "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "Be brief."}, {"type": "text", "text": " Then answer."}]}]}),
+        # an earlier assistant turn's reasoning_content: Python keeps it (serve/frontend.py 690-695)
+        ("assistant_reasoning_content", {"model": "basalt", "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "A1", "reasoning_content": "hmm"},
+            {"role": "user", "content": "q2"}]}),
+        # an empty reasoning_content renders exactly like none (checked on the reference)
+        ("assistant_reasoning_content_empty", {"model": "basalt", "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "A1", "reasoning_content": ""},
+            {"role": "user", "content": "q2"}]}),
+        # a system turn of two text parts: two segments, touching plain spans
+        ("system_text_parts", {"model": "basalt", "messages": [
+            {"role": "system", "content": [
+                {"type": "text", "text": "Be brief."}, {"type": "text", "text": " Then answer."}]},
+            {"role": "user", "content": "u"}]}),
+        # an assistant turn of two text parts
+        ("assistant_text_parts", {"model": "basalt", "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": [{"type": "text", "text": "A"}, {"type": "text", "text": "1"}]},
+            {"role": "user", "content": "q2"}]}),
     ]
 
 

@@ -31993,6 +31993,540 @@
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
    "thinking": true
+  },
+  {
+   "body": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nBe brief. Then answer.<|im_end|>\n<|im_start|>assistant\n<think>",
+   "clip": true,
+   "cuts": [
+    19,
+    51,
+    62,
+    79,
+    88,
+    101,
+    112,
+    134
+   ],
+   "header_words": " plain=19:51,79:88,88:101 cut=19,51,62,79,88,101,112,134",
+   "ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    3320,
+    9522,
+    13,
+    4844,
+    4087,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "max_new": 262136,
+   "name": "openai-content_text_parts",
+   "nbytes": 141,
+   "plain": [
+    [
+     19,
+     51
+    ],
+    [
+     79,
+     88
+    ],
+    [
+     88,
+     101
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "Be brief.",
+        "type": "text"
+       },
+       {
+        "text": " Then answer.",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "model": "basalt"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"Be brief.\"}, {\"type\": \"text\", \"text\": \" Then answer.\"}]}]}",
+   "route": "openai",
+   "tail": "",
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nBe brief. Then answer.<|im_end|>\n<|im_start|>assistant\n<think>",
+   "thinking": true
+  },
+  {
+   "body": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq1<|im_end|>\n<|im_start|>assistant\n<think>hmm</think>A1<|im_end|>\n<|im_start|>user\nq2<|im_end|>\n<|im_start|>assistant\n<think>",
+   "clip": true,
+   "cuts": [
+    19,
+    51,
+    62,
+    79,
+    81,
+    92,
+    114,
+    121,
+    124,
+    132,
+    134,
+    144,
+    145,
+    162,
+    164,
+    175,
+    197
+   ],
+   "header_words": " plain=19:51,79:81,121:124,132:134,162:164 cut=19,51,62,79,81,92,114,121,124,132,134,144,145,162,164,175,197",
+   "ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    80,
+    16,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068,
+    71,
+    3693,
+    248069,
+    32,
+    16,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    80,
+    17,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "max_new": 262136,
+   "name": "openai-assistant_reasoning_content",
+   "nbytes": 204,
+   "plain": [
+    [
+     19,
+     51
+    ],
+    [
+     79,
+     81
+    ],
+    [
+     121,
+     124
+    ],
+    [
+     132,
+     134
+    ],
+    [
+     162,
+     164
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": "q1",
+      "role": "user"
+     },
+     {
+      "content": "A1",
+      "reasoning_content": "hmm",
+      "role": "assistant"
+     },
+     {
+      "content": "q2",
+      "role": "user"
+     }
+    ],
+    "model": "basalt"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"q1\"}, {\"role\": \"assistant\", \"content\": \"A1\", \"reasoning_content\": \"hmm\"}, {\"role\": \"user\", \"content\": \"q2\"}]}",
+   "route": "openai",
+   "tail": "",
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq1<|im_end|>\n<|im_start|>assistant\n<think>hmm</think>A1<|im_end|>\n<|im_start|>user\nq2<|im_end|>\n<|im_start|>assistant\n<think>",
+   "thinking": true
+  },
+  {
+   "body": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq1<|im_end|>\n<|im_start|>assistant\n<think></think>A1<|im_end|>\n<|im_start|>user\nq2<|im_end|>\n<|im_start|>assistant\n<think>",
+   "clip": true,
+   "cuts": [
+    19,
+    51,
+    62,
+    79,
+    81,
+    92,
+    114,
+    121,
+    129,
+    131,
+    141,
+    142,
+    159,
+    161,
+    172,
+    194
+   ],
+   "header_words": " plain=19:51,79:81,129:131,159:161 cut=19,51,62,79,81,92,114,121,129,131,141,142,159,161,172,194",
+   "ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    80,
+    16,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068,
+    248069,
+    32,
+    16,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    80,
+    17,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "max_new": 262136,
+   "name": "openai-assistant_reasoning_content_empty",
+   "nbytes": 201,
+   "plain": [
+    [
+     19,
+     51
+    ],
+    [
+     79,
+     81
+    ],
+    [
+     129,
+     131
+    ],
+    [
+     159,
+     161
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": "q1",
+      "role": "user"
+     },
+     {
+      "content": "A1",
+      "reasoning_content": "",
+      "role": "assistant"
+     },
+     {
+      "content": "q2",
+      "role": "user"
+     }
+    ],
+    "model": "basalt"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"q1\"}, {\"role\": \"assistant\", \"content\": \"A1\", \"reasoning_content\": \"\"}, {\"role\": \"user\", \"content\": \"q2\"}]}",
+   "route": "openai",
+   "tail": "",
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq1<|im_end|>\n<|im_start|>assistant\n<think></think>A1<|im_end|>\n<|im_start|>user\nq2<|im_end|>\n<|im_start|>assistant\n<think>",
+   "thinking": true
+  },
+  {
+   "body": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nBe brief. Then answer.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
+   "clip": true,
+   "cuts": [
+    19,
+    51,
+    62,
+    81,
+    90,
+    103,
+    114,
+    131,
+    132,
+    143,
+    165
+   ],
+   "header_words": " plain=19:51,81:90,90:103,131:132 cut=19,51,62,81,90,103,114,131,132,143,165",
+   "ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    8678,
+    198,
+    3320,
+    9522,
+    13,
+    4844,
+    4087,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    84,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "max_new": 262136,
+   "name": "openai-system_text_parts",
+   "nbytes": 172,
+   "plain": [
+    [
+     19,
+     51
+    ],
+    [
+     81,
+     90
+    ],
+    [
+     90,
+     103
+    ],
+    [
+     131,
+     132
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "Be brief.",
+        "type": "text"
+       },
+       {
+        "text": " Then answer.",
+        "type": "text"
+       }
+      ],
+      "role": "system"
+     },
+     {
+      "content": "u",
+      "role": "user"
+     }
+    ],
+    "model": "basalt"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"system\", \"content\": [{\"type\": \"text\", \"text\": \"Be brief.\"}, {\"type\": \"text\", \"text\": \" Then answer.\"}]}, {\"role\": \"user\", \"content\": \"u\"}]}",
+   "route": "openai",
+   "tail": "",
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nBe brief. Then answer.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
+   "thinking": true
+  },
+  {
+   "body": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq1<|im_end|>\n<|im_start|>assistant\n<think></think>A1<|im_end|>\n<|im_start|>user\nq2<|im_end|>\n<|im_start|>assistant\n<think>",
+   "clip": true,
+   "cuts": [
+    19,
+    51,
+    62,
+    79,
+    81,
+    92,
+    114,
+    121,
+    129,
+    130,
+    131,
+    141,
+    142,
+    159,
+    161,
+    172,
+    194
+   ],
+   "header_words": " plain=19:51,79:81,129:130,130:131,159:161 cut=19,51,62,79,81,92,114,121,129,130,131,141,142,159,161,172,194",
+   "ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    80,
+    16,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068,
+    248069,
+    32,
+    16,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    80,
+    17,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "max_new": 262136,
+   "name": "openai-assistant_text_parts",
+   "nbytes": 201,
+   "plain": [
+    [
+     19,
+     51
+    ],
+    [
+     79,
+     81
+    ],
+    [
+     129,
+     130
+    ],
+    [
+     130,
+     131
+    ],
+    [
+     159,
+     161
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": "q1",
+      "role": "user"
+     },
+     {
+      "content": [
+       {
+        "text": "A",
+        "type": "text"
+       },
+       {
+        "text": "1",
+        "type": "text"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": "q2",
+      "role": "user"
+     }
+    ],
+    "model": "basalt"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"q1\"}, {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"A\"}, {\"type\": \"text\", \"text\": \"1\"}]}, {\"role\": \"user\", \"content\": \"q2\"}]}",
+   "route": "openai",
+   "tail": "",
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq1<|im_end|>\n<|im_start|>assistant\n<think></think>A1<|im_end|>\n<|im_start|>user\nq2<|im_end|>\n<|im_start|>assistant\n<think>",
+   "thinking": true
   }
  ],
  "header": {
