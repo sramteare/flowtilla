@@ -88,15 +88,20 @@ pub fn health_of(state: &RunState) -> Health {
     }
 }
 
-/// `ProcessEngine.held_mib` (P704-714) for the running process: `RssAnon` +
-/// `RssShmem` of `/proc/<pid>/status`, in MiB, `None` when no process runs or
-/// that file is unreadable. The CODE reads `/proc` (that is the port): this
-/// only opens the one file, never a command on it. R4's park measures with
-/// it before it holds the engine's state.
+/// `ProcessEngine.held_mib` (P704-714) for the process whose state is held:
+/// `RssAnon` + `RssShmem` of `/proc/<pid>/status`, in MiB, `None` when no
+/// process is named by the state or that file is unreadable. The CODE reads
+/// `/proc` (that is the port): this only opens the one file, never a command
+/// on it. The pid is read from `Running` AND `Forked`: Python's `held_mib`
+/// needs only `self.proc` (its `except` catches the `AttributeError` of
+/// `None`, P712), not READY - the fork-to-READY window already names the
+/// process (LA4-FA2b). R4's park measures with it before it holds the
+/// engine's state.
 #[must_use]
 pub fn held_mib_of(state: &RunState) -> Option<u64> {
-    let RunState::Running { pid, .. } = state else {
-        return None;
+    let pid = match state {
+        RunState::Running { pid, .. } | RunState::Forked { pid, .. } => *pid,
+        RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
     };
     let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     rss_mib(&text)

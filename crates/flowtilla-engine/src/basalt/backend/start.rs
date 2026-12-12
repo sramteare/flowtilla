@@ -136,22 +136,13 @@ impl BasaltBackend {
             )
             .await?;
         // The child now exists but has not answered `READY`: the fork-to-READY
-        // window is a load. The owner thread published `Running` at the fork, so
-        // the state goes back to `Starting` here - `health_of` reads `Starting`
-        // as `Loading`, and `after_ready` puts `Running` (health `Ready`) back
-        // only once `READY` has been answered. Conditional so it can never undo a
-        // death: only the `Running` this start's fork published turns back to
-        // `Starting`; if the owner has already moved on (an `Exited` for a child
-        // that died in the reply gap) the state is left as it is - Python's
-        // `alive()` (P674-677) never reports a dead process alive.
-        self.run.send_if_modified(|s| {
-            if matches!(*s, RunState::Running { generation: g, .. } if g.0 == generation.0) {
-                *s = RunState::Starting { generation };
-                true
-            } else {
-                false
-            }
-        });
+        // window is a load, and the owner published `Forked` at the fork (LA4-
+        // FA2b) - `health_of` reads it as `Loading` and the pid is already
+        // known. Nothing here rewrites the state: the old `Running`-to-
+        // `Starting` flip-back is gone with the state that needed it, and a
+        // death in the window (the owner's `Exited`) is never touched again
+        // until `after_ready` - Python's `alive()` (P674-677) never reports a
+        // dead process alive.
         // A new engine process is awake and has no parked figure to restore:
         // Python's `__init__` sets `asleep = False`, `parked = None` at every
         // spawn (basalt @ 0db0a4faa, serve/engine/process.py P314-315, re-run by
@@ -399,16 +390,17 @@ impl BasaltBackend {
         // failure is passed over, exactly like the Python's `except OSError`.
         send::request_write(&guard.tx, "STATS\n").await;
         // The engine is up and READY was answered: only here does the lifecycle
-        // publish `Running` (health `Ready`), after the fork-to-READY `Starting`
+        // publish `Running` (health `Ready`), after the fork-to-READY `Forked`
         // (health `Loading`) window. It goes out before the `Lines` hand-off and
         // before the hand-over, so a start future dropped during the STATS write
         // still owes, and ends, the child.
         // Conditional so it can never resurrect a death: promote to `Running` only
-        // from the `Starting` this start left behind; an `Exited` the owner
-        // published meanwhile (the child died after READY) is kept (P674-677).
+        // from the `Forked` this start's owner published at the fork; an `Exited`
+        // the owner published meanwhile (the child died in the window, READY
+        // buffered or not) is kept (P674-677).
         if let Some(&pid) = pids.first() {
             self.run.send_if_modified(|s| {
-                if matches!(*s, RunState::Starting { generation: g, .. } if g.0 == generation.0) {
+                if matches!(*s, RunState::Forked { generation: g, .. } if g.0 == generation.0) {
                     *s = RunState::Running { pid, pids, generation };
                     true
                 } else {
@@ -419,7 +411,7 @@ impl BasaltBackend {
         // (NEW-2, fix run fe1) The queues go out only now, AFTER the `Running`
         // publish: what P440's live mark means here. A wiring task polling the
         // inbox can never take a process's `Lines` while the state still says
-        // `Starting`, where `spawn_session` would refuse them and drop them
+        // `Forked`, where `spawn_session` would refuse them and drop them
         // for good. When the publish did not happen (an `Exited` came first)
         // the `Lines` still go out: `spawn_session` refuses them, which is
         // correct.
