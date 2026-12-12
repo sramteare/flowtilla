@@ -1,27 +1,30 @@
 #!/usr/bin/env python3
-"""TM13 round 1 (lane F): layer 1 of the tool gate's telemetry rows.
+"""TM13 (lane F), round 2: layer 1 of the tool gate's telemetry rows.
 
 Runs `llm-stats`' OWN parsing over the TM10 corpus pairs the Rust test
 `crates/flowtilla-server/tests/tool_gate_telemetry.rs` writes - one entry
 per (case, model): `{case, model, python, flowtilla, nonfinite}`, both sides
 the parsed `/metrics` block of one model with their non-finite floats left
 as `null` holes and the holes listed as `[pointer, "NaN"|"Infinity"|
-"-Infinity"]` entries under `nonfinite` - and compares the four families
-the tm13-fields survey lists, field by field:
+"-Infinity"]` entries under `nonfinite` - and compares the five families the
+tm13-fields survey lists, field by field:
 
 | family    | the tool's call                                   | what it parses |
 | --------- | ------------------------------------------------- | -------------- |
 | `counters`| `basalt_counters(side)` (llm-stats ls:128-150)    | the llama.cpp counter names `totals`/`live` map onto |
-| `records` | the projection of `side["requests"]` on the keys the tool reads from a record | rec_owner ls:833-847 (`time`, `slot`), slot_last ls:849-889 (`prompt_tokens`, `reused`, `ttft_s`, `output_tokens`, `decode_tok_s`, `drafts_offered`, `drafts_accepted`), total_sample ls:1024-1140 (`duration_s`, `prompt_ms`) |
+| `records` | every element of `side["requests"]` whole, each beside the tool's own `slot_last(rec)` line (ls:849-889) | the whole record dict over the union of both sides' keys, plus the slot line the tool renders from it |
 | `load`    | `resident_load({model: side})` (llm-stats ls:204-217) | the `(active, queued)` pair the Load line shows |
-| `engine`  | the engine keys the survey lists (ls:1265-1283, 1503-1507, 1540-1549) | `model`, `version`, `quant`, `kv`, `expert_total`, `slot_cards` |
+| `live`    | the whole `side["live"]` block                     | the fields the tool reads for the Live line (ls:1309-1370) |
+| `engine`  | the whole `side["engine"]` dict, beside `maya_figures(eng, m)` (ls:745-812) called the way ls:1428 calls it | every engine key over the union of both sides' keys, plus Maya's nine figures |
 
-The comparison is plain Python equality per field, so `0 == 0.0` as the tool
-sees them; two NaNs compare equal (Python's own `==` says they do not). A
-function the tool lacks is an error entry, not a crash. One JSON object goes
-to stdout: `{"pairs": N, "diffs": [...], "errors": [...]}`; every diff names
-case, model, family and field with both values (a non-finite value rides as
-its `"NaN"`/`"Infinity"`/`"-Infinity"` token, since JSON cannot hold it).
+The comparison is type-aware (`eq` below), the way the tool sees values: a
+bool equals only the same bool, two numbers equal when their values are
+(`0 == 0.0`), two NaNs are equal and an infinity only the same-signed
+infinity. A function the tool lacks is an error entry, not a crash. One JSON
+object goes to stdout: `{"pairs": N, "diffs": [...], "errors": [...]}`; every
+diff names case, model, family and field with both values (a non-finite value
+rides as its `"NaN"`/`"Infinity"`/`"-Infinity"` token, since JSON cannot hold
+it).
 
 The tool is loaded through the sibling gate's `load_tool` (imported from
 `tests/tool_gate/drive.py`, never copied or edited), from the tools dir at
@@ -47,36 +50,15 @@ sys.path.insert(
 
 from drive import load_tool  # noqa: E402  (sys.path is set up above)
 
-# The record keys `llm-stats` reads from a finished record, with the reader
-# lines from the tm13-fields survey §1 (the tool's rec_owner / slot_last /
-# total_sample): `time` (rec_owner ls:841-843, total_sample ls:1041),
-# `slot` (rec_owner ls:846, total_sample ls:1041-1045), `prompt_tokens`
-# (slot_last ls:859-866, total_sample ls:1071-1073), `reused` (slot_last
-# ls:859, 864-865, total_sample ls:1071), `output_tokens` (slot_last
-# ls:874-878, total_sample ls:1065-1067), `ttft_s` (slot_last ls:867-872,
-# total_sample ls:1048), `duration_s` (total_sample ls:1048-1050),
-# `prompt_ms` (total_sample ls:1053, 1070-1074), `decode_tok_s` (slot_last
-# ls:879-883), `drafts_offered` and `drafts_accepted` (slot_last ls:884-887).
-RECORD_KEYS = (
-    "time",
-    "slot",
-    "prompt_tokens",
-    "reused",
-    "output_tokens",
-    "ttft_s",
-    "duration_s",
-    "prompt_ms",
-    "decode_tok_s",
-    "drafts_offered",
-    "drafts_accepted",
-)
-
-# The engine keys the survey lists: `model` (ls:1265-1267), `version`
-# (ls:1279), `quant` and `kv` (ls:1283), `expert_total` (ls:1503-1507),
-# `slot_cards` (ls:1540-1549).
-ENGINE_KEYS = ("model", "version", "quant", "kv", "expert_total", "slot_cards")
-
-FAMILIES = ("counters", "records", "load", "engine")
+# The five families: everything the tool may read from a `/metrics` block
+# (the tm13-fields survey §1) plus the tool's own outputs over it. The
+# records and engine families compare the WHOLE record / engine dicts over
+# the union of both sides' keys - a key only one side has is a diff naming
+# that key - so no key list can drop a key the tool reads (rec_owner
+# ls:833-847, slot_last ls:849-889, total_sample ls:1024-1140) or one the
+# corpus happens to carry; `slot_last` and `maya_figures` run the tool's own
+# code over each side.
+FAMILIES = ("counters", "records", "load", "live", "engine")
 
 # The pairs file's tokens for the non-finite floats, restored to the Python
 # values they stand for.
@@ -127,25 +109,62 @@ def is_error(value):
     return isinstance(value, dict) and set(value.keys()) == {"error"}
 
 
-def project_records(side):
-    """Every element of `side["requests"]` projected on the keys
-    `llm-stats` reads from a record; a body whose `requests` is not a list
-    carries no rows, as the tool's own `isinstance(list)` gates read it."""
+def tool_call(mod, name, *args):
+    """The tool's own function, raising when it is missing or when it raises:
+    the family's error entry names it, as `call`'s recorded error does for
+    the top-level functions."""
+    fn = getattr(mod, name, None)
+    if not callable(fn):
+        raise AttributeError(f"llm-stats defines no callable '{name}'")
+    return fn(*args)
+
+
+def normalize(side):
+    """The /metrics body the way the tool normalises it before
+    `maya_figures` (llm-stats ls:169-175): dict blocks kept, `requests` a
+    list, `totals` a dict; a body that is not a dict is None."""
+    if not isinstance(side, dict):
+        return None
+    e, l, r, t = side.get("engine"), side.get("live"), side.get("requests"), side.get("totals")
+    return {
+        "engine": e if isinstance(e, dict) else {},
+        "live": l if isinstance(l, dict) else {},
+        "requests": r if isinstance(r, list) else [],
+        "totals": t if isinstance(t, dict) else {},
+    }
+
+
+def project_records(mod, side):
+    """Every element of `side["requests"]` whole, each beside the tool's own
+    `slot_last` line for it (llm-stats ls:849-889); a body whose `requests`
+    is not a list carries no rows, as the tool's own `isinstance(list)` gates
+    read it. `slot_last` missing or raising is the family's error entry, as
+    the tool functions' errors are."""
     requests = side.get("requests") if isinstance(side, dict) else None
     requests = requests if isinstance(requests, list) else []
-    rows = []
-    for record in requests:
-        if isinstance(record, dict):
-            rows.append({key: record.get(key) for key in RECORD_KEYS})
-        else:
-            rows.append(record)
-    return rows
+    return {"rows": list(requests), "lines": [tool_call(mod, "slot_last", record) for record in requests]}
 
 
-def project_engine(side):
+def project_live(side):
+    """The whole `live` block: the tool reads it for the Live line and its
+    neighbours (ls:1309-1370), on top of the `queued`/`slots.active` the
+    counters and load families already read (ls:149-150, 211-216)."""
+    lv = side.get("live") if isinstance(side, dict) else None
+    return lv if isinstance(lv, dict) else {}
+
+
+def project_engine(mod, side):
+    """The whole `engine` dict, beside the tool's own Maya figures for the
+    block: `maya_figures(eng, m)` called the way the tool calls it at
+    ls:1428 - `eng` the body normalised as ls:169-175 does, `m` the
+    Prometheus counters, of which the corpus carries none, so `{}` (the
+    empty counters `prom_metrics` yields when no line matches, ls:119-126).
+    `maya_figures` missing or raising is the family's error entry."""
     eng = side.get("engine") if isinstance(side, dict) else None
-    eng = eng if isinstance(eng, dict) else {}
-    return {key: eng.get(key) for key in ENGINE_KEYS}
+    return {
+        "engine": eng if isinstance(eng, dict) else {},
+        "figures": tool_call(mod, "maya_figures", normalize(side), {}),
+    }
 
 
 def project_load(result):
@@ -155,14 +174,15 @@ def project_load(result):
 
 
 def families(mod, side, model):
-    """The four families, each computed with the tool's own functions; a
+    """The five families, each computed with the tool's own functions; a
     family that raises carries its recorded error, and the run continues."""
     out = {}
     for name, compute in (
         ("counters", lambda: call(mod, "basalt_counters", side)),
-        ("records", lambda: project_records(side)),
+        ("records", lambda: project_records(mod, side)),
         ("load", lambda: project_load(call(mod, "resident_load", {model: side}))),
-        ("engine", lambda: project_engine(side)),
+        ("live", lambda: project_live(side)),
+        ("engine", lambda: project_engine(mod, side)),
     ):
         try:
             out[name] = compute()
@@ -171,12 +191,46 @@ def families(mod, side, model):
     return out
 
 
+def is_num(v):
+    # finite int/float only: no bool, NaN or Infinity (JSON 1e309) reaching num() or ":.1f";
+    # abs(v) < 1e18 first so isfinite never sees a huge int (OverflowError on a 400-digit JSON number)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e18 and math.isfinite(v)
+
+
+def is_number(v):
+    """Any int or float that is not a bool - the values the tool's numbers
+    cover; the tool's own `is_num` (llm-stats ls:572-575) is the finite
+    subset of them, and eq() uses it as such."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
 def eq(a, b):
-    """Plain Python equality, so `0 == 0.0` as the tool sees them; two NaNs
-    compare equal, which Python's own `==` says they do not."""
-    if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
-        return True
-    return a == b
+    """Type-aware equality, the way the tool sees values: a bool equals only
+    the same bool; two numbers (int or float, not bool) equal when their
+    values are - `0 == 0.0` as the tool sees them; two NaNs are equal, and an
+    infinity equals only the same-signed infinity; None equals only None, a
+    string only an equal string; lists and tuples compare element by element
+    and length; dicts compare key by key over the union of keys, recursively
+    with the same rules; anything else is not equal."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if is_number(a) and is_number(b):
+        if is_num(a) and is_num(b):
+            return a == b
+        a_nan = isinstance(a, float) and math.isnan(a)
+        b_nan = isinstance(b, float) and math.isnan(b)
+        if a_nan or b_nan:
+            return a_nan and b_nan
+        return a == b
+    if a is None or b is None:
+        return a is None and b is None
+    if isinstance(a, str) or isinstance(b, str):
+        return isinstance(a, str) and isinstance(b, str) and a == b
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(eq(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return all(eq(a.get(key), b.get(key)) for key in set(a) | set(b))
+    return False
 
 
 def token(value):
@@ -188,14 +242,16 @@ def token(value):
         return "Infinity" if value > 0 else "-Infinity"
     if isinstance(value, dict):
         return {key: token(item) for key, item in value.items()}
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [token(item) for item in value]
     return value
 
 
 def compare(family, py, ft, case, model, diffs):
     """One family's field-by-field comparison; every differing field is a
-    diff entry naming case, model, family and field with both values."""
+    diff entry naming case, model, family and field with both values. The
+    whole-dict families compare over the union of both sides' keys, so a key
+    only one side has is a diff naming that key."""
     def add(field, a, b):
         diffs.append(
             {"case": case, "model": model, "family": family,
@@ -203,22 +259,32 @@ def compare(family, py, ft, case, model, diffs):
         )
 
     if family == "records":
-        if len(py) != len(ft):
-            add("length", len(py), len(ft))
-        for index, (a, b) in enumerate(zip(py, ft)):
+        if len(py["rows"]) != len(ft["rows"]):
+            add("length", len(py["rows"]), len(ft["rows"]))
+        for index, (a, b) in enumerate(zip(py["rows"], ft["rows"])):
             if isinstance(a, dict) and isinstance(b, dict):
-                for key in RECORD_KEYS:
+                for key in sorted(set(a) | set(b)):
                     if not eq(a.get(key), b.get(key)):
                         add(f"{index}.{key}", a.get(key), b.get(key))
             elif not eq(a, b):
                 add(str(index), a, b)
+        for index, (a, b) in enumerate(zip(py["lines"], ft["lines"])):
+            if not eq(a, b):
+                add(f"{index}.slot_last", a, b)
         return
-    if family == "counters":
+    if family == "engine":
+        for key in sorted(set(py["engine"]) | set(ft["engine"])):
+            if not eq(py["engine"].get(key), ft["engine"].get(key)):
+                add(key, py["engine"].get(key), ft["engine"].get(key))
+        if not eq(py["figures"], ft["figures"]):
+            add("maya_figures", py["figures"], ft["figures"])
+        return
+    if family in ("counters", "live"):
         keys = sorted(set(py) | set(ft))
     elif family == "load":
         keys = ("active", "queued")
     else:
-        keys = ENGINE_KEYS
+        raise ValueError(f"compare: unknown family {family!r}")
     for key in keys:
         if not eq(py.get(key), ft.get(key)):
             add(key, py.get(key), ft.get(key))

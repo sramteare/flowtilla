@@ -1,4 +1,4 @@
-//! TM13 round 1 (lane F): layer 1 of the tool gate's telemetry rows.
+//! TM13 (lane F), round 2: layer 1 of the tool gate's telemetry rows.
 //!
 //! `llm-stats`' own parsing, run on Python's and Flowtilla's `/metrics` JSON
 //! for every TM10 corpus case, compared field by field. The corpus is the
@@ -15,17 +15,23 @@
 //! The pairs go to `tests/tool_gate_telemetry/drive_pairs.py`, which loads
 //! `llm-stats` (never copied, never edited) through the sibling gate's
 //! `load_tool` and runs the tool's OWN functions over both sides:
-//! `basalt_counters` (llm-stats ls:128-150), the record projection of the
-//! keys the tool reads from a record (`rec_owner` ls:833-847, `slot_last`
-//! ls:849-889, `total_sample` ls:1024-1140), `resident_load` (ls:204-217) and
-//! the engine keys the tm13-fields survey lists (ls:1265-1283, 1503-1507,
-//! 1540-1549). The driver compares the four families with plain Python
-//! equality (so 0 == 0.0, as the tool sees them; NaN compared as NaN) and
-//! prints one JSON object of the diffs and errors.
+//! `basalt_counters` (llm-stats ls:128-150), `resident_load` (ls:204-217),
+//! `slot_last` over every record (ls:849-889) and `maya_figures` over the
+//! normalised block (ls:745-812, called the way ls:1428 calls it). The five
+//! families - counters, records, load, live, engine - compare the whole
+//! record / engine / live dicts over the union of both sides' keys (a key
+//! only one side has is a diff naming it) with a type-aware equality the way
+//! the tool sees values (a bool equals only the same bool, 0 == 0.0, two NaNs
+//! equal, an infinity only the same-signed one), and print one JSON object of
+//! the diffs and errors.
 //!
 //! The second test plants a field on the Flowtilla side in-test (never in
-//! the product) - one per family - and asserts the diff shows up: the gate's
-//! own proof that a broken field is caught.
+//! the product) - one per family, plus the two the round-2 comparison added:
+//! a NaN field set to null with its `nonfinite` entry removed (the hole then
+//! never restores) and a record field that is the number 1 on both sides set
+//! to `true` (the type-aware eq must reject a bool against a number) - and
+//! asserts each diff shows up: the gate's own proof that a broken field is
+//! caught.
 //!
 //! `$FLOWTILLA_TOOLS_DIR` unset: both tests print the standard skip line and
 //! pass, as `tool_gate.rs` does.
@@ -47,6 +53,11 @@ const SKIP_LINE: &str = "skipped: FLOWTILLA_TOOLS_DIR is not set";
 /// The corpus case the planted-field self-test drives: one finished request
 /// record, int `reused`/`queued`/`active`, float `ttft_s`.
 const PLANT_CASE: &str = "27-one-finished-request";
+
+/// The corpus case the non-finite plant drives: Python's NaN rides as a
+/// `null` hole plus its `nonfinite` entry, so removing the entry leaves the
+/// hole un-restored on the Flowtilla side.
+const NAN_CASE: &str = "29-nan-and-inf";
 
 /// One driver run's bound (nextest's slow timeout is 120 s of silence; the
 /// panic lands first, so the test fails naming the bound instead of being
@@ -225,7 +236,11 @@ fn pair_for(stem: &str, case: &Value) -> Vec<Value> {
                 Ok(got) => got,
                 Err(e) => panic!("{stem}: {model}: assemble_metrics: Err({e:?})"),
             };
-            let prefix = format!("/metrics/{}/", model.replace('~', "~0").replace('/', "~1"));
+            // No trailing slash: `rest` keeps its leading `/`, so the
+            // starts_with check below is the segment boundary - a model name
+            // that is a prefix of a longer one drops the longer one's
+            // pointers (their `rest` would not start with `/`).
+            let prefix = format!("/metrics/{}", model.replace('~', "~0").replace('/', "~1"));
             let py_nonfinite: Vec<Value> = case_floats
                 .iter()
                 .filter_map(|(pointer, kind)| {
@@ -366,6 +381,21 @@ fn llm_stats_parses_python_and_flowtilla_metrics_alike() {
         pairs.extend(pair_for(&stem, &case));
     }
     assert!(!pairs.is_empty(), "the corpus carries no (case, model) pair");
+    let py_nonfinite_total: usize = pairs
+        .iter()
+        .map(|pair| {
+            pair.get("nonfinite")
+                .and_then(|nonfinite| nonfinite.get("python"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        })
+        .sum();
+    println!("the pairs carry {py_nonfinite_total} python non-finite float(s)");
+    assert!(
+        py_nonfinite_total > 0,
+        "the corpus's non-finite floats never reached the pairs' python side: \
+         case 29-nan-and-inf carries some, so the prefix must not filter them out"
+    );
     let dir = scratch("corpus");
     let pairs_path = dir.join("pairs.json");
     let bytes = match serde_json::to_vec_pretty(&pairs) {
@@ -413,9 +443,17 @@ fn llm_stats_parses_python_and_flowtilla_metrics_alike() {
 }
 
 /// The mutation helpers of the self-test: each plants one field on a clone
-/// of the Flowtilla side, in-test only - never in the product.
-fn mutate_totals_reused(side: &mut Value) {
-    let Some(totals) = side.get_mut("totals").and_then(Value::as_object_mut) else {
+/// of the pair, in-test only - never in the product. Every helper takes the
+/// whole pair entry, because one plant must also drop a `nonfinite` entry.
+fn flowtilla_mut(entry: &mut Value) -> &mut Value {
+    match entry.get_mut("flowtilla") {
+        Some(side) => side,
+        None => panic!("the pair carries the flowtilla side"),
+    }
+}
+
+fn mutate_totals_reused(entry: &mut Value) {
+    let Some(totals) = flowtilla_mut(entry).get_mut("totals").and_then(Value::as_object_mut) else {
         panic!("the flowtilla side has a totals block");
     };
     let Some(reused) = totals.get("reused").and_then(Value::as_i64) else {
@@ -424,8 +462,8 @@ fn mutate_totals_reused(side: &mut Value) {
     totals.insert("reused".to_string(), Value::from(reused + 1));
 }
 
-fn mutate_live_queued(side: &mut Value) {
-    let Some(live) = side.get_mut("live").and_then(Value::as_object_mut) else {
+fn mutate_live_queued(entry: &mut Value) {
+    let Some(live) = flowtilla_mut(entry).get_mut("live").and_then(Value::as_object_mut) else {
         panic!("the flowtilla side has a live block");
     };
     let Some(queued) = live.get("queued").and_then(Value::as_i64) else {
@@ -434,8 +472,8 @@ fn mutate_live_queued(side: &mut Value) {
     live.insert("queued".to_string(), Value::from(queued + 1));
 }
 
-fn mutate_ttft_s(side: &mut Value) {
-    let Some(record) = side
+fn mutate_ttft_s(entry: &mut Value) {
+    let Some(record) = flowtilla_mut(entry)
         .get_mut("requests")
         .and_then(Value::as_array_mut)
         .and_then(|rows| rows.first_mut())
@@ -451,8 +489,11 @@ fn mutate_ttft_s(side: &mut Value) {
     fields.insert("ttft_s".to_string(), Value::from(ttft + 0.01));
 }
 
-fn mutate_slots_active(side: &mut Value) {
-    let Some(slots) = side.get_mut("live").and_then(|live| live.get_mut("slots")) else {
+fn mutate_slots_active(entry: &mut Value) {
+    let Some(slots) = flowtilla_mut(entry)
+        .get_mut("live")
+        .and_then(|live| live.get_mut("slots"))
+    else {
         panic!("the flowtilla side has live.slots");
     };
     let Some(active) = slots.get("active").and_then(Value::as_i64) else {
@@ -464,9 +505,72 @@ fn mutate_slots_active(side: &mut Value) {
     fields.insert("active".to_string(), Value::from(active + 1));
 }
 
-/// One planted-field mutation of the self-test: its name, the in-test
-/// mutation, and the (family, field) diffs it must show up as.
-type Plant = (&'static str, fn(&mut Value), &'static [(&'static str, &'static str)]);
+/// M1's proof: the field where Python has NaN (`/live/tok_s` of the corpus
+/// case) is set to null on the Flowtilla side, with its `nonfinite` entry
+/// removed - the hole is then never restored, so the live family must diff
+/// it: python NaN, flowtilla null.
+fn mutate_nan_field_null(entry: &mut Value) {
+    let Some(live) = flowtilla_mut(entry).get_mut("live").and_then(Value::as_object_mut) else {
+        panic!("the flowtilla side has a live block");
+    };
+    live.insert("tok_s".to_string(), Value::Null);
+    let Some(rows) = entry
+        .get_mut("nonfinite")
+        .and_then(|nonfinite| nonfinite.get_mut("flowtilla"))
+        .and_then(Value::as_array_mut)
+    else {
+        panic!("the pair carries the flowtilla nonfinite list");
+    };
+    rows.retain(|row| {
+        !row.as_array().is_some_and(|pair| {
+            pair.first().and_then(Value::as_str) == Some("/live/tok_s")
+                && pair.get(1).and_then(Value::as_str) == Some("NaN")
+        })
+    });
+}
+
+/// M2's proof: a record field that is the number 1 on both sides
+/// (`requests[1].slot`) becomes `true` on the Flowtilla side - the
+/// type-aware eq must reject a bool against a number, so the records family
+/// must diff it.
+fn mutate_slot_to_bool(entry: &mut Value) {
+    fn record_slot(side: &Value) -> Option<&Value> {
+        side.get("requests")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.get(1))
+            .and_then(|record| record.get("slot"))
+    }
+    for side_name in ["python", "flowtilla"] {
+        let Some(side) = entry.get(side_name) else {
+            panic!("the pair carries the {side_name} side");
+        };
+        match record_slot(side) {
+            Some(slot) if slot.as_i64() == Some(1) => {}
+            other => panic!("requests[1].slot is the number 1 on the {side_name} side, found {other:?}"),
+        }
+    }
+    let Some(record) = flowtilla_mut(entry)
+        .get_mut("requests")
+        .and_then(Value::as_array_mut)
+        .and_then(|rows| rows.get_mut(1))
+    else {
+        panic!("the case carries a second request record");
+    };
+    let Some(fields) = record.as_object_mut() else {
+        panic!("the record is an object");
+    };
+    fields.insert("slot".to_string(), Value::Bool(true));
+}
+
+/// One planted-field mutation of the self-test: its name, the corpus case it
+/// drives, the in-test mutation of the pair, and the (family, field) diffs
+/// it must show up as.
+type Plant = (
+    &'static str,
+    &'static str,
+    fn(&mut Value),
+    &'static [(&'static str, &'static str)],
+);
 
 /// One planted pair through the driver: write it, run the driver on it
 /// within `within`, and return the diffs - a non-zero exit, a pair count
@@ -498,10 +602,12 @@ fn run_planted(tools_dir: &Path, dir: &Path, name: &str, entry: &Value, within: 
 }
 
 /// The self-test: a planted field breaks the diff. For the corpus case with
-/// a request record, the Flowtilla side is mutated once per family -
-/// `totals.reused + 1`, `live.queued + 1`, `requests[0].ttft_s + 0.01`,
-/// `live.slots.active + 1` - the driver runs on each planted pair, and the
-/// expected (family, field) must appear in its diffs.
+/// a request record, the pair is mutated once per family - `totals.reused +
+/// 1`, `live.queued + 1`, `requests[0].ttft_s + 0.01`, `live.slots.active +
+/// 1` - and for the corpus case with non-finite floats, twice more: the NaN
+/// field set to null with its `nonfinite` entry removed, and a record field
+/// that is the number 1 on both sides set to `true`. The driver runs on each
+/// planted pair, and the expected (family, field) must appear in its diffs.
 #[test]
 fn a_planted_field_breaks_the_diff() {
     let tools_dir = match tools_dir(std::env::var("FLOWTILLA_TOOLS_DIR").ok()) {
@@ -511,25 +617,21 @@ fn a_planted_field_breaks_the_diff() {
             return;
         }
     };
-    let path = Path::new(DATA).join(format!("{PLANT_CASE}.json"));
-    let case = parse(&read(&path), PLANT_CASE);
-    let pairs = pair_for(PLANT_CASE, &case);
-    assert_eq!(pairs.len(), 1, "the planted case must carry exactly one model");
-    let base = &pairs[0];
-    let Some(named_case) = base.get("case").and_then(Value::as_str) else {
-        panic!("the pair names its case");
-    };
-    let Some(named_model) = base.get("model").and_then(Value::as_str) else {
-        panic!("the pair names its model");
-    };
-    let case_name = named_case.to_string();
-    let model = named_model.to_string();
+    let mut bases: Vec<(&'static str, Value)> = Vec::new();
+    for stem in [PLANT_CASE, NAN_CASE] {
+        let path = Path::new(DATA).join(format!("{stem}.json"));
+        let case = parse(&read(&path), stem);
+        let mut pairs = pair_for(stem, &case);
+        assert_eq!(pairs.len(), 1, "the planted case {stem} must carry exactly one model");
+        bases.push((stem, pairs.remove(0)));
+    }
     let dir = scratch("planted");
     let deadline = Instant::now() + SELF_BUDGET;
 
-    let plants: [Plant; 4] = [
+    let plants: [Plant; 6] = [
         (
             "totals-reused",
+            PLANT_CASE,
             mutate_totals_reused,
             &[
                 ("counters", "prompt_tokens_cached_total"),
@@ -538,35 +640,34 @@ fn a_planted_field_breaks_the_diff() {
         ),
         (
             "live-queued",
+            PLANT_CASE,
             mutate_live_queued,
             &[("counters", "requests_deferred"), ("load", "queued")],
         ),
-        ("requests-ttft-s", mutate_ttft_s, &[("records", "0.ttft_s")]),
+        ("requests-ttft-s", PLANT_CASE, mutate_ttft_s, &[("records", "0.ttft_s")]),
         (
             "slots-active",
+            PLANT_CASE,
             mutate_slots_active,
             &[("counters", "requests_processing"), ("load", "active")],
         ),
+        ("nan-field-null", NAN_CASE, mutate_nan_field_null, &[("live", "tok_s")]),
+        ("slot-to-bool", NAN_CASE, mutate_slot_to_bool, &[("records", "1.slot")]),
     ];
-    for (name, mutate, expected) in plants {
-        let Some(flowtilla) = base.get("flowtilla").cloned() else {
-            panic!("the pair carries the flowtilla side");
+    for (name, case_stem, mutate, expected) in plants {
+        let Some((_, base)) = bases.iter().find(|(stem, _)| *stem == case_stem) else {
+            panic!("the self-test built no base pair for case {case_stem}");
         };
-        let mut flowtilla = flowtilla;
-        mutate(&mut flowtilla);
-        let Some(python) = base.get("python") else {
-            panic!("the pair carries the python side");
+        let mut entry = base.clone();
+        mutate(&mut entry);
+        let Some(named_case) = entry.get("case").and_then(Value::as_str) else {
+            panic!("the pair names its case");
         };
-        let Some(nonfinite) = base.get("nonfinite") else {
-            panic!("the pair carries the nonfinite lists");
+        let Some(named_model) = entry.get("model").and_then(Value::as_str) else {
+            panic!("the pair names its model");
         };
-        let entry = json!({
-            "case": case_name,
-            "model": model,
-            "python": python,
-            "flowtilla": flowtilla,
-            "nonfinite": nonfinite,
-        });
+        let case_name = named_case.to_string();
+        let model = named_model.to_string();
         let within = deadline.saturating_duration_since(Instant::now());
         assert!(
             !within.is_zero(),

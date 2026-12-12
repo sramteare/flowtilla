@@ -15,34 +15,47 @@ fields field by field - without ever vendoring the tool.
   model_queue: false })` - writes all pairs to one JSON file under
   `CARGO_TARGET_TMPDIR`, runs `tests/tool_gate_telemetry/drive_pairs.py` on
   them, and fails on any diff (naming case, model, family and field with both
-  values), on any driver error, and unless the driver's pair count is above
-  zero and equal to the number of (case, model) entries.
-- `a_planted_field_breaks_the_diff`: the self-test. For the corpus case with
-  a request record (`27-one-finished-request`), the Flowtilla side is mutated
-  in-test (never in the product) once per family - `totals.reused + 1`,
-  `live.queued + 1`, `requests[0].ttft_s + 0.01`, `live.slots.active + 1` -
-  the driver runs on each planted pair, and the expected (family, field) must
-  appear in its diffs.
+  values), on any driver error, unless the pairs carry no Python non-finite
+  floats at all (case 29-nan-and-inf carries some, so a count above zero is
+  the M1 regression guard), and unless the driver's pair count is above zero
+  and equal to the number of (case, model) entries.
+- `a_planted_field_breaks_the_diff`: the self-test. Six plants, in-test only
+  (never in the product): on the corpus case with a request record
+  (`27-one-finished-request`), once per family - `totals.reused + 1`,
+  `live.queued + 1`, `requests[0].ttft_s + 0.01`, `live.slots.active + 1`;
+  on the corpus case with non-finite floats (`29-nan-and-inf`), twice more -
+  the field where Python has NaN (`live.tok_s`) set to null with its
+  `nonfinite` entry removed (the M1 proof: the hole is then never restored),
+  and a record field that is the number 1 on both sides (`requests[1].slot`)
+  set to `true` (the M2 proof: the type-aware eq must reject a bool against
+  a number). The driver runs on each planted pair, and the expected
+  (family, field) must appear in its diffs.
 
 The driver (`python3 -I tests/tool_gate_telemetry/drive_pairs.py --tools-dir
 DIR --pairs FILE`) loads `$TOOLS_DIR/llm-stats` through the sibling gate's
 `load_tool` (imported from `tests/tool_gate/drive.py`, never copied or
 edited), restores each side's non-finite floats from its `nonfinite` pointer
-list, and computes four families per side with the tool's OWN functions:
+list, and computes five families per side with the tool's OWN functions:
 
 | family | the tool's call | what it parses |
 | --- | --- | --- |
 | `counters` | `basalt_counters(side)` (llm-stats ls:128-150) | the llama.cpp counter names the `totals`/`live` blocks map onto |
-| `records` | every element of `side["requests"]` projected on the keys the tool reads from a record | `time` (rec_owner ls:841-843), `slot` (rec_owner ls:846), `prompt_tokens` (slot_last ls:859-866), `reused` (slot_last ls:859, 864-865), `output_tokens` (slot_last ls:874-878), `ttft_s` (slot_last ls:867-872), `duration_s` (total_sample ls:1048-1050), `prompt_ms` (total_sample ls:1053, 1070-1074), `decode_tok_s` (slot_last ls:879-883), `drafts_offered`/`drafts_accepted` (slot_last ls:884-887) |
+| `records` | every element of `side["requests"]` whole, each beside the tool's own `slot_last(rec)` line (ls:849-889) | the whole record dict over the union of both sides' keys - a key only one side has is a diff naming it - plus the slot line the tool renders from the record |
 | `load` | `resident_load({model: side})` (llm-stats ls:204-217) | the `(active, queued)` pair the Load line shows |
-| `engine` | the engine keys the survey lists (ls:1265-1283, 1503-1507, 1540-1549) | `model`, `version`, `quant`, `kv`, `expert_total`, `slot_cards` |
+| `live` | the whole `side["live"]` block | the fields the tool reads for the Live line and its neighbours (ls:1309-1370) |
+| `engine` | the whole `side["engine"]` dict, beside `maya_figures(eng, m)` (ls:745-812) called the way ls:1428 calls it | every engine key over the union of both sides' keys, plus Maya's nine figures (`eng` is the body normalised as ls:169-175 does; `m` is the Prometheus counters, of which the corpus carries none, so `{}`) |
 
-The comparison is plain Python equality per field, so `0 == 0.0` as the tool
-sees them; two NaNs compare equal. A function the tool lacks is an error
-entry, not a crash. The driver prints one JSON object
-`{"pairs": N, "diffs": [...], "errors": [...]}`; every diff names case,
-model, family and field with both values (a non-finite value rides as its
-`"NaN"`/`"Infinity"`/`"-Infinity"` token, since JSON cannot hold it).
+The comparison is type-aware, the way the tool sees values: a bool equals
+only the same bool; two numbers (int or float, not bool) equal when their
+values are, so `0 == 0.0` as the tool sees them; two NaNs are equal, and an
+infinity equals only the same-signed infinity; None equals only None, a
+string only an equal string; lists and tuples compare element by element and
+length; dicts compare key by key over the union of keys, recursively. A
+function the tool lacks or that raises is an error entry, not a crash. The
+driver prints one JSON object `{"pairs": N, "diffs": [...], "errors": [...]}`;
+every diff names case, model, family and field with both values (a non-finite
+value rides as its `"NaN"`/`"Infinity"`/`"-Infinity"` token, since JSON
+cannot hold it).
 
 ## The fixture-pair source
 
@@ -74,18 +87,29 @@ tool file is read from the tools dir at run time only.
 
 ## The plants
 
-`tests/tool_gate_telemetry/plants.sh` plants four product-side changes in
+`tests/tool_gate_telemetry/plants.sh` plants five product-side changes in
 `crates/flowtilla-server/src/telemetry/assemble.rs`, each caught by
 `llm_stats_parses_python_and_flowtilla_metrics_alike` (the corpus test may
 also fail; that is fine): P1 `totals.reused` off by one, P2 `live.queued` off
-by one, P3 a record's `ttft_s` dropped, P4 `live.slots.active` off by one.
-It exports `FLOWTILLA_TOOLS_DIR` from its caller (unset is a SCRIPT ERROR),
-keeps its snapshot and logs in `target/plants/tm13/` only, runs the baseline
-first, judges each plant by the integrator's plant-judging rule, restores
-every file from the snapshot it made in that run and checks each md5 against
-its starting value. Exit 0 when all plants were caught, exit 1 when any was
-NOT CAUGHT, exit 2 on a SCRIPT ERROR. Run it as a whole through the
-operator's token; its own cargo calls stay plain.
+by one, P3 a record's `ttft_s` dropped, P4 `live.slots.active` off by one,
+P5 a non-finite value comes out as `null` without its `nonfinite` entry
+(put_float's record dropped; caught by the corpus test naming
+`29-nan-and-inf`'s `live.tok_s`).
+
+The round-2 rule: a plant counts as CAUGHT only when the failing test's
+output names the planted field, not merely when the test fails. Each plant
+carries its expected diff-line strings (`<family>.<field>: python`, the shape
+the corpus test prints for every diff; P5 names the case too), checked in its
+log; a failure without them is `NOT CAUGHT (wrong reason)`.
+
+The script's python replacement runs `python3 -I -`. It exports
+`FLOWTILLA_TOOLS_DIR` from its caller (unset is a SCRIPT ERROR), keeps its
+snapshot and logs in `target/plants/tm13/` only, runs the baseline first,
+judges each plant by the rule above, restores every file from the snapshot it
+made in that run and checks each md5 against its starting value. Exit 0 when
+all plants were caught, exit 1 when any was NOT CAUGHT, exit 2 on a SCRIPT
+ERROR. Run it as a whole through the operator's token; its own cargo calls
+stay plain.
 
 ## Later layers
 
