@@ -1751,6 +1751,11 @@ glob = "tools/registry_pass_fixtures.py"
 owner = "TM10"
 why = "golden generator over Python's start-up registry"
 
+# 2026-12-12: SCRATCH-PRUNE (lane F)
+[[own]]
+glob = "crates/flowtilla-server/tests/data/scratch_prune/**"
+owner = "TM10"
+why = "the on-disk scratch-prune property and its plants (dead pids pruned, live and non-matching kept)"
 # 2026-12-12: Basalt chat C1a + C2 (lane D): the engine-side chat render, wired for Qwen4 packs
 
 [[own]]
