@@ -68,12 +68,12 @@ impl BasaltBackend {
                 prior = Some(std::mem::replace(s, RunState::Starting { generation }));
                 true
             }
-            RunState::Running { .. } | RunState::Starting { .. } => false,
+            RunState::Running { .. } | RunState::Forked { .. } | RunState::Starting { .. } => false,
         });
         let Some(prior) = prior.filter(|_| claimed) else {
             return Err(EngineError::Start(match self.state() {
                 RunState::Running { .. } => "already running".to_string(),
-                RunState::Starting { .. } => "already starting".to_string(),
+                RunState::Starting { .. } | RunState::Forked { .. } => "already starting".to_string(),
                 RunState::Down | RunState::Exited { .. } => "the previous start just gave up, retry".to_string(),
             }));
         };

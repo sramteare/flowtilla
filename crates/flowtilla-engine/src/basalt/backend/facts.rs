@@ -84,7 +84,7 @@ pub fn health_of(state: &RunState) -> Health {
     match state {
         RunState::Running { .. } => Health::Ready,
         RunState::Exited { exit, .. } => Health::Failed(exit.note.clone()),
-        RunState::Starting { .. } | RunState::Down => Health::Loading,
+        RunState::Starting { .. } | RunState::Forked { .. } | RunState::Down => Health::Loading,
     }
 }
 

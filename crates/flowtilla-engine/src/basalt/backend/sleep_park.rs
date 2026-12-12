@@ -42,7 +42,7 @@ impl BasaltBackend {
         }
         let pid = match self.state() {
             RunState::Running { pid, .. } => pid,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
                 return Err(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 });

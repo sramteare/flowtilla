@@ -38,7 +38,7 @@ impl BasaltBackend {
         }
         let running = match self.state() {
             RunState::Running { generation, .. } => generation.0,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
                 return Err(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 })
@@ -112,7 +112,9 @@ impl BasaltBackend {
     ) -> Option<SessionHandle> {
         let generation = match self.state() {
             RunState::Running { generation, .. } => generation.0,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
+                return None
+            }
         };
         // M7 (fix run fb2): one queue set, one process (P441-457, P478). `Lines` of a start that
         // was dropped, or of the process before a restart, are dropped here: attaching them to
@@ -157,7 +159,7 @@ impl BasaltBackend {
     pub(super) async fn slots_engine(&self) -> EngineResult<SlotTable> {
         let running = match self.state() {
             RunState::Running { generation, .. } => generation.0,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
                 return Err(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 });
