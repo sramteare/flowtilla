@@ -1691,3 +1691,29 @@ why = "S: overflow and cap through the real binary"
 glob = "tools/text_prompt_fixtures.py"
 owner = "LE4"
 why = "S: golden generator over Python's serve.prompt"
+
+# 2026-12-11: TM10b-2b-1 lane F (the four live routes, mounted)
+[[own]]
+glob = "crates/flowtilla-server/tests/live_routes_tm10b2b.rs"
+owner = "TM10"
+why = "TM10b-2b-1 the four live routes replayed against the goldens"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/live_routes_tm10b2b_bin.rs"
+owner = "TM10"
+why = "TM10b-2b-1 the four live routes in the started binary"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/live_routes_tm10b2b_units.rs"
+owner = "TM10"
+why = "TM10b-2b-1 load_progress, the ring sink and the monitor hub"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/live_routes_tm10b2b/**"
+owner = "TM10"
+why = "TM10b-2b-1 live routes goldens (from Python) and plants"
+
+[[own]]
+glob = "tools/live_routes_fixtures.py"
+owner = "TM10"
+why = "TM10b-2b-1 golden generator over Python's real server"
