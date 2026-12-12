@@ -669,6 +669,83 @@ mod tests {
         let _ = child.wait();
     }
 
+    /// Reap `pid` - a child of this test process - with a blocking `waitid`
+    /// on that pid alone, so the engine's own reap then finds it no longer
+    /// its child (`ECHILD`) and answers `Err`.
+    #[cfg(target_os = "linux")]
+    fn steal_exit(pid: u32) {
+        let Some(target) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+            panic!("the leader's pid {pid} fits a Pid");
+        };
+        match waitid(WaitId::Pid(target), WaitIdOptions::EXITED) {
+            Ok(Some(_)) => {}
+            other => panic!("the test reaps the leader itself: {other:?}"),
+        }
+    }
+
+    /// An engine whose leader runs `exit 0`, spawned through the real spawn
+    /// path, and the log folder to remove after it.
+    #[cfg(target_os = "linux")]
+    fn exiting_engine(name: &str) -> (crate::process::spawn::Supervised, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("reaper-{name}-{}", std::process::id()));
+        let req = crate::process::spawn::SpawnRequest::new(
+            vec!["sh".into(), "-c".into(), "exit 0".into()],
+            dir.clone(),
+            format!("{name}.log"),
+        );
+        match crate::process::spawn::spawn(&req) {
+            Ok(engine) => (engine, dir),
+            Err(e) => panic!("the engine spawns: {e}"),
+        }
+    }
+
+    /// Review on f95c11f: a `reap()` that answers `Err` - the leader is no
+    /// longer the handle's child - still notes the engine ENDED, so `Gone`
+    /// may end its tree's orphans. The plant "no note in `reap()`'s `Err`
+    /// branch" fails this.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reap_that_errs_still_notes_the_engine_ended() {
+        let (mut engine, dir) = exiting_engine("reap-err");
+        let marker = engine.marker().to_owned();
+        let prefix = server_marker_prefix();
+        assert!(
+            !scope_matches(&marker, &Scope::Gone, &prefix),
+            "a fresh engine's marker is not Gone before its end"
+        );
+        steal_exit(engine.pid());
+        let answer = engine.reap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            answer.is_err(),
+            "a reap whose leader is no longer its child answers Err: {answer:?}"
+        );
+        assert!(
+            scope_matches(&marker, &Scope::Gone, &prefix),
+            "a reap that answered Err notes the engine ended: its marker is Gone"
+        );
+    }
+
+    /// Review on f95c11f: a `Drop` whose bounded reap answers `Err` - the
+    /// leader is no longer the handle's child - still notes the engine
+    /// ENDED. The plant "no note on `Drop`'s `Err` exit" fails this. (The
+    /// timeout exit has no test: it needs a leader that outlives `KILL` for
+    /// more than the 1 s bound, a process in uninterruptible sleep.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_drop_whose_reap_errs_still_notes_the_engine_ended() {
+        let (engine, dir) = exiting_engine("drop-err");
+        let marker = engine.marker().to_owned();
+        let prefix = server_marker_prefix();
+        steal_exit(engine.pid());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            scope_matches(&marker, &Scope::Gone, &prefix),
+            "a drop whose reap answered Err notes the engine ended: its marker is Gone"
+        );
+    }
+
     /// The probe is untouched: the sweep ends the marked orphan and leaves the
     /// unmarked probe - its pid, its exit code, all of it - alone. This test
     /// process is the subreaper, so the orphan reparents to it and the sweep

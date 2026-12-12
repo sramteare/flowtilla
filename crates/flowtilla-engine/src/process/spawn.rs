@@ -874,8 +874,11 @@ impl Supervised {
         let status = match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
             Ok(status) => status,
             Err(err) => {
-                // Not ours to wait for any more: the entry goes too.
+                // Not ours to wait for any more: the entry goes too, and the
+                // engine counts as ENDED (review H1): no handle waits for it
+                // now, so the `Gone` sweep may end what its tree left.
                 registry::deregister(self.pid);
+                crate::process::reaper::note_engine_ended(&self.marker);
                 return Err(err);
             }
         };
@@ -984,11 +987,22 @@ impl Drop for Supervised {
                     crate::process::reaper::note_engine_ended(&self.marker);
                     return;
                 }
-                // Gone from the process table already: nothing to reap.
-                Err(_) => return,
+                // Gone from the process table already: nothing to reap. The
+                // engine has ENDED all the same (review H1).
+                Err(_) => {
+                    crate::process::reaper::note_engine_ended(&self.marker);
+                    return;
+                }
                 Ok(None) => {}
             }
             if Instant::now() >= until {
+                // The bounded reap ran out (a KILLed engine still tearing
+                // down): the handle is going and deregistered, so nothing
+                // waits for the leader any more. Its marker counts as ENDED
+                // (review H1), so the `Gone` sweep reaps the leader once it
+                // exits and ends its tree's orphans; no status is stolen,
+                // since no one is left to read it.
+                crate::process::reaper::note_engine_ended(&self.marker);
                 return;
             }
             std::thread::sleep(WAIT_POLL);

@@ -908,8 +908,39 @@ fn state_and_start(target: u32) -> Option<(char, u64)> {
     let after_comm = &text[text.rfind(')')? + 1..];
     let mut fields = after_comm.split_whitespace();
     let state = fields.next()?.chars().next()?;
-    let starttime: u64 = fields.nth(19)?.parse().ok()?;
+    // After the state (field 3), field 22 - the start time - is 19 tokens
+    // on: `nth(18)`, not `nth(19)` (that is field 23, vsize).
+    let starttime: u64 = fields.nth(18)?.parse().ok()?;
     Some((state, starttime))
+}
+
+/// [`state_and_start`] reads field 22 of `/proc/<pid>/stat`, the start time
+/// (review on f95c11f: `nth(19)` read field 23, vsize, so the two-engines
+/// test compared memory sizes). The check indexes the fields after the comm
+/// as a list - field `k` at index `k - 3`, so field 22 at 19 - rather than
+/// walking the reader's iterator.
+#[test]
+fn state_and_start_reads_the_start_time_field() {
+    let me = std::process::id();
+    let Some((state, start)) = state_and_start(me) else {
+        panic!("this test's own stat line reads");
+    };
+    let text = match fs::read_to_string(format!("/proc/{me}/stat")) {
+        Ok(text) => text,
+        Err(e) => panic!("this test's own stat line opens: {e}"),
+    };
+    let Some(close) = text.rfind(')') else {
+        panic!("the stat line carries its comm: {text}");
+    };
+    let fields: Vec<&str> = text[close + 1..].split_whitespace().collect();
+    let expected = start.to_string();
+    assert_eq!(
+        fields.get(19).copied(),
+        Some(expected.as_str()),
+        "the start time read must be field 22 (index 19); field 23 (vsize) reads {:?}",
+        fields.get(20)
+    );
+    assert_ne!(state, 'Z', "this test's own process is no zombie");
 }
 
 /// Assert `pid` still stands as the process it was: its stat line reads a
