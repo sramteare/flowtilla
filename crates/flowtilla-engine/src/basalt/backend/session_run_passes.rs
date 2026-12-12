@@ -14,12 +14,16 @@ use super::session_map::{engine_end_error, engine_error};
 use super::session_run::{Bound, Live, RequestSide, Task};
 use super::session_task::NOT_SENT;
 
-/// What the drain of a pass's core owes its request: today's drop, the next pass, or the end of
-/// a request that was cancelled between its passes.
+/// What the drain of a pass's core owes its request: today's drop, the next pass, the end of
+/// a request that was cancelled between its passes, or - C1a round 3b - nothing at all for a
+/// request that PARKED waiting for the background encode of its prompt's ids.
 enum PassEnd {
     Drop,
     Start,
     CancelledBetween,
+    /// C1a round 3b: the request is parked on its prompt's ids. It keeps its finished core's
+    /// place and starts nothing; [`Task::encoded`] resumes it when the encode answers.
+    Parked,
 }
 
 impl Task {
@@ -44,6 +48,20 @@ impl Task {
         let action = match self.cores.get(id).and_then(Option::as_ref) {
             Some(live) => match &live.req {
                 None => PassEnd::Drop,
+                // C1a round 3b: a request that PARKED at its pass end is WAITING for the
+                // background encode of its prompt's ids, not done - it keeps its finished core's
+                // place and starts nothing until `Event::Encoded` resumes it, so neither its
+                // producer is ended nor its place dropped nor the next queued solo request given
+                // the engine (Python's loop holds the engine across the whole generator, and the
+                // request holds its slot while `ids()` tokenizes). A cancel or a leaving raised
+                // while it waits ends it as a cancelled one does.
+                Some(req) if req.parked.is_some() => {
+                    if req.producer.cancelled() || req.producer.state().consumer_left() {
+                        PassEnd::CancelledBetween
+                    } else {
+                        PassEnd::Parked
+                    }
+                }
                 Some(req) => match &req.next {
                     // A stalled stream already said its last word (the `TimedOut`): no next pass.
                     Some(_) if req.stalled => PassEnd::Drop,
@@ -63,6 +81,8 @@ impl Task {
                 self.drop_core(id);
                 self.pump_solo().await;
             }
+            // The parked request's place is its own until the encode answers: nothing here.
+            PassEnd::Parked => {}
             PassEnd::CancelledBetween => {
                 if let Some(req) = self
                     .cores
@@ -77,6 +97,71 @@ impl Task {
                 self.pump_solo().await;
             }
             PassEnd::Start => self.start_next_pass(id).await,
+        }
+    }
+
+    /// The background encode of a rendered prompt's ids answered (C1a round 3b run 2a): the cell
+    /// this place's request's sink reads is filled, and the request that PARKED at its pass end
+    /// waiting for those ids is resumed through [`RequestSide::resumed`] - whose four answers are
+    /// the pass end's own, so what follows is the pass end's own:
+    ///
+    /// - a next pass waiting: [`start_next_pass`](Self::start_next_pass), the same start a
+    ///   `PassStep::Next` at a pass end gets;
+    /// - parked once more (the cell still empty): nothing, the place stays;
+    /// - the reply ended, or the encode failed it: the producer's end is owed here as it is at a
+    ///   pass end, and the place goes over a finished core at once - over one still draining the
+    ///   request side goes and the core keeps its claims to its own `BDONE` (`finish`'s rule).
+    ///
+    /// A place with no request, or one that is not parked, owes nothing: the encode of a request
+    /// that ended before the ids arrived (a cancel, an engine error, a reply that finished)
+    /// changes nothing, and the cell it filled is read by no sink.
+    pub(super) async fn encoded(&mut self, id: usize) {
+        let Some(live) = self.cores.get(id).and_then(Option::as_ref) else {
+            return;
+        };
+        if live.req.as_ref().is_none_or(|req| req.parked.is_none()) {
+            return;
+        }
+        // The parked pass's core may still be draining (the batch release's "wait", `LE1b`
+        // r1c F1): the resumed end is the cancelled one's only over a drain that came.
+        let draining = !live.core.finished();
+        let (next, parked) = {
+            let Some(req) = self
+                .cores
+                .get_mut(id)
+                .and_then(Option::as_mut)
+                .and_then(|live| live.req.as_mut())
+            else {
+                return;
+            };
+            req.resumed(draining);
+            (req.next.is_some(), req.parked.is_some())
+        };
+        if next {
+            self.start_next_pass(id).await;
+            return;
+        }
+        if parked {
+            return;
+        }
+        if let Some(req) = self
+            .cores
+            .get_mut(id)
+            .and_then(Option::as_mut)
+            .and_then(|live| live.req.as_mut())
+        {
+            req.producer.end();
+        }
+        if self
+            .cores
+            .get(id)
+            .and_then(Option::as_ref)
+            .is_some_and(|live| live.core.finished())
+        {
+            self.drop_core(id);
+            self.pump_solo().await;
+        } else if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
+            live.req = None;
         }
     }
 
@@ -140,6 +225,13 @@ impl Task {
                 req.note_ending(None);
                 req.producer.error(engine_error(&session_error));
             }
+        }
+        // C1a round 3b: a request that PARKED at this pass's end is waiting for the background
+        // encode of its prompt's ids - the producer is NOT ended and the request side does NOT
+        // move to another core. Its place stays as it is until `Event::Encoded` resumes it, or a
+        // cancel or a leaving ends it (`end_pass_or_drop`'s `CancelledBetween`).
+        if live.req.as_ref().is_some_and(|req| req.parked.is_some()) {
+            return;
         }
         if live.core.finished() {
             // The drain is over already: a pass that goes on to another one keeps the producer

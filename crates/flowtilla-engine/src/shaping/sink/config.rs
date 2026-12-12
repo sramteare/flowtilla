@@ -218,6 +218,7 @@ mod tests {
             max_context: 0,
             prompt_len: 4,
             prompt_ids: None,
+            prompt_ids_later: None,
             batched: false,
         };
         let plain = request_shape(&m, &GenRequest::text("hi".to_string(), 64), &facts);

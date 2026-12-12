@@ -55,6 +55,7 @@ fn facts() -> SinkFacts {
         max_context: 0,
         prompt_len: 4,
         prompt_ids: None,
+        prompt_ids_later: None,
         batched: false,
     }
 }

@@ -148,41 +148,54 @@ pub struct EncodedPrompt {
 /// `forced_call` refuses and a template that raises its request error; 500 for
 /// a template failure and a tokenizer refusal.
 pub fn render(model: &RenderModel, req: &GenRequest, max_context: u32) -> Result<(EncodedPrompt, u32), EngineError> {
-    let (
-        RenderedText {
-            body,
-            plain,
-            cuts,
-            tail,
-            clip,
+    let (text, max_new) = render_text(model, req, max_context)?;
+    // prompt.py 45-53: the one encode, through [`encode_rendered`] - the session's background
+    // encode of a rendered prompt (C1a round 3b) runs the same body, so the two cannot drift.
+    let ids = encode_rendered(model, &text)?;
+    Ok((
+        EncodedPrompt {
+            body: text.body,
+            plain: text.plain,
+            cuts: text.cuts,
+            tail: text.tail,
+            clip: text.clip,
+            ids: Arc::from(ids),
         },
         max_new,
-    ) = render_text(model, req, max_context)?;
-    // prompt.py 45-53: the body with its plain spans and cuts, then the tail on
-    // its own - never the two texts joined.
+    ))
+}
+
+/// The ids [`PromptText.ids()`] encodes (basalt @ 0db0a4faa, serve/prompt.py 45-53): the body
+/// encoded with its plain spans and cuts, then the tail encoded ON ITS OWN when it is not empty -
+/// never the two texts joined. [`render`] runs this body for the ids it hands back, and the
+/// session's background encode of a rendered prompt runs it for the ids its sink waits on
+/// (C1a round 3b, `session_run_steps.rs`), so the two can never drift.
+///
+/// # Errors
+///
+/// [`EngineError::Failed`] with 500 `server_error` for a tokenizer that refuses the text - the
+/// encoder's own error text, as [`render`] answers it.
+pub fn encode_rendered(model: &RenderModel, text: &RenderedText) -> Result<Vec<u32>, EngineError> {
+    let RenderedText {
+        body,
+        plain,
+        cuts,
+        tail,
+        ..
+    } = text;
     let mut ids = model
         .tok
-        .encode(&body, true, &plain, &cuts)
+        .encode(body, true, plain, cuts)
         .map_err(|e| engine_error(e.to_string()))?;
     if !tail.is_empty() {
         ids.extend(
             model
                 .tok
-                .encode(&tail, true, &[], &[])
+                .encode(tail, true, &[], &[])
                 .map_err(|e| engine_error(e.to_string()))?,
         );
     }
-    Ok((
-        EncodedPrompt {
-            body,
-            plain,
-            cuts,
-            tail,
-            clip,
-            ids: Arc::from(ids),
-        },
-        max_new,
-    ))
+    Ok(ids)
 }
 
 /// One request's render WITHOUT the encoding: [`RenderedText`] and the answer
