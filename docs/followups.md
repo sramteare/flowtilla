@@ -2,6 +2,32 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## TM10b-1 review LOWs (lane A, 2026-12-11, agent review of 231618b)
+
+- TM10b-2a, REQUIRED (not deferrable; a /metrics parity gap): a card hold never opens a Rust `Swap`, so `views::telemetry_of` answers `swap: None` during a hold's drain; Python
+  sets `self.swap` with the CardHold as `svc`, so `swap_status` shows `{"to": "hold:<holder>", "phase": "unloading"}`
+  (basalt @ 0db0a4faa serve/router.py 293, 1552). The TM10b-2a view must report the hold drain as Python's swap block does.
+- `EngineView`'s maps are JSON `Value`s, so a non-finite conversation float is `null` there; Python's `/metrics` writes
+  `Infinity`/`NaN`. TM10b-2 carries non-finite floats in its pointer list and must take them from the figures, not
+  from the view's nulls.
+- `tests/data/views_tm10b/plants.sh` has no plant on `SwapPhase::half()` itself: lane D planted its `Failing` arm ->
+  `Loading` by hand in core/types.rs and golden 04 caught it (the failed marker reaches the Failing path). Add that
+  plant to the script (it needs a types.rs backup beside the views.rs one). (lane D, 2026-12-11)
+- flowtilla-engine relies on serde_json `preserve_order` arriving through flowtilla-config/flowtilla-models for its
+  key-order behaviour (INFO words, conversation figures); it does not enable the feature itself.
+- `tests/data/basalt_tm10b_engine_view/gen.py` retypes the pump's inline 6-line merge (process.py 532-541): it has no
+  callable entry point; the golden would not follow a change to it.
+
+## TM10b-1 SwapHalf (lane A, 2026-12-11)
+
+- `schedule/fail.rs` `cleanup_opened`'s Failing->Failing branch (the `answered` keep and the `during` carry-over) and
+  a standing `Failing { during: Unloading }` are unreachable at the event level today: every entry into `Failing`
+  releases the target's load claims (`release_load_claims`), a standing `Failing` swap is held by its cleanup op
+  (`FailingSwapIdle`), and `Unloading` has no `Resident` target. Kept as defensive (it matches Python if a second
+  end ever opens). Its 3 plants (always-`Loading` at the `fail_swap` and `cleanup_opened` writes, `answered=false`
+  in `cleanup_opened`) are uncaught by construction (`tests/swap_half_tm10b.rs`). Revisit if a path ever opens a
+  second end on a `Failing` swap.
+
 ## IR-11 GenEvent::Counted (2026-12-09, agent review)
 
 - `tests/basalt_la4_fix_la4_fb1_solo_die.rs` `terminal()` returns any non-Delta event, so a Basalt engine that

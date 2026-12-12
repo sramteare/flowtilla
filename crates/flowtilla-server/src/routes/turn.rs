@@ -864,7 +864,8 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
                 retry_after_secs(error).filter(|_| retry),
             ));
         }
-        Reply::Turn { .. }
+        Reply::Telemetry(_)
+        | Reply::Turn { .. }
         | Reply::Preloaded { .. }
         | Reply::Unloaded { .. }
         | Reply::Reserved { .. }
@@ -2732,6 +2733,7 @@ async fn grant_and_start(
             | Reply::Slots(_)
             | Reply::Metrics(_)
             | Reply::History(_)
+            | Reply::Telemetry(_)
             | Reply::Stopped => Grant::Refused(refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",

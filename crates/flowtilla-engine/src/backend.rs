@@ -358,6 +358,29 @@ pub struct SlotTable {
     pub queue_depth: Option<u32>,
 }
 
+/// What an engine shows of itself beyond its counters: the figures Python's
+/// `/metrics` engine and live blocks and `prom_snapshot` read off the engine
+/// object (basalt @ 0db0a4faa serve/service.py 1222-1235, 1240, 1257-1262).
+/// Frozen-interface change approved by the integrator (TM10b-1, G1 + G8).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngineView {
+    /// The last `INFO` words, verbatim: [`Backend::engine_info`] (TM9).
+    pub info: serde_json::Map<String, serde_json::Value>,
+    /// The conversation-cache figures (Python's `engine.conversation`), in the
+    /// order the keys first appeared; empty where the engine reports none.
+    pub conversation: serde_json::Map<String, serde_json::Value>,
+    /// The restore totals (Python's `engine.conversation_totals`, read by
+    /// `prom_snapshot`); `None` until the engine reports them.
+    pub conversation_totals: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The console's Prometheus totals (Python's `console.prom_totals()`);
+    /// `None` for an engine with no console port (a plan non-goal family).
+    pub console_prom_totals: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The last prompt-read rate the engine reported (Python's
+    /// `engine.prefill_tok_s_mean`, the read line's fifth field); `None` until
+    /// one came, and again at every spawn.
+    pub prefill_tok_s_mean: Option<f64>,
+}
+
 /// What one engine's counters say.
 ///
 /// Python: no engine endpoint: the server's `/metrics` aggregates the per-`DONE`
@@ -600,6 +623,20 @@ pub trait Backend: Send + Sync + 'static {
     /// adapter keeps this default.
     fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
         std::future::ready(Err(EngineError::Unsupported("engine_info")))
+    }
+
+    /// The engine's [`EngineView`]. The default is [`Self::engine_info`] with
+    /// every other figure empty, and an `Unsupported` INFO read answers
+    /// `Unsupported`; an adapter that keeps more figures overrides it, and an
+    /// adapter that wraps another forwards it.
+    fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
+        let info = self.engine_info();
+        async move {
+            Ok(EngineView {
+                info: info.await?,
+                ..EngineView::default()
+            })
+        }
     }
 
     /// The text as token ids, for an engine that tokenizes on its own.
