@@ -15,6 +15,7 @@ use tokio::sync::watch;
 
 use crate::backend::{Exit, Generation};
 use crate::process::exit::ExitSummary;
+use crate::process::reaper::{sweep, Scope};
 use crate::process::spawn::Supervised;
 use crate::process::stop::{kill_bounded, stop, StopBounds, StopOutcome};
 
@@ -105,9 +106,12 @@ pub(super) fn reap_tick(
 ) -> Option<Exit> {
     let slot = silent.borrow().clone();
     let ended = match child.reap() {
-        Ok(status) => {
-            status.map(|status| facts::death_note_of(log_path, &ExitSummary::of(&status), slot.as_deref(), last_err))
+        Ok(Some(status)) => {
+            let note = facts::death_note_of(log_path, &ExitSummary::of(&status), slot.as_deref(), last_err);
+            let _ = sweep(&Scope::Engine(child.marker().to_string()));
+            Some(note)
         }
+        Ok(None) => None,
         Err(e) => Some(format!("the engine could not be waited for: {e}")),
     };
     ended.map(|note| Exit { pid, generation, note })
@@ -170,6 +174,7 @@ pub(super) fn stop_owned(
                 by_request: true,
             })
             .ok();
+        let _ = sweep(&Scope::Engine(child.marker().to_string()));
     }
     Ok(outcome)
 }
