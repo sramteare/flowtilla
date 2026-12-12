@@ -8,16 +8,19 @@
 //! `BackendKind::Basalt`, `crates/flowtilla-config/src/profile.rs` 66-72), and the binary needs
 //! `--engine-bin BIN` on its command line, because the config file refuses `server.engine-bin`
 //! (`crates/flowtilla-server/src/main.rs` 1039-1043). BIN is a scratch-dir shell script that runs
-//! `crates/flowtilla-engine/tests/basalt_la4/tee_engine.py --record <scratch>/stdin.bin`, the
-//! RAW-BYTE tee, around `conformance/fake-engine/fake_batch.py`; the line-based
-//! `tests/data/basalt/tee_engine.py` deadlocks here, a text prompt's PROMPT body carries no
-//! trailing newline (`serve/engine/process.py` 1877-1878) and that tee relays stdin line by line.
+//! `crates/flowtilla-engine/tests/basalt_la4/tee_engine.py --record <scratch>/stdin.bin
+//! --hold-gen <scratch>/hold`, the RAW-BYTE tee, around `conformance/fake-engine/fake_batch.py`;
+//! the line-based `tests/data/basalt/tee_engine.py` deadlocks here, a text prompt's PROMPT body
+//! carries no trailing newline (`serve/engine/process.py` 1877-1878) and that tee relays stdin
+//! line by line.
 //!
 //! The script appends `--max-running 2 --ready <CTX>` behind the binary's own words, so the fake
 //! advertises `text_prompt=1 batch_slots=2` (`fake_batch.py:77-80`: `fit` defaults to the slot
-//! count, and `text_prompt=1` needs `fit >= 2`) and answers `READY <CTX>`. It also writes the
-//! argv it was handed to `<scratch>/engine.argv`, which is how the run reports which config word
-//! reaches the engine: `--max-running` cannot come from the file at all (`MODEL_OPTIONS`,
+//! count, and `text_prompt=1` needs `fit >= 2`) and answers `READY <CTX>`. `--hold-gen
+//! <scratch>/hold` rides along for the tee alone - the tee strips the word, and the file exists only
+//! in test (e), where it holds the generate line back until the `/slots` read is done. The script
+//! also writes the argv it was handed to `<scratch>/engine.argv`, which is how the run reports which
+//! config word reaches the engine: `--max-running` cannot come from the file at all (`MODEL_OPTIONS`,
 //! `crates/flowtilla-config/src/schema.rs` 25-51, puts it in a model's ROUTER flags, and
 //! `LaunchSpec::flags` never reach a Basalt engine's argv - `crates/flowtilla-engine/src/basalt/
 //! argv.rs` 202-231 builds `[engine_bin, "--serve"] + engine_words`), while `"ready"` is neither a
@@ -73,13 +76,11 @@ const CTX: i64 = 4096;
 const ALIAS: &str = "fake";
 /// The fake's slots: the script's `--max-running`, so it advertises `text_prompt=1`.
 const SLOTS: i64 = 2;
-/// The wait of one `/slots` look while a request stands: 2000 looks of 5 ms, inside the run's
-/// prefill (test (e)).
-const SLOTS_LOOKS: usize = 2000;
 
 /// Request (a)'s prompt: 3000 ASCII bytes, so the fake's prompt read (`fake_batch.py` 198-201,
-/// one 32-token chunk per `STEP / 2` = 10 ms) keeps the run alive about a second - long enough
-/// for `/slots` to be read while it stands (test (e)). `n` is its UTF-8 byte length.
+/// one 32-token chunk per `STEP / 2` = 10 ms) keeps the run alive about a second. Test (e) uses the
+/// same prompt but leans on no pace at all: the tee's `--hold-gen` holds its generate line back
+/// until the read is done. `n` is its UTF-8 byte length.
 fn prompt_a() -> String {
     "flowtilla ".repeat(300)
 }
@@ -122,17 +123,22 @@ fn tokenizer() -> PathBuf {
 }
 
 /// The engine binary of one test: a scratch-dir script that logs the argv the binary handed it,
-/// then runs the tee around the fake with the two words the file cannot carry.
+/// then runs the tee around the fake with the two words the file cannot carry and a
+/// `--hold-gen <dir>/hold` gate the tee strips for itself: while that file EXISTS the tee holds a
+/// generate line back from the child and from the recording (test (e); no other test creates it,
+/// so for them the flag is inert and the bytes travel as before).
 fn engine_bin(dir: &Path) -> String {
     let rec = dir.join("stdin.bin");
+    let hold = dir.join("hold");
     let argv_log = dir.join("engine.argv");
     let bin = dir.join("run_engine.sh");
     let script = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{argv}\"\nexec python3 \"{tee}\" --record \"{rec}\" \
-         \"$@\" --max-running {slots} --ready {ctx}\n",
+         --hold-gen \"{hold}\" \"$@\" --max-running {slots} --ready {ctx}\n",
         argv = argv_log.display(),
         tee = tee().display(),
         rec = rec.display(),
+        hold = hold.display(),
         slots = SLOTS,
         ctx = CTX,
     );
@@ -827,9 +833,19 @@ fn sse_frames(body: &[u8]) -> Vec<Value> {
 /// pins what the binary does, so the gap stays visible; the row's `prompt_tokens` IS the engine's
 /// count, which is how the read knows the count arrived and the request still stands.
 ///
-/// Lane B/C's engine-facts hook H2 wires `engine_facts` into `book_models`; when H2 lands this
-/// test must flip to assert `row["max_tokens"] == settled` and be renamed to say the slot shows
-/// the settled cap. Until then it pins the gap.
+/// The read is GATED, not raced: the tee runs with `--hold-gen <scratch>/hold` ([`engine_bin`]) and
+/// this test creates that file BEFORE it sends the request. The binary writes `PROMPT <n>` + body,
+/// the fake answers the count and the server stores it in the row, and the next thing the binary
+/// would write - the generate line - is held by the tee while the file exists, so the request stands
+/// with its count in the row for as long as the hold lasts (the tee polls every 10 ms and gives up
+/// after 30 s). The test therefore polls `/slots` for that row, bounded by the rig's deadline,
+/// asserts it, sleeps 200 ms and checks the recording holds the PROMPT and NO generate line - the
+/// hold is real - and only then removes the file and requires the request's 200.
+///
+/// The cap reaches `/slots` only with lane B/C's ENGINE-FACTS work: H2 wires the facts table, P1
+/// publishes the engine's READY facts and P2 adds the `/slots` cap reads. ENGINE-FACTS P2 flips
+/// this test to assert `row["max_tokens"] == settled` and renames it to say the slot shows the
+/// settled cap; it is P2's real-binary witness. Until then it pins the gap.
 #[test]
 fn slots_show_the_counts_but_no_cap_the_binary_never_wires() {
     let mut rig = Rig::new("slots_cap");
@@ -837,6 +853,8 @@ fn slots_show_the_counts_but_no_cap_the_binary_never_wires() {
     let n = prompt.len();
     let settled = CTX - CTX_SLACK - i64::try_from(n).expect("the prompt's byte length fits");
     let body = json!({"model": ALIAS, "prompt": prompt});
+    let hold = rig.dir.join("hold");
+    fs::write(&hold, b"").expect("the hold file is created before the request goes out");
     let (tx, rx) = std::sync::mpsc::channel();
     let port = rig.boot.port;
     let deadline = rig.deadline;
@@ -845,24 +863,26 @@ fn slots_show_the_counts_but_no_cap_the_binary_never_wires() {
         let reply = exchange(port, &wire("POST", "/v1/completions", &payload), deadline);
         let _ = tx.send(reply.status);
     });
+    let want = u64::try_from(n).expect("the prompt's byte length fits");
     let mut seen: Option<Value> = None;
-    for _ in 0..SLOTS_LOOKS {
+    while seen.is_none() {
         if let Ok(status) = rx.try_recv() {
-            assert_eq!(status, 200, "the request the /slots read watched answered 200");
-            break;
+            panic!("the request answered {status} before /slots ever showed the engine's count");
         }
         for row in slot_rows(&rig.boot, deadline) {
-            if row["prompt_tokens"].as_u64() == Some(u64::try_from(n).unwrap_or(u64::MAX)) {
+            if row["prompt_tokens"].as_u64() == Some(want) {
                 seen = Some(row);
                 break;
             }
         }
-        if seen.is_some() {
-            break;
-        }
+        assert!(
+            Instant::now() < deadline,
+            "/slots never showed a row carrying the engine's count of the prompt: {}",
+            rig.boot.tails()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
-    let row = seen.unwrap_or_else(|| panic!("no /slots row ever carried the engine's count of the prompt"));
+    let row = seen.expect("a /slots row carried the engine's count of the prompt");
     assert_eq!(
         row["is_processing"],
         Value::Bool(true),
@@ -879,5 +899,31 @@ fn slots_show_the_counts_but_no_cap_the_binary_never_wires() {
         Value::Null,
         "Python's row would show the settled cap {settled} = ctx - 8 - n; this binary shows no cap: {row:?}"
     );
+    // The hold is real: 200 ms into it the engine's stdin still holds the PROMPT and no generate
+    // line, so the request above stands for the row's sake and not for the fake's pace.
+    std::thread::sleep(Duration::from_millis(200));
+    let bytes = rig.recording();
+    let prompts = prompt_bodies(&bytes);
+    assert_eq!(prompts.len(), 1, "ONE held prompt went to the engine: {prompts:?}");
+    assert!(
+        runs(&bytes).is_empty(),
+        "the hold stands, so NO generate line reached the engine: {:?}",
+        commands(&bytes)
+    );
+    fs::remove_file(&hold).expect("the hold file goes away and releases the generate line");
+    let status = loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(status) => break status,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the request's thread ended before it answered, hold released or not")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => assert!(
+                Instant::now() < deadline,
+                "the request never answered once the hold was released: {}",
+                rig.boot.tails()
+            ),
+        }
+    };
+    assert_eq!(status, 200, "the request answers 200 once the hold is released");
     rig.ended();
 }
