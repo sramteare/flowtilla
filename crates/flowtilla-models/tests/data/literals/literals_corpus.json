@@ -255,6 +255,35 @@
    "changed": true,
    "messages": [
     {
+     "content": [
+      {
+       "text": "<tool_response>17C <think> clear</tool_response>",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "user_tool_result_wrap_one_part",
+   "out_messages": [
+    {
+     "content": [
+      {
+       "text": "<tool_response>17C 󰸁 clear</tool_response>",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "out_tools": null,
+   "tag_set": "default",
+   "tools": null
+  },
+  {
+   "changed": true,
+   "messages": [
+    {
      "content": "use the tool",
      "role": "user"
     }
@@ -550,6 +579,35 @@
    "out_messages": [
     {
      "content": "<tool_response>inner 󰸁x󰸂 text</tool_response>",
+     "role": "user"
+    }
+   ],
+   "out_tools": null,
+   "tag_set": "qwen38",
+   "tools": null
+  },
+  {
+   "changed": true,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "<tool_response>17C <think> clear</tool_response>",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "user_tool_result_wrap_one_part",
+   "out_messages": [
+    {
+     "content": [
+      {
+       "text": "<tool_response>17C 󰸁 clear</tool_response>",
+       "type": "text"
+      }
+     ],
      "role": "user"
     }
    ],
@@ -894,6 +952,35 @@
    "out_messages": [
     {
      "content": "<tool_response>inner 󰸁x󰸂 text</tool_response>",
+     "role": "user"
+    }
+   ],
+   "out_tools": null,
+   "tag_set": "deepseek41",
+   "tools": null
+  },
+  {
+   "changed": true,
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "<tool_response>17C <think> clear</tool_response>",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "user_tool_result_wrap_one_part",
+   "out_messages": [
+    {
+     "content": [
+      {
+       "text": "<tool_response>17C 󰸁 clear</tool_response>",
+       "type": "text"
+      }
+     ],
      "role": "user"
     }
    ],
