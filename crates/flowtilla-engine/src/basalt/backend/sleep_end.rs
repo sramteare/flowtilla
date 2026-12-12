@@ -163,7 +163,11 @@ impl BasaltBackend {
                 // The owner thread is gone (it stops its child on its way
                 // out) or never answered: (F) an outcome that stayed
                 // unknown is a timeout, never a silent Ok.
-                if matches!(self.state(), RunState::Running { .. } | RunState::Starting { .. }) {
+                // A forked engine not yet READY is a process too (LA4-FA2b).
+                if matches!(
+                    self.state(),
+                    RunState::Running { .. } | RunState::Starting { .. } | RunState::Forked { .. }
+                ) {
                     Err(EngineError::TimedOut {
                         op: "unload",
                         after_s: whole_secs(ladder),
