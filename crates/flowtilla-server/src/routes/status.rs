@@ -1116,21 +1116,62 @@ type RowFigures = (
 /// read; `prefill_readers` the count of this replica's turn-carrying rows in
 /// prefill (Python's `reading`, 1161).
 fn live_figures(row: &SlotRow, live: &LiveTurn, now_unix_ns: u64, prefill_readers: usize) -> RowFigures {
+    let figures = &live.live.start.figures;
+    live_row(row, live, &Loaded::of(figures), now_unix_ns, prefill_readers)
+}
+
+/// One read of a running request's figures (integrator review M2): every figure
+/// a row shows is loaded ONCE, as Python reads one copy of `st` (`basalt @
+/// 0db0a4faa serve/service.py` 1158-1175), so a first token that lands mid-read
+/// cannot make a row `decoding` with the stamp it did not read (a `ttft_s` of
+/// `round(0 - started, 2)`).
+#[derive(Debug, Clone, Copy)]
+struct Loaded {
+    /// `generated`, loaded with `Acquire` first ([`TurnFigures`]' order).
+    generated: u32,
+    /// The first token's stamp; 0 before it.
+    first_token_ns: u64,
+    /// The engine's count of the prompt, or [`TurnFigures::UNKNOWN`].
+    prompt: u32,
+    /// The settled cap, or [`TurnFigures::UNKNOWN`].
+    settled_cap: u32,
+    /// The prompt read time in tenths of a ms, or [`TurnFigures::UNKNOWN`].
+    tenths: u32,
+    /// The reused prompt tokens, or [`TurnFigures::UNKNOWN`].
+    reused: u32,
+}
+
+impl Loaded {
+    /// The figures' one read: `generated` with `Acquire` first, the stamp after
+    /// it, the rest `Relaxed`.
+    fn of(figures: &TurnFigures) -> Self {
+        Self {
+            generated: figures.generated.load(Ordering::Acquire),
+            first_token_ns: figures.first_token_unix_ns.load(Ordering::Relaxed),
+            prompt: figures.prompt_tokens.load(Ordering::Relaxed),
+            settled_cap: figures.max_tokens.load(Ordering::Relaxed),
+            tenths: figures.prompt_ms_tenths.load(Ordering::Relaxed),
+            reused: figures.reused.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// [`live_figures`] over one [`Loaded`] read: nothing here loads a figure
+/// again, so `state`, `prefill_done` and `ttft_s` come from the same stamp.
+fn live_row(row: &SlotRow, live: &LiveTurn, loaded: &Loaded, now_unix_ns: u64, prefill_readers: usize) -> RowFigures {
     let start = &live.live.start;
     let figures = &start.figures;
-    // The figures' order, as [`decoding`] names: `generated` with `Acquire`
-    // first, the stamp after it, the rest `Relaxed`.
-    let generated_figure = figures.generated.load(Ordering::Acquire);
-    let first_token_ns = figures.first_token_unix_ns.load(Ordering::Relaxed);
-    let prompt_figure = figures.prompt_tokens.load(Ordering::Relaxed);
-    let settled_cap = figures.max_tokens.load(Ordering::Relaxed);
-    let tenths = figures.prompt_ms_tenths.load(Ordering::Relaxed);
-    let reused_figure = figures.reused.load(Ordering::Relaxed);
-    // Python's `decoding` (1161): the first token's stamp alone decides it, and
-    // [`decoding`] is the one place that reads - so the row's `state`, its
-    // `prefill_done` and its `ttft_s` never disagree with each other or with
-    // the count of readers the route takes.
-    let is_decoding = decoding(live);
+    let Loaded {
+        generated: generated_figure,
+        first_token_ns,
+        prompt: prompt_figure,
+        settled_cap,
+        tenths,
+        reused: reused_figure,
+    } = *loaded;
+    // Python's `decoding` (1161): the first token's stamp alone decides it - the
+    // stamp of THIS read, never a second load.
+    let is_decoding = first_token_ns != 0;
     let prompt = if prompt_figure == TurnFigures::UNKNOWN {
         0
     } else {
@@ -1361,7 +1402,7 @@ mod tests {
     };
     use serde_json::{Map, Value};
 
-    use super::{decoding, fallback_rows, place_live, python_row};
+    use super::{decoding, fallback_rows, live_row, place_live, python_row, Loaded};
 
     /// How long a rig's command waits for the actor: the actor is in-process and
     /// answers at once, so this bounds a hang and never a wait.
@@ -1822,6 +1863,36 @@ mod tests {
         assert_eq!(fields.get("prompt_ms"), Some(&Value::from(12.3)), "{fields:?}");
         assert_eq!(fields.get("reused"), Some(&Value::from(40_u32)), "{fields:?}");
         assert_eq!(fields.get("draft_len"), Some(&Value::from(2.5)), "{fields:?}");
+    }
+
+    /// Integrator review M2: the row is the figures of ONE read. A read taken
+    /// before the first token's stamp, with the stamp landing right after it,
+    /// answers a consistent prefill row - `state` `prefill`, `ttft_s` null -
+    /// never `decoding` with a `ttft_s` of `round(0 - started, 2)`.
+    #[tokio::test]
+    async fn one_read_decides_the_row_when_the_stamp_lands_after_it() {
+        let mut live = started(1).await;
+        live[0].live.start.started_unix_s = 1_000.0;
+        let figures = Arc::clone(&live[0].live.start.figures);
+        figures.prompt_tokens.store(100, Ordering::Relaxed);
+        let loaded = Loaded::of(&figures);
+        figures.first_token_unix_ns.store(NOW, Ordering::Relaxed);
+        let row = SlotRow {
+            id: 0,
+            busy: true,
+            n_ctx: 0,
+            n_past: 0,
+            owner: None,
+            live: engine_live(None, 0, 0),
+        };
+        let answered = live_row(&row, &live[0], &loaded, NOW, 1);
+        assert_eq!(answered.0, "prefill", "the read saw no stamp");
+        assert_eq!(
+            answered.9,
+            Value::Null,
+            "no ttft_s without the read's stamp: {}",
+            answered.9
+        );
     }
 
     /// TG1b-2 run (ii-c) U-d: a prefill row's `prefill_done` and the figures
