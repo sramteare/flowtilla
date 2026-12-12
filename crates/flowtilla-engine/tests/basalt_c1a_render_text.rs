@@ -15,6 +15,12 @@
 //! exception, and the point of round 2b: its expected bytes come from the LA5 encoding corpus the
 //! real Python generated, so the wire is checked against Python and not against this crate alone.
 //!
+//! Round 3 adds the two cases the text path's own rules need: (g) a message list with media, which
+//! Python's `_prepare` does not render (serve/service.py 1515-1524), and (h) a model whose
+//! tokenizer cannot encode the render at all - the text path sends it anyway, because Python
+//! encodes only when `PromptText.ids()` is called (serve/prompt.py 45-53) and `_prepare_text`
+//! never calls it.
+//!
 //! Two traps of this wire make the tests read the recording's RAW BYTES rather than its `\n`-split
 //! lines: a prompt's body
 //! carries no trailing newline (the byte trap, process.py:1877-1878), and a rendered body carries
@@ -33,7 +39,7 @@ use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Sp
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
-use flowtilla_engine::basalt::render::{render, EncodedPrompt, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{render, render_text, EncodedPrompt, RenderModel, RenderTemplate};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::basalt::wire::Command as WireCommand;
 use flowtilla_engine::generate::{
@@ -60,12 +66,11 @@ mod render_helpers;
 /// it here keeps the shared module whole without a dead-code allow.
 const _: fn(&str) -> Result<String, String> = render_models::base_effort;
 
-/// The two pack-side helpers of the shared module: this file's cases all go over the wire, so no
-/// test here reads a pack. Naming them keeps the module whole without a dead-code allow.
+/// The pack-side helper of the shared module: this file's cases all go over the wire, so no test
+/// here reads a pack. Naming it keeps the module whole without a dead-code allow.
 const _: fn() -> Result<Option<Bpe>, String> = render_helpers::pack_bpe_or_skip;
-const _: fn() -> Bpe = render_helpers::junction_bpe;
 
-use render_helpers::{corpus_cases, request_from_case};
+use render_helpers::{corpus_cases, junction_bpe, request_from_case};
 use render_models::{fake_bpe, qwen4_effort, qwen_forced_opening};
 
 /// The bound of every await: the fake decodes one token per 20 ms (`fake_batch.py:20, 240`).
@@ -204,6 +209,21 @@ fn fake_count(body: &str) -> i64 {
         }
     }
     count
+}
+
+/// Does the request carry a media part? Python's `_prepare` renders text only when the request has
+/// no media (serve/service.py 1515-1524), so such a case is not the text path's - and this session
+/// refuses it instead of rendering it (test (g)).
+fn carries_media(request: &GenRequest) -> bool {
+    let Prompt::Messages(messages) = &request.input else {
+        return false;
+    };
+    messages.iter().any(|message| {
+        message
+            .content
+            .iter()
+            .any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Video { .. }))
+    })
 }
 
 // ----------------------------------------------------------------------- the harness (S 1c's)
@@ -656,7 +676,9 @@ async fn a_render_error_is_a_400_and_nothing_is_sent() {
 /// (`PROMPT <len(prompt as UTF-8)><header_words>`, process.py 1889-1891 over `header_words`) and
 /// its own `prompt` as UTF-8 bytes. These cases carry no forced-call tail, so `prompt` is the whole
 /// body. Each request's `max_new` is 1 so the fake answers fast - neither the header nor the body
-/// reads it - and every stream is drained before the next case is sent.
+/// reads it - and every stream is drained before the next case is sent. Round 3 skips the cases
+/// that carry media as well: Python's `_prepare` does not render them (serve/service.py
+/// 1515-1524), so their bytes are not the text path's.
 #[tokio::test]
 async fn every_encoding_corpus_case_reaches_the_engine_as_pythons_prompt_bytes() {
     let engine = Served::rendered("corpus_prompt");
@@ -666,12 +688,20 @@ async fn every_encoding_corpus_case_reaches_the_engine_as_pythons_prompt_bytes()
     // `prompt` and `header_words` build, and the prompt's UTF-8 bytes.
     let mut sent: Vec<(String, String, Vec<u8>)> = Vec::new();
     let mut skipped = 0usize;
+    let mut media = 0usize;
     for case in &cases {
         let name = case["name"].as_str().unwrap_or("<unnamed>").to_string();
         let Some(mut request) = request_from_case(case) else {
             skipped += 1;
             continue;
         };
+        // A case with a media part is not the text path's: Python's `_prepare` renders text only
+        // `if not media` (serve/service.py 1515-1524), and this session refuses such a list instead
+        // of rendering it (test (g)), so there is no PROMPT of its own to compare.
+        if carries_media(&request) {
+            media += 1;
+            continue;
+        }
         request.max_new = 1;
         let prompt = case["prompt"]
             .as_str()
@@ -704,10 +734,96 @@ async fn every_encoding_corpus_case_reaches_the_engine_as_pythons_prompt_bytes()
         assert_eq!(head, want_head, "{name}: the header line of PROMPT #{}", index + 1);
         assert_eq!(body, want_body, "{name}: the body bytes of PROMPT #{}", index + 1);
     }
+    assert_eq!(
+        sent.len() + skipped + media,
+        cases.len(),
+        "every case was sent, skipped as uncarryable or skipped for its media"
+    );
     assert!(
-        sent.len() > 40,
-        "more than 40 cases were sent, only {} were",
+        sent.len() > 35,
+        "the text path's cases went in number, only {} were sent",
         sent.len()
     );
-    println!("sent {} cases, skipped {} of {}", sent.len(), skipped, cases.len());
+    println!(
+        "sent {} cases, skipped {} uncarryable and {} with media, of {}",
+        sent.len(),
+        skipped,
+        media,
+        cases.len()
+    );
+}
+
+/// (g) C1a round 3: only a MEDIA-FREE message list is rendered. Python's `_prepare` takes its text
+/// path `if not media and getattr(self.engine, "takes_text", False)` (basalt @ 0db0a4faa,
+/// serve/service.py 1515-1524), so a list carrying an image part keeps the path it has today: it is
+/// refused by `spec_of` exactly as (d) expects, and no PROMPT reaches the engine. The no-vision and
+/// video-state 400s are the server's (`flowtilla-server`'s `routes/media.rs`), so nothing here
+/// refuses the image itself.
+#[tokio::test]
+async fn a_message_list_with_an_image_is_not_rendered() {
+    let engine = Served::rendered("image_part");
+    let _guard = engine.start(1).await;
+    let message = ChatMessage::new(
+        Role::User,
+        vec![
+            ContentPart::Text("Hello".to_string()),
+            ContentPart::Image {
+                url: "http://x/y.png".to_string(),
+            },
+        ],
+    );
+    let mut stream = engine
+        .generate(GenRequest::new(Prompt::Messages(vec![message]), 0), 1)
+        .await;
+    let error = refusal_of(&mut stream).await;
+    let lines = engine.lines();
+    engine.unload().await;
+    assert!(
+        matches!(error, EngineError::Unsupported("generate from a message list")),
+        "a list with media keeps today's refusal, as (d): {error:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("PROMPT")),
+        "nothing of the message list is sent: {lines:?}"
+    );
+}
+
+/// (h) C1a round 3: the text path does not tokenize. Python's `PromptText` encodes only when
+/// `ids()` is called (serve/prompt.py 45-53) and `Service._prepare_text` never calls it
+/// (serve/service.py 1515-1524), so the engine counts the prompt. The model here carries
+/// `render_helpers::junction_bpe()` - the tiny "a"/"b"/"ab" Bpe - which cannot encode a rendered
+/// prompt at all, so `render()` on this request is an `Err` (asserted first, in the test); yet the
+/// request still reaches the engine as the text `render_text` made, and a reply comes back.
+#[tokio::test]
+async fn the_text_path_sends_a_prompt_the_tokenizer_cannot_encode() {
+    let model = render_model(Box::leak(Box::new(junction_bpe())), NO_THINK_LEAD, false);
+    let context = u32::try_from(CTX).expect("the fake's context fits a u32");
+    let request = messages_req("Hello", 16);
+    assert!(
+        render(&model, &request, context).is_err(),
+        "the junction tokenizer cannot encode a rendered prompt, so `render` refuses this request"
+    );
+    let (rendered, cap) = render_text(&model, &request, context)
+        .unwrap_or_else(|error| panic!("the text path's render does not encode, so it takes this request: {error}"));
+    assert_eq!(cap, 16, "the request's own cap is the render's");
+    let engine = Served::with("untokenizable", Some(Arc::new(model)));
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(request, 1).await;
+    let (text, finish) = collect(&mut stream).await;
+    let raw = engine.raw();
+    engine.unload().await;
+    let prompts = prompts_of(&raw);
+    assert_eq!(
+        prompts.len(),
+        1,
+        "ONE PROMPT reached the engine, untokenized: {}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&prompts[0].1),
+        rendered.body + &rendered.tail,
+        "the body the engine got is `render_text`'s, tail last"
+    );
+    assert_eq!(text, "ok, done.", "the fake's reply (fake_batch.py:82)");
+    assert_eq!(finish, FinishReason::Stop, "the run ends on the end id");
 }
