@@ -1,0 +1,1013 @@
+//! Reprokers for "an engine's process tree outlives flowtilla's stop" - the
+//! flakes FLAKE-BOOT-OPENAI-CANCEL and FLAKE-BOOT-OPENAI-UNLOAD (a `socat`
+//! forwarder still alive 20 s after flowtilla exited cleanly; it reproduced
+//! only under load, and every test here makes the case without load).
+//!
+//! Flowtilla's rule (plan section 6 P1, `crates/flowtilla-engine/src/process/stop.rs`
+//! and `spawn.rs`'s `Supervised::reap`/`Drop`): when flowtilla stops an
+//! engine - an unload, or the server's own stop on `SIGTERM` - every process
+//! of the engine's tree ends: the leader, every member of its process group,
+//! and every descendant. The Python reference is the parity floor only (basalt
+//! @ `0db0a4faa`): it gives the child its own process group and
+//! `PR_SET_PDEATHSIG` = `SIGKILL` from an anchor thread, and its stop signals
+//! only the direct child.
+//!
+//! The rig is `boot_openai_child.rs`'s: the real flowtilla binary, an
+//! `openai_child` profile whose child is a scripted `sh -c` that ends in
+//! `exec socat TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork
+//! TCP:127.0.0.1:<fake>` (the leader is `socat`, and the health checks pass
+//! through it to the in-process fake), booted through
+//! `tests/support/boot_port.rs`. Every extra tree member the script starts
+//! carries a UNIQUE marker in its argv (`sleep 600.<test number><random
+//! digits>`); the marker is handed to the script through the profile's `env`
+//! (`ETS_MARKER`) so the literal appears only in the exec'd member's argv, not
+//! in the script text the shell carries. A leftover is found by that marker in
+//! `/proc/*/cmdline`, ignoring zombies (state `Z`), and only those are killed
+//! (the `Boot` drop guard); no `pkill`, never by name. Every test: boot, wait
+//! ready, make the case, stop flowtilla (`SIGTERM`, bounded wait for the clean
+//! exit) or unload the model (the route `boot_openai_child.rs` uses), then
+//! assert within 5 s that nothing of the tree is alive - the failure names
+//! every leftover's pid, ppid and pgid from `/proc/<pid>/stat`.
+//!
+//! `socat` is required: a missing one fails every test by name, never skips.
+
+#[path = "support/boot_port.rs"]
+mod boot_port;
+#[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
+mod fake;
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fake::{load, start, Resp, Route, Step};
+use serde_json::json;
+
+/// The bound of waiting for the binary to boot (`/health` 200) and of waiting
+/// for it to exit after our own `SIGTERM` (the stop of R1/R3/R4 is fast: the
+/// leader `socat` ends on `TERM` at once).
+const BOOT_WAIT: Duration = Duration::from_secs(30);
+/// The bound of the eager load becoming visible (`/metrics` says `loaded`) and
+/// of the unload's `model_busy` retries.
+const LOAD_WAIT: Duration = Duration::from_secs(30);
+/// The bound of one raw socket read.
+const READ_WAIT: Duration = Duration::from_secs(20);
+/// The bound of waiting for the script's marker process to appear: R1's child
+/// execs its `sleep 600.1...` 2 s after the spawn, so the stop must not begin
+/// before the TERM-ignoring member is really there.
+const MARKER_WAIT: Duration = Duration::from_secs(10);
+/// The bound of the leftover assertion: the tree must be gone within 5 s of
+/// the stop (the flake left its `socat` alive 20 s and more).
+const LEFTOVER_WAIT: Duration = Duration::from_secs(5);
+/// The bound of waiting for flowtilla's exit in R2: its leader ignores `TERM`,
+/// so the stop ladder's `TERM` rung alone runs its full 20 s bound before the
+/// `KILL` rung ends the tree.
+const R2_EXIT_WAIT: Duration = Duration::from_secs(60);
+/// How long the fake holds R4's streamed answer open after its first chunk:
+/// the per-connection `socat` child must be alive at the stop.
+const STREAM_HOLD: Duration = Duration::from_secs(30);
+
+/// The fake's fixture files live in the engine crate; `fake::fixture` would
+/// resolve them under this crate's `tests/data`, which holds none of them, so
+/// the path is composed here and read by `fake::load` (the same resolution
+/// `boot_openai_child.rs` uses).
+fn engine_fixture(rel: &str) -> Resp {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/flowtilla-engine/tests/data/openai_child/llama_server")
+        .join(rel);
+    load(&path)
+}
+
+/// The fake `/health` answers the profile's probe: first 503 (loading), then
+/// 200 (ready), exactly as the boot tests script it.
+fn health_route() -> Route {
+    let loading = vec![Step::Send(engine_fixture("health_loading.resp"))];
+    let ready = vec![Step::Send(engine_fixture("health_ok.resp"))];
+    Route::get("/health", vec![loading, ready])
+}
+
+/// One SSE chunk of a streamed answer carrying `content`, the shape the boot
+/// tests' fixture streams carry.
+fn chat_chunk(content: &str) -> Step {
+    let data = format!(
+        "data: {{\"id\":\"ets-chat\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\
+         \"model\":\"m.gguf\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{content}\"}},\
+         \"finish_reason\":null}}]}}\n\n"
+    );
+    Step::Chunk(data.into_bytes())
+}
+
+/// The stream's closing chunk.
+fn chat_done() -> Step {
+    Step::Chunk(b"data: [DONE]\n\n".to_vec())
+}
+
+/// A scratch dir of one test under `logs/tmp/` (the task rule: no `/tmp`, no
+/// `/dev/null`; `logs/` is git-ignored).
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../logs/tmp/engine-tree-stop")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        panic!("the scratch dir creates under logs/tmp: {e}");
+    }
+    dir
+}
+
+/// The PATH program `name`: a missing one is a failure by name, never a skip
+/// (the same rule `boot_openai_child.rs` makes of `socat`).
+fn require_program(name: &str) {
+    let found = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .map(|dir| dir.join(name))
+        .any(|candidate| {
+            fs::metadata(&candidate).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        });
+    assert!(found, "{name} is required for these tests: install it");
+    let _ = fake::fixture;
+    let _ = fake::sse_steps;
+}
+
+/// The unique digits of this run's markers: the process clock's nanoseconds,
+/// so two runs (or two lanes) never share a marker.
+fn marker_digits() -> String {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{:06}", nanos % 1_000_000)
+}
+
+/// The argv of `pid` as words (NUL-separated, empties dropped), or `None` when
+/// it cannot be read.
+fn proc_cmdline(pid: u32) -> Option<Vec<String>> {
+    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    Some(
+        raw.split(|b| *b == 0)
+            .filter(|word| !word.is_empty())
+            .map(|word| String::from_utf8_lossy(word).into_owned())
+            .collect(),
+    )
+}
+
+/// `(state, ppid, pgid)` from `/proc/<pid>/stat`: the fields behind the comm's
+/// closing parenthesis (the comm may hold spaces and parentheses, so the last
+/// `)` anchors the split).
+fn stat_fields(target: u32) -> Option<(char, u32, u32)> {
+    let stat = fs::read_to_string(format!("/proc/{target}/stat")).ok()?;
+    let after_comm = &stat[stat.rfind(')')? + 1..];
+    let mut fields = after_comm.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    Some((state, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+}
+
+/// One line naming a pid for a failure message: its pid, ppid and pgid (from
+/// `/proc/<pid>/stat`) and its argv.
+fn describe(target: u32) -> String {
+    let cmdline = proc_cmdline(target).map_or_else(|| "<cmdline unreadable>".to_string(), |words| words.join(" "));
+    match stat_fields(target) {
+        Some((state, parent, group)) => {
+            format!("pid {target} ppid {parent} pgid {group} state {state} argv: {cmdline}")
+        }
+        None => format!("pid {target} (no /proc stat line) argv: {cmdline}"),
+    }
+}
+
+/// Every non-zombie process whose argv carries `marker`: the leftovers of one
+/// of these tests (the marker is unique to the run that started them).
+fn alive_carrying(marker: &str) -> Vec<u32> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Some((state, _, _)) = stat_fields(pid) else {
+            continue;
+        };
+        if state == 'Z' {
+            continue;
+        }
+        let Some(words) = proc_cmdline(pid) else {
+            continue;
+        };
+        if words.iter().any(|word| word.contains(marker)) {
+            found.push(pid);
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// The non-zombie processes carrying any of `markers`, deduplicated.
+fn leftovers(markers: &[String]) -> Vec<u32> {
+    let mut all: Vec<u32> = Vec::new();
+    for marker in markers {
+        all.extend(alive_carrying(marker));
+    }
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// Every live `socat` forwarding to `fake_port`: its argv carries the fake's
+/// port, which this run alone knows - so a match is always this test's own
+/// child or a child it failed to end (the same reading `boot_openai_child.rs`
+/// makes).
+fn socats_forwarding(fake_port: u16) -> Vec<u32> {
+    let needle = format!("TCP:127.0.0.1:{fake_port}");
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
+            let text = String::from_utf8_lossy(&raw);
+            if text.contains(&needle) && text.contains("socat") {
+                found.push(pid);
+            }
+        }
+    }
+    found
+}
+
+/// The live child of `parent` whose argv carries `marker`: R2's leader is the
+/// shell itself (a direct child of flowtilla) and its cmdline carries the
+/// script's own unique marker.
+fn child_with_marker(parent: u32, marker: &str) -> Option<u32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let Ok(candidate) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Some((state, found_parent, _)) = stat_fields(candidate) else {
+            continue;
+        };
+        if state == 'Z' || found_parent != parent {
+            continue;
+        }
+        let Some(words) = proc_cmdline(candidate) else {
+            continue;
+        };
+        if words.iter().any(|word| word.contains(marker)) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// SIGKILL one pid by number: only ever a pid this test found by its own
+/// marker or by its own fake's port, or the flowtilla child it recorded.
+fn kill_pid(pid: u32) {
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+}
+
+/// The started binary: the child we own, its port, its two log files and this
+/// test's unique markers. Its `Drop` is the last guard: an assertion failing
+/// mid-test ends the flowtilla child and every process carrying this test's
+/// markers or forwarding to this test's fake port, so a red test still leaks
+/// no process.
+struct Boot {
+    child: Child,
+    port: u16,
+    fake_port: u16,
+    out_log: PathBuf,
+    err_log: PathBuf,
+    markers: Vec<String>,
+}
+
+impl Boot {
+    /// Spawn the built `flowtilla` on a free loopback port over this test's
+    /// config: the profile's child is `sh -c <script>` with the profile's `env`
+    /// pairs, the same spawn the boot tests use (`boot_port`'s fresh-port
+    /// retry), both streams in files in the scratch dir.
+    fn start(dir: &Path, script: &str, env: &[(&str, &str)], fake_port: u16, markers: Vec<String>) -> Self {
+        let config = write_config(dir, script, env);
+        let cache = dir.join("cache");
+        if let Err(e) = fs::create_dir_all(&cache) {
+            panic!("the cache dir creates: {e}");
+        }
+        let out_log = dir.join("flowtilla.out.log");
+        let err_log = dir.join("flowtilla.err.log");
+        let (child, port) = boot_port::spawn_on_fresh_port(
+            |port| {
+                let out = fs::File::create(&out_log);
+                let out = match out {
+                    Ok(file) => file,
+                    Err(e) => panic!("the stdout log opens: {e}"),
+                };
+                let err = fs::File::create(&err_log);
+                let err = match err {
+                    Ok(file) => file,
+                    Err(e) => panic!("the stderr log opens: {e}"),
+                };
+                let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
+                    .arg("--config")
+                    .arg(&config)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(port.to_string())
+                    .current_dir(dir)
+                    .env("XDG_CACHE_HOME", &cache)
+                    .env("RUST_LOG", "info")
+                    .stdout(Stdio::from(out))
+                    .stderr(Stdio::from(err))
+                    .spawn();
+                let child = match child {
+                    Ok(child) => child,
+                    Err(e) => panic!("the flowtilla binary spawns: {e}"),
+                };
+                boot_port::Spawned {
+                    child,
+                    err_log: err_log.clone(),
+                }
+            },
+            boot_port::fresh_ports(),
+        );
+        Self {
+            child,
+            port,
+            fake_port,
+            out_log,
+            err_log,
+            markers,
+        }
+    }
+
+    /// The tails of both logs, for an assertion message.
+    fn tails(&self) -> String {
+        format!(
+            "stdout tail:\n{}\nstderr tail:\n{}",
+            tail(&self.out_log),
+            tail(&self.err_log)
+        )
+    }
+}
+
+impl Drop for Boot {
+    fn drop(&mut self) {
+        // Only processes this test started: the ones carrying its markers
+        // (found by the marker, never by name), the socats forwarding to its
+        // fake's port (a port this run alone knows), and the flowtilla child
+        // itself (the recorded `Child`).
+        for pid in leftovers(&self.markers) {
+            kill_pid(pid);
+        }
+        for pid in socats_forwarding(self.fake_port) {
+            kill_pid(pid);
+        }
+        let pid = self.child.id();
+        let running = self.child.try_wait().is_ok_and(|status| status.is_none());
+        if running {
+            kill_pid(pid);
+        }
+        let _ = self.child.wait();
+    }
+}
+
+/// The last bytes of one log file, for assertion messages.
+fn tail(path: &Path) -> String {
+    let raw = fs::read(path).unwrap_or_default();
+    let from = raw.len().saturating_sub(2000);
+    String::from_utf8_lossy(&raw[from..]).into_owned()
+}
+
+/// The one-profile, one-model `--config`: the profile's child is
+/// `sh -c <script>` (the script ends in the `socat` forwarder to the fake), the
+/// health pair is the llama.cpp statuses, the caps are all off. The script's
+/// `{port}` renders from the launch's port; its `$ETS_MARKER` comes from the
+/// `env` pair, so the marker text never sits in the script itself.
+fn write_config(dir: &Path, script: &str, env: &[(&str, &str)]) -> PathBuf {
+    let env_pairs: Vec<(String, String)> = env
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+        .collect();
+    let config = json!({
+        "version": 2,
+        "server": {},
+        "engine": {},
+        "profiles": [{
+            "name": "fakechild",
+            "argv": ["sh", "-c", script],
+            "env": env_pairs,
+            "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+            "stop": "signals",
+            "caps": {"tools": false, "grammar": false, "logprobs": false,
+                     "vision": false, "prompt_cache": false, "multi_card": "one"},
+        }],
+        "models": [{"model": "m.gguf", "alias": "m",
+                    "backend": "openai_child", "profile": "fakechild"}],
+    });
+    let path = dir.join("config.json");
+    let text = serde_json::to_string_pretty(&config);
+    let text = match text {
+        Ok(text) => text,
+        Err(e) => panic!("the config is valid JSON: {e}"),
+    };
+    if let Err(e) = fs::write(&path, text) {
+        panic!("the config file writes: {e}");
+    }
+    path
+}
+
+/// One hand-written HTTP/1.1 request with `Connection: close`; POSTs carry
+/// the JSON body with its `Content-Length`.
+fn request(method: &str, path: &str, body: Option<&str>) -> Vec<u8> {
+    let mut head = match body {
+        Some(text) => format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: engine-tree-stop-test\r\n\
+             Accept: */*\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            text.len()
+        ),
+        None => format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: engine-tree-stop-test\r\n\
+             Accept: */*\r\nConnection: close\r\n\r\n"
+        ),
+    };
+    if let Some(text) = body {
+        head.push_str(text);
+    }
+    head.into_bytes()
+}
+
+/// Send `req` on a fresh socket and read until EOF, until `stop_at` appears in
+/// what was read, or until the per-read [`READ_WAIT`] ends it. A refused
+/// connect is an empty answer, not a panic: the health poll starts before the
+/// binary has bound its port.
+async fn raw(port: u16, req: Vec<u8>, stop_at: Option<Vec<u8>>) -> Vec<u8> {
+    let joined = tokio::task::spawn_blocking(move || {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let Ok(mut socket) = TcpStream::connect_timeout(&addr, READ_WAIT) else {
+            return Vec::new();
+        };
+        if let Err(e) = socket.set_read_timeout(Some(READ_WAIT)) {
+            panic!("the read bound stands: {e}");
+        }
+        if let Err(e) = socket.set_write_timeout(Some(READ_WAIT)) {
+            panic!("the write bound stands: {e}");
+        }
+        if let Err(e) = socket.write_all(&req) {
+            panic!("the request is written: {e}");
+        }
+        let mut data: Vec<u8> = Vec::new();
+        let mut buf = [0_u8; 8192];
+        loop {
+            match socket.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    data.extend_from_slice(&buf[..n]);
+                    if let Some(needle) = &stop_at {
+                        if !needle.is_empty() && data.windows(needle.len()).any(|w| w == needle) {
+                            break;
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                    break;
+                }
+                Err(e) => panic!("the answer reads: {e}"),
+            }
+        }
+        data
+    })
+    .await;
+    match joined {
+        Ok(data) => data,
+        Err(e) => panic!("the blocking socket read ends: {e}"),
+    }
+}
+
+/// The status code of an answer's status line.
+fn status_of(answer: &[u8]) -> Option<u16> {
+    let first_line = String::from_utf8_lossy(answer).lines().next()?.to_owned();
+    let mut words = first_line.split(' ');
+    let version = words.next()?;
+    version.starts_with("HTTP/").then(|| words.next()?.parse().ok())?
+}
+
+/// The bytes after the header block.
+fn payload_of(answer: &[u8]) -> Vec<u8> {
+    match answer.windows(4).position(|window| window == b"\r\n\r\n") {
+        Some(n) => answer[n + 4..].to_vec(),
+        None => Vec::new(),
+    }
+}
+
+/// The non-blocking poll of the flowtilla child, panicking with its io error
+/// instead of unwrapping.
+fn try_wait_or_panic(child: &mut Child) -> Option<ExitStatus> {
+    match child.try_wait() {
+        Ok(status) => status,
+        Err(e) => panic!("try_wait the flowtilla child: {e}"),
+    }
+}
+
+/// Poll `GET /health` until it answers 200.
+async fn wait_health(boot: &mut Boot) {
+    let deadline = tokio::time::Instant::now() + BOOT_WAIT;
+    loop {
+        let exited = try_wait_or_panic(&mut boot.child);
+        assert!(
+            exited.is_none(),
+            "flowtilla exited with {exited:?} before /health was 200: {}",
+            boot.tails()
+        );
+        let answer = raw(boot.port, request("GET", "/health", None), None).await;
+        let status = status_of(&answer);
+        if status == Some(200) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "GET /health never answered 200 within {} s (last: {status:?}): {}",
+            BOOT_WAIT.as_secs(),
+            boot.tails()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Poll `GET /metrics` until the model's row reads `loaded`: the eager load
+/// has finished.
+async fn wait_loaded(boot: &mut Boot) {
+    let deadline = tokio::time::Instant::now() + LOAD_WAIT;
+    loop {
+        let exited = try_wait_or_panic(&mut boot.child);
+        assert!(
+            exited.is_none(),
+            "flowtilla exited with {exited:?} before the model loaded: {}",
+            boot.tails()
+        );
+        let body = raw(boot.port, request("GET", "/metrics", None), None).await;
+        if payload_of(&body)
+            .windows(b"\"loaded\"".len())
+            .any(|w| w == b"\"loaded\"")
+        {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "GET /metrics never showed the model loaded within {} s (last body: {}): {}",
+            LOAD_WAIT.as_secs(),
+            String::from_utf8_lossy(&payload_of(&body)),
+            boot.tails()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// One signal to the `flowtilla` pid this test spawned itself.
+fn signal(pid: u32, sig: &str) -> bool {
+    Command::new("kill")
+        .args([sig, &pid.to_string()])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The test's own `SIGTERM` to the flowtilla child it still owns (never reaped:
+/// the pid can only be ours), then the bounded wait for its exit.
+async fn stop_and_wait(boot: &mut Boot, within: Duration) -> ExitStatus {
+    let pid = boot.child.id();
+    if let Some(status) = try_wait_or_panic(&mut boot.child) {
+        return status;
+    }
+    assert!(signal(pid, "-TERM"), "the SIGTERM reaches our own child");
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if let Some(status) = try_wait_or_panic(&mut boot.child) {
+            return status;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "flowtilla did not exit within {} s of our SIGTERM: {}",
+            within.as_secs(),
+            boot.tails()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The unload route `boot_openai_child.rs` uses: `POST /v1/unload` for the
+/// model, retried under a bound while the core answers `model_busy` 409, and
+/// the 200 `unloaded` answer asserted.
+async fn unload_model(boot: &mut Boot) {
+    let deadline = tokio::time::Instant::now() + LOAD_WAIT;
+    let body = loop {
+        let answer = raw(boot.port, request("POST", "/v1/unload", Some(r#"{"model":"m"}"#)), None).await;
+        if status_of(&answer) == Some(409) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the /v1/unload stayed model_busy within {} s: {} {}",
+                LOAD_WAIT.as_secs(),
+                String::from_utf8_lossy(&answer),
+                boot.tails()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        } else {
+            break answer;
+        }
+    };
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(
+        status_of(&body),
+        Some(200),
+        "the /v1/unload answer: {text} {}",
+        boot.tails()
+    );
+    assert!(text.contains("unloaded"), "the /v1/unload answer: {text}");
+}
+
+/// One completed streamed chat: the turn that leaves the engine (a model that
+/// was only preloaded answers every `/v1/unload` with 409 `model_busy`, the
+/// rule `boot_openai_child.rs`'s unload test documents), read to `[DONE]`.
+async fn chat_complete(boot: &Boot, content: &str) {
+    let body = json!({
+        "model": "m",
+        "messages": [{"role": "user", "content": content}],
+        "stream": true,
+    })
+    .to_string();
+    let answer = raw(
+        boot.port,
+        request("POST", "/v1/chat/completions", Some(&body)),
+        Some(b"[DONE]".to_vec()),
+    )
+    .await;
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    assert_eq!(status_of(&answer), Some(200), "the chat that frees the engine: {text}");
+    assert!(text.contains("[DONE]"), "the chat ran to [DONE]: {text}");
+}
+
+/// R4's held stream: a streamed chat request whose first chunk arrived and
+/// whose socket the test keeps open (the fake stalls the answer after the
+/// chunk, so the per-connection `socat` child is alive the whole time). The
+/// connect, the write and the read to `needle` run on the blocking pool; the
+/// socket comes back to the caller, still open.
+async fn open_held_stream(port: u16, needle: Vec<u8>) -> TcpStream {
+    let body = json!({
+        "model": "m",
+        "messages": [{"role": "user", "content": "hold the stream"}],
+        "stream": true,
+    })
+    .to_string();
+    let joined = tokio::task::spawn_blocking(move || {
+        let req = request("POST", "/v1/chat/completions", Some(&body));
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let mut socket = match TcpStream::connect_timeout(&addr, READ_WAIT) {
+            Ok(socket) => socket,
+            Err(e) => panic!("the held stream connects to the server: {e}"),
+        };
+        if let Err(e) = socket.set_read_timeout(Some(READ_WAIT)) {
+            panic!("the held stream's read bound stands: {e}");
+        }
+        if let Err(e) = socket.write_all(&req) {
+            panic!("the held stream's request is written: {e}");
+        }
+        let mut data: Vec<u8> = Vec::new();
+        let mut buf = [0_u8; 8192];
+        loop {
+            match socket.read(&mut buf) {
+                Ok(0) => panic!("the server closed the held stream before its first chunk"),
+                Ok(n) => {
+                    data.extend_from_slice(&buf[..n]);
+                    if !needle.is_empty() && data.windows(needle.len()).any(|w| w == needle) {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                    panic!("the held stream never produced its first chunk");
+                }
+                Err(e) => panic!("the held stream reads: {e}"),
+            }
+        }
+        socket
+    })
+    .await;
+    match joined {
+        Ok(socket) => socket,
+        Err(e) => panic!("the held stream's connect and first read end: {e}"),
+    }
+}
+
+/// Wait (bounded) until a non-zombie process carrying `marker` exists: the
+/// stop must not begin before the scripted tree member is really there.
+async fn wait_for_marker(marker: &str) {
+    let deadline = tokio::time::Instant::now() + MARKER_WAIT;
+    loop {
+        if !alive_carrying(marker).is_empty() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the marker process `{marker}` never appeared within {} s",
+            MARKER_WAIT.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Assert within [`LEFTOVER_WAIT`] that no non-zombie process carrying any of
+/// `markers` is alive; the failure names every leftover's pid, ppid and pgid.
+async fn assert_no_leftovers(markers: &[String], context: &str) {
+    let deadline = tokio::time::Instant::now() + LEFTOVER_WAIT;
+    loop {
+        let left = leftovers(markers);
+        if left.is_empty() {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let lines: Vec<String> = left.iter().map(|pid| describe(*pid)).collect();
+            panic!(
+                "{context}: {} engine-tree process(es) still alive {} s after the stop:\n{}\n",
+                left.len(),
+                LEFTOVER_WAIT.as_secs(),
+                lines.join("\n")
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Assert within [`LEFTOVER_WAIT`] that no `socat` forwarding to `fake_port`
+/// is left alive; the failure names every leftover's pid, ppid and pgid.
+async fn assert_no_socats(fake_port: u16, context: &str) {
+    let deadline = tokio::time::Instant::now() + LEFTOVER_WAIT;
+    loop {
+        let left = socats_forwarding(fake_port);
+        if left.is_empty() {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let lines: Vec<String> = left.iter().map(|pid| describe(*pid)).collect();
+            panic!(
+                "{context}: {} socat process(es) still forwarding to the fake's port {} {} s after the stop:\n{}\n",
+                left.len(),
+                fake_port,
+                LEFTOVER_WAIT.as_secs(),
+                lines.join("\n")
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// R2's end: within [`LEFTOVER_WAIT`], nothing of the engine tree is alive -
+/// no process carrying any of `markers` (the TERM-ignoring child and the
+/// leader's script marker), the recorded leader pid gone or a zombie (a zombie
+/// holds nothing), and no `socat` forwarding to the fake's port. The failure
+/// names every leftover's pid, ppid and pgid.
+async fn assert_tree_gone(leader: u32, markers: &[String], fake_port: u16, context: &str) {
+    let deadline = tokio::time::Instant::now() + LEFTOVER_WAIT;
+    loop {
+        let left = leftovers(markers);
+        let leader_gone = match stat_fields(leader) {
+            None => true,
+            Some((state, _, _)) => state == 'Z',
+        };
+        let socats = socats_forwarding(fake_port);
+        if left.is_empty() && leader_gone && socats.is_empty() {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let mut lines: Vec<String> = left.iter().map(|pid| describe(*pid)).collect();
+            if !leader_gone {
+                lines.push(describe(leader));
+            }
+            lines.extend(socats.iter().map(|pid| describe(*pid)));
+            panic!(
+                "{context}: the engine tree outlived flowtilla's stop ({} s):\n{}\n",
+                LEFTOVER_WAIT.as_secs(),
+                lines.join("\n")
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// R1: a TERM-ignoring child forked AFTER the spawn-time tree read, in the
+/// leader's group - the script backgrounds `(sleep 2; trap '' TERM; exec sleep
+/// 600.1...) &` before `exec socat`, so at the stop the child is a live
+/// in-group member that ignores `TERM` (the group signal cannot end it; only
+/// the `KILL` rung can). The test waits for the marker process to exist, stops
+/// flowtilla with `SIGTERM`, and asserts the child is gone within 5 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn r1_late_in_group_child_ends_with_sigterm_stop() {
+    require_program("socat");
+    let dir = scratch("r1_late_in_group_child_ends_with_sigterm_stop");
+    let fake = start(vec![health_route()]);
+    let fake_port = fake.port;
+    let digits = marker_digits();
+    let marker = format!("600.1{digits}");
+    let script = format!(
+        "(sleep 2; trap '' TERM; exec sleep 600.1$ETS_MARKER) &\n\
+         exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n"
+    );
+    let env = [("ETS_MARKER", digits.as_str())];
+    let mut boot = Boot::start(&dir, &script, &env, fake_port, vec![marker.clone()]);
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    wait_for_marker(&marker).await;
+    let status = stop_and_wait(&mut boot, BOOT_WAIT).await;
+    assert!(
+        status.success(),
+        "flowtilla ended by our SIGTERM with {status}, not success: {}",
+        boot.tails()
+    );
+    assert_no_leftovers(&[marker], "R1 (SIGTERM stop, late in-group child)").await;
+    fake.kill();
+    drop(fake);
+}
+
+/// R1u: the same late TERM-ignoring in-group child, ended by an unload instead
+/// of the server's stop: one completed chat frees the engine (a preload-only
+/// engine answers `model_busy`), `/v1/unload` answers `unloaded`, and the
+/// marker child is gone within 5 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn r1u_late_in_group_child_ends_with_unload() {
+    require_program("socat");
+    let dir = scratch("r1u_late_in_group_child_ends_with_unload");
+    let chat = vec![Step::SseHead(200), chat_chunk("ok"), chat_done()];
+    let fake = start(vec![health_route(), Route::post("/v1/chat/completions", vec![chat])]);
+    let fake_port = fake.port;
+    let digits = marker_digits();
+    let marker = format!("600.1{digits}");
+    let script = format!(
+        "(sleep 2; trap '' TERM; exec sleep 600.1$ETS_MARKER) &\n\
+         exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n"
+    );
+    let env = [("ETS_MARKER", digits.as_str())];
+    let mut boot = Boot::start(&dir, &script, &env, fake_port, vec![marker.clone()]);
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    wait_for_marker(&marker).await;
+    chat_complete(&boot, "free the engine").await;
+    unload_model(&mut boot).await;
+    assert_no_leftovers(&[marker], "R1u (unload, late in-group child)").await;
+    let status = stop_and_wait(&mut boot, BOOT_WAIT).await;
+    assert!(
+        status.success(),
+        "flowtilla ended by our SIGTERM with {status}, not success: {}",
+        boot.tails()
+    );
+    fake.kill();
+    drop(fake);
+}
+
+/// R2: the server exits while the engine is still stopping - the leader is the
+/// shell itself (`trap '' TERM`, `socat` a background child, `wait` keeps it
+/// alive) and an in-group child ignores `TERM` too, so the stop ladder's
+/// `TERM` rung runs its full bound before the `KILL` rung. One `SIGTERM` to
+/// flowtilla, the bounded wait for its clean exit, then nothing of the tree -
+/// leader, TERM-ignoring child, socats - is alive.
+#[tokio::test(flavor = "multi_thread")]
+async fn r2_stop_completes_with_the_leader_ignoring_term() {
+    require_program("socat");
+    let dir = scratch("r2_stop_completes_with_the_leader_ignoring_term");
+    let fake = start(vec![health_route()]);
+    let fake_port = fake.port;
+    let digits = marker_digits();
+    let marker = format!("600.2{digits}");
+    let script_marker = format!("ets-r2-{digits}");
+    let script = format!(
+        "# {script_marker}\n\
+         trap '' TERM\n\
+         (trap '' TERM; exec sleep 600.2$ETS_MARKER) &\n\
+         socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port} &\n\
+         wait\n"
+    );
+    let env = [("ETS_MARKER", digits.as_str())];
+    let mut boot = Boot::start(
+        &dir,
+        &script,
+        &env,
+        fake_port,
+        vec![marker.clone(), script_marker.clone()],
+    );
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    wait_for_marker(&marker).await;
+    // The leader is the shell itself: a direct child of flowtilla carrying the
+    // script's own unique marker (its cmdline is the whole script).
+    let Some(leader) = child_with_marker(boot.child.id(), &script_marker) else {
+        panic!(
+            "the engine leader (the shell, `{script_marker}`) is no child of flowtilla: {}",
+            boot.tails()
+        );
+    };
+    let status = stop_and_wait(&mut boot, R2_EXIT_WAIT).await;
+    assert!(
+        status.success(),
+        "flowtilla ended by our SIGTERM with {status}, not success: {}",
+        boot.tails()
+    );
+    assert_tree_gone(leader, &[marker, script_marker], fake_port, "R2 (leader ignores TERM)").await;
+    fake.kill();
+    drop(fake);
+}
+
+/// R3: a child that leaves the group - `setsid sleep 600.3... &` before the
+/// exec, so the member is in a session and group of its own and no group
+/// signal can reach it; only the pid tree's snapshot does. Stop flowtilla with
+/// `SIGTERM` and assert the child is gone within 5 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn r3_child_that_left_the_group_ends_with_the_stop() {
+    require_program("socat");
+    require_program("setsid");
+    let dir = scratch("r3_child_that_left_the_group_ends_with_the_stop");
+    let fake = start(vec![health_route()]);
+    let fake_port = fake.port;
+    let digits = marker_digits();
+    let marker = format!("600.3{digits}");
+    let script = format!(
+        "setsid sleep 600.3$ETS_MARKER &\n\
+         exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n"
+    );
+    let env = [("ETS_MARKER", digits.as_str())];
+    let mut boot = Boot::start(&dir, &script, &env, fake_port, vec![marker.clone()]);
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    wait_for_marker(&marker).await;
+    let status = stop_and_wait(&mut boot, BOOT_WAIT).await;
+    assert!(
+        status.success(),
+        "flowtilla ended by our SIGTERM with {status}, not success: {}",
+        boot.tails()
+    );
+    assert_no_leftovers(&[marker], "R3 (SIGTERM stop, child that left the group)").await;
+    fake.kill();
+    drop(fake);
+}
+
+/// R4: a per-connection `socat` child alive at the stop - one streamed request
+/// to the fake is held open (the fake stalls its answer after the first
+/// chunk) while flowtilla is stopped, so socat's forked forwarder for that
+/// connection is in the engine's tree at the stop. After the clean exit, no
+/// `socat` forwarding to this fake's port survives (5 s).
+#[tokio::test(flavor = "multi_thread")]
+async fn r4_per_connection_socat_child_ends_with_the_stop() {
+    require_program("socat");
+    let dir = scratch("r4_per_connection_socat_child_ends_with_the_stop");
+    let slow = vec![
+        Step::SseHead(200),
+        chat_chunk("held"),
+        Step::Stall(STREAM_HOLD),
+        Step::Close,
+    ];
+    let fake = start(vec![health_route(), Route::post("/v1/chat/completions", vec![slow])]);
+    let fake_port = fake.port;
+    let script = format!("exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n");
+    let mut boot = Boot::start(&dir, &script, &[], fake_port, Vec::new());
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    // The held stream: the first chunk arrived, so the request rode through
+    // socat to the fake and the fake's forwarder for it is alive. The fake's
+    // record of the chat POST proves it: under the model alias `m`, JSON, on
+    // the chat path, with no query (the same reading `boot_openai_child.rs`
+    // makes of its recorded chat).
+    let held = open_held_stream(boot.port, b"held".to_vec()).await;
+    let seen = fake.requests();
+    let chat = seen
+        .iter()
+        .find(|s| s.method == "POST" && s.path == "/v1/chat/completions");
+    let Some(chat) = chat else {
+        let paths: Vec<String> = seen.iter().map(|s| format!("{} {}", s.method, s.path)).collect();
+        panic!("the fake saw no chat POST, only {paths:?}: {}", boot.tails());
+    };
+    assert!(chat.query.is_empty(), "the chat POST carried a query {}", chat.query);
+    assert!(
+        chat.headers
+            .iter()
+            .any(|(name, value)| name == "content-type" && value.contains("application/json")),
+        "the chat POST is not JSON: {:?}",
+        chat.headers
+    );
+    let body: serde_json::Value = match serde_json::from_slice(&chat.body) {
+        Ok(body) => body,
+        Err(e) => panic!("the chat body is JSON: {e}"),
+    };
+    assert_eq!(body["model"], "m", "the stream rode on the alias the config gave");
+    let status = stop_and_wait(&mut boot, BOOT_WAIT).await;
+    assert!(
+        status.success(),
+        "flowtilla ended by our SIGTERM with {status}, not success: {}",
+        boot.tails()
+    );
+    // The assertion comes before the fake is killed: a stuck forwarder that
+    // only exits when its upstream closes would then be hidden by the cleanup.
+    assert_no_socats(fake_port, "R4 (per-connection socat child)").await;
+    drop(held);
+    fake.kill();
+    drop(fake);
+}
