@@ -21,9 +21,10 @@ use std::time::Instant;
 use flowtilla_config::placements::GpuMode;
 
 use crate::core::state::Core;
+use crate::core::transitions::replica_generation;
 use crate::core::types::{
-    Card, CardRow, Cards, Effect, ModelId, ModelStatus, ModelValue, ReplicaId, ReplicaState, Reply, RequestRecord,
-    SlotTarget, Views,
+    Card, CardRow, Cards, Effect, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, QueuedTurn, ReplicaId,
+    ReplicaState, ReplicaView, Reply, RequestRecord, SlotTarget, SwapView, TelemetryView, TurnState, Views,
 };
 
 /// A read-only view (rules R2.9, R5): the rows the core can answer with, in one
@@ -31,14 +32,108 @@ use crate::core::types::{
 /// (`docs/design-rules-cards-ram.md` §5, `core/dispatch.rs`).
 ///
 /// Owned by task 13 (`docs/plan.md` §6).
-pub fn on_views(core: &mut Core, views: Views, _now: Instant) -> Vec<Effect> {
+pub fn on_views(core: &mut Core, views: Views, now: Instant) -> Vec<Effect> {
     let reply = match views {
         Views::Slots => Reply::Slots(slot_targets(core)),
         Views::Cards => Reply::Cards(card_rows(core)),
         Views::Metrics => Reply::Metrics(model_statuses(core)),
         Views::History(model) => Reply::History(history_of(core, model)),
+        Views::Telemetry => Reply::Telemetry(telemetry_of(core, now)),
     };
     vec![Effect::Reply(reply)]
+}
+
+/// The router's own `/metrics` figures (TM10b-1, G2): what `Router.metrics`
+/// reads off the router beside each service - every model with every replica it
+/// has, the queue's waiting turns and the swap under way - with `waited` and
+/// `elapsed` measured against the read's `now`
+/// (`basalt @ 0db0a4faa serve/router.py` 784-817).
+fn telemetry_of(core: &Core, now: Instant) -> TelemetryView {
+    TelemetryView {
+        models: core
+            .models
+            .values()
+            .map(|entry| {
+                let replicas = entry
+                    .replicas
+                    .iter()
+                    .filter_map(|replica| {
+                        // A replica id the books do not carry is skipped, never unwrapped.
+                        let standing = core.replicas.get(replica)?;
+                        // Every state but `Cold` started the engine under a generation
+                        // (design.md §4.1): the books' own reader answers it.
+                        let generation = replica_generation(&standing.state);
+                        // The load under way: `Loading` answers its own kind - "wake" if
+                        // the engine was parked, "weights" otherwise (`basalt @ 0db0a4faa
+                        // serve/router.py` 1634, reading `serve/service.py` 473) - and
+                        // `Waking` answers a wake, an asleep engine woken
+                        // (`serve/service.py` 473); every other state answers none.
+                        let loading = match &standing.state {
+                            ReplicaState::Loading { kind, .. } => Some(*kind),
+                            ReplicaState::Waking { .. } => Some(LoadKind::Wake),
+                            ReplicaState::Cold
+                            | ReplicaState::Resident { .. }
+                            | ReplicaState::Parked { .. }
+                            | ReplicaState::Asleep { .. }
+                            | ReplicaState::Parking { .. }
+                            | ReplicaState::Sleeping { .. }
+                            | ReplicaState::Unloading { .. }
+                            | ReplicaState::Exiting { .. }
+                            | ReplicaState::Killing { .. }
+                            | ReplicaState::Stuck { .. } => None,
+                        };
+                        Some(ReplicaView {
+                            replica: *replica,
+                            generation,
+                            cards: standing.cards.clone(),
+                            loading,
+                        })
+                    })
+                    .collect();
+                ModelView {
+                    model: entry.name.clone(),
+                    pool: entry.pool,
+                    replicas,
+                }
+            })
+            .collect(),
+        queue: core
+            .queue
+            .iter()
+            .filter_map(|turn| {
+                let turn = core.turns.get(turn)?;
+                let TurnState::Queued { at, .. } = &turn.state else {
+                    return None;
+                };
+                // A turn whose model is gone is skipped; `holds` travels as it
+                // stands - the filter is the reader's (`basalt @ 0db0a4faa
+                // serve/router.py` 812).
+                let model = core.models.get(&turn.model)?;
+                Some(QueuedTurn {
+                    model: model.name.clone(),
+                    holds: turn.holds,
+                    waited: now.saturating_duration_since(*at),
+                })
+            })
+            .collect(),
+        // `waiting` is the queue's length NOW, never `Swap::waiting`, the count
+        // from when the swap started (`basalt @ 0db0a4faa serve/router.py` 791's
+        // `len(self.queue)`); a swap whose target the books do not carry answers
+        // none, the name of `to` being unreadable.
+        swap: core.swap.as_ref().and_then(|swap| {
+            let to = core.models.get(&swap.target)?;
+            Some(SwapView {
+                from: swap
+                    .from
+                    .and_then(|from| core.models.get(&from))
+                    .map(|from| from.name.clone()),
+                to: to.name.clone(),
+                phase: swap.phase.clone(),
+                elapsed: now.saturating_duration_since(swap.since),
+                waiting: core.queue.len(),
+            })
+        }),
+    }
 }
 
 /// One model's finished-request records, newest last (F3's `requests` row,

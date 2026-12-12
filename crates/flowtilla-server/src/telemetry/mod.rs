@@ -2,6 +2,7 @@
 
 pub mod assemble;
 pub mod hw;
+pub mod live_input;
 pub mod logs;
 pub mod monitor;
 pub mod prom;
