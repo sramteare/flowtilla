@@ -12,8 +12,11 @@
 //!
 //! The harness is the construction half of `tests/basalt_le1_hooks.rs` (the smallest
 //! served harness): every await sits under [`bounded`], every started child carries a
-//! [`KillGuard`], and no test unwraps (the workspace bans `unwrap`/`expect` outside a
-//! file-level allow, and this file adds no allow).
+//! [`KillGuard`], and no test unwraps (the workspace bans `unwrap`/`expect` outside an
+//! allow, and this file's own code carries none: the included `basalt_la4/write_stub.rs`
+//! module has scoped allows of its own - `dead_code`, because only `start_failure` is
+//! used here, and `clippy::expect_used`, for the module's writer, which no test here
+//! calls).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,6 +37,11 @@ use flowtilla_engine::basalt::wire::Logprobs;
 use flowtilla_engine::generate::{Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt, Usage};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::tree;
+
+#[allow(dead_code)]
+#[allow(clippy::expect_used)]
+#[path = "basalt_la4/write_stub.rs"]
+mod write_stub;
 
 /// The bound of every await: the fake decodes one token per 20 ms (`fake_batch.py:20, 240`).
 const WAIT: Duration = Duration::from_secs(30);
@@ -282,16 +290,19 @@ impl Drop for KillGuard {
 struct Served {
     backend: ServedBasalt,
     words: Vec<String>,
+    log: PathBuf,
 }
 
 impl Served {
     fn fake(name: &str, bin: String, words: Vec<String>, sinks: SinkMaker) -> Self {
         let dir = scratch(name);
+        let log = dir.join("engine.log");
         let opts = options(&dir);
         let (backend, inbox) = BasaltBackend::new(bin, dir, "engine", None, opts);
         Self {
             backend: ServedBasalt::new(backend, inbox, REPLICA, sinks),
             words,
+            log,
         }
     }
 
@@ -305,8 +316,12 @@ impl Served {
         let report: SpawnReport = Box::new(move |spawned| {
             let _ = tx.send(spawned);
         });
-        bounded!(self.backend.start(&self.spec(), Generation(generation), report))
-            .unwrap_or_else(|err| panic!("generation {generation} never answered READY: {err:?}"));
+        if let Err(err) = bounded!(self.backend.start(&self.spec(), Generation(generation), report)) {
+            panic!(
+                "generation {generation} never answered READY: {}",
+                write_stub::start_failure(&err, &self.backend.backend().state(), &self.log)
+            );
+        }
         let spawned = seen
             .try_recv()
             .unwrap_or_else(|err| panic!("on_spawn ran before start returned: {err}"));
@@ -348,6 +363,7 @@ impl Bounded {
     /// Start `stub` with `words` and attach its task under `bounds`.
     async fn start(name: &str, stub: &str, words: Vec<String>, bounds: SilenceBounds) -> Self {
         let dir = scratch(name);
+        let log = dir.join("engine.log");
         let opts = options(&dir);
         let (backend, inbox) = BasaltBackend::new(stub_bin(stub), dir, "engine", None, opts);
         let spec = LaunchSpec::new("A", "/packs/A.basalt").with_engine_words(words);
@@ -355,8 +371,13 @@ impl Bounded {
         let report: SpawnReport = Box::new(move |spawned| {
             let _ = tx.send(spawned);
         });
-        let ready = bounded!(backend.start(&spec, Generation(1), report))
-            .unwrap_or_else(|err| panic!("generation 1 never answered READY: {err:?}"));
+        let ready = match bounded!(backend.start(&spec, Generation(1), report)) {
+            Ok(ready) => ready,
+            Err(err) => panic!(
+                "generation 1 never answered READY: {}",
+                write_stub::start_failure(&err, &backend.state(), &log)
+            ),
+        };
         let spawned = seen
             .try_recv()
             .unwrap_or_else(|err| panic!("on_spawn ran before start returned: {err}"));
@@ -1517,10 +1538,12 @@ async fn basalt_tm9_late_ending_after_respawn_adds_nothing() {
     let kid_dir = dir.join("kids");
     std::fs::create_dir_all(&kid_dir).unwrap_or_else(|err| panic!("the kid dir creates: {err}"));
     let opts = options(&dir);
+    let log = dir.join("engine.log");
     let (backend, inbox) = BasaltBackend::new(stub_bin("stale_engine.sh"), dir, "engine", None, opts);
     let served = Served {
         backend: ServedBasalt::new(backend, inbox, REPLICA, plain_sinks()),
         words: Vec::new(),
+        log,
     };
 
     // Generation 1: the stub's grandchild holds its stdout open past the main's death.

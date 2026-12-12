@@ -2,6 +2,7 @@
 
 pub mod assemble;
 pub mod hw;
+pub mod live_input;
 pub mod logs;
 pub mod monitor;
 pub mod prom;
@@ -9,12 +10,14 @@ pub mod registry;
 pub mod spans;
 pub mod totals;
 
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use flowtilla_hw::hardware::Hardware;
 use futures_util::future::Either;
 use tokio::sync::{mpsc, watch};
 
@@ -22,6 +25,17 @@ use crate::telemetry::registry::{CounterSnapshot, Drafts, GaugeSnapshot, ModelSn
 
 /// The bound [`TelemetryThread::shutdown`] waits for the thread to join.
 pub const SHUTDOWN_JOIN_BOUND: Duration = Duration::from_secs(10);
+
+/// The gap between two hardware samples: Python's 1.0 s sampler tick
+/// (basalt @ 0db0a4faa serve/util/telemetry.py 371).
+pub const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
+
+/// How long [`hw::Sampler::start`] waits for one blocking card read - the
+/// one-off static read and each tick's read - before reporting that tick
+/// without its figures. Generous against a slow NVML: past it the sampler
+/// reports `None` figures and carries on, so a hung read never stalls the
+/// hub or the server's stop.
+pub const SAMPLE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The name of the one thread the hub runs on.
 const THREAD_NAME: &str = "flowtilla-telemetry";
@@ -333,5 +347,73 @@ impl Telemetry {
                 stop: Some(stop),
             },
         )
+    }
+}
+
+/// What a server start boots: the hub on its thread and the hardware sampler
+/// feeding it. Both ends are held here so one `shutdown` ends them in the
+/// order that races nothing.
+pub struct TelemetryBoot {
+    /// The inference path's side of the hub: a cloneable sender that never
+    /// blocks, and the reader of the latest snapshot.
+    pub handle: TelemetryHandle,
+    thread: TelemetryThread,
+    sampler: hw::Sampler,
+}
+
+impl TelemetryBoot {
+    /// Start the hub with an inbox bound of `cap`, then the sampler on its own
+    /// thread: `hardware` reports the cards, `indices` are the cards to sample,
+    /// `host_root` is the root the host reader reads, `period` is the gap
+    /// between ticks and `deadline` how long a blocking card read may take
+    /// ([`SAMPLE_PERIOD`] and [`SAMPLE_DEADLINE`] are the server's pair).
+    ///
+    /// Every sample goes to the hub through a clone of the handle. The send is
+    /// non-blocking: [`TelemetryHandle::send`] tries the inbox once and drops
+    /// and counts a message the inbox could not take, so a full or closed inbox
+    /// never stalls the sampler.
+    ///
+    /// # Panics
+    ///
+    /// As [`Telemetry::start`] and [`hw::Sampler::start`]: when either thread
+    /// cannot start, a hub or a sampler that never ran would silently drop
+    /// every measurement, so the start fails loudly.
+    #[must_use]
+    pub fn start(
+        cap: usize,
+        hardware: Arc<dyn Hardware>,
+        indices: Vec<u32>,
+        host_root: PathBuf,
+        period: Duration,
+        deadline: Duration,
+    ) -> TelemetryBoot {
+        let (handle, thread) = Telemetry::start(cap);
+        let sender = handle.clone();
+        let sampler = hw::Sampler::start(
+            hardware,
+            indices,
+            host_root,
+            // The speeds come with the live wiring (TM10b-2): Python's extra is
+            // the shown model's `telemetry_extra()` (basalt @ 0db0a4faa
+            // serve/router.py 1383). Until then every sample carries no speeds.
+            Box::new(hw::Extra::default),
+            Box::new(move |sample| sender.send(TelemetryMsg::Hardware(Box::new(sample)))),
+            period,
+            deadline,
+        );
+        TelemetryBoot {
+            handle,
+            thread,
+            sampler,
+        }
+    }
+
+    /// End the SAMPLER first, so no send races the hub's end, then the hub
+    /// thread. `true` only when the hub joined cleanly within
+    /// [`SHUTDOWN_JOIN_BOUND`], as [`TelemetryThread::shutdown`] answers.
+    #[must_use]
+    pub fn shutdown(self) -> bool {
+        self.sampler.stop();
+        self.thread.shutdown()
     }
 }
