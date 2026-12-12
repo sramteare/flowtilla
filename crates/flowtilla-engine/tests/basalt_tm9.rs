@@ -31,6 +31,7 @@ use flowtilla_engine::basalt::backend::reader::Dest;
 use flowtilla_engine::basalt::backend::session_task::{
     ByteSink, PassWords, SilenceBounds, SinkEnd, SinkMaker, TokenSink,
 };
+use flowtilla_engine::basalt::backend::state::RunState;
 use flowtilla_engine::basalt::metrics_agg::{feed_words, new_cell, InfoWords, MetricsAgg};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::basalt::wire::Logprobs;
@@ -187,11 +188,13 @@ fn basalt_tm9_goldens_byte_for_byte() {
     );
 }
 
-/// A scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is git-ignored).
+/// A scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is git-ignored). The dir
+/// carries the process id, so two runs of this file in one worktree never remove each other's
+/// engine logs: each run owns `<name>-<pid>`.
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../logs/tmp/basalt_tm9")
-        .join(name);
+        .join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("the scratch dir creates under logs/tmp: {err}"));
     dir
@@ -285,6 +288,25 @@ impl Drop for KillGuard {
     }
 }
 
+/// The backend's state, polled until it is `RunState::Exited` (every 50 ms, at most 3 s), so a
+/// start failure's panic names how the child died - the exit status or the signal in `exit.note` -
+/// instead of the `Starting { .. }` read before the backend has seen the child end. When the state
+/// never reaches `Exited`, the last state read is returned. Both start paths call it before
+/// [`write_stub::start_failure`].
+async fn settled_state(backend: &BasaltBackend) -> RunState {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let state = backend.state();
+        if matches!(state, RunState::Exited { .. }) {
+            return state;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return state;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// One `ServedBasalt` over one engine binary, built the way `tests/basalt_le1_hooks.rs`
 /// builds it.
 struct Served {
@@ -317,9 +339,10 @@ impl Served {
             let _ = tx.send(spawned);
         });
         if let Err(err) = bounded!(self.backend.start(&self.spec(), Generation(generation), report)) {
+            let state = settled_state(self.backend.backend()).await;
             panic!(
                 "generation {generation} never answered READY: {}",
-                write_stub::start_failure(&err, &self.backend.backend().state(), &self.log)
+                write_stub::start_failure(&err, &state, &self.log)
             );
         }
         let spawned = seen
@@ -373,10 +396,13 @@ impl Bounded {
         });
         let ready = match bounded!(backend.start(&spec, Generation(1), report)) {
             Ok(ready) => ready,
-            Err(err) => panic!(
-                "generation 1 never answered READY: {}",
-                write_stub::start_failure(&err, &backend.state(), &log)
-            ),
+            Err(err) => {
+                let state = settled_state(&backend).await;
+                panic!(
+                    "generation 1 never answered READY: {}",
+                    write_stub::start_failure(&err, &state, &log)
+                )
+            }
         };
         let spawned = seen
             .try_recv()
@@ -1047,7 +1073,7 @@ async fn wait_processing(served: &Served, live: u32) -> Metrics {
 /// and code inspection - see the report.
 #[tokio::test]
 async fn basalt_tm9_counting_follows_requests_not_cores() {
-    let marker = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/basalt_tm9/move/marker");
+    let marker = scratch("move").join("marker");
     let served = Served::fake(
         "move",
         stub_bin("move_engine.py"),
@@ -1116,7 +1142,7 @@ async fn basalt_tm9_count_is_one_during_a_decode() {
 /// count is then polled to its property (a timeout never makes the read succeed).
 #[tokio::test]
 async fn basalt_tm9_count_leaves_out_the_request_waiting_for_admission() {
-    let marker = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/basalt_tm9/wait/marker");
+    let marker = scratch("wait").join("marker");
     let served = Served::fake(
         "wait",
         stub_bin("wait_engine.py"),
