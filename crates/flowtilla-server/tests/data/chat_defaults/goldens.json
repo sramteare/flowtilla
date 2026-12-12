@@ -1,0 +1,192 @@
+{
+ "rows": [
+  {
+   "name": "none",
+   "argv": [],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   }
+  },
+  {
+   "name": "cli_temp_seed",
+   "argv": [
+    "--temperature",
+    "0.7",
+    "--seed",
+    "42"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {
+    "temperature": 0.7,
+    "seed": 42
+   },
+   "props_params": {
+    "temperature": 0.7,
+    "seed": 42,
+    "n_predict": -1
+   }
+  },
+  {
+   "name": "pack_only",
+   "argv": [],
+   "pack_sampling": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "presence_penalty": 1.5
+   },
+   "sampling_defaults": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "presence_penalty": 1.5
+   },
+   "props_params": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "presence_penalty": 1.5,
+    "n_predict": -1
+   }
+  },
+  {
+   "name": "launch_beats_pack",
+   "argv": [
+    "--temperature",
+    "0.2"
+   ],
+   "pack_sampling": {
+    "temperature": 0.6,
+    "top_k": 40
+   },
+   "sampling_defaults": {
+    "temperature": 0.2,
+    "top_k": 40
+   },
+   "props_params": {
+    "temperature": 0.2,
+    "top_k": 40,
+    "n_predict": -1
+   }
+  },
+  {
+   "name": "top_k_zero_dropped",
+   "argv": [],
+   "pack_sampling": {
+    "top_k": 0,
+    "min_p": 0.05
+   },
+   "sampling_defaults": {
+    "min_p": 0.05
+   },
+   "props_params": {
+    "min_p": 0.05,
+    "n_predict": -1
+   }
+  },
+  {
+   "name": "penalties",
+   "argv": [
+    "--repetition-penalty",
+    "1.1",
+    "--penalty-last-n",
+    "64"
+   ],
+   "pack_sampling": {
+    "frequency_penalty": 0.3
+   },
+   "sampling_defaults": {
+    "frequency_penalty": 0.3,
+    "repetition_penalty": 1.1,
+    "penalty_last_n": 64
+   },
+   "props_params": {
+    "frequency_penalty": 0.3,
+    "repeat_penalty": 1.1,
+    "repeat_last_n": 64,
+    "n_predict": -1
+   }
+  },
+  {
+   "name": "launch_top_k_zero_kept",
+   "argv": [
+    "--top-k",
+    "0"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {
+    "top_k": 0
+   },
+   "props_params": {
+    "top_k": 0,
+    "n_predict": -1
+   }
+  },
+  {
+   "name": "launch_top_k_zero_beats_pack",
+   "argv": [
+    "--top-k",
+    "0"
+   ],
+   "pack_sampling": {
+    "top_k": 20
+   },
+   "sampling_defaults": {
+    "top_k": 0
+   },
+   "props_params": {
+    "top_k": 0,
+    "n_predict": -1
+   }
+  },
+  {
+   "name": "qwen_pack_defaults",
+   "argv": [],
+   "pack_sampling": {
+    "temperature": 1.0,
+    "top_k": 20,
+    "top_p": 0.95
+   },
+   "sampling_defaults": {
+    "temperature": 1.0,
+    "top_k": 20,
+    "top_p": 0.95
+   },
+   "props_params": {
+    "temperature": 1.0,
+    "top_k": 20,
+    "top_p": 0.95,
+    "n_predict": -1
+   }
+  },
+  {
+   "name": "order_pack_then_launch",
+   "argv": [
+    "--repetition-penalty",
+    "1.1",
+    "--temperature",
+    "0.5"
+   ],
+   "pack_sampling": {
+    "top_p": 0.95,
+    "temperature": 1.0,
+    "top_k": 20
+   },
+   "sampling_defaults": {
+    "top_p": 0.95,
+    "temperature": 0.5,
+    "top_k": 20,
+    "repetition_penalty": 1.1
+   },
+   "props_params": {
+    "top_p": 0.95,
+    "temperature": 0.5,
+    "top_k": 20,
+    "repeat_penalty": 1.1,
+    "n_predict": -1
+   }
+  }
+ ]
+}
