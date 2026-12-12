@@ -30,6 +30,8 @@
     clippy::unwrap_used
 )]
 
+#[path = "support/boot_port.rs"]
+mod boot_port;
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
 #[path = "support/proc_guard.rs"]
@@ -136,12 +138,6 @@ fn require_socat() {
         body: Vec::new(),
     };
     let _ = (seen.method, seen.path, seen.query, seen.headers, seen.body);
-}
-
-/// A free port on loopback, taken by binding `0` (never 8000, never 8013).
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free loopback port");
-    listener.local_addr().expect("the bound address").port()
 }
 
 /// The one-profile, one-model `--config` the binary boots on: the profile's
@@ -272,27 +268,38 @@ impl Boot {
         // of one, stays in this test's own tree for `Drop`'s `end_tree`.
         become_subreaper();
         let config = write_config(dir, fake_port);
-        let port = free_port();
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
         let out_log = dir.join("flowtilla.out.log");
         let err_log = dir.join("flowtilla.err.log");
-        let out = fs::File::create(&out_log).expect("the stdout log opens");
-        let err = fs::File::create(&err_log).expect("the stderr log opens");
-        let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
-            .arg("--config")
-            .arg(&config)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .current_dir(dir)
-            .env("XDG_CACHE_HOME", &cache)
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::from(out))
-            .stderr(Stdio::from(err))
-            .spawn()
-            .expect("the flowtilla binary spawns");
+        // The port race of 2026-12-11: a free port is dropped before the
+        // child binds it, so a concurrent gate can take it in between - the
+        // helper retries a candidate the child refuses as taken.
+        let (child, port) = boot_port::spawn_on_fresh_port(
+            |port| {
+                let out = fs::File::create(&out_log).expect("the stdout log opens");
+                let err = fs::File::create(&err_log).expect("the stderr log opens");
+                let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
+                    .arg("--config")
+                    .arg(&config)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(port.to_string())
+                    .current_dir(dir)
+                    .env("XDG_CACHE_HOME", &cache)
+                    .env("RUST_LOG", "info")
+                    .stdout(Stdio::from(out))
+                    .stderr(Stdio::from(err))
+                    .spawn()
+                    .expect("the flowtilla binary spawns");
+                boot_port::Spawned {
+                    child,
+                    err_log: err_log.clone(),
+                }
+            },
+            boot_port::fresh_ports(),
+        );
         Self {
             child,
             port,
