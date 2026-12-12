@@ -140,6 +140,9 @@ fn main() -> ExitCode {
     if let Err(err) = flowtilla_engine::process::reaper::adopt_orphans() {
         tracing::warn!("cannot become the child subreaper ({err}): an orphaned engine-tree process would go to init");
     }
+    // a3. the engine-tree periodic sweep, started with the mark and before
+    // any engine is spawned: it ends only ended engines' orphans.
+    spawn_reaper_tick();
     // b. the command line (`serve/config.py`'s parse; a refusal is its text).
     let words: Vec<String> = std::env::args().skip(1).collect();
     let cli = match parse_server_cli(&words) {
@@ -186,6 +189,20 @@ fn main() -> ExitCode {
         tracing::warn!("no exit backstop timer: a task that outlives the stop could hold the process");
     }
     ExitCode::from(code)
+}
+
+/// The engine-tree periodic sweep, on a thread of its own: a detached loop
+/// ends a gone engine's reparented orphans one slow tick at a time and runs
+/// until the process ends. It needs no runtime, and `Scope::Gone` matches only
+/// the markers of engines that have ended, so it may start before any engine
+/// exists. The exit sweep at `Done` is the last word, and a sweep never reaps a
+/// registered leader or a live engine's worker, so this backstop and the stop
+/// never conflict.
+fn spawn_reaper_tick() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(REAPER_TICK);
+        let _ = flowtilla_engine::process::reaper::sweep(&flowtilla_engine::process::reaper::Scope::Gone);
+    });
 }
 
 /// The runtime-side steps (task LC5 e-l): the machine, the config, the router
@@ -291,15 +308,6 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     if let Err(err) = handle.hw(first_snapshot(&hardware, Instant::now())) {
         tracing::warn!("the first machine reading did not reach the actor ({err})");
     }
-    // The engine-tree periodic sweep, on a thread of its own: a detached loop
-    // ends a gone engine's reparented orphans one slow tick at a time while
-    // the server serves, and runs until the process ends. The exit sweep at
-    // `Done` is the last word, and a sweep never reaps a registered leader or
-    // a live engine's worker, so this backstop and the stop never conflict.
-    std::thread::spawn(|| loop {
-        std::thread::sleep(REAPER_TICK);
-        let _ = flowtilla_engine::process::reaper::sweep(&flowtilla_engine::process::reaper::Scope::Gone);
-    });
     // j. serve (`serve/server.py:690-692 @ basalt 0db0a4faa`; the `[ready]`
     // console line is a `tracing` event instead: docs/design.md line 87).
     // The signal pair is made once here and lives to the end of the stop:
