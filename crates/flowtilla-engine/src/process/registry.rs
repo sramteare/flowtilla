@@ -433,11 +433,13 @@ pub fn kill_engine_then(pid: u32, done: Box<dyn FnOnce(Result<bool, NotRegistere
 }
 
 /// The leaders the registry holds: the engines the supervisor spawned and has
-/// not reaped or dropped. An unreachable owner answers the empty list - the
-/// registry's absence is no guess about liveness.
+/// not reaped or dropped. `None` when the owner is unreachable - the registry's
+/// absence is no guess about liveness, and a caller that must tell a registered
+/// leader from a stranger (the orphan sweep) ends nothing rather than treat
+/// every leader as gone.
 #[must_use]
-pub fn live_leaders() -> Vec<u32> {
-    ask(OWNER_BOUND, |reply| Request::LiveLeaders { reply }).unwrap_or_default()
+pub fn live_leaders() -> Option<Vec<u32>> {
+    ask(OWNER_BOUND, |reply| Request::LiveLeaders { reply }).ok()
 }
 
 /// The bound [`live_leaders`] waits with: it takes no bound of its own, and

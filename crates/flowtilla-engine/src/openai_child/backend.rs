@@ -47,6 +47,7 @@ use crate::outcome::{EngineError, EngineResult};
 use crate::process::exit::ExitSummary;
 use crate::process::logs::death_note_of;
 use crate::process::port::{is_reserved, pick_port};
+use crate::process::reaper::{sweep, Scope};
 use crate::process::spawn::{spawn, SpawnRequest, Stdin, Stdout, Supervised};
 use crate::process::stop::{stop, StopBounds, StopOutcome};
 use crate::process::tree::read_tree;
@@ -1165,6 +1166,9 @@ impl Owner {
             }
         };
         let pid = child.pid();
+        // The engine's tree marker: at its end the sweep ends the orphans its
+        // tree left reparented to this server (the engine-tree reaper).
+        let marker = child.marker().to_string();
         // The tree: the engine plus the children it forked (an engine's own
         // worker/sidecar processes), so the report covers them and the ladder
         // signals the whole group. A tree that cannot be read reports the
@@ -1198,6 +1202,7 @@ impl Owner {
                         Err(note) => Err(note.clone()),
                     });
                     if ended {
+                        let _ = sweep(&Scope::Engine(marker.clone()));
                         return;
                     }
                 }
@@ -1215,6 +1220,7 @@ impl Owner {
                             by_request: false,
                         })
                         .ok();
+                        let _ = sweep(&Scope::Engine(marker.clone()));
                         return;
                     }
                 }
@@ -1223,6 +1229,7 @@ impl Owner {
                     // A `std` thread is immune to the runtime's shutdown —
                     // this is the path that makes the drop clean.
                     let _ = stop_owned(&mut child, pid, generation, &bounds, &log_path, &run);
+                    let _ = sweep(&Scope::Engine(marker.clone()));
                     return;
                 }
             }
