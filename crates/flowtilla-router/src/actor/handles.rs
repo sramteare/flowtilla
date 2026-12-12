@@ -514,6 +514,17 @@ impl RouterHandle {
         self.report(Event::TotalsReset { model, ticket })
     }
 
+    /// The accounting hook's outcome of the totals reset `ticket`
+    /// (TM10b-2a M2, [`Event::TotalsResetDone`]): `ok` when the books and the
+    /// file were reset. Rides the report channel: never dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn totals_reset_done(&self, ticket: u64, ok: bool) -> Result<(), RouterError> {
+        self.report(Event::TotalsResetDone { ticket, ok })
+    }
+
     /// The route stamped a granted request's start (TG1b-2): the report
     /// channel, as `request_ended` rides it, so the start is never dropped,
     /// never waits, and always reaches the core before the turn's own end.

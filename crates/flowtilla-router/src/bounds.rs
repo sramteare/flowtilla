@@ -363,3 +363,14 @@ pub const RESTART_TRIES: u32 = 2;
 /// (`docs/design.md` §4.1). 30 s is that product.
 #[allow(clippy::duration_suboptimal_units)] // the tries of one restart span 30 s
 pub const RESTART_WINDOW_S: Duration = Duration::from_secs(30);
+
+/// How long a model's totals reset may stay pending before the core's sweep
+/// ends it as failed (TM10b-2a M2): the accounting hook reports every outcome
+/// itself, so this only bounds a hook that never reports. Python holds
+/// `status_lock` for the file reset alone, with no bound (basalt @ 0db0a4faa
+/// serve/handler.py 737-742).
+///
+/// Python: adapted, no counterpart. 120 s exceeds the server's own bounds on
+/// the reset (its route answer and the totals owner's answer, 30 s each) with
+/// room for the requests queued ahead of it.
+pub const TOTALS_RESET_DEADLINE: Duration = Duration::from_secs(120);

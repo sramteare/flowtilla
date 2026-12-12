@@ -13,8 +13,9 @@ use flowtilla_hw::hardware::Snapshot;
 
 use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB};
 use crate::core::types::{
-    Card, Cards, Effect, Generation, Hold, HoldId, IdSource, LoadKind, ModelId, Need, Op, OpId, Outcome, PlacementId,
-    RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
+    Card, Cards, Effect, Generation, HeldSettle, Hold, HoldId, IdSource, LoadKind, ModelId, Need, Op, OpId, Outcome,
+    PlacementId, RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId,
+    TurnKind,
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
@@ -162,6 +163,28 @@ pub struct Model {
     /// [`crate::api::Setup::seed_requests`]); a totals reset zeroes it
     /// (`Event::TotalsReset`).
     pub requests_done: u64,
+}
+
+/// One model's totals reset in flight (TM10b-2a M2, [`Core::totals_resets`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TotalsResetState {
+    /// The reset running now: its ticket, and the instant the sweep ends it as
+    /// failed when no outcome came ([`crate::bounds::TOTALS_RESET_DEADLINE`]
+    /// after it began).
+    pub running: (u64, Instant),
+    /// The resets that arrived while one runs, in arrival order: each begins
+    /// when the one before it ends, as Python's lock serializes them.
+    pub queued: VecDeque<u64>,
+    /// The settles that came while a reset runs, in the order they came: each
+    /// summary is recorded in the history at once but numbered and accounted
+    /// only once the reset's outcome is known - Python's request waiting on
+    /// `status_lock` (basalt @ 0db0a4faa serve/service.py 2284). Each carries
+    /// what the numbering and the accounting read, so a settle whose record the
+    /// history cap (`HISTORY_LIMIT`) evicted meanwhile is still numbered and
+    /// counted; only its history placement is skipped, as Python's capped deque
+    /// drops the row too. Bounded by the settles of one reset: the reset ends
+    /// within [`crate::bounds::TOTALS_RESET_DEADLINE`].
+    pub held: VecDeque<HeldSettle>,
 }
 
 impl Model {
@@ -402,6 +425,10 @@ pub struct Core {
     /// (`schedule::on_leave`, T11) and read by the history view (`views`):
     /// the record stays with its model across a swap's ends.
     pub history: BTreeMap<ModelId, VecDeque<RequestRecord>>,
+    /// The totals resets in flight, per model (TM10b-2a M2): the core's stand-in
+    /// for Python's `status_lock` held across the file reset (basalt @ 0db0a4faa
+    /// serve/handler.py 737-742). A model with no entry has no reset pending.
+    pub totals_resets: BTreeMap<ModelId, TotalsResetState>,
     /// The turns that have ended, so a late report is stale (design.md §4.1).
     /// Every ended turn carries one - written at the point where it ends where
     /// the ending is reachable from the books that end it, and stamped by the
@@ -520,6 +547,7 @@ impl Core {
             sleep: SleepControl::default(),
             errors: BTreeMap::new(),
             history: BTreeMap::new(),
+            totals_resets: BTreeMap::new(),
             tombstones: BTreeMap::new(),
             ops: BTreeMap::new(),
             pending: BTreeMap::new(),

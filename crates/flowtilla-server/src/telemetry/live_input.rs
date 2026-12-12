@@ -628,6 +628,18 @@ impl TotalsRegistry {
         self.entry(model).map(|entry| entry.handle)
     }
 
+    /// The router the forwarders report each totals reset's outcome to
+    /// (TM10b-2a M2, `RouterHandle::totals_reset_done`). The registry is the
+    /// router's accounting hook, so it exists before the router does: the
+    /// start-up attaches the router's handle once it is spawned. A reset whose
+    /// outcome finds no router attached is reported to no one, and the core's
+    /// sweep ends it as failed.
+    ///
+    /// STUB in the M2 hooks commit: the fix run fills it.
+    pub fn attach_router(&self, router: RouterHandle) {
+        drop(router);
+    }
+
     /// One model's entry: the map is written once at start-up and only read
     /// after that, so this is a plain lookup.
     fn entry(&self, model: &str) -> Option<ModelEntry> {

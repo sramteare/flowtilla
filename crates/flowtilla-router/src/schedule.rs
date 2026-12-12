@@ -1547,7 +1547,8 @@ fn store_ended_summary(
 /// the name is the empty string, and a line is logged), so the route's wait is
 /// always answered. It decides nothing: dispatch runs no pass after it, as it
 /// does for [`on_vram_reserve`].
-pub fn on_totals_reset(core: &mut Core, model: ModelId, ticket: u64) -> Vec<Effect> {
+pub fn on_totals_reset(core: &mut Core, model: ModelId, ticket: u64, now: Instant) -> Vec<Effect> {
+    let _ = now;
     let mut effects = Vec::new();
     let Some(entry) = core.models.get_mut(&model) else {
         effects.push(Effect::Log {
@@ -1565,6 +1566,25 @@ pub fn on_totals_reset(core: &mut Core, model: ModelId, ticket: u64) -> Vec<Effe
     let name = entry.name.clone();
     effects.push(Effect::TotalsReset { model: name, ticket });
     effects
+}
+
+/// The file reset's outcome for `ticket` ([`Event::TotalsResetDone`], TM10b-2a
+/// M2).
+///
+/// STUB in the M2 hooks commit: the fix run fills it.
+pub fn on_totals_reset_done(core: &mut Core, ticket: u64, ok: bool, now: Instant) -> Vec<Effect> {
+    let _ = (core, ticket, ok, now);
+    Vec::new()
+}
+
+/// The `Tick` half of TM10b-2a M2: a pending totals reset past its
+/// [`crate::bounds::TOTALS_RESET_DEADLINE`] ends as failed, as a
+/// `TotalsResetDone { ok: false }` would end it.
+///
+/// STUB in the M2 hooks commit: the fix run fills it.
+pub fn sweep_totals_resets(core: &mut Core, now: Instant) -> Vec<Effect> {
+    let _ = (core, now);
+    Vec::new()
 }
 
 /// True where a `RequestEnded` names the replica and generation the turn is

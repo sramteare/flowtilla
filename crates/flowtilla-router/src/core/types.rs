@@ -1390,6 +1390,19 @@ pub enum SleepResult {
     Failed(String),
 }
 
+/// One settle held behind a pending totals reset ([`crate::core::state::TotalsResetState::held`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldSettle {
+    /// The request's turn: its history record, when the cap kept it, takes the
+    /// number.
+    pub turn: TurnId,
+    /// The replica that served it: the accounted generation is this replica's
+    /// generation when the number is taken.
+    pub replica: ReplicaId,
+    /// The stored summary, which the accounting carries.
+    pub summary: RequestSummary,
+}
+
 /// One thing the actor must do for the core (design.md §4.1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -1410,10 +1423,12 @@ pub enum Effect {
         /// What the route reported.
         summary: Box<RequestSummary>,
     },
-    /// A model's totals were reset (TM10b-2a, `/api/totals-reset`): its
-    /// counter is zero from here, and the accounting hook resets the books.
-    /// It rides the same order as `RequestAccounted`, so no request numbered
-    /// before the reset lands after it. `ticket` names the route's wait.
+    /// A model's totals reset begins (TM10b-2a, `/api/totals-reset`): the
+    /// accounting hook resets the books and the file, answers the route's
+    /// `ticket`, and reports the outcome back through
+    /// `RouterHandle::totals_reset_done` ([`Event::TotalsResetDone`]). It rides
+    /// the same order as `RequestAccounted`, so no request numbered before the
+    /// reset lands after it, and none numbered after it lands before it.
     TotalsReset {
         /// The model's name.
         model: String,
@@ -1617,13 +1632,33 @@ pub enum Event {
     /// The server is stopping (F11).
     Stop,
     /// Reset a model's totals (TM10b-2a, `/api/totals-reset`, basalt @
-    /// 0db0a4faa serve/handler.py 731-744): its `requests_done` goes to zero
-    /// and `Effect::TotalsReset` carries `ticket` to the accounting hook.
+    /// 0db0a4faa serve/handler.py 731-744). Python resets the FILE first and
+    /// zeroes `requests_done` only when that did not raise, all under
+    /// `status_lock` (737-742), and a request that settles meanwhile waits on
+    /// that lock (serve/service.py 2284). So the core does not zero here: the
+    /// model's reset becomes pending (or queues behind the pending one, as the
+    /// lock serializes them), `Effect::TotalsReset` carries `ticket` to the
+    /// accounting hook, and summaries stored while it is pending are held,
+    /// unnumbered, until [`Event::TotalsResetDone`] says how the file reset
+    /// went.
     TotalsReset {
         /// The model.
         model: ModelId,
         /// The route's ticket.
         ticket: u64,
+    },
+    /// The accounting hook's outcome of the file reset of `ticket`
+    /// (TM10b-2a M2): on `ok` the model's `requests_done` goes to zero, on a
+    /// failure it stays; then the held summaries are numbered and accounted in
+    /// the order they settled, and the next queued reset of the model starts.
+    /// A ticket that is not a model's running reset - a late answer after the
+    /// sweep ended it as failed ([`crate::bounds::TOTALS_RESET_DEADLINE`]) - is
+    /// ignored.
+    TotalsResetDone {
+        /// The route's ticket.
+        ticket: u64,
+        /// The file reset succeeded.
+        ok: bool,
     },
     /// A read-only view (R2.9, R5).
     Views(Views),
