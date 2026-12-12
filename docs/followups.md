@@ -456,3 +456,7 @@ Test dependencies
 - /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
 - The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).
 - LE1b race (ds-le1b-race2 N1): fake_ext logs a stdin line after its readline returns and the BDONE release just before the write, both under one lock; the event order is that lock order, the receipt order only up to the reader thread taking the lock. The test does not depend on it (it releases only after PFREE 1 is logged).
+
+## LA4-FA2b fork-to-READY window (lane A, 2026-12-11)
+- sleep_end.rs unload, the `None` branch (the owner thread gone or never answered): no test covers it for any state; Running, Starting and Forked answer TimedOut by construction only. Needs a test with an owner that does not answer a Stop (a fake owner or a held owner thread).
+- served.rs `runs_generation`'s Forked arm is unreachable today (a failed attach runs only after `start` promoted Forked to Running); it is kept defensively, with no test and no plant.
