@@ -1654,3 +1654,35 @@ why = "TG1b-2 /slots through the real binary"
 glob = "tools/slots_fixtures.py"
 owner = "TG1"
 why = "TG1b-2 golden generator over Python's slot_table"
+
+# 2026-12-12: Basalt chat step S (lane D): the engine-side text-prompt settle
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/session/text_prompt.rs"
+owner = "LE4"
+why = "Python's PromptText settle and explain (prompt.py)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_s_text_cap.rs"
+owner = "LE4"
+why = "S: the resolved text-prompt cap"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_text_prompt.rs"
+owner = "LE4"
+why = "S: settle goldens from Python's serve.prompt"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_text_prompt/**"
+owner = "LE4"
+why = "S: Python-generated settle cases"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/basalt_s_binary.rs"
+owner = "LE4"
+why = "S: overflow and cap through the real binary"
+
+[[own]]
+glob = "tools/text_prompt_fixtures.py"
+owner = "LE4"
+why = "S: golden generator over Python's serve.prompt"
