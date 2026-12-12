@@ -18,8 +18,11 @@
 //!   is `[rows, []]`, `tools/metrics_fixtures.py` 927), so every row in a
 //!   golden comes from the router's queue alone;
 //! - pool replicas (router.py 796-802): one row per pool member in
-//!   `self.pools[svc]` order; only the `gpu` order is compared - `state`,
-//!   `queued`, `tok_s` and `load` come from the services, not the router view.
+//!   `self.pools[svc]` order; the view carries the member's `gpu` and the load
+//!   kind under way (`loading`), and both are compared - the rest of the row
+//!   (`state`, `queued`, `tok_s`, the `load` figures and the golden's `live`
+//!   figures) comes from the services, not the router view, and TM10b-2a owns
+//!   it against the golden's note.
 //!
 //! `elapsed_s` and `waited_s` are Python's `round(x, 1)` on the exact binary
 //! seconds (`py_round1` below); the read's `now` is driven explicitly (an hour
@@ -244,13 +247,44 @@ fn gpu_order(view: &TelemetryView, lead: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The load kind each of the lead's replicas answers, in member order: the
+/// view's `ReplicaView::loading` as Python's `load_kind` word - the golden
+/// row's `load.kind` (`basalt @ 0db0a4faa serve/service.py` 444-448's `kind`),
+/// `null` with no load under way.
+fn load_kinds(view: &TelemetryView, lead: &str) -> Vec<Value> {
+    let model = view
+        .models
+        .iter()
+        .find(|entry| entry.model == lead)
+        .unwrap_or_else(|| panic!("the view carries the pool lead {lead}"));
+    model
+        .replicas
+        .iter()
+        .map(|replica| match replica.loading {
+            Some(kind) => json!(kind.as_str()),
+            None => Value::Null,
+        })
+        .collect()
+}
+
 /// The case's state in the core, the way `tests/views_tm10b_telemetry.rs`
 /// builds one: the models over their engines, the queued turns, and the swap
-/// under way. `failed` marks the `*failed*` cases: Python has no failing word -
-/// `swap["phase"]` never moves once a swap fails (router.py 1666-1697) - so the
-/// phase stands `Failing` in the half it failed in, and the read answers that
-/// half.
-fn build_case(input: &Value, now: Instant, failed: bool) -> Driver {
+/// under way. A swap under way carries the golden's own `failed` flag, read
+/// here and never from the case's name: Python has no failing word -
+/// `swap["phase"]` never moves once a swap fails (router.py 1666-1697) - so a
+/// failed swap stands `Failing` in the half it failed in, and the read answers
+/// that half.
+fn build_case(input: &Value, now: Instant) -> Driver {
+    let failed = match &input["swap"] {
+        Value::Null => false,
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            let swap = &input["swap"];
+            match swap["failed"].as_bool() {
+                Some(failed) => failed,
+                None => panic!("a swap under way carries a boolean failed, got {}", swap["failed"]),
+            }
+        }
+    };
     let mut driver = driver();
     let by_name = stand_up_models(input, &mut driver);
     stand_up_queue(input, now, &mut driver, &by_name);
@@ -258,10 +292,15 @@ fn build_case(input: &Value, now: Instant, failed: bool) -> Driver {
     driver
 }
 
-/// One model per input entry over one cold engine on the entry's `gpu` card;
-/// the pool entry stands on the members it lists, in the listed order with the
-/// primary first (`self.pools[svc]`, router.py 796-802). Returns every entry's
-/// name, model and engine in input order.
+/// One model per input entry over one engine on the entry's `gpu` card, in the
+/// state the entry's `"loading"` asks for (golden 09): `null` keeps the cold
+/// state, `"weights"` a `Loading` of `LoadKind::Weights` and `"wake"` a
+/// `Waking` - an asleep engine woken, Python's wake row (`basalt @ 0db0a4faa
+/// serve/service.py` 444-448) - each under its own live op, the one op the
+/// state carries (design.md §4.1). The pool entry stands on the members it
+/// lists, in the listed order with the primary first (`self.pools[svc]`,
+/// router.py 796-802). Returns every entry's name, model and engine in input
+/// order.
 fn stand_up_models<'a>(input: &'a Value, driver: &mut Driver) -> Vec<(&'a str, ModelId, ReplicaId)> {
     let Some(models) = input["models"].as_array() else {
         panic!("the input lists the models, got {}", input["models"]);
@@ -271,7 +310,38 @@ fn stand_up_models<'a>(input: &'a Value, driver: &mut Driver) -> Vec<(&'a str, M
         let name = text(entry, "name");
         let card = count(entry, "gpu");
         let model = register(driver, name, Vec::new(), entry["pool"].is_array());
-        let replica = insert_replica(driver, model, ReplicaState::Cold, Some(BTreeSet::from([card])));
+        let loading = loading_kind(entry);
+        let mut op = None;
+        let state = match loading {
+            None => ReplicaState::Cold,
+            Some(kind) => {
+                let next = driver.core().next_op();
+                let generation = driver.core().next_generation();
+                op = Some(next);
+                match kind {
+                    LoadKind::Weights => ReplicaState::Loading {
+                        op: next,
+                        placement: None,
+                        generation,
+                        pid: None,
+                        kind,
+                    },
+                    LoadKind::Wake => ReplicaState::Waking {
+                        op: next,
+                        placement: None,
+                        generation,
+                    },
+                }
+            }
+        };
+        let replica = insert_replica(driver, model, state, Some(BTreeSet::from([card])));
+        if let (Some(op), Some(kind)) = (op, loading) {
+            let op_kind = match kind {
+                LoadKind::Weights => OpKind::Load,
+                LoadKind::Wake => OpKind::WakeFromSleep,
+            };
+            insert_op(driver, op, replica, op_kind);
+        }
         by_name.push((name, model, replica));
     }
     for entry in models {
@@ -306,6 +376,24 @@ fn stand_up_models<'a>(input: &'a Value, driver: &mut Driver) -> Vec<(&'a str, M
             .replicas = replicas;
     }
     by_name
+}
+
+/// The load kind a member's `"loading"` asks for: no key or `null` keeps the
+/// cold state the view answers no load for; `"weights"` and `"wake"` are
+/// Python's `load_kind` words (golden 09's note, `basalt @ 0db0a4faa
+/// serve/service.py` 444-448).
+fn loading_kind(entry: &Value) -> Option<LoadKind> {
+    let value = match entry.get("loading") {
+        None => return None,
+        Some(value) if value.is_null() => return None,
+        Some(value) => value,
+    };
+    match value.as_str() {
+        Some("weights") => Some(LoadKind::Weights),
+        Some("wake") => Some(LoadKind::Wake),
+        Some(other) => panic!("a member's loading is a load kind word or null, got {other}"),
+        None => panic!("a member's loading is a load kind word or null, got {value}"),
+    }
 }
 
 /// The queued turns, in queue order with their `holds`, each `at` the golden's
@@ -489,7 +577,7 @@ fn every_golden_matches_the_view() {
         let expected = &doc["expected"];
 
         let now = clock();
-        let mut driver = build_case(input, now, name.contains("failed"));
+        let mut driver = build_case(input, now);
         let view = read(&mut driver, now);
 
         // The view's queue carries EVERY queued turn, holding or not: the
@@ -549,6 +637,17 @@ fn every_golden_matches_the_view() {
                     };
                     let want_gpus: Vec<Value> = want.iter().map(|row| row["gpu"].clone()).collect();
                     assert_eq!(gpu_order(&view, lead), want_gpus, "{name}: the pool's replica order");
+                    // The view carries the load kind under way per member
+                    // (golden 09's note); the row's `load` figures, `state`,
+                    // `queued` and `tok_s` are the service's, not the view's.
+                    let want_kinds: Vec<Value> = want.iter().map(|row| row["load"]["kind"].clone()).collect();
+                    assert_eq!(load_kinds(&view, lead), want_kinds, "{name}: the pool's load kinds");
+                }
+                "live" => {
+                    // TM10b-2a's live-input test owns these figures: `state`,
+                    // `queued` and `tok_s` come from each member's service, not
+                    // the router's view (golden 09's note).
+                    assert!(want.is_object(), "{name}: the live figures are an object");
                 }
                 other => panic!("{name}: the golden expects a figure this test does not build: {other}"),
             }

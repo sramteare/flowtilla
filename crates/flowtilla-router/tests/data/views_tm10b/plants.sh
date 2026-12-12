@@ -188,10 +188,32 @@ plant_g goldens_from_always_none \
                     .map(|from| from.name.clone()),' \
 '                from: None,'
 
+# --- TM10b-1 G2 round 2: one plant per load-kind answer of the goldens test
+# (views_tm10b_goldens.rs, case 09's per-member `load.kind`), on the goldens
+# filter above; each must FAIL it with N > 0, then `views.rs` is restored from
+# the same backup and the md5 checked at the end.
+
+plant_g goldens_loading_answers_the_other_kind \
+    every_golden_matches_the_view \
+'ReplicaState::Loading { kind, .. } => Some(*kind),' \
+'ReplicaState::Loading { kind, .. } => Some(match kind { LoadKind::Weights => LoadKind::Wake, LoadKind::Wake => LoadKind::Weights }),'
+
+plant_g goldens_waking_answers_weights \
+    every_golden_matches_the_view \
+'ReplicaState::Waking { .. } => Some(LoadKind::Wake),' \
+'ReplicaState::Waking { .. } => Some(LoadKind::Weights),'
+
+plant_g goldens_every_load_answers_none \
+    every_golden_matches_the_view \
+'ReplicaState::Loading { kind, .. } => Some(*kind),
+                            ReplicaState::Waking { .. } => Some(LoadKind::Wake),' \
+'ReplicaState::Loading { .. } => None,
+                            ReplicaState::Waking { .. } => None,'
+
 cp "$BACKUP" "$SRC"
 FINAL_MD5=$(md5sum "$SRC" | cut -d' ' -f1)
 if [ "$ORIG_MD5" != "$FINAL_MD5" ]; then
     echo "MD5 MISMATCH: $ORIG_MD5 != $FINAL_MD5"
     exit 1
 fi
-echo "ALL 8 PLANTS DONE; $SRC restored, md5 $FINAL_MD5"
+echo "ALL 16 PLANTS DONE; $SRC restored, md5 $FINAL_MD5"
