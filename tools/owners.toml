@@ -1717,3 +1717,9 @@ why = "TM10b-2b-1 live routes goldens (from Python) and plants"
 glob = "tools/live_routes_fixtures.py"
 owner = "TM10"
 why = "TM10b-2b-1 golden generator over Python's real server"
+
+# 2026-12-12: TM10b-2b-1 round 3 (lane F)
+[[own]]
+glob = "crates/flowtilla-server/tests/logs_tm10b2b_tee_filter.rs"
+owner = "TM10"
+why = "the srv tee filter: only flowtilla targets at INFO reach the log ring, global max level unchanged"
