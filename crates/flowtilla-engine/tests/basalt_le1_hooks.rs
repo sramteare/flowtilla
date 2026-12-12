@@ -151,7 +151,7 @@ impl Served {
 async fn collect_all(stream: &mut GenStream) -> (usize, FinishReason, Usage) {
     let mut deltas = 0;
     loop {
-        match bounded!(stream.next()) {
+        match next_event(stream).await {
             Some(GenEvent::Delta(_)) => deltas += 1,
             Some(GenEvent::Done {
                 finish_reason, usage, ..
@@ -307,7 +307,7 @@ async fn the_sinks_end_reaches_the_done_event() {
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(vec![b'a'.into(), b'b'.into()], 32, 1).await;
     let (reasoning, stop) = loop {
-        match bounded!(stream.next()) {
+        match next_event(&mut stream).await {
             Some(GenEvent::Delta(_) | GenEvent::Counted { .. }) => {}
             Some(GenEvent::Done {
                 usage, stop_sequence, ..
@@ -366,7 +366,7 @@ async fn a_sink_stop_keeps_the_sinks_final_text() {
     let mut got_tail = false;
     let mut deltas = 0;
     loop {
-        match bounded!(stream.next()) {
+        match next_event(&mut stream).await {
             Some(GenEvent::Delta(delta)) => {
                 deltas += 1;
                 if delta.content.contains("TAIL") {
@@ -399,7 +399,7 @@ async fn a_client_cancel_still_drops_later_deltas() {
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(vec![b'a'.into(), b'b'.into()], 32, 1).await;
     for _ in 0..3 {
-        match bounded!(stream.next()) {
+        match next_event(&mut stream).await {
             Some(GenEvent::Delta(_)) => {}
             other => panic!("expected one of the first three deltas, got {other:?}"),
         }
@@ -407,7 +407,7 @@ async fn a_client_cancel_still_drops_later_deltas() {
     stream.cancel();
     let mut deltas_after = 0;
     loop {
-        match bounded!(stream.next()) {
+        match next_event(&mut stream).await {
             Some(GenEvent::Delta(_)) => deltas_after += 1,
             Some(GenEvent::Done { .. }) => break,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
@@ -441,4 +441,17 @@ async fn the_sinks_finish_reason_is_the_requests() {
         "the engine ran the whole reply: it said stop (DONE 10 ... stop)"
     );
     engine.unload().await;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

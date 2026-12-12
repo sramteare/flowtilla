@@ -105,7 +105,7 @@ impl BasaltBackend {
         }
         let pid = match self.state() {
             RunState::Running { pid, .. } => pid,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
                 // The sleeping process is gone: its GPU state is gone with it,
                 // and the book is as fresh as a new process starts with.
                 guard.finish(SuspendState::Awake);

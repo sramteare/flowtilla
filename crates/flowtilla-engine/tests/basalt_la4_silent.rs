@@ -229,7 +229,7 @@ async fn a_silent_engine_is_killed_at_once_with_the_lost_step_note() {
     )
     .await;
     let mut stream = engine.generate("ab", 32).await;
-    match bounded!(stream.next()) {
+    match next_event(&mut stream).await {
         Some(GenEvent::Delta(delta)) => assert_eq!(delta.content, "A", "the stub's one T 65"),
         event => panic!("expected the one token, got {event:?}"),
     }
@@ -319,4 +319,17 @@ async fn evict_kills_a_parked_engine_with_a_bare_kill() {
         "the server asked for this end - it is not a silent death"
     );
     let _ = engine.dir;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

@@ -5,11 +5,12 @@
 
 use crate::basalt::metrics_agg::{prompt_tokens_seen, Tm9Cell};
 use crate::basalt::session::Now;
-use crate::basalt::session::{Core, SessionSpec};
-use crate::generate::{FinishReason, GenRequest, Producer, Prompt, Timings, Usage};
+use crate::basalt::session::{Core, Prompt as SessionPrompt, SessionSpec};
+use crate::generate::{Delta, FinishReason, GenRequest, Producer, Prompt, Timings, Usage};
+use crate::outcome::EngineError;
 
 use super::session_map::{cost_of, pass_spec_of};
-use super::session_task::TokenSink;
+use super::session_task::{PassStep, TokenSink};
 
 /// One live request: its core, and the request side (`RequestSide`) that can leave it before
 /// the core is done. A pass's END, not the core's `finished()`, is where the request's next
@@ -50,6 +51,10 @@ pub(super) struct RequestSide {
     /// The request itself, cloned when it started: the words of a pass are made from it
     /// ([`pass_spec_of`]), as the Python's loop keeps its `prompt`/`cap`/`sampling` across passes.
     pub(super) request: GenRequest,
+    /// The session's own prompt of the request (S round 1c): a text request's resolved
+    /// [`SessionPrompt::Text`] with its clip, handed to every [`pass_spec_of`] of the request's
+    /// passes; `None` for every other prompt, which keeps the reading of `request.input`.
+    pub(super) own: Option<SessionPrompt>,
     /// What the passes that ended have cost (their figures are the one `Done`'s).
     pub(super) passes: PassTally,
     /// The counters the request's end adds (TM9), with the generation of the process
@@ -73,6 +78,55 @@ pub(super) struct RequestSide {
     /// The pass waiting for this pass's END (`LE1b` r1b, `LE1b` r1c F1): set when the sink's
     /// `next_pass` said `Some`, taken when the request moves to the next pass's core.
     pub(super) next: Option<SessionSpec>,
+    /// C1a round 3b: the request PARKED at its pass end - the sink's [`PassStep::Wait`] answered
+    /// because the rendered prompt's ids are not in its cell yet. `Some` is the parked state and
+    /// carries the engine finish of the pass that parked, which [`TokenSink::resume_pass`]'s
+    /// [`PassStep::End`] ends the reply with; `None` is not parked. A parked request keeps its
+    /// place and its producer open - [`session_run_passes`](super::session_run_passes)'s
+    /// `end_pass_or_drop` neither ends nor drops it - until the background encode's
+    /// [`Event::Encoded`](super::session_run::Event::Encoded) resumes it, and a cancel or a
+    /// leaving while parked ends it as a cancelled one does.
+    ///
+    /// An `Option` and not a `bool` for two reasons: the resume's `End` arm needs the finish the
+    /// pass parked on, and a fourth `bool` field here is the `struct_excessive_bools` lint's
+    /// threshold - the same reason `sent` is a struct of its own.
+    pub(super) parked: Option<FinishReason>,
+    /// The request's two one-shot events (TG1b-2), grouped: a struct holding more than three
+    /// bools is the lint's own threshold, and neither flag may be an `#[allow]` away.
+    pub(super) sent: RequestOnce,
+    /// The count this request's `Counted` carried, kept when the count goes out (`act`'s Counted
+    /// arm): the prompt length a reported `reused` is capped by and a decoding slot row reports
+    /// (Python caps `reused` at the prompt's own count, `basalt @ 0db0a4faa serve/service.py`
+    /// 1644-1645). `None` while no count has gone out. Never reset at a pass boundary.
+    pub(super) counted_n: Option<u32>,
+    /// The last `ReadNote::Read`'s `ms` - a Read that carries no `ms` keeps the previous value.
+    /// Never reset at a pass boundary.
+    pub(super) read_ms: Option<f64>,
+    /// The `ReadNote::Cached { n }` of the request as the engine wrote it, UNCAPPED: Python's
+    /// `pp["cache"]` is the LAST resume of the current run (`_note_resume` overwrites it and
+    /// `_reset_read` empties it per run, `basalt @ 0db0a4faa serve/service.py` 2138-2140), so every
+    /// Cached figure taken while no token-carrying Delta has gone out REPLACES the last one, and the
+    /// first Delta that carries a token takes it for good. The cap (Python's `min(int(...),
+    /// len(ids))`, S2138-2140) is applied by [`prompt_len`] at that first Delta. Never reset at a
+    /// pass boundary.
+    pub(super) reused_raw: Option<u32>,
+    /// The last `ReadNote::Read`'s `read`: the prompt tokens read so far, the engine's own
+    /// progress figure (`serve/service.py` 1162-1163). Never reset at a pass boundary.
+    pub(super) prefill_done: Option<u32>,
+    /// The tokens the request's CURRENT pass has delivered: `act`'s Token arm raises it by one at
+    /// every token the pass delivers, whatever line carried it (a `BT` window's id, a solo run's
+    /// `T`), and the pass end sets it back to 0. These are the tokens a finished pass's `windows`
+    /// figure is summed with (`basalt @ 0db0a4faa serve/service.py` 2116-2121, 2543-2546:
+    /// `window_tokens += n - n_pass0`, every token the pass delivered), never the core's snapshot.
+    pub(super) pass_tokens: u32,
+    /// The FINISHED passes' windows and the tokens those passes delivered: `windows` is a finished
+    /// pass `DONE`/`BDONE`'s own figure and `window_tokens` what that pass delivered
+    /// ([`pass_tokens`](Self::pass_tokens)), and a pass whose DONE carries no `windows` figure
+    /// adds nothing to either (the gate of `serve/service.py` 2116-2121).
+    pub(super) win_done: (u32, u32),
+    /// The run in progress, snapshotted at every delivered token from the core's
+    /// [`Core::window_stats`]; back to `(0, 0)` at a pass end, as a new pass's core starts there.
+    pub(super) win_run: (u32, u32),
 }
 
 impl RequestSide {
@@ -87,17 +141,74 @@ impl RequestSide {
     /// a FINISHED core keeps the tallied figures whatever the producer's own flag says (a dying
     /// engine's machinery cancels too - `la4_fb5`'s late `BDONE` past the EOF). An unbuildable
     /// next spec is the request's error, ending it as any other spec error does.
+    ///
+    /// C1a round 3b: "the sink decides" is the sink's [`TokenSink::pass_step`] and not
+    /// `next_pass`, so a rendered prompt whose ids are not encoded yet PARKS this request
+    /// ([`parked`](Self::parked), [`PassStep::Wait`] of [`pass_end`](Self::pass_end)) instead of
+    /// ending its reply, and a failed encode fails it with the tokenizer's text.
     pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last, draining: bool) {
         let (engine_finish, usage, timings) = cost_of(last);
         // TM9: the request's last DONE - the reference's `engine.last` once this pass's line
         // arrived (`serve/service.py` 2286-2288 keeps it when the engine's `last` changed).
         self.last_done = Some(last.clone());
         self.passes.note(&usage, &timings, last.reused, last.prompt_ms);
-        // The producer's end is owed here and in `finish`: `finish_between_passes` ends it for
-        // the cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is
-        // waiting (`next` is `None`), leaving it open when one is.
-        if let Some(words) = self.sink.next_pass(engine_finish) {
-            match pass_spec_of(&self.request, &words) {
+        // The finished pass's window figures join the request's sums (TG1b-2) behind the ONE gate
+        // Python puts them behind (`basalt @ 0db0a4faa serve/service.py` 2116-2121 and
+        // 2543-2546, `if windows:`): ONLY when that pass's `DONE`/`BDONE` carries a truthy
+        // `windows` figure do the WINDOWS (its own figure, `serve/service.py` 1164-1167, never the
+        // core's running counter) and the TOKENS the pass DELIVERED (`pass_tokens`, its `n -
+        // n_pass0` - a solo run's tokens and a token outside any `BT` line delivered all the same,
+        // where the core's last snapshot would read 0) join the sums. A pass whose DONE carries no
+        // windows adds nothing to either. The run in progress is over with the pass: a new pass's
+        // core starts at `(0, 0)`.
+        let windows = last.windows.map_or(0, whole);
+        if windows > 0 {
+            self.win_done.0 = self.win_done.0.saturating_add(windows);
+            self.win_done.1 = self.win_done.1.saturating_add(self.pass_tokens);
+        }
+        self.pass_tokens = 0;
+        self.win_run = (0, 0);
+        self.pass_end(engine_finish, draining);
+    }
+
+    /// The pass end's own answer (C1a round 3b run 2a): the sink's [`TokenSink::pass_step`]
+    /// decides where `next_pass` could only continue or end, and the four answers are -
+    ///
+    /// - [`PassStep::Next`]: another GEN on the same sink and stream, its words built into
+    ///   [`next`](Self::next) as today; an unbuildable spec is the request's error, ending it as
+    ///   any other spec error does;
+    /// - [`PassStep::End`]: today's end - [`end_reply`](Self::end_reply);
+    /// - [`PassStep::Wait`]: the reply MAY continue but the rendered prompt's ids are not in the
+    ///   session's cell yet, so the request PARKS - [`parked`](Self::parked) is set, neither
+    ///   `finish` nor the producer's end is owed, and the loop carries on with the other cores;
+    /// - [`PassStep::Fail`]: the prompt's encode failed, and the reply fails with its text.
+    ///
+    /// The producer's end is owed here and in `finish`: `finish_between_passes` ends it for the
+    /// cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is waiting
+    /// (`next` is `None`) and the request is not parked, leaving it open when one is.
+    fn pass_end(&mut self, engine_finish: FinishReason, draining: bool) {
+        let step = self.sink.pass_step(engine_finish);
+        self.answer(step, engine_finish, draining);
+    }
+
+    /// A parked request's pass end answered by the encode (C1a round 3b run 2a): the session's
+    /// background encode filled the cell and sent the loop's `Event::Encoded`, so
+    /// [`TokenSink::resume_pass`] runs the parked pass step again with the engine the pass parked
+    /// on. The pass's figures were noted when it parked, so only the sink's answer is handled
+    /// here - through the very [`answer`](Self::answer) the pass end's own answer goes through,
+    /// and the caller reads [`parked`](Self::parked) and [`next`](Self::next) after it: a next
+    /// pass to start, a reply ended (and failed, when the encode failed) to close, or a request
+    /// parked once more.
+    pub(super) fn resumed(&mut self, draining: bool) {
+        let engine = self.parked.take().unwrap_or(FinishReason::Stop);
+        let step = self.sink.resume_pass();
+        self.answer(step, engine, draining);
+    }
+
+    /// The four answers of a pass step, the one way they are answered (C1a round 3b run 2a).
+    fn answer(&mut self, step: PassStep, engine: FinishReason, draining: bool) {
+        match step {
+            PassStep::Next(words) => match pass_spec_of(&self.request, &words, self.own.as_ref()) {
                 Err(error) => {
                     // TM9: the request's ending figures land before its error terminal -
                     // Python's `finally` adds them for this ending too (service.py 2282-2309).
@@ -105,8 +216,19 @@ impl RequestSide {
                     self.producer.error(error);
                 }
                 Ok(spec) => self.next = Some(spec),
-            }
-        } else if draining && (self.producer.cancelled() || self.producer.state().consumer_left()) {
+            },
+            PassStep::End => self.end_reply(engine, draining),
+            PassStep::Wait => self.parked = Some(engine),
+            PassStep::Fail(text) => self.fail_encode(text),
+        }
+    }
+
+    /// The reply ends here (C1a round 3b): the sink's `finish` with the engine's finish, the ONE
+    /// `Done` of the tallied figures - except a reply the client cancelled or hung up while the
+    /// core still drains (`draining`, the release's "wait", `LE1b` r1c3 P1214-P1215/P1240), which
+    /// ends as the cancelled one through [`finish_between_passes`](Self::finish_between_passes).
+    fn end_reply(&mut self, engine_finish: FinishReason, draining: bool) {
+        if draining && (self.producer.cancelled() || self.producer.state().consumer_left()) {
             // `LE1b` r1c3: the END of a request the client cancelled (or whose consumer left)
             // while its release was still waiting for the slot's `BDONE` (P1214-P1215 cut the
             // unbounded drain short to the "wait", P1240): the reply ends as the cancelled one,
@@ -126,6 +248,26 @@ impl RequestSide {
             self.producer
                 .done_stopped(finish, usage, self.passes.timings(), end.stop_sequence);
         }
+    }
+
+    /// The prompt's encode failed (C1a round 3b run 2a): the cell holds `Err` and the request
+    /// fails with the tokenizer's own text.
+    ///
+    /// `rust_differs`: Python lets the tokenizer's `KeyError`/`IndexError` from
+    /// `PromptText.ids()` (basalt @ 0db0a4faa serve/prompt.py 45-53) escape `do_POST` -
+    /// `handler.py` catches neither - so the server logs a traceback and the connection closes
+    /// with no answer at all. Flowtilla answers 500 `server_error` with the tokenizer's text,
+    /// which arrives as an error frame on an OPEN stream: the client is told what failed instead
+    /// of watching a dead connection.
+    fn fail_encode(&mut self, text: String) {
+        // TM9: the request's ending figures land before its error terminal - Python's `finally`
+        // adds them for this ending too (service.py 2282-2309).
+        self.note_ending(None);
+        self.producer.error(EngineError::Failed {
+            status: Some(500),
+            kind: "server_error".to_string(),
+            message: text,
+        });
     }
 
     /// A cancel or a leaving raised between two passes: no next pass starts (the Python's cancel
@@ -417,6 +559,71 @@ fn counted(mut usage: Usage, completion_tokens: Option<u32>) -> Usage {
     usage
 }
 
+/// The request's own prompt length in tokens from the ids the session holds (TG1b-2): the
+/// `Prompt::Tokens` count, the figure Python clamps a reported `reused` by as a LAST resort
+/// (`basalt @ 0db0a4faa serve/service.py` L2140 `min(int(run_last["reused"]), len(ids))`, `ids` being
+/// the REQUEST's prompt, L1895). `None` for a prompt the session holds no ids for - a text or
+/// message prompt the engine tokenizes itself, whose length is the count the engine reported
+/// ([`prompt_len`]).
+#[must_use]
+pub(super) fn ending_prompt_len(request: &GenRequest) -> Option<u32> {
+    match &request.input {
+        crate::generate::Prompt::Tokens(ids) => Some(u32::try_from(ids.len()).unwrap_or(u32::MAX)),
+        crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => None,
+    }
+}
+
+/// The prompt length the adapter's two figures read (TG1b-2): the count the request's `Counted`
+/// carried when there is one, else the request's own token length, else `None` - a prompt whose
+/// length nobody knows caps nothing and reports no prefill. Python caps a reported `reused` at the
+/// prompt's own count (`basalt @ 0db0a4faa serve/service.py` 1644-1645), and a text prompt's length
+/// IS the engine's count, never the `0` a session holding no ids would give.
+#[must_use]
+pub(super) fn prompt_len(req: &RequestSide) -> Option<u32> {
+    req.counted_n.or_else(|| ending_prompt_len(&req.request))
+}
+
+/// What happens exactly once per request, however many passes it runs (TG1b-2): the two events
+/// it owes and its first token. None is ever reset at a pass boundary: they move whole to the
+/// next pass's core. (Grouped apart from `RequestSide`, whose bools would pass clippy's
+/// `struct_excessive_bools` with them.)
+#[derive(Debug, Default)]
+pub(super) struct RequestOnce {
+    /// Whether this request's `Counted` went out (`act`'s Counted arm): ONCE per REQUEST, so a
+    /// second pass's `PT` never sends another - the producer's own refusal is not what holds it
+    /// (Python's `tokens_known(prompt)`, `basalt @ 0db0a4faa serve/service.py` 1630).
+    pub(super) counted_sent: bool,
+    /// Whether a Delta that carried a token went out: the FIRST non-empty Delta takes the
+    /// request's `prompt_ms` and `reused` (Python's `_note`, `serve/service.py` 1637-1645).
+    pub(super) first_sent: bool,
+    /// Whether this request got its first token, empty Delta or not: Python calls `_note` for
+    /// EVERY token (`basalt @ 0db0a4faa serve/service.py` 2022, 2234) and `_note` freezes
+    /// `first_token`, `prompt_ms` and `reused` at the first one (1637-1645), even while a
+    /// buffering shaper holds the text back. From here on the read figures stop moving; the
+    /// first token-carrying Delta still carries them.
+    pub(super) token_seen: bool,
+}
+
+/// An engine figure as the trait's count (TG1b-2): never negative, never over `u32::MAX`.
+#[must_use]
+pub(super) fn whole(raw: i64) -> u32 {
+    u32::try_from(raw.max(0)).unwrap_or(u32::MAX)
+}
+
+/// Whether a Delta carries a token (TG1b-2): text, reasoning or a tool-call fragment. `sink.push`
+/// hands an empty Delta back while the shaper still holds the text, and that one is not the
+/// request's first.
+#[must_use]
+pub(super) fn carries_a_token(delta: &Delta) -> bool {
+    !delta.content.is_empty() || !delta.reasoning.is_empty() || !delta.tool_calls.is_empty()
+}
+
+/// Python's `round(ms, 1)` of a prompt read (`basalt @ 0db0a4faa serve/service.py` 1637-1643).
+#[must_use]
+pub(super) fn round_ms(ms: f64) -> f64 {
+    (ms * 10.0).round() / 10.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Bound, PassTally, RequestSide};
@@ -601,6 +808,7 @@ mod tests {
             stalled: false,
             sink_stop: false,
             request: GenRequest::text(String::new(), 5),
+            own: None,
             passes: PassTally::default(),
             tm9: new_cell(),
             generation: 0,
@@ -608,6 +816,15 @@ mod tests {
             last_done: None,
             ending: false,
             next: None,
+            parked: None,
+            sent: super::RequestOnce::default(),
+            counted_n: None,
+            read_ms: None,
+            reused_raw: None,
+            prefill_done: None,
+            pass_tokens: 0,
+            win_done: (0, 0),
+            win_run: (0, 0),
         };
         drop(req);
     }

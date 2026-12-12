@@ -88,9 +88,32 @@ pub enum RenderTemplate {
     Jinja(ChatTemplate),
 }
 
+/// The pieces of Python's `PromptText` (basalt @ 0db0a4faa, serve/prompt.py
+/// 33-53) WITHOUT its ids: what [`render_text`] gives the text path, which sends
+/// the prompt for the engine to count - `PromptText` tokenizes only when `ids()`
+/// is called (serve/prompt.py 45-53) and `_prepare_text` never calls it
+/// (serve/service.py 1515-1524).
+#[derive(Debug)]
+pub struct RenderedText {
+    /// `PromptText.body` (S36): the rendered prompt, the tail apart.
+    pub body: String,
+    /// `PromptText.plain` (S38): the spans of `body` where special-token text
+    /// stays plain text, UTF-8 byte offsets as `render_spans` returns them.
+    pub plain: Vec<(usize, usize)>,
+    /// `PromptText.cuts` (S39): the offsets of `body` where tokenizing starts
+    /// afresh (the encoder's segment ends), UTF-8 byte offsets.
+    pub cuts: Vec<usize>,
+    /// `PromptText.tail` (S37): the forced opening of a call with thinking
+    /// off, encoded on its own like the engine does.
+    pub tail: String,
+    /// `PromptText.clip` (S40): `max_new` is a cap - cut to the room the
+    /// context leaves.
+    pub clip: bool,
+}
+
 /// Python's `PromptText` (basalt @ 0db0a4faa, serve/prompt.py 33-53),
-/// engine-internal: the rendered prompt's pieces and the ids the engine's text
-/// path tokenizes.
+/// engine-internal: the rendered prompt's pieces and the ids [`render`] encodes
+/// from them.
 #[derive(Debug)]
 pub struct EncodedPrompt {
     /// `PromptText.body` (S36): the rendered prompt, the tail apart.
@@ -115,8 +138,9 @@ pub struct EncodedPrompt {
 }
 
 /// One request's render: [`EncodedPrompt`] and the answer cap `prepare`
-/// settles (serve/service.py 1499-1504). A request that is not
-/// [`Prompt::Messages`] is refused - the caller only renders messages.
+/// settles (serve/service.py 1499-1504) - [`render_text`]'s pieces, with the ids
+/// [`render`] encodes from them. A request that is not [`Prompt::Messages`] is
+/// refused - the caller only renders messages.
 ///
 /// # Errors
 ///
@@ -124,6 +148,74 @@ pub struct EncodedPrompt {
 /// `forced_call` refuses and a template that raises its request error; 500 for
 /// a template failure and a tokenizer refusal.
 pub fn render(model: &RenderModel, req: &GenRequest, max_context: u32) -> Result<(EncodedPrompt, u32), EngineError> {
+    let (text, max_new) = render_text(model, req, max_context)?;
+    // prompt.py 45-53: the one encode, through [`encode_rendered`] - the session's background
+    // encode of a rendered prompt (C1a round 3b) runs the same body, so the two cannot drift.
+    let ids = encode_rendered(model, &text)?;
+    Ok((
+        EncodedPrompt {
+            body: text.body,
+            plain: text.plain,
+            cuts: text.cuts,
+            tail: text.tail,
+            clip: text.clip,
+            ids: Arc::from(ids),
+        },
+        max_new,
+    ))
+}
+
+/// The ids [`PromptText.ids()`] encodes (basalt @ 0db0a4faa, serve/prompt.py 45-53): the body
+/// encoded with its plain spans and cuts, then the tail encoded ON ITS OWN when it is not empty -
+/// never the two texts joined. [`render`] runs this body for the ids it hands back, and the
+/// session's background encode of a rendered prompt runs it for the ids its sink waits on
+/// (C1a round 3b, `session_run_steps.rs`), so the two can never drift.
+///
+/// # Errors
+///
+/// [`EngineError::Failed`] with 500 `server_error` for a tokenizer that refuses the text - the
+/// encoder's own error text, as [`render`] answers it.
+pub fn encode_rendered(model: &RenderModel, text: &RenderedText) -> Result<Vec<u32>, EngineError> {
+    let RenderedText {
+        body,
+        plain,
+        cuts,
+        tail,
+        ..
+    } = text;
+    let mut ids = model
+        .tok
+        .encode(body, true, plain, cuts)
+        .map_err(|e| engine_error(e.to_string()))?;
+    if !tail.is_empty() {
+        ids.extend(
+            model
+                .tok
+                .encode(tail, true, &[], &[])
+                .map_err(|e| engine_error(e.to_string()))?,
+        );
+    }
+    Ok(ids)
+}
+
+/// One request's render WITHOUT the encoding: [`RenderedText`] and the answer
+/// cap `prepare` settles (serve/service.py 1499-1504) - the pieces Python's
+/// `PromptText` holds before `ids()` is called (serve/prompt.py 45-53). This is
+/// the text path's render: `Service._prepare_text` never asks for ids
+/// (serve/service.py 1515-1524), so the engine counts the prompt and a huge one
+/// does not stall the session loop. A request that is not [`Prompt::Messages`]
+/// is refused - the caller only renders messages.
+///
+/// # Errors
+///
+/// [`EngineError::Failed`] with 400 for a non-message prompt, a `tool_choice`
+/// `forced_call` refuses and a template that raises its request error; 500 for
+/// a template failure.
+pub fn render_text(
+    model: &RenderModel,
+    req: &GenRequest,
+    max_context: u32,
+) -> Result<(RenderedText, u32), EngineError> {
     // A Jinja template reads a message's content as text, so several text parts
     // go as the one joined string `TextParts` is (serve/frontend.py 75-102);
     // the Qwen4 encoder consumes the per-part list instead (serve/models/qwen4.py
@@ -218,35 +310,25 @@ pub fn render(model: &RenderModel, req: &GenRequest, max_context: u32) -> Result
     // config's fit_max_tokens.
     let unset = req.max_new == 0;
     let max_new = if unset {
+        // Python keeps the negative `max_new` a context under `CTX_SLACK` leaves
+        // (serve/service.py 1499-1500: `max_new = max_context - 8`, no floor);
+        // this clamps to 0 instead. The outcome is the same, because the clip is
+        // on (unset) and the settle refuses with `room_error` when the room
+        // `ctx - CTX_SLACK - n` is under 1 (serve/prompt.py 100-111), before any
+        // cap is used.
         u32::try_from(i64::from(max_context) - CTX_SLACK).unwrap_or(0)
     } else {
         req.max_new
     };
     let clip = unset || model.fit_max_tokens;
 
-    // prompt.py 45-53: the body with its plain spans and cuts, then the tail on
-    // its own - never the two texts joined.
-    let mut ids = model
-        .tok
-        .encode(&body, true, &plain, &cuts)
-        .map_err(|e| engine_error(e.to_string()))?;
-    if !tail.is_empty() {
-        ids.extend(
-            model
-                .tok
-                .encode(&tail, true, &[], &[])
-                .map_err(|e| engine_error(e.to_string()))?,
-        );
-    }
-
     Ok((
-        EncodedPrompt {
+        RenderedText {
             body,
             plain,
             cuts,
             tail,
             clip,
-            ids: Arc::from(ids),
         },
         max_new,
     ))

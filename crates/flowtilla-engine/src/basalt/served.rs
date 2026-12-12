@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable,
-    SpawnReport,
+    Backend, EngineView, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow,
+    SlotTable, SpawnReport,
 };
 use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
@@ -29,6 +29,7 @@ use super::backend::life::BasaltBackend;
 use super::backend::lines::{Lines, LinesInbox};
 use super::backend::session_task::SinkMaker;
 use super::backend::state::RunState;
+use super::render::RenderModel;
 
 /// A [`BasaltBackend`] that attaches its session task on every successful start.
 ///
@@ -48,6 +49,10 @@ pub struct ServedBasalt {
     replica: u64,
     /// The sink maker handed to every attached session (integrator decision 4: one sink per request).
     sinks: SinkMaker,
+    /// The model's chat render (Python `Service.prepare`'s TEXT path, basalt @ 0db0a4faa
+    /// serve/service.py 1487-1504): a `Prompt::Messages` request is rendered in the session before
+    /// it goes out. `None` keeps a message list refused (`session_map.rs`).
+    render: Option<Arc<RenderModel>>,
     /// How many session tasks this wrapper attached: one per started process, never one per wake.
     attached: AtomicU64,
 }
@@ -63,8 +68,16 @@ impl ServedBasalt {
             keeper: InboxKeeper::new(inbox),
             replica,
             sinks,
+            render: None,
             attached: AtomicU64::new(0),
         }
+    }
+
+    /// The same served backend with the model's chat render (see the field).
+    #[must_use]
+    pub fn with_render(mut self, render: Arc<RenderModel>) -> Self {
+        self.render = Some(render);
+        self
     }
 
     /// The wrapped backend (tests and the wiring read its state through it).
@@ -126,7 +139,13 @@ impl ServedBasalt {
         };
         if self
             .backend
-            .spawn_session(lines, &ready, self.replica, Arc::clone(&self.sinks))
+            .spawn_session_rendered(
+                lines,
+                &ready,
+                self.replica,
+                Arc::clone(&self.sinks),
+                self.render.clone(),
+            )
             .is_some()
         {
             self.attached.fetch_add(1, Ordering::SeqCst);
@@ -161,9 +180,16 @@ impl ServedBasalt {
 }
 
 /// Whether `state` is the running process of `generation` - the one engine a failed attach of
-/// that generation may stop.
+/// that generation may stop. `Forked` counts too (LA4-FA2b), defensively: a failed attach runs
+/// only after `start` answered, and `start` promotes its `Forked` to `Running` before it
+/// answers, so no attach sees `Forked` today; if one ever did, the process it names is this
+/// generation's and is stopped like any other.
 fn runs_generation(state: &RunState, generation: Generation) -> bool {
-    matches!(state, RunState::Running { generation: running, .. } if *running == generation)
+    matches!(
+        state,
+        RunState::Running { generation: running, .. } | RunState::Forked { generation: running, .. }
+            if *running == generation
+    )
 }
 
 impl Backend for ServedBasalt {
@@ -243,6 +269,12 @@ impl Backend for ServedBasalt {
     /// that implementation visible: a default body in [`ServedBasalt`] would hide it.
     fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
         self.backend.engine_info()
+    }
+
+    /// Delegates to [`BasaltBackend`]'s `engine_view` (TM10b-1, G1), for the same reason
+    /// as `engine_info`: a default body here would hide the backend's own figures.
+    fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
+        self.backend.engine_view()
     }
 
     /// Delegates to the backend's `tokenize` (the trait's `Unsupported` default today).

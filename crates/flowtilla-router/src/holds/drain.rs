@@ -113,12 +113,17 @@ fn stands_on_cards(cards: Option<&BTreeSet<Card>>, held: &BTreeSet<Card>) -> boo
     }
 }
 
-/// Whether `model` stands on any of `held` (rule S6 `_holds`: unknown cards stand
-/// on no card, so they clash with nothing here).
+/// Whether `model` stands on any of `held` - the drain's `_conflict` (`serve/router.py`
+/// L1520-1521), which is `_clash` (L553-555, L100-102) over the hold's cards and the
+/// model's: they intersect, or either is unknown. Unknown cards therefore clash with
+/// every hold, and such a resident is an old the drain ends. `_holds` is a different
+/// rule (L1330-1333: unknown = on no card) and is not this: Python reads it only for
+/// `_cannot_end` and the parked copies' `_holds_own` ([`holds_own`]), never for a
+/// swap's olds.
 fn stands_on(core: &Core, model: ModelId, held: &BTreeSet<Card>) -> bool {
     match cards_of(core, model) {
         Some(cards) => !cards.is_disjoint(held),
-        None => false,
+        None => true,
     }
 }
 

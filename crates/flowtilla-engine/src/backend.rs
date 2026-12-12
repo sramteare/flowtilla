@@ -334,6 +334,12 @@ pub enum Health {
 /// conversation-cache resume of `docs/design.md` §5.3's `RESUME`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotRow {
+    /// The engine's owner tag of the request in this slot (`GenRequest::tag`),
+    /// `None` when the slot is idle or its owner is unknown (TG1b-2; Python's
+    /// `owners`, basalt @ 0db0a4faa `serve/service.py` 1104).
+    pub owner: Option<u64>,
+    /// What the engine knows live of the slot's request (TG1b-2).
+    pub live: SlotLive,
     /// The slot's number.
     pub id: u32,
     /// Whether a request runs in it.
@@ -342,6 +348,23 @@ pub struct SlotRow {
     pub n_ctx: u32,
     /// The tokens of its context already read.
     pub n_past: u32,
+}
+
+/// What an engine knows live of a busy slot's request (TG1b-2): only what
+/// Python takes from the engine's own view - the prompt read so far while the
+/// request reads (`progress`, basalt @ 0db0a4faa `serve/service.py` 1162-1163)
+/// and the draft windows (`window_stats`, 1164-1167). The request's own figures
+/// are the route's. All `None`/0 for an idle slot and for an engine that keeps
+/// none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SlotLive {
+    /// Prompt tokens read so far, while the request still reads its prompt.
+    pub prefill_done: Option<u32>,
+    /// Draft windows run for the request so far (finished passes plus the run
+    /// in progress).
+    pub windows: u32,
+    /// The tokens those windows delivered.
+    pub window_tokens: u32,
 }
 
 /// The engine's slot table and its queue depth, read together (TG1b-1): one
@@ -356,6 +379,29 @@ pub struct SlotTable {
     pub rows: Vec<SlotRow>,
     /// The requests waiting in the engine for a slot, when it reports them.
     pub queue_depth: Option<u32>,
+}
+
+/// What an engine shows of itself beyond its counters: the figures Python's
+/// `/metrics` engine and live blocks and `prom_snapshot` read off the engine
+/// object (basalt @ 0db0a4faa serve/service.py 1222-1235, 1240, 1257-1262).
+/// Frozen-interface change approved by the integrator (TM10b-1, G1 + G8).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngineView {
+    /// The last `INFO` words, verbatim: [`Backend::engine_info`] (TM9).
+    pub info: serde_json::Map<String, serde_json::Value>,
+    /// The conversation-cache figures (Python's `engine.conversation`), in the
+    /// order the keys first appeared; empty where the engine reports none.
+    pub conversation: serde_json::Map<String, serde_json::Value>,
+    /// The restore totals (Python's `engine.conversation_totals`, read by
+    /// `prom_snapshot`); `None` until the engine reports them.
+    pub conversation_totals: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The console's Prometheus totals (Python's `console.prom_totals()`);
+    /// `None` for an engine with no console port (a plan non-goal family).
+    pub console_prom_totals: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The last prompt-read rate the engine reported (Python's
+    /// `engine.prefill_tok_s_mean`, the read line's fifth field); `None` until
+    /// one came, and again at every spawn.
+    pub prefill_tok_s_mean: Option<f64>,
 }
 
 /// What one engine's counters say.
@@ -600,6 +646,20 @@ pub trait Backend: Send + Sync + 'static {
     /// adapter keeps this default.
     fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
         std::future::ready(Err(EngineError::Unsupported("engine_info")))
+    }
+
+    /// The engine's [`EngineView`]. The default is [`Self::engine_info`] with
+    /// every other figure empty, and an `Unsupported` INFO read answers
+    /// `Unsupported`; an adapter that keeps more figures overrides it, and an
+    /// adapter that wraps another forwards it.
+    fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
+        let info = self.engine_info();
+        async move {
+            Ok(EngineView {
+                info: info.await?,
+                ..EngineView::default()
+            })
+        }
     }
 
     /// The text as token ids, for an engine that tokenizes on its own.

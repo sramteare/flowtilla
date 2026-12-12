@@ -60,6 +60,15 @@
 //!
 //! Signals go through [`signal`](crate::process::signal), rustix's safe
 //! wrappers: the crate forbids unsafe code.
+//!
+//! Two windows this ladder and the registry kill leave open, the engine-tree
+//! reaper ([`crate::process::reaper`]) closes: a tree member that left the
+//! group after the last tree read - a worker double-forked and reparented to
+//! the server - and a kill that lands after the leader was reaped and so is in
+//! no snapshot. Plan §6 P1's "the engine's forked workers die with the engine"
+//! is a spec for those two windows, not a port: the Python stops only the
+//! direct child (`serve/engine/process.py` L2192-2216), so the sweep that ends
+//! them has no counterpart there.
 
 use std::io;
 use std::process::ExitStatus;

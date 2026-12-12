@@ -18,6 +18,7 @@
 use super::super::wire::{Command, EngineErr, EngineLine as L, Ids, Last, Logprobs};
 use super::allow::Allowance;
 use super::tally::Tally;
+use super::text_prompt;
 use super::{
     last_of_done, raw_err_text, Core, End, EngineFacts, Input as I, Now, Output, Prompt, ReadNote, SessionError,
     SessionSpec, SlotBoard,
@@ -243,6 +244,10 @@ impl SoloCore {
             }
             SoloLine::Pt(n) if self.kind == Kind::Text => {
                 self.allow.on_pt(n); // the engine counted the text (P2084-2089)
+                                     // The count goes out BEFORE the heartbeat of P2090: a `Delta` already sent closes
+                                     // the producer's count for good (`GenState::count_can_send`), and the heartbeat
+                                     // sends one (TG1b-2). The PT's own `max_new` does not ride it.
+                out.push(Output::Counted { n });
                 out.push(Output::Heartbeat); // P2090: the heartbeat here skips the cancel check
             }
             SoloLine::Pp(read, total, ms, tok_s) => {
@@ -273,7 +278,7 @@ impl SoloCore {
             SoloLine::Done(last) => self.finish_done(last, out), // P2129-2131
             SoloLine::Err(err) => self.finish_err(err, out),     // P2132
             // a PT without a text prompt, and every line the loop has no branch for (P2117).
-            SoloLine::Pt(_) | SoloLine::Silence => {}
+            SoloLine::Pt(..) | SoloLine::Silence => {}
         }
     }
 
@@ -296,7 +301,7 @@ impl SoloCore {
                 SoloLine::Err(_) => self.finish_done(self.tally.last.clone(), out),
                 SoloLine::Lp(_)
                 | SoloLine::Token(_)
-                | SoloLine::Pt(_)
+                | SoloLine::Pt(..)
                 | SoloLine::Pp(..)
                 | SoloLine::Pl(..)
                 | SoloLine::Resume(_)
@@ -332,18 +337,21 @@ impl SoloCore {
 
     fn finish_err(&mut self, err: EngineErr, out: &mut Vec<Output>) {
         // `request_err` (P203-209): a REQUEST_ERRS message is the request's fault, anything else the
-        // engine's.
+        // engine's - the classification stays `err.request`, computed from the stripped message.
+        // A GENT's coded context ERR is shown in the server's words instead
+        // (`PromptText.explain`, prompt.py:118-128, raised at P2136 with `text.explain(err)`);
+        // every other error - and every error of an ids prompt - keeps the engine's message.
         let raw = raw_err_text(&err);
+        let mut message = err.message;
+        if self.kind == Kind::Text {
+            if let Some((shown, _)) = text_prompt::explain(&raw) {
+                message = shown;
+            }
+        }
         let end = if err.request {
-            SessionError::Request {
-                message: err.message,
-                raw,
-            }
+            SessionError::Request { message, raw }
         } else {
-            SessionError::Engine {
-                message: err.message,
-                raw,
-            }
+            SessionError::Engine { message, raw }
         };
         self.state = SoloState::Ended;
         out.push(Output::End(End::Error(end)));

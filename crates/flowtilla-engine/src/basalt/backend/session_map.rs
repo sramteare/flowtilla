@@ -66,8 +66,12 @@ pub(super) fn facts_of(ready: &Ready, can_stop: bool, silence_s: f64) -> EngineF
 /// The [`SessionSpec`] of one request: ids as they came, a text prompt as the engine holds it, and
 /// the sampling words of `from_gen` over an empty default set - the model file's own defaults are
 /// the wiring's to hand in (the brief's "an empty default is fine here").
-pub(super) fn spec_of(req: &GenRequest) -> Result<SessionSpec, EngineError> {
-    pass_spec_of(req, &PassWords::of_request(req))
+///
+/// `own` is the session's own prompt for a text request (S round 1c, `Task::start`): the
+/// `TextPrompt` the request's cap and clip were resolved into. When it is `Some`, the spec's
+/// prompt is it; `None` keeps today's reading of `req.input`.
+pub(super) fn spec_of(req: &GenRequest, own: Option<&SessionPrompt>) -> Result<SessionSpec, EngineError> {
+    pass_spec_of(req, &PassWords::of_request(req), own)
 }
 
 /// The [`SessionSpec`] of ONE pass of a request (`LE1b` r1a, the shape of Python's per-pass
@@ -78,21 +82,33 @@ pub(super) fn spec_of(req: &GenRequest) -> Result<SessionSpec, EngineError> {
 /// grammar, sampling.rs 241-246) and each ban id REPLACING the request's own bias value with
 /// -100.0 (Python's `bias[tid] = -100.0` over the request's dict copy, S2246-2248). The session
 /// and its pin stay the request's own (the same session key gives the engine's prompt cache).
-pub(super) fn pass_spec_of(req: &GenRequest, pass: &PassWords) -> Result<SessionSpec, EngineError> {
+///
+/// `own` is the session's own prompt for a text request (S round 1c): when `pass.prompt` is
+/// `None` and `own` is `Some(p)`, the spec's prompt is `p.clone()` - the resolved text prompt
+/// with its clip; a continuation's ids still replace it, and `None` keeps today's reading of
+/// `req.input`.
+pub(super) fn pass_spec_of(
+    req: &GenRequest,
+    pass: &PassWords,
+    own: Option<&SessionPrompt>,
+) -> Result<SessionSpec, EngineError> {
     let prompt = match &pass.prompt {
         Some(ids) => SessionPrompt::Ids(ids.iter().map(|&id| i64::from(id)).collect()),
-        None => match &req.input {
-            Prompt::Tokens(ids) => SessionPrompt::Ids(ids.iter().map(|&id| i64::from(id)).collect()),
-            Prompt::Text(text) => SessionPrompt::Text(TextPrompt {
-                // The `settle` clamp of `max_new` and the `plain`/`cut` spans are the glue's tokenizer
-                // business (`batch.rs` module doc); the batched engine holds the text as it is.
-                body: text.clone().into_bytes(),
-                plain: Vec::new(),
-                cuts: Vec::new(),
-                clip: false,
-            }),
-            // The template is the adapter's, not the engine's (`docs/design.md` §5.1, plan §5).
-            Prompt::Messages(_) => return Err(EngineError::Unsupported("generate from a message list")),
+        None => match own {
+            Some(own) => own.clone(),
+            None => match &req.input {
+                Prompt::Tokens(ids) => SessionPrompt::Ids(ids.iter().map(|&id| i64::from(id)).collect()),
+                Prompt::Text(text) => SessionPrompt::Text(TextPrompt {
+                    // The `settle` clamp of `max_new` and the `plain`/`cut` spans are the glue's tokenizer
+                    // business (`batch.rs` module doc); the batched engine holds the text as it is.
+                    body: text.clone().into_bytes(),
+                    plain: Vec::new(),
+                    cuts: Vec::new(),
+                    clip: false,
+                }),
+                // The template is the adapter's, not the engine's (`docs/design.md` §5.1, plan §5).
+                Prompt::Messages(_) => return Err(EngineError::Unsupported("generate from a message list")),
+            },
         },
     };
     let mut wire = from_gen(req, &[]);

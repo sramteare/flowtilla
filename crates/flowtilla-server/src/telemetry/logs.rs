@@ -45,6 +45,12 @@ pub const LOG_MAX_LINES: i64 = 500;
 /// `threading.BoundedSemaphore(8)` (`serve/util/logbuf.py` 26).
 pub const MAX_LOG_STREAMS: usize = 8;
 
+/// How often the engine-log tail looks at its file
+/// (`tail_file`'s `poll_s`, basalt @ 0db0a4faa `serve/util/logbuf.py` 141:
+/// `poll_s: float = 0.25`). The server's own tail thread is started with no
+/// `poll_s` (`serve/server.py` 482-485), so it runs on this default.
+pub const ENGINE_TAIL_POLL: Duration = Duration::from_millis(250);
+
 /// The bound of the ring's command channel. `add` and the two reads queue
 /// onto a bounded `mpsc` channel served by the ring task, so a log burst
 /// that outruns the task drops instead of growing without bound; `add`
@@ -250,6 +256,26 @@ impl LogRing {
         }
     }
 
+    /// [`LogRing::add`] for a caller that runs on tokio's blocking pool
+    /// (the tail): a command that does not fit the bounded channel WAITS
+    /// for room instead of being dropped, so a large append loses nothing -
+    /// the Python's `add` appends under its lock and keeps every line
+    /// (logbuf.py 30-42). The dropping `try_send` of [`LogRing::add`]
+    /// exists only because the tracing layer calls it from wherever its
+    /// event was recorded and may not block there; a blocking-pool caller
+    /// has no such constraint. Panics on a runtime worker thread (tokio's
+    /// `blocking_send` rule): call it only from a blocking context, as the
+    /// tail's `spawn_blocking` passes do. A gone ring task answers as
+    /// `add`'s `Closed` arm: nothing left to queue.
+    pub fn add_blocking(&self, src: &str, text: &str, now: f64) {
+        let cmd = RingCmd::Add {
+            source: src.to_string(),
+            text: text.to_string(),
+            now: py_round3(now),
+        };
+        let _ = self.cmd.blocking_send(cmd);
+    }
+
     /// The `add` commands dropped because the command channel was full
     /// ([`CMD_CHANNEL_CAPACITY`]) - the backpressure of the async ring, with
     /// no Python counterpart. Distinct from `Snapshot::dropped`, which
@@ -257,6 +283,25 @@ impl LogRing {
     #[must_use]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Test hook, not API: the commands waiting in the ring task's channel, sent but not yet taken (the channel's capacity less its free permits).
+    /// For tests that must order a send before an event.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn queued_commands(&self) -> usize {
+        self.cmd.max_capacity() - self.cmd.capacity()
+    }
+
+    /// The ring as a [`LineSink`]: every line the sink is handed is added from
+    /// its own source with this instant's stamp - the Python's `add` reads
+    /// `time.time()` itself (`serve/util/logbuf.py` 32), so no caller stamps a
+    /// line. This is the `"srv"` tee of `serve/server.py` 609-611: the
+    /// server's own output reaches the ring as well as the console.
+    #[must_use]
+    pub fn sink(self: &Arc<Self>) -> LineSink {
+        let ring = Arc::clone(self);
+        Arc::new(move |line: LogLine| ring.add(line.src, &line.text, unix_now()))
     }
 
     /// The queued work of [`LogRing::add`], run by the ring task.
@@ -743,6 +788,27 @@ pub struct LogLine {
 /// fit.
 pub type LineSink = Arc<dyn Fn(LogLine) + Send + Sync>;
 
+/// The "srv" tee's OWN filter: ONE directive - `INFO` for the target
+/// `flowtilla`, `OFF` for everything else (`Targets`' default). `Targets`
+/// matches a target by PREFIX (`meta.target().starts_with(target)`,
+/// tracing-subscriber 0.3.23 `src/filter/directive.rs`), so this one directive
+/// covers `"flowtilla"` and every `"flowtilla_*"` crate, including crates added
+/// later; the known edge is any target that merely starts with `flowtilla`
+/// (say `flowtillaish`), harmless since no dependency is named so. Python's
+/// tee copies only the process's OWN prints into the ring - `serve/server.py`
+/// 609-611 wraps `sys.stdout`/`sys.stderr` in `TeeStream`, and `TeeStream`
+/// (basalt @ 0db0a4faa `serve/util/logbuf.py` 66-81) adds each complete line
+/// the process prints to the buffer as `"srv"` - so a dependency's warning (a
+/// failing OTLP export, a hyper error) is not flowtilla's own print and must
+/// not reach `/api/logs`. Filtering the tee also keeps the registry's max
+/// level at the console's `info` instead of raising it to `TRACE`, so hyper's,
+/// h2's, tokio's and reqwest's `trace!`/`debug!` never become live.
+#[must_use]
+pub fn srv_targets() -> tracing_subscriber::filter::Targets {
+    use tracing_subscriber::filter::{LevelFilter, Targets};
+    Targets::new().with_target("flowtilla", LevelFilter::INFO)
+}
+
 /// A `tracing` layer that only SENDS: each event's `message` text becomes
 /// one [`LogLine`] for the sink, which the wiring turns into
 /// `ring.add("srv", ...)`. WARN and ERROR events carry the marker Python's
@@ -770,19 +836,33 @@ impl TracingLogLayer {
 
 impl<S: Subscriber> Layer<S> for TracingLogLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        // Read the level FIRST and drop DEBUG/TRACE before `event.record`
+        // formats the fields: the layer's hot path runs on every request and
+        // every SSE chunk, and must not pay to `format!("{value:?}")` lines it
+        // is about to drop. Python's ring holds stream output - `TeeStream`,
+        // `tail_file`, `stderr_sink` (logbuf.py 69-81, 141-172; server.py 488)
+        // - and the server writes no DEBUG/TRACE lines to it, so the layer
+        // drops those events rather than invent lines Python never had.
+        let level = *event.metadata().level();
+        if matches!(level, tracing::Level::DEBUG | tracing::Level::TRACE) {
+            return;
+        }
+        // The server's own events only: Python's ring receives `[server] `
+        // lines through the server's stdout/stderr tee alone
+        // (`basalt @ 0db0a4faa serve/server.py 610-611`), never a
+        // dependency's log, so a hyper/tower/... event must not enter it.
+        if !event.metadata().target().starts_with("flowtilla") {
+            return;
+        }
         let mut visitor = MessageVisitor::default();
         event.record(&mut visitor);
         let Some(message) = visitor.message else {
             return;
         };
-        let text = match *event.metadata().level() {
+        let text = match level {
             tracing::Level::WARN => format!("[server] warning: {message}"),
             tracing::Level::ERROR => format!("[server] error: {message}"),
             tracing::Level::INFO => format!("[server] {message}"),
-            // Python's ring holds stream output - `TeeStream`, `tail_file`,
-            // `stderr_sink` (logbuf.py 69-81, 141-172; server.py 488) - and
-            // the server writes no DEBUG/TRACE lines to it, so the layer
-            // drops those events rather than invent lines Python never had.
             tracing::Level::DEBUG | tracing::Level::TRACE => return,
         };
         (self.sink)(LogLine { src: "srv", text });
@@ -823,18 +903,97 @@ fn unix_now() -> f64 {
 /// [`LogRing::add`] runs every `now` through it, so a tail line and a tracing
 /// line carry the same rounded stamp the Python's `add` gives its lines.
 ///
-/// `rust_differs`: Python's `round(x, 3)` rounds the exact decimal value of
-/// `x` half-even; `(t * 1000).round() / 1000` rounds half away from zero,
-/// and the product is not exact, so the two differ on an exact tie at the
-/// fourth decimal: `round(0.0625, 3)` is Python's `0.062`, while this gives
-/// `0.063` (`0.0625 * 1000` is exactly `62.5`, which `.round()` sends away
-/// from zero; pinned by
-/// `logs_tm6_the_stamp_rounding_differs_from_python_on_an_exact_tie`). The
-/// shared Python-float module (`flowtilla_models::pyfmt`) has no rounding
-/// function to reuse, and a clock reading (`time.time()`) does not land on
-/// such a tie in practice, so the ring's stamps carry this rounding.
+/// Python's `round(x, 3)` rounds the EXACT decimal value of `x` half-even.
+/// Rust's fixed-precision formatting does the same (it rounds the value's
+/// exact decimal expansion), so formatting `t` to three places and parsing
+/// the result back is `CPython`'s rounding, ties included:
+/// `round(0.0625, 3)` is `0.062` and so is this. `parse` of Rust's own
+/// formatted float cannot fail; `unwrap_or(t)` only keeps the function
+/// total. Pinned by `logs_tm6_the_stamp_rounding_matches_python_round`.
 fn py_round3(t: f64) -> f64 {
-    (t * 1000.0).round() / 1000.0
+    format!("{t:.3}").parse::<f64>().unwrap_or(t)
+}
+
+/// The two targets of an engine load bar
+/// (`LoadBars.WEIGHTS` and `LoadBars.TABLE`, basalt @ 0db0a4faa
+/// `serve/engine/progress.py` 74-75): `weights` is every model byte placed -
+/// the one bar - and `ngram` the n-gram table locked into RAM, which has its
+/// own row outside the total.
+const LOAD_TARGETS: [&str; 2] = ["weights", "ngram"];
+
+/// `load_progress` (basalt @ 0db0a4faa `serve/engine/progress.py` 427-435):
+/// `(target, done, total)` from an engine `basalt load: <target> <done>
+/// <total>` line whose target is one of [`LOAD_TARGETS`], `None` for anything
+/// else. The Python's `line.split()` with no argument splits on any run of
+/// whitespace and keeps no empty field ([`py_split`]), and its `int()` of the
+/// two figures takes a sign and underscores between digits ([`py_int_word`]).
+///
+/// The server's engine tail drops exactly the lines this answers `Some` for
+/// (`serve/server.py` 484: `skip=lambda line: load_progress(line) is not
+/// None`), so a load bar never reaches the ring while the engine's other lines
+/// do - including a bar whose figures are not integers, which the Python's
+/// `int()` raises on and this answers `None` for.
+#[must_use]
+pub fn load_progress(line: &str) -> Option<(String, i64, i64)> {
+    let parts = py_split(line);
+    if parts.len() != 5 || parts[0] != "basalt" || parts[1] != "load:" || !LOAD_TARGETS.contains(&parts[2]) {
+        return None;
+    }
+    let done = py_int_word(parts[3])?;
+    let total = py_int_word(parts[4])?;
+    Some((parts[2].to_owned(), done, total))
+}
+
+/// `str.split()` with no argument: the fields between runs of Python's
+/// whitespace - [`py_isspace`]'s set, which is wider than
+/// [`str::split_whitespace`]'s, holding U+001C-U+001F, the file, group, record
+/// and unit separators - with no empty field.
+fn py_split(line: &str) -> Vec<&str> {
+    let mut fields = Vec::new();
+    let mut rest = line;
+    while let Some(at) = rest.find(|c: char| !py_isspace(c)) {
+        let tail = &rest[at..];
+        let end = tail.find(|c: char| py_isspace(c)).unwrap_or(tail.len());
+        fields.push(&tail[..end]);
+        rest = &tail[end..];
+    }
+    fields
+}
+
+/// Python's `int(word)` as [`load_progress`] meets it: the word came out of a
+/// `str.split`, so it carries no surrounding whitespace, and what is left is
+/// an optional sign and decimal digits a single `_` may separate
+/// (`int("1_0")` is 10; `int("_1")`, `int("1_")` and `int("1__0")` are all
+/// `ValueError`, as is a bare sign or no digit at all).
+///
+/// `rust_differs`: Python's `int` is unbounded, so a figure past `i64` still
+/// parses there; here it is `None`, and [`load_progress`] then answers `None`
+/// for the whole line. A load bar of that size is not a figure an engine log
+/// carries.
+fn py_int_word(word: &str) -> Option<i64> {
+    let body = word.trim_matches(py_isspace);
+    let (negative, digits) = match body.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, body.strip_prefix('+').unwrap_or(body)),
+    };
+    let mut plain = String::with_capacity(digits.len());
+    let mut last_digit = false;
+    for c in digits.chars() {
+        if c == '_' {
+            if !last_digit {
+                return None;
+            }
+            last_digit = false;
+            continue;
+        }
+        plain.push(char::from_digit(c.to_digit(10)?, 10)?);
+        last_digit = true;
+    }
+    if !last_digit {
+        return None;
+    }
+    let value: i64 = plain.parse().ok()?;
+    Some(if negative { -value } else { value })
 }
 
 /// `tail_file` (basalt @ 0db0a4faa `serve/util/logbuf.py` 141-172) as a
@@ -848,6 +1007,12 @@ fn py_round3(t: f64) -> f64 {
 pub type Skip = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub async fn tail_file(ring: Arc<LogRing>, path: PathBuf, src: String, poll: Duration, skip: Option<Skip>) {
+    // The start probe is ONE synchronous stat, as Python's is
+    // (`basalt @ 0db0a4faa serve/util/logbuf.py 145-147`), and it runs in
+    // the future's first poll, so a caller may rely on the start position
+    // being taken by then - `logs_tm6_tail_waits_for_a_missing_file` polls
+    // the future once by hand and needs the probe to have seen no file.
+    // Only the later READ passes are the ones that run on the blocking pool.
     let mut pos = std::fs::metadata(&path).map_or(0, |m| m.len());
     let mut partial: Vec<u8> = Vec::new();
     loop {
@@ -937,7 +1102,10 @@ fn tail_step(
         if skip.is_some_and(|f| f(&text)) {
             continue;
         }
-        ring.add(src, &text, unix_now());
+        // This pass runs on the blocking pool, so a full command channel
+        // WAITS instead of dropping: a >2048-line append in one 1 MiB read
+        // must land whole, as Python's lock-held `add` keeps it.
+        ring.add_blocking(src, &text, unix_now());
     }
     true
 }

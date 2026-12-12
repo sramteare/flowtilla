@@ -1,0 +1,111 @@
+{
+ "name": "13-max-tokens-none",
+ "input": {
+  "now": 101.0,
+  "engine": {
+   "batch": 2,
+   "max_context": 32768,
+   "queue_depth": 0,
+   "slot_view": null,
+   "progress": null
+  },
+  "live": [
+   {
+    "started": 99.0,
+    "thread": 4101,
+    "slot": null,
+    "first_token": 100.0,
+    "generated": 5,
+    "prompt_tokens": 512,
+    "max_tokens": null,
+    "prompt_ms": 40.0,
+    "reused": 128,
+    "api": "openai",
+    "model": "model-a",
+    "path": "/v1/chat/completions",
+    "busy": true,
+    "windows": 0,
+    "window_tokens": 0,
+    "run_windows": 0,
+    "run_tokens": 0,
+    "rate": [
+     [
+      100.0,
+      1
+     ],
+     [
+      100.25,
+      2
+     ],
+     [
+      100.5,
+      3
+     ],
+     [
+      100.75,
+      4
+     ],
+     [
+      101.0,
+      5
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "rows": [
+   {
+    "id": 0,
+    "n_ctx": 32768,
+    "is_processing": true,
+    "state": "decoding",
+    "api": "openai",
+    "model": "model-a",
+    "tok_s": 4.0,
+    "generated": 5,
+    "max_tokens": null,
+    "prompt_tokens": 512,
+    "prefill_done": 512,
+    "reused": 128,
+    "ttft_s": 1.0,
+    "draft_len": null,
+    "ctx_used": 517,
+    "drafts_offered": null,
+    "drafts_accepted": null,
+    "started": 99.0,
+    "path": "/v1/chat/completions",
+    "prompt_ms": 40.0,
+    "accept_pos": null,
+    "accept_hist": null,
+    "hit": null
+   },
+   {
+    "id": 1,
+    "n_ctx": 32768,
+    "is_processing": false,
+    "state": "idle",
+    "api": null,
+    "model": null,
+    "tok_s": 0.0,
+    "generated": 0,
+    "max_tokens": null,
+    "prompt_tokens": 0,
+    "prefill_done": 0,
+    "reused": null,
+    "ttft_s": null,
+    "draft_len": null,
+    "ctx_used": 0,
+    "drafts_offered": null,
+    "drafts_accepted": null,
+    "started": null,
+    "path": null,
+    "prompt_ms": null,
+    "accept_pos": null,
+    "accept_hist": null,
+    "hit": null
+   }
+  ],
+  "queue": []
+ }
+}

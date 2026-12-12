@@ -16,7 +16,9 @@
 //!   the handler side of the single-owner actor (`docs/design.md` §3.1-§3.2);
 //! - the reply and view types ([`Reply`], [`ReserveAnswer`], [`Views`],
 //!   [`Cards`], [`ModelStatus`], [`ModelValue`], [`RequestRecord`],
-//!   [`RequestSummary`], [`SleepResult`], [`OpResult`], [`Outcome`]) and the
+//!   [`RequestSummary`], [`SleepResult`], [`OpResult`], [`Outcome`], and the
+//!   router's own `/metrics` figures [`TelemetryView`], [`ModelView`], [`LoadKind`],
+//!   [`ReplicaView`], [`QueuedTurn`], [`SwapView`], [`SwapPhase`], [`SwapHalf`]) and the
 //!   ids that name what they answer about ([`ModelId`], [`ReplicaId`],
 //!   [`Generation`], [`TurnId`], [`Card`], [`PlacementId`]): what a command's
 //!   answer and a read-only view are made of;
@@ -51,15 +53,17 @@ pub use crate::actor::{
 pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RETRY_AFTER_S};
 pub use crate::core::state::Config;
 pub use crate::core::types::{
-    Card, Cards, Generation, ModelId, ModelStatus, ModelValue, OpResult, Outcome, PlacementId, RamNeeds, ReplicaId,
-    Reply, RequestRecord, ReserveAnswer, SleepResult, TurnId, Views,
+    Card, Cards, Generation, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, OpResult, Outcome, PlacementId,
+    QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer, SleepResult, SwapHalf,
+    SwapPhase, SwapView, TelemetryView, TurnId, Views,
 };
+pub use crate::core::types::{LiveTurn, RateRing, TurnFigures, TurnStart};
 pub use crate::ram_store::serialize_ledger;
 pub use crate::records::{
     figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, row, rows, summary_of, Figures,
     HistoryRow, RequestSummary, Times, REQUESTS_SHOWN,
 };
-pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, StartupStatus, StartupView};
+pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, SlotState, StartupStatus, StartupView};
 
 /// Assemble a router's state from outside (closing task C1, item 2): the
 /// builder the server's `TestServer` and its tests go through instead of
@@ -106,6 +110,35 @@ impl Setup {
         self.core.models.insert(
             model,
             crate::core::state::Model::new(name.to_string(), vec![replica], placements),
+        );
+        (model, replica)
+    }
+
+    /// A model booked but NOT YET registered (rule 12c, `add_service`,
+    /// `serve/router.py` 699-713 @ basalt 0db0a4faa): the same ids and the
+    /// same replica and model values as [`Setup::model`], held in
+    /// [`Core::staged`](crate::core::state::Core::staged) OUTSIDE the books -
+    /// nothing in the core reads them, and the gate's `core.models` membership
+    /// stays the Python's `services`, until the start-up slot is READY and
+    /// `registry::on_registered` installs the entry and its replicas. Pair it
+    /// with [`Setup::startup_for`], whose slots carry these ids, and with the
+    /// backends map keyed by the returned `ReplicaId`.
+    pub fn stage_model(&mut self, name: &str, card: u32, placements: Vec<PlacementId>) -> (ModelId, ReplicaId) {
+        let model = self.core.next_model();
+        let replica = self.core.next_replica();
+        let staged_replica = crate::core::state::Replica {
+            model,
+            state: crate::core::types::ReplicaState::Cold,
+            ram_need: crate::core::types::Need::Unmeasured,
+            size_bytes: None,
+            cards: Some(std::collections::BTreeSet::from([card])),
+        };
+        self.core.staged.insert(
+            model,
+            crate::core::state::Staged {
+                entry: crate::core::state::Model::new(name.to_string(), vec![replica], placements),
+                replicas: vec![(replica, staged_replica)],
+            },
         );
         (model, replica)
     }
@@ -201,6 +234,18 @@ impl Setup {
         Registry::new(self.core.ids(), entries)
     }
 
+    /// The start-up registry for the STAGED models (rule 12c): one slot per
+    /// `(model, entry)`, in the given order, the slots carrying THOSE ids - no
+    /// fresh reservation, which would book a second model per name. A `Join`
+    /// for a staged model parks at its own slot, and the READY registration
+    /// installs the staged entry under it (`registry::on_registered`); the
+    /// Python joins the books only at `add_service`
+    /// (`serve/router.py` 699-713 @ basalt 0db0a4faa). Hand it to
+    /// [`Setup::spawn_with_registry`].
+    pub fn startup_for(&mut self, entries: impl IntoIterator<Item = (ModelId, SlotEntry)>) -> Registry {
+        Registry::with_ids(entries)
+    }
+
     /// The full launch spec of `model`'s engine as the start-up wiring built
     /// it from the config (`LaunchSpec::from_model_spec`, task 12c's start-up
     /// wiring): the pack path, the engine words and the rest, which the actor
@@ -210,6 +255,18 @@ impl Setup {
     /// to the name-only spec it builds today. Call before [`Setup::spawn`].
     pub fn launch_spec(&mut self, model: ModelId, spec: LaunchSpec) {
         self.launch_specs.insert(model, spec);
+    }
+
+    /// The cards the hardware sampler watches, over every engine of the state as
+    /// built: [`crate::views::watched_union`], the one list the sampler narrows
+    /// to. What the server hands `telemetry::TelemetryBoot::start` at start-up.
+    ///
+    /// Python: `Router.start_telemetry`'s
+    /// `cards = list(dict.fromkeys(i for svc in self.engines for i in _watched_cards(svc)))`
+    /// (`serve/router.py` 1382 @ basalt 0db0a4faa).
+    #[must_use]
+    pub fn watched_cards(&self) -> Vec<Card> {
+        crate::views::watched_union(&self.core)
     }
 
     /// Start the actor (docs/plan.md §6, task 12a): the state as built, one

@@ -217,6 +217,7 @@ fn loaded(driver: &mut Driver, model: ModelId, running: u64) {
                     error: None,
                     session: None,
                     prefix: String::new(),
+                    live: None,
                 },
             );
             core.running += 1;
@@ -812,6 +813,7 @@ fn queued_turn(core: &mut Core, model: ModelId, kind: TurnKind, now: Instant) ->
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     core.queue.push_back(turn);

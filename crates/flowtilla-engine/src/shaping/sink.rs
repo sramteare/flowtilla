@@ -25,7 +25,9 @@ use std::sync::Arc;
 
 use flowtilla_models::parse::Event;
 
-use crate::basalt::backend::session_task::{PassWords, SinkEnd, SinkFacts, SinkMaker, TokenSink};
+use crate::basalt::backend::session_task::{
+    PassStep, PassWords, PromptIdsCell, SinkEnd, SinkFacts, SinkMaker, TokenSink,
+};
 use crate::basalt::wire::Logprobs;
 use crate::generate::{Delta, FinishReason, GenRequest};
 use crate::shaping::close::ShapeEncode;
@@ -51,6 +53,17 @@ use raw::RawSink;
 /// `LE1b` r2 pass state the session's loop drives: pass 1's plan and the request's own
 /// words, the facts the continuations are built from, the ids and the prompt each pass
 /// extends, and the `end_pass` the hooks already took.
+/// How pass 1's words are chosen for a prompt the session holds no ids for (C1a round 3b run 2b,
+/// `basalt @ 0db0a4faa, serve/service.py` 1910-1916).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PassOne {
+    /// The request's own words and cap: a text prompt with no cell, or a rendered one that clips
+    /// (it learns its budget from the engine's count, 1966-1971).
+    Own,
+    /// The plan's words, the budget's cap included: a rendered prompt that does not clip.
+    Planned,
+}
+
 struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> {
     shaper: Shaper<'static, T, P>,
     /// `Shaper::new`'s opening events: the forced call's announced opening,
@@ -73,6 +86,16 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     /// `SinkFacts.prompt_ids`: S2258's `prompt`. None for a text prompt, where the sink has
     /// nothing to extend and the reply ends as the single-pass one does (LE4 brings ids).
     prompt_ids: Option<Vec<u32>>,
+    /// C1a round 3b: `SinkFacts.prompt_ids_later` - a rendered prompt's ids, filled in the
+    /// background by the session. The sink reads the cell at a pass end that may continue and
+    /// parks on it (`pass_step`/`resume_pass`) until the ids are there.
+    prompt_ids_later: Option<PromptIdsCell>,
+    /// C1a round 3b run 2b: how `first_pass` picks pass 1's words for a prompt the session holds
+    /// no ids for, decided once from `SinkFacts.prompt_ids_later` and `SinkFacts.prompt_clips`.
+    pass_one: PassOne,
+    /// The engine finish remembered while `pass_step` parked on an empty cell (C1a round 3b):
+    /// `resume_pass` re-runs `pass_step` with it once the cell is filled.
+    waiting: Option<FinishReason>,
     /// `SinkFacts.batched`: the reasoning ban is skipped on a batched engine (S2241).
     batched: bool,
     /// This pass's generated ids as pushed (S2258's `seg`; the stop id never enters).
@@ -138,6 +161,13 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 plan,
                 own: PassWords::of_request(req),
                 prompt_ids: facts.prompt_ids.as_deref().map(<[u32]>::to_vec),
+                prompt_ids_later: facts.prompt_ids_later.clone(),
+                pass_one: if facts.prompt_ids_later.is_some() && !facts.prompt_clips {
+                    PassOne::Planned
+                } else {
+                    PassOne::Own
+                },
+                waiting: None,
                 batched: facts.batched,
                 pass_ids: Vec::new(),
                 running: None,
@@ -239,10 +269,18 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
         let Some(Inner::Shaped(s)) = self.inner.as_mut() else {
             return None;
         };
-        // A text prompt is a pass this sink could never continue (the session holds no ids for
-        // it; LE4 brings the rendered ones), so it keeps the request's own words and cap, as
-        // before r2: a budget's cap would stop pass 1 with no answer and no way to go on.
-        s.prompt_ids.as_ref()?;
+        // A prompt the session holds no ids for keeps the request's own words and cap - UNLESS it is
+        // a rendered one that may continue AND does not clip: Python's budget rule runs for it
+        // exactly as for an ids prompt (`basalt @ 0db0a4faa, serve/service.py` 1910-1916: the rule's
+        // third arm is `not (isinstance(ids, PromptText) and ids.clip)`), so pass 1 takes the plan's
+        // words and the budget's cap. A prompt that CLIPS learns its budget from the engine's count
+        // instead (1966-1971, at the settle) and keeps the request's own cap here; a text prompt with
+        // no cell is a pass this sink could never continue, and a budget's cap would stop pass 1 with
+        // no answer and no way to go on.
+        let continues = s.pass_one == PassOne::Planned;
+        if s.prompt_ids.is_none() && !continues {
+            return None;
+        }
         let words = pass_words(&s.plan, s.batched, None);
         (words != s.own).then_some(words)
     }
@@ -284,6 +322,30 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
         // would close a cancelled reply at length instead of `cancel` (S2274-2275).
         s.ended = if words.is_some() { None } else { Some(next) };
         words
+    }
+
+    /// C1a round 3b: what a pass end asks of the session. A token prompt answers exactly today's
+    /// `next_pass`; a rendered prompt reads the session's ids cell - `Ok` sets the shaper's base
+    /// length (Python's `len(prompt.ids())`, S2257) and continues with the ids, `Err` fails the
+    /// reply, and an empty cell parks the pass (`Wait`, the shaper untouched) when it may
+    /// continue, or answers today's `next_pass` when it surely ends without ids. A text prompt
+    /// with no cell keeps today's `next_pass`: its continuation still ends at a gap (a later
+    /// plan row).
+    fn pass_step(&mut self, engine: FinishReason) -> PassStep {
+        shaped_pass_step(self, engine)
+    }
+
+    /// C1a round 3b: asked after a `Wait`, once the session filled the cell: the parked pass
+    /// step runs again with the engine it remembered. An empty cell parks again.
+    fn resume_pass(&mut self) -> PassStep {
+        let parked = match self.inner.as_mut() {
+            Some(Inner::Shaped(s)) => s.waiting.take(),
+            _ => None,
+        };
+        match parked {
+            Some(engine) => shaped_pass_step(self, engine),
+            None => PassStep::End,
+        }
     }
 
     fn finish(&mut self, engine: FinishReason) -> SinkEnd {
@@ -384,6 +446,55 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 }
             }
         }
+    }
+}
+
+/// The body of [`TokenSink::pass_step`] over the shaped state (C1a round 3b): the ids cell is
+/// the shaped sink's only reason to wait, so a token prompt and a prompt without a cell both
+/// answer today's `next_pass`, and the cell's three answers ride on top of it.
+///
+/// C1a round 3b run 3b: the cell is consulted ONLY where the pass MAY continue. Python calls
+/// `PromptText.ids()` on the continuation path alone (basalt @ 0db0a4faa, `serve/service.py`
+/// 2257, after the `stops.hit` break), so a prompt the tokenizer cannot encode whose reply ends
+/// normally returns its reply: an encode nobody asked for fails nobody.
+fn shaped_pass_step<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static>(
+    sink: &mut ShaperSink<T, P>,
+    engine: FinishReason,
+) -> PassStep {
+    let Some(Inner::Shaped(s)) = sink.inner.as_mut() else {
+        return PassStep::End;
+    };
+    if s.prompt_ids.is_none() {
+        if let Some(cell) = &s.prompt_ids_later {
+            // The drained/cancelled rule `end_of_pass` uses, asked FIRST: the cell answers only a
+            // pass that goes on (S2257's `ids()` runs on the continuation path alone).
+            let drained = matches!(engine, FinishReason::Stop | FinishReason::Length) && !s.stop_asked;
+            let cancelled = engine == FinishReason::Cancel && !s.stop_asked;
+            if s.shaper.may_continue(drained, cancelled) {
+                match cell.get() {
+                    // S2257/S2260: the base length the first extension's `reply_at` lands on, set
+                    // BEFORE `end_pass` so `reply_at = base_len` exactly as Python's. `prompt_ids`
+                    // Some from here on makes every later pass the token-prompt path, so this runs
+                    // once per sink.
+                    Some(Ok(ids)) => {
+                        s.shaper.set_base_len(i64::try_from(ids.len()).unwrap_or(i64::MAX));
+                        s.prompt_ids = Some(ids.to_vec());
+                    }
+                    Some(Err(text)) => return PassStep::Fail(text.clone()),
+                    // The ids are not there yet: park ONLY when the pass may continue - the same
+                    // drained/cancelled rule `end_of_pass` uses - and never run `end_pass` on a
+                    // parked pass (the shaper keeps the state the resume runs on).
+                    None => {
+                        s.waiting = Some(engine);
+                        return PassStep::Wait;
+                    }
+                }
+            }
+        }
+    }
+    match sink.next_pass(engine) {
+        Some(words) => PassStep::Next(words),
+        None => PassStep::End,
     }
 }
 

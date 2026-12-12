@@ -1,0 +1,20 @@
+{
+ "name": "01-no-swap",
+ "input": {
+  "now": 1765411200.0,
+  "models": [
+   {
+    "name": "model-a",
+    "gpu": 0,
+    "pool": null
+   }
+  ],
+  "queue": [],
+  "swap": null
+ },
+ "input_floats": [],
+ "expected": {
+  "swap": null
+ },
+ "floats": []
+}

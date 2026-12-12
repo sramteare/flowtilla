@@ -124,6 +124,18 @@ pub struct ServerConfig {
     /// as without them; the default answers `None` for every model - LC5 fills
     /// it, and `/slots` falls back to the slot's own context until then.
     pub engine_facts: crate::facts::EngineFacts,
+    /// The routes whose state only the start-up can build (TM10b-2b): each is
+    /// mounted when set. `main.rs` sets every field; `None` is for tests.
+    pub live: LiveRoutes,
+}
+
+/// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 adds `totals`.
+#[derive(Clone, Default)]
+pub struct LiveRoutes {
+    /// `/api/logs`, `/api/logs/stream` (`serve/handler.py` 543-548).
+    pub logs: Option<logs::LogsState>,
+    /// `/api/monitor` (handler.py 505) and `/api/monitor/clear` (629-632).
+    pub monitor: Option<Arc<dyn monitor::MonitorHub>>,
 }
 
 impl Default for ServerConfig {
@@ -147,6 +159,7 @@ impl Default for ServerConfig {
             gbnf_grammar: false,
             model_text: std::collections::BTreeMap::new(),
             engine_facts: no_facts,
+            live: LiveRoutes::default(),
         }
     }
 }
@@ -171,13 +184,24 @@ pub(crate) struct Shared {
 /// unknown paths answer 404 `{"error": {"message": "not found"}}` like the
 /// Python's default.
 pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
+    // Built before `Shared` takes the handle and the config.
+    let live_logs = cfg
+        .live
+        .logs
+        .clone()
+        .map(|s| logs::LogsRoutes::new(handle.clone(), cfg.clone(), s));
+    let live_monitor = cfg
+        .live
+        .monitor
+        .clone()
+        .map(|hub| monitor::MonitorState::new(handle.clone(), cfg.clone(), hub));
     let startup = handle.startup();
     let shared = Shared {
         handle,
         cfg: Arc::new(cfg),
         startup,
     };
-    Router::new()
+    let mut app = Router::new()
         .route("/health", get(status::health))
         .route("/api/health", get(status::health))
         .route("/v1/models", get(status::models))
@@ -212,8 +236,17 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         // `Router<Shared>` so the merge lands before the edge layer, which
         // then fronts these routes, as Python's `parse_request` fronts the
         // page and the file branches (`serve/handler.py` 464-503).
-        .merge(web::router().with_state(()))
-        .fallback(fallback)
+        .merge(web::router().with_state(()));
+    // TM10b-2b-1: merged before the fallback and under the edge layer, as the
+    // web router is, so Python's `parse_request` still fronts them
+    // (handler.py 497-549, 623-744). No path overlaps a mounted one.
+    if let Some(state) = live_logs {
+        app = app.merge(logs::router(state).with_state(()));
+    }
+    if let Some(state) = live_monitor {
+        app = app.merge(monitor::router(state).with_state(()));
+    }
+    app.fallback(fallback)
         .method_not_allowed_fallback(fallback)
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
         .with_state(shared)

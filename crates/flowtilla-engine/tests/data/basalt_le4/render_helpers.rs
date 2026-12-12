@@ -71,6 +71,8 @@ pub fn request_from_case(case: &Value) -> Option<GenRequest> {
         .and_then(Value::as_str)
         .map(str::to_string);
     let mut req = GenRequest::new(Prompt::Messages(msgs), 64);
+    // The gate (C): a corpus case is a complete translation, so a session that renders may render it.
+    req.render_ok = true;
     req.tools = tools;
     req.reasoning = ReasoningSpec {
         effort,

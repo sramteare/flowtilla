@@ -442,6 +442,19 @@ pub struct GenRequest {
     /// and the Anthropic route the same (`serve/api/anthropic.py` 47); the
     /// Responses route keeps the default true (`serve/handler.py` 1155).
     pub stream_tools: bool,
+    /// The server's opaque owner tag for this request (its `TurnId`), so the
+    /// engine's slot rows can name their owner (TG1b-2). Internal only: never
+    /// sent to an engine, never logged; `None` from every caller but the
+    /// server's turn path.
+    pub tag: Option<u64>,
+    /// Whether an engine-side chat render may render this request's message
+    /// list. A route sets it only when its translation carries everything
+    /// Python's render reads; every other request (`false`, the default) keeps
+    /// a message list refused on an engine that renders. TEMPORARY: lane D's
+    /// LD-R item opens the routes one by one, and its last step removes this
+    /// field, or keeps it with the reason if a route still can't carry
+    /// everything.
+    pub render_ok: bool,
 }
 
 impl GenRequest {
@@ -464,6 +477,8 @@ impl GenRequest {
             reasoning: ReasoningSpec::default(),
             // S1719: `Service.run`'s default is `stream_tools: bool = True`.
             stream_tools: true,
+            tag: None,
+            render_ok: false,
         }
     }
 
@@ -576,6 +591,16 @@ pub struct Delta {
     pub tool_calls: Vec<ToolCallDelta>,
     /// The tokens' logprobs, when the request asked for them.
     pub logprobs: Vec<TokenLogprob>,
+    /// The engine's prompt read time at the first delivered token, in ms: set
+    /// only on the FIRST Delta that carries a token or text (Python's `_note`,
+    /// basalt @ 0db0a4faa `serve/service.py` 1637-1643), `None` on every other
+    /// Delta and from an engine that does not know it. Internal: never part of
+    /// an API answer (TG1b-2).
+    pub prompt_ms: Option<f64>,
+    /// The prompt tokens reused from the cache, as the engine told them before
+    /// the first delivered token: set only on that FIRST Delta (`_note`,
+    /// `serve/service.py` 1644-1645), `None` otherwise. Internal (TG1b-2).
+    pub reused: Option<u32>,
 }
 
 /// One thing a generation reports.
@@ -1061,6 +1086,8 @@ mod tests {
             session: None,
             reasoning: ReasoningSpec::default(),
             stream_tools: true,
+            tag: None,
+            render_ok: false,
         };
         assert_eq!(built, literal);
         assert_eq!(built, GenRequest::text("p".into(), 7));
