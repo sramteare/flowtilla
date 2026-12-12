@@ -361,6 +361,7 @@ fn qwen4_render_model(tok: &'static Bpe) -> RenderModel {
         // `minimal_off` true: `minimal_effort = False`
         // (`serve/models/__init__.py` 38), not overridden by Qwen4.
         minimal_off: true,
+        literal_tags: Vec::new(),
     }
 }
 

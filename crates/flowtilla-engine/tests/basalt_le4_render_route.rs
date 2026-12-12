@@ -34,6 +34,7 @@ fn qwen4_model() -> RenderModel {
         fit_max_tokens: false,
         effort_level: qwen4_effort,
         minimal_off: false,
+        literal_tags: Vec::new(),
     }
 }
 
@@ -47,6 +48,7 @@ fn jinja_model(source: &str) -> RenderModel {
         fit_max_tokens: false,
         effort_level: base_effort,
         minimal_off: false,
+        literal_tags: Vec::new(),
     }
 }
 
