@@ -860,27 +860,25 @@ fn sse_frames(body: &[u8]) -> Vec<Value> {
         .collect()
 }
 
-/// (e) `/slots` while request (a) stands, and HERE THE BINARY AND PYTHON DIFFER too - the second
-/// finding of this round. Python's `slot_table` (`basalt @ 0db0a4faa, serve/service.py` 1095-1180,
-/// `st["max_tokens"]` 1855) shows the request's settled cap, `ctx - CTX_SLACK - n`: the figure
-/// `PromptText.settle` leaves once the engine counted the prompt (`serve/service.py` 1946-1965).
+/// (e) `/slots` while request (a) stands shows the request's SETTLED cap, `ctx - CTX_SLACK - n`.
+/// Python's `slot_table` (`basalt @ 0db0a4faa, serve/service.py` 1095-1180, `st["max_tokens"]` 1855)
+/// shows that figure: the one `PromptText.settle` leaves once the engine counted the prompt
+/// (`serve/prompt.py` 100-111, called at `serve/engine/process.py` 1432, shown by
+/// `serve/service.py` 1946-1965).
 ///
-/// This binary answers `null` there, and the reason is not a race: the binary never wires
-/// `engine_facts`. `book_models` (`crates/flowtilla-server/src/main.rs` 949-999) fills `cfg.models`
-/// and nothing else, so the config stands at `ServerConfig::default()`'s `no_facts`
-/// (`routes/mod.rs` 121-149), and every route that asks for the facts gets `None`:
-/// - `routes/turn.rs` 945-963 reads no facts, so a request that set no cap starts with
-///   `max_tokens: None` (the route cannot know the context to resolve `n_ctx - CTX_SLACK` from);
-/// - the `Counted` arm's clip (`routes/turn.rs` 1440-1455) is behind `if let Some(n_ctx) =
-///   guard.n_ctx`, which is `None` too, so nothing is ever settled into `figures.max_tokens`;
-/// - `routes/status.rs` 1130-1140 then answers the start's `None`, as `null`, and the row's own
-///   `n_ctx` falls back to the engine's board row (`status.rs` 314), which is 0 for a Basalt one.
+/// ENGINE-FACTS P2c closed the binary's half of it: `start_generation` reads the replica's LIVE
+/// engine facts ONCE (`crates/flowtilla-server/src/routes/turn.rs`,
+/// `shared.cfg.engine_facts.live(replica)`) and takes the context from them - `engine.max_context`,
+/// then `known_ctx` (`basalt @ 0db0a4faa serve/service.py` 1492-1498) - so an unset cap is
+/// `ctx - CTX_SLACK` (1499-1501) and the `Counted` clip fits it to the room the engine's count
+/// leaves (1502). The fake answers `READY <CTX>` (`engine_bin`'s `--ready <CTX>`), so the figure
+/// this row shows is `CTX - CTX_SLACK - n`: the engine's own context, not a configured one.
 ///
-/// The CAP ON THE WIRE is still right - test (a) reads `ctx - 8 - n` off the engine's stdin -
-/// because the engine resolves it off its own `READY` context (`session_run_steps.rs` 518-545),
-/// not off the router's facts. What is missing is only the figure `/slots` reports. The test
-/// pins what the binary does, so the gap stays visible; the row's `prompt_tokens` IS the engine's
-/// count, which is how the read knows the count arrived and the request still stands.
+/// The CAP ON THE WIRE was right all along - test (a) reads `ctx - 8 - n` off the engine's stdin -
+/// because the engine resolves it off its own `READY` context (`session_run_steps.rs` 518-545), not
+/// off the router's facts; what the live facts add is the figure `/slots` reports. The row's
+/// `prompt_tokens` IS the engine's count, which is how the read knows the count arrived and the
+/// request still stands. This test is ENGINE-FACTS P2c's real-binary witness.
 ///
 /// The read is GATED, not raced: the tee runs with `--hold-gen <scratch>/hold` ([`engine_bin`]) and
 /// this test creates that file BEFORE it sends the request. The binary writes `PROMPT <n>` + body,
@@ -891,12 +889,11 @@ fn sse_frames(body: &[u8]) -> Vec<Value> {
 /// asserts it, sleeps 200 ms and checks the recording holds the PROMPT and NO generate line - the
 /// hold is real - and only then removes the file and requires the request's 200.
 ///
-/// The cap reaches `/slots` only with lane B/C's ENGINE-FACTS work: H2 wires the facts table, P1
-/// publishes the engine's READY facts and P2 adds the `/slots` cap reads. ENGINE-FACTS P2 flips
-/// this test to assert `row["max_tokens"] == settled` and renames it to say the slot shows the
-/// settled cap; it is P2's real-binary witness. Until then it pins the gap.
+/// The lane B/C ENGINE-FACTS work that reaches it: H2 wired the facts table, P1 published the
+/// engine's READY facts, P2b reads them on `/slots`'s own rows and P2c reads them here, on the
+/// turn's cap.
 #[test]
-fn slots_show_the_counts_but_no_cap_the_binary_never_wires() {
+fn slots_show_the_settled_cap_from_the_live_context() {
     let mut rig = Rig::new("slots_cap");
     let prompt = prompt_a();
     let n = prompt.len();
@@ -942,11 +939,12 @@ fn slots_show_the_counts_but_no_cap_the_binary_never_wires() {
         Some(i64::try_from(n).expect("the prompt's byte length fits")),
         "the row carries the engine's count of the prompt: {row:?}"
     );
-    // Python's `st["max_tokens"]` 1855 would be `settled`; the binary has no facts to settle from.
+    // Python's `st["max_tokens"]` (`basalt @ 0db0a4faa serve/service.py` 1855) is the settled cap
+    // `ctx - CTX_SLACK - n`, and the row shows it: the context is the engine's own READY figure.
     assert_eq!(
         row["max_tokens"],
-        Value::Null,
-        "Python's row would show the settled cap {settled} = ctx - 8 - n; this binary shows no cap: {row:?}"
+        json!(settled),
+        "the row shows the settled cap {settled} = ctx - CTX_SLACK - n, off the engine's live context: {row:?}"
     );
     // The hold is real: 200 ms into it the engine's stdin still holds the PROMPT and no generate
     // line, so the request above stands for the row's sake and not for the fake's pace.
@@ -1099,6 +1097,55 @@ fn a_never_loaded_model_answers_no_slot_rows() {
         rows,
         json!([]),
         "a configured but never-loaded model answers no slot rows: {}",
+        rig.boot.tails()
+    );
+    rig.ended();
+}
+
+/// ENGINE-FACTS P2c: `/props` keeps its NO-FACTS shape now that the turn's own figures come from
+/// the replica's live engine facts.
+///
+/// The live facts serve the turn (`start_generation` reads `engine_facts.live(replica)` once, for
+/// the context, the unset cap and `total`); `/props` reads the STATIC part,
+/// `engine_facts.of_model`, and the production table (`EngineFacts::from_table`,
+/// `crates/flowtilla-server/src/main.rs` 1154) answers `None` for every model until
+/// ENGINE-FACTS P3 gives those fields real sources. Without them the route answers exactly the
+/// words the router itself holds - the model's name and whether its engine is up
+/// (`crates/flowtilla-server/src/routes/status.rs` 526-531) - the shape
+/// `tests/openai_lc2_props_status.rs` 72-79 pins in process. This is that same shape off the REAL
+/// binary with the model booted and LOADED, so the replica's live facts are published and `/props`
+/// still does not show them.
+#[test]
+fn props_keeps_its_no_facts_shape_after_the_live_facts() {
+    let mut rig = Rig::new("props_no_facts");
+    let deadline = rig.deadline;
+    loop {
+        let health = exchange(rig.boot.port, &wire("GET", "/health", &[]), deadline);
+        if health.status == 200 {
+            let body: Value = serde_json::from_slice(&health.body).expect("the health answer is JSON");
+            if body["loaded"].as_bool() == Some(true) {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the model never loaded, so its engine's live facts never landed: {}",
+            rig.boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let reply = exchange(rig.boot.port, &wire("GET", "/props", &[]), deadline);
+    assert_eq!(
+        reply.status,
+        200,
+        "GET /props answers 200 for a model the binary shows: {}",
+        rig.boot.tails()
+    );
+    let body: Value = serde_json::from_slice(&reply.body).expect("the props answer is JSON");
+    assert_eq!(
+        body,
+        json!({"model_alias": ALIAS, "is_sleeping": false}),
+        "/props keeps the no-facts shape while the live facts serve the turn: {body} {}",
         rig.boot.tails()
     );
     rig.ended();

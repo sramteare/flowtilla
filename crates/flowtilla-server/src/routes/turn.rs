@@ -935,34 +935,45 @@ async fn start_generation(
     // not run, because Python refuses an over-long cap (its `overflow_error`)
     // rather than lowering it. `fit_max_tokens` is a per-model server flag
     // (`--fit-max-tokens`, `serve/server.py` 501 -> `serve/service.py` 210)
-    // Flowtilla cannot configure yet (a filed followup), so the facts carry
-    // Python's default, `false`.
+    // Flowtilla cannot configure it yet (a filed followup), so a model nobody
+    // configured answers `false`, Python's default.
     //
-    // `rust_differs`: with no engine facts the route cannot know the context, so
-    // the cap is `null`; Python's fit (`serve/service.py` 1623-1627) always has
-    // the context to hand.
-    //
-    // `total = max(1, engine.batch)` (`serve/service.py` 1080).
-    let facts = shared.cfg.engine_facts.of_model(model);
-    // TG1b-2: the context window the clip case's room is fitted against, read
-    // before `total` takes the facts (`basalt @ 0db0a4faa serve/service.py`
-    // 1499-1502).
-    let n_ctx = facts.as_ref().filter(|facts| facts.n_ctx > 0).map(|facts| facts.n_ctx);
-    // TG1b-2: the model's `fit_max_tokens` - the clip case's other half
-    // (`clip = unset or fit_max_tokens`, `basalt @ 0db0a4faa serve/service.py`
-    // 1502) - read from the same facts before `total` takes them; `false` where
-    // no facts say (Python's default until Flowtilla can configure it).
-    let fit_max_tokens = facts.as_ref().is_some_and(|facts| facts.fit_max_tokens);
+    // ENGINE-FACTS P2c: every figure this turn owns comes off the replica's LIVE
+    // engine facts - the engine Python's `prepare` reads its own context from
+    // (`ctx = self.engine.max_context`, `basalt @ 0db0a4faa serve/service.py`
+    // 1492) - and the read is taken ONCE, so the context, the cap and the slot
+    // count are one engine's. `of_model` no longer feeds them: the static part
+    // answers `None` in production until ENGINE-FACTS P3 gives its fields real
+    // sources, and `/props`'s own reads (the `vision` one below) stay its.
+    let live = shared.cfg.engine_facts.live(replica);
+    // TG1b-2: the context window the clip case's room is fitted against -
+    // `engine.max_context`, and where that is 0 (a restart between its spawn and
+    // its READY) the last READY's `known_ctx` (`basalt @ 0db0a4faa
+    // serve/service.py` 1492-1498). Python refuses with `EngineStarting` where
+    // BOTH are 0, and that refusal is the engine adapter's business and not this
+    // route's: a turn with no usable context keeps the figures it has without
+    // one, no cap and no `n_ctx`.
+    let n_ctx = match live {
+        Some(live) if live.max_context > 0 => Some(live.max_context),
+        Some(live) if live.known_ctx > 0 => Some(live.known_ctx),
+        _ => None,
+    };
+    // The model's `fit_max_tokens` - the clip case's other half (`clip = unset
+    // or fit_max_tokens`, `basalt @ 0db0a4faa serve/service.py` 1502).
+    let fit_max_tokens = shared.cfg.engine_facts.fit_max_tokens(model);
+    // The unset cap is `ctx - CTX_SLACK` (`serve/service.py` 1499-1501) where a
+    // context exists and leaves room above it; a cap the client set stands as
+    // given (1502).
     let max_tokens = if gen_request.max_new > 0 {
         Some(gen_request.max_new)
     } else {
-        let room = facts
-            .as_ref()
-            .filter(|facts| facts.n_ctx > 0)
-            .map(|facts| i64::try_from(facts.n_ctx).unwrap_or(i64::MAX) - CTX_SLACK);
+        let room = n_ctx.map(|ctx| i64::try_from(ctx).unwrap_or(i64::MAX) - CTX_SLACK);
         room.and_then(|room| u32::try_from(room).ok()).filter(|cap| *cap > 0)
     };
-    let total = facts.map_or(1, |facts| facts.batch.max(1));
+    // `total = max(1, engine.batch)` (`basalt @ 0db0a4faa serve/service.py`
+    // 1080, 1086), off the same live read: 1 for a replica whose backend
+    // publishes no facts.
+    let total = live.map_or(1, |live| live.batch.max(1));
     // The served name, as the answer names itself ([`answer_meta`]): Python's
     // `request_ctx.model = self.svc.model` (`serve/handler.py` 817).
     let served: Arc<str> = Arc::from(
@@ -978,12 +989,12 @@ async fn start_generation(
     let mut gen_request = gen_request;
     gen_request.tag = Some(turn.0);
     let mut guard = TurnGuard::new(&shared.handle, turn, replica, arrived, format.path());
-    // TG1b-2: the cap the `Counted` event settles the live figure from, whether
-    // the request left it unset (`max_new == 0`, the clip case - `basalt @
-    // 0db0a4faa serve/service.py` 1502, resolved by `prepare` at 1499-1502), the
-    // model's `fit_max_tokens` - the clip case's other half (1502), from the
-    // same facts, `false` where the facts say nothing - and the context window
-    // that clip case is fitted against (1499-1502).
+    // TG1b-2: the cap the `Counted` event settles the live figure from - the
+    // request's own where it set one, `ctx - CTX_SLACK` where it left the cap
+    // unset (`max_new == 0`, the clip case, `basalt @ 0db0a4faa serve/service.py`
+    // 1499-1501) - whether the clip runs (`clip = unset or fit_max_tokens`,
+    // 1502), and the context window that clip case's room is fitted against
+    // (`engine.max_context`, then `known_ctx`, 1492-1498).
     guard.cap = max_tokens;
     guard.clip = gen_request.max_new == 0 || fit_max_tokens;
     guard.n_ctx = n_ctx;
