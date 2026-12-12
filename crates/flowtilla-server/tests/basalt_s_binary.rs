@@ -1295,13 +1295,15 @@ fn props_keeps_its_no_facts_shape_after_the_live_facts() {
 /// tell the two apart: the oldest IS the only one. This test builds the setup where the two
 /// answers DIFFER, through the real binary:
 ///
-/// - The engine runs THREE slots ([`engine_bin_over`]): R1 (48-byte prompt, cap 30) takes slot 0
+/// - The engine runs THREE slots ([`engine_bin_over`]): R1 (48-byte prompt, cap 3) takes slot 0
 ///   and R2 (39-byte prompt, cap unset) slot 1 - the engine's choice for two empty slots
 ///   (`board.rs` 253-278's `best`: nothing held, nothing used, the first slot) - and the first
 ///   `/slots` read shows them on rows 0 and 1, the engine's table naming each.
-/// - R1 ends while R2 keeps running: the fake answers R1's 30 tokens and releases slot 0 HOLDING
-///   R1's conversation (`fake_batch.py` 130: the slot keeps the prompt and every token fed, and
-///   the engine's board holds it too, `batch_slot.rs` 244-252).
+/// - R1 ends while R2 keeps running: R1's cap of 3 ends it after about three 20 ms windows, the
+///   fake answers R1's 3 tokens and releases slot 0 HOLDING R1's conversation (`fake_batch.py`
+///   130: the slot keeps the prompt and every token fed, and the engine's board holds it too,
+///   `batch_slot.rs` 244-252) - leaving R2 nearly its whole ~1.1 s reply, so R3 is seated while
+///   R2 still runs.
 /// - R3 (67-byte prompt, cap unset) arrives: the engine's `best` gives it the slot that holds
 ///   NOTHING - slot 2 - not the freed slot 0, whose conversation R3 does not continue (the
 ///   fake's PMATCH answers 0 for it, `fake_batch.py` 87-95). The router's own start report gives
@@ -1315,7 +1317,14 @@ fn props_keeps_its_no_facts_shape_after_the_live_facts() {
 ///
 /// The waits are the harness's: each request rides its own thread, the rows are polled off
 /// `GET /slots` within the rig's deadline, and the recording is read only once its three BGEN
-/// lines are all there.
+/// lines are all there. ONE read never decides the placement (review L2): a read whose
+/// engine-table read timed out (`status.rs`'s `SLOTS_READ_WAIT`, 2 s) is placed by the no-owner
+/// branch, so the test keeps reading until ONE read shows R2 running on its BGEN slot, R3
+/// running on its BGEN slot and R1's freed row idle, failing only at the deadline with the last
+/// rows printed. The very read that seats R3 must still show R2 processing (review P): were it
+/// not, the setup is lost - R2 ended before R3 was seated - and the test panics at once, never
+/// passing without R2 and R3 both running in one read; the margin from R3's sending to that read
+/// is printed for the stress runs.
 #[test]
 fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
     let mut rig = Rig::with_fake("slots_owner_join", 3, 1);
@@ -1324,21 +1333,26 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
     // The three prompts: every one a different byte length, so the engine's count - the row's
     // `prompt_tokens` - tells them apart, and the `LONGREPLY` word makes the fake answer them
     // with its long reply (54 tokens and the stop, `fake_batch.py` 78-84) rather than the 9-token
-    // `ok, done.` - R1's cap of 30 ends it mid-reply, the other two run it out.
+    // `ok, done.` - R1's cap of 3 ends it mid-reply after about three windows, the other two run
+    // it out.
     let p1 = format!("LONGREPLY{}", "a".repeat(39));
     let p2 = format!("LONGREPLY{}", "b".repeat(30));
     let p3 = format!("LONGREPLY{}", "c".repeat(58));
-    let (n1, n2, n3) = (p1.len(), p2.len(), p3.len());
+    let (n1, n2, n3) = (
+        u64::try_from(p1.len()).expect("the byte length fits"),
+        u64::try_from(p2.len()).expect("the byte length fits"),
+        u64::try_from(p3.len()).expect("the byte length fits"),
+    );
     // R1 goes first and stands until its row shows: the engine's table names it, and the row is
     // the slot the engine gave R1.
     let (tx1, rx1) = std::sync::mpsc::channel();
     let payload =
-        serde_json::to_vec(&json!({"model": ALIAS, "prompt": p1, "max_tokens": 30})).expect("the body is JSON");
+        serde_json::to_vec(&json!({"model": ALIAS, "prompt": p1, "max_tokens": 3})).expect("the body is JSON");
     std::thread::spawn(move || {
         let reply = exchange(port, &wire("POST", "/v1/completions", &payload), deadline);
         let _ = tx1.send(reply.status);
     });
-    let row1 = running_row_id(&rig.boot, deadline, u64::try_from(n1).expect("the byte length fits"));
+    let row1 = running_row_id(&rig.boot, deadline, n1);
     // R2 follows while R1 still runs: the second empty slot, and its own row beside R1's.
     let (tx2, rx2) = std::sync::mpsc::channel();
     let payload = serde_json::to_vec(&json!({"model": ALIAS, "prompt": p2})).expect("the body is JSON");
@@ -1346,12 +1360,7 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
         let reply = exchange(port, &wire("POST", "/v1/completions", &payload), deadline);
         let _ = tx2.send(reply.status);
     });
-    let (first, row1_first, row2) = rows_of_two_runners(
-        &rig.boot,
-        deadline,
-        u64::try_from(n1).expect("the byte length fits"),
-        u64::try_from(n2).expect("the byte length fits"),
-    );
+    let (first, row1_first, row2) = rows_of_two_runners(&rig.boot, deadline, n1, n2);
     assert_eq!(
         first.len(),
         3,
@@ -1363,22 +1372,18 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
     assert_eq!(
         answered(&rx1, deadline, &rig.boot),
         200,
-        "R1 answered 200 once its cap of 30 ran out"
+        "R1 answered 200 once its cap of 3 ran out"
     );
     // R3 arrives into the freed engine: the engine gives it the empty slot, the router's start
-    // report gives it the lowest free index.
+    // report gives it the lowest free index. The clock starts as the request goes out: the
+    // margin to the read that seats R3 is the setup's slack, and the stress runs print it.
     let (tx3, rx3) = std::sync::mpsc::channel();
     let payload = serde_json::to_vec(&json!({"model": ALIAS, "prompt": p3})).expect("the body is JSON");
+    let sent = Instant::now();
     std::thread::spawn(move || {
         let reply = exchange(port, &wire("POST", "/v1/completions", &payload), deadline);
         let _ = tx3.send(reply.status);
     });
-    let (second, row3, row2_again) = rows_of_two_runners(
-        &rig.boot,
-        deadline,
-        u64::try_from(n3).expect("the byte length fits"),
-        u64::try_from(n2).expect("the byte length fits"),
-    );
     // The engine's own words: the three BGEN lines and the slots they name, in order.
     let mut slots = bgen_slots(&rig.recording());
     while slots.len() < 3 {
@@ -1396,6 +1401,59 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
         "the engine placed R1 and R2 on the first two slots and R3 on the empty third, not on \
          the freed first: {slots:?}"
     );
+    // Review L2: ONE read never decides - a read whose engine-table read timed out (status.rs's
+    // SLOTS_READ_WAIT) is placed by the no-owner branch - so the placement is believed only when
+    // one read shows it whole: R3 running on the engine's slot, R2 still running on its own, R1's
+    // freed row idle. Review P: the read that seats R3 must still show R2 processing, or the
+    // setup is lost (R2 ended before R3 was seated) and the test says so at once.
+    let second;
+    loop {
+        let read = slot_rows(&rig.boot, deadline);
+        let seated = read.iter().any(|row| {
+            row["id"].as_u64() == Some(slots[2])
+                && row["is_processing"] == Value::Bool(true)
+                && row["prompt_tokens"].as_u64() == Some(n3)
+        });
+        if seated {
+            let r2_runs = read.iter().any(|row| {
+                row["id"].as_u64() == Some(slots[1])
+                    && row["is_processing"] == Value::Bool(true)
+                    && row["prompt_tokens"].as_u64() == Some(n2)
+            });
+            assert!(r2_runs, "setup lost: R2 ended before R3 was seated: {read:?}");
+            let freed_idle = read
+                .iter()
+                .any(|row| row["id"].as_u64() == Some(slots[0]) && row["is_processing"] == Value::Bool(false));
+            if freed_idle {
+                second = read;
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "/slots never showed the owner join's placement - R3 running on the engine's slot \
+             {}, R2 still running on the engine's slot {}, R1's freed row {} idle - within the \
+             rig's deadline; the last read stands: {read:?} {}",
+            slots[2],
+            slots[1],
+            slots[0],
+            rig.boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    eprintln!(
+        "owner-join margin: R3 seated {:?} after it was sent, R2 still running",
+        sent.elapsed()
+    );
+    let carrier = |n: u64| {
+        second
+            .iter()
+            .find(|row| row["is_processing"] == Value::Bool(true) && row["prompt_tokens"].as_u64() == Some(n))
+            .and_then(|row| row["id"].as_u64())
+            .unwrap_or(u64::MAX)
+    };
+    let row3 = carrier(n3);
+    let row2_again = carrier(n2);
     assert_eq!(
         row1, slots[0],
         "the row /slots showed for R1 while it ran is the engine's slot: {second:?}"
