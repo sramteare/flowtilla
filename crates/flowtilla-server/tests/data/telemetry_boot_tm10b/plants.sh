@@ -154,13 +154,13 @@ plant P3-start-ignores-indices "$MOD" \
 
 # P4 the started server never boots the hook: the whole
 # `let telemetry = telemetry::TelemetryBoot::start(` statement goes, and with it
-# the `let _ = telemetry.shutdown();` that joins it, so the file still compiles
+# the `if !telemetry.shutdown() { .. }` block that joins it, so the file still compiles
 # (the now-unused `telemetry` import and `TELEMETRY_CAP` warn and nothing more)
 # and the binary serves with no hub thread and no sampler thread. The three
 # in-process cases stay green on this tree - they call the hook themselves - so
 # only the real-binary test can catch it, which is the merge rule's whole ask.
 plant P4-no-boot-in-main "$MAIN" \
-    '/^    let telemetry = telemetry::TelemetryBoot::start($/,/^    );$/d;/^    let _ = telemetry\.shutdown();$/d'
+    '/^    let telemetry = telemetry::TelemetryBoot::start($/,/^    );$/d;/^    if !telemetry\.shutdown() {$/,/^    }$/d'
 
 if [ "$(md5sum "$MOD" | sort)" = "$BASELINE_MOD" ] && [ "$(md5sum "$MAIN" | sort)" = "$BASELINE_MAIN" ]; then
     echo "restored: both source files match their pre-plant md5"
