@@ -4,9 +4,9 @@ LOW review findings that did not block a commit. Newest first.
 
 ## TM10b-1 review LOWs (lane A, 2026-12-11, agent review of 231618b)
 
-- A card hold never opens a Rust `Swap`, so `views::telemetry_of` answers `swap: None` during a hold's drain; Python
+- TM10b-2a, REQUIRED (not deferrable; a /metrics parity gap): a card hold never opens a Rust `Swap`, so `views::telemetry_of` answers `swap: None` during a hold's drain; Python
   sets `self.swap` with the CardHold as `svc`, so `swap_status` shows `{"to": "hold:<holder>", "phase": "unloading"}`
-  (basalt @ 0db0a4faa serve/router.py 293, 1552). A design gap, not this diff's: TM10b-2 must not assume the two match.
+  (basalt @ 0db0a4faa serve/router.py 293, 1552). The TM10b-2a view must report the hold drain as Python's swap block does.
 - `EngineView`'s maps are JSON `Value`s, so a non-finite conversation float is `null` there; Python's `/metrics` writes
   `Infinity`/`NaN`. TM10b-2 carries non-finite floats in its pointer list and must take them from the figures, not
   from the view's nulls.
