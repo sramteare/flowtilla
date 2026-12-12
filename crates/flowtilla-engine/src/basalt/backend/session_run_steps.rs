@@ -8,10 +8,13 @@
 //! (P2000-2007, P1749).
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
-use crate::basalt::session::{Input, Now, Output, Prompt as SessionPrompt, ReadNote, TextPrompt};
+use crate::basalt::render::{render, RenderModel};
+use crate::basalt::session::{EngineFacts, Input, Now, Output, Prompt as SessionPrompt, ReadNote, TextPrompt};
 use crate::basalt::wire::{Command, EngineLine};
 use crate::generate::{Delta, GenRequest};
+use crate::outcome::EngineError;
 use crate::shaping::CTX_SLACK;
 
 use super::owner_send;
@@ -87,6 +90,17 @@ impl Task {
         // `_completions`), so the sink's shaping sees Python's `max_new` and the spec carries
         // the resolved prompt; ids and message prompts come through unchanged.
         let (request, own) = resolve_text_prompt(request, self.facts.max_context);
+        // C1a: a message list reaches a `text_prompt` engine as the text Python's `Service.prepare`
+        // renders for it (serve/service.py 1487-1504), handed over as process.py 1889-1891 hands it.
+        let (request, own, prompt_ids) = match resolve_message_prompt(request, self.render.as_deref(), &self.facts) {
+            Ok(MessagePrompt::Untouched(request)) => (request, own, None),
+            Ok(MessagePrompt::Text { request, prompt, ids }) => (request, Some(prompt), Some(ids)),
+            Err(error) => {
+                producer.error(error);
+                producer.end();
+                return;
+            }
+        };
         // The sink is made BEFORE the core (LE1b r1b): its `first_pass` words may REPLACE the
         // request's own for the first GEN (session_task.rs 109-116), and the `SinkFacts` it is
         // made from do not depend on the core. What the session knows when it makes the sink:
@@ -98,11 +112,13 @@ impl Task {
                 crate::generate::Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
                 crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => 0,
             },
-            // The ids the session holds today are the request's own `Prompt::Tokens` (LE4's
-            // rendered ids come later); a text prompt leaves them None.
+            // The ids the session holds: the request's own `Prompt::Tokens`, or - for a message
+            // list C1a rendered - the render's ids (`EncodedPrompt::ids`, Python's `PromptText.ids`
+            // then handed to the engine as the prompt body). A text prompt and a message list this
+            // session did not render leave them None; the engine counts both.
             prompt_ids: match &request.input {
                 crate::generate::Prompt::Tokens(ids) => Some(std::sync::Arc::from(ids.as_slice())),
-                crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => None,
+                crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => prompt_ids,
             },
             // The session's own batch answer (S2241: a batched engine skips the reasoning ban).
             batched: !self.solo,
@@ -543,4 +559,86 @@ fn resolve_text_prompt(request: GenRequest, ctx: i64) -> (GenRequest, Option<Ses
         },
         Some(own),
     )
+}
+
+/// What [`resolve_message_prompt`] made of one request (C1a): the request it hands back, and -
+/// for a message list it rendered - the session's own prompt and the ids the sink's facts take.
+enum MessagePrompt {
+    /// Not this round's business - no render, an engine whose INFO carries no `text_prompt`, or a
+    /// prompt that is not a message list: the request as it came, no own prompt and no ids.
+    Untouched(GenRequest),
+    /// A message list rendered into the engine's text prompt: the request with the answer cap
+    /// `prepare` settled, the session's own prompt (the body with its tail last, the plain spans
+    /// and the cuts) and the ids [`SinkFacts::prompt_ids`](super::session_task::SinkFacts) carries.
+    Text {
+        request: GenRequest,
+        prompt: SessionPrompt,
+        ids: Arc<[u32]>,
+    },
+}
+
+/// C1a: a `Prompt::Messages` request on an engine whose READY INFO carries `text_prompt` becomes
+/// the text Python's `Service.prepare` renders for it (basalt @ 0db0a4faa, serve/service.py
+/// 1487-1504: `render_text`, the tail of S1491, the `max_new`/`clip` of S1499-1502) and the engine
+/// is handed `body + tail` as one prompt (serve/engine/process.py 1889-1891). `facts` is the
+/// engine's READY/INFO reading: its `info.text_prompt` says the engine can be handed text and its
+/// `max_context` is what the render plans the cap with.
+///
+/// The answer is an enum and not a `Result<Option<..>>` because the two outcomes are not one
+/// value: [`MessagePrompt::Untouched`] hands the request back as it is, while
+/// [`MessagePrompt::Text`] carries three things the caller needs apart - the request with the
+/// settled cap, the own prompt AND the ids [`SinkFacts::prompt_ids`](super::session_task::SinkFacts)
+/// takes - and a bare `Some` would leave the caller to unpack them by position. `Err` is the
+/// render's own refusal, which the caller ends the request with in the `spec_of` refusal's shape:
+/// no not-sent figures, no sink.
+///
+/// Every other case leaves the request and its own prompt untouched: an engine with no render
+/// keeps refusing a message list in `spec_of`, an engine whose INFO has no `text_prompt` cannot
+/// be handed a text prompt, and a `Prompt::Text`/`Prompt::Tokens` request is not this round's.
+///
+/// # Errors
+///
+/// [`render`]'s own `EngineError`: a 400 for a request the model refuses, a 500 for a template or
+/// a tokenizer, a 503 for an engine that has not said READY (`max_context` 0).
+fn resolve_message_prompt(
+    request: GenRequest,
+    model: Option<&RenderModel>,
+    facts: &EngineFacts,
+) -> Result<MessagePrompt, EngineError> {
+    let Some(model) = model.filter(|_| facts.info.text_prompt) else {
+        return Ok(MessagePrompt::Untouched(request));
+    };
+    if !matches!(request.input, crate::generate::Prompt::Messages(_)) {
+        return Ok(MessagePrompt::Untouched(request));
+    }
+    let (enc, cap) = render(model, &request, u32::try_from(facts.max_context).unwrap_or(u32::MAX))?;
+    // process.py 1889-1891: the engine gets `text = body + tail`, after the header built from the
+    // plain spans and the cuts - the tail last, encoded on its own like the engine does.
+    let text = enc.body + &enc.tail;
+    Ok(MessagePrompt::Text {
+        request: GenRequest {
+            max_new: cap,
+            ..request
+        },
+        prompt: SessionPrompt::Text(TextPrompt {
+            body: text.into_bytes(),
+            plain: enc
+                .plain
+                .iter()
+                .map(|&(start, end)| {
+                    (
+                        i64::try_from(start).unwrap_or(i64::MAX),
+                        i64::try_from(end).unwrap_or(i64::MAX),
+                    )
+                })
+                .collect(),
+            cuts: enc
+                .cuts
+                .iter()
+                .map(|&cut| i64::try_from(cut).unwrap_or(i64::MAX))
+                .collect(),
+            clip: enc.clip,
+        }),
+        ids: enc.ids,
+    })
 }
