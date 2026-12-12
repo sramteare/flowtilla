@@ -10,6 +10,9 @@ LOW review findings that did not block a commit. Newest first.
 - `EngineView`'s maps are JSON `Value`s, so a non-finite conversation float is `null` there; Python's `/metrics` writes
   `Infinity`/`NaN`. TM10b-2 carries non-finite floats in its pointer list and must take them from the figures, not
   from the view's nulls.
+- `tests/data/views_tm10b/plants.sh` has no plant on `SwapPhase::half()` itself: lane D planted its `Failing` arm ->
+  `Loading` by hand in core/types.rs and golden 04 caught it (the failed marker reaches the Failing path). Add that
+  plant to the script (it needs a types.rs backup beside the views.rs one). (lane D, 2026-12-11)
 - flowtilla-engine relies on serde_json `preserve_order` arriving through flowtilla-config/flowtilla-models for its
   key-order behaviour (INFO words, conversation figures); it does not enable the feature itself.
 - `tests/data/basalt_tm10b_engine_view/gen.py` retypes the pump's inline 6-line merge (process.py 532-541): it has no
