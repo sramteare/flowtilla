@@ -103,10 +103,21 @@ impl Task {
     /// The background encode of a rendered prompt's ids answered (C1a round 3b run 2a): the cell
     /// this place's request's sink reads is filled, and the request that PARKED at its pass end
     /// waiting for those ids is resumed through [`RequestSide::resumed`] - whose four answers are
-    /// the pass end's own, so what follows is the pass end's own:
+    /// the pass end's own, so what follows is the pass end's own.
     ///
+    /// C1a round 3b run 3b: a client cancel or leave raised WHILE the request is parked is read
+    /// here FIRST - Python polls the cancel before the next `generate` (basalt @ 0db0a4faa,
+    /// `serve/service.py` 2073: `ids()` is synchronous, then the cancel check, then the
+    /// `generate`), so the encode's answer is the first thing this loop hears of it - and it ENDS
+    /// the request as `end_pass_or_drop`'s `CancelledBetween` does, starting no pass.
+    ///
+    /// - the producer is cancelled or its consumer left: `finish_between_passes` ends the reply
+    ///   as a cancelled one, the place goes over a finished core at once and over one still
+    ///   draining the request side goes while the core keeps its claims to its own `BDONE`;
     /// - a next pass waiting: [`start_next_pass`](Self::start_next_pass), the same start a
-    ///   `PassStep::Next` at a pass end gets;
+    ///   `PassStep::Next` at a pass end gets - over a FINISHED core; over one still draining the
+    ///   request side MOVES to a new core ([`move_next_pass`](Self::move_next_pass)) exactly as
+    ///   [`finish`]'s drain path does, the old core keeping its claims until its own `BDONE`;
     /// - parked once more (the cell still empty): nothing, the place stays;
     /// - the reply ended, or the encode failed it: the producer's end is owed here as it is at a
     ///   pass end, and the place goes over a finished core at once - over one still draining the
@@ -125,6 +136,41 @@ impl Task {
         // The parked pass's core may still be draining (the batch release's "wait", `LE1b`
         // r1c F1): the resumed end is the cancelled one's only over a drain that came.
         let draining = !live.core.finished();
+        // C1a round 3b run 3b: a cancel or a leaving raised WHILE the request waits is read here,
+        // before the resume - Python polls the cancel before the next `generate`
+        // (basalt @ 0db0a4faa, serve/service.py 2073), so the encode's answer is the first word
+        // this loop hears of it - and it ENDS the request as `end_pass_or_drop`'s
+        // `CancelledBetween` does: no second GEN, the cancelled end through the sink's `finish`,
+        // the place gone over a finished core at once and, over one still draining, the request
+        // side left while the core keeps its claims to its own `BDONE` (`finish`'s drain path).
+        if live
+            .req
+            .as_ref()
+            .is_some_and(|req| req.producer.cancelled() || req.producer.state().consumer_left())
+        {
+            if let Some(req) = self
+                .cores
+                .get_mut(id)
+                .and_then(Option::as_mut)
+                .and_then(|live| live.req.as_mut())
+            {
+                req.parked = None;
+                req.next = None;
+                req.finish_between_passes();
+            }
+            if self
+                .cores
+                .get(id)
+                .and_then(Option::as_ref)
+                .is_some_and(|live| live.core.finished())
+            {
+                self.drop_core(id);
+                self.pump_solo().await;
+            } else if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
+                live.req = None;
+            }
+            return;
+        }
         let (next, parked) = {
             let Some(req) = self
                 .cores
@@ -138,6 +184,22 @@ impl Task {
             (req.next.is_some(), req.parked.is_some())
         };
         if next {
+            // C1a round 3b run 3b: the next pass starts where the old core is GONE. Over a core
+            // that still drains (the release's "wait") the old one is not gone - it keeps its
+            // claims and its `BDONE` - so the whole request side MOVES to a new core exactly as
+            // `finish`'s drain path does, and starting a pass on the draining id would release the
+            // old core's claims while its slot is still owed a `BDONE`.
+            if draining {
+                if let Some(req) = self
+                    .cores
+                    .get_mut(id)
+                    .and_then(Option::as_mut)
+                    .and_then(|live| live.req.take())
+                {
+                    self.move_next_pass(req).await;
+                }
+                return;
+            }
             self.start_next_pass(id).await;
             return;
         }

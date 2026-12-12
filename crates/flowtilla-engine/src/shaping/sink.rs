@@ -452,6 +452,11 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
 /// The body of [`TokenSink::pass_step`] over the shaped state (C1a round 3b): the ids cell is
 /// the shaped sink's only reason to wait, so a token prompt and a prompt without a cell both
 /// answer today's `next_pass`, and the cell's three answers ride on top of it.
+///
+/// C1a round 3b run 3b: the cell is consulted ONLY where the pass MAY continue. Python calls
+/// `PromptText.ids()` on the continuation path alone (basalt @ 0db0a4faa, `serve/service.py`
+/// 2257, after the `stops.hit` break), so a prompt the tokenizer cannot encode whose reply ends
+/// normally returns its reply: an encode nobody asked for fails nobody.
 fn shaped_pass_step<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static>(
     sink: &mut ShaperSink<T, P>,
     engine: FinishReason,
@@ -461,23 +466,25 @@ fn shaped_pass_step<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeP
     };
     if s.prompt_ids.is_none() {
         if let Some(cell) = &s.prompt_ids_later {
-            match cell.get() {
-                // S2257/S2260: the base length the first extension's `reply_at` lands on, set
-                // BEFORE `end_pass` so `reply_at = base_len` exactly as Python's. `prompt_ids`
-                // Some from here on makes every later pass the token-prompt path, so this runs
-                // once per sink.
-                Some(Ok(ids)) => {
-                    s.shaper.set_base_len(i64::try_from(ids.len()).unwrap_or(i64::MAX));
-                    s.prompt_ids = Some(ids.to_vec());
-                }
-                Some(Err(text)) => return PassStep::Fail(text.clone()),
-                // The ids are not there yet: park ONLY when the pass may continue - the same
-                // drained/cancelled rule `end_of_pass` uses - and never run `end_pass` on a
-                // parked pass (the shaper keeps the state the resume runs on).
-                None => {
-                    let drained = matches!(engine, FinishReason::Stop | FinishReason::Length) && !s.stop_asked;
-                    let cancelled = engine == FinishReason::Cancel && !s.stop_asked;
-                    if s.shaper.may_continue(drained, cancelled) {
+            // The drained/cancelled rule `end_of_pass` uses, asked FIRST: the cell answers only a
+            // pass that goes on (S2257's `ids()` runs on the continuation path alone).
+            let drained = matches!(engine, FinishReason::Stop | FinishReason::Length) && !s.stop_asked;
+            let cancelled = engine == FinishReason::Cancel && !s.stop_asked;
+            if s.shaper.may_continue(drained, cancelled) {
+                match cell.get() {
+                    // S2257/S2260: the base length the first extension's `reply_at` lands on, set
+                    // BEFORE `end_pass` so `reply_at = base_len` exactly as Python's. `prompt_ids`
+                    // Some from here on makes every later pass the token-prompt path, so this runs
+                    // once per sink.
+                    Some(Ok(ids)) => {
+                        s.shaper.set_base_len(i64::try_from(ids.len()).unwrap_or(i64::MAX));
+                        s.prompt_ids = Some(ids.to_vec());
+                    }
+                    Some(Err(text)) => return PassStep::Fail(text.clone()),
+                    // The ids are not there yet: park ONLY when the pass may continue - the same
+                    // drained/cancelled rule `end_of_pass` uses - and never run `end_pass` on a
+                    // parked pass (the shaper keeps the state the resume runs on).
+                    None => {
                         s.waiting = Some(engine);
                         return PassStep::Wait;
                     }

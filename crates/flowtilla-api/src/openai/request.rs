@@ -401,7 +401,7 @@ pub fn chat_request(
         stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
         tag: None,
         // The gate (C): this route's translation is the one Python's render reads
-        // whole, EXCEPT an assistant turn's `reasoning_content`, which
+        // whole, EXCEPT a turn's `reasoning_content` - of ANY role - which
         // `messages_to_chat` checks and drops (`serve/frontend.py` 690-695). A
         // request carrying one keeps its message list refused on an engine that
         // renders; every other one may be rendered. LD-R step 4 stores the
@@ -718,7 +718,7 @@ pub fn logprobs_of(fields: &Map<String, Value>) -> Result<Option<u8>, String> {
 /// `tool_calls must be a list of objects (each with a "function" object)` and
 /// `each tool call must have a string name` from the tool calls.
 ///
-/// The second half of the answer is the gate's word (C): does any assistant turn
+/// The second half of the answer is the gate's word (C): does any turn - of ANY role -
 /// carry prior reasoning this translation drops? [`chat_request`] reads it into
 /// [`GenRequest::render_ok`]; [`template_request`] has no request to gate.
 ///
@@ -749,19 +749,18 @@ fn messages_to_chat(fields: &Map<String, Value>) -> Result<(Vec<ChatMessage>, bo
         // keeps the role, content and tool words only - so it is checked and
         // not stored.
         //
-        // The gate (C), lane D's LD-R item: `serve/frontend.py` 690-695 keeps the
-        // turn's reasoning on the message dict the template reads, so an assistant
-        // turn carrying one renders differently from Python's - and this
-        // translation drops it, which is why [`GenRequest::render_ok`] stays false
-        // for such a request. An empty string and a null render exactly like no
-        // field at all (checked against the reference), so those stay renderable.
-        // LD-R step 4 stores the reasoning into [`ChatMessage`] and drops this
-        // condition with the field.
+        // The gate (C), lane D's LD-R item: `serve/frontend.py` 690-695 keeps a non-empty
+        // `reasoning_content` on the message dict the template reads - for ANY role's message,
+        // not an assistant's alone - so such a turn renders differently from Python's, and this
+        // translation drops it, which is why [`GenRequest::render_ok`] stays false for such a
+        // request. An empty string and a null render exactly like no field at all (checked
+        // against the reference), so those stay renderable. LD-R step 4 stores the reasoning
+        // into [`ChatMessage`] and drops this condition with the field.
         if let Some(rc) = message.get("reasoning_content") {
             if !rc.is_null() && !rc.is_string() {
                 return Err("reasoning_content must be a string".to_string());
             }
-            if role == Role::Assistant && rc.as_str().is_some_and(|text| !text.is_empty()) {
+            if rc.as_str().is_some_and(|text| !text.is_empty()) {
                 prior_reasoning = true;
             }
         }

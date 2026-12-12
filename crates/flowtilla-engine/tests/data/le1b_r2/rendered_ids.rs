@@ -14,6 +14,12 @@
 //! C1a round 3b run 2b adds the last two: a rendered prompt's FIRST pass takes the plan's words -
 //! the thinking budget's cap included - when the prompt does not clip, and keeps the request's own
 //! cap when it does.
+//!
+//! C1a round 3b run 3b (the review of `6fbe008`) adds three: a cancel while the request is PARKED
+//! sends no second GEN, over a finished core ((c1)) and over one still DRAINING - the batch
+//! release's "wait", the exact scenario M1 is about ((c2)); and a prompt the tokenizer cannot
+//! encode whose reply does NOT continue returns its reply, Python's `ids()` being a continuation
+//! path call alone ((m2)).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -30,7 +36,7 @@ use flowtilla_models::qwen4_encoding::EncodeOptions;
 
 use super::render_helpers::junction_bpe;
 use super::render_models::{fake_bpe, qwen4_effort, qwen_forced_opening};
-use crate::fixture::{collect, maker, Served, BUDGET, MAX_NEW};
+use crate::fixture::{collect, ids, maker, sink_n, Served, BUDGET, MAX_NEW, WRAP_UP};
 
 /// The bound of every await: the fake decodes one token per 20 ms (`fake_batch.py` 20, 240).
 const WAIT: Duration = Duration::from_secs(30);
@@ -39,6 +45,27 @@ const WAIT: Duration = Duration::from_secs(30);
 /// four tokens (`fake_batch.py` 20, 240: ~80 ms of decode), so this is already six times that -
 /// and a park that never comes, or an encode that was never held, FAILS here instead of hanging.
 const PARK_WAIT: Duration = Duration::from_millis(500);
+
+/// The words of a BATCHED engine that really streams slots ((c2)): two slots - the render path's
+/// `text_prompt=1` needs `--max-running` at 2 or more (`fake_batch.py`'s INFO line) - and
+/// `continuous=1`, the word that makes the session admit a run with a `BGEN` on a slot and read
+/// that slot's `BT`/`BDONE` lines. Without it the run is answered inline on the control lines and
+/// no `BDONE` ever comes (`tests/basalt_le1b_passes/drain.rs` 27-30), so a core can never be seen
+/// draining. `--ready` is the context the render's settle reads, as [`WORDS`]'s is.
+const BATCHED_WORDS: [&str; 5] = ["--max-running", "2", "--ready", "512", "--continuous"];
+
+/// `BDONE_WAIT_S` (`crates/flowtilla-engine/src/basalt/session/batch_release.rs` 26): a release
+/// drain entered with the client's cancel set runs out after this and ends the request as the
+/// "wait" - the END at which a parked request's pass end is decided, over a core that is NOT
+/// finished (`batch_release.rs` 88-98: the `End` goes out and the state becomes the background
+/// drain, which `finished()` waits for).
+const BDONE_WAIT_S: Duration = Duration::from_secs(2);
+
+/// The slack over [`BDONE_WAIT_S`] the "wait" end is waited for: the deadline is the session's own
+/// clock and the park that follows it is the loop's next `act`, so the release of the encode is
+/// bounded to arrive after it - a release that lands early would find a request that has not
+/// parked yet and be answered by nothing at all.
+const WAIT_SLACK: Duration = Duration::from_millis(1000);
 
 /// The context the fake advertises (`--ready`) and the words every rendered test starts it with:
 /// TWO slots, because the fake advertises `text_prompt=1` only with `--max-running` at 2 or more
@@ -84,16 +111,21 @@ pub fn messages_req() -> GenRequest {
     request
 }
 
-/// The text the background encode of [`messages_req`] fails with on the junction tokenizer: the
-/// same render and the same tokenizer the served model carries, so the failed-encode test compares
-/// the request's error with the encode's own failure and not with a typed string.
-fn encode_failure() -> String {
+/// The text the background encode of `req` fails with on the junction tokenizer: the same render
+/// and the same tokenizer the served model carries, so the failed-encode test compares the
+/// request's error with the encode's own failure and not with a typed string. It PANICS when the
+/// tokenizer does answer `req`'s render, which is what makes (m2)'s setup a proof and not a hope.
+fn encode_failure_for(req: &GenRequest) -> String {
     let model = rendered_model(Box::leak(Box::new(junction_bpe())));
-    let (text, _cap) = render_text(&model, &messages_req(), CTX)
-        .expect("the text path's render does not encode, so it takes this request");
+    let (text, _cap) =
+        render_text(&model, req, CTX).expect("the text path's render does not encode, so it takes this request");
     encode_rendered(&model, &text)
         .expect_err("the junction tokenizer cannot encode a rendered prompt")
         .to_string()
+}
+
+fn encode_failure() -> String {
+    encode_failure_for(&messages_req())
 }
 
 /// The stream's next event under [`WAIT`]: a test that outlives it fails instead of hanging.
@@ -101,6 +133,21 @@ async fn next_event(stream: &mut GenStream) -> Option<GenEvent> {
     tokio::time::timeout(WAIT, stream.next())
         .await
         .expect("the test stayed inside its bound")
+}
+
+/// Wait, bounded, for the stream's first `Delta` - past the `Counted` the session reports ahead of
+/// the first token - and fail on anything that ends the stream first: a pass that never spoke
+/// could not have parked anything.
+async fn first_delta(stream: &mut GenStream) {
+    loop {
+        match next_event(stream).await {
+            Some(GenEvent::Delta(_)) => return,
+            Some(GenEvent::Counted { .. }) => {}
+            Some(GenEvent::Done { .. } | GenEvent::Error(_)) | None => {
+                panic!("the stream ended before pass 1 spoke")
+            }
+        }
+    }
 }
 
 /// Read one stream to its `Error`, past the deltas of the pass that ran (as
@@ -125,6 +172,73 @@ pub async fn wait_for_runs(engine: &Served, count: usize) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     panic!("the engine never wrote {count} run line(s): {:?}", engine.runs());
+}
+
+/// Wait, bounded, until the recording holds a line that starts with `head` - one of the session's
+/// own writes to the engine (`BSTOP` is the slot release's, `GEN`/`BGEN` a run's).
+async fn wait_for_line(engine: &Served, head: &str) {
+    for _ in 0..600 {
+        if String::from_utf8_lossy(&engine.recording())
+            .lines()
+            .any(|line| line.starts_with(head))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!(
+        "the recording never held a line starting with {head:?}: {}",
+        String::from_utf8_lossy(&engine.recording())
+    );
+}
+
+/// The encode gate of (s2), (c1) and (c2): the runtime's ONE blocking thread, taken by a task that
+/// holds it until [`EncodeGate::release`], so the session's `spawn_blocking` encode waits behind it
+/// and the test decides when the cell is filled. (s2)'s own gate is the same shape, inline.
+struct EncodeGate {
+    release: std::sync::mpsc::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+    running: Arc<AtomicBool>,
+}
+
+impl EncodeGate {
+    /// Take the runtime's one blocking thread and hold it.
+    fn take() -> Self {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let running = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&running);
+        let task = tokio::task::spawn_blocking(move || {
+            seen.store(true, Ordering::SeqCst);
+            let _ = held.recv();
+        });
+        Self { release, task, running }
+    }
+
+    /// Wait, bounded, until the gate really holds the thread: before that the encode could take it
+    /// and finish while pass 1 still runs, and nothing would park.
+    async fn held(&self) {
+        let mut waited = 0;
+        while !self.running.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            waited += 1;
+            assert!(waited < 600, "the gate never took the runtime's blocking thread");
+        }
+    }
+
+    /// Let the encode run: the cell is filled and the loop's `Event::Encoded` goes out.
+    async fn release(self) {
+        self.release.send(()).expect("the gate takes the release");
+        self.task.await.expect("the gate's blocking task answers");
+    }
+}
+
+/// The runtime of a gate test: ONE blocking thread, so the session's encode waits for the gate.
+fn gated_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime with one blocking thread builds")
 }
 
 /// (s2) A rendered prompt whose ids are still being encoded PARKS at its continuation: while the
@@ -170,15 +284,15 @@ fn a_rendered_prompt_waits_for_its_ids_then_continues() {
         }
         let mut stream = engine.generate(messages_req(), 1).await;
         wait_for_runs(&engine, 1).await;
-        // Pass 1 runs and its DONE parks the request on the empty cell. While the encode is held
-        // the reply has NOT ended: a `Done`, an `Error` or a closed stream here is the park
-        // answered as an end - which is what treating `Wait` as `End` does.
-        let mut spoke = false;
+        // Pass 1 speaks - its first Delta is waited for under the bound like every other await
+        // here - and its DONE parks the request on the empty cell. While the encode is held the
+        // reply has NOT ended: a `Done`, an `Error` or a closed stream here is the park answered as
+        // an end - which is what treating `Wait` as `End` does.
+        first_delta(&mut stream).await;
         let ended = tokio::time::timeout(PARK_WAIT, async {
             loop {
                 match stream.next().await {
                     Some(GenEvent::Done { .. } | GenEvent::Error(_)) | None => break,
-                    Some(GenEvent::Delta(_)) => spoke = true,
                     Some(_) => {}
                 }
             }
@@ -188,7 +302,6 @@ fn a_rendered_prompt_waits_for_its_ids_then_continues() {
             ended.is_err(),
             "the stream ended while the prompt's ids were still being encoded"
         );
-        assert!(spoke, "pass 1 never spoke, so its DONE could not have parked anything");
         assert_eq!(
             engine.runs().len(),
             1,
@@ -215,6 +328,199 @@ fn a_rendered_prompt_waits_for_its_ids_then_continues() {
             ended.content.contains("done."),
             "the reply completes after the resume: {:?}",
             ended.content
+        );
+    });
+}
+
+/// (c1) C1a round 3b run 3b, M1: a client cancel while the request is PARKED on its prompt's ids
+/// sends NO second GEN. Python polls the cancel before the next `generate`
+/// (basalt @ 0db0a4faa, serve/service.py 2073: `ids()` is synchronous, then the cancel check, then
+/// the generate), so the encode's answer is the first word this loop hears of it - and it ENDS the
+/// request as a cancelled one does, not with the tallied figures of a reply that completed: the
+/// `Done{Cancel}` of `finish_between_passes`, exactly as `PassEnd::CancelledBetween` ends it
+/// (`tests/basalt_le1b_passes/drain.rs` 143-166).
+///
+/// (s2)'s setup, over the FINISHED core of an inline run: pass 1's DONE parked the request, the
+/// client cancelled, and the encode answered afterwards.
+#[test]
+fn a_cancel_while_parked_sends_no_second_gen() {
+    let runtime = gated_runtime();
+    runtime.block_on(async {
+        let engine = served("rendered-cancel-parked");
+        let _guard = engine.start(1).await;
+        let gate = EncodeGate::take();
+        gate.held().await;
+        let mut stream = engine.generate(messages_req(), 1).await;
+        wait_for_runs(&engine, 1).await;
+        // Pass 1 speaks and its DONE parks the request on the empty cell; the reply has not ended
+        // while the encode is held (as (s2) pins), so the cancel lands on a PARKED request.
+        first_delta(&mut stream).await;
+        let parked = tokio::time::timeout(PARK_WAIT, async {
+            loop {
+                match stream.next().await {
+                    Some(GenEvent::Done { .. } | GenEvent::Error(_)) | None => break,
+                    Some(_) => {}
+                }
+            }
+        })
+        .await;
+        assert!(
+            parked.is_err(),
+            "the request is parked, not ended, while the encode is held"
+        );
+        // The client cancels, and THEN the encode answers.
+        stream.cancel();
+        gate.release().await;
+        let ended = collect(&mut stream).await;
+        let runs = engine.runs();
+        engine.unload().await;
+        assert_eq!(
+            runs.len(),
+            1,
+            "a cancelled parked request starts no second pass: {runs:?}"
+        );
+        assert_eq!(ended.dones, 1, "ONE `done` dict ends the cancelled request");
+        assert_eq!(
+            ended.finish,
+            FinishReason::Cancel,
+            "S2274-2275: the request ends as a cancelled one, not as a completed reply"
+        );
+        assert_ne!(
+            ended.usage.completion_tokens,
+            sink_n(&ids(WRAP_UP)),
+            "no `Done` carries the tallied figures of the reply that would have completed"
+        );
+    });
+}
+
+/// (c2) The M1 scenario itself, over a BATCHED engine whose slot still DRAINS. The request's pass
+/// 1 is admitted (`BGEN`), its slot streams, and the `BDONE` that ends the run is HELD by the
+/// gate, so the core waits in its slot stream. The client cancels THERE - `batch_slot.rs` 119-127,
+/// the one `BSTOP` - and then leaves, which hands that slot to the release drain
+/// (`batch_end.rs` 52-56 -> `batch_release.rs` 37-49) whose `until` is set because the cancel is
+/// (`batch_release.rs` 44-48). The drain runs out at `BDONE_WAIT_S` with the `BDONE` still held and
+/// answers "wait" (`batch_release.rs` 84-97): the `PFREE`, the request's `End` - and the core is in
+/// `SlotReleaseBg`, not `Ended`, so `finished()` is false (`batch.rs` 272-274). That `End` is
+/// `finish`'s (`session_run_steps.rs` 525), whose `draining = !live.core.finished()`
+/// (`session_run_passes.rs` 270) is TRUE, so `pass_done` runs the sink's `pass_step` over a
+/// draining core; the empty encode cell answers `PassStep::Wait` and the request PARKS on it
+/// (`session_run_live.rs` 221, held by `session_run_passes.rs` 295-297). The encode is released
+/// BEFORE the `BDONE`, so the loop's `Event::Encoded` lands on a cancelled request parked on a
+/// draining core: it must END it (no second GEN, the `Done{Cancel}` of `finish_between_passes`, the
+/// request side gone while the core keeps its claims to its own `BDONE`) instead of resuming it
+/// into `start_next_pass`, which would write a GEN for a cancelled request AND release the old
+/// core's claims while its slot still drains.
+///
+/// HOW THE TEST KNOWS THE CORE WAS DRAINING WHEN THE ENCODE WAS RELEASED - four things, none of
+/// them a hook into `Core::finished()`, which has no public reader:
+/// 1. the gate file exists from before the engine starts until after the release, so the `BDONE`
+///    the child wrote at the end of the slot's run - long before - could not have reached it;
+/// 2. the recording holds the cancel's `BSTOP 0`, the slot stream's own (`batch_slot.rs` 124),
+///    which only a cancel delivered in the slot stream writes; the leave that follows therefore
+///    hands THAT slot to the release drain;
+/// 3. the `PFREE` comes `BDONE_WAIT_S` after the leave and not at once: a drain that had seen the
+///    `BDONE` answers "done" at once and ends the core `Ended` (`batch_release.rs` 66-74). Only a
+///    drain that ran out with the `BDONE` held answers "wait", and "wait" is the one ending that
+///    leaves the core draining (`batch_release.rs` 84-97);
+/// 4. the request then PARKS - no `Done`/`Error`/close within `PARK_WAIT`, one run line - which is
+///    `pass_step`'s `Wait` over a core `finish` did not find finished.
+#[test]
+fn a_cancel_while_parked_on_a_draining_core_sends_no_second_gen() {
+    let runtime = gated_runtime();
+    runtime.block_on(async {
+        let engine = Served::tee_rendered_gating_bdone(
+            "rendered-cancel-drain",
+            maker(""),
+            &BATCHED_WORDS,
+            Arc::new(rendered_model(Box::leak(Box::new(fake_bpe())))),
+        );
+        // The gate is closed BEFORE the engine starts, so every `BDONE ` is held from the first.
+        engine.hold_bdone();
+        let _guard = engine.start(1).await;
+        let gate = EncodeGate::take();
+        gate.held().await;
+        let mut stream = engine.generate(messages_req(), 1).await;
+        wait_for_runs(&engine, 1).await;
+        // The slot stream speaks every token its run will give while its `BDONE` is held and then
+        // goes quiet. The cancel has to land THERE: one raised before the admission's `BADM` was
+        // read never reaches the slot stream at all - the control read answers it with the one
+        // `STOP` and the request's own end (`STOP`, `PFREE`, no `BSTOP`, and the request over
+        // ~100 ms later), so no drain is ever entered and nothing can park on one.
+        let mut quiet = 0;
+        while quiet < 6 {
+            match tokio::time::timeout(Duration::from_millis(50), stream.next()).await {
+                Ok(Some(GenEvent::Delta(_) | GenEvent::Counted { .. })) => quiet = 0,
+                Ok(Some(GenEvent::Done { .. } | GenEvent::Error(_)) | None) => {
+                    panic!("pass 1 ended before its slot streamed, so no core could drain")
+                }
+                Err(_) => quiet += 1,
+            }
+        }
+        // The client's disconnect: the cancel, then the close at the yield (Python's
+        // `cancel.set(); chunks.close()`, handler.py 1128-1130).
+        stream.state().cancel();
+        // The cancel landed in the slot stream: its one `BSTOP` (P1765) is the session's own.
+        wait_for_line(&engine, "BSTOP").await;
+        // The close hands that slot to the release drain, whose `until` is the cancel's
+        // `BDONE_WAIT_S` (`batch_release.rs` 44-48).
+        stream.state().leave();
+        // `BDONE_WAIT_S` and the slack over it: the drain runs out with the `BDONE` still held and
+        // answers "wait" - the `PFREE` and the request's `End` over a core that is not finished,
+        // and then the park on the empty cell.
+        tokio::time::sleep(BDONE_WAIT_S + WAIT_SLACK).await;
+        wait_for_line(&engine, "PFREE").await;
+        // The request is PARKED on that draining core: the encode is still held, so nothing ends
+        // it - no `Done`, no `Error`, no close, and no second run.
+        let parked = tokio::time::timeout(PARK_WAIT, async {
+            loop {
+                match stream.next().await {
+                    Some(GenEvent::Done { .. } | GenEvent::Error(_)) | None => break,
+                    Some(_) => {}
+                }
+            }
+        })
+        .await;
+        assert!(
+            parked.is_err(),
+            "the request is parked on the draining core, not ended, while the encode is held"
+        );
+        // The encode is released while the `BDONE` is still held.
+        gate.release().await;
+        let ended = collect(&mut stream).await;
+        let runs = engine.runs();
+        // The gate opens: the held `BDONE` travels, the background drain frees the slot and the
+        // session goes on with the next request.
+        engine.release_bdone();
+        let mut second = engine.generate(messages_req(), 1).await;
+        let after = collect(&mut second).await;
+        let all = engine.runs();
+        engine.unload().await;
+        assert_eq!(
+            runs.len(),
+            1,
+            "a cancel while parked on a draining core starts no second pass: {runs:?}"
+        );
+        assert_eq!(ended.dones, 1, "ONE `done` dict ends the cancelled request");
+        assert_eq!(
+            ended.finish,
+            FinishReason::Cancel,
+            "S2274-2275: the request ends as a cancelled one, not as a completed reply"
+        );
+        assert_ne!(
+            ended.usage.completion_tokens,
+            sink_n(&ids(WRAP_UP)),
+            "no `Done` carries the tallied figures of the reply that would have completed"
+        );
+        assert_eq!(after.dones, 1, "the following request also ends in ONE `done`");
+        assert_eq!(
+            after.finish,
+            FinishReason::Stop,
+            "the session stayed usable: the draining core's slot was freed by its own `BDONE`"
+        );
+        assert_eq!(
+            all.len(),
+            3,
+            "the cancelled request's ONE run and the following request's two passes: {all:?}"
         );
     });
 }
@@ -246,6 +552,42 @@ async fn a_failed_encode_fails_the_rendered_request() {
         "the request carries the tokenizer's own text, not a message of our own"
     );
     assert_eq!(runs.len(), 1, "the continuation never reaches the engine: {runs:?}");
+}
+
+/// (m2) C1a round 3b run 3b, M2: a rendered prompt its tokenizer cannot encode whose reply does
+/// NOT continue returns its reply. Python calls `PromptText.ids()` on the continuation path ALONE
+/// (basalt @ 0db0a4faa, serve/service.py 2257, after the `stops.hit` break), so an encode nothing
+/// asked for fails nobody: thinking OFF leaves pass 1 with nothing to wrap and nothing to extend,
+/// `may_continue` is false, the cell is never consulted and the ONE `Done` carries the reply. The
+/// test above (thinking ON, so the pass CONTINUES) still fails with the 500.
+#[tokio::test]
+async fn an_untokenizable_prompt_whose_reply_ends_returns_its_reply() {
+    let mut request = messages_req();
+    request.reasoning.thinking = false;
+    // The setup's own proof that this request's encode really fails - `encode_failure_for` panics
+    // the moment the junction tokenizer answers a render - so the reply below comes back WITHOUT a
+    // failure that was available to be reported.
+    encode_failure_for(&request);
+    let engine = Served::tee_rendered(
+        "rendered-no-continue",
+        maker(""),
+        &WORDS,
+        Arc::new(rendered_model(Box::leak(Box::new(junction_bpe())))),
+    );
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(request, 1).await;
+    // `collect` fails the test on an `Error` event: the reply has to come back as a `Done`.
+    let ended = collect(&mut stream).await;
+    let runs = engine.runs();
+    engine.unload().await;
+    assert_eq!(ended.dones, 1, "ONE `done` dict for the whole reply (S2379-2384)");
+    assert_eq!(ended.finish, FinishReason::Stop, "pass 1 ends on the fake's end id");
+    assert!(
+        ended.content.contains("done."),
+        "the reply's own text comes back: {:?}",
+        ended.content
+    );
+    assert_eq!(runs.len(), 1, "nothing continues a reply that ended: {runs:?}");
 }
 
 /// A rendered prompt that CLIPS: the request set no `max_tokens`, so `max_new` 0 is Python's unset
