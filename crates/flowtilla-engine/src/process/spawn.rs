@@ -342,6 +342,7 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     let log = OpenOptions::new().create(true).append(true).open(&log_path)?;
 
     let (argv, warnings) = start_argv_with(&req.argv, setpriv_path(&req.env).as_deref());
+    let marker = crate::process::reaper::next_engine_marker();
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
     if let Some(cwd) = &req.cwd {
@@ -373,6 +374,9 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
             Stdout::Piped => Stdio::piped(),
         })
         .stderr(Stdio::from(log))
+        // The engine instance's tree marker (`process::reaper`): inherited by
+        // every descendant, so the orphan sweep reaps this tree and nothing else.
+        .env(crate::process::reaper::ENGINE_MARKER_VAR, &marker)
         // The child's own process group (docs/design.md §5.1): the stop
         // ladder signals the group, and a terminal Ctrl+C reaches the
         // server only.
@@ -430,6 +434,7 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     }
     Ok(Supervised {
         pid,
+        marker,
         child,
         stdin,
         stdout,
@@ -519,6 +524,8 @@ fn spawn_on_anchor(command: Command) -> io::Result<Child> {
 #[derive(Debug)]
 pub struct Supervised {
     pid: u32,
+    /// This engine instance's tree marker (`process::reaper::next_engine_marker`).
+    marker: String,
     child: Child,
     stdin: Option<ChildStdin>,
     /// The child's stdout pipe, held until the caller takes it
@@ -561,6 +568,13 @@ impl Supervised {
     #[must_use]
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// This engine instance's tree marker: the value of
+    /// [`crate::process::reaper::ENGINE_MARKER_VAR`] its whole tree carries.
+    #[must_use]
+    pub fn marker(&self) -> &str {
+        &self.marker
     }
 
     /// The per-replica log file's path.
@@ -860,8 +874,11 @@ impl Supervised {
         let status = match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
             Ok(status) => status,
             Err(err) => {
-                // Not ours to wait for any more: the entry goes too.
+                // Not ours to wait for any more: the entry goes too, and the
+                // engine counts as ENDED (review H1): no handle waits for it
+                // now, so the `Gone` sweep may end what its tree left.
                 registry::deregister(self.pid);
+                crate::process::reaper::note_engine_ended(&self.marker);
                 return Err(err);
             }
         };
@@ -872,6 +889,10 @@ impl Supervised {
         // still running (the ECHILD fallback's `None`) stays registered.
         if status.is_some() {
             registry::deregister(self.pid);
+            // The engine has ENDED (review H1): its marker joins the reaper's
+            // ended set, so the `Gone` sweep may end the orphans its tree
+            // left - and only those.
+            crate::process::reaper::note_engine_ended(&self.marker);
         }
         Ok(status)
     }
@@ -960,13 +981,28 @@ impl Drop for Supervised {
             match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
                 Ok(Some(status)) => {
                     self.reaped = Some(status);
+                    // The engine has ENDED (review H1): its marker joins the
+                    // reaper's ended set, so the `Gone` sweep may end the
+                    // orphans its tree left - and only those.
+                    crate::process::reaper::note_engine_ended(&self.marker);
                     return;
                 }
-                // Gone from the process table already: nothing to reap.
-                Err(_) => return,
+                // Gone from the process table already: nothing to reap. The
+                // engine has ENDED all the same (review H1).
+                Err(_) => {
+                    crate::process::reaper::note_engine_ended(&self.marker);
+                    return;
+                }
                 Ok(None) => {}
             }
             if Instant::now() >= until {
+                // The bounded reap ran out (a KILLed engine still tearing
+                // down): the handle is going and deregistered, so nothing
+                // waits for the leader any more. Its marker counts as ENDED
+                // (review H1), so the `Gone` sweep reaps the leader once it
+                // exits and ends its tree's orphans; no status is stolen,
+                // since no one is left to read it.
+                crate::process::reaper::note_engine_ended(&self.marker);
                 return;
             }
             std::thread::sleep(WAIT_POLL);

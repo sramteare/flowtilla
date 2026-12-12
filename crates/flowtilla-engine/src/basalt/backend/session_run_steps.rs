@@ -9,9 +9,10 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::basalt::session::{Input, Now, Output, ReadNote};
+use crate::basalt::session::{Input, Now, Output, Prompt as SessionPrompt, ReadNote, TextPrompt};
 use crate::basalt::wire::{Command, EngineLine};
-use crate::generate::Delta;
+use crate::generate::{Delta, GenRequest};
+use crate::shaping::CTX_SLACK;
 
 use super::owner_send;
 use super::session_map::{claimed, pass_spec_of, spec_of};
@@ -81,6 +82,11 @@ impl Task {
     /// first outputs (the held prompt, or the solo `GEN`/`GENI`/`GENT` head, P2034-2047).
     pub(super) async fn start(&mut self, request: SessionRequest) {
         let SessionRequest { request, producer } = request;
+        // S round 1c: a text prompt's unset cap and clip are resolved BEFORE the `SinkFacts`,
+        // the spec and the sink are made (basalt @ 0db0a4faa, serve/handler.py 1414-1422,
+        // `_completions`), so the sink's shaping sees Python's `max_new` and the spec carries
+        // the resolved prompt; ids and message prompts come through unchanged.
+        let (request, own) = resolve_text_prompt(request, self.facts.max_context);
         // The sink is made BEFORE the core (LE1b r1b): its `first_pass` words may REPLACE the
         // request's own for the first GEN (session_task.rs 109-116), and the `SinkFacts` it is
         // made from do not depend on the core. What the session knows when it makes the sink:
@@ -103,7 +109,7 @@ impl Task {
         };
         // A request `spec_of` refuses (a message list) ends before its sink is made: the maker
         // runs for accepted requests only (the sink maker's contract, review finding 3).
-        let own_spec = match spec_of(&request) {
+        let own_spec = match spec_of(&request, own.as_ref()) {
             Ok(spec) => spec,
             Err(error) => {
                 producer.error(error);
@@ -122,7 +128,7 @@ impl Task {
         });
         let spec = match words {
             None => own_spec,
-            Some(words) => match pass_spec_of(&request, &words) {
+            Some(words) => match pass_spec_of(&request, &words, own.as_ref()) {
                 Ok(spec) => spec,
                 Err(error) => {
                     // TM9: the not-sent figures belong to THIS arm and not to the `spec_of`
@@ -179,6 +185,7 @@ impl Task {
                     stalled: false,
                     sink_stop: false,
                     request,
+                    own,
                     passes: PassTally::default(),
                     tm9: self.tm9.clone(),
                     generation: self.generation,
@@ -495,4 +502,45 @@ impl Task {
             self.ctl_owner = None;
         }
     }
+}
+
+/// S round 1c: a text prompt's unset cap and clip, resolved before the run
+/// (basalt @ 0db0a4faa, serve/handler.py 1414-1422, `_completions`): an unset `max_new` (the
+/// request's 0, "the rest of the context") takes the room the context leaves -
+/// `max(0, ctx - CTX_SLACK)`, or 4096 with no context - and the prompt clips. The request comes
+/// back with that cap, so the sink's shaping and the pass's words see Python's `max_new`; the
+/// own prompt is the session's [`SessionPrompt::Text`] with the clip, for the batch core's
+/// `settle` at the PROMPT reply (serve/prompt.py 100-111). `Prompt::Tokens` and
+/// `Prompt::Messages` come back unchanged, with no own prompt.
+///
+/// `fit_max_tokens` is a server flag Flowtilla cannot configure yet, so it is `false` here,
+/// Python's default: the clip is the unset flag alone.
+fn resolve_text_prompt(request: GenRequest, ctx: i64) -> (GenRequest, Option<SessionPrompt>) {
+    let crate::generate::Prompt::Text(text) = &request.input else {
+        return (request, None);
+    };
+    let unset = request.max_new == 0;
+    let cap = if unset {
+        if ctx > 0 {
+            (ctx - CTX_SLACK).max(0)
+        } else {
+            4096
+        }
+    } else {
+        i64::from(request.max_new)
+    };
+    let clip = unset;
+    let own = SessionPrompt::Text(TextPrompt {
+        body: text.clone().into_bytes(),
+        plain: Vec::new(),
+        cuts: Vec::new(),
+        clip,
+    });
+    (
+        GenRequest {
+            max_new: u32::try_from(cap).unwrap_or(u32::MAX),
+            ..request
+        },
+        Some(own),
+    )
 }

@@ -846,7 +846,7 @@ pub struct TurnFigures {
     pub prompt_ms_tenths: std::sync::atomic::AtomicU32,
     /// Prompt tokens reused from the cache; [`TurnFigures::UNKNOWN`] without one.
     pub reused: std::sync::atomic::AtomicU32,
-    /// Each delivered token's unix time in ns, token `n` at `(n - 1) % RATE_SAMPLES`: Python's
+    /// Each delivered token's unix time in ns, token `n` at `(n - 1) % RING_SLOTS`: Python's
     /// per-request `rate` deque of `(time.time(), n)` samples, one per token, the newest
     /// [`TurnFigures::RATE_SAMPLES`] kept (`basalt @ 0db0a4faa serve/service.py` 76, 1647). Written
     /// only by [`TurnFigures::note_token`], read only by [`TurnFigures::tok_s`].
@@ -864,20 +864,30 @@ impl TurnFigures {
     /// Python's `RATE_MIN_SPAN_S` (84), in ns: below this span there is no windowed rate yet.
     const RATE_MIN_SPAN_NS: u64 = 250_000_000;
 
+    /// The ring's slots: [`TurnFigures::RATE_SAMPLES`] plus one spare, the slot the writer fills
+    /// for token `n + 1` while a reader still counts `n`. With exactly `RATE_SAMPLES` slots that
+    /// token's stamp would land on token `n - 1023`'s slot - the oldest sample the reader keeps -
+    /// before `generated` says so (integrator review M1); the spare keeps all 1024 of Python's
+    /// samples readable.
+    const RING_SLOTS: u32 = Self::RATE_SAMPLES + 1;
+
     /// The ring slot of token `n` (counted from 1).
     fn rate_slot(n: u32) -> usize {
-        usize::try_from(n.saturating_sub(1) % Self::RATE_SAMPLES).unwrap_or(0)
+        usize::try_from(n.saturating_sub(1) % Self::RING_SLOTS).unwrap_or(0)
     }
 
     /// One delivered token at `unix_ns` (Python's `_note` appends `(time.time(), n)` for every
     /// token, `basalt @ 0db0a4faa serve/service.py` 1647): its stamp takes token `n`'s ring slot,
     /// THEN `generated` rises to `n` with `Release`, so a reader that loads `generated` with
     /// `Acquire` sees every stamp up to it. The route is the one writer. A slot the writer laps
-    /// (a token [`TurnFigures::RATE_SAMPLES`] later) only ever holds a newer whole stamp - each slot
-    /// is one `AtomicU64`, never torn - and [`TurnFigures::tok_s`] drops it.
+    /// (a token `RING_SLOTS` later) only ever holds a newer whole stamp - each slot is one
+    /// `AtomicU64`, never torn - and [`TurnFigures::tok_s`] drops it. The `Release` fence before the
+    /// stamp orders it after the previous token's count: a reader that copies this stamp and then
+    /// fences with `Acquire` sees `generated` at least `n - 1`, so it knows the slot was reused.
     pub fn note_token(&self, unix_ns: u64) {
-        use std::sync::atomic::Ordering;
+        use std::sync::atomic::{fence, Ordering};
         let n = self.generated.load(Ordering::Relaxed).saturating_add(1);
+        fence(Ordering::Release);
         self.token_times.0[Self::rate_slot(n)].store(unix_ns, Ordering::Relaxed);
         self.generated.store(n, Ordering::Release);
     }
@@ -892,9 +902,20 @@ impl TurnFigures {
     #[must_use]
     pub fn tok_s(&self, now_unix_ns: u64) -> f64 {
         use std::sync::atomic::Ordering;
-        use std::time::Duration;
         let n = self.generated.load(Ordering::Acquire);
         let first = self.first_token_unix_ns.load(Ordering::Relaxed);
+        self.tok_s_of(n, first, now_unix_ns)
+    }
+
+    /// [`TurnFigures::tok_s`] over a `generated` count `n` and a first-token stamp `first` the
+    /// caller already loaded: a reader that decides a row from one read of the figures (Python's
+    /// one `dict(st)`, `basalt @ 0db0a4faa serve/service.py` 1173) rates from that same read, so a
+    /// first token landing after it cannot give a prefill row a rate. The ring's stamps are still
+    /// copied here, and only the samples up to `n` are taken.
+    #[must_use]
+    pub fn tok_s_of(&self, n: u32, first: u64, now_unix_ns: u64) -> f64 {
+        use std::sync::atomic::{fence, Ordering};
+        use std::time::Duration;
         if n == 0 || first == 0 {
             return 0.0;
         }
@@ -902,6 +923,9 @@ impl TurnFigures {
         let copied: Vec<(u32, u64)> = (low..=n)
             .map(|k| (k, self.token_times.0[Self::rate_slot(k)].load(Ordering::Relaxed)))
             .collect();
+        // The copied stamps before the count read back ([`TurnFigures::note_token`]'s fence pair):
+        // a stamp the writer stored for a later token shows in `after`, and its sample is dropped.
+        fence(Ordering::Acquire);
         let after = self.generated.load(Ordering::Acquire);
         let kept = after.saturating_sub(Self::RATE_SAMPLES - 1).max(1);
         let samples: Vec<(u32, u64)> = copied.into_iter().filter(|(k, _)| *k >= kept).collect();
@@ -922,14 +946,15 @@ impl TurnFigures {
     }
 }
 
-/// [`TurnFigures::token_times`]' storage: [`TurnFigures::RATE_SAMPLES`] atomics, so the route
-/// writes a token's stamp without a lock. Its `Debug` names its size only.
+/// [`TurnFigures::token_times`]' storage: [`TurnFigures::RATE_SAMPLES`] atomics plus the writer's
+/// spare (`RING_SLOTS`), so the route writes a token's stamp without a lock. Its `Debug` names its
+/// size only.
 pub struct RateRing(Box<[std::sync::atomic::AtomicU64]>);
 
 impl Default for RateRing {
     fn default() -> Self {
         Self(
-            (0..TurnFigures::RATE_SAMPLES)
+            (0..TurnFigures::RING_SLOTS)
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
         )
@@ -1754,4 +1779,43 @@ pub enum Need {
     /// A placed model: one number per placement (`docs/design-rules-cards-ram.md`
     /// §7.2).
     PerPlacement(BTreeMap<PlacementId, u64>),
+}
+
+#[cfg(test)]
+mod rate_ring_tests {
+    use std::sync::atomic::Ordering;
+
+    use super::TurnFigures;
+
+    /// One ms in ns.
+    const MS: u64 = 1_000_000;
+    /// The first sample's base stamp: 1000 s after the epoch.
+    const BASE: u64 = 1_000_000_000_000;
+
+    /// Integrator review M1: a writer caught between token `n + 1`'s stamp and
+    /// its count's rise leaves the windowed rate standing. 1100 tokens 1 ms
+    /// apart, the first token's stamp 100 s earlier; token 1101's stamp is
+    /// stored in its slot and `generated` still says 1100. The newest 1024
+    /// samples span 1023 ms, so Python's `_rate_of` answers 1023 / 1.023 s =
+    /// 1000.0; a ring whose writer slot is the oldest kept sample's would hand
+    /// that sample token 1101's stamp, the span would saturate to 0, and the
+    /// rate would fall back to the lifetime mean, about 10.9.
+    #[test]
+    fn a_writer_between_its_stamp_and_its_count_leaves_the_windowed_rate() {
+        let figures = TurnFigures::default();
+        figures
+            .first_token_unix_ns
+            .store(BASE - 100_000 * MS, Ordering::Relaxed);
+        let n: u32 = 1100;
+        for k in 1..=n {
+            figures.note_token(BASE + u64::from(k) * MS);
+        }
+        let next = n + 1;
+        figures.token_times.0[TurnFigures::rate_slot(next)].store(BASE + u64::from(next) * MS, Ordering::Relaxed);
+        let rate = figures.tok_s(BASE + u64::from(n) * MS);
+        assert!(
+            (rate - 1000.0).abs() < 1e-6,
+            "the windowed rate over the newest 1024 samples is 1000.0, got {rate}"
+        );
+    }
 }

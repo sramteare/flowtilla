@@ -22,7 +22,7 @@
 
 use std::time::Duration;
 
-use super::super::wire::{split_err, Command, REQUEST_ERRS};
+use super::super::wire::Command;
 use super::batch::{BatchCore, PROMPT_SILENT};
 use super::batch_back::{prompt_reply, AttachBack, BatchState, PromptReply};
 use super::ctl::LOST_STEP;
@@ -261,8 +261,11 @@ impl BatchCore {
                     self.on_admit_top(now, board, out);
                 }
                 PromptReply::Err(err) => {
-                    let message = split_err(&err).2;
-                    let request = REQUEST_ERRS.iter().any(|p| message.starts_with(p));
+                    // The room wait re-holds the prompt (process.py 1721), and the re-hold's
+                    // PROMPT ERR (process.py 1913-1915) goes through `PromptText.explain` for a
+                    // text prompt - as `step_holding`'s Err arm does; the classification stays
+                    // `REQUEST_ERRS` over the stripped message.
+                    let (request, message) = self.explained(&err);
                     self.end_run(
                         End::Error(request_or_engine(request, message, err)),
                         true,

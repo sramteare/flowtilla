@@ -5,7 +5,7 @@
 
 use crate::basalt::metrics_agg::{prompt_tokens_seen, Tm9Cell};
 use crate::basalt::session::Now;
-use crate::basalt::session::{Core, SessionSpec};
+use crate::basalt::session::{Core, Prompt as SessionPrompt, SessionSpec};
 use crate::generate::{Delta, FinishReason, GenRequest, Producer, Prompt, Timings, Usage};
 
 use super::session_map::{cost_of, pass_spec_of};
@@ -50,6 +50,10 @@ pub(super) struct RequestSide {
     /// The request itself, cloned when it started: the words of a pass are made from it
     /// ([`pass_spec_of`]), as the Python's loop keeps its `prompt`/`cap`/`sampling` across passes.
     pub(super) request: GenRequest,
+    /// The session's own prompt of the request (S round 1c): a text request's resolved
+    /// [`SessionPrompt::Text`] with its clip, handed to every [`pass_spec_of`] of the request's
+    /// passes; `None` for every other prompt, which keeps the reading of `request.input`.
+    pub(super) own: Option<SessionPrompt>,
     /// What the passes that ended have cost (their figures are the one `Done`'s).
     pub(super) passes: PassTally,
     /// The counters the request's end adds (TM9), with the generation of the process
@@ -149,7 +153,7 @@ impl RequestSide {
         // the cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is
         // waiting (`next` is `None`), leaving it open when one is.
         if let Some(words) = self.sink.next_pass(engine_finish) {
-            match pass_spec_of(&self.request, &words) {
+            match pass_spec_of(&self.request, &words, self.own.as_ref()) {
                 Err(error) => {
                     // TM9: the request's ending figures land before its error terminal -
                     // Python's `finally` adds them for this ending too (service.py 2282-2309).
@@ -718,6 +722,7 @@ mod tests {
             stalled: false,
             sink_stop: false,
             request: GenRequest::text(String::new(), 5),
+            own: None,
             passes: PassTally::default(),
             tm9: new_cell(),
             generation: 0,

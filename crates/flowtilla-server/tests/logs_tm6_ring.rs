@@ -527,18 +527,109 @@ async fn logs_tm6_add_rounds_the_entry_timestamp_to_three_decimals() {
     assert_eq!(lines[0].t, 1234.123, "round(1234.12345, 3)");
 }
 
-/// The `rust_differs` example of `py_round3` pinned: on an exact tie at the
-/// fourth decimal the ring's stamp is NOT Python's `round(x, 3)` - the ring
-/// gives 0.063 where Python's `round(0.0625, 3)` gives 0.062 (half-even on
-/// the exact decimal value; `0.0625 * 1000` is exactly 62.5, which Rust's
-/// `.round()` sends away from zero). The shared `pyfmt` module has no
-/// rounding function to reuse; see `py_round3`'s note.
+/// The entry stamp is Python's `round(x, 3)` (basalt @ 0db0a4faa
+/// `serve/util/logbuf.py` 32) even on exact ties at the fourth decimal:
+/// `py_round3` formats through Rust's `{:.3}`, which rounds the EXACT
+/// decimal value like `CPython`'s `round`, and each pair below is
+/// (input, Python 3's own `round(x, 3)`) carried through `ring.add` and
+/// back out of `since`. The `0.0625` and `1766063141.4315` rows are the
+/// cases where the old `(x * 1000).round() / 1000` (rounded product, half
+/// away from zero) gave the other neighbour.
 #[tokio::test]
-async fn logs_tm6_the_stamp_rounding_differs_from_python_on_an_exact_tie() {
+async fn logs_tm6_the_stamp_rounding_matches_python_round() {
     let (ring, task) = LogRing::with_instance("ffffffffffffffffffffffffffffffff");
     tokio::spawn(task.run());
-    ring.add("srv", "line", 0.0625);
-    let (lines, _) = ring.since(0, 10).await;
-    assert_eq!(lines.len(), 1, "the one line");
-    assert_eq!(lines[0].t, 0.063, "the rust side of the documented tie");
+    // `round(x, 3)` as Python 3 answers it, one row per tie class.
+    let cases: [(f64, f64); 6] = [
+        (0.0625, 0.062),                          // exact binary tie: half-even keeps 0.062
+        (1.0005, 1.0),                            // exact value below the .0005 tie
+        (1_766_063_141.431_5, 1_766_063_141.431), // clock-scale tie: down to .431
+        (1_765_476_752.230_5, 1_765_476_752.23),  // clock-scale tie: down to .23
+        (1_765_512_025.445_5, 1_765_512_025.445), // clock-scale tie: down to .445
+        (1234.12345, 1234.123),                   // not a tie: plain below-half
+    ];
+    for (i, (input, _)) in cases.iter().enumerate() {
+        ring.add("srv", &format!("line {i}"), *input);
+    }
+    let (lines, last) = ring.since(0, cases.len()).await;
+    assert_eq!(
+        usize::try_from(last).expect("6 fits in usize"),
+        cases.len(),
+        "every line entered"
+    );
+    assert_eq!(lines.len(), cases.len(), "every line came back");
+    for (i, (input, want)) in cases.iter().enumerate() {
+        assert_eq!(lines[i].t, *want, "round({input}, 3) as Python answers it");
+    }
+}
+
+/// Integrator review L3: a 3000-line append lands in the ring WHOLE. One
+/// 1 MiB tail read carries ~30 KB = 3000 lines, but the command channel
+/// holds only [`CMD_CHANNEL_CAPACITY`] until the ring task drains it.
+/// Python's `add` appends under its own lock and loses nothing (basalt @
+/// 0db0a4faa `serve/util/logbuf.py` 30-42); the dropping `try_send` of
+/// `add` exists only because the TRACING layer may not block its caller.
+/// `tail_step` runs on the blocking pool, so the tail waits for room
+/// instead (`LogRing::add_blocking`). The ring task is gated so nothing
+/// drains the channel while the burst lands: a dropping `add` loses the
+/// newest lines and the test sees it; a waiting one parks the tail's
+/// blocking thread mid-burst and then carries all 3000 (the ring itself
+/// keeps Python's deque semantics: its last [`CAPACITY`] lines, so the
+/// check is "3000 ENTERED", newest ones still present, channel drops 0).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn logs_tm6_a_3000_line_append_enters_the_ring_whole() {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+    use std::path::PathBuf;
+    use std::time::Duration;
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&dir).expect("the tmpdir exists");
+    let path = dir.join("logs_tm6_f1_big_append.log");
+    let _ = std::fs::remove_file(&path);
+    let (ring, ring_task) = LogRing::new();
+    // Gated ring task: nothing drains the command channel before the gate.
+    let (gate, ungate) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = ungate.await;
+        ring_task.run().await;
+    });
+    let tail = tokio::spawn(flowtilla_server::telemetry::logs::tail_file(
+        ring.clone(),
+        path.clone(),
+        "eng".to_string(),
+        Duration::from_millis(10),
+        None,
+    ));
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let mut blob = String::new();
+    for i in 0..3000 {
+        let _ = write!(blob, "appended line {i}");
+        blob.push('\n');
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .expect("the fixture opens");
+    file.write_all(blob.as_bytes()).expect("the append lands");
+    drop(file);
+    // One read pass meets the full channel and blocks there (or, with the
+    // old dropping `add`, has already dropped what did not fit); then the
+    // gate opens and everything queued - plus what the blocked pass still
+    // holds - goes through.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    gate.send(()).expect("the ring task waits for the gate");
+    let started = std::time::Instant::now();
+    let mut last = 0;
+    while last < 3000 && started.elapsed() < Duration::from_secs(20) {
+        last = ring.since(0, 1).await.1;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(last, 3000, "all 3000 lines entered the ring");
+    assert_eq!(ring.dropped(), 0, "the channel lost nothing");
+    let (lines, _) = ring.since(0, CAPACITY).await;
+    assert_eq!(lines.len(), CAPACITY, "the ring kept Python's last-CAPACITY");
+    assert_eq!(lines[0].id, 1001, "the oldest survivors");
+    assert_eq!(lines[lines.len() - 1].msg, "appended line 2999", "the newest line");
+    tail.abort();
 }
