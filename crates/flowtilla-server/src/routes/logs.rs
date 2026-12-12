@@ -20,11 +20,14 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use flowtilla_api::errors::py_string;
+use flowtilla_router::api::RouterHandle;
 use futures_util::Stream;
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
 use super::body::{json_response, msg_body};
+use super::gates;
 use super::unquote_plus;
+use super::{ServerConfig, Shared};
 use crate::telemetry::logs::{py_isspace, LogRing, SnapshotReply, LOG_FIRST_LINES, LOG_MAX_LINES, MAX_LOG_STREAMS};
 
 /// How often the stream asks the ring for news (api/logs.py 41:
@@ -80,13 +83,42 @@ impl LogsState {
     }
 }
 
+/// The state the routes carry beside the ring: the app's `Shared` - what the
+/// key gate reads ([`gates::check_auth`]), built the way
+/// [`super::monitor::MonitorState::new`] builds its own - so the two log
+/// routes run the Python's `_authorized` on a keyed server
+/// (`serve/handler.py` 453-462 at 543-548).
+#[derive(Clone)]
+pub struct LogsRoutes {
+    shared: Shared,
+    state: LogsState,
+}
+
+impl LogsRoutes {
+    /// The routes over a router handle and a config: `Shared` is what the app
+    /// builds from them (`routes/mod.rs`), start-up receiver and all, and the
+    /// state is what the routes answer from.
+    #[must_use = "the routes answer nothing until `router` mounts them"]
+    pub fn new(handle: RouterHandle, cfg: ServerConfig, state: LogsState) -> Self {
+        let startup = handle.startup();
+        Self {
+            shared: Shared {
+                handle,
+                cfg: Arc::new(cfg),
+                startup,
+            },
+            state,
+        }
+    }
+}
+
 /// The routes of this module, for the app to merge (not mounted yet).
 #[must_use = "these routes do nothing unless they are merged into the app"]
-pub fn router(state: LogsState) -> axum::Router {
+pub fn router(routes: LogsRoutes) -> axum::Router {
     axum::Router::new()
         .route("/api/logs", get(logs_get))
         .route("/api/logs/stream", get(stream_get))
-        .with_state(state)
+        .with_state(routes)
 }
 
 /// The `parse_qs(urlsplit(self.path).query)` the two routes run
@@ -189,8 +221,16 @@ fn py_int(text: &str) -> Option<i64> {
 }
 
 /// `GET /api/logs?after=<id>&limit=<n>`: the newest lines after that id,
-/// and the newest id - `serve/handler.py` 1033-1046.
-async fn logs_get(State(state): State<LogsState>, req: Request) -> Response {
+/// and the newest id - `serve/handler.py` 1033-1046. The key gate runs
+/// first, as `do_GET` runs it (handler.py 543-545:
+/// `elif path == "/api/logs": if self._authorized(): self._logs()`): on a
+/// keyed server a missing or wrong key is the 401 of `_authorized`
+/// (453-462), before the query is read at all.
+async fn logs_get(State(routes): State<LogsRoutes>, req: Request) -> Response {
+    if let Some(deny) = gates::check_auth(&routes.shared, req.headers()) {
+        return deny;
+    }
+    let state = &routes.state;
     let query = parse_query(req.uri().query().unwrap_or(""), false);
     // The `number()` closure of handler.py 1036-1041: `max(0, int(v))`, the
     // default standing for an absent pair and for a `ValueError`.
@@ -240,7 +280,16 @@ fn bad_stream_request() -> Response {
 /// producer task, not the body: the task ends - and gives the slot back -
 /// on the stop signal, on a gone body, on a gone ring task, or on the write
 /// bound ([`LOG_STREAM_WRITE_TIMEOUT`]).
-async fn stream_get(State(state): State<LogsState>, req: Request) -> Response {
+async fn stream_get(State(routes): State<LogsRoutes>, req: Request) -> Response {
+    // The key gate runs first, as `do_GET` runs it (handler.py 546-548:
+    // `elif path == "/api/logs/stream": if self._authorized():
+    // stream_logs(self, shared.logs)`): on a keyed server a missing or wrong
+    // key is the 401 of `_authorized` (453-462), before the query is read and
+    // before one of the eight slots is taken.
+    if let Some(deny) = gates::check_auth(&routes.shared, req.headers()) {
+        return deny;
+    }
+    let state = &routes.state;
     let query = parse_query(req.uri().query().unwrap_or(""), true);
     let after = match value_of(&query, "after") {
         None => None,

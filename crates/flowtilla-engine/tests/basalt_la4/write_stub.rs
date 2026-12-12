@@ -51,11 +51,13 @@ pub fn write_stub(dir: &Path, name: &str, body: &str) -> String {
 /// died instead of only "the stub reaches READY".
 ///
 /// It names the error `e`, the backend's `state` (a `RunState::Exited { exit, .. }` holds the death
-/// note, which carries the exit status or the signal) and the content of the engine log at `log`
-/// (`read_to_string`, empty when the file is missing). The caller panics with the returned `String`.
+/// note, which carries the exit status or the signal) and the content of the engine log at `log`,
+/// read as bytes and decoded lossy - a log holding one non-UTF-8 byte still prints its other bytes
+/// instead of vanishing to empty; a missing file is still empty. The caller panics with the
+/// returned `String`.
 #[must_use]
 pub fn start_failure(e: &dyn std::fmt::Debug, state: &dyn std::fmt::Debug, log: &Path) -> String {
-    let engine_log = fs::read_to_string(log).unwrap_or_default();
+    let engine_log = fs::read(log).map_or_else(|_| String::new(), |bytes| String::from_utf8_lossy(&bytes).into_owned());
     let path = log.display();
     format!("the stub did not reach READY: {e:?}\nbackend state: {state:?}\nengine log {path}: {engine_log:?}")
 }

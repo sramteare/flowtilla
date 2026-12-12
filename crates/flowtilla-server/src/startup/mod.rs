@@ -26,7 +26,7 @@ mod telemetry;
 pub use hooks::{
     direct_child_pids, engine_child_pids, ledger_path, production_hooks, read_ledger, KillTree, LedgerFile,
 };
-pub use telemetry::{init_telemetry, otlp_endpoint, traces_endpoint, Telemetry};
+pub use telemetry::{init_telemetry, init_telemetry_with, otlp_endpoint, traces_endpoint, Telemetry};
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -278,6 +278,129 @@ fn model_cards(model: &ModelSettings) -> Vec<u32> {
 #[must_use]
 fn gpu_text(value: Option<&str>) -> String {
     value.map(str::trim).unwrap_or_default().to_string()
+}
+
+/// The words the registration pass gives up with, verbatim from
+/// `serve/server.py:802, 851 @ basalt 0db0a4faa`: the last one is what
+/// `give_up` aborts with when it was given nothing to say, and the first two
+/// are the reasons `register` hands it when no model survived its checks.
+pub const NO_MODEL_PASSED: &str = "no model passed its checks";
+/// The reason a crash inside the check pass is given up with
+/// (`serve/server.py:848-851 @ basalt 0db0a4faa`).
+pub const CHECKS_CRASHED: &str = "the model checks crashed";
+/// The reason `give_up` aborts with when it was given nothing to say
+/// (`serve/server.py:846 @ basalt 0db0a4faa`: `registry.abort(why or "start
+/// failed")`).
+pub const START_FAILED: &str = "start failed";
+
+/// One configured model's slot: the id `/v1/models` lists, the model file's
+/// name, and the configured context (`flowtilla_router::api::SlotEntry`).
+///
+/// Python: `serve/server.py:681-684 @ basalt 0db0a4faa`, the list
+/// comprehension `serve()` builds the registry from, in the config's order:
+///
+/// ```text
+/// registry = Registry([(m.alias or (Path(m.model).name if m.model else "basalt"),
+///                       Path(m.model).name if m.model else "basalt",
+///                       int(flag_value(cli_engine, "--max-context")
+///                           or flag_value(file_engine, "--max-context") or 0))
+///                      for m, _, file_engine, cli_engine in settings])
+/// ```
+///
+/// The three readings of the formula, each where the Python's own truth test
+/// puts it:
+///
+/// - the NAME is the `--alias` when there is one, else the model file's name,
+///   else `"basalt"`. An empty alias is the Python's falsy `""` and falls
+///   through; a whitespace one is truthy there and stands as written here, so
+///   nothing is trimmed. The model file's name is `Path(m.model).name`, the
+///   last component of the path - `Path::file_name`, which reads a `/`
+///   separator on every platform, so the Python's own `C:/m/...` case names
+///   `DeepSeek.gguf` here too. A path whose last component is empty is the
+///   Python's `Path("/").name == ""`; [`flowtilla_config::schema`]'s loader
+///   refuses an empty `model` and `model_file_problems` refuses a model file
+///   that is a directory, so neither reaches this, and a `None` file name
+///   reads as no model at all - `"basalt"`.
+/// - the FILE is the same last component, `None`/empty standing for `"basalt"`
+///   exactly as the name's does.
+/// - the CONTEXT is `--max-context` off the command line's engine words first
+///   and the file's engine words after (`cli_engine or file_engine`, the two
+///   `parse_settings` hands the settings row at `serve/config.py:404`), 0 when
+///   neither gives one. The Python's `int()` raises on a word that is not a
+///   whole number; here one that does not parse reads as 0, the same as no word
+///   at all, and a negative one cannot stand in a `u64` and reads as 0 too.
+///
+/// Pinned by `crates/flowtilla-server/tests/registry_pass_config.rs` against
+/// `tests/data/registry_pass/goldens.json`, written by
+/// `tools/registry_pass_fixtures.py` from the real reference tree.
+#[must_use]
+pub fn slot_entries(settings: &[ModelSettings]) -> Vec<flowtilla_router::api::SlotEntry> {
+    settings
+        .iter()
+        .map(|model| {
+            let file = model_file_name(model);
+            let name = model
+                .alias()
+                .filter(|alias| !alias.is_empty())
+                .map_or_else(|| file.clone(), str::to_owned);
+            flowtilla_router::api::SlotEntry::new(name, file, max_context_of(model))
+        })
+        .collect()
+}
+
+/// The `"basalt"` a model with no model file names its slot after
+/// (`serve/server.py:682 @ basalt 0db0a4faa`).
+const BASALT_SLOT_NAME: &str = "basalt";
+
+/// The model file's name: `Path(m.model).name`, and `"basalt"` with no model
+/// file at all (`serve/server.py:682 @ basalt 0db0a4faa`).
+fn model_file_name(model: &ModelSettings) -> String {
+    model
+        .path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(BASALT_SLOT_NAME)
+        .to_owned()
+}
+
+/// One model's configured context: `--max-context` off the command line's
+/// engine words, then the file's, then 0 (`serve/server.py:683 @ basalt
+/// 0db0a4faa`). Python's `int(a or b or 0)`: an EMPTY word is falsy and falls
+/// through to the next side, so an empty (or all-whitespace) word is skipped at
+/// each step before parsing.
+fn max_context_of(model: &ModelSettings) -> u64 {
+    let cli_word =
+        flowtilla_config::schema::flag_value(&model.cli_words, "--max-context").filter(|word| !word.trim().is_empty());
+    let file_word =
+        flowtilla_config::schema::flag_value(&model.file_words, "--max-context").filter(|word| !word.trim().is_empty());
+    cli_word
+        .or(file_word)
+        .and_then(|word| word.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// One refused model's stderr line (`serve/server.py:838-841 @ basalt
+/// 0db0a4faa`): `refuse` names the SLOT - the name `/v1/models` lists, which
+/// after a `ready` is the Service's own model name - and carries the reason
+/// the check gave. The `[server] ` prefix is the Python's; this build's
+/// console lines are `tracing` events (`docs/design.md` line 87), so the
+/// caller logs this text and the subscriber's own prefix stands in front.
+#[must_use]
+pub fn refuse_line(name: &str, why: &str) -> String {
+    format!("[server] error: model '{name}': {why}")
+}
+
+/// A failed start's stderr line (`serve/server.py:843-846 @ basalt 0db0a4faa`):
+/// `give_up` says the reason only when it was given one - an empty reason is
+/// the `fail()`-already-printed path, which says nothing more - and aborts
+/// with [`START_FAILED`] when it had none.
+#[must_use]
+pub fn give_up_line(why: &str) -> String {
+    format!("[server] error: {why}")
 }
 
 #[cfg(test)]
@@ -575,5 +698,43 @@ mod tests {
             router.co_resident,
             "the command line's --co-resident must reach the router through the merged words"
         );
+    }
+
+    // L3 (prep 2, lane E): Python's `int(a or b or 0)`
+    // (`serve/server.py:683`) - an EMPTY `--max-context` word is falsy and
+    // falls through to the file's, a real command-line word wins over the
+    // file's, and neither side gives one reads 0.
+    #[test]
+    fn an_empty_max_context_word_falls_through_to_the_file() {
+        let with_context = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt", "max-context": "4096"}]
+        });
+        let (_cli, settings) = file_settings(
+            &["--max-context", ""],
+            &with_context,
+            "lc5-max_context_empty_cli_word.json",
+        );
+        assert_eq!(
+            max_context_of(&settings),
+            4096,
+            "the command line's empty --max-context word must fall through to the file's 4096"
+        );
+        let (_cli, settings) = file_settings(
+            &["--max-context", "8192"],
+            &with_context,
+            "lc5-max_context_cli_wins.json",
+        );
+        assert_eq!(
+            max_context_of(&settings),
+            8192,
+            "the command line's --max-context must win over the file's 4096"
+        );
+        let without_context = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}]
+        });
+        let (_cli, settings) = file_settings(&[], &without_context, "lc5-max_context_neither.json");
+        assert_eq!(max_context_of(&settings), 0, "no --max-context anywhere must give 0");
     }
 }
