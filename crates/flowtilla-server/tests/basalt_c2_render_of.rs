@@ -6,8 +6,8 @@
 //!   decides exactly as if `template` were `None` - then
 //!   `dialect_for(arch, template, chat_protocol)`.
 //!
-//! The packs are written under `logs/tmp/basalt_c2_render_of` (no `/tmp`, no
-//! `/dev/null`; `logs/` is git-ignored) by a minimal copy of the writer of
+//! The packs are written under `logs/tmp/basalt_c2_render_of` (no `/tmp`;
+//! `logs/` is git-ignored) by a minimal copy of the writer of
 //! `crates/flowtilla-engine/tests/basalt_pk1_pack/support.rs` - that file's
 //! `temp_subdir` writes under the system temp dir and its other helpers stay
 //! dead in this test, so only `write_pack`'s layout, `meta_json` and
@@ -35,8 +35,8 @@ const HEADER_BYTES: usize = 65536;
 /// recognises (`support.rs`'s `QWEN4_TEMPLATE`).
 const QWEN4_TEMPLATE: &str = "{% if enable_thinking %}reasoning{% else %}<think></think>{% endif %}";
 
-/// The scratch dir of one test under `logs/tmp/` (no `/tmp`, no `/dev/null`;
-/// `logs/` is git-ignored), the pattern `basalt_s_binary.rs`'s `scratch` uses.
+/// The scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is
+/// git-ignored), the pattern `basalt_s_binary.rs`'s `scratch` uses.
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../logs/tmp/basalt_c2_render_of")
