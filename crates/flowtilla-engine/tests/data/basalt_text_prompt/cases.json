@@ -1,0 +1,267 @@
+{
+ "explain": [
+  {
+   "err": "context_overflow prompt=100 max_new=200 context=256: the prompt does not fit",
+   "n_after": 100,
+   "name": "overflow_all_fields",
+   "shown": "request exceeds the context window: prompt (100 tokens) + max tokens (200) exceeds the context (256); requests are never truncated. Send a smaller max_tokens (at most 148 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left"
+  },
+  {
+   "err": "context_overflow prompt=100 max_new=200 context=256 check=1: the prompt does not fit",
+   "n_after": 100,
+   "name": "overflow_extra_field",
+   "shown": "request exceeds the context window: prompt (100 tokens) + max tokens (200) exceeds the context (256); requests are never truncated. Send a smaller max_tokens (at most 148 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left"
+  },
+  {
+   "err": "context_overflow slot=2 prompt=100 max_new=200 context=256: the prompt does not fit",
+   "n_after": null,
+   "name": "overflow_with_slot",
+   "shown": "the prompt does not fit"
+  },
+  {
+   "err": "context_overflow prompt=100 context=256: the prompt does not fit",
+   "n_after": null,
+   "name": "overflow_missing_max_new",
+   "shown": "the prompt does not fit"
+  },
+  {
+   "err": "context_overflow max_new=200 context=256: the prompt does not fit",
+   "n_after": null,
+   "name": "overflow_missing_prompt",
+   "shown": "the prompt does not fit"
+  },
+  {
+   "err": "context_overflow prompt=100 max_new=200 context=100: the prompt does not fit",
+   "n_after": 100,
+   "name": "overflow_negative_room",
+   "shown": "request exceeds the context window: prompt (100 tokens) + max tokens (200) exceeds the context (100); requests are never truncated. Send a smaller max_tokens (at most 0 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left"
+  },
+  {
+   "err": "context_overflow prompt=-5 max_new=200 context=256: the prompt does not fit",
+   "n_after": -5,
+   "name": "overflow_negative_prompt",
+   "shown": "request exceeds the context window: prompt (-5 tokens) + max tokens (200) exceeds the context (256); requests are never truncated. Send a smaller max_tokens (at most 253 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left"
+  },
+  {
+   "err": "context_no_room prompt=5200 context=4096: the prompt cannot fit",
+   "n_after": 5200,
+   "name": "no_room_with_fields",
+   "shown": "request exceeds the context window: prompt (5200 tokens) leaves no room to answer in the context (4096); requests are never truncated"
+  },
+  {
+   "err": "context_no_room prompt=5200 context=4096 slot=1: the prompt cannot fit",
+   "n_after": 5200,
+   "name": "no_room_extra_field",
+   "shown": "request exceeds the context window: prompt (5200 tokens) leaves no room to answer in the context (4096); requests are never truncated"
+  },
+  {
+   "err": "context_no_room prompt=5200: the prompt cannot fit",
+   "n_after": null,
+   "name": "no_room_missing_context",
+   "shown": "the prompt cannot fit"
+  },
+  {
+   "err": "the sampler exploded",
+   "n_after": null,
+   "name": "plain_message",
+   "shown": "the sampler exploded"
+  },
+  {
+   "err": "context_overflow prompt=abc max_new=200 context=256: boom",
+   "n_after": null,
+   "name": "coded_non_digit_value",
+   "shown": "context_overflow prompt=abc max_new=200 context=256: boom"
+  }
+ ],
+ "header": {
+  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/text_prompt_fixtures.py [--check]",
+  "generated_by": "tools/text_prompt_fixtures.py"
+ },
+ "settle": [
+  {
+   "clip": true,
+   "ctx": 4096,
+   "max_new": 5,
+   "max_new_out": 1,
+   "n": 4087,
+   "name": "clip_room_1_max_5"
+  },
+  {
+   "clip": true,
+   "ctx": 4096,
+   "max_new": 1,
+   "max_new_out": 1,
+   "n": 4087,
+   "name": "clip_room_1_max_1"
+  },
+  {
+   "clip": true,
+   "ctx": 4096,
+   "max_new": 0,
+   "max_new_out": 0,
+   "n": 4087,
+   "name": "clip_room_1_max_0"
+  },
+  {
+   "clip": true,
+   "ctx": 4096,
+   "error": "request exceeds the context window: prompt (4088 tokens) leaves no room to answer in the context (4096); requests are never truncated",
+   "max_new": 5,
+   "n": 4088,
+   "name": "clip_room_0_max_5"
+  },
+  {
+   "clip": true,
+   "ctx": 4096,
+   "error": "request exceeds the context window: prompt (4088 tokens) leaves no room to answer in the context (4096); requests are never truncated",
+   "max_new": 1,
+   "n": 4088,
+   "name": "clip_room_0_max_1"
+  },
+  {
+   "clip": true,
+   "ctx": 4096,
+   "error": "request exceeds the context window: prompt (4089 tokens) leaves no room to answer in the context (4096); requests are never truncated",
+   "max_new": 5,
+   "n": 4089,
+   "name": "clip_room_negative_max_5"
+  },
+  {
+   "clip": true,
+   "ctx": 4096,
+   "max_new": 4,
+   "max_new_out": 4,
+   "n": 10,
+   "name": "clip_max_under_room"
+  },
+  {
+   "clip": true,
+   "ctx": 4096,
+   "max_new": 4088,
+   "max_new_out": 3988,
+   "n": 100,
+   "name": "clip_unset_style"
+  },
+  {
+   "clip": true,
+   "ctx": 100,
+   "max_new": 2,
+   "max_new_out": 1,
+   "n": 91,
+   "name": "clip_room_1_ctx_100"
+  },
+  {
+   "clip": true,
+   "ctx": 100,
+   "error": "request exceeds the context window: prompt (92 tokens) leaves no room to answer in the context (100); requests are never truncated",
+   "max_new": 1,
+   "n": 92,
+   "name": "clip_room_0_ctx_100"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "max_new": 1,
+   "max_new_out": 1,
+   "n": 4087,
+   "name": "noclip_room_1_max_1"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "error": "request exceeds the context window: prompt (4087 tokens) + max tokens (2) exceeds the context (4096); requests are never truncated. Send a smaller max_tokens (at most 1 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left",
+   "max_new": 2,
+   "n": 4087,
+   "name": "noclip_room_1_max_2"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "max_new": 0,
+   "max_new_out": 0,
+   "n": 4087,
+   "name": "noclip_room_1_max_0"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "error": "request exceeds the context window: prompt (4088 tokens) + max tokens (1) exceeds the context (4096); requests are never truncated. Send a smaller max_tokens (at most 0 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left",
+   "max_new": 1,
+   "n": 4088,
+   "name": "noclip_room_0_max_1"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "max_new": 0,
+   "max_new_out": 0,
+   "n": 4088,
+   "name": "noclip_room_0_max_0"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "error": "request exceeds the context window: prompt (4089 tokens) + max tokens (1) exceeds the context (4096); requests are never truncated. Send a smaller max_tokens (at most 0 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left",
+   "max_new": 1,
+   "n": 4089,
+   "name": "noclip_room_negative_max_1"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "max_new": 10,
+   "max_new_out": 10,
+   "n": 4078,
+   "name": "noclip_max_eq_room"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "error": "request exceeds the context window: prompt (4078 tokens) + max tokens (11) exceeds the context (4096); requests are never truncated. Send a smaller max_tokens (at most 10 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left",
+   "max_new": 11,
+   "n": 4078,
+   "name": "noclip_max_room_plus_1"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "max_new": 9,
+   "max_new_out": 9,
+   "n": 4078,
+   "name": "noclip_max_room_minus_1"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "error": "request exceeds the context window: prompt (100 tokens) + max tokens (4088) exceeds the context (4096); requests are never truncated. Send a smaller max_tokens (at most 3988 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left",
+   "max_new": 4088,
+   "n": 100,
+   "name": "noclip_unset_style"
+  },
+  {
+   "clip": false,
+   "ctx": 4096,
+   "error": "request exceeds the context window: prompt (5000 tokens) + max tokens (10) exceeds the context (4096); requests are never truncated. Send a smaller max_tokens (at most 0 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left",
+   "max_new": 10,
+   "n": 5000,
+   "name": "overflow_negative_room"
+  },
+  {
+   "clip": false,
+   "ctx": 100,
+   "max_new": 10,
+   "max_new_out": 10,
+   "n": 82,
+   "name": "noclip_max_eq_room_ctx_100"
+  },
+  {
+   "clip": false,
+   "ctx": 100,
+   "error": "request exceeds the context window: prompt (91 tokens) + max tokens (2) exceeds the context (100); requests are never truncated. Send a smaller max_tokens (at most 1 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left",
+   "max_new": 2,
+   "n": 91,
+   "name": "noclip_room_1_ctx_100"
+  }
+ ]
+}

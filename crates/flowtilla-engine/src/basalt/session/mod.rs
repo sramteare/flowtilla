@@ -26,6 +26,7 @@ mod err_kind;
 mod ordering;
 pub mod solo;
 pub mod tally;
+pub mod text_prompt;
 
 pub(super) use ordering::first_max;
 

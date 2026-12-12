@@ -18,6 +18,7 @@
 use super::super::wire::{Command, EngineErr, EngineLine as L, Ids, Last, Logprobs};
 use super::allow::Allowance;
 use super::tally::Tally;
+use super::text_prompt;
 use super::{
     last_of_done, raw_err_text, Core, End, EngineFacts, Input as I, Now, Output, Prompt, ReadNote, SessionError,
     SessionSpec, SlotBoard,
@@ -336,18 +337,21 @@ impl SoloCore {
 
     fn finish_err(&mut self, err: EngineErr, out: &mut Vec<Output>) {
         // `request_err` (P203-209): a REQUEST_ERRS message is the request's fault, anything else the
-        // engine's.
+        // engine's - the classification stays `err.request`, computed from the stripped message.
+        // A GENT's coded context ERR is shown in the server's words instead
+        // (`PromptText.explain`, prompt.py:118-128, raised at P2136 with `text.explain(err)`);
+        // every other error - and every error of an ids prompt - keeps the engine's message.
         let raw = raw_err_text(&err);
+        let mut message = err.message;
+        if self.kind == Kind::Text {
+            if let Some((shown, _)) = text_prompt::explain(&raw) {
+                message = shown;
+            }
+        }
         let end = if err.request {
-            SessionError::Request {
-                message: err.message,
-                raw,
-            }
+            SessionError::Request { message, raw }
         } else {
-            SessionError::Engine {
-                message: err.message,
-                raw,
-            }
+            SessionError::Engine { message, raw }
         };
         self.state = SoloState::Ended;
         out.push(Output::End(End::Error(end)));
