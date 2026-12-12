@@ -1792,3 +1792,15 @@ why = "C2: the render only for a Qwen4 pack"
 glob = "tools/c1a_reply_fixtures.py"
 owner = "LE4"
 why = "C1a r3b: reply golden generator over Python's PromptText"
+
+# 2026-12-12: ENGINE-FACTS P1 (lane B/C)
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_engine_facts_p1.rs"
+owner = "TG1"
+why = "ENGINE-FACTS P1: the Basalt backend publishes its live engine facts"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/engine_facts_p1/**"
+owner = "TG1"
+why = "ENGINE-FACTS P1: the stub engine script for the live-facts tests"
