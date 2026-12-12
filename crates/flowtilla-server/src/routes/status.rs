@@ -14,7 +14,7 @@ use flowtilla_config::placements::GpuMode;
 use flowtilla_engine::backend::{SlotRow, SlotTable};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{
-    Await, LiveTurn, ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, RouterHandle, TurnFigures,
+    LiveTurn, ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, RouterHandle, SlotState, TurnFigures,
     Views, RETRY_AFTER_S,
 };
 use futures_util::future::join_all;
@@ -163,8 +163,10 @@ fn starting_health(shared: &Shared) -> Option<Response> {
 /// `{"value": "starting"}`, a refused one `{"value": "failed", "error": <why>}`,
 /// so a model the pass refuses is listed as a failed row instead of vanishing,
 /// and `meta.n_ctx` is the slot's configured context where the engine's has not
-/// answered. Which slot stands where is the published state's own word
-/// (`StartupView::outcome_of`), the same decision the request gate makes.
+/// answered. Which slot stands where is the slot's OWN state (`SlotState`), as
+/// Python's `Router.models` reads it (`serve/router.py` 756-762): two slots may
+/// share a name, and a name lookup would answer every row with the first slot
+/// answering to it.
 pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
@@ -212,19 +214,21 @@ pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Respon
             let view = startup.borrow();
             let mut rows: Vec<String> = Vec::with_capacity(view.slots.len());
             for slot in &view.slots {
-                // The slot's own word off the published state
-                // (`StartupView::outcome_of`, the same decision the routes' gate
-                // makes): `Proceed` is Python's `slot.state == READY`, `Failed`
-                // its refused slot, and a slot still `starting` - held or
-                // announced - is the placeholder's `starting`.
-                match view.outcome_of(&slot.name) {
-                    Await::Proceed { .. } => rows.push(held(&slot.name, slot.model)),
-                    Await::Failed { .. } => {
+                // Python's own read (`Router.models`, `serve/router.py`
+                // 756-762): every row is the slot's OWN state - `slot.state ==
+                // READY` takes the held row, the refused slot takes the failed
+                // placeholder with its reason, and a slot still `starting` takes
+                // the starting placeholder. NOT `outcome_of(&slot.name)`: two
+                // slots may share a name (the same model file name in two dirs,
+                // no alias), and the name lookup answers every row with the
+                // FIRST slot answering to it, listing a refused model as ready -
+                // or a ready one as failed.
+                match slot.state {
+                    SlotState::Ready => rows.push(held(&slot.name, slot.model)),
+                    SlotState::Failed => {
                         rows.push(placeholder(&slot.name, "failed", slot.error.as_ref(), slot.max_context));
                     }
-                    Await::Held | Await::Starting { .. } | Await::Unknown => {
-                        rows.push(placeholder(&slot.name, "starting", None, slot.max_context));
-                    }
+                    SlotState::Starting => rows.push(placeholder(&slot.name, "starting", None, slot.max_context)),
                 }
             }
             rows

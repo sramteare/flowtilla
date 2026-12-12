@@ -63,7 +63,7 @@ pub use crate::records::{
     figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, row, rows, summary_of, Figures,
     HistoryRow, RequestSummary, Times, REQUESTS_SHOWN,
 };
-pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, StartupStatus, StartupView};
+pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, SlotState, StartupStatus, StartupView};
 
 /// Assemble a router's state from outside (closing task C1, item 2): the
 /// builder the server's `TestServer` and its tests go through instead of

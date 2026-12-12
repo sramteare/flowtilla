@@ -275,13 +275,11 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // far.
     let mut setup = Setup::new(startup::router_config(first));
     let (ledger, log_dir) = ledger_setup(&mut setup);
-    let (booked, backends, failures) = match checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir) {
-        Ok(checked) => checked,
-        Err(line) => {
-            tracing::error!("{line}");
-            return REFUSED;
-        }
-    };
+    let (booked, backends, failures) =
+        match guarded_books(|| checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir)) {
+            Ok(checked) => checked,
+            Err(given_up) => return given_up,
+        };
     // The start-up registry (rule 12c, prep 2 / HOOK R2): AFTER the books, one
     // slot per booked model in the config's order, the slots carrying the BOOKED
     // ids (`Setup::startup_for`). A fresh `setup.startup` here would reserve a
@@ -294,10 +292,17 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     let Some((registry, slots)) = startup_registry(&mut setup, &booked, &settings) else {
         return REFUSED;
     };
-    let (first_model, first_name): (Option<ModelId>, Option<String>) = cfg
-        .models
-        .first()
-        .map_or((None, None), |(model, name)| (Some(*model), Some(name.clone())));
+    // The eager load stands on SLOT 0 alone, and its poll matches the status
+    // row by the SLOT's name (L4): at READY the router installs the model
+    // under the slot's own name - an all-whitespace alias kept as written -
+    // where the config file's reading trims it, so a poll of the config's
+    // name may never match and a failed first load goes unseen. The Python
+    // polls `registry.slots[0].svc`, the slot's own Service (`serve/server.py
+    // :820, 824 @ basalt 0db0a4faa`); the row type carries the name only, no
+    // model id, so [`eager_poll_name`] answers slot 0's slot name off the
+    // registry's own slots.
+    let (first_model, first_name): (Option<ModelId>, Option<String>) =
+        (cfg.models.first().map(|(model, _)| *model), eager_poll_name(&slots));
     cfg.card_count = card_count;
     cfg.created = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
     let (host, port) = (first.host().to_owned(), first.port());
@@ -554,7 +559,7 @@ fn registration_pass(
         // `serve/server.py:848-851 @ basalt 0db0a4faa`: a crash in `register`
         // is a give-up, not a lost report - the server ends with the reason
         // named instead of hanging on a start that never finishes.
-        match guarded_report(|| report_slots(&ctl, &slots, &failures)) {
+        match guarded(|| report_slots(&ctl, &slots, &failures)) {
             None => {
                 tracing::error!("{}", startup::give_up_line(startup::CHECKS_CRASHED));
                 let _ = ctl.abort(startup::CHECKS_CRASHED);
@@ -565,12 +570,39 @@ fn registration_pass(
     })
 }
 
-/// The report with the panic guard wound around it: `None` when the report
-/// PANICKED - the Python's own `:848-851` give-up, never a lost report - and
-/// `Some` of its answer otherwise. Split out of [`registration_pass`] so the
-/// guard itself has a small body a test can hand a panicking closure.
-fn guarded_report(report: impl FnOnce() -> bool) -> Option<bool> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(report)).ok()
+/// The work with the panic guard wound around it: `None` when the work
+/// PANICKED - the Python's own `:848-851` give-up, never a lost answer - and
+/// `Some` of its answer otherwise. The report ([`registration_pass`]) and the
+/// checks ([`guarded_books`]) both ride it, so the guard has one small body a
+/// test can hand a panicking closure.
+fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
+}
+
+/// Step g's checks under the same guard - the seam [`run`] calls, so a test
+/// can hand it a panicking check and get the answer `run` answers with on a
+/// panic: the books when every check ran, or [`REFUSED`], run's give-up
+/// answer, when a check PANICKED - the give-up line logged here and the start
+/// ending before the bind, no engine started and no load
+/// (`serve/server.py:848-854 @ basalt 0db0a4faa`: the crash of `register` is
+/// a give-up, never an unwound start). The checks' own `Err` keeps its
+/// answer exactly as the books' caller had it: the refusal line logged and
+/// the start refused on the same code.
+fn guarded_books<F>(checks: F) -> Result<CheckedBooks, u8>
+where
+    F: FnOnce() -> Result<CheckedBooks, String>,
+{
+    match guarded(checks) {
+        Some(Ok(books)) => Ok(books),
+        Some(Err(line)) => {
+            tracing::error!("{line}");
+            Err(REFUSED)
+        }
+        None => {
+            tracing::error!("{}", startup::give_up_line(startup::CHECKS_CRASHED));
+            Err(REFUSED)
+        }
+    }
 }
 
 /// The eager gate: the load starts only when the registration FINISHED and
@@ -1848,6 +1880,21 @@ fn eager_outcome(saw_loading: bool, saw_loaded: bool, value: ModelValue) -> Eage
     }
 }
 
+/// The name the eager load's status-row poll matches by (L4): SLOT 0's own
+/// name, the [`startup_registry`] slot entry for index 0 - the name the router
+/// installs the model under at READY, an all-whitespace alias kept as written,
+/// and never the config file's reading of it, which trims such an alias and so
+/// may never match the row. The row type carries the name only, no model id,
+/// so the poll matches on this name. `None` when the slots carry no slot 0; no
+/// start reaches that, since the registry stands with one slot per booked
+/// model and `run` refuses a start with no models before the registry.
+fn eager_poll_name(slots: &[(usize, String)]) -> Option<String> {
+    slots
+        .iter()
+        .find(|(index, _)| *index == 0)
+        .map(|(_, name)| name.clone())
+}
+
 /// Step k: the eager first load (`serve/server.py:824-834
 /// @ basalt 0db0a4faa`): `Preload` on a turn from the core's own ids, sent off
 /// the serving path. Its outcome is what the Python's main loop reads as
@@ -1964,9 +2011,10 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 mod tests {
     use super::{
         basalt_cache_dir, basalt_vision, book_settings, cache_root, check_model, config_multi, drain_deadline,
-        eager_may_start, eager_outcome, first_card, first_event, first_of, grammar_on, guarded_report,
-        kill_engine_children, lazy_vision, startup_registry, stop_after_first, stop_step, vision_of, Act, Duration,
-        EagerRow, First, Future, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
+        eager_may_start, eager_outcome, eager_poll_name, first_card, first_event, first_of, grammar_on, guarded,
+        guarded_books, kill_engine_children, lazy_vision, startup_registry, stop_after_first, stop_step, vision_of,
+        Act, Duration, EagerRow, First, Future, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT,
+        DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -3858,22 +3906,37 @@ mod tests {
         Ok(())
     }
 
-    /// The panic guard of the registration pass: `None` when the report
-    /// PANICKED - the Python's own `:848-851` give-up, never a lost report -
-    /// and `Some` of the report's answer otherwise, `true` only when it
-    /// reached `finish`.
+    /// The panic guard: `None` when the work PANICKED - the Python's own
+    /// `:848-851` give-up, never a lost report - and `Some` of its answer
+    /// otherwise. The guard is generic over the answer, so the report's
+    /// `true` only when it reached `finish` and the checks' books ride the
+    /// same body.
     #[test]
     fn a_panicking_report_is_none() {
         assert!(
-            guarded_report(|| panic!("boom")).is_none(),
+            guarded(|| panic!("boom")).is_none(),
             "a panicking report is None, the crash is the give-up"
         );
+        assert_eq!(guarded(|| true), Some(true), "a report that finished is Some(true)");
+        assert_eq!(guarded(|| false), Some(false), "a give-up is Some(false)");
+        assert_eq!(guarded(|| 7), Some(7), "the guard carries any answer through");
+    }
+
+    /// Step g's checks under the guard (M2): a PANICKING check is the
+    /// give-up, and the seam `run` calls answers with run's own give-up
+    /// answer, [`REFUSED`], never unwinding the start. The checks' own `Err`
+    /// is a refusal the caller still answers with [`REFUSED`], so both the
+    /// crash and a refused model end the start on the same code.
+    #[test]
+    fn a_panicking_check_gives_up() {
+        let answer = guarded_books(|| panic!("check"));
         assert_eq!(
-            guarded_report(|| true),
-            Some(true),
-            "a report that finished is Some(true)"
+            answer.err(),
+            Some(REFUSED),
+            "a panicking check gives up on run's answer, REFUSED"
         );
-        assert_eq!(guarded_report(|| false), Some(false), "a give-up is Some(false)");
+        let refused = guarded_books(|| Err("a model refused".to_string()));
+        assert_eq!(refused.err(), Some(REFUSED), "a refused model is refused on REFUSED");
     }
 
     /// The eager gate's truth table: the load starts only when the
@@ -3895,6 +3958,33 @@ mod tests {
             "a refused slot 0 never starts the load, never a later model's"
         );
         assert!(!eager_may_start(true, &[]), "no slots means no load");
+    }
+
+    /// The eager poll's name (L4): the SLOT 0 name off the start-up registry's
+    /// slots - matched by index 0, kept as written, so an all-whitespace alias
+    /// stays `" "` and the poll matches the row the router installs at READY -
+    /// and `None` when the slots carry no slot 0.
+    #[test]
+    fn the_eager_poll_matches_the_slot_zero_name() {
+        let slots = vec![(0, " ".to_string()), (1, "second".to_string())];
+        assert_eq!(
+            eager_poll_name(&slots).as_deref(),
+            Some(" "),
+            "the poll matches slot 0's name as written, whitespace and all"
+        );
+        let ordered = vec![(0, "first".to_string()), (1, "second".to_string())];
+        assert_eq!(
+            eager_poll_name(&ordered).as_deref(),
+            Some("first"),
+            "the poll matches the index-0 slot, not the first in the list"
+        );
+        let swapped = vec![(1, "second".to_string()), (0, "first".to_string())];
+        assert_eq!(
+            eager_poll_name(&swapped).as_deref(),
+            Some("first"),
+            "the poll finds index 0 wherever it stands in the list"
+        );
+        assert_eq!(eager_poll_name(&[]).as_deref(), None, "no slot 0 is no name");
     }
 
     /// The count-mismatch give-up of `startup_registry`: the booked models and

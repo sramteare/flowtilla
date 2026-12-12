@@ -196,6 +196,22 @@ fn whitespace_alias_models() -> serde_json::Value {
     ])
 }
 
+/// M1 (prep 2, lane E)'s models: two entries whose model files carry the SAME
+/// file name - `m.gguf` in two different subdirs - and NO alias, which the
+/// config allows (`check_duplicate_aliases` reads the explicit `--alias` words
+/// only), so both slots are named `m.gguf`. The FIRST is the Basalt entry with
+/// no engine binary - refused on its own, like the existing refused model -
+/// and the second the `openai_child` entry on the fake. Paths in the file
+/// resolve against the file's dir; neither file exists and the fake never sees
+/// a path.
+fn two_models_one_file_name() -> serde_json::Value {
+    json!([
+        {"model": "packs/a/m.gguf", "backend": "basalt"},
+        {"model": "packs/b/m.gguf",
+         "backend": "openai_child", "profile": "fakechild"},
+    ])
+}
+
 /// The `--config` file with these models, in the order given, over the boot
 /// test's one-profile `socat` forwarder when `fake_port` stands - an
 /// all-refused config stands without one, no model ever launching a child.
@@ -1061,6 +1077,109 @@ async fn the_refuse_line_names_the_slot_not_the_spec() {
     finish(&mut boot, fake).await;
     eprintln!(
         "the_refuse_line_names_the_slot_not_the_spec finished in {:?}",
+        started.elapsed()
+    );
+}
+
+/// M1 (prep 2, lane E), MEDIUM: [`two_models_one_file_name`] - two entries
+/// whose model files carry the SAME file name in two different subdirs and no
+/// alias, the first refused (the Basalt entry with no engine binary) and the
+/// second good (the `openai_child` entry on the fake), NOT `--lazy`. Both
+/// slots are named `m.gguf`, and `/v1/models` must read each slot's OWN state
+/// (`Router.models`, `serve/router.py` 756-762): once the good one serves,
+/// exactly one row stands failed - the refused slot's, carrying its reason -
+/// and one row stands at the serving slot's own, a held row carrying no error
+/// of the refused slot's. A row decided by `view.outcome_of(&slot.name)` - the
+/// FIRST slot answering to the shared name - would answer the refused slot's
+/// FAILED on BOTH rows, listing the refused model as ready (here: the serving
+/// one as failed), and the wait below would run out its bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_models_with_one_file_name_list_their_own_states() {
+    require_socat();
+    let started = std::time::Instant::now();
+    let dir = scratch("two_models_with_one_file_name_list_their_own_states");
+    let fake = start(vec![health_route()]);
+    let config = write_config(&dir, Some(fake.port), &two_models_one_file_name());
+    let mut boot = Boot::start_with(&dir, &config);
+
+    // The published state settles: the refused slot's row FAILED with its
+    // reason and the serving slot's row its own held row. Under the name
+    // lookup (`outcome_of`, the FIRST slot answering to the shared name) both
+    // rows would answer the refused slot's FAILED and this wait would run out
+    // its bound with the last body below.
+    let deadline = tokio::time::Instant::now() + BOOT_WAIT;
+    let models = loop {
+        let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
+        assert!(
+            exited.is_none(),
+            "flowtilla exited with {exited:?} before /v1/models listed the two rows' own states: {}",
+            boot.tails()
+        );
+        let answer = raw(boot.port, request("GET", "/v1/models", None), None).await;
+        if status_of(&answer) == Some(200) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&payload_of(&answer)) {
+                let rows = value
+                    .get("data")
+                    .and_then(|data| data.as_array())
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let failed = rows.iter().filter(|row| row["status"]["value"] == "failed").count();
+                let held = rows
+                    .iter()
+                    .filter(|row| row["status"]["value"] != "failed" && row["status"]["value"] != "starting")
+                    .count();
+                if rows.len() == 2 && failed == 1 && held == 1 {
+                    break value;
+                }
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "GET /v1/models never listed one failed row and one row of the serving slot's own \
+             within {} s (last body: {}): {}",
+            BOOT_WAIT.as_secs(),
+            String::from_utf8_lossy(&payload_of(&answer)),
+            boot.tails()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+
+    let rows = models
+        .get("data")
+        .and_then(|data| data.as_array())
+        .unwrap_or_else(|| panic!("GET /v1/models carries no data array: {models}"));
+    assert_eq!(rows.len(), 2, "two configured models, two rows: {models}");
+    for row in rows {
+        assert_eq!(
+            row["id"], "m.gguf",
+            "both slots answer to the shared model file name: {models}"
+        );
+    }
+    let failed: Vec<&serde_json::Value> = rows.iter().filter(|row| row["status"]["value"] == "failed").collect();
+    assert_eq!(failed.len(), 1, "exactly one row failed - the refused slot's: {models}");
+    match failed[0]["status"]["error"].as_str() {
+        Some(text) => assert!(!text.is_empty(), "the refused row carries an empty error: {models}"),
+        None => panic!("the refused row carries no error text: {models}"),
+    }
+    let held: Vec<&serde_json::Value> = rows.iter().filter(|row| row["status"]["value"] != "failed").collect();
+    assert_eq!(
+        held.len(),
+        1,
+        "exactly one row stands at the serving slot's own: {models}"
+    );
+    assert!(
+        held[0]["status"].get("error").is_none(),
+        "the serving slot's row carries no error of the refused slot's: {models}"
+    );
+
+    assert!(
+        boot.child.try_wait().expect("try_wait the flowtilla child").is_none(),
+        "flowtilla was not still running before our SIGTERM: {}",
+        boot.tails()
+    );
+    finish(&mut boot, fake).await;
+    eprintln!(
+        "two_models_with_one_file_name_list_their_own_states finished in {:?}",
         started.elapsed()
     );
 }
