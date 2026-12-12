@@ -347,10 +347,11 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // `serve/router.py:1377-1385`), every 1.0 s (`serve/util/telemetry.py:371 @
     // basalt 0db0a4faa`). After every start-up refusal above, so no `return
     // REFUSED` leaves a thread running, and every card reported is sampled.
-    // TM10b-2 wires `telemetry` into `app()`; this item only boots it.
-    let telemetry = boot_telemetry(&cfg, Arc::clone(&hardware), watched);
-    let (drain_tx, drain_rx) =
-        wire_live_routes(&mut cfg, &log_ring, ring_task, telemetry.handle.monitor_hub(), &log_dir);
+    // TM10b-2 wires `telemetry` into `app()`; this item only boots it. The
+    // TM12 measurement switch lives in [`boot_step_m`], which reads
+    // [`telemetry_switch_off`] once here, at boot: OFF changes nothing except
+    // telemetry.
+    let (telemetry, drain_tx, drain_rx) = boot_step_m(&mut cfg, hardware, watched, &log_ring, ring_task, &log_dir);
     let api_key = cfg.api_key.clone();
     let app = routes::app(handle.clone(), cfg);
     ready_line(&host, port, &api_key);
@@ -409,9 +410,12 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // stops with the server (`serve/server.py:816 @ basalt 0db0a4faa`): the
     // sampler first, so no send races the hub's end. Its answer says whether the
     // hub joined inside its bound, and a stop that ran the bound out is said:
-    // the server is stopping either way, so the rc stands.
-    if !telemetry.shutdown() {
-        tracing::warn!("the telemetry hub did not stop within its bound");
+    // the server is stopping either way, so the rc stands. In OFF mode there
+    // is no hub to join: step m's switch left the boot a `None`.
+    if let Some(telemetry) = telemetry {
+        if !telemetry.shutdown() {
+            tracing::warn!("the telemetry hub did not stop within its bound");
+        }
     }
     rc
 }
@@ -751,6 +755,57 @@ fn monitor_rings(cfg: &ServerConfig) -> Vec<MonitorRing> {
         .iter()
         .map(|(_, name)| MonitorRing::new(serde_json::json!(name), MonitorConfig::default()))
         .collect()
+}
+
+/// TM12's measurement switch: `FLOWTILLA_TELEMETRY` is read ONCE at boot (step
+/// `m`) and decides whether telemetry runs. Default ON; telemetry is OFF only
+/// when the value is exactly `off` - unset, "", "OFF", "0", "false" and every
+/// other value mean ON, so only the exact word turns it off.
+///
+/// `rust_differs`: Python has no off switch; a measurement switch used only by
+/// TM12's overhead record (docs/cutover/telemetry-overhead.md).
+fn telemetry_switch_off() -> bool {
+    std::env::var("FLOWTILLA_TELEMETRY").is_ok_and(|value| value == "off")
+}
+
+/// Step `m` under TM12's measurement switch: [`telemetry_switch_off`] is read
+/// once, at boot. With telemetry OFF nothing telemetry boots - no sampler, no
+/// hub, no monitor rings, no engine-log tails - `cfg.live` keeps its Default
+/// of `None`s, so the four live paths answer the fallback's 404, and the ring
+/// task is dropped unspawned: dropping the `RingTask` drops the channel's
+/// receiver, so every `LogRing::add` gets `TrySendError::Closed` and returns at
+/// once (`telemetry/logs.rs`'s `fn add`), and the ring's one blocking sender
+/// `add_blocking` - whose only caller is the tail `tail_file`, never spawned in
+/// OFF - never runs. Everything else - the books, the registry, the load,
+/// the routes, the drain gate - is exactly the ON server's. The boot the stop
+/// must join comes back an `Option`: `None` in OFF mode, the hub exactly as
+/// today in ON.
+fn boot_step_m(
+    cfg: &mut ServerConfig,
+    hardware: Arc<dyn Hardware>,
+    watched: Vec<u32>,
+    log_ring: &Arc<LogRing>,
+    ring_task: RingTask,
+    log_dir: &Path,
+) -> (
+    Option<telemetry::TelemetryBoot>,
+    tokio::sync::watch::Sender<bool>,
+    tokio::sync::watch::Receiver<bool>,
+) {
+    if telemetry_switch_off() {
+        tracing::warn!(
+            "telemetry OFF (FLOWTILLA_TELEMETRY=off): the hardware sampler, the telemetry hub, \
+             the monitor rings and the engine-log tails do not run, and /api/logs, \
+             /api/logs/stream, /api/monitor and /api/monitor/clear are not served"
+        );
+        drop(ring_task);
+        let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+        (None, drain_tx, drain_rx)
+    } else {
+        let telemetry = boot_telemetry(cfg, hardware, watched);
+        let (drain_tx, drain_rx) = wire_live_routes(cfg, log_ring, ring_task, telemetry.handle.monitor_hub(), log_dir);
+        (Some(telemetry), drain_tx, drain_rx)
+    }
 }
 
 /// The telemetry hub and the hardware sampler of step `m` (TM10b-1), booted

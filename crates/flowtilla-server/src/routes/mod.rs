@@ -125,7 +125,9 @@ pub struct ServerConfig {
     /// it, and `/slots` falls back to the slot's own context until then.
     pub engine_facts: crate::facts::EngineFacts,
     /// The routes whose state only the start-up can build (TM10b-2b): each is
-    /// mounted when set. `main.rs` sets every field; `None` is for tests.
+    /// mounted when set. `main.rs` sets every field, except that with telemetry
+    /// OFF (TM12's `FLOWTILLA_TELEMETRY` switch) it leaves it at the `None`
+    /// default; `None` is for tests and for that OFF boot.
     pub live: LiveRoutes,
 }
 
