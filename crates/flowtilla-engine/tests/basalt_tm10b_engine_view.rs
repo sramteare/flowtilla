@@ -206,18 +206,31 @@ impl Engine {
     }
 }
 
-/// Before any INFO word the view is `Ok` with EMPTY figures: Python's `info` is
-/// `{}` from each spawn (P323) and the conversation figures still show - the
-/// `Unsupported` of [`Backend::engine_info`] (TM9's gate) does NOT reach the
-/// view. Red: the default `engine_view` propagates that `Unsupported`.
+/// Before any INFO word the view's `info` is Python's seed from `__init__`,
+/// NOT `{}`: `self.info = {}` then the BUILD.json `version` seed written right
+/// after it (basalt @ 0db0a4faa serve/engine/process.py 322, 330-333) - `null`
+/// where the engine's folder has no BUILD.json, as this stub's does. The
+/// golden's `info_seed` is the REAL reference's seed, recorded exactly (gen.py).
+/// The `Unsupported` of [`Backend::engine_info`] (TM9's gate) stays out of the
+/// view and the conversation figures still show. Red (r2): the view read
+/// `snapshot().unwrap_or_default()`, which HID the seed - `info` came out `{}`
+/// before the first INFO word.
 #[tokio::test]
-async fn before_any_info_word_the_view_is_ok_with_empty_figures() {
+async fn before_any_info_word_the_view_info_is_the_python_seed() {
+    let golden_text =
+        std::fs::read_to_string(data_dir().join("golden.json")).unwrap_or_else(|err| panic!("the golden reads: {err}"));
+    let golden: serde_json::Value =
+        serde_json::from_str(&golden_text).unwrap_or_else(|err| panic!("the golden parses: {err}"));
+    let info_seed = golden
+        .get("info_seed")
+        .unwrap_or_else(|| panic!("the golden carries its info_seed"));
     let engine = Engine::start("no_info", "silent_engine.py").await;
     let view = engine.view().await;
-    assert!(
-        view.info.is_empty(),
-        "no INFO word yet: Python's `info` is `{{}}` (P323), got {}",
-        serde_json::to_string(&view.info).unwrap_or_else(|err| panic!("info serialises: {err}"))
+    let got = serde_json::to_string(&view.info).unwrap_or_else(|err| panic!("info serialises: {err}"));
+    let want = serde_json::to_string(info_seed).unwrap_or_else(|err| panic!("info_seed serialises: {err}"));
+    assert_eq!(
+        got, want,
+        "no INFO word yet: the view's `info` is Python's `__init__` seed (process.py 322, 330-333), not `{{}}`"
     );
     assert!(view.conversation.is_empty(), "no CONV line yet: the figures are empty");
     assert_eq!(view.conversation_totals, None, "no restore came: the totals are None");

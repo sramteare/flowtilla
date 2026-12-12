@@ -360,21 +360,23 @@ impl Backend for BasaltBackend {
 
     /// The engine's whole face (TM10b-1, G1a): the INFO words, the
     /// conversation-cache figures and their restore totals - Python's
-    /// `ProcessEngine.info` (`{}` from each spawn, basalt @ 0db0a4faa
-    /// serve/engine/process.py P322-323, updated per INFO word P525-526),
-    /// `conversation` (P324, merged per CONV line P532-535) and
-    /// `conversation_totals` (P325, summed per `restored` line P536-541);
-    /// the engine block spreads all three (serve/service.py 1229-1235, 1250,
-    /// 1257-1262). Where [`Backend::engine_info`] owes `Unsupported` before
-    /// the first INFO word (TM9's gate), this answers an EMPTY `info` map
-    /// with `Ok`: Python's attribute is `{}` then, and the conversation
+    /// `ProcessEngine.info` holds the `version` seed `__init__` writes right
+    /// after `self.info = {}` (basalt @ 0db0a4faa serve/engine/process.py
+    /// 322, 330-333: `null` where the engine's folder has no BUILD.json), so
+    /// it is NEVER `{}` once the engine object exists; the words merge per
+    /// INFO line (P525-526), `conversation` (P324, merged per CONV line
+    /// P532-535) and `conversation_totals` (P325, summed per `restored` line
+    /// P536-541); the engine block spreads all three (serve/service.py
+    /// 1229-1235, 1250, 1257-1262). Where [`Backend::engine_info`] owes
+    /// `Unsupported` before the first INFO word (TM9's gate), this answers
+    /// the whole word map - seed included - with `Ok`: the conversation
     /// figures still show. `console_prom_totals` and `prefill_tok_s_mean`
     /// stay `None`: the console port and the read-rate figure are later
     /// runs'.
     fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
         let (conversation, conversation_totals) =
             super::conv_read::engine_view_figures(&self.conversation(), self.conversation_totals());
-        let info = self.tm9.info.borrow().snapshot().unwrap_or_default();
+        let info = self.tm9.info.borrow().map().clone();
         std::future::ready(Ok(EngineView {
             info,
             conversation,

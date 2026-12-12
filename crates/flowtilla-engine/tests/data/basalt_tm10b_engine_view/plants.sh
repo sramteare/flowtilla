@@ -135,10 +135,11 @@ if grep -qE '^\s+FAIL \[' "$PLANTS/baseline.log"; then
 fi
 grep -E 'Summary' "$PLANTS/baseline.log"
 
-# P1: the empty-info case answers `Unsupported` again - the view's own Ok-with-empty
-# rule is gone (before the first INFO word Python's `info` is `{}`, P323).
+# P1: the view answers `Unsupported` again before the first INFO word - the
+# Ok rule is gone and Python's `version` seed (process.py 322, 330-333) is
+# hidden with it: the renamed test's `view()` panics on the error.
 plant tm10b1_p1_empty_info_unsupported "$LIFE" \
-    '        let info = self.tm9.info.borrow().snapshot().unwrap_or_default();' \
+    '        let info = self.tm9.info.borrow().map().clone();' \
 '        let info = self.tm9.info.borrow().snapshot();
         if info.is_none() {
             return std::future::ready(Err(EngineError::Unsupported("engine_view")));
@@ -228,6 +229,15 @@ plant tm10b1_p12_totals_restored_ms_as_int "$CONV_READ" \
 plant tm10b1_p13_nonfinite_as_zero "$CONV_READ" \
     'ConvValue::Float(_) => serde_json::Value::Null,' \
     'ConvValue::Float(_) => serde_json::Value::from(0.0),'
+
+# P14 (the G1a-r2 round): `info` read through `snapshot().unwrap_or_default()`
+# AGAIN - the seed the map already keeps (Python's `info` holds the BUILD.json
+# `version` seed from `__init__`, basalt @ 0db0a4faa serve/engine/process.py
+# 322, 330-333, NOT `{}`) is hidden before the first INFO word: the renamed
+# test's golden-backed assertion must FAIL (`{}` vs `{"version":null}`).
+plant tm10b1_p14_info_snapshot_again "$LIFE" \
+    '        let info = self.tm9.info.borrow().map().clone();' \
+    '        let info = self.tm9.info.borrow().snapshot().unwrap_or_default();'
 
 echo "== final: the restored tree, no plant (expected: PASS) =="
 "${RUN[@]}" > "$PLANTS/final.log" 2>&1
