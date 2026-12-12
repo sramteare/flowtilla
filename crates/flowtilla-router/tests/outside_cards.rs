@@ -310,6 +310,7 @@ fn booked_hold(driver: &mut Driver, card: u32, holder: &str) {
             model: stand_in,
             own_generation: false,
             prefix: String::new(),
+            live: None,
             session: None,
             state: TurnState::Queued {
                 at: now,

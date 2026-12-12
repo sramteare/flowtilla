@@ -213,7 +213,7 @@ async fn a_task_of_a_stale_generation_starts_no_request_on_the_new_process() {
     // The request ends over the engine's EOF: its ending is guarded the same way, so it adds
     // nothing - and the request side is spent, which is what lets the task drop quietly.
     stale.step(0, Input::Eof).await;
-    let end = stale_stream.next().await;
+    let end = after_counted(&mut stale_stream).await;
     assert!(
         matches!(end, Some(GenEvent::Error(_))),
         "the old task's request still ends with the not-sent death: {end:?}"
@@ -234,7 +234,7 @@ async fn a_task_of_a_stale_generation_starts_no_request_on_the_new_process() {
         "the live generation's own request_started lands: the site is alive"
     );
     live.step(0, Input::Eof).await;
-    let end = live_stream.next().await;
+    let end = after_counted(&mut live_stream).await;
     assert!(
         matches!(end, Some(GenEvent::Error(_))),
         "the live request ends with the not-sent death too: {end:?}"
@@ -303,4 +303,13 @@ async fn a_task_of_a_stale_generation_mirrors_no_board_on_the_new_process() {
         "the live process's two endings land their own prompts (3 ids each, no DONE)"
     );
     assert_eq!(metrics.requests_processing, 0, "and its live count is back to none");
+}
+
+/// A stream's first event after the request's own `Counted` (TG1b-2: a solo token prompt is
+/// counted when its task starts it, before any other event).
+async fn after_counted(stream: &mut crate::generate::GenStream) -> Option<GenEvent> {
+    match stream.next().await {
+        Some(GenEvent::Counted { .. }) => stream.next().await,
+        other => other,
+    }
 }

@@ -34,6 +34,7 @@ pub(crate) fn turn_of(join: &Join, state: TurnState) -> Turn {
         error: None,
         session: join.session,
         prefix: join.prefix.clone(),
+        live: None,
     }
 }
 

@@ -334,6 +334,12 @@ pub enum Health {
 /// conversation-cache resume of `docs/design.md` §5.3's `RESUME`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotRow {
+    /// The engine's owner tag of the request in this slot (`GenRequest::tag`),
+    /// `None` when the slot is idle or its owner is unknown (TG1b-2; Python's
+    /// `owners`, basalt @ 0db0a4faa `serve/service.py` 1104).
+    pub owner: Option<u64>,
+    /// What the engine knows live of the slot's request (TG1b-2).
+    pub live: SlotLive,
     /// The slot's number.
     pub id: u32,
     /// Whether a request runs in it.
@@ -342,6 +348,23 @@ pub struct SlotRow {
     pub n_ctx: u32,
     /// The tokens of its context already read.
     pub n_past: u32,
+}
+
+/// What an engine knows live of a busy slot's request (TG1b-2): only what
+/// Python takes from the engine's own view - the prompt read so far while the
+/// request reads (`progress`, basalt @ 0db0a4faa `serve/service.py` 1162-1163)
+/// and the draft windows (`window_stats`, 1164-1167). The request's own figures
+/// are the route's. All `None`/0 for an idle slot and for an engine that keeps
+/// none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SlotLive {
+    /// Prompt tokens read so far, while the request still reads its prompt.
+    pub prefill_done: Option<u32>,
+    /// Draft windows run for the request so far (finished passes plus the run
+    /// in progress).
+    pub windows: u32,
+    /// The tokens those windows delivered.
+    pub window_tokens: u32,
 }
 
 /// The engine's slot table and its queue depth, read together (TG1b-1): one

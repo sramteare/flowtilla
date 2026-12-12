@@ -161,6 +161,15 @@ pub enum Output {
     Heartbeat,
     /// A read-progress note (the [`ReadNote`] variants).
     Progress(ReadNote),
+    /// The engine counted the prompt (TG1b-2): a solo GENT's `PT <n> <max_new>` (process.py:2084-2089) or a
+    /// held prompt's `PROMPT <handle> <n>` reply (process.py:1896-1905), and - a request that carries no such
+    /// line at all - the request's own token count when it starts. The glue turns `n` into
+    /// [`Producer::counted`](crate::generate::Producer::counted): the count carries the prompt's own count and
+    /// nothing else, the engine's cut of the answer is not part of it (TG1b-2).
+    Counted {
+        /// What the engine counted the prompt to be.
+        n: i64,
+    },
     /// The session says the engine goes; the glue kills and restarts it (design "the core emits the silent error
     /// plus `KillEngine`").
     KillEngine { reason: String },
@@ -393,4 +402,12 @@ pub trait Core {
     fn deadline(&self) -> Option<Now>;
     /// True once the drain is over and exactly one [`End`] was emitted (invariant 1).
     fn finished(&self) -> bool;
+    /// The draft windows this request read and the tokens those windows delivered, the run in
+    /// progress (process.py:244-250 `_count_window`/`window_stats`, read at P1779): `(0, 0)` for a
+    /// core that keeps no window counter (TG1b-2). Read-only - the glue snapshots it at every
+    /// delivered token - and never an [`Output`]: Python's counter is the service's status figure.
+    #[must_use]
+    fn window_stats(&self) -> (i64, i64) {
+        (0, 0)
+    }
 }

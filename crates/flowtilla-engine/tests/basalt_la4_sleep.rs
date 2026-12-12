@@ -303,7 +303,7 @@ async fn parking_while_a_request_runs_is_busy() {
     let engine = Engine::stub("park-busy", &[]).await;
     let mut stream = engine.generate(200).await;
     assert!(
-        matches!(bounded!(stream.next()), Some(GenEvent::Delta(_))),
+        matches!(next_event(&mut stream).await, Some(GenEvent::Delta(_))),
         "the stub streams one token per window"
     );
     let outcome = bounded!(engine.backend.park(park_yes())).expect("a busy park answers its outcome");
@@ -323,7 +323,7 @@ async fn parking_while_a_request_runs_is_busy() {
         engine.stdin_log()
     );
     stream.cancel();
-    while let Some(event) = bounded!(stream.next()) {
+    while let Some(event) = next_event(&mut stream).await {
         if matches!(event, GenEvent::Done { .. }) {
             break;
         }
@@ -380,4 +380,17 @@ async fn an_err_sleep_is_the_engines_own_refusal() {
         "an awake engine unloads on QUIT"
     );
     engine.expect_exited().await;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

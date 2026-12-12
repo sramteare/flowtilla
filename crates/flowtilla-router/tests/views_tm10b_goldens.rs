@@ -122,6 +122,7 @@ fn queued_turn(driver: &mut Driver, model: ModelId, holds: bool, at: Instant, no
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     driver.core_mut().queue.push_back(turn);

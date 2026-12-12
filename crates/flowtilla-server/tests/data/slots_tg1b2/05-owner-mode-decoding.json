@@ -1,0 +1,140 @@
+{
+ "name": "05-owner-mode-decoding",
+ "input": {
+  "now": 100.45,
+  "engine": {
+   "batch": 2,
+   "max_context": 32768,
+   "queue_depth": 0,
+   "slot_view": [
+    {
+     "owner": 4102,
+     "held": 0
+    },
+    {
+     "owner": null,
+     "held": 256
+    }
+   ],
+   "progress": null
+  },
+  "live": [
+   {
+    "started": 98.5,
+    "thread": 4102,
+    "slot": null,
+    "first_token": 100.0,
+    "generated": 10,
+    "prompt_tokens": 100,
+    "max_tokens": 200,
+    "prompt_ms": 12.3,
+    "reused": 40,
+    "api": "openai",
+    "model": "model-a",
+    "path": "/v1/chat/completions",
+    "busy": true,
+    "windows": 1,
+    "window_tokens": 4,
+    "run_windows": 3,
+    "run_tokens": 6,
+    "rate": [
+     [
+      100.0,
+      1
+     ],
+     [
+      100.05,
+      2
+     ],
+     [
+      100.1,
+      3
+     ],
+     [
+      100.15,
+      4
+     ],
+     [
+      100.2,
+      5
+     ],
+     [
+      100.25,
+      6
+     ],
+     [
+      100.3,
+      7
+     ],
+     [
+      100.35,
+      8
+     ],
+     [
+      100.4,
+      9
+     ],
+     [
+      100.45,
+      10
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "rows": [
+   {
+    "id": 0,
+    "n_ctx": 32768,
+    "is_processing": true,
+    "state": "decoding",
+    "api": "openai",
+    "model": "model-a",
+    "tok_s": 20.0,
+    "generated": 10,
+    "max_tokens": 200,
+    "prompt_tokens": 100,
+    "prefill_done": 100,
+    "reused": 40,
+    "ttft_s": 1.5,
+    "draft_len": 2.5,
+    "ctx_used": 110,
+    "drafts_offered": null,
+    "drafts_accepted": null,
+    "started": 98.5,
+    "path": "/v1/chat/completions",
+    "prompt_ms": 12.3,
+    "accept_pos": null,
+    "accept_hist": null,
+    "hit": null
+   },
+   {
+    "id": 1,
+    "n_ctx": 32768,
+    "is_processing": false,
+    "state": "idle",
+    "api": null,
+    "model": null,
+    "tok_s": 0.0,
+    "generated": 0,
+    "max_tokens": null,
+    "prompt_tokens": 0,
+    "prefill_done": 0,
+    "reused": null,
+    "ttft_s": null,
+    "draft_len": null,
+    "ctx_used": 256,
+    "drafts_offered": null,
+    "drafts_accepted": null,
+    "started": null,
+    "path": null,
+    "prompt_ms": null,
+    "accept_pos": null,
+    "accept_hist": null,
+    "hit": null
+   }
+  ],
+  "queue": []
+ }
+}
