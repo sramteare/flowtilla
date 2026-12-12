@@ -1607,3 +1607,9 @@ why = "LA4-FA2b fork-window tests (TM10b-2a prerequisite)"
 glob = "crates/flowtilla-engine/tests/data/basalt_la4_fa2b/**"
 owner = "TM10"
 why = "LA4-FA2b golden (from Python's real ProcessEngine), generator and plants"
+
+# 2026-12-12: engine-tree stop (lane B/C; user-approved telemetry dependency)
+[[own]]
+glob = "crates/flowtilla-server/tests/engine_tree_stop.rs"
+owner = "P1"
+why = "engine-tree stop real-binary guards (late child, mid-ladder exit, setsid, two engines, probe untouched)"
