@@ -433,7 +433,46 @@ pub enum SwapPhase {
         /// the model's turns a second time - by then they are turns that joined
         /// after the error.
         answered: bool,
+        /// The half the swap was in when it failed: the word `/metrics` shows
+        /// for it, as Python's `swap["phase"]` never moves once the swap fails
+        /// (basalt @ 0db0a4faa serve/router.py 1553, 1665, read at 790). A
+        /// second failure keeps it ([`SwapPhase::half`]).
+        during: SwapHalf,
     },
+}
+
+/// The two halves of a swap, as Python's `swap["phase"]` names them
+/// (basalt @ 0db0a4faa serve/router.py 1553, 1665).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapHalf {
+    /// `"unloading"`: the olds are being ended.
+    Unloading,
+    /// `"loading"`: the new model's replicas are being loaded.
+    Loading,
+}
+
+impl SwapHalf {
+    /// The word Python's `swap_status` carries.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unloading => "unloading",
+            Self::Loading => "loading",
+        }
+    }
+}
+
+impl SwapPhase {
+    /// The half this phase stands for: the phase itself while it runs, and the
+    /// half a failed swap failed in (carried over when it fails again).
+    #[must_use]
+    pub fn half(&self) -> SwapHalf {
+        match self {
+            Self::Unloading => SwapHalf::Unloading,
+            Self::Loading => SwapHalf::Loading,
+            Self::Failing { during, .. } => *during,
+        }
+    }
 }
 
 /// What one weights load's room check decided (rule R4.6, at S1 step 7 and on the
@@ -780,6 +819,90 @@ pub enum Views {
     /// `Service.history`): what `GET /metrics?model=` reads beside the status
     /// rows.
     History(ModelId),
+    /// The router's own `/metrics` figures (TM10b-1, G2): the pools with every
+    /// replica, the queue's waiting turns and the swap under way.
+    Telemetry,
+}
+
+/// The router's own `/metrics` figures (TM10b-1, G2): what `Router.metrics`
+/// reads off the router beside each service (basalt @ 0db0a4faa
+/// serve/router.py 784-817). Built by the `views` module from the core's books.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TelemetryView {
+    /// Every registered model with every replica it has, in the books'
+    /// order; a pool's replicas are Python's `self.pools[svc]`.
+    pub models: Vec<ModelView>,
+    /// The turns waiting in the queue (`TurnState::Queued`), in queue order;
+    /// the `holds` filter (router.py 812) is the reader's.
+    pub queue: Vec<QueuedTurn>,
+    /// The swap under way, or `None` (router.py 784-791).
+    pub swap: Option<SwapView>,
+}
+
+/// One model and every replica it has, the primary first (`Model::replicas`;
+/// for a pool, Python's `self.pools[svc]`, router.py 797-802).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelView {
+    /// The model's name.
+    pub model: String,
+    /// Whether it is a pool (`Model::pool`).
+    pub pool: bool,
+    /// Its replicas, the primary first, loaded or not.
+    pub replicas: Vec<ReplicaView>,
+}
+
+/// One replica: its id, the generation it runs (`None` while no engine
+/// stands on it), its cards (Python's `gpu_index`) and the load under way on
+/// it, if any (Python's `Service.load_kind` while `loading`, service.py 444-448).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplicaView {
+    /// The replica.
+    pub replica: ReplicaId,
+    /// The generation of the engine standing on it, `None` with none.
+    pub generation: Option<Generation>,
+    /// Its cards.
+    pub cards: Cards,
+    /// The load running on it: a weights load or a wake, `None` with none.
+    pub loading: Option<LoadKind>,
+}
+
+impl LoadKind {
+    /// The word Python's `load` block carries.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Weights => "weights",
+            Self::Wake => "wake",
+        }
+    }
+}
+
+/// One waiting turn (Python's `Turn` in `self.queue`, router.py 812).
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueuedTurn {
+    /// The model it waits for.
+    pub model: String,
+    /// Whether it holds (`Turn.holds`).
+    pub holds: bool,
+    /// How long it has waited: the read's `now` minus `TurnState::Queued::at`
+    /// (Python's `now - t.at`, `Turn.at` set at router.py 262).
+    pub waited: Duration,
+}
+
+/// The swap under way (Python's `swap_status`, router.py 784-791).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwapView {
+    /// The model it replaces, `None` for a load beside.
+    pub from: Option<String>,
+    /// The model being loaded.
+    pub to: String,
+    /// Which half runs.
+    pub phase: SwapPhase,
+    /// The read's `now` minus `Swap::since`.
+    pub elapsed: Duration,
+    /// The queue's length NOW (router.py 791: `len(self.queue)`), not
+    /// `Swap::waiting`, the count when it started.
+    pub waiting: usize,
 }
 
 /// Where one model's engine stands, as the `/metrics` page reads it (F3 and
@@ -918,6 +1041,8 @@ pub enum Reply {
     /// A model's finished-request history (F3's `requests` row): the records
     /// the core kept for it, newest last, bounded by `HISTORY_LIMIT`.
     History(Vec<RequestRecord>),
+    /// The router's own `/metrics` figures (TM10b-1, G2).
+    Telemetry(TelemetryView),
     /// A stop answered (F11).
     Stopped,
     /// A command with no turn of its own was refused: a preload's `GpuBusy`
@@ -947,6 +1072,7 @@ impl fmt::Display for Reply {
             Self::Slots(rows) => write!(f, "{} slots", rows.len()),
             Self::Metrics(rows) => write!(f, "{} model statuses", rows.len()),
             Self::History(rows) => write!(f, "{} request records", rows.len()),
+            Self::Telemetry(view) => write!(f, "telemetry of {} models", view.models.len()),
             Self::Stopped => f.write_str("stopped"),
         }
     }

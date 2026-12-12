@@ -1,0 +1,37 @@
+{
+ "name": "07-elapsed-fraction",
+ "input": {
+  "now": 1765411200.0,
+  "models": [
+   {
+    "name": "model-a",
+    "gpu": 0,
+    "pool": null
+   },
+   {
+    "name": "model-b",
+    "gpu": 1,
+    "pool": null
+   }
+  ],
+  "queue": [],
+  "swap": {
+   "svc": "model-b",
+   "from": "model-a",
+   "phase": "loading",
+   "since": 1765411196.65,
+   "failed": false
+  }
+ },
+ "input_floats": [],
+ "expected": {
+  "swap": {
+   "from": "model-a",
+   "to": "model-b",
+   "phase": "loading",
+   "elapsed_s": 3.3,
+   "waiting": 0
+  }
+ },
+ "floats": []
+}

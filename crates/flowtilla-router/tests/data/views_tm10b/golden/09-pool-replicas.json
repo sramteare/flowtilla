@@ -1,0 +1,87 @@
+{
+ "name": "09-pool-replicas",
+ "note": "metrics(lead)[\"replicas\"]: one row per pool member in `self.pools[svc]` order (basalt @ 0db0a4faa serve/router.py 796-802), each with its own gpu_index",
+ "input": {
+  "now": 1765411200.0,
+  "models": [
+   {
+    "name": "model-a",
+    "gpu": 2,
+    "pool": [
+     "model-a",
+     "rep-1",
+     "rep-2"
+    ],
+    "status": {
+     "busy": true,
+     "queued": 0,
+     "first_token": 128,
+     "started": 1765411191.0
+    },
+    "tok_s": 18.5
+   },
+   {
+    "name": "rep-1",
+    "gpu": 0,
+    "pool": null,
+    "loading": "weights",
+    "load_status": {
+     "percent": 42.0,
+     "gib": 14.5
+    }
+   },
+   {
+    "name": "rep-2",
+    "gpu": 1,
+    "pool": null,
+    "loading": "wake",
+    "slot_stats": {
+     "total": 2,
+     "active": 0,
+     "queue_depth": 3
+    }
+   }
+  ],
+  "queue": [],
+  "swap": null,
+  "note": "the router view (Rust `Views::Telemetry`) carries the order, gpu, generation and load kind; each member's `load` is the real Service.load_progress (basalt @ 0db0a4faa serve/service.py 444-448), where \"weights\" | \"wake\" are Python's `load_kind` words and the Rust `LoadKind::as_str` words; the per-member live fields come from each replica's service and are compared by TM10b-2's live-input test against this golden"
+ },
+ "input_floats": [],
+ "expected": {
+  "replicas": [
+   {
+    "gpu": 2,
+    "state": "generating",
+    "queued": 0,
+    "tok_s": 18.5,
+    "load": null
+   },
+   {
+    "gpu": 0,
+    "state": "loading",
+    "queued": 0,
+    "tok_s": null,
+    "load": {
+     "kind": "weights",
+     "percent": 42.0,
+     "gib": 14.5
+    }
+   },
+   {
+    "gpu": 1,
+    "state": "loading",
+    "queued": 3,
+    "tok_s": null,
+    "load": {
+     "kind": "wake"
+    }
+   }
+  ],
+  "live": {
+   "state": "generating",
+   "queued": 3,
+   "tok_s": 18.5
+  }
+ },
+ "floats": []
+}

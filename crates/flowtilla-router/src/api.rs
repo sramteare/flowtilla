@@ -16,7 +16,9 @@
 //!   the handler side of the single-owner actor (`docs/design.md` §3.1-§3.2);
 //! - the reply and view types ([`Reply`], [`ReserveAnswer`], [`Views`],
 //!   [`Cards`], [`ModelStatus`], [`ModelValue`], [`RequestRecord`],
-//!   [`RequestSummary`], [`SleepResult`], [`OpResult`], [`Outcome`]) and the
+//!   [`RequestSummary`], [`SleepResult`], [`OpResult`], [`Outcome`], and the
+//!   router's own `/metrics` figures [`TelemetryView`], [`ModelView`], [`LoadKind`],
+//!   [`ReplicaView`], [`QueuedTurn`], [`SwapView`], [`SwapPhase`], [`SwapHalf`]) and the
 //!   ids that name what they answer about ([`ModelId`], [`ReplicaId`],
 //!   [`Generation`], [`TurnId`], [`Card`], [`PlacementId`]): what a command's
 //!   answer and a read-only view are made of;
@@ -51,8 +53,9 @@ pub use crate::actor::{
 pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RETRY_AFTER_S};
 pub use crate::core::state::Config;
 pub use crate::core::types::{
-    Card, Cards, Generation, ModelId, ModelStatus, ModelValue, OpResult, Outcome, PlacementId, RamNeeds, ReplicaId,
-    Reply, RequestRecord, ReserveAnswer, SleepResult, TurnId, Views,
+    Card, Cards, Generation, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, OpResult, Outcome, PlacementId,
+    QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer, SleepResult, SwapHalf,
+    SwapPhase, SwapView, TelemetryView, TurnId, Views,
 };
 pub use crate::ram_store::serialize_ledger;
 pub use crate::records::{
@@ -210,6 +213,18 @@ impl Setup {
     /// to the name-only spec it builds today. Call before [`Setup::spawn`].
     pub fn launch_spec(&mut self, model: ModelId, spec: LaunchSpec) {
         self.launch_specs.insert(model, spec);
+    }
+
+    /// The cards the hardware sampler watches, over every engine of the state as
+    /// built: [`crate::views::watched_union`], the one list the sampler narrows
+    /// to. What the server hands `telemetry::TelemetryBoot::start` at start-up.
+    ///
+    /// Python: `Router.start_telemetry`'s
+    /// `cards = list(dict.fromkeys(i for svc in self.engines for i in _watched_cards(svc)))`
+    /// (`serve/router.py` 1382 @ basalt 0db0a4faa).
+    #[must_use]
+    pub fn watched_cards(&self) -> Vec<Card> {
+        crate::views::watched_union(&self.core)
     }
 
     /// Start the actor (docs/plan.md §6, task 12a): the state as built, one
