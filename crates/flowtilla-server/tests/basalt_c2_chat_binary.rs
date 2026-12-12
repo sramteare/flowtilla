@@ -25,6 +25,20 @@
 //! trailing newline and a rendered body carries newlines of its own, so the recording is read as
 //! RAW BYTES, never as lines (the traps `tests/basalt_c1a_render_text.rs`'s doc names).
 //!
+//! The gate (C), lane D: the Basalt chat render runs for any `Prompt::Messages`, but a route's
+//! translation must carry everything Python's render reads before its message list may be rendered.
+//! Only `openai` does - and even it only while no assistant turn carries a `reasoning_content` this
+//! port checks and then drops (`serve/frontend.py` 686-695), which is why (a) skips that one case and
+//! (e) owns it. The `anthropic` and `responses` translations do not yet (prior reasoning, joined text
+//! blocks, the role mapping), so (c) and (d) hold their FIRST rendered case of each route to the
+//! refusal it gave before the render existed - `spec_of`'s `Unsupported`, worded by each route's own
+//! error table - with no PROMPT. Lane D's LD-R item opens the routes one by one;
+//! `GenRequest::render_ok` is the switch each test below reads.
+//!
+//! The `openai` route's cases name `"model": "basalt"`; the Anthropic ones carry no `model` key at all
+//! and most Responses ones carry none either (three do, and it is `basalt`), so every case goes out
+//! unedited over the rig's single model, which the config aliases `basalt`.
+//!
 //! The rules of the run are the S binary tests': no `/tmp` (every file lives under
 //! `logs/tmp/basalt_c2_chat_binary`), free ports from binding `127.0.0.1:0`, every wait bounded, a
 //! signal only ever to this test's own process tree, and no HTTP client crate (`reqwest` is banned
@@ -566,11 +580,17 @@ impl Rig {
         }
     }
 
+    /// `POST` to `path` with these body BYTES - taken as they are, never parsed or re-serialized -
+    /// read to its end.
+    fn post(&self, path: &str, body: &[u8]) -> Reply {
+        let req = wire("POST", path, body);
+        exchange(self.boot.port, &req, self.deadline)
+    }
+
     /// `POST /v1/chat/completions` with these body BYTES - taken as they are, never parsed or
     /// re-serialized - read to its end.
     fn chat(&self, body: &[u8]) -> Reply {
-        let req = wire("POST", "/v1/chat/completions", body);
-        exchange(self.boot.port, &req, self.deadline)
+        self.post("/v1/chat/completions", body)
     }
 
     /// The engine's stdin recording.
@@ -670,15 +690,17 @@ fn corpus() -> Value {
     serde_json::from_slice(&raw).expect("the corpus is JSON")
 }
 
-/// The corpus's `openai`-route cases, in file order: the twelve this round drives.
-fn openai_cases() -> Vec<Value> {
+/// The corpus's cases of one `route`, in file order: every case of that route the corpus records a
+/// render for (a case carrying `refused` is not one of these - Python refused it, so it never became
+/// a PROMPT).
+fn route_cases(route: &str) -> Vec<Value> {
     let corpus = corpus();
     let cases = corpus["cases"]
         .as_array()
         .unwrap_or_else(|| panic!("the corpus carries its cases: {corpus}"));
     cases
         .iter()
-        .filter(|case| case.get("route").and_then(Value::as_str) == Some("openai"))
+        .filter(|case| case.get("route").and_then(Value::as_str) == Some(route) && case.get("refused").is_none())
         .cloned()
         .collect()
 }
@@ -702,22 +724,30 @@ fn case_wire(case: &Value) -> Vec<u8> {
         .to_vec()
 }
 
-/// (a) Every `openai` corpus case through the real binary on pack A: the case's `request_wire` goes
-/// out BYTE FOR BYTE as the body of `POST /v1/chat/completions` - never parsed, never re-serialized,
-/// its `"model"` the rig's alias already - and the i-th PROMPT of the recording - read ONCE, after
-/// every case went out - is the i-th case's own: its header line `PROMPT <nbytes><header_words>`
-/// (serve/engine/process.py 1889-1891) and its `text` (= `body + tail`) as UTF-8 bytes, both the
-/// REAL Python's goldens. A case that answers non-200 or sends no PROMPT fails with its name and the
-/// response body; none is skipped.
-#[test]
-fn every_openai_corpus_case_reaches_the_engine_as_pythons_prompt() {
-    let mut rig = Rig::new("corpus_all_cases", pack_a);
-    let cases = openai_cases();
-    assert_eq!(cases.len(), 12, "the corpus carries the twelve openai cases");
+/// (a)'s loop: ONE binary on pack A, then every RENDERED case of `route` but `skip` - its
+/// `request_wire` BYTE FOR BYTE as the body of `POST {path}`, never parsed, never re-serialized, its
+/// `"model"` (when it carries one) already the rig's alias - each answer read to its end before the
+/// next goes out; and only then the recording is read ONCE, so the i-th PROMPT is the i-th case's:
+/// its header line `PROMPT <nbytes><header_words>` (serve/engine/process.py 1889-1891) and its `text`
+/// (= `body + tail`) as UTF-8 bytes, both the REAL Python's goldens. A case that answers non-2xx, or
+/// sends no PROMPT, is a failure named with the case and its response body; none is skipped. `skip` is
+/// the one case name another test drives on its own - (a) and (e) between them cover every rendered
+/// `openai` case, and none is driven twice. Returns every failure line in case order - empty is a pass.
+fn drive_route(route: &str, path: &str, scratch: &str, skip: &str, want: usize) -> Vec<String> {
+    let mut rig = Rig::new(scratch, pack_a);
+    let cases: Vec<Value> = route_cases(route)
+        .into_iter()
+        .filter(|case| case_name(case) != skip)
+        .collect();
+    assert_eq!(
+        cases.len(),
+        want,
+        "the corpus carries the {want} rendered {route} cases besides {skip}, which another test owns"
+    );
     // Every case goes out in file order, each answer read to its end before the next is sent.
     let mut replies = Vec::with_capacity(cases.len());
     for case in &cases {
-        replies.push(rig.chat(&case_wire(case)));
+        replies.push(rig.post(path, &case_wire(case)));
     }
     // The recording is read once, after every case went out: the i-th PROMPT is the i-th case's.
     let prompts = prompt_bodies(&rig.recording());
@@ -725,9 +755,9 @@ fn every_openai_corpus_case_reaches_the_engine_as_pythons_prompt() {
     for (index, case) in cases.iter().enumerate() {
         let name = case_name(case);
         let reply = &replies[index];
-        if reply.status != 200 {
+        if !(200..300).contains(&reply.status) {
             failures.push(format!(
-                "{name}: answered {} (want 200), body {}",
+                "{name}: answered {} (want 2xx), body {}",
                 reply.status,
                 String::from_utf8_lossy(&reply.body)
             ));
@@ -782,12 +812,31 @@ fn every_openai_corpus_case_reaches_the_engine_as_pythons_prompt() {
             cases.len() + 1
         ));
     }
+    rig.ended();
+    failures
+}
+
+/// (a) Every `openai` corpus case but `openai-assistant_reasoning_content` through the real binary on
+/// pack A: the case's `request_wire` goes out BYTE FOR BYTE as the body of `POST /v1/chat/completions`,
+/// never parsed and never re-serialized, its `"model"` the rig's alias already, and the i-th PROMPT of
+/// the recording - read ONCE, after every case went out - is the i-th case's own. A case that answers
+/// non-200 or sends no PROMPT fails with its name and the response body; none is skipped. The one case
+/// skipped is (e)'s: its assistant turn carries prior reasoning, which this port's translation checks
+/// and drops, so the gate (C) keeps it refused and no PROMPT is its to compare.
+#[test]
+fn every_openai_corpus_case_reaches_the_engine_as_pythons_prompt() {
+    let failures = drive_route(
+        "openai",
+        "/v1/chat/completions",
+        "corpus_all_cases",
+        "openai-assistant_reasoning_content",
+        16,
+    );
     assert!(
         failures.is_empty(),
         "every openai case reaches the engine as Python's PROMPT, but:\n{}",
         failures.join("\n")
     );
-    rig.ended();
 }
 
 /// (b) The plain Qwen pack (pack B: arch `qwen4exp`, no protocol, no template) gets NO render
@@ -801,7 +850,7 @@ fn every_openai_corpus_case_reaches_the_engine_as_pythons_prompt() {
 #[test]
 fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
     let mut rig = Rig::new("plain_qwen_refusal", pack_b);
-    let case = openai_cases()
+    let case = route_cases("openai")
         .into_iter()
         .find(|case| case.get("name").and_then(Value::as_str) == Some("openai-plain_user_no_max"))
         .expect("the corpus carries openai-plain_user_no_max");
@@ -834,4 +883,130 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
         commands(&bytes)
     );
     rig.ended();
+}
+
+/// (c), (d) and (e)'s shared body - the gate (C): ONE binary on pack A, ONE case's `request_wire`
+/// posted BYTE FOR BYTE to `path` (never parsed, never re-serialized), and the answer is the refusal
+/// the route gave before the Basalt chat render existed: an `application/json` answer that is not
+/// chunked, the status and the body pinned from one read (`want`), and the recording holding NO PROMPT
+/// and NO run line - the message list never reached the engine.
+///
+/// The refusal underneath all three is the same: `spec_of`'s
+/// `EngineError::Unsupported("generate from a message list")`
+/// (`basalt/backend/session_map.rs` 110), which no generation produces and which
+/// `routes/turn.rs`'s `engine_cause` reads as `EngineCause::Failed`. What the
+/// CLIENT sees is then each route's own table, and the three routes do not share
+/// one: the chat route answers it through `engine_error`'s no-data arm - a
+/// **501** with the server's own kind and the engine's own words - while Messages
+/// and Responses answer a start-time `Failed` through `error_map::start_error` -
+/// a **500**, Messages plain and Responses with its `param`/`code` object
+/// (`error_map.rs` 703-720, 953-966, citing `serve/handler.py` 851-856). Those
+/// tables are pre-existing and Python's own; the gate changes which route reaches
+/// them, not what they say, so each test pins what ITS route answers and the
+/// message - the one thing all three share - is pinned everywhere.
+///
+/// `case` is `None` for the corpus's FIRST rendered case of `route` - the one (c)
+/// and (d) post - or the name of the one case (e) owns.
+fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, case: Option<&str>, want: (u16, &str)) {
+    let mut rig = Rig::new(scratch, pack_a);
+    let cases = route_cases(route);
+    assert!(!cases.is_empty(), "the corpus carries rendered {route} cases");
+    let chosen = match case {
+        Some(wanted) => cases
+            .iter()
+            .find(|candidate| case_name(candidate) == wanted)
+            .unwrap_or_else(|| panic!("the corpus carries the rendered {route} case {wanted}")),
+        None => &cases[0],
+    };
+    let name = case_name(chosen);
+    let (want_status, want_body) = want;
+    let reply = rig.post(path, &case_wire(chosen));
+    let body = String::from_utf8_lossy(&reply.body).into_owned();
+    assert_eq!(
+        reply.status, want_status,
+        "{name}: the gate's refusal is {want_status}, the body is {body}"
+    );
+    assert_eq!(
+        reply.content_type, "application/json",
+        "{name}: the refusal is JSON, got {:?}",
+        reply.content_type
+    );
+    assert!(
+        !reply.chunked,
+        "{name}: the refusal is a collected answer, not a stream"
+    );
+    assert_eq!(body, want_body, "{name}: the refusal body, pinned from one read");
+    let bytes = rig.recording();
+    assert!(
+        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
+        "{name}: the recording holds NO PROMPT: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(
+        runs(&bytes).is_empty(),
+        "{name}: NO run line went to the engine: {:?}",
+        commands(&bytes)
+    );
+    rig.ended();
+}
+
+/// (c) The gate (C): the Anthropic translation does not yet carry everything Python's render reads -
+/// it drops prior reasoning, joins text blocks and maps roles differently - so its message lists stay
+/// refused on Basalt EXACTLY as they were before the render existed. The corpus's FIRST rendered
+/// `anthropic` case (of 149) goes out BYTE FOR BYTE as the body of `POST /v1/messages`, and the answer
+/// is the route's start-time refusal of an engine error - a **500**, its body the pinned words - with
+/// NO PROMPT in the recording. Lane D's LD-R item opens this route; until its last step, this stays.
+#[test]
+fn anthropic_message_lists_stay_refused_on_basalt() {
+    a_message_list_stays_refused(
+        "anthropic",
+        "/v1/messages",
+        "gate_anthropic_first",
+        None,
+        (
+            500,
+            r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
+        ),
+    );
+}
+
+/// (d) The gate (C), as (c) is over the Responses translation: the corpus's FIRST rendered `responses`
+/// case (of 75) goes out BYTE FOR BYTE as the body of `POST /v1/responses`, and the answer is the
+/// route's own start-time refusal of an engine error - a **500** carrying the Responses `param`/`code`
+/// object around the pinned words - with NO PROMPT in the recording.
+#[test]
+fn responses_message_lists_stay_refused_on_basalt() {
+    a_message_list_stays_refused(
+        "responses",
+        "/v1/responses",
+        "gate_responses_first",
+        None,
+        (
+            500,
+            r#"{"error": {"message": "generate from a message list is unsupported by this engine", "type": "server_error", "param": null, "code": "server_error"}}"#,
+        ),
+    );
+}
+
+/// (e) The gate (C) on the route that IS otherwise open: this port's `OpenAI` translation checks an
+/// assistant turn's `reasoning_content` (`serve/frontend.py` 686-691) and then DROPS it, while
+/// Python's render reads it off the message dict (`serve/frontend.py` 690-695) - so a request carrying
+/// one would render differently from Python's. `openai-assistant_reasoning_content`'s `request_wire`
+/// goes out BYTE FOR BYTE as the body of `POST /v1/chat/completions`, and the answer is the chat
+/// route's **501** with the pinned body - the same refusal (b) reads off a pack with no render at all -
+/// with NO PROMPT in the recording. Its `_empty` sibling (an empty string, which renders exactly like
+/// no field at all) stays in (a) and still renders. LD-R step 4 stores the reasoning and this case
+/// joins (a) too.
+#[test]
+fn an_openai_chat_with_prior_reasoning_stays_refused() {
+    a_message_list_stays_refused(
+        "openai",
+        "/v1/chat/completions",
+        "gate_openai_reasoning",
+        Some("openai-assistant_reasoning_content"),
+        (
+            501,
+            r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
+        ),
+    );
 }

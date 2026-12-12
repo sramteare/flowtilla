@@ -133,10 +133,15 @@ fn stand_in_model() -> RenderModel {
     render_model(Box::leak(Box::new(fake_bpe())), NO_THINK_LEAD, false)
 }
 
-/// A one-user-turn messages request with the given cap (`tests/basalt_le4_render.rs` 66-70).
+/// A one-user-turn messages request with the given cap (`tests/basalt_le4_render.rs` 66-70). The
+/// gate (C): `render_ok` is a route's word that its translation carries everything Python's render
+/// reads; a request built here is that complete one, so the session renders it. [`forced_req`] takes
+/// it from here and so carries the word too.
 fn messages_req(text: &str, max_new: u32) -> GenRequest {
     let message = ChatMessage::new(Role::User, vec![ContentPart::Text(text.to_string())]);
-    GenRequest::new(Prompt::Messages(vec![message]), max_new)
+    let mut request = GenRequest::new(Prompt::Messages(vec![message]), max_new);
+    request.render_ok = true;
+    request
 }
 
 /// A forced-call request: one named tool, thinking as given (`tests/basalt_le4_render.rs` 72-85).

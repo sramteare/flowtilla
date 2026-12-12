@@ -62,6 +62,8 @@ fn messages_req() -> GenRequest {
     let message = ChatMessage::new(Role::User, vec![ContentPart::Text("Hello".to_string())]);
     let mut request = GenRequest::new(Prompt::Messages(vec![message]), MAX_NEW);
     request.reasoning.thinking = true;
+    // The gate (C): this is the complete translation the session may render.
+    request.render_ok = true;
     request
 }
 

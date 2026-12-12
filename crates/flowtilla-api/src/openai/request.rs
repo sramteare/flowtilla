@@ -342,7 +342,7 @@ pub fn chat_request(
     gbnf_grammar: bool,
 ) -> Result<GenRequest, String> {
     // serve/handler.py 1037: openai_to_messages - the messages and the tools.
-    let messages = messages_to_chat(fields)?;
+    let (messages, prior_reasoning) = messages_to_chat(fields)?;
     let tools = tools_of(fields)?;
     // 1038: forced_call(tool_choice, tools, ...) - a bad choice is a 400.
     let tool_choice = tool_choice_of(fields, &tools)?;
@@ -400,6 +400,13 @@ pub fn chat_request(
         // the same `stream` read the handler's `truthy` (serve/handler.py 1053, 1061) is.
         stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
         tag: None,
+        // The gate (C): this route's translation is the one Python's render reads
+        // whole, EXCEPT an assistant turn's `reasoning_content`, which
+        // `messages_to_chat` checks and drops (`serve/frontend.py` 690-695). A
+        // request carrying one keeps its message list refused on an engine that
+        // renders; every other one may be rendered. LD-R step 4 stores the
+        // reasoning and this becomes unconditionally true.
+        render_ok: !prior_reasoning,
     })
 }
 
@@ -496,6 +503,9 @@ pub fn completions_request(
         // flag decides nothing on this path, and the S1719 default stands.
         stream_tools: true,
         tag: None,
+        // The gate (C): a completions request is a `Prompt::Text`, never a message
+        // list, so there is nothing for a render to gate. LD-R.
+        render_ok: false,
     })
 }
 
@@ -524,7 +534,7 @@ pub fn template_request(
     defaults: &ChatDefaults,
 ) -> Result<(Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec), String> {
     // 1579: openai_to_messages(req) - the messages and the tools.
-    let messages = messages_to_chat(fields)?;
+    let (messages, _) = messages_to_chat(fields)?;
     let tools = tools_of(fields)?;
     // 1580: forced_call(req.get("tool_choice"), tools, ...) - a bad choice is a
     // 400, and serve/frontend.py 1020-1021 returns (None, None) for "none", so
@@ -708,15 +718,20 @@ pub fn logprobs_of(fields: &Map<String, Value>) -> Result<Option<u8>, String> {
 /// `tool_calls must be a list of objects (each with a "function" object)` and
 /// `each tool call must have a string name` from the tool calls.
 ///
+/// The second half of the answer is the gate's word (C): does any assistant turn
+/// carry prior reasoning this translation drops? [`chat_request`] reads it into
+/// [`GenRequest::render_ok`]; [`template_request`] has no request to gate.
+///
 /// # Errors
 ///
 /// The `ValueError` text of `openai_to_messages`, `_parts_of`/`_text_of` and
 /// `_checked_tool_call`, which is the message of the 400 the route answers.
-fn messages_to_chat(fields: &Map<String, Value>) -> Result<Vec<ChatMessage>, String> {
+fn messages_to_chat(fields: &Map<String, Value>) -> Result<(Vec<ChatMessage>, bool), String> {
     // `_object_list` + the role and content-text checks (`messages_of`), so a
     // malformed list is refused with the Python's words before any part is read.
     let messages = messages_of(fields)?;
     let mut out: Vec<ChatMessage> = Vec::with_capacity(messages.len());
+    let mut prior_reasoning = false;
     for (index, message) in messages.iter().enumerate() {
         let role = role_of(message)?;
         // `_late_system_to_user` (`serve/frontend.py` 548-551): the template
@@ -733,9 +748,21 @@ fn messages_to_chat(fields: &Map<String, Value>) -> Result<Vec<ChatMessage>, Str
         // reads it from the message dict in Python, and the conversation here
         // keeps the role, content and tool words only - so it is checked and
         // not stored.
+        //
+        // The gate (C), lane D's LD-R item: `serve/frontend.py` 690-695 keeps the
+        // turn's reasoning on the message dict the template reads, so an assistant
+        // turn carrying one renders differently from Python's - and this
+        // translation drops it, which is why [`GenRequest::render_ok`] stays false
+        // for such a request. An empty string and a null render exactly like no
+        // field at all (checked against the reference), so those stay renderable.
+        // LD-R step 4 stores the reasoning into [`ChatMessage`] and drops this
+        // condition with the field.
         if let Some(rc) = message.get("reasoning_content") {
             if !rc.is_null() && !rc.is_string() {
                 return Err("reasoning_content must be a string".to_string());
+            }
+            if role == Role::Assistant && rc.as_str().is_some_and(|text| !text.is_empty()) {
+                prior_reasoning = true;
             }
         }
         let mut tool_calls = Vec::new();
@@ -761,7 +788,7 @@ fn messages_to_chat(fields: &Map<String, Value>) -> Result<Vec<ChatMessage>, Str
     // order the client sent (the engine's session matches results to calls by
     // id, `docs/design.md` §5.4), so this is a no-op here and the Python's
     // reordering is left to the adapter that renders.
-    Ok(out)
+    Ok((out, prior_reasoning))
 }
 
 /// One message's role (`serve/frontend.py` 673-680): a non-empty string

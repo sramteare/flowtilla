@@ -315,6 +315,11 @@ pub fn responses_request(
             // (`serve/handler.py` 1155: `run(...)` without a `stream_tools` word).
             stream_tools: true,
             tag: None,
+            // The gate (C): this route's translation does not yet carry everything
+            // Python's render reads (prior reasoning, joined text blocks, the role
+            // mapping), so its message lists stay refused on an engine that renders.
+            // LD-R opens it.
+            render_ok: false,
         },
         names,
         hosted_skipped: skipped,

@@ -616,8 +616,8 @@ fn resolve_text_prompt(request: GenRequest, ctx: i64) -> (GenRequest, Option<Ses
 /// a message list it rendered - the session's own prompt.
 enum MessagePrompt {
     /// Not this round's business - no render, an engine whose INFO carries no `text_prompt`, a
-    /// prompt that is not a message list, or a message list with media: the request as it came, no
-    /// own prompt and no ids.
+    /// prompt that is not a message list, a message list with media, or a message list whose route
+    /// has not earned [`GenRequest::render_ok`]: the request as it came, no own prompt and no ids.
     Untouched(GenRequest),
     /// A media-free message list rendered into the engine's text prompt: the request with the answer
     /// cap `prepare` settled, the session's own prompt (the body with its tail last, the plain
@@ -656,6 +656,11 @@ enum MessagePrompt {
 /// keeps refusing a message list in `spec_of`, an engine whose INFO has no `text_prompt` cannot
 /// be handed a text prompt, and a `Prompt::Text`/`Prompt::Tokens` request is not this round's.
 ///
+/// The gate (C): [`GenRequest::render_ok`] is the route's word that its translation carries
+/// everything Python's render reads. A request whose route has not earned it yet - today every
+/// Anthropic and Responses request, and an `OpenAI` one whose assistant turn carries prior
+/// reasoning - is untouched here too, so `spec_of` keeps answering its 501 exactly as before.
+///
 /// # Errors
 ///
 /// [`render_text`]'s own `EngineError`: a 400 for a request the model refuses, a 500 for a
@@ -673,6 +678,12 @@ fn resolve_message_prompt(
     }
     // serve/service.py 1515-1524: `_prepare` renders text only when the request carries no media.
     if carries_media(&request) {
+        return Ok(MessagePrompt::Untouched(request));
+    }
+    // The gate (C), lane D's LD-R item: a route whose translation does not carry everything Python's
+    // render reads keeps its message list refused here, exactly as an engine with no render does -
+    // `spec_of`'s 501 is what the caller answers with.
+    if !request.render_ok {
         return Ok(MessagePrompt::Untouched(request));
     }
     // The text path's render: no ids are encoded HERE, so the engine counts the prompt it is
