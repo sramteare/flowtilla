@@ -161,9 +161,16 @@ impl ServedBasalt {
 }
 
 /// Whether `state` is the running process of `generation` - the one engine a failed attach of
-/// that generation may stop.
+/// that generation may stop. `Forked` counts too (LA4-FA2b), defensively: a failed attach runs
+/// only after `start` answered, and `start` promotes its `Forked` to `Running` before it
+/// answers, so no attach sees `Forked` today; if one ever did, the process it names is this
+/// generation's and is stopped like any other.
 fn runs_generation(state: &RunState, generation: Generation) -> bool {
-    matches!(state, RunState::Running { generation: running, .. } if *running == generation)
+    matches!(
+        state,
+        RunState::Running { generation: running, .. } | RunState::Forked { generation: running, .. }
+            if *running == generation
+    )
 }
 
 impl Backend for ServedBasalt {

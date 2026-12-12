@@ -1591,3 +1591,14 @@ why = "TM10b-1 router watched cards goldens and plants"
 glob = "tools/watched_cards_fixtures.py"
 owner = "TM10"
 why = "TM10b-1 golden generator over Python's gpus_in_play and _watched_cards"
+
+# 2026-12-11: LA4-FA2b (lane A; TM10b-2a prerequisite)
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4_fa2b_fork_window.rs"
+owner = "TM10"
+why = "LA4-FA2b fork-window tests (TM10b-2a prerequisite)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_la4_fa2b/**"
+owner = "TM10"
+why = "LA4-FA2b golden (from Python's real ProcessEngine), generator and plants"
