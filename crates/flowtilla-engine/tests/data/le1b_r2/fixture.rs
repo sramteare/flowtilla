@@ -16,7 +16,7 @@ use std::time::Duration;
 use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Spawned};
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
-use flowtilla_engine::basalt::backend::session_task::{SinkFacts, SinkMaker};
+use flowtilla_engine::basalt::backend::session_task::{PromptIdsCell, SinkFacts, SinkMaker};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt, Usage};
 use flowtilla_engine::process::tree;
@@ -293,6 +293,21 @@ pub fn sink_for(req: &GenRequest, prompt_ids: Option<&[u32]>) -> ShaperSink<Byte
         max_context: 0,
         prompt_len: u32::try_from(prompt_ids.map_or(0, <[u32]>::len)).unwrap_or(u32::MAX),
         prompt_ids: prompt_ids.map(std::sync::Arc::from),
+        prompt_ids_later: None,
+        batched: false,
+    };
+    ShaperSink::for_request(&model(""), req, &facts)
+}
+
+/// A `ShaperSink` over a rendered prompt (C1a round 3b): `prompt_ids` None - the session held no
+/// ids at start - and the cell the session fills in the background. The test owns the cell:
+/// empty (the encode is still running) or filled with `Ok` of the prompt's ids, or `Err`.
+pub fn sink_with_cell(req: &GenRequest, cell: PromptIdsCell) -> ShaperSink<ByteTokenizer, OutputParser> {
+    let facts = SinkFacts {
+        max_context: 0,
+        prompt_len: 0,
+        prompt_ids: None,
+        prompt_ids_later: Some(cell),
         batched: false,
     };
     ShaperSink::for_request(&model(""), req, &facts)

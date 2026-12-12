@@ -119,6 +119,9 @@ impl Task {
                 crate::generate::Prompt::Tokens(ids) => Some(std::sync::Arc::from(ids.as_slice())),
                 crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => None,
             },
+            // C1a round 3b: the background encode of a rendered prompt lands here in run 2;
+            // until then no prompt carries a cell.
+            prompt_ids_later: None,
             // The session's own batch answer (S2241: a batched engine skips the reasoning ban).
             batched: !self.solo,
         };
