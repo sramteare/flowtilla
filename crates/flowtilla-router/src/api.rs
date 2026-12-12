@@ -215,6 +215,18 @@ impl Setup {
         self.launch_specs.insert(model, spec);
     }
 
+    /// The cards the hardware sampler watches, over every engine of the state as
+    /// built: [`crate::views::watched_union`], the one list the sampler narrows
+    /// to. What the server hands `telemetry::TelemetryBoot::start` at start-up.
+    ///
+    /// Python: `Router.start_telemetry`'s
+    /// `cards = list(dict.fromkeys(i for svc in self.engines for i in _watched_cards(svc)))`
+    /// (`serve/router.py` 1382 @ basalt 0db0a4faa).
+    #[must_use]
+    pub fn watched_cards(&self) -> Vec<Card> {
+        crate::views::watched_union(&self.core)
+    }
+
     /// Start the actor (docs/plan.md §6, task 12a): the state as built, one
     /// engine per replica, the machine seam and the hooks. Must be called
     /// from inside a tokio runtime.
