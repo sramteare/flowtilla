@@ -2,6 +2,19 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## TM10b-1 review LOWs (lane A, 2026-12-11, agent review of 231618b)
+
+- A card hold never opens a Rust `Swap`, so `views::telemetry_of` answers `swap: None` during a hold's drain; Python
+  sets `self.swap` with the CardHold as `svc`, so `swap_status` shows `{"to": "hold:<holder>", "phase": "unloading"}`
+  (basalt @ 0db0a4faa serve/router.py 293, 1552). A design gap, not this diff's: TM10b-2 must not assume the two match.
+- `EngineView`'s maps are JSON `Value`s, so a non-finite conversation float is `null` there; Python's `/metrics` writes
+  `Infinity`/`NaN`. TM10b-2 carries non-finite floats in its pointer list and must take them from the figures, not
+  from the view's nulls.
+- flowtilla-engine relies on serde_json `preserve_order` arriving through flowtilla-config/flowtilla-models for its
+  key-order behaviour (INFO words, conversation figures); it does not enable the feature itself.
+- `tests/data/basalt_tm10b_engine_view/gen.py` retypes the pump's inline 6-line merge (process.py 532-541): it has no
+  callable entry point; the golden would not follow a change to it.
+
 ## TM10b-1 SwapHalf (lane A, 2026-12-11)
 
 - `schedule/fail.rs` `cleanup_opened`'s Failing->Failing branch (the `answered` keep and the `during` carry-over) and
