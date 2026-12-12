@@ -59,6 +59,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -140,6 +141,7 @@
     ],
     "system": "You are terse."
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": \"You are terse.\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -226,6 +228,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": [{\"text\": \"You are terse.\", \"type\": \"text\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -323,6 +326,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": [{\"text\": \"Be brief.\", \"type\": \"text\"}, {\"text\": \" Then answer.\", \"type\": \"text\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nBe brief. Then answer.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -388,6 +392,7 @@
     ],
     "system": ""
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": \"\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -453,6 +458,7 @@
     ],
     "system": null
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": null}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -518,6 +524,7 @@
     ],
     "system": []
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": []}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -653,6 +660,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": [{\"text\": \"x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=b145e;\", \"type\": \"text\"}, {\"text\": \"You are a Claude agent, built on Anthropic's Claude Agent SDK.\", \"type\": \"text\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nx-anthropic-billing-header: cc_version=2.1.170.fff; cc_entrypoint=sdk-cli; cch=fffff;You are a Claude agent, built on Anthropic's Claude Agent SDK.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -788,6 +796,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": [{\"text\": \"x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=db3bf;\", \"type\": \"text\"}, {\"text\": \"You are a Claude agent, built on Anthropic's Claude Agent SDK.\", \"type\": \"text\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nx-anthropic-billing-header: cc_version=2.1.170.fff; cc_entrypoint=sdk-cli; cch=fffff;You are a Claude agent, built on Anthropic's Claude Agent SDK.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -923,6 +932,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": [{\"text\": \"x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=b145e;\", \"type\": \"text\"}, {\"text\": \"You are a Claude agent, built on Anthropic's Claude Agent SDK.\", \"type\": \"text\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nx-anthropic-billing-header: cc_version=2.1.170.fff; cc_entrypoint=sdk-cli; cch=fffff;You are a Claude agent, built on Anthropic's Claude Agent SDK.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1058,6 +1068,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": [{\"text\": \"x-anthropic-billing-header: cc_version=2.1.170.473; cc_entrypoint=sdk-cli; cch=b145e;\", \"type\": \"text\"}, {\"text\": \"You are a Claude agent, built on Anthropic's Claude Agent SDK.\", \"type\": \"text\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nx-anthropic-billing-header: cc_version=2.1.170.fff; cc_entrypoint=sdk-cli; cch=fffff;You are a Claude agent, built on Anthropic's Claude Agent SDK.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1162,6 +1173,7 @@
     ],
     "system": "x-anthropic-billing-header: cc_version=2.1.220; cc_entrypoint=cli;You are"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": \"x-anthropic-billing-header: cc_version=2.1.220; cc_entrypoint=cli;You are\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nx-anthropic-billing-header: cc_version=2.1.220; cc_entrypoint=cli;You are<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1279,6 +1291,7 @@
     ],
     "system": "x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=e4157;You are a Claude agent."
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": \"x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=e4157;You are a Claude agent.\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nx-anthropic-billing-header: cc_version=2.1.170.fff; cc_entrypoint=sdk-cli; cch=fffff;You are a Claude agent.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1396,6 +1409,7 @@
     ],
     "system": "Hello.\nx-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=e4157;"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": \"Hello.\\nx-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=e4157;\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nHello.\nx-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=e4157;<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1496,6 +1510,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=e4157;\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nx-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=e4157;<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1590,6 +1605,7 @@
     ],
     "system": "x-anthropic-billing-header: cch=aaaaaaaaaaaaaaaaa;You are"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": \"x-anthropic-billing-header: cch=aaaaaaaaaaaaaaaaa;You are\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nx-anthropic-billing-header: cch=aaaaaaaaaaaaaaaaa;You are<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1705,6 +1721,7 @@
     ],
     "system": "x-anthropic-billing-header: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx cch=abcde;You are"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": \"x-anthropic-billing-header: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx cch=abcde;You are\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nx-anthropic-billing-header: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx cch=abcde;You are<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1808,6 +1825,7 @@
     ],
     "system": "x-anthropic-billing-header: cc_version=2.1.170.bf4 cch=abcde"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": \"x-anthropic-billing-header: cc_version=2.1.170.bf4 cch=abcde\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nx-anthropic-billing-header: cc_version=2.1.170.bf4 cch=abcde<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1907,6 +1925,7 @@
     ],
     "system": "You are a helpful assistant. cch=abc; cc_version=1.2.3.4;"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": \"You are a helpful assistant. cch=abc; cc_version=1.2.3.4;\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are a helpful assistant. cch=abc; cc_version=1.2.3.4;<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -1937,6 +1956,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": [{\"text\": \"x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=b145e;\", \"type\": \"text\"}, {\"source\": {\"data\": \"AA==\", \"media_type\": \"image/png\", \"type\": \"base64\"}, \"type\": \"image\"}]}",
    "route": "anthropic"
   },
   {
@@ -2062,6 +2082,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": \"1+1? digits only\", \"type\": \"text\"}], \"role\": \"user\"}, {\"content\": [{\"text\": \"<system-reminder>digits</system-reminder>\", \"type\": \"text\"}], \"role\": \"system\"}], \"system\": [{\"text\": \"You are terse.\", \"type\": \"text\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>user\n<system-reminder>digits</system-reminder><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2129,6 +2150,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"1+1?\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1?<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2197,6 +2219,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": null, \"role\": \"user\"}, {\"content\": \"after\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nafter<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2264,6 +2287,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"role\": \"user\"}, {\"content\": \"after\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nafter<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2332,6 +2356,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [], \"role\": \"user\"}, {\"content\": \"after\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nafter<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2399,6 +2424,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": {\"text\": \"one\", \"type\": \"text\"}, \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\none<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2415,6 +2441,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": 5, \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -2428,6 +2455,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": true, \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -2443,6 +2471,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [\"hi\"], \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -2519,6 +2548,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": \"a\", \"type\": \"text\"}, {\"text\": \"b\", \"type\": \"text\"}], \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nab<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2588,6 +2618,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": \"a\", \"type\": \"input_text\"}], \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\na<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2657,6 +2688,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": \"no type\"}], \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nno type<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2730,6 +2762,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"s1\", \"type\": \"server_tool_use\"}, {\"text\": \"kept\", \"type\": \"text\"}], \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nkept<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2803,6 +2836,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": \"a\", \"type\": \"text\"}, {\"file\": {}, \"type\": \"file\"}], \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\na<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2876,6 +2910,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": \"a\", \"type\": \"text\"}, {\"input_file\": {}, \"type\": \"input_file\"}], \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\na<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -2897,6 +2932,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": 5, \"type\": \"text\"}], \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -2923,6 +2959,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": \"what is this?\", \"type\": \"text\"}, {\"source\": {\"data\": \"AA==\", \"media_type\": \"image/jpeg\", \"type\": \"base64\"}, \"type\": \"image\"}], \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -2944,6 +2981,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"source\": {\"data\": \"AA==\", \"type\": \"base64\"}, \"type\": \"image\"}], \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -2965,6 +3003,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"source\": {\"type\": \"url\", \"url\": \"http://x/a.png\"}, \"type\": \"image\"}], \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -2986,6 +3025,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"source\": {\"path\": \"/tmp/a.png\", \"type\": \"url\"}, \"type\": \"image\"}], \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -3008,6 +3048,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": \"a\", \"type\": \"text\"}, {\"source\": \"http://x/a.mp4\", \"type\": \"video\"}], \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -3026,6 +3067,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"source\": \"http://x/a.mp4\", \"type\": \"video\"}], \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -3050,6 +3092,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"content\": [{\"source\": \"v\", \"type\": \"video\"}], \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -3073,6 +3116,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"system\": [{\"text\": \"s\", \"type\": \"text\"}, {\"source\": \"v\", \"type\": \"video\"}]}",
    "route": "anthropic"
   },
   {
@@ -3085,6 +3129,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"hi\"}]}",
    "route": "anthropic"
   },
   {
@@ -3098,6 +3143,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"hi\", \"role\": \"\"}]}",
    "route": "anthropic"
   },
   {
@@ -3111,6 +3157,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"hi\", \"role\": 5}]}",
    "route": "anthropic"
   },
   {
@@ -3189,6 +3236,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"a\", \"role\": \"user\"}, {\"content\": \"b\", \"role\": \"developer\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\na<|im_end|>\n<|im_start|>system\nb<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -3200,6 +3248,7 @@
    "request": {
     "messages": 5
    },
+   "request_wire": "{\"messages\": 5}",
    "route": "anthropic"
   },
   {
@@ -3210,6 +3259,7 @@
      "hi"
     ]
    },
+   "request_wire": "{\"messages\": [\"hi\"]}",
    "route": "anthropic"
   },
   {
@@ -3269,6 +3319,7 @@
    "request": {
     "messages": "[{\"role\": \"user\", \"content\": \"1+1?\"}]"
    },
+   "request_wire": "{\"messages\": \"[{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"1+1?\\\"}]\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1?<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -3280,6 +3331,7 @@
    "request": {
     "messages": "{\"role\": \"user\"}"
    },
+   "request_wire": "{\"messages\": \"{\\\"role\\\": \\\"user\\\"}\"}",
    "route": "anthropic"
   },
   {
@@ -3288,6 +3340,7 @@
    "request": {
     "messages": "not json"
    },
+   "request_wire": "{\"messages\": \"not json\"}",
    "route": "anthropic"
   },
   {
@@ -3371,6 +3424,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"thinking\": \"let me think\", \"type\": \"thinking\"}, {\"text\": \"4\", \"type\": \"text\"}], \"role\": \"assistant\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think>let me think</think>4<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -3448,6 +3502,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"type\": \"thinking\"}, {\"text\": \"4\", \"type\": \"text\"}], \"role\": \"assistant\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think>4<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -3516,6 +3571,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"thinking\": \"\", \"type\": \"thinking\"}], \"role\": \"assistant\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -3537,6 +3593,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"thinking\": 5, \"type\": \"thinking\"}], \"role\": \"assistant\"}]}",
    "route": "anthropic"
   },
   {
@@ -3609,6 +3666,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"thinking\": \"hmm\", \"type\": \"thinking\"}], \"role\": \"assistant\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think>hmm</think><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -3864,6 +3922,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {\"command\": \"ls\"}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -4104,6 +4163,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -4345,6 +4405,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -4606,6 +4667,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": [1, 2], \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n<parameter=arguments>\n[1, 2]\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -4847,6 +4909,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": 0, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -4879,6 +4942,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"type\": \"tool_use\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -4909,6 +4973,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -5146,6 +5211,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -5448,6 +5514,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -5714,6 +5781,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"a.py\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na.py\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -5985,6 +6053,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": [{\"text\": \"a.py\", \"type\": \"text\"}], \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na.py\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -6243,6 +6312,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -6502,6 +6572,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": null, \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -6545,6 +6616,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": 5, \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -6887,6 +6959,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"a\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}, {\"content\": \"b\", \"tool_use_id\": \"t2\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na\n<|im_end|>\n<|im_start|>tool\nb\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -6958,6 +7031,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"content\": \"a\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>tool\na\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -7173,6 +7247,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -7371,6 +7446,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"name\": \"Bash\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"Bash\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -7570,6 +7646,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"input_schema\": null, \"name\": \"Bash\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"Bash\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -7769,6 +7846,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"input_schema\": {}, \"name\": \"Bash\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"Bash\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -7968,6 +8046,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"input_schema\": {}, \"name\": \"Bash\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"Bash\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -8033,6 +8112,7 @@
     ],
     "tools": null
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": null}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -8098,6 +8178,7 @@
     ],
     "tools": []
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": []}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -8115,6 +8196,7 @@
     ],
     "tools": "auto"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": \"auto\"}",
    "route": "anthropic"
   },
   {
@@ -8131,6 +8213,7 @@
      "get_weather"
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [\"get_weather\"]}",
    "route": "anthropic"
   },
   {
@@ -8149,6 +8232,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"description\": \"no name\"}]}",
    "route": "anthropic"
   },
   {
@@ -8167,6 +8251,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"name\": \"\"}]}",
    "route": "anthropic"
   },
   {
@@ -8186,6 +8271,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"input_schema\": \"x\", \"name\": \"f\"}]}",
    "route": "anthropic"
   },
   {
@@ -8207,6 +8293,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"input_schema\": [1], \"name\": \"f\"}]}",
    "route": "anthropic"
   },
   {
@@ -8226,6 +8313,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"input_schema\": true, \"name\": \"f\"}]}",
    "route": "anthropic"
   },
   {
@@ -8245,6 +8333,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"input_schema\": 5, \"name\": \"f\"}]}",
    "route": "anthropic"
   },
   {
@@ -8458,6 +8547,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": \"auto\", \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -8673,6 +8763,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -8748,6 +8839,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": \"none\", \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -8825,6 +8917,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": {\"type\": \"none\"}, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -9043,6 +9136,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": {\"type\": \"any\"}, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -9259,6 +9353,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": \"required\", \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -9478,6 +9573,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": {\"name\": \"get_weather\", \"type\": \"tool\"}, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -9699,6 +9795,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": {\"function\": {\"name\": \"get_weather\"}, \"type\": \"function\"}, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -9729,6 +9826,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": {\"name\": \"ghost\", \"type\": \"tool\"}, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -9743,6 +9841,7 @@
     ],
     "tool_choice": "required"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": \"required\"}",
    "route": "anthropic"
   },
   {
@@ -9991,6 +10090,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": \"required\", \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -10018,6 +10118,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": \"maybe\", \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -10042,6 +10143,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": 42, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -10066,6 +10168,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": true, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -10092,6 +10195,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": {\"type\": \"tool\"}, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -10305,6 +10409,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": null, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -10369,6 +10474,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -10434,6 +10540,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": 64, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -10499,6 +10606,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": 0, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -10564,6 +10672,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": -1, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -10581,6 +10690,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": true, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -10595,6 +10705,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": \"64\", \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -10609,6 +10720,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": -2, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -10671,6 +10783,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": null, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -10688,6 +10801,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": 64.0, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic"
   },
   {
@@ -10750,6 +10864,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_completion_tokens\": 64, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -10819,6 +10934,7 @@
      "type": "disabled"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"type\": \"disabled\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think></think>",
@@ -10886,6 +11002,7 @@
      "type": "enabled"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"type\": \"enabled\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -10954,6 +11071,7 @@
      "type": "enabled"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"budget_tokens\": 30, \"type\": \"enabled\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11021,6 +11139,7 @@
      "budget_tokens": 2048
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"budget_tokens\": 2048}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11088,6 +11207,7 @@
      "budget_tokens": 2049
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"budget_tokens\": 2049}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11155,6 +11275,7 @@
      "budget_tokens": 8192
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"budget_tokens\": 8192}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11222,6 +11343,7 @@
      "budget_tokens": 8193
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"budget_tokens\": 8193}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11289,6 +11411,7 @@
      "budget_tokens": 0
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"budget_tokens\": 0}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11354,6 +11477,7 @@
     ],
     "thinking": "enabled"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": \"enabled\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11419,6 +11543,7 @@
     ],
     "thinking": null
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": null}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11489,6 +11614,7 @@
      "type": "disabled"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"budget_tokens\": 30, \"type\": \"disabled\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think></think>",
@@ -11556,6 +11682,7 @@
      "effort": "high"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"effort\": \"high\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11625,6 +11752,7 @@
      "effort": "none"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"effort\": \"none\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think></think>",
@@ -11693,6 +11821,7 @@
      "effort": "xhigh"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"effort\": \"xhigh\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11712,6 +11841,7 @@
      "effort": 7
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"effort\": 7}}",
    "route": "anthropic"
   },
   {
@@ -11776,6 +11906,7 @@
      "effort": false
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"effort\": false}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11843,6 +11974,7 @@
      "effort": ""
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"effort\": \"\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11862,6 +11994,7 @@
      "effort": "lots"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"effort\": \"lots\"}}",
    "route": "anthropic"
   },
   {
@@ -11929,6 +12062,7 @@
      "budget_tokens": 30
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"effort\": \"high\"}, \"thinking\": {\"budget_tokens\": 30}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -11994,6 +12128,7 @@
     ],
     "output_config": "high"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": \"high\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12059,6 +12194,7 @@
     ],
     "reasoning_budget_tokens": 30
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"reasoning_budget_tokens\": 30}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12124,6 +12260,7 @@
     ],
     "thinking_budget_tokens": 30
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking_budget_tokens\": 30}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12193,6 +12330,7 @@
      "type": "enabled"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"reasoning_budget_tokens\": 10, \"thinking\": {\"budget_tokens\": 30, \"type\": \"enabled\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12258,6 +12396,7 @@
     ],
     "reasoning_budget_tokens": "x"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"reasoning_budget_tokens\": \"x\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12332,6 +12471,7 @@
      }
     }
    },
+   "request_wire": "{\"max_tokens\": 8, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": {\"schema\": {\"properties\": {}, \"type\": \"object\"}, \"type\": \"json_schema\"}}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12401,6 +12541,7 @@
      }
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": {\"type\": \"json_object\"}}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12473,6 +12614,7 @@
      }
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": {\"schema\": {\"type\": \"string\"}, \"type\": \"json_schema\"}}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12542,6 +12684,7 @@
      }
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": {\"type\": \"json_schema\"}}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12615,6 +12758,7 @@
      }
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": {\"schema\": {\"$ref\": \"http://x/s\", \"type\": \"object\"}, \"type\": \"json_schema\"}}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12682,6 +12826,7 @@
      "format": "json_schema"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": \"json_schema\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12752,6 +12897,7 @@
      "type": "json_schema"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_format\": {\"schema\": {\"type\": \"object\"}, \"type\": \"json_schema\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -12825,6 +12971,7 @@
      }
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": {\"schema\": {\"properties\": {}, \"type\": \"object\"}, \"type\": \"json_schema\"}}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13049,6 +13196,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": {\"schema\": {\"properties\": {}, \"type\": \"object\"}, \"type\": \"json_schema\"}}, \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13113,6 +13261,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13178,6 +13327,7 @@
     ],
     "stop": "END"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": \"END\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13246,6 +13396,7 @@
      "gamma"
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": [\"END\", \"gamma\"]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13311,6 +13462,7 @@
     ],
     "stop": []
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": []}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13376,6 +13528,7 @@
     ],
     "stop": 5
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": 5}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13444,6 +13597,7 @@
      1
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": [\"a\", 1]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13515,6 +13669,7 @@
      "e"
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": [\"a\", \"b\", \"c\", \"d\", \"e\"]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13583,6 +13738,7 @@
      "END"
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": [\"\", \"END\"]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13648,6 +13804,7 @@
     ],
     "stop": null
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": null}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13716,6 +13873,7 @@
      "gamma"
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop_sequences\": [\"END\", \"gamma\"]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13781,6 +13939,7 @@
     ],
     "stop_sequences": []
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop_sequences\": []}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13846,6 +14005,7 @@
     ],
     "stop_sequences": "END"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop_sequences\": \"END\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13913,6 +14073,7 @@
      1
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop_sequences\": [1]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -13981,6 +14142,7 @@
      "END"
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop_sequences\": [\"\", \"END\"]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14051,6 +14213,7 @@
      "B"
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": [\"A\"], \"stop_sequences\": [\"B\"]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14119,6 +14282,7 @@
      "B"
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop\": null, \"stop_sequences\": [\"B\"]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14184,6 +14348,7 @@
     ],
     "stop_sequences": null
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop_sequences\": null}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14249,6 +14414,7 @@
     ],
     "temperature": -1
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"temperature\": -1}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14314,6 +14480,7 @@
     ],
     "top_p": 2
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"top_p\": 2}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14379,6 +14546,7 @@
     ],
     "mirostat": 2
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"mirostat\": 2}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14444,6 +14612,7 @@
      }
     ]
    },
+   "request_wire": "{\"logprobs\": true, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14510,6 +14679,7 @@
     ],
     "top_logprobs": 3
    },
+   "request_wire": "{\"logprobs\": true, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"top_logprobs\": 3}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14575,6 +14745,7 @@
      }
     ]
    },
+   "request_wire": "{\"logprobs\": \"yes\", \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14640,6 +14811,7 @@
     ],
     "top_logprobs": 3
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"top_logprobs\": 3}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14706,6 +14878,7 @@
     ],
     "top_logprobs": 21
    },
+   "request_wire": "{\"logprobs\": true, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"top_logprobs\": 21}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14734,6 +14907,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": -2, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tool_choice\": \"maybe\", \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -14753,6 +14927,7 @@
      }
     }
    },
+   "request_wire": "{\"max_tokens\": -2, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": {\"type\": \"json_object\"}}}",
    "route": "anthropic"
   },
   {
@@ -14820,6 +14995,7 @@
     },
     "stop_sequences": "END"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"format\": {\"type\": \"json_object\"}}, \"stop_sequences\": \"END\"}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14887,6 +15063,7 @@
      1
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"stop_sequences\": [1]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -14951,6 +15128,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -15020,6 +15198,7 @@
      "type": "disabled"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"type\": \"disabled\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think></think>",
@@ -15087,6 +15266,7 @@
      "effort": "low"
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"output_config\": {\"effort\": \"low\"}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -15154,6 +15334,7 @@
      "budget_tokens": 30
     }
    },
+   "request_wire": "{\"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"thinking\": {\"budget_tokens\": 30}}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -15171,6 +15352,7 @@
     ],
     "tool_choice": "maybe"
    },
+   "request_wire": "{\"messages\": [{\"content\": \"hi\", \"role\": 5}], \"tool_choice\": \"maybe\"}",
    "route": "anthropic"
   },
   {
@@ -15190,6 +15372,7 @@
      }
     ]
    },
+   "request_wire": "{\"max_tokens\": -2, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}], \"tools\": [{\"name\": \"\"}]}",
    "route": "anthropic"
   },
   {
@@ -15223,6 +15406,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"type\": \"tool_use\"}, {\"content\": 5, \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -15257,6 +15441,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"text\": 5, \"type\": \"text\"}, {\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -15286,6 +15471,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"type\": \"tool_use\"}, 7], \"role\": \"assistant\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic"
   },
   {
@@ -15361,6 +15547,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"data\": \"Ax\", \"type\": \"redacted_thinking\"}, {\"text\": \"4\", \"type\": \"text\"}], \"role\": \"assistant\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think>4<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -15627,6 +15814,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"no\", \"is_error\": true, \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nno\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -15692,6 +15880,7 @@
      }
     ]
    },
+   "request_wire": "{\"disable_parallel_tool_use\": true, \"messages\": [{\"content\": \"u\", \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -16039,6 +16228,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"t2\", \"tool_use_id\": \"t2\", \"type\": \"tool_result\"}, {\"content\": \"t1\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nt1\n<|im_end|>\n<|im_start|>tool\nt2\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -16386,6 +16576,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"t1\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}, {\"content\": \"t2\", \"tool_use_id\": \"t2\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nt1\n<|im_end|>\n<|im_start|>tool\nt2\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -16713,6 +16904,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"t1\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nt1\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -17060,6 +17252,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"t1\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}, {\"content\": \"t1\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nt1\n<|im_end|>\n<|im_start|>tool\nt1\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -17407,6 +17600,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"t1\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}, {\"content\": \"t3\", \"tool_use_id\": \"t3\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nt1\n<|im_end|>\n<|im_start|>tool\nt3\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -17499,6 +17693,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"content\": \"t2\", \"tool_use_id\": \"t2\", \"type\": \"tool_result\"}, {\"content\": \"t1\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>tool\nt2\n<|im_end|>\n<|im_start|>tool\nt1\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -17758,6 +17953,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"\", \"tool_use_id\": \"\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -18148,6 +18344,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"b\", \"tool_use_id\": \"t2\", \"type\": \"tool_result\"}, {\"content\": \"a\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}, {\"content\": \"c\", \"tool_use_id\": \"t2\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nb\n<|im_end|>\n<|im_start|>tool\na\n<|im_end|>\n<|im_start|>tool\nc\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -18609,6 +18806,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"t2\", \"tool_use_id\": \"t2\", \"type\": \"tool_result\"}, {\"content\": \"t1\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}], \"role\": \"user\"}, {\"content\": [{\"id\": \"t3\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t4\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"t4\", \"tool_use_id\": \"t4\", \"type\": \"tool_result\"}, {\"content\": \"t3\", \"tool_use_id\": \"t3\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nt1\n<|im_end|>\n<|im_start|>tool\nt2\n<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nt3\n<|im_end|>\n<|im_start|>tool\nt4\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -19070,6 +19268,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"t1\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}, {\"content\": \"t2\", \"tool_use_id\": \"t2\", \"type\": \"tool_result\"}], \"role\": \"user\"}, {\"content\": [{\"id\": \"t3\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t4\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"t4\", \"tool_use_id\": \"t4\", \"type\": \"tool_result\"}, {\"content\": \"t3\", \"tool_use_id\": \"t3\", \"type\": \"tool_result\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nt1\n<|im_end|>\n<|im_start|>tool\nt2\n<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nt3\n<|im_end|>\n<|im_start|>tool\nt4\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -19433,6 +19632,7 @@
      }
     ]
    },
+   "request_wire": "{\"messages\": [{\"content\": [{\"id\": \"t1\", \"input\": {}, \"name\": \"Bash\", \"type\": \"tool_use\"}, {\"id\": \"t2\", \"input\": {}, \"name\": \"Read\", \"type\": \"tool_use\"}], \"role\": \"assistant\"}, {\"content\": [{\"content\": \"b\", \"tool_use_id\": \"t2\", \"type\": \"tool_result\"}, {\"content\": \"a\", \"tool_use_id\": \"t1\", \"type\": \"tool_result\"}, {\"text\": \"and now\", \"type\": \"text\"}], \"role\": \"user\"}], \"tools\": [{\"description\": \"the weather\", \"input_schema\": {\"properties\": {}, \"type\": \"object\"}, \"name\": \"get_weather\"}, {\"input_schema\": {}, \"name\": \"Read\"}]}",
    "route": "anthropic",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"properties\": {}, \"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"Read\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=Bash>\n</function>\n</tool_call><tool_call>\n<function=Read>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\na\n<|im_end|>\n<|im_start|>tool\nb\n<|im_end|>\n<|im_start|>user\nand now<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -19509,6 +19709,7 @@
     "instructions": "Be brief.",
     "model": "basalt"
    },
+   "request_wire": "{\"model\": \"basalt\", \"input\": \"hi\", \"instructions\": \"Be brief.\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -19582,6 +19783,7 @@
     "input": "q",
     "instructions": "sys"
    },
+   "request_wire": "{\"instructions\": \"sys\", \"input\": \"q\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nsys<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -19642,6 +19844,7 @@
     "input": "q",
     "instructions": ""
    },
+   "request_wire": "{\"instructions\": \"\", \"input\": \"q\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -19702,6 +19905,7 @@
     "input": "q",
     "instructions": null
    },
+   "request_wire": "{\"instructions\": null, \"input\": \"q\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -19713,6 +19917,7 @@
    "request": {
     "model": "basalt"
    },
+   "request_wire": "{\"model\": \"basalt\"}",
    "route": "responses"
   },
   {
@@ -19721,6 +19926,7 @@
    "request": {
     "input": 5
    },
+   "request_wire": "{\"input\": 5}",
    "route": "responses"
   },
   {
@@ -19731,6 +19937,7 @@
      "hi"
     ]
    },
+   "request_wire": "{\"input\": [\"hi\"]}",
    "route": "responses"
   },
   {
@@ -19743,6 +19950,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"content\": \"x\"}]}",
    "route": "responses"
   },
   {
@@ -19756,6 +19964,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"robot\", \"content\": \"x\"}]}",
    "route": "responses"
   },
   {
@@ -19868,6 +20077,7 @@
     ],
     "instructions": "I"
    },
+   "request_wire": "{\"instructions\": \"I\", \"input\": [{\"type\": \"message\", \"role\": \"developer\", \"content\": [{\"type\": \"input_text\", \"text\": \"D1\"}, {\"type\": \"input_text\", \"text\": \"D2\"}]}, {\"role\": \"user\", \"content\": \"u\"}, {\"type\": \"message\", \"role\": \"developer\", \"content\": \"late\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nI\n\nD1D2<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>user\nlate<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -19966,6 +20176,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"system\", \"content\": \"first\"}, {\"role\": \"user\", \"content\": \"u\"}, {\"role\": \"system\", \"content\": \"later\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nfirst<|im_end|>\n<|im_start|>user\nu<|im_end|>\n<|im_start|>user\nlater<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20047,6 +20258,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"system\", \"content\": \"a\"}, {\"role\": \"system\", \"content\": [{\"type\": \"input_text\", \"text\": \"b\"}]}, {\"role\": \"system\", \"content\": \"c\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\na\n\nb\n\nc<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20111,6 +20323,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"system\", \"content\": \"only\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nonly<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20216,6 +20429,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": \"q\"}, {\"type\": \"reasoning\", \"content\": [{\"type\": \"reasoning_text\", \"text\": \"a\"}, {\"type\": \"reasoning_text\", \"text\": \"b\"}]}, {\"role\": \"assistant\", \"content\": \"a\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>ab</think>a<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20315,6 +20529,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": \"q\"}, {\"type\": \"reasoning\", \"summary\": [], \"encrypted_content\": \"basalt.r1:eyJ0ZXh0IjogInBsYW4gdGhlIGVkaXQifQ==\"}, {\"role\": \"assistant\", \"content\": \"a\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>plan the edit</think>a<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20406,6 +20621,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": \"q\"}, {\"type\": \"reasoning\", \"encrypted_content\": \"gAAAAAB-someone-elses\", \"summary\": []}, {\"role\": \"assistant\", \"content\": \"a\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think></think>a<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20422,6 +20638,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"reasoning\", \"encrypted_content\": \"basalt.r1:!!\"}]}",
    "route": "responses"
   },
   {
@@ -20435,6 +20652,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"reasoning\", \"encrypted_content\": \"basalt.r1:eyJ0ZXh0IjogMTIzfQ==\"}]}",
    "route": "responses"
   },
   {
@@ -20448,6 +20666,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"reasoning\", \"content\": 5}]}",
    "route": "responses"
   },
   {
@@ -20466,6 +20685,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"reasoning\", \"content\": [{\"type\": \"reasoning_text\", \"text\": 42}]}]}",
    "route": "responses"
   },
   {
@@ -20569,6 +20789,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"assistant\", \"content\": \"first\"}, {\"type\": \"reasoning\", \"content\": [{\"type\": \"reasoning_text\", \"text\": \"think\"}]}, {\"role\": \"assistant\", \"content\": \"second\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think>first<|im_end|>\n<|im_start|>assistant\n<think>think</think>second<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20685,6 +20906,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": \"q\"}, {\"role\": \"assistant\", \"content\": \"\"}, {\"type\": \"function_call\", \"call_id\": \"c1\", \"name\": \"f\", \"arguments\": \"{\\\"a\\\":1}\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=f>\n<parameter=a>\n1\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20807,6 +21029,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"assistant\", \"content\": \"x\", \"tool_calls\": []}, {\"type\": \"reasoning\", \"content\": [{\"type\": \"reasoning_text\", \"text\": \"t\"}]}, {\"type\": \"function_call\", \"call_id\": \"c1\", \"name\": \"f\", \"arguments\": \"{}\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think>x<|im_end|>\n<|im_start|>assistant\n<think>t</think><tool_call>\n<function=f>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20897,6 +21120,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"call_id\": \"c1\", \"name\": \"spawn\", \"namespace\": \"multi_agent_v1\", \"arguments\": \"{}\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=multi_agent_v1.spawn>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -20914,6 +21138,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"name\": \"f\", \"namespace\": 7}]}",
    "route": "responses"
   },
   {
@@ -20930,6 +21155,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"name\": \"f\", \"call_id\": [\"bad\"]}]}",
    "route": "responses"
   },
   {
@@ -20943,6 +21169,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"call_id\": \"c\"}]}",
    "route": "responses"
   },
   {
@@ -21073,6 +21300,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": \"q\"}, {\"type\": \"function_call\", \"call_id\": \"c\", \"name\": \"f\", \"arguments\": \"{\\\"a\"}, {\"type\": \"function_call_output\", \"call_id\": \"c\", \"output\": \"x\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=f>\n<parameter=arguments>\n{\"a\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nx\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -21170,6 +21398,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"call_id\": \"c\", \"name\": \"f\", \"arguments\": {\"a\": 1}}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=f>\n<parameter=a>\n1\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -21188,6 +21417,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"call_id\": \"c\", \"name\": \"f\", \"arguments\": 5}]}",
    "route": "responses"
   },
   {
@@ -21281,6 +21511,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"custom_tool_call\", \"call_id\": \"c\", \"name\": \"exec\", \"input\": \"raw\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=exec>\n<parameter=input>\nraw\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -21374,6 +21605,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"custom_tool_call\", \"call_id\": \"c\", \"name\": \"exec\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=exec>\n<parameter=input>\n\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -21526,6 +21758,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": []}, {\"type\": \"function_call\", \"call_id\": \"c1\", \"name\": \"a\", \"arguments\": \"{}\"}, {\"type\": \"function_call\", \"call_id\": \"c2\", \"name\": \"b\", \"arguments\": \"{}\"}, {\"type\": \"function_call_output\", \"call_id\": \"c2\", \"output\": \"second\"}, {\"type\": \"function_call_output\", \"call_id\": \"c1\", \"output\": \"first\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=a>\n</function>\n</tool_call><tool_call>\n<function=b>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nfirst\n<|im_end|>\n<|im_start|>tool\nsecond\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -21545,6 +21778,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call_output\", \"call_id\": {\"x\": 1}, \"output\": \"ok\"}]}",
    "route": "responses"
   },
   {
@@ -21615,6 +21849,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call_output\", \"call_id\": \"c\", \"output\": {\"result\": \"ok\"}}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>tool\n{\"result\": \"ok\"}\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -21686,6 +21921,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call_output\", \"call_id\": \"c\", \"output\": [{\"type\": \"input_text\", \"text\": \"before\"}]}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>tool\nbefore\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -21711,6 +21947,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"name\": \"f\", \"call_id\": \"c\"}, {\"type\": \"function_call_output\", \"call_id\": \"c\", \"output\": {\"type\": \"input_image\", \"image_url\": \"data:image/png;base64,AAAA\"}}]}",
    "route": "responses"
   },
   {
@@ -21733,6 +21970,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"name\": \"f\", \"call_id\": \"c\"}, {\"type\": \"function_call_output\", \"call_id\": \"c\", \"output\": {\"type\": \"image_url\", \"image_url\": \"data:image/png;base64,AAAA\"}}]}",
    "route": "responses"
   },
   {
@@ -21847,6 +22085,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"name\": \"f\", \"call_id\": \"c\"}, {\"type\": \"function_call_output\", \"call_id\": \"c\", \"output\": {\"type\": \"input_text\", \"text\": \"hi\"}}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=f>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"type\": \"input_text\", \"text\": \"hi\"}\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -21863,6 +22102,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"item_reference\", \"id\": \"msg_1\"}]}",
    "route": "responses"
   },
   {
@@ -21875,6 +22115,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"web_search_call\"}]}",
    "route": "responses"
   },
   {
@@ -21964,6 +22205,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": \"q\"}, {\"type\": \"additional_tools\", \"id\": \"at_1\", \"role\": \"developer\", \"tools\": []}, {\"role\": \"assistant\", \"content\": \"a\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think></think>a<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -21985,6 +22227,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": 123}]}]}",
    "route": "responses"
   },
   {
@@ -22005,6 +22248,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"assistant\", \"content\": [{\"type\": \"refusal\", \"refusal\": [\"no\"]}]}]}",
    "route": "responses"
   },
   {
@@ -22076,6 +22320,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"assistant\", \"content\": [{\"type\": \"refusal\", \"refusal\": \"no\"}]}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think>no<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -22097,6 +22342,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"input_image\", \"image_url\": 123}]}]}",
    "route": "responses"
   },
   {
@@ -22115,6 +22361,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"input_image\", \"image_url\": \"data:image/png;base64,AA==\"}]}]}",
    "route": "responses"
   },
   {
@@ -22130,6 +22377,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [5]}]}",
    "route": "responses"
   },
   {
@@ -22148,6 +22396,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"audio\", \"audio\": \"x\"}]}]}",
    "route": "responses"
   },
   {
@@ -22166,6 +22415,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"input_file\", \"file_id\": \"f\"}]}]}",
    "route": "responses"
   },
   {
@@ -22184,6 +22434,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"input_video\", \"video_url\": \"data:video/mp4;base64,AAAA\"}]}]}",
    "route": "responses"
   },
   {
@@ -22202,6 +22453,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"video\", \"video_url\": \"data:video/mp4;base64,AAAA\"}]}]}",
    "route": "responses"
   },
   {
@@ -22226,6 +22478,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"name\": \"f\", \"call_id\": \"c\"}, {\"type\": \"function_call_output\", \"call_id\": \"c\", \"output\": [{\"type\": \"input_video\", \"video_url\": \"data:video/mp4;base64,AAAA\"}]}]}",
    "route": "responses"
   },
   {
@@ -22306,6 +22559,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"input_file\", \"file_data\": \"data:text/plain;base64,aGVsbG8gZG9jdW1lbnQ=\", \"filename\": \"a.txt\"}]}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n<document name=\"a.txt\">\nhello document\n</document><|im_end|>\n<|im_start|>assistant\n<think>",
@@ -22425,6 +22679,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"function_call\", \"name\": \"f\", \"call_id\": \"c\"}, {\"type\": \"function_call_output\", \"call_id\": \"c\", \"output\": {\"type\": \"input_file\", \"file_data\": \"data:text/plain;base64,aGVsbG8gZG9jdW1lbnQ=\", \"filename\": \"a.txt\"}}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=f>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n<document name=\"a.txt\">\nhello document\n</document>\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -22457,6 +22712,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"input_video\", \"video_url\": \"data:video/mp4;base64,AAAA\"}]}], \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": [{\"type\": \"web_search\"}]}]}",
    "route": "responses"
   },
   {
@@ -22478,6 +22734,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"input_video\", \"video_url\": \"data:video/mp4;base64,AAAA\"}, {\"type\": \"bogus\"}]}]}",
    "route": "responses"
   },
   {
@@ -22551,6 +22808,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"x\"}, \"plain\"]}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nxplain<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -22563,6 +22821,7 @@
     "input": "q",
     "instructions": 5
    },
+   "request_wire": "{\"instructions\": 5, \"input\": \"q\"}",
    "route": "responses"
   },
   {
@@ -22795,6 +23054,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"exec_command\", \"description\": \"Runs a command.\", \"strict\": false, \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"exec_command\", \"description\": \"Runs a command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -23046,6 +23306,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"custom\", \"name\": \"apply_patch\", \"description\": \"Patch.\", \"format\": {\"type\": \"grammar\", \"syntax\": \"lark\", \"definition\": \"start: \\\"x\\\"\"}}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"apply_patch\", \"description\": \"Patch.\\n\\nThe input must follow this lark grammar:\\nstart: \\\"x\\\"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"input\": {\"type\": \"string\", \"description\": \"the raw input\"}}, \"required\": [\"input\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -23271,6 +23532,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"custom\", \"name\": \"c\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"c\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"input\": {\"type\": \"string\", \"description\": \"the raw input\"}}, \"required\": [\"input\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -23484,6 +23746,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"mcp_fs\", \"description\": \"Files.\", \"tools\": [{\"type\": \"function\", \"name\": \"read\", \"parameters\": {\"type\": \"object\"}}]}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"mcp_fs.read\", \"description\": \"Files.\", \"parameters\": {\"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -23716,6 +23979,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": [{\"type\": \"custom\", \"name\": \"c\"}]}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"ns.c\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"input\": {\"type\": \"string\", \"description\": \"the raw input\"}}, \"required\": [\"input\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -23780,6 +24044,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"web_search\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -24021,6 +24286,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"exec_command\", \"description\": \"Runs a command.\", \"strict\": false, \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}, {\"type\": \"web_search\"}, {\"type\": \"file_search\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"exec_command\", \"description\": \"Runs a command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -24100,6 +24366,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"exec_command\", \"description\": \"Runs a command.\", \"strict\": false, \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}], \"tool_choice\": \"none\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -24118,6 +24385,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"f\", \"parameters\": \"x\"}]}",
    "route": "responses"
   },
   {
@@ -24319,6 +24587,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"f\", \"parameters\": null}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"f\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -24523,6 +24792,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"f\", \"parameters\": {}}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"f\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -24734,6 +25004,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": [{\"type\": \"function\", \"name\": \"f\", \"parameters\": {}}]}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"ns.f\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -24952,6 +25223,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"f\", \"parameters\": {\"type\": \"object\", \"properties\": {\"x\": {\"type\": \"video\"}}}}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"f\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"x\": {\"type\": \"video\"}}}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -24968,6 +25240,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\"}]}",
    "route": "responses"
   },
   {
@@ -24983,6 +25256,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"f\", \"description\": 123}]}",
    "route": "responses"
   },
   {
@@ -24992,6 +25266,7 @@
     "input": "q",
     "tools": "x"
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": \"x\"}",
    "route": "responses"
   },
   {
@@ -25003,6 +25278,7 @@
      "x"
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [\"x\"]}",
    "route": "responses"
   },
   {
@@ -25016,6 +25292,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"name\": \"f\"}]}",
    "route": "responses"
   },
   {
@@ -25030,6 +25307,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"tools\": []}]}",
    "route": "responses"
   },
   {
@@ -25046,6 +25324,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"description\": 9, \"tools\": []}]}",
    "route": "responses"
   },
   {
@@ -25061,6 +25340,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": \"bad\"}]}",
    "route": "responses"
   },
   {
@@ -25080,6 +25360,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": [{\"type\": \"web_search\"}]}]}",
    "route": "responses"
   },
   {
@@ -25100,6 +25381,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": [{\"type\": null, \"name\": \"f\"}]}]}",
    "route": "responses"
   },
   {
@@ -25120,6 +25402,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": [{\"type\": 5, \"name\": \"f\"}]}]}",
    "route": "responses"
   },
   {
@@ -25137,6 +25420,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": [{}]}]}",
    "route": "responses"
   },
   {
@@ -25366,6 +25650,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": [{\"type\": \"custom\", \"name\": \"c\"}]}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"ns.c\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"input\": {\"type\": \"string\", \"description\": \"the raw input\"}}, \"required\": [\"input\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -25387,6 +25672,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"custom\", \"name\": \"c\", \"format\": {\"type\": \"grammar\", \"definition\": 5}}]}",
    "route": "responses"
   },
   {
@@ -25396,6 +25682,7 @@
     "input": "q",
     "tool_choice": "required"
    },
+   "request_wire": "{\"input\": \"q\", \"tool_choice\": \"required\"}",
    "route": "responses"
   },
   {
@@ -25429,6 +25716,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"exec_command\", \"description\": \"Runs a command.\", \"strict\": false, \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}], \"tool_choice\": {\"type\": \"function\", \"function\": {\"name\": \"ghost\"}}}",
    "route": "responses"
   },
   {
@@ -25686,6 +25974,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"namespace\", \"name\": \"ns\", \"tools\": [{\"type\": \"function\", \"name\": \"f\"}]}, {\"type\": \"function\", \"name\": \"g\"}], \"tool_choice\": {\"type\": \"function\", \"name\": \"f\", \"namespace\": \"ns\"}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"ns.f\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}\n{\"type\": \"function\", \"function\": {\"name\": \"g\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -25698,6 +25987,7 @@
     "input": "q",
     "tool_choice": "maybe"
    },
+   "request_wire": "{\"input\": \"q\", \"tool_choice\": \"maybe\"}",
    "route": "responses"
   },
   {
@@ -25931,6 +26221,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"exec_command\", \"description\": \"Runs a command.\", \"strict\": false, \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}], \"tool_choice\": \"required\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"exec_command\", \"description\": \"Runs a command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26210,6 +26501,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"tools\": [{\"type\": \"function\", \"name\": \"exec_command\", \"description\": \"Runs a command.\", \"strict\": false, \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}, {\"type\": \"function\", \"name\": \"other\", \"parameters\": {\"type\": \"object\"}}], \"tool_choice\": \"required\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"exec_command\", \"description\": \"Runs a command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"other\", \"description\": \"\", \"parameters\": {\"type\": \"object\"}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26274,6 +26566,7 @@
      }
     }
    },
+   "request_wire": "{\"input\": \"q\", \"text\": {\"format\": {\"type\": \"text\"}}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26338,6 +26631,7 @@
      }
     }
    },
+   "request_wire": "{\"input\": \"q\", \"text\": {\"format\": {\"type\": \"json_object\"}}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26406,6 +26700,7 @@
      }
     }
    },
+   "request_wire": "{\"input\": \"q\", \"text\": {\"format\": {\"type\": \"json_schema\", \"name\": \"n\", \"schema\": {\"type\": \"object\"}}}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26466,6 +26761,7 @@
     "input": "q",
     "text": {}
    },
+   "request_wire": "{\"input\": \"q\", \"text\": {}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26526,6 +26822,7 @@
     "input": "q",
     "text": "x"
    },
+   "request_wire": "{\"input\": \"q\", \"text\": \"x\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26588,6 +26885,7 @@
      "format": "x"
     }
    },
+   "request_wire": "{\"input\": \"q\", \"text\": {\"format\": \"x\"}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26652,6 +26950,7 @@
      }
     }
    },
+   "request_wire": "{\"input\": \"q\", \"text\": {\"format\": {\"type\": \"yaml\"}}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26715,6 +27014,7 @@
     "input": "q",
     "top_logprobs": 5
    },
+   "request_wire": "{\"input\": \"q\", \"top_logprobs\": 5, \"include\": [\"message.output_text.logprobs\"]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26777,6 +27077,7 @@
     ],
     "input": "q"
    },
+   "request_wire": "{\"input\": \"q\", \"include\": [\"message.output_text.logprobs\"]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26837,6 +27138,7 @@
     "input": "q",
     "top_logprobs": 5
    },
+   "request_wire": "{\"input\": \"q\", \"top_logprobs\": 5}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26897,6 +27199,7 @@
     "input": "q",
     "top_logprobs": 25
    },
+   "request_wire": "{\"input\": \"q\", \"top_logprobs\": 25}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -26957,6 +27260,7 @@
     "input": "q",
     "top_logprobs": 1.5
    },
+   "request_wire": "{\"input\": \"q\", \"top_logprobs\": 1.5}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27017,6 +27321,7 @@
     "include": "x",
     "input": "q"
    },
+   "request_wire": "{\"input\": \"q\", \"include\": \"x\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27081,6 +27386,7 @@
      "effort": "minimal"
     }
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning\": {\"effort\": \"minimal\"}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think></think>",
@@ -27145,6 +27451,7 @@
      "effort": "none"
     }
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning\": {\"effort\": \"none\"}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think></think>",
@@ -27207,6 +27514,7 @@
      "effort": "high"
     }
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning\": {\"effort\": \"high\"}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27270,6 +27578,7 @@
      "effort": "max"
     }
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning\": {\"effort\": \"max\"}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27284,6 +27593,7 @@
      "effort": 40
     }
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning\": {\"effort\": 40}}",
    "route": "responses"
   },
   {
@@ -27343,6 +27653,7 @@
      "summary": "auto"
     }
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning\": {\"summary\": \"auto\"}}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27357,6 +27668,7 @@
      "effort": "huge"
     }
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning\": {\"effort\": \"huge\"}}",
    "route": "responses"
   },
   {
@@ -27366,6 +27678,7 @@
     "input": "q",
     "reasoning": "high"
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning\": \"high\"}",
    "route": "responses"
   },
   {
@@ -27375,6 +27688,7 @@
     "input": "q",
     "previous_response_id": "resp_1"
    },
+   "request_wire": "{\"input\": \"q\", \"previous_response_id\": \"resp_1\"}",
    "route": "responses"
   },
   {
@@ -27384,6 +27698,7 @@
     "conversation": "conv_1",
     "input": "q"
    },
+   "request_wire": "{\"input\": \"q\", \"conversation\": \"conv_1\"}",
    "route": "responses"
   },
   {
@@ -27393,6 +27708,7 @@
     "background": true,
     "input": "q"
    },
+   "request_wire": "{\"input\": \"q\", \"background\": true}",
    "route": "responses"
   },
   {
@@ -27404,6 +27720,7 @@
      "id": "p"
     }
    },
+   "request_wire": "{\"input\": \"q\", \"prompt\": {\"id\": \"p\"}}",
    "route": "responses"
   },
   {
@@ -27413,6 +27730,7 @@
     "input": "q",
     "max_output_tokens": 0
    },
+   "request_wire": "{\"input\": \"q\", \"max_output_tokens\": 0}",
    "route": "responses"
   },
   {
@@ -27422,6 +27740,7 @@
     "input": "q",
     "max_output_tokens": -1
    },
+   "request_wire": "{\"input\": \"q\", \"max_output_tokens\": -1}",
    "route": "responses"
   },
   {
@@ -27431,6 +27750,7 @@
     "input": "q",
     "max_output_tokens": 1.5
    },
+   "request_wire": "{\"input\": \"q\", \"max_output_tokens\": 1.5}",
    "route": "responses"
   },
   {
@@ -27440,6 +27760,7 @@
     "input": "q",
     "max_output_tokens": true
    },
+   "request_wire": "{\"input\": \"q\", \"max_output_tokens\": true}",
    "route": "responses"
   },
   {
@@ -27497,6 +27818,7 @@
     "input": "q",
     "max_output_tokens": 100
    },
+   "request_wire": "{\"input\": \"q\", \"max_output_tokens\": 100}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27557,6 +27879,7 @@
     "input": "q",
     "store": true
    },
+   "request_wire": "{\"input\": \"q\", \"store\": true}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27617,6 +27940,7 @@
     "input": "q",
     "reasoning_budget_tokens": "x"
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning_budget_tokens\": \"x\"}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27677,6 +28001,7 @@
     "input": "q",
     "reasoning_budget_tokens": 500
    },
+   "request_wire": "{\"input\": \"q\", \"reasoning_budget_tokens\": 500}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27737,6 +28062,7 @@
     "input": "q",
     "temperature": -1
    },
+   "request_wire": "{\"input\": \"q\", \"temperature\": -1}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27797,6 +28123,7 @@
     "input": "q",
     "stop": 5
    },
+   "request_wire": "{\"input\": \"q\", \"stop\": 5}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27860,6 +28187,7 @@
      "b"
     ]
    },
+   "request_wire": "{\"input\": \"q\", \"stop\": [\"a\", \"b\"]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27920,6 +28248,7 @@
     "input": "q",
     "xtc_probability": 0.5
    },
+   "request_wire": "{\"input\": \"q\", \"xtc_probability\": 0.5}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -27980,6 +28309,7 @@
     "input": "q",
     "tfs": 0.5
    },
+   "request_wire": "{\"input\": \"q\", \"tfs\": 0.5}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -28040,6 +28370,7 @@
     "input": "q",
     "xtc_probability": 0
    },
+   "request_wire": "{\"input\": \"q\", \"xtc_probability\": 0}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -28415,6 +28746,7 @@
      }
     ]
    },
+   "request_wire": "{\"model\": \"basalt\", \"instructions\": \"You are Codex.\", \"input\": [{\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"edit it\"}]}, {\"type\": \"reasoning\", \"id\": \"rs_1\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"look first\"}]}, {\"type\": \"message\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Looking.\"}]}, {\"type\": \"function_call\", \"id\": \"fc_1\", \"call_id\": \"c1\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\":\\\"cat a\\\"}\"}, {\"type\": \"function_call_output\", \"call_id\": \"c1\", \"output\": \"before\"}], \"tools\": [{\"type\": \"function\", \"name\": \"exec_command\", \"description\": \"Runs a command.\", \"strict\": false, \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}], \"stream\": false, \"store\": false}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"exec_command\", \"description\": \"Runs a command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are Codex.<|im_end|>\n<|im_start|>user\nedit it<|im_end|>\n<|im_start|>assistant\n<think>look first</think>Looking.<tool_call>\n<function=exec_command>\n<parameter=cmd>\ncat a\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nbefore\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -28917,6 +29249,7 @@
      }
     ]
    },
+   "request_wire": "{\"input\": [{\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"edit it\"}]}, {\"type\": \"reasoning\", \"id\": \"rs_1\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"look first\"}]}, {\"type\": \"message\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Looking.\"}]}, {\"type\": \"function_call\", \"id\": \"fc_1\", \"call_id\": \"c1\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\":\\\"cat a\\\"}\"}, {\"type\": \"function_call_output\", \"call_id\": \"c1\", \"output\": \"before\"}], \"tools\": [{\"type\": \"function\", \"name\": \"exec_command\", \"description\": \"Runs a command.\", \"strict\": false, \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}, {\"type\": \"namespace\", \"name\": \"mcp_fs\", \"description\": \"Files.\", \"tools\": [{\"type\": \"function\", \"name\": \"read\", \"parameters\": {\"type\": \"object\"}}]}, {\"type\": \"custom\", \"name\": \"apply_patch\", \"format\": {\"type\": \"grammar\", \"syntax\": \"lark\", \"definition\": \"start: \\\"x\\\"\"}}, {\"type\": \"web_search\"}]}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"exec_command\", \"description\": \"Runs a command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"mcp_fs.read\", \"description\": \"Files.\", \"parameters\": {\"type\": \"object\"}}}\n{\"type\": \"function\", \"function\": {\"name\": \"apply_patch\", \"description\": \"\\n\\nThe input must follow this lark grammar:\\nstart: \\\"x\\\"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"input\": {\"type\": \"string\", \"description\": \"the raw input\"}}, \"required\": [\"input\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nedit it<|im_end|>\n<|im_start|>assistant\n<think>look first</think>Looking.<tool_call>\n<function=exec_command>\n<parameter=cmd>\ncat a\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nbefore\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -29305,6 +29638,7 @@
     ],
     "top_logprobs": 3
    },
+   "request_wire": "{\"model\": \"basalt\", \"instructions\": \"sys\", \"input\": [{\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"edit it\"}]}, {\"type\": \"reasoning\", \"id\": \"rs_1\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"look first\"}]}, {\"type\": \"message\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Looking.\"}]}, {\"type\": \"function_call\", \"id\": \"fc_1\", \"call_id\": \"c1\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\":\\\"cat a\\\"}\"}, {\"type\": \"function_call_output\", \"call_id\": \"c1\", \"output\": \"before\"}], \"tools\": [{\"type\": \"function\", \"name\": \"exec_command\", \"description\": \"Runs a command.\", \"strict\": false, \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}], \"tool_choice\": \"auto\", \"text\": {\"format\": {\"type\": \"text\"}}, \"top_logprobs\": 3, \"include\": [\"message.output_text.logprobs\"], \"reasoning\": {\"effort\": \"high\"}, \"reasoning_budget_tokens\": 200, \"temperature\": 0.7, \"stop\": [\"END\"], \"max_output_tokens\": 512}",
    "route": "responses",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"exec_command\", \"description\": \"Runs a command.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"cmd\": {\"type\": \"string\"}}, \"required\": [\"cmd\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nsys<|im_end|>\n<|im_start|>user\nedit it<|im_end|>\n<|im_start|>assistant\n<think>look first</think>Looking.<tool_call>\n<function=exec_command>\n<parameter=cmd>\ncat a\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nbefore\n<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -29375,6 +29709,7 @@
     ],
     "model": "basalt"
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}]}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -29737,6 +30072,7 @@
      }
     ]
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"system\", \"content\": \"You are terse.\"}, {\"role\": \"user\", \"content\": \"weather in Paris?\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"c1\", \"content\": \"17C, clear\"}, {\"role\": \"user\", \"content\": \"thanks\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}]}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nweather in Paris?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n17C, clear\n<|im_end|>\n<|im_start|>user\nthanks<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -30100,6 +30436,7 @@
      }
     ]
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"system\", \"content\": \"You are terse.\"}, {\"role\": \"user\", \"content\": \"weather in Paris?\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"c1\", \"content\": \"17C, clear\"}, {\"role\": \"user\", \"content\": \"thanks\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}], \"tool_choice\": \"auto\"}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nweather in Paris?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n17C, clear\n<|im_end|>\n<|im_start|>user\nthanks<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -30468,6 +30805,7 @@
      }
     ]
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"system\", \"content\": \"You are terse.\"}, {\"role\": \"user\", \"content\": \"weather in Paris?\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"c1\", \"content\": \"17C, clear\"}, {\"role\": \"user\", \"content\": \"thanks\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}], \"tool_choice\": {\"type\": \"function\", \"function\": {\"name\": \"get_weather\"}}}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nweather in Paris?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n17C, clear\n<|im_end|>\n<|im_start|>user\nthanks<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -30831,6 +31169,7 @@
      }
     ]
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"system\", \"content\": \"You are terse.\"}, {\"role\": \"user\", \"content\": \"weather in Paris?\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"c1\", \"content\": \"17C, clear\"}, {\"role\": \"user\", \"content\": \"thanks\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}], \"tool_choice\": \"required\"}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nweather in Paris?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n17C, clear\n<|im_end|>\n<|im_start|>user\nthanks<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -30904,6 +31243,7 @@
     ],
     "model": "basalt"
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"enable_thinking\": false}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think></think>",
@@ -31283,6 +31623,7 @@
      }
     ]
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"system\", \"content\": \"You are terse.\"}, {\"role\": \"user\", \"content\": \"weather in Paris?\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"c1\", \"content\": \"17C, clear\"}, {\"role\": \"user\", \"content\": \"thanks\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}], \"tool_choice\": {\"type\": \"function\", \"function\": {\"name\": \"get_weather\"}}, \"enable_thinking\": false}",
    "route": "openai",
    "tail": "<tool_call>\n<function=get_weather>\n",
    "text": "<|im_start|>system\nReasoning effort is set to off.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nweather in Paris?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n17C, clear\n<|im_end|>\n<|im_start|>user\nthanks<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n",
@@ -31356,6 +31697,7 @@
     "model": "basalt",
     "reasoning_effort": "none"
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": \"none\"}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think></think>",
@@ -31427,6 +31769,7 @@
     "model": "basalt",
     "reasoning_effort": "low"
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": \"low\"}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -31498,6 +31841,7 @@
     "model": "basalt",
     "reasoning_effort": "high"
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": \"high\"}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -31569,6 +31913,7 @@
     ],
     "model": "basalt"
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"max_tokens\": 64}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
@@ -31643,6 +31988,7 @@
      "gamma"
     ]
    },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"stop\": [\"END\", \"gamma\"]}",
    "route": "openai",
    "tail": "",
    "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",

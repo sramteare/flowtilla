@@ -47,7 +47,11 @@ is 262144 - the smallest engine that keeps `_prepare` on the text path (serve/se
 1522, 1492-1496).
 
 Record per case: "name" (route + "-" + the input case's name), "request",
-"route" (openai|anthropic|responses), "text" (body+tail), "body", "tail", "plain" and "cuts"
+"request_wire" (`json.dumps(req)`: the request body exactly as Python received it, default
+separators and no key sorting - the key order the client sent it with, which `request` loses
+because the file's outer `json.dumps` sorts keys; a string, so the outer sort leaves its inside
+alone), for tests that post the case byte for byte, "route" (openai|anthropic|responses),
+"text" (body+tail), "body", "tail", "plain" and "cuts"
 as `PromptText.byte_spans()` / `byte_cuts()` give them - UTF-8 byte offsets (serve/prompt.py
 79-95), "clip", "max_new" (as prepare settles it), "ids" (`PromptText.ids()`), "header_words"
 (`PromptText.header_words()`), "nbytes" (the text's UTF-8 length) and "thinking"
@@ -157,7 +161,7 @@ ROUTES = {"openai": route_openai, "responses": route_responses, "anthropic": rou
 
 def case(svc, route: str, name: str, req: dict) -> dict:
     """One request as the corpus records it: the route's translation, then prepare's TEXT path."""
-    out = {"name": name, "route": route, "request": req}
+    out = {"name": name, "route": route, "request": req, "request_wire": json.dumps(req)}
     try:
         messages, tools, kwargs, force, max_new = ROUTES[route](svc, deepcopy(req))
         prompt, thinking, max_new = svc.prepare(deepcopy(messages), deepcopy(tools),
