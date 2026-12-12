@@ -1053,17 +1053,21 @@ fn place_live(
 }
 
 /// Whether a turn-carrying row is decoding: Python's
-/// `st.get("first_token") is not None` (`basalt @ 0db0a4faa serve/service.py`
-/// 1163) - the first token's stamp is set, and a token is out (`generated` is
-/// no longer 0). The figures' own order: `generated` is loaded with `Acquire`
-/// BEFORE `first_token_unix_ns` - the route stores the stamp before the count's
+/// `decoding = st.get("first_token") is not None` (`basalt @ 0db0a4faa
+/// serve/service.py` 1161) - the first token's stamp is set, and NOTHING else
+/// decides it. A request whose stamp is set with `generated` still 0 IS
+/// decoding (its rate is then the floored mean of 0 tokens, 1063, and its
+/// `prefill_done` the whole prompt, 1162), and one with tokens and no stamp is
+/// not: the count never decides the state, only the stamp does.
+///
+/// The figures' own order: `generated` is loaded with `Acquire` BEFORE
+/// `first_token_unix_ns` - the route stores the stamp before the count's
 /// `Release`, so a reader that sees a token sees its stamp with it
 /// ([`TurnFigures`]'s note) - and every other figure is `Relaxed`.
 fn decoding(live: &LiveTurn) -> bool {
     let figures = &live.live.start.figures;
-    let generated = figures.generated.load(Ordering::Acquire);
-    let first_token_ns = figures.first_token_unix_ns.load(Ordering::Relaxed);
-    generated > 0 && first_token_ns != 0
+    let _ = figures.generated.load(Ordering::Acquire);
+    figures.first_token_unix_ns.load(Ordering::Relaxed) != 0
 }
 
 /// Python's `round(x, digits)` for the figures `/slots` rounds: `CPython` rounds
@@ -1075,7 +1079,10 @@ fn py_round(value: f64, digits: usize) -> f64 {
     let text = format!("{value:.digits$}");
     match text.parse::<f64>() {
         Ok(rounded) => rounded,
-        Err(err) => panic!("the rounded figure parses: {err}"),
+        // A figure whose text does not parse back answers UNCHANGED: the row
+        // owes a number either way, and one figure's text is no reason to take
+        // the whole `/slots` read down with a panic.
+        Err(_) => value,
     }
 }
 
@@ -1117,7 +1124,11 @@ fn live_figures(row: &SlotRow, live: &LiveTurn, now_unix_ns: u64, prefill_reader
     let settled_cap = figures.max_tokens.load(Ordering::Relaxed);
     let tenths = figures.prompt_ms_tenths.load(Ordering::Relaxed);
     let reused_figure = figures.reused.load(Ordering::Relaxed);
-    let is_decoding = generated_figure > 0 && first_token_ns != 0;
+    // Python's `decoding` (1161): the first token's stamp alone decides it, and
+    // [`decoding`] is the one place that reads - so the row's `state`, its
+    // `prefill_done` and its `ttft_s` never disagree with each other or with
+    // the count of readers the route takes.
+    let is_decoding = decoding(live);
     let prompt = if prompt_figure == TurnFigures::UNKNOWN {
         0
     } else {
@@ -1197,15 +1208,16 @@ fn live_figures(row: &SlotRow, live: &LiveTurn, now_unix_ns: u64, prefill_reader
 /// `/v1/messages` and `"openai"` else (1857); and `model` the served name,
 /// never the one the request asked for (1858)):
 ///
-/// - `state`: `"decoding"` once the first token is out ([`decoding`]), else
-///   `"prefill"` (1164, 1170).
+/// - `state`: `"decoding"` once the first token's stamp is set ([`decoding`],
+///   `decoding = st.get("first_token") is not None`, 1161 - the count never
+///   decides it), else `"prefill"` (1166).
 /// - `generated`, `prompt_tokens`: the figures, `prompt_tokens` `0` where the
 ///   engine never told (`int(st.get("prompt_tokens") or 0)`, 1160).
 /// - `ctx_used`: `prompt_tokens + generated` (1171).
 /// - `prefill_done`: `prompt_tokens` while decoding; while in prefill,
 ///   `min(engine row prefill_done, prompt_tokens)` ONLY when this is the one
 ///   turn-carrying row of the replica in prefill - Python's `reading == [i]`
-///   (1161-1163) - and its engine row reports a progress (`progress`); else
+///   (1130, 1162) - and its engine row reports a progress (`progress`); else
 ///   `null`. Python's `min(progress[0], prompt)` reads 0 with a prompt of 0.
 /// - `reused`: the figure, `null` where the engine never told (1172).
 /// - `ttft_s`: `round(first_token - started, 2)` while decoding, else `null`
@@ -1336,17 +1348,18 @@ fn tag_row(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::atomic::Ordering;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
     use flowtilla_engine::backend::{SlotLive, SlotRow};
     use flowtilla_router::api::{
-        Config, Hooks, LiveTurn, Reply, ReplyWaiter, RouterHandle, Setup, TurnId, TurnStart, Views,
+        Config, Hooks, LiveTurn, Reply, ReplyWaiter, RouterHandle, Setup, TurnFigures, TurnId, TurnStart, Views,
     };
     use serde_json::{Map, Value};
 
-    use super::{place_live, python_row};
+    use super::{decoding, fallback_rows, place_live, python_row};
 
     /// How long a rig's command waits for the actor: the actor is in-process and
     /// answers at once, so this bounds a hang and never a wait.
@@ -1928,6 +1941,385 @@ mod tests {
             fields.get("tok_s"),
             Some(&Value::from(3.3)),
             "round(10 / 3, 1): {fields:?}"
+        );
+    }
+
+    /// The golden corpus's folder: `tests/data/slots_tg1b2`, made ONLY by
+    /// `tools/slots_fixtures.py` running basalt @ 0db0a4faa's own
+    /// `Service.slot_table` on a stub built from each case's `input` (its
+    /// README). Every `expected` in it is Python's answer re-derived by nothing,
+    /// so a row this module answers differently is a bug here and never a
+    /// reason to touch a golden.
+    fn golden_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/slots_tg1b2")
+    }
+
+    /// The corpus's case files by name - `NN-<name>.json`, the order the
+    /// generator numbers them in - or a panic naming the folder.
+    fn golden_files() -> Vec<PathBuf> {
+        let dir = golden_dir();
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) => panic!("the golden corpus reads at {}: {err}", dir.display()),
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        files.sort();
+        assert!(
+            !files.is_empty(),
+            "the golden corpus holds case files at {}",
+            dir.display()
+        );
+        files
+    }
+
+    /// A wall-clock second as the figures carry it: nanoseconds, rounded to the
+    /// nearest one. Python's stamps are seconds (`time.time()`), the ring and
+    /// the first token's stamp are ns.
+    fn nanos(seconds: f64) -> u64 {
+        u64::try_from(Duration::from_secs_f64(seconds).as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// A figure every case writes: `started`, `thread`, `now`, `batch`,
+    /// `max_context`.
+    fn given(case: &Value, key: &str) -> f64 {
+        match case.get(key).and_then(Value::as_f64) {
+            Some(number) => number,
+            None => panic!("the case's `{key}` is a number: {case}"),
+        }
+    }
+
+    /// A count every case writes.
+    fn counted(case: &Value, key: &str) -> u64 {
+        match case.get(key).and_then(Value::as_u64) {
+            Some(count) => count,
+            None => panic!("the case's `{key}` is a count: {case}"),
+        }
+    }
+
+    /// A text every case writes: `api`, `model`, `path`, `name`.
+    fn word<'a>(case: &'a Value, key: &str) -> &'a str {
+        match case.get(key).and_then(Value::as_str) {
+            Some(word) => word,
+            None => panic!("the case's `{key}` is a text: {case}"),
+        }
+    }
+
+    /// A figure a case may leave `null` - a figure nobody told, which the row
+    /// answers as its own zero or `null` (`serve/service.py` 1160, 1172, 1175).
+    fn told(case: &Value, key: &str) -> Option<f64> {
+        case.get(key).and_then(Value::as_f64)
+    }
+
+    /// A count a case may leave `null` - a figure nobody told, which the row
+    /// answers as its own zero (`serve/service.py` 1160).
+    fn told_count(case: &Value, key: &str) -> Option<u64> {
+        case.get(key).and_then(Value::as_u64)
+    }
+
+    /// A window count a case may leave out.
+    fn optional_count(case: &Value, key: &str) -> u32 {
+        told_count(case, key)
+            .and_then(|count| u32::try_from(count).ok())
+            .unwrap_or(0)
+    }
+
+    /// Store a figure the case may leave `null`: `None` is
+    /// [`TurnFigures::UNKNOWN`], the value of a figure nobody told.
+    fn store_told(slot: &AtomicU32, given: Option<u64>) {
+        let value = given.map_or(TurnFigures::UNKNOWN, |value| u32::try_from(value).unwrap_or(u32::MAX));
+        slot.store(value, Ordering::Relaxed);
+    }
+
+    /// The case's `path` as the start carries it: a `&'static str`, and every
+    /// case's request came in on a route of this server's own.
+    fn start_path(given: &str) -> &'static str {
+        match given {
+            "/v1/chat/completions" => "/v1/chat/completions",
+            "/v1/completions" => "/v1/completions",
+            "/v1/messages" => "/v1/messages",
+            other => panic!("the case's path {other} is not a route the start can carry"),
+        }
+    }
+
+    /// One case request's rate ring: its samples, `[time, n]`, oldest first -
+    /// one sample per token, the way the service feeds it
+    /// (`basalt @ 0db0a4faa serve/service.py` 1647).
+    fn rate_samples(entry: &Value) -> Vec<(f64, u64)> {
+        let mut samples = Vec::new();
+        let Some(list) = entry.get("rate").and_then(Value::as_array) else {
+            return samples;
+        };
+        for sample in list {
+            let Some(pair) = sample.as_array() else {
+                panic!("a rate sample is a [time, n] pair: {sample}");
+            };
+            let Some(stamp) = pair.first().and_then(Value::as_f64) else {
+                panic!("a rate sample's time is a number: {sample}");
+            };
+            let Some(count) = pair.get(1).and_then(Value::as_u64) else {
+                panic!("a rate sample's count is a number: {sample}");
+            };
+            samples.push((stamp, count));
+        }
+        samples
+    }
+
+    /// One case's live requests as `SlotTarget.live`: [`rig`]'s turns with each
+    /// case's own figures on them, oldest first - Python's
+    /// `live.sort(key=lambda st: st.get("started") or 0)`
+    /// (`basalt @ 0db0a4faa serve/service.py` 1112).
+    ///
+    /// [`TurnLive`] is not on the router's public surface, so a live turn cannot
+    /// be built by hand and [`rig`] harvests them from a real `Reply::Slots`;
+    /// every figure the case carries is then set on the turn it stands for. The
+    /// turn id becomes the case's `thread`, the tag the engine's `slot_view`
+    /// names its owners with (`serve/engine/process.py` 2003), and the start's
+    /// cap stays `None`: the settled `max_tokens` FIGURE is what the row answers
+    /// (`serve/service.py` 1855), and the case's `max_tokens` is that figure.
+    async fn case_live(engine: &Value, entries: &[Value]) -> (Vec<LiveTurn>, RouterHandle) {
+        let total = u64::try_from(entries.len()).unwrap_or(u64::MAX);
+        let (mut live, handle) = rig(total).await;
+        assert!(
+            live.len() == entries.len(),
+            "the rig answers one turn per live request: {} against {}",
+            live.len(),
+            entries.len()
+        );
+        let batch = counted(engine, "batch");
+        for (turn, entry) in live.iter_mut().zip(entries) {
+            turn.turn = TurnId(counted(entry, "thread"));
+            let start = &mut turn.live.start;
+            start.started_unix_s = given(entry, "started");
+            start.path = start_path(word(entry, "path"));
+            start.model = Arc::from(word(entry, "model"));
+            start.max_tokens = None;
+            start.total = u32::try_from(batch).unwrap_or(u32::MAX);
+            let figures = Arc::clone(&start.figures);
+            store_told(&figures.prompt_tokens, told_count(entry, "prompt_tokens"));
+            store_told(&figures.max_tokens, told_count(entry, "max_tokens"));
+            store_told(&figures.reused, told_count(entry, "reused"));
+            match told(entry, "prompt_ms") {
+                // The figure carries tenths of a ms (12.3 -> 123), and the
+                // multiply is ROUNDED: `12.3 * 10` is 122.99999999999999. The
+                // rounded figure is read back as its own text, so no float is
+                // cast to a count on the way.
+                Some(ms) => {
+                    let tenths = format!("{:.0}", ms * 10.0);
+                    let value: u32 = tenths.parse().unwrap_or(u32::MAX);
+                    figures.prompt_ms_tenths.store(value, Ordering::Relaxed);
+                }
+                None => figures.prompt_ms_tenths.store(TurnFigures::UNKNOWN, Ordering::Relaxed),
+            }
+            // The first token's stamp is stored before the counts it stamps
+            // ([`TurnFigures::note_token`]'s order, and [`decoding`]'s note):
+            // one sample per token, so `generated` ends at the sample count and
+            // the ring holds the newest [`TurnFigures::RATE_SAMPLES`] of them.
+            figures
+                .first_token_unix_ns
+                .store(told(entry, "first_token").map_or(0, nanos), Ordering::Relaxed);
+            turn.live.slot = told_count(entry, "slot").and_then(|slot| u32::try_from(slot).ok());
+            for (stamp, _count) in rate_samples(entry) {
+                figures.note_token(nanos(stamp));
+            }
+        }
+        live.sort_by(|left, right| {
+            left.live
+                .start
+                .started_unix_s
+                .total_cmp(&right.live.start.started_unix_s)
+        });
+        (live, handle)
+    }
+
+    /// One case's rows before the live turns are seated on them: the engine's
+    /// own table when its `slot_view` answers one row per slot - Python's
+    /// `_engine_slots` takes it ONLY then (`basalt @ 0db0a4faa
+    /// serve/service.py` 1089-1093), an exact table standing in its order,
+    /// renumbered so row N is the engine's slot N - and [`fallback_rows`]
+    /// otherwise, the rows the no-owner branch seats the live turns over
+    /// (1114-1123).
+    ///
+    /// A row's `n_past` is the view's `held`: an idle row's `ctx_used` is it
+    /// (1157-1158). The engine's own busy claim stands nowhere - Python's
+    /// `is_processing` is `i in by_slot` (1150) - so `busy` is the owner's
+    /// presence alone and [`place_live`] raises it for the rows that carry a
+    /// turn. An owner row's engine figures are the request the engine names in
+    /// it: the prompt read so far (`progress`, 1162) and the draft windows, the
+    /// finished passes' and the run in progress as one figure (1164-1165).
+    fn case_rows(engine: &Value, progress: Option<u32>, live_entries: &[Value]) -> Vec<SlotRow> {
+        let count = usize::try_from(counted(engine, "batch")).unwrap_or(usize::MAX).max(1);
+        let Some(view) = engine.get("slot_view").and_then(Value::as_array) else {
+            return fallback_rows(count);
+        };
+        if view.len() != count {
+            return fallback_rows(count);
+        }
+        view.iter()
+            .enumerate()
+            .map(|(id, entry)| {
+                let owner = entry.get("owner").and_then(Value::as_u64);
+                let held = entry.get("held").and_then(Value::as_u64).unwrap_or(0);
+                let named = owner.and_then(|owner| live_entries.iter().find(|entry| counted(entry, "thread") == owner));
+                SlotRow {
+                    id: u32::try_from(id).unwrap_or(u32::MAX),
+                    owner,
+                    busy: owner.is_some(),
+                    n_ctx: 0,
+                    n_past: u32::try_from(held).unwrap_or(u32::MAX),
+                    live: named.map_or_else(SlotLive::default, |entry| SlotLive {
+                        prefill_done: progress,
+                        windows: optional_count(entry, "windows") + optional_count(entry, "run_windows"),
+                        window_tokens: optional_count(entry, "window_tokens") + optional_count(entry, "run_tokens"),
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    /// Python's `slot_stats` (`basalt @ 0db0a4faa serve/service.py`
+    /// 1078-1087): `active = max(0, min(max(1, total), running - waiting))`,
+    /// `running` the live request count and `waiting` the engine's queue depth.
+    /// The corpus's `status` is never busy, so `queued` is 0 (1109-1111) and the
+    /// single-request fallback never runs.
+    fn py_active(engine: &Value, running: u64) -> u64 {
+        let total = counted(engine, "batch").max(1);
+        let depth = engine.get("queue_depth").and_then(Value::as_u64).unwrap_or(0);
+        running.saturating_sub(depth).min(total)
+    }
+
+    /// The engine's prompt read for the case, `progress[0]`, or `None` where the
+    /// engine reports no progress (1133, 1162).
+    fn case_progress(engine: &Value) -> Option<u32> {
+        engine
+            .get("progress")
+            .and_then(Value::as_array)
+            .and_then(|pair| pair.first())
+            .and_then(Value::as_u64)
+            .and_then(|read| u32::try_from(read).ok())
+    }
+
+    /// The first key of `want` the `got` row does not answer the same, naming
+    /// both; `None` when every key of `want` agrees and `got` carries no key
+    /// Python never writes. Mappings are walked in `want`'s own key order, so
+    /// the first key named is the first the corpus writes that differs.
+    fn first_diff(want: &Value, got: &Value) -> Option<String> {
+        let Some(want) = want.as_object() else {
+            return Some(format!("the expected row is an object, not {want}"));
+        };
+        let Some(got) = got.as_object() else {
+            return Some(format!("the row answered is not an object: {got}"));
+        };
+        for (key, want) in want {
+            match got.get(key) {
+                None => return Some(format!("`{key}`: the row answers no such key")),
+                Some(got) => {
+                    if want != got {
+                        return Some(format!("`{key}`: Python wrote {want}, the row answers {got}"));
+                    }
+                }
+            }
+        }
+        for key in got.keys() {
+            if !want.contains_key(key) {
+                return Some(format!("`{key}`: the row carries a key Python never writes"));
+            }
+        }
+        None
+    }
+
+    /// One case file: its `input` rebuilt as Flowtilla's, [`place_live`] and
+    /// [`python_row`] over it, and the rows compared with the corpus's
+    /// `expected.rows` key by key in Python's order. `PASS`, or `FAIL` naming
+    /// the first key of the first differing row.
+    async fn golden_case(path: &Path) -> String {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) => return format!("FAIL reading {}: {err}", path.display()),
+        };
+        let case: Value = match serde_json::from_str(&text) {
+            Ok(case) => case,
+            Err(err) => return format!("FAIL {}: the file is not JSON: {err}", path.display()),
+        };
+        let name = word(&case, "name").to_string();
+        let Some(input) = case.get("input") else {
+            return format!("FAIL {name}: the case carries an input");
+        };
+        let Some(engine) = input.get("engine") else {
+            return format!("FAIL {name}: the input carries the engine");
+        };
+        let Some(entries) = input.get("live").and_then(Value::as_array) else {
+            return format!("FAIL {name}: the input carries the live requests");
+        };
+        let Some(expected) = case
+            .get("expected")
+            .and_then(|expected| expected.get("rows"))
+            .and_then(Value::as_array)
+        else {
+            return format!("FAIL {name}: the case carries the expected rows");
+        };
+        let (live, handle) = case_live(engine, entries).await;
+        let count = usize::try_from(counted(engine, "batch")).unwrap_or(usize::MAX).max(1);
+        let rows = case_rows(engine, case_progress(engine), entries);
+        let running = u64::try_from(live.len()).unwrap_or(u64::MAX);
+        let placed = place_live(rows, count, py_active(engine, running), &live, &handle);
+        // Python's `reading` (1161): this replica's turn-carrying rows in
+        // prefill, counted as the route counts them.
+        let prefill_readers = placed
+            .iter()
+            .filter(|(_, turn)| turn.as_ref().is_some_and(|turn| !decoding(turn)))
+            .count();
+        let now_unix_ns = nanos(given(input, "now"));
+        let n_ctx = counted(engine, "max_context");
+        let mut failures = Vec::new();
+        if placed.len() != expected.len() {
+            failures.push(format!(
+                "the answer holds {} rows, Python wrote {}",
+                placed.len(),
+                expected.len()
+            ));
+        }
+        for (index, (row, turn)) in placed.iter().enumerate() {
+            let Some(want) = expected.get(index) else { break };
+            let got = Value::Object(python_row(row, n_ctx, turn.as_ref(), now_unix_ns, prefill_readers));
+            if let Some(diff) = first_diff(want, &got) {
+                failures.push(format!("row {index}: {diff}"));
+            }
+            let want_keys: Vec<&String> = want.as_object().map_or_else(Vec::new, |want| want.keys().collect());
+            let got_keys: Vec<&String> = got.as_object().map_or_else(Vec::new, |got| got.keys().collect());
+            if want_keys != got_keys {
+                failures.push(format!("row {index}: the keys are not in Python's order: {got_keys:?}"));
+            }
+        }
+        if failures.is_empty() {
+            format!("{name}: PASS")
+        } else {
+            format!("{name}: FAIL {}", failures.join("; "))
+        }
+    }
+
+    /// TG1b-2 goldens: the running rows `GET /slots` answers are Python's own
+    /// for every case of the corpus. Each case's `input` is rebuilt as
+    /// Flowtilla's - the live turns and their figures, the engine's rows, the
+    /// active cut, the one clock read - and [`place_live`] + [`python_row`]
+    /// answer the rows, compared with `expected.rows` key by key in Python's
+    /// order (`basalt @ 0db0a4faa serve/service.py` 1095-1180).
+    #[tokio::test]
+    async fn the_running_rows_are_python_s_own_for_every_golden_case() {
+        let mut report = Vec::new();
+        for path in golden_files() {
+            report.push(golden_case(&path).await);
+        }
+        let failed = report.iter().filter(|line| line.contains("FAIL")).count();
+        println!("{}", report.join("\n"));
+        assert_eq!(
+            failed,
+            0,
+            "the golden corpus answers differently:\n{}",
+            report.join("\n")
         );
     }
 }
