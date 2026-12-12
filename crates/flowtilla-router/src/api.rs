@@ -263,8 +263,17 @@ impl Setup {
     /// seed of [`Model::requests_done`](crate::core::state::Model::requests_done),
     /// so the first history row after a restart is `r_{seed + 1:04}`. Call
     /// before [`Setup::spawn`]; a model never seeded starts at zero.
+    ///
+    /// A model still staged ([`Setup::stage_model`]) is seeded FIRST, on its
+    /// [`Core::staged`](crate::core::state::Core::staged) entry:
+    /// [`registry::on_registered`](crate::registry::on_registered) installs
+    /// that entry into the books at READY, so the seed rides the registration
+    /// instead of being dropped. A model the books already hold
+    /// ([`Core::models`](crate::core::state::Core::models)) is seeded there.
     pub fn seed_requests(&mut self, model: ModelId, done: u64) {
-        if let Some(entry) = self.core.models.get_mut(&model) {
+        if let Some(staged) = self.core.staged.get_mut(&model) {
+            staged.entry.requests_done = done;
+        } else if let Some(entry) = self.core.models.get_mut(&model) {
             entry.requests_done = done;
         }
     }
