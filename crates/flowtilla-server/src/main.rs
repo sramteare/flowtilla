@@ -45,7 +45,7 @@ use flowtilla_router::api::{
     Checked, ModelId, ModelValue, Registry, RegistryCtl, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle,
     Setup, StartupView, Views,
 };
-use flowtilla_server::basalt_kit::{qwen4_shape_model, KitSettings};
+use flowtilla_server::basalt_kit::{qwen4_render_of, qwen4_shape_model, KitSettings};
 use flowtilla_server::routes::{self, monitor::MonitorHub, ServerConfig};
 use flowtilla_server::startup;
 use flowtilla_server::telemetry;
@@ -1639,7 +1639,16 @@ fn basalt_backend(
     // inbox is the one `BasaltBackend::new` answered beside the backend, and
     // the sink maker is the kit for every request of this model.
     let (backend, inbox) = BasaltBackend::new(engine_bin, log_dir.to_path_buf(), spec.name.clone(), None, opts);
+    // The chat render, for a Qwen4 pack only. Python picks the dialect per model from the pack
+    // (basalt @ 0db0a4faa serve/server.py 495-498: `dialect_for(arch, template, chat_protocol)`);
+    // any other dialect, or a pack this cannot read, gets no render, so its message lists stay
+    // refused until that dialect is ported.
+    let render = qwen4_render_of(Path::new(&spec.entry.path), kit.tok);
     let served = ServedBasalt::new(backend, inbox, replica, shaper_sinks(Arc::new(kit)));
+    let served = match render {
+        Some(render) => served.with_render(Arc::new(render)),
+        None => served,
+    };
     Ok(Arc::new(served) as Arc<dyn ReplicaBackend>)
 }
 

@@ -150,6 +150,53 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         (events, Next::Continue { extra_ids: extra })
     }
 
+    /// Whether this pass's end MAY continue (C1a round 3b): a side-effect-free answer to what
+    /// `end_pass(drained, cancelled)` will do, for the sink that parks on a rendered prompt's
+    /// ids cell instead of ending a pass that could go on. A conservative superset: `true` may
+    /// still end (the close's no-room `Stop`/`Length` of S2172-2174/S2191-2192 and a stop hit in
+    /// the extras of S2254-2256 come after the guard), `false` ONLY when `end_pass` surely does
+    /// NOT continue.
+    ///
+    /// It mirrors the S2156-2157 guard of `end_pass_inner` -
+    /// `!(wrap || opens || ended || resumed || quoted) || cancelled` ends the reply - with the
+    /// two flags `drain_flags` would compute WITH a side effect (S2147/S2152 flip `wrap`,
+    /// S2149/S2155 set `resumed`) answered conservatively: whenever the drained pass ran to its
+    /// cap or saw the soft stop, the guard passes whatever the clean-point rule answers, so the
+    /// answer is `true` without reading the parser or the detokenizer.
+    #[must_use]
+    pub fn may_continue(&self, drained: bool, cancelled: bool) -> bool {
+        // S2156-2157: a cancelled reply ends whatever the flags say (S2274-2275 relabels the
+        // finish, not the branch).
+        if cancelled {
+            return false;
+        }
+        // S2094-2095: a broken pass was never drained, whatever the driver's flag says.
+        let drained = drained && !self.broke;
+        if self.reply.budget.wrap
+            || self.pass_break == PassBreak::Opens
+            || self.pass_break == PassBreak::EndedThinking
+            || self.reply.quote.quoted
+        {
+            return true;
+        }
+        // `drain_flags`'s two `resumed` paths (S2149/S2155) and the `wrap` they flip on a clean
+        // point (S2147/S2152): either way the guard passes.
+        (drained
+            && self.reply.budget.capped
+            && !self.reply.budget.wrap
+            && self.n - self.n_pass0 >= self.cap
+            && self.n < self.cfg.max_new)
+            || (drained && self.cfg.caps.soft_stops && self.reply.pass.soft_seen && self.n < self.cfg.max_new)
+    }
+
+    /// The starting `prompt_len` (C1a round 3b): Python's `len(prompt.ids())` - the length the
+    /// first extension's `base_len` reads (S2257), which S2260 lands on `reply_at`. Called once,
+    /// before the first `end_pass` that can extend, when the prompt's ids were not known at
+    /// start: a text prompt the engine counted, whose ids the session encoded in the background.
+    pub fn set_base_len(&mut self, base: i64) {
+        self.prompt_len = base;
+    }
+
     /// S2145-2155: what a drained pass leaves - `resumed` and, for the soft
     /// stop's close, Python's per-pass `asked` of S2153.
     fn drain_flags(&mut self, drained: bool, cancelled: bool) -> (bool, bool) {
