@@ -2,7 +2,7 @@
 //! HTTP (`docs/plan.md` §3).
 //!
 //! Task LC5 (run 4b) + `LC5b` step 2: the generic OpenAI-child adapter and the
-//! Basalt arm (`book_models` books both). The mock engine lands with LA7, so
+//! Basalt arm (`check_model` builds both). The mock engine lands with LA7, so
 //! `--mock-engine` still refuses at start-up (step `c`), and a run without
 //! `--config` refuses too - the Basalt arm's engine binary, tokenizer and
 //! options are read off the file's models and the command line. The Python's
@@ -42,7 +42,8 @@ use flowtilla_hw::hardware::{Hardware, MachineReader, Snapshot};
 use flowtilla_hw::nvml::Nvml;
 use flowtilla_hw::procfs::ProcFs;
 use flowtilla_router::api::{
-    ModelId, ModelValue, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle, Setup, Views,
+    Checked, ModelId, ModelValue, Registry, RegistryCtl, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle,
+    Setup, StartupView, Views,
 };
 use flowtilla_server::basalt_kit::{qwen4_shape_model, KitSettings};
 use flowtilla_server::routes::{self, ServerConfig};
@@ -176,16 +177,20 @@ fn main() -> ExitCode {
 /// 1 for a failed eager first load, 0 once the server ran and stopped
 /// (`serve/server.py:868-901 @ basalt 0db0a4faa`).
 ///
-/// The Python's `registry.fatal` (`serve/server.py:873-875 @ basalt
-/// 0db0a4faa`: the checks of the whole start failed, `rc = 2`) has no signal
-/// this binary could read, and none is invented for it: there the
-/// registration pass of the model checks is a thread that reports into the
-/// server's own `registry`, whose `fatal` the main loop reads; here the
-/// models are booked synchronously with `Setup` before its `spawn` and this
-/// build starts no registration pass at all. The router's registry seam
-/// reports INTO the actor only - `RouterHandle::registry` hands out a
-/// `RegistryCtl` that files `ready`/`failed`/`finish`/`abort` and reads
-/// nothing back - so no fatal start can be observed from `run`.
+/// The Python's `registry.fatal` (`serve/server.py:873-875 @ basalt 0db0a4faa`:
+/// the checks of the whole start failed, `rc = 2`) is wired here (rule 12c,
+/// prep 2 / HOOK R1). The start-up registry is built off the BOOKS after them
+/// ([`Setup::startup_for`], the slots carrying the booked ids) and rides with
+/// the actor's spawn ([`Setup::spawn_with_registry`]); every check has run
+/// BEFORE the listener is bound (`rust_differs` in [`checked_books`]), and
+/// the registration pass then reports each model into it -
+/// `ready` for the one whose checks passed, the refuse line and `failed` for
+/// the one that did not, so one bad model leaves the others serving instead of
+/// refusing the whole start. `run` reads the fatal off the state the actor
+/// publishes ([`RouterHandle::startup`], through [`fatal_watch`]) and the stop
+/// machine's `Fatal` step decides the rc 2; the router's registry seam reports
+/// INTO the actor only, so the published [`StartupView`] is the one door back
+/// out and it is watched here.
 async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // e. the machine: NVML for the cards, `/proc` for the RAM (docs/plan.md
     // §12a); without NVML there are no cards to assume, `/proc` alone.
@@ -226,23 +231,26 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // option under the same name); the rest keep the `Config` defaults this
     // far.
     let mut setup = Setup::new(startup::router_config(first));
-    let ledger = startup::ledger_path(|key| std::env::var(key).ok());
-    if let Some(path) = &ledger {
-        for line in startup::read_ledger(&mut setup, path) {
-            tracing::warn!("{line}");
+    let (ledger, log_dir) = ledger_setup(&mut setup);
+    let (booked, backends, failures) = match checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir) {
+        Ok(checked) => checked,
+        Err(line) => {
+            tracing::error!("{line}");
+            return REFUSED;
         }
-    }
-    // The child logs live beside the ledger (`logs` under the ledger's
-    // directory), or under the working directory without one.
-    let log_dir = ledger
-        .as_deref()
-        .and_then(Path::parent)
-        .map_or_else(|| PathBuf::from("logs"), |dir| dir.join("logs"));
-    let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
-    if let Err(line) = book_models(&mut setup, &mut cfg, &mut backends, &loaded, &settings, &log_dir) {
-        tracing::error!("{line}");
+    };
+    // The start-up registry (rule 12c, prep 2 / HOOK R2): AFTER the books, one
+    // slot per booked model in the config's order, the slots carrying the BOOKED
+    // ids (`Setup::startup_for`). A fresh `setup.startup` here would reserve a
+    // second ModelId per name - the books' and the slots' - and the
+    // registration's `ready` would install under an id no backend is keyed by.
+    // [`startup_registry`] pairs the books with the slot entries under a
+    // CHECKED pairing (H8, lane E): the reports carry the SLOT's names, and a
+    // length mismatch is the whole start's give-up (the line, then the abort
+    // with rc 2) - never a silent drop.
+    let Some((registry, slots)) = startup_registry(&mut setup, &booked, &settings) else {
         return REFUSED;
-    }
+    };
     let (first_model, first_name): (Option<ModelId>, Option<String>) = cfg
         .models
         .first()
@@ -250,26 +258,25 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     cfg.card_count = card_count;
     cfg.created = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
     let (host, port) = (first.host().to_owned(), first.port());
-    // h. bind first: a taken port fails before anything starts
-    // (`serve/server.py:660-663 @ basalt 0db0a4faa`).
-    let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
-        Ok(listener) => listener,
-        Err(_err) => {
-            tracing::error!("port {port} is in use (--port {port})");
-            return REFUSED;
-        }
+    // h. bind first: a taken port fails before anything starts.
+    let Some(listener) = bind_listener(host.as_str(), port).await else {
+        return REFUSED;
     };
     // The cards the sampler watches: every configured model's `--gpu` cards, a
     // plain model's being `gpus_in_play` of its `--gpu` (`serve/server.py:514 @
-    // basalt 0db0a4faa`, "the cards /metrics reads"), unioned first seen first
-    // (`serve/router.py:1382 @ basalt 0db0a4faa`). From the model SETTINGS, not
-    // the books: this build books a plain replica on its FIRST `--gpu` card only,
-    // so the books cannot give `--gpu 1,0`'s card 0. Read before `spawn` takes
-    // the books; nothing shows them until TM10b-2 wires `/metrics`.
+    // basalt 0db0a4faa`), unioned first seen first (`serve/router.py:1382 @
+    // basalt 0db0a4faa`). Read from the model SETTINGS, not the books.
     let watched = startup::watched_cards(&settings);
     // i. the actor, and one machine reading pushed before the first request
-    // (the second `Arc` of the same reader stands behind `hardware`).
-    let handle = setup.spawn(backends, Some(Arc::clone(&hardware)), startup::production_hooks(ledger));
+    // (the second `Arc` of the same reader stands behind `hardware`). The
+    // start-up registry rides with it (rule 12c): the routes read the state the
+    // actor publishes from it, and the registration pass below reports into it.
+    let handle = setup.spawn_with_registry(
+        registry,
+        backends,
+        Some(Arc::clone(&hardware)),
+        startup::production_hooks(ledger),
+    );
     if let Err(err) = handle.hw(first_snapshot(&hardware, Instant::now())) {
         tracing::warn!("the first machine reading did not reach the actor ({err})");
     }
@@ -287,31 +294,19 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
             return REFUSED;
         }
     };
-    // m. the telemetry hub and the hardware sampler (TM10b-1): Python starts one
-    // sampler at server start (`serve/server.py:816 @ basalt 0db0a4faa` ->
-    // `serve/router.py:1377-1385`), every 1.0 s (`serve/util/telemetry.py:371 @
-    // basalt 0db0a4faa`). After every start-up refusal above, so no `return
-    // REFUSED` leaves a thread running, and every card reported is sampled.
-    // TM10b-2 wires `telemetry` into `app()`; this item only boots it.
-    let telemetry = telemetry::TelemetryBoot::start(
-        TELEMETRY_CAP,
-        Arc::clone(&hardware),
-        watched,
-        PathBuf::from("/"),
-        telemetry::SAMPLE_PERIOD,
-        telemetry::SAMPLE_DEADLINE,
-    );
+    // m. the telemetry hub and the hardware sampler (TM10b-1), after every
+    // start-up refusal above, so no `return REFUSED` leaves a thread running.
+    let telemetry = telemetry_boot(&hardware, watched);
     let api_key = cfg.api_key.clone();
     let app = routes::app(handle.clone(), cfg);
-    tracing::info!("ready http://{host}:{port}/v1");
-    // `serve/server.py:693-701 @ basalt 0db0a4faa`: beyond loopback the Python
-    // lists its LAN addresses and warns about an open server with no key. The
-    // address lines stand skipped: `security::lan_addresses` lives behind the
-    // crate's private `mod security` (`lib.rs`), and the binary has no public
-    // door to it.
-    if flowtilla_config::cli::exposed_without_key(&host, &api_key) {
-        tracing::warn!("no api key, open to the network (--api-key KEY)");
-    }
+    ready_line(&host, port, &api_key);
+    // j. the registration pass (rule 12c, prep 2 / HOOK R1): the Python's
+    // `register` thread (`serve/server.py:729-819 @ basalt 0db0a4faa`), AFTER
+    // the listener is bound and AFTER the `[ready]` line (H8: the Python
+    // prints `[ready]` at `:691-692` and only THEN starts the thread at
+    // `:853`). The reports carry the SLOTS' names (H8); the handle stands for
+    // the eager first load's wait below (step k).
+    let registration = registration_pass(&handle, &slots, &failures);
     // The gate of the HTTP drain: the first signal starts the router stop
     // and this gate opens only once that stop has ENDED - the Python's
     // closers run in order, `router.stop()` returns before `httpd.shutdown()`
@@ -324,21 +319,32 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // Python's `first.boot_error` (`serve/server.py:876-879 @ basalt
     // 0db0a4faa`): a failure reaches `run` on this oneshot and the server
     // stops with exit code 1; a success drops the sender.
-    let (eager_tx, eager_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
-    if !first.lazy() {
-        if let (Some(model), Some(name)) = (first_model, first_name.as_deref()) {
-            spawn_eager_load(&handle, model, name, eager_tx);
-        }
-    }
+    //
+    // The load stands on SLOT 0 alone: the Python reads `registry.slots[0].svc`
+    // (`serve/server.py:820, 824 @ basalt 0db0a4faa`), which is `None` when
+    // slot 0 was refused - its Service was never made - so no load starts at
+    // all and the other models keep serving. The gate ([`eager_load_gate`])
+    // starts the load only when the registration FINISHED and slot 0 passed -
+    // never after a give-up or a crash in `register`, never a later model's.
+    let eager_rx = eager_load_gate(first.lazy(), registration, &failures, first_model, first_name, &handle).await;
     // The outcome as a serve-loop arm, sleeping on for a success or `--lazy`.
     let eager_failed = eager_failure(eager_rx);
+    // The registration's fatal as a serve-loop arm too (rule 12c, prep 2): the
+    // Python's main loop reads `registry.fatal` once a second and `rc = 2` when
+    // it stands (`serve/server.py:869-875 @ basalt 0db0a4faa`).
+    let fatal_watched = fatal_watch(handle.startup());
     // l. the stop: the one signal pair and the served future go to
     // `stop_after_first` whole - the listeners live as long as the stop. The
-    // failed eager load joins the wait like the Python's main loop
-    // (`serve/server.py:870-879 @ basalt 0db0a4faa`); its two-second wait and
-    // the rc it decides are the stop machine's `BootWait` phase, where a
-    // signal still cuts the wait short (see `stop_step`).
-    let first = first_of(sigint.recv(), sigterm.recv(), eager_failed, served.as_mut()).await;
+    // failed eager load and the registration's fatal join the wait like the
+    // Python's main loop (`serve/server.py:870-879 @ basalt 0db0a4faa`).
+    let first = first_of(
+        sigint.recv(),
+        sigterm.recv(),
+        eager_failed,
+        fatal_watched,
+        served.as_mut(),
+    )
+    .await;
     // The router stop as a FACTORY of futures: `RouterHandle::stop` answers
     // with the final `Core`, of which the stop keeps no use here - only its
     // error speaks, and a stop the router refused is re-filed from a fresh
@@ -362,20 +368,36 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
 ///   basalt 0db0a4faa`): a Ctrl+C or TERM during that sleep raises before
 ///   the check, with `rc` still 0, so a signal racing a pending eager
 ///   failure is a normal stop;
+/// - then the registration's fatal, ahead of the failed eager load: the
+///   Python reads `registry.fatal` BEFORE `first.boot_error`
+///   (`serve/server.py:873` before `:876`), so a give-up in the same poll
+///   as a failed load decides the rc 2, not the rc 1;
 /// - then the failed eager load, ahead of the HTTP server's end: a failed
 ///   load already in must not be lost to an HTTP end in the same poll, or
 ///   its rc 1 would be masked to 0 (the boot failure is watched only here).
-async fn first_of<I, T, E, S>(int: I, term: T, eager_failed: E, served: S) -> First
+async fn first_of<I, T, E, F, S>(int: I, term: T, eager_failed: E, fatal: F, served: S) -> First
 where
     I: Future,
     T: Future,
     E: Future<Output = String>,
+    F: Future<Output = String>,
     S: Future<Output = Result<(), std::io::Error>>,
 {
     tokio::select! {
         biased;
         _ = int => First::Interrupt,
         _ = term => First::Terminate,
+        why = fatal => {
+            // `serve/server.py:873-875 @ basalt 0db0a4faa`: the checks of the
+            // whole start failed. The reason was already said on the give-up
+            // line by the registration pass itself (`give_up`, `:843-846`);
+            // this arm only carries it to the stop machine, which decides the
+            // rc 2 and files the ordinary stop in the same pass. Ahead of the
+            // eager arm below: the Python reads `registry.fatal` BEFORE
+            // `first.boot_error` (`:873` before `:876`).
+            tracing::error!("the start-up registration gave up ({why}); stopping with exit code {REFUSED}");
+            First::Fatal
+        }
         why = eager_failed => {
             // `serve/server.py:876-879 @ basalt 0db0a4faa`: the two seconds
             // let the requests already waiting on the load receive the error
@@ -385,6 +407,221 @@ where
         }
         ended = served => First::Ended(ended),
     }
+}
+
+/// h. bind first: a taken port fails before anything starts
+/// (`serve/server.py:660-663 @ basalt 0db0a4faa`). `None` stands for the port
+/// being in use, which is said here; [`run`] refuses the start on it.
+async fn bind_listener(host: &str, port: u16) -> Option<tokio::net::TcpListener> {
+    if let Ok(listener) = tokio::net::TcpListener::bind((host, port)).await {
+        return Some(listener);
+    }
+    tracing::error!("port {port} is in use (--port {port})");
+    None
+}
+
+/// The ledger the router reads its measured needs from, and the dir the
+/// children log under: the logs live beside the ledger (`logs` under the
+/// ledger's directory), or under the working directory without one. Every line
+/// the ledger read has to say is logged here, before anything else starts.
+fn ledger_setup(setup: &mut Setup) -> (Option<PathBuf>, PathBuf) {
+    let ledger = startup::ledger_path(|key| std::env::var(key).ok());
+    if let Some(path) = &ledger {
+        for line in startup::read_ledger(setup, path) {
+            tracing::warn!("{line}");
+        }
+    }
+    let log_dir = ledger
+        .as_deref()
+        .and_then(Path::parent)
+        .map_or_else(|| PathBuf::from("logs"), |dir| dir.join("logs"));
+    (ledger, log_dir)
+}
+
+/// j. serve (`serve/server.py:690-692 @ basalt 0db0a4faa`; the `[ready]`
+/// console line is a `tracing` event instead: docs/design.md line 87), and the
+/// open-server warning beyond loopback (`:693-701`), whose LAN address lines
+/// stand skipped: `security::lan_addresses` lives behind the crate's private
+/// `mod security` (`lib.rs`), and the binary has no public door to it.
+fn ready_line(host: &str, port: u16, api_key: &str) {
+    tracing::info!("ready http://{host}:{port}/v1");
+    if flowtilla_config::cli::exposed_without_key(host, api_key) {
+        tracing::warn!("no api key, open to the network (--api-key KEY)");
+    }
+}
+
+/// m. the telemetry hub and the hardware sampler (TM10b-1): Python starts one
+/// sampler at server start (`serve/server.py:816 @ basalt 0db0a4faa` ->
+/// `serve/router.py:1377-1385`), every 1.0 s (`serve/util/telemetry.py:371 @
+/// basalt 0db0a4faa`). [`run`] starts it after every start-up refusal, so no
+/// `return REFUSED` leaves a thread running, and every card reported is
+/// sampled. TM10b-2 wires `telemetry` into `app()`; this item only boots it.
+fn telemetry_boot(hardware: &Arc<dyn Hardware>, watched: Vec<u32>) -> telemetry::TelemetryBoot {
+    telemetry::TelemetryBoot::start(
+        TELEMETRY_CAP,
+        Arc::clone(hardware),
+        watched,
+        PathBuf::from("/"),
+        telemetry::SAMPLE_PERIOD,
+        telemetry::SAMPLE_DEADLINE,
+    )
+}
+
+/// The published start-up registry's fatal as a serve-loop arm: it completes
+/// with the reason the moment the actor publishes a state whose `fatal` stands,
+/// and sleeps on for ever otherwise - a start that registers every model never
+/// completes it, exactly as `--lazy` never completes the eager arm, and a
+/// router started without the registry ([`Router::spawn`]) has nothing to watch.
+async fn fatal_watch(startup: Option<tokio::sync::watch::Receiver<StartupView>>) -> String {
+    let Some(mut startup) = startup else {
+        return std::future::pending().await;
+    };
+    loop {
+        if let Some(why) = startup.borrow_and_update().fatal() {
+            return why.to_owned();
+        }
+        if startup.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
+/// The registration pass's report into the router's registry (rule 12c, prep 2
+/// / HOOK R1): the outcome half of Python's `register` thread
+/// (`serve/server.py:729-819 @ basalt 0db0a4faa`), on a task of its own so the
+/// listener is already up while it reports - the Python binds and listens at
+/// `:688` and only THEN runs the checks, in a thread.
+///
+/// Per model in the config's order: `ready` for the one whose checks passed and
+/// the refuse line plus `failed` for the one that did not
+/// (`serve/server.py:838-841`). `slots` carries one `(index, name)` pair per
+/// booked model - the name the SLOT carries, the `startup::slot_entries` entry
+/// of the merged settings (H8), never the booked entry's own name. When none
+/// passed, `give_up` on the whole start (`:802`: `NO_MODEL_PASSED`); otherwise
+/// `finish`. A panic inside the pass is
+/// the Python's own `:848-851`: `give_up("the model checks crashed")`, which is
+/// also a fatal start - the server ends with the rc 2 of `:873-875` either way.
+///
+/// The handle answers once every report is FILED - the sends stand on the
+/// actor's unbounded channel, which never blocks and never answers busy - and
+/// the task's answer says whether the registration FINISHED: `true` only once
+/// [`report_slots`] reached `finish` (some model passed), `false` on the
+/// give-up, and `false` on a crash too, which is a give-up of its own. That
+/// answer is what the eager first load waits for, the Python's order
+/// (`serve/server.py:819-833 @ basalt 0db0a4faa`): every slot filed, then
+/// `registry.finish()`, then `first.start_load()`.
+fn registration_pass(
+    handle: &RouterHandle,
+    slots: &[(usize, String)],
+    failures: &[Option<String>],
+) -> tokio::task::JoinHandle<bool> {
+    let ctl = handle.registry();
+    let slots = slots.to_vec();
+    let failures = failures.to_vec();
+    tokio::spawn(async move {
+        // `serve/server.py:848-851 @ basalt 0db0a4faa`: a crash in `register`
+        // is a give-up, not a lost report - the server ends with the reason
+        // named instead of hanging on a start that never finishes.
+        match guarded_report(|| report_slots(&ctl, &slots, &failures)) {
+            None => {
+                tracing::error!("{}", startup::give_up_line(startup::CHECKS_CRASHED));
+                let _ = ctl.abort(startup::CHECKS_CRASHED);
+                false
+            }
+            Some(finished) => finished,
+        }
+    })
+}
+
+/// The report with the panic guard wound around it: `None` when the report
+/// PANICKED - the Python's own `:848-851` give-up, never a lost report - and
+/// `Some` of its answer otherwise. Split out of [`registration_pass`] so the
+/// guard itself has a small body a test can hand a panicking closure.
+fn guarded_report(report: impl FnOnce() -> bool) -> Option<bool> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(report)).ok()
+}
+
+/// The eager gate: the load starts only when the registration FINISHED and
+/// SLOT 0 passed. `finished` false covers the give-up (`NO_MODEL_PASSED`) and
+/// the crash - the Python never reaches `finish()` nor the eager load after
+/// either (`serve/server.py:848-851 @ basalt 0db0a4faa`) - and a slot 0 that
+/// was refused never starts a load either, never a later model's.
+fn eager_may_start(finished: bool, failures: &[Option<String>]) -> bool {
+    finished && matches!(failures.first(), Some(None))
+}
+
+/// Step k's gate, split out of `run`'s body: the eager first load starts only
+/// when the registration FINISHED ([`registration_pass`]'s answer) and SLOT 0
+/// passed ([`eager_may_start`]) - never after a give-up or a crash in
+/// `register`, where the Python never reaches `finish()` nor the eager load
+/// either (`serve/server.py:848-851 @ basalt 0db0a4faa`), and never a later
+/// model's. Under `--lazy` nothing changes: the registration's task stands on
+/// its own, unwaited, and the returned receiver stays asleep.
+///
+/// Python's order (`serve/server.py:819-833 @ basalt 0db0a4faa`): every slot
+/// filed and the registration finished BEFORE the eager first load starts -
+/// the handle answers once the reports stand on the actor's channel, which is
+/// the Python's `registry.finish()` having returned in the `register` thread.
+/// A `JoinError` - the task itself gone - counts as not finished.
+async fn eager_load_gate(
+    lazy: bool,
+    registration: tokio::task::JoinHandle<bool>,
+    failures: &[Option<String>],
+    first_model: Option<ModelId>,
+    first_name: Option<String>,
+    handle: &RouterHandle,
+) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    let (eager_tx, eager_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    if lazy {
+        return eager_rx;
+    }
+    let finished = registration.await.unwrap_or_default();
+    if eager_may_start(finished, failures) {
+        if let (Some(model), Some(name)) = (first_model, first_name.as_deref()) {
+            spawn_eager_load(handle, model, name, eager_tx);
+        }
+    }
+    eager_rx
+}
+
+/// One slot's report, in the config's order: `ready` or the refuse line plus
+/// `failed`, and then `finish` or the give-up abort. The answer is `true` when
+/// a model passed and `finish` ran, `false` on the give-up. Split out of
+/// [`registration_pass`] so the panic guard has one small body to wind around.
+fn report_slots(ctl: &RegistryCtl, slots: &[(usize, String)], failures: &[Option<String>]) -> bool {
+    let mut any = false;
+    for ((index, name), failure) in slots.iter().zip(failures) {
+        match failure {
+            None => {
+                if let Err(err) = ctl.ready(*index, Checked::served(name.clone())) {
+                    tracing::warn!("the registration of model '{name}' did not reach the actor ({err})");
+                }
+                any = true;
+            }
+            Some(why) => {
+                // `refuse` names the SLOT and carries the reason
+                // (`serve/server.py:838-841 @ basalt 0db0a4faa`), then the
+                // model is refused alone and the pass goes on.
+                tracing::error!("{}", startup::refuse_line(name, why));
+                if let Err(err) = ctl.failed(*index, why.clone()) {
+                    tracing::warn!("the refusal of model '{name}' did not reach the actor ({err})");
+                }
+            }
+        }
+    }
+    if any {
+        if let Err(err) = ctl.finish() {
+            tracing::warn!("the end of the registration did not reach the actor ({err})");
+        }
+        return true;
+    }
+    // `give_up` (`serve/server.py:843-846 @ basalt 0db0a4faa`): the reason on
+    // its own line, then the abort that makes the start fatal.
+    tracing::error!("{}", startup::give_up_line(startup::NO_MODEL_PASSED));
+    if let Err(err) = ctl.abort(startup::NO_MODEL_PASSED) {
+        tracing::warn!("the give-up did not reach the actor ({err})");
+    }
+    false
 }
 
 /// The eager load's oneshot as a serve-loop arm: only a failed load ever
@@ -408,6 +645,12 @@ enum First {
     /// (`serve/server.py:876-879 @ basalt 0db0a4faa`). `run` logged the
     /// reason; the two-second wait is the machine's `BootWait` phase.
     BootFailed,
+    /// The start-up registration gave up on the whole start - the Python's
+    /// `registry.fatal` (`serve/server.py:873-875 @ basalt 0db0a4faa`: the
+    /// checks of the whole start failed, `rc = 2`). No wait stands before the
+    /// stop: the Python sets its `rc` and falls into the ordinary stop in the
+    /// same loop pass.
+    Fatal,
 }
 
 /// The served future with its drain gate: axum's graceful shutdown waits on
@@ -469,6 +712,8 @@ enum StopEvent {
     ServedFailed,
     BootFailed,
     BootWaitOver,
+    /// The registration gave up on the whole start (`Registry.fatal`).
+    Fatal,
     StopOk,
     StopBusy,
     StopClosed,
@@ -605,6 +850,7 @@ fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
         StopEvent::ServedEnded
         | StopEvent::ServedFailed
         | StopEvent::BootFailed
+        | StopEvent::Fatal
         | StopEvent::BootWaitOver
         | StopEvent::StopOk
         | StopEvent::StopBusy
@@ -650,6 +896,17 @@ fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
         (Phase::Running, StopEvent::BootFailed) => {
             next.phase = Phase::BootWait;
             act.set(Act::BOOT_WAIT);
+        }
+        (Phase::Running | Phase::BootWait, StopEvent::Fatal) => {
+            // `serve/server.py:873-875 @ basalt 0db0a4faa`: the checks of the
+            // whole start failed, `rc = 2`, and the loop falls into the
+            // ordinary stop in the same pass - no `BootWait` of its own, the
+            // two seconds being the failed eager load's alone (876-878). The
+            // rc is set BEFORE the stop (881-883), so the stopping line stays
+            // unsaid exactly as it does after `rc = 1`.
+            next.rc = REFUSED;
+            next.phase = Phase::Stopping;
+            act.set(Act::START_STOP);
         }
         (Phase::BootWait, StopEvent::BootWaitOver) => {
             // 878-879: `rc = 1`, then its own KeyboardInterrupt; 882 keeps
@@ -822,6 +1079,7 @@ fn first_event(first: First) -> StopEvent {
         First::Terminate => StopEvent::Term,
         First::Ended(ended) => served_event(ended),
         First::BootFailed => StopEvent::BootFailed,
+        First::Fatal => StopEvent::Fatal,
     }
 }
 
@@ -968,7 +1226,7 @@ fn first_card(settings: Option<&ModelSettings>) -> u32 {
 /// `multi = len(settings) > 1`): more than one configured model. Its other
 /// share (`:773` `multi or len(configs) > 1`) is one model's own placements,
 /// and this build refuses an entry that carries any (the refusal in
-/// [`book_models`]), so the count stands at one here.
+/// [`book_settings`]), so the count stands at one here.
 /// `PL1b`: the placements share joins `multi` here once PL1 books them - the
 /// EXPANDED placement count (an `any`/`all` shape expands to several), not
 /// `placements.len()`.
@@ -976,25 +1234,27 @@ fn config_multi(settings: &[ModelSettings]) -> bool {
     settings.len() > 1
 }
 
-/// Step g: the router's books for every configured model, in the file's order:
-/// the cold model on its first `--gpu` card, its full launch spec, its
-/// backend logging under `log_dir` - the Basalt engine ([`basalt_backend`],
-/// task `LC5b` step 2) or the OpenAI-child backend - and the `/v1/models` row.
+/// Step g, first half: the router's books that read SETTINGS alone, in the
+/// file's order - the cold model on its first `--gpu` card, its full launch
+/// spec, and the `/v1/models` row. The books are STAGED
+/// ([`Setup::stage_model`]): the model stands in `core.staged`, outside the
+/// core's books, until the registry's `ready` installs it at READY
+/// (`serve/router.py` 699-713 @ basalt 0db0a4faa). Nothing here can fail per
+/// model: the one
+/// refusal is an entry that carries `"placements"`, which this build does not
+/// book yet (plan row PL1), and a refusal of the config as a whole is the
+/// Python's own whole-start `give_up`.
 ///
-/// # Errors
-///
-/// The refusal line.
-fn book_models(
+/// Python: the `check_placements` + `build_model` half of
+/// `serve/server.py:765-776 @ basalt 0db0a4faa` that reads the settings and
+/// nothing of the engine.
+fn book_settings(
     setup: &mut Setup,
     cfg: &mut ServerConfig,
-    backends: &mut BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
     loaded: &LoadedConfig,
     settings: &[ModelSettings],
-    log_dir: &Path,
-) -> Result<(), String> {
-    // `multi`, the Python's own: [`config_multi`] computes it off the whole
-    // config (the `:607`/`:773` shares and the PL1b note are there).
-    let multi = config_multi(settings);
+) -> Result<Vec<Booked>, String> {
+    let mut booked = Vec::with_capacity(loaded.models.len());
     for (index, spec) in loaded.models.iter().enumerate() {
         // An entry's "placements" are one argument set each (`ModelSettings::
         // variants`); the Python books one Service per placement
@@ -1010,29 +1270,161 @@ fn book_models(
             ));
         }
         let card = first_card(settings.get(index));
-        let (model, replica) = setup.model(&spec.name, card, Vec::new());
+        let (model, replica) = setup.stage_model(&spec.name, card, Vec::new());
         setup.launch_spec(model, LaunchSpec::from_model_spec(spec));
-        let backend = match spec.backend {
-            BackendKind::Basalt => basalt_backend(spec, settings.get(index), log_dir, replica.0, multi)?,
-            BackendKind::OpenAiChild => {
-                // `load_config_file_with_profiles` refuses an `openai_child`
-                // entry without a profile, so this is the one case the loader
-                // never leaves.
-                let Some(profile) = spec.profile.clone() else {
-                    return Err(format!(
-                        "--config: model {}: an \"openai_child\" entry carries no profile",
-                        spec.name
-                    ));
-                };
-                let backend = OpenAiChildBackend::new(profile, log_dir.to_path_buf(), spec.name.clone())
-                    .with_bounds(LifeBounds::production());
-                Arc::new(backend) as Arc<dyn ReplicaBackend>
-            }
-        };
-        backends.insert(replica, backend);
         cfg.models.push((model, spec.name.clone()));
+        booked.push(Booked { index, model, replica });
     }
-    Ok(())
+    Ok(booked)
+}
+
+/// The start-up registry and its slot reports, H8 (lane E): one
+/// `(index, name)` pair per booked model, in the config's order, the name the
+/// SLOT carries - the `startup::slot_entries` entry of the MERGED settings,
+/// which the config file's own reading can differ from (a whitespace alias
+/// counts as empty there and stands as written here). The pairing is CHECKED:
+/// the two lists are the same config's readings, and an unchecked `zip` would
+/// silently drop slots, so a length mismatch is the whole start's give-up -
+/// the give-up line, then `None`, which the caller turns into the rc 2
+/// abort, the same whole-start give-up the books' refusal takes.
+fn startup_registry(
+    setup: &mut Setup,
+    booked: &[Booked],
+    settings: &[ModelSettings],
+) -> Option<(Registry, Vec<(usize, String)>)> {
+    let entries = startup::slot_entries(settings);
+    if booked.len() != entries.len() {
+        let why = format!(
+            "the booked models ({}) and the start-up slots ({}) differ in count",
+            booked.len(),
+            entries.len()
+        );
+        tracing::error!("{}", startup::give_up_line(&why));
+        return None;
+    }
+    let slots: Vec<(usize, String)> = booked
+        .iter()
+        .zip(entries.iter())
+        .map(|(entry, slot)| (entry.index, slot.name.clone()))
+        .collect();
+    let registry = setup.startup_for(booked.iter().zip(entries).map(|(entry, slot)| (entry.model, slot)));
+    Some((registry, slots))
+}
+
+/// One configured model as [`book_settings`] left it: its place in the config's
+/// order and the ids the router's books hold it under. The registration pass
+/// reports by [`Booked::index`] - the slot's position, which is the config's
+/// order (`serve/server.py:681-684 @ basalt 0db0a4faa`) - and names the model
+/// with the SLOT's own name (H8: the `startup::slot_entries` entry for that
+/// index, never the config file's reading of it); the start-up registry's
+/// slots carry [`Booked::model`].
+struct Booked {
+    /// The model's place in the config's order, which is its slot's index.
+    index: usize,
+    /// The staged model's own id, which the start-up registry's slot carries.
+    model: ModelId,
+    /// The id of its one resident replica, which the backend is keyed by.
+    replica: ReplicaId,
+}
+
+/// Step g, second half: ONE model's check - the build of its backend, and the
+/// errors that build can carry. The Python's own per-model step inside
+/// `register`'s loop (`serve/server.py:765-790 @ basalt 0db0a4faa`): a
+/// `ModelError` there is one `refuse(i, str(e))` and the loop goes on, so this
+/// answers `Err` with the reason and the CALLER decides alone whether the start
+/// survives it.
+///
+/// # Errors
+///
+/// The reason this model's checks failed, in the Python's own words.
+fn check_model(
+    spec: &ModelSpec,
+    model: Option<&ModelSettings>,
+    log_dir: &Path,
+    replica: ReplicaId,
+    multi: bool,
+) -> Result<Arc<dyn ReplicaBackend>, String> {
+    let backend = match spec.backend {
+        BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi)?,
+        BackendKind::OpenAiChild => {
+            // `load_config_file_with_profiles` refuses an `openai_child`
+            // entry without a profile, so this is the one case the loader
+            // never leaves.
+            let Some(profile) = spec.profile.clone() else {
+                return Err(format!(
+                    "--config: model {}: an \"openai_child\" entry carries no profile",
+                    spec.name
+                ));
+            };
+            let backend = OpenAiChildBackend::new(profile, log_dir.to_path_buf(), spec.name.clone())
+                .with_bounds(LifeBounds::production());
+            Arc::new(backend) as Arc<dyn ReplicaBackend>
+        }
+    };
+    Ok(backend)
+}
+
+/// What [`checked_books`] answers with: every booked model in the config's
+/// order, the backends of the ones whose checks passed keyed by their replica,
+/// and one `Option` per booked model - the reason its check failed, or `None`
+/// when it passed - for [`registration_pass`] to report.
+type CheckedBooks = (
+    Vec<Booked>,
+    BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
+    Vec<Option<String>>,
+);
+
+/// Step g in full: the settings-only books, then every model's own check - the
+/// Python's `build_model` half of `register`'s loop (`serve/server.py:765-790 @
+/// basalt 0db0a4faa`), split the way this build splits it. The books read
+/// SETTINGS alone and refuse the config as a whole; the check builds one
+/// model's backend and its failure is that model's ALONE - the registration
+/// pass reports it on the slot and the others serve, where this build used to
+/// refuse the whole start before the listener was bound. A refused model's
+/// replica simply has no engine, and its slot never leaves `starting` for
+/// `ready`, so no request is ever granted on it.
+///
+/// The backends of the models that passed go to the actor with the spawn; the
+/// `failures` carry one `Option` per booked model, in the config's order, for
+/// [`registration_pass`] to report.
+///
+/// `rust_differs`: the per-model checks run BEFORE the bind because
+/// `Setup::spawn_with_registry` takes the backends at the spawn, where Python
+/// binds first and checks in a thread (`serve/server.py:688, 729-819 @ basalt
+/// 0db0a4faa`). The only observable difference is that the listener is not up
+/// during those checks; no engine starts in them.
+///
+/// # Errors
+///
+/// The refusal line of a config the books refuse, which ends the start.
+fn checked_books(
+    setup: &mut Setup,
+    cfg: &mut ServerConfig,
+    loaded: &LoadedConfig,
+    settings: &[ModelSettings],
+    log_dir: &Path,
+) -> Result<CheckedBooks, String> {
+    let booked = book_settings(setup, cfg, loaded, settings)?;
+    let multi = config_multi(settings);
+    let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+    let mut failures: Vec<Option<String>> = Vec::with_capacity(booked.len());
+    for entry in &booked {
+        let outcome = check_model(
+            &loaded.models[entry.index],
+            settings.get(entry.index),
+            log_dir,
+            entry.replica,
+            multi,
+        );
+        match outcome {
+            Ok(backend) => {
+                backends.insert(entry.replica, backend);
+                failures.push(None);
+            }
+            Err(why) => failures.push(Some(why)),
+        }
+    }
+    Ok((booked, backends, failures))
 }
 
 /// The thinking-loop guard's default: `--thinking-loop-tokens` defaults to
@@ -1051,7 +1443,7 @@ const HEX_DIGITS: [char; 16] = [
 /// options, and the [`ServedBasalt`] that attaches every started process to
 /// the model's replica through the kit's sinks. `multi` is the Python's own
 /// (`serve/server.py:607`, `:773`); only the `:607` share is computed today
-/// (see [`config_multi`]), read off the whole config by `book_models`: it
+/// (see [`config_multi`]), read off the whole config by `run`: it
 /// decides whether lazy loading drops this model's sidecar vision
 /// ([`basalt_vision`], task `LC5c`).
 ///
@@ -1471,16 +1863,15 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        basalt_cache_dir, basalt_vision, book_models, cache_root, config_multi, drain_deadline, eager_outcome,
-        first_card, first_event, first_of, grammar_on, kill_engine_children, lazy_vision, stop_after_first, stop_step,
-        vision_of, Act, Duration, EagerRow, First, Future, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC,
-        BOOT_ERROR_WAIT, DRAIN_GRACE,
+        basalt_cache_dir, basalt_vision, book_settings, cache_root, check_model, config_multi, drain_deadline,
+        eager_may_start, eager_outcome, first_card, first_event, first_of, grammar_on, guarded_report,
+        kill_engine_children, lazy_vision, startup_registry, stop_after_first, stop_step, vision_of, Act, Duration,
+        EagerRow, First, Future, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
-    use flowtilla_router::api::{Config, ModelValue, ReplicaBackend, ReplicaId, RouterError, Setup};
+    use flowtilla_router::api::{Config, ModelValue, RouterError, Setup};
     use flowtilla_server::routes::ServerConfig;
-    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -1664,12 +2055,12 @@ mod tests {
     }
 
     /// The OTHER share of `multi`, through [`config_multi`] - the function
-    /// `book_models` uses: two lazy models in one config each keep their
+    /// `run` uses: two lazy models in one config each keep their
     /// sidecar.
     ///
     /// `basalt_backend` itself is not called here: it builds the kit and
     /// creates the model's cache dir. So this calls the two functions
-    /// `basalt_backend` and `book_models` use - [`config_multi`] and
+    /// `basalt_backend` and `run` use - [`config_multi`] and
     /// [`basalt_vision`] - over the same words: the config file, the merge,
     /// and the models' own `--lazy` and `--vision`.
     #[test]
@@ -1701,7 +2092,7 @@ mod tests {
     ///
     /// `basalt_backend` itself is not called here: it builds the kit and
     /// creates the model's cache dir. So this calls the two functions
-    /// `basalt_backend` and `book_models` use - [`config_multi`] and
+    /// `basalt_backend` and `run` use - [`config_multi`] and
     /// [`basalt_vision`] - over the config file, the merge and the command
     /// line's words.
     #[test]
@@ -1805,6 +2196,30 @@ mod tests {
         Ok((loaded, path))
     }
 
+    /// The refusal a start gives up with for a config like [`write_config`]'s:
+    /// the settings-only books first, then every model's own check, the first
+    /// refusal standing - the two halves [`run`] does in that order.
+    fn book_and_check(
+        setup: &mut Setup,
+        cfg: &mut ServerConfig,
+        loaded: &LoadedConfig,
+        settings: &[ModelSettings],
+        log_dir: &Path,
+    ) -> Result<(), String> {
+        let booked = book_settings(setup, cfg, loaded, settings)?;
+        let multi = config_multi(settings);
+        for entry in booked {
+            check_model(
+                &loaded.models[entry.index],
+                settings.get(entry.index),
+                log_dir,
+                entry.replica,
+                multi,
+            )?;
+        }
+        Ok(())
+    }
+
     /// A Basalt entry without `--engine-bin` refuses the start naming the
     /// model: the engine binary comes from the command line (the config file
     /// refuses `server.engine-bin`, `flowtilla-config/src/schema.rs:636-639`;
@@ -1821,9 +2236,8 @@ mod tests {
         let settings = model_settings(&loaded.file, &cli)?;
         let mut setup = Setup::new(Config::default());
         let mut cfg = ServerConfig::default();
-        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
-        let err = book_models(&mut setup, &mut cfg, &mut backends, &loaded, &settings, &log_dir)
+        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir)
             .err()
             .ok_or("a Basalt entry without --engine-bin must refuse the start")?;
         assert!(err.contains("ghost"), "the refusal names the model: {err}");
@@ -1843,9 +2257,8 @@ mod tests {
         let settings = model_settings(&loaded.file, &cli)?;
         let mut setup = Setup::new(Config::default());
         let mut cfg = ServerConfig::default();
-        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b4_logs");
-        book_models(&mut setup, &mut cfg, &mut backends, &loaded, &settings, &log_dir)
+        book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir)
             .err()
             .ok_or_else(|| "an entry with placements must refuse the start".to_string())
     }
@@ -1912,9 +2325,8 @@ mod tests {
         let settings = model_settings(&loaded.file, &cli)?;
         let mut setup = Setup::new(Config::default());
         let mut cfg = ServerConfig::default();
-        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
-        let err = book_models(&mut setup, &mut cfg, &mut backends, &loaded, &settings, &log_dir)
+        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir)
             .err()
             .ok_or("a dialect-less tokenizer must refuse the start")?;
         assert!(err.contains("pre35"), "the refusal names the model: {err}");
@@ -3007,8 +3419,8 @@ mod tests {
     fn the_stop_table_matches_the_python() {
         use Phase::{BootWait, Done, Draining, Running, Stopping};
         use StopEvent::{
-            BootFailed, BootWaitOver, DrainTimedOut, Int, ServedEnded, ServedFailed, StopBusy, StopClosed, StopErr,
-            StopOk, StopPanicked, Term,
+            BootFailed, BootWaitOver, DrainTimedOut, Fatal, Int, ServedEnded, ServedFailed, StopBusy, StopClosed,
+            StopErr, StopOk, StopPanicked, Term,
         };
         const ARMED: bool = true;
         const OFF: bool = false;
@@ -3017,7 +3429,7 @@ mod tests {
         let line_stop = Act::STOPPING_LINE | Act::START_STOP;
         let kill_drain = Act::FORCE | Act::OPEN_DRAIN;
         #[rustfmt::skip]
-        let cells: [Row; 33] = [
+        let cells: [Row; 35] = [
             (Stopping, OFF, 0, OPEN, Int, Draining, 0, OFF, OPEN, kill_drain, "865, 888-894: an INT after a first TERM still raises: force"),
             (Draining, OFF, 0, OPEN, Int, Done, 0, OFF, OPEN, Act::FORCE, "865, 888-894: an INT after a first TERM forces in the drain too"),
             (Stopping, ARMED, 0, GONE, StopClosed, Done, 1, ARMED, GONE, Act::OPEN_DRAIN, "deviation: rc 1, and nothing left to drain"),
@@ -3026,6 +3438,8 @@ mod tests {
             (Running, ARMED, 0, OPEN, Term, Stopping, 0, OFF, OPEN, line_stop, "858-860: the first TERM sets SIG_IGN, takes Ctrl+C's path"),
             (Running, ARMED, 0, OPEN, ServedEnded, Stopping, 0, ARMED, GONE, Act::START_STOP, "deviation: the HTTP server ending on its own starts the stop"),
             (Running, ARMED, 0, OPEN, BootFailed, BootWait, 0, ARMED, OPEN, Act::BOOT_WAIT, "876-877: a failed eager load waits 2 s, rc not set yet"),
+            (Running, ARMED, 0, OPEN, Fatal, Stopping, 2, ARMED, OPEN, Act::START_STOP, "873-875, 881-883: the registration gave up: rc 2, no stopping line"),
+            (BootWait, ARMED, 0, OPEN, Fatal, Stopping, 2, ARMED, OPEN, Act::START_STOP, "873-875 read before 876-878: a fatal beats a pending boot wait, rc 2 not 1"),
             (BootWait, ARMED, 0, OPEN, Int, Stopping, 0, ARMED, OPEN, line_stop, "877-878: Ctrl+C cuts sleep(2) before rc = 1: a normal stop"),
             (BootWait, ARMED, 0, OPEN, Term, Stopping, 0, OFF, OPEN, line_stop, "858-860, 877-878: a TERM cuts the wait the same way"),
             (BootWait, ARMED, 0, OPEN, BootWaitOver, Stopping, 1, ARMED, OPEN, Act::START_STOP, "878-879, 882: rc = 1, no stopping line"),
@@ -3079,8 +3493,8 @@ mod tests {
     fn every_other_cell_moves_nothing(cells: &[Row]) {
         use Phase::{BootWait, Done, Draining, Running, Stopping};
         use StopEvent::{
-            BootFailed, BootWaitOver, DrainTimedOut, Int, ServedEnded, ServedFailed, StopBusy, StopClosed, StopErr,
-            StopOk, StopPanicked, Term,
+            BootFailed, BootWaitOver, DrainTimedOut, Fatal, Int, ServedEnded, ServedFailed, StopBusy, StopClosed,
+            StopErr, StopOk, StopPanicked, Term,
         };
         // The sweep: every combination the rows above do not name moves
         // nothing - the phase and the rc stay, no act is taken. A TERM
@@ -3104,6 +3518,7 @@ mod tests {
             ServedFailed,
             BootFailed,
             BootWaitOver,
+            Fatal,
             StopOk,
             StopBusy,
             StopClosed,
@@ -3164,7 +3579,7 @@ mod tests {
         use std::future::{pending, ready};
         let failed = || async { "the eager load failed".to_string() };
         let served = || ready(Ok::<(), std::io::Error>(()));
-        let first = first_of(ready(()), pending::<()>(), failed(), served()).await;
+        let first = first_of(ready(()), pending::<()>(), failed(), pending::<String>(), served()).await;
         assert!(matches!(first, First::Interrupt), "a Ctrl+C in the same poll wins");
         let (next, act) = stop_step(StopState::start(), first_event(first));
         assert_eq!(
@@ -3174,7 +3589,7 @@ mod tests {
         );
         assert!(act.has(Act::STOPPING_LINE), "882-883: rc 0 says the stopping line");
 
-        let first = first_of(pending::<()>(), ready(()), failed(), served()).await;
+        let first = first_of(pending::<()>(), ready(()), failed(), pending::<String>(), served()).await;
         assert!(matches!(first, First::Terminate), "a TERM in the same poll wins");
         let (next, _) = stop_step(StopState::start(), first_event(first));
         assert_eq!(
@@ -3184,7 +3599,14 @@ mod tests {
         );
 
         let http_error = || ready(Err::<(), std::io::Error>(std::io::Error::other("the listener died")));
-        let first = first_of(pending::<()>(), pending::<()>(), failed(), http_error()).await;
+        let first = first_of(
+            pending::<()>(),
+            pending::<()>(),
+            failed(),
+            pending::<String>(),
+            http_error(),
+        )
+        .await;
         assert!(
             matches!(first, First::BootFailed),
             "a pending eager failure beats an HTTP end in the same poll"
@@ -3194,6 +3616,34 @@ mod tests {
             next.phase,
             Phase::BootWait,
             "876-877: the failed load's wait, on to rc 1"
+        );
+    }
+
+    /// H8 (lane E): the arm order the binary can never show - through it the
+    /// registration's fatal is always published before the eager load can
+    /// start (the registration finishes before the load spawns), so only a
+    /// tie pinned here decides the order: with the fatal and the failed eager
+    /// load both ready at once, the fatal wins (the rc 2, not the rc 1 of the
+    /// boot error) - the Python reads `registry.fatal` BEFORE
+    /// `first.boot_error` (`serve/server.py:873` before `:876`).
+    #[tokio::test]
+    async fn fatal_wins_a_tie_with_a_failed_eager_load() {
+        use std::future::{pending, ready};
+        let first = first_of(
+            pending::<()>(),
+            pending::<()>(),
+            ready(String::from("the eager load failed")),
+            ready(String::from("give up")),
+            pending::<Result<(), std::io::Error>>(),
+        )
+        .await;
+        assert!(
+            matches!(first, First::Fatal),
+            "the registration's fatal wins the tie with a failed eager load, not BootFailed"
+        );
+        assert!(
+            !matches!(first, First::BootFailed),
+            "the failed eager load must not win the tie: :873 reads registry.fatal before :876 reads first.boot_error"
         );
     }
 
@@ -3305,6 +3755,66 @@ mod tests {
             helper_alive,
             "the pass killed a child the supervisor never spawned: only engines may be killed"
         );
+        Ok(())
+    }
+
+    /// The panic guard of the registration pass: `None` when the report
+    /// PANICKED - the Python's own `:848-851` give-up, never a lost report -
+    /// and `Some` of the report's answer otherwise, `true` only when it
+    /// reached `finish`.
+    #[test]
+    fn a_panicking_report_is_none() {
+        assert!(
+            guarded_report(|| panic!("boom")).is_none(),
+            "a panicking report is None, the crash is the give-up"
+        );
+        assert_eq!(
+            guarded_report(|| true),
+            Some(true),
+            "a report that finished is Some(true)"
+        );
+        assert_eq!(guarded_report(|| false), Some(false), "a give-up is Some(false)");
+    }
+
+    /// The eager gate's truth table: the load starts only when the
+    /// registration FINISHED and SLOT 0 passed - a crash or a give-up
+    /// (`finished` false) never starts it, nor does a refused slot 0 nor a
+    /// later model's pass.
+    #[test]
+    fn the_eager_load_needs_a_finished_registration_and_slot_zero() {
+        assert!(
+            eager_may_start(true, &[None, Some("x".to_string())]),
+            "a finished registration with slot 0 passed starts the load"
+        );
+        assert!(
+            !eager_may_start(false, &[None]),
+            "a crash or a give-up never starts the load, slot 0 or not"
+        );
+        assert!(
+            !eager_may_start(true, &[Some("x".to_string()), None]),
+            "a refused slot 0 never starts the load, never a later model's"
+        );
+        assert!(!eager_may_start(true, &[]), "no slots means no load");
+    }
+
+    /// The count-mismatch give-up of `startup_registry`: the booked models and
+    /// the start-up slots of different lengths are the whole start's give-up -
+    /// the give-up line, then `None`, which the caller turns into the rc 2
+    /// abort, the same whole-start give-up the books' refusal takes.
+    #[test]
+    fn a_slot_count_mismatch_gives_up() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/alpha.basalt", "backend": "basalt"},
+                                  {"model": "packs/beta.basalt", "backend": "basalt"}]}"#;
+        let (loaded, path) = write_config(text, "lc_h9_mismatch.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        // One slot short of the books: the mismatch is the whole start's.
+        let answer = startup_registry(&mut setup, &booked, &settings[..1]);
+        assert!(answer.is_none(), "a count mismatch gives up on the whole start");
         Ok(())
     }
 }

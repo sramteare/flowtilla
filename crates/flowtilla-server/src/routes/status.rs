@@ -12,7 +12,9 @@ use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
 use flowtilla_engine::backend::{SlotRow, SlotTable};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, Views, RETRY_AFTER_S};
+use flowtilla_router::api::{
+    Await, ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, Views, RETRY_AFTER_S,
+};
 use futures_util::future::join_all;
 use serde_json::{json, Map, Value};
 
@@ -150,33 +152,83 @@ fn starting_health(shared: &Shared) -> Option<Response> {
 /// (`TG1a`'s scope, plan §10.2). A core read that does not answer leaves every
 /// row `unloaded` - the Python's not-loaded value; the discovery route never
 /// fails over it.
+///
+/// With the start-up registry wired the rows are the registry's slots, in the
+/// config's order (`Router.models`, `serve/router.py` 596-602): a `READY` slot
+/// takes today's row for its model, keyed by the slot's name - the Service's own
+/// once the registration renamed it - and every other slot takes
+/// `Registry.placeholder` (`serve/startup.py` 112-117): a `starting` one
+/// `{"value": "starting"}`, a refused one `{"value": "failed", "error": <why>}`,
+/// so a model the pass refuses is listed as a failed row instead of vanishing,
+/// and `meta.n_ctx` is the slot's configured context where the engine's has not
+/// answered. Which slot stands where is the published state's own word
+/// (`StartupView::outcome_of`), the same decision the request gate makes.
 pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
     }
     let statuses = metrics_rows(&shared, "models read").await.unwrap_or_default();
-    let rows: Vec<String> = shared
-        .cfg
-        .models
-        .iter()
-        .map(|(id, name)| {
-            // Python: `serve/service.py` 116 - "loading" if the service
-            // loads, "loaded" if it is up, "unloaded" else.
-            let value = match statuses.iter().find(|status| status.name == *name) {
-                Some(status) if status.value == ModelValue::Loaded => "loaded",
-                Some(status) if status.value == ModelValue::Loading => "loading",
-                Some(_) | None => "unloaded",
-            };
-            format!(
-                "{{\"id\": {}, \"object\": \"model\", \"created\": {}, \"owned_by\": \"basalt\", \"status\": \
-                 {{\"value\": {}}}, \"meta\": {{\"n_ctx\": {}}}}}",
-                super::body::q(name),
-                shared.cfg.created,
-                super::body::q(value),
-                (shared.cfg.engine_facts)(*id).map_or(0, |facts| facts.n_ctx),
-            )
-        })
-        .collect();
+    // Python: `serve/service.py` 116 - "loading" if the service loads, "loaded"
+    // if it is up, "unloaded" else.
+    let value_of = |name: &str| match statuses.iter().find(|status| status.name == name) {
+        Some(status) if status.value == ModelValue::Loaded => "loaded",
+        Some(status) if status.value == ModelValue::Loading => "loading",
+        Some(_) | None => "unloaded",
+    };
+    // A model the core holds, as `Service.model_entry()` (`serve/service.py`
+    // 114-123) writes it: Python's key order, `meta.n_ctx` the engine's context
+    // and the Python chain's fall-through `0` while no engine figure exists.
+    let held = |name: &str, model: ModelId| {
+        format!(
+            "{{\"id\": {}, \"object\": \"model\", \"created\": {}, \"owned_by\": \"basalt\", \"status\": \
+             {{\"value\": {}}}, \"meta\": {{\"n_ctx\": {}}}}}",
+            q(name),
+            shared.cfg.created,
+            q(value_of(name)),
+            (shared.cfg.engine_facts)(model).map_or(0, |facts| facts.n_ctx),
+        )
+    };
+    // A slot with no Service yet, as `Registry.placeholder`
+    // (`serve/startup.py` 112-117) writes it: the same keys in the same order,
+    // the status the slot stands at and - a refused one alone - its reason, and
+    // `meta.n_ctx` the slot's configured context.
+    let placeholder = |name: &str, value: &str, error: Option<&String>, n_ctx: u64| {
+        format!(
+            "{{\"id\": {}, \"object\": \"model\", \"created\": {}, \"owned_by\": \"basalt\", \"status\": \
+             {{{}}}, \"meta\": {{\"n_ctx\": {}}}}}",
+            q(name),
+            shared.cfg.created,
+            match error {
+                Some(error) => format!("\"value\": \"{value}\", \"error\": {}", q(error)),
+                None => format!("\"value\": \"{value}\""),
+            },
+            n_ctx,
+        )
+    };
+    let rows: Vec<String> = match shared.startup.as_ref() {
+        Some(startup) => {
+            let view = startup.borrow();
+            let mut rows: Vec<String> = Vec::with_capacity(view.slots.len());
+            for slot in &view.slots {
+                // The slot's own word off the published state
+                // (`StartupView::outcome_of`, the same decision the routes' gate
+                // makes): `Proceed` is Python's `slot.state == READY`, `Failed`
+                // its refused slot, and a slot still `starting` - held or
+                // announced - is the placeholder's `starting`.
+                match view.outcome_of(&slot.name) {
+                    Await::Proceed { .. } => rows.push(held(&slot.name, slot.model)),
+                    Await::Failed { .. } => {
+                        rows.push(placeholder(&slot.name, "failed", slot.error.as_ref(), slot.max_context));
+                    }
+                    Await::Held | Await::Starting { .. } | Await::Unknown => {
+                        rows.push(placeholder(&slot.name, "starting", None, slot.max_context));
+                    }
+                }
+            }
+            rows
+        }
+        None => shared.cfg.models.iter().map(|(id, name)| held(name, *id)).collect(),
+    };
     let data = format!("[{}]", rows.join(", "));
     json_response(
         StatusCode::OK,
