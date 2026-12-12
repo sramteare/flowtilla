@@ -15,25 +15,27 @@
 //! instance marker ([`next_engine_marker`], kept by its `Supervised`), and its
 //! descendants inherit it. The
 //! sweep kills and reaps only processes whose parent is this server, whose
-//! environment carries the marker the sweep is for (one engine's, a gone
-//! engine's, or at exit any of this server's), and that are not a registered
-//! engine leader. A probe or any other direct child of the server
-//! never carries the marker, so its exit code is never taken. An engine that
-//! scrubs its environment for its children is a documented limit.
+//! environment carries the marker the sweep is for (one engine's, an ended
+//! engine's - a marker [`note_engine_ended`] recorded at its leader's reap -
+//! or at exit any of this server's), and that are not a registered engine
+//! leader. A probe or any other direct child of the server never carries the
+//! marker, so its exit code is never taken. An engine that scrubs its
+//! environment for its children is a documented limit.
 //!
 //! Linux only (`PR_SET_CHILD_SUBREAPER`, `/proc/<pid>/environ`); elsewhere
 //! [`adopt_orphans`] and the sweep do nothing, and say so here.
 
 use std::collections::HashSet;
 use std::io;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(target_os = "linux")]
 use rustix::io::Errno;
@@ -70,6 +72,64 @@ pub fn next_engine_marker() -> String {
     format!("{}{n}", server_marker_prefix())
 }
 
+/// The bound of the ended set: 1024 entries, the OLDEST out (review H1).
+/// The set is a ring of [`ENDED_CAP`] slots, one per residue of the spawn
+/// number: a slot holds the number+1 of the engine that last ENDED at its
+/// residue, and the next engine at that residue (1024 spawns later)
+/// OVERWRITES it - the oldest entry out. The eviction is conservative: an
+/// evicted engine's marker reads "not ended" (its orphans are spared by
+/// `Gone`, never killed by a stale end), and a server that has spawned more
+/// engines than the cap has long since swept the oldest ones' orphans - an
+/// orphan left behind by an evicted engine belongs to the exit sweep
+/// ([`Scope::All`]), never to a leader's wait to steal.
+const ENDED_CAP: usize = 1024;
+
+/// The ended set, lock-free (the workspace bans locks, plan §7.4): one
+/// atomic slot per residue of the spawn number, each holding `number + 1` of
+/// the engine that last ended at that residue. `0` is "never ended": no
+/// engine number is 0, so no live engine's residue ever reads ended.
+static ENDED_SLOTS: [AtomicU64; ENDED_CAP] = [const { AtomicU64::new(0) }; ENDED_CAP];
+
+/// The spawn number of `marker`: the value after this server's prefix. `None`
+/// when the marker is not this server's instance marker - a marker the ended
+/// set cannot name is never ended, and never Gone.
+fn ended_marker_number(marker: &str) -> Option<u64> {
+    marker.strip_prefix(&server_marker_prefix())?.parse().ok()
+}
+
+/// The ended slot of engine number `n`: one per residue of `n`, so the set
+/// is bounded at [`ENDED_CAP`] entries without a lock.
+fn ended_slot(n: u64) -> &'static AtomicU64 {
+    let cap = u64::try_from(ENDED_CAP).unwrap_or(1);
+    let index = usize::try_from(n % cap).unwrap_or(0);
+    &ENDED_SLOTS[index]
+}
+
+/// True when engine number `n` has ENDED: its residue's slot still holds its
+/// own number+1. A later engine at the same residue overwrites the slot, and
+/// the older engine then reads "not ended" - the conservative direction: an
+/// orphan of an evicted engine is spared by `Gone`, never killed by a stale
+/// end (the exit sweep still ends it).
+fn engine_ended(n: u64) -> bool {
+    ended_slot(n).load(Ordering::Acquire) == n.wrapping_add(1)
+}
+
+/// Record that the engine carrying `marker` has ENDED: its leader's reap
+/// answered a status ([`Supervised::reap`](crate::process::spawn::Supervised::reap)),
+/// or its handle's bounded reap did
+/// (`Supervised::drop`). [`Scope::Gone`] ends ONLY the orphans of such
+/// engines (review H1): a marker never noted ended is never Gone, so the
+/// spawn-to-register window of a new engine is never swept, and a leader
+/// whose environment cannot be read is spared rather than guessed at. A
+/// marker that is not this server's instance marker is ignored: the ended
+/// set names spawn numbers, and nothing else.
+pub fn note_engine_ended(marker: &str) {
+    let Some(n) = ended_marker_number(marker) else {
+        return;
+    };
+    ended_slot(n).store(n.wrapping_add(1), Ordering::Release);
+}
+
 /// Make this process the child subreaper: an orphaned descendant reparents to
 /// it rather than to init (`prctl(PR_SET_CHILD_SUBREAPER)`). Call once at
 /// start, before any engine is spawned. Elsewhere than Linux: a no-op.
@@ -93,7 +153,11 @@ pub enum Scope {
     /// worker for another engine's end).
     Engine(String),
     /// The gone engines' orphans: any marker under [`server_marker_prefix`]
-    /// whose engine is no longer a registered leader.
+    /// whose engine has ENDED - its marker is in the ended set
+    /// ([`note_engine_ended`], recorded when its leader's reap completes). A
+    /// marker never noted ended is never Gone: an engine still being spawned
+    /// (the fork precedes the registration), or a registered leader, is not a
+    /// gone engine.
     Gone,
     /// At exit: every orphan carrying [`server_marker_prefix`].
     All,
@@ -136,12 +200,16 @@ impl SweepReport {
 /// numbers the integrator's review names, and the prefix check a `starts_with`
 /// would pass is the one this must never make. [`Scope::All`] matches any
 /// marker under `prefix`. [`Scope::Gone`] matches any marker under `prefix`
-/// that is not in `live` - the markers of the engines still registered.
-fn scope_matches(marker: &str, scope: &Scope, prefix: &str, live: &HashSet<String>) -> bool {
+/// whose engine has ENDED ([`note_engine_ended`]): the marker's slot in the
+/// ended set still holds its number. A marker never noted ended is never
+/// Gone, not even one that is in no leader list (review H1: absence from
+/// `live_leaders` is not gone-ness - the spawn-to-register window of a new
+/// engine would be swept otherwise).
+fn scope_matches(marker: &str, scope: &Scope, prefix: &str) -> bool {
     match scope {
         Scope::Engine(wanted) => marker == wanted,
         Scope::All => marker.starts_with(prefix),
-        Scope::Gone => marker.starts_with(prefix) && !live.contains(marker),
+        Scope::Gone => ended_marker_number(marker).is_some_and(engine_ended),
     }
 }
 
@@ -151,8 +219,10 @@ fn scope_matches(marker: &str, scope: &Scope, prefix: &str, live: &HashSet<Strin
 /// time), signalled `KILL` through the descriptor, and reaped on its pid
 /// alone, never `waitpid(-1)` and never `P_ALL`, so a `Supervised` leader's
 /// own wait is never taken. A `KILL` that does not land within the bound is
-/// remembered for the next sweep. Elsewhere than Linux: a no-op that ends
-/// nothing, as [`adopt_orphans`] is.
+/// remembered for the next sweep. A sweep whose leaders cannot be read -
+/// [`registry::live_leaders`] failed - ends NOTHING, for every scope (review
+/// H1): a sweep that cannot tell leaders apart must not run. Elsewhere than
+/// Linux: a no-op that ends nothing, as [`adopt_orphans`] is.
 #[must_use]
 pub fn sweep(scope: &Scope) -> SweepReport {
     #[cfg(target_os = "linux")]
@@ -206,63 +276,133 @@ const PENDING_BOUND: Duration = Duration::from_millis(10);
 #[cfg(target_os = "linux")]
 const PENDING_CAP: usize = 64;
 
-/// Pids a sweep signalled but could not reap: a process wedged in an
-/// uninterruptible sleep outlives the `KILL` for now, and its `/proc` entry
-/// goes unreadable (a zombie's cannot be read) before the wait lands, so the
-/// next scan cannot find it by marker again. These are remembered until reaped.
+/// What one [`reap_killed`] answered (review M1): a three-way answer, so a
+/// pid that is NOT OURS is never confused with a reap that merely ran out of
+/// bound.
 #[cfg(target_os = "linux")]
-static PENDING_REAP: [AtomicU32; PENDING_CAP] = [const { AtomicU32::new(0) }; PENDING_CAP];
+#[derive(Debug, PartialEq, Eq)]
+enum ReapOutcome {
+    /// The `waitid` answered the exit: reaped here.
+    Reaped,
+    /// The pid is no longer this server's child to reap (`ECHILD`): reaped
+    /// elsewhere, or never ours. NEVER remembered - the kernel may hand the
+    /// number to a new child of the server (a new engine leader that has
+    /// just exited), and a blind retry would reap it and steal its exit
+    /// status.
+    NotOurs,
+    /// The bound passed with the `KILL` still landing: a process wedged in
+    /// an uninterruptible sleep. The only answer that is remembered, and it
+    /// is remembered WITH ITS START TIME (review M1).
+    Timeout,
+}
 
-/// Remember `pid` for the next sweep's [`retry_pending`].
+/// Pids a sweep signalled but could not reap within the bound: a process
+/// wedged in an uninterruptible sleep outlives the `KILL` for now, and its
+/// `/proc` entry goes unreadable (a zombie's cannot be read) before the wait
+/// lands, so the next scan cannot find it by marker again. Each is remembered
+/// WITH THE START TIME the scan read (review M1): the pid alone is a number
+/// the kernel may hand to a new child of the server, and [`retry_pending`]
+/// retries only while the start time proves the number is still this process.
+/// A full set is not remembered: a sweep that wedges more than
+/// [`PENDING_CAP`] processes at once has larger problems. The pairs are
+/// lock-free (the workspace bans locks, plan §7.4): the pid slot and its
+/// start slot are paired by index, `0` is "empty".
 #[cfg(target_os = "linux")]
-fn remember_for_reap(pid: u32) {
-    for slot in &PENDING_REAP {
-        if slot.load(Ordering::Acquire) == 0
-            && slot
+static PENDING_PID: [AtomicU32; PENDING_CAP] = [const { AtomicU32::new(0) }; PENDING_CAP];
+/// The start times of [`PENDING_PID`]'s slots, paired by index. The start is
+/// stored BEFORE the pid CASes in, so a retry that sees the pid (an Acquire
+/// load) always sees the start stored before it.
+#[cfg(target_os = "linux")]
+static PENDING_START: [AtomicU64; PENDING_CAP] = [const { AtomicU64::new(0) }; PENDING_CAP];
+
+/// Remember `pid` WITH ITS START TIME for the next sweep's
+/// [`retry_pending`] (review M1): the number alone is never remembered, so a
+/// retry can prove the process behind it is still the one the scan read. A
+/// full set remembers nothing.
+#[cfg(target_os = "linux")]
+fn remember_for_reap(pid: u32, starttime: u64) {
+    for (pid_slot, start_slot) in PENDING_PID.iter().zip(&PENDING_START) {
+        if pid_slot.load(Ordering::Acquire) == 0 {
+            // The start first: a retry that sees the pid always sees the
+            // start stored before it.
+            start_slot.store(starttime, Ordering::Release);
+            if pid_slot
                 .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
-        {
-            return;
+            {
+                return;
+            }
+        }
+    }
+}
+
+/// Forget one remembered pid: reaped here, gone from the process table, or a
+/// stranger wearing the number.
+#[cfg(target_os = "linux")]
+fn forget_reap(pid: u32) {
+    for pid_slot in &PENDING_PID {
+        if pid_slot.load(Ordering::Acquire) == pid {
+            pid_slot
+                .compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire)
+                .ok();
         }
     }
 }
 
 /// Retry the reaps a previous sweep could not land: a remembered pid whose
-/// process has since died is reaped here and forgotten.
+/// start time still matches is retried (a zombie's `/proc` stat stays
+/// readable), and a pid whose number the kernel has since handed to a
+/// stranger - or whose `/proc` entry is gone - is forgotten, never retried
+/// blind (review M1). No lock exists here: every read and `waitid` runs
+/// without one.
 #[cfg(target_os = "linux")]
 fn retry_pending() {
-    for slot in &PENDING_REAP {
-        let pid = slot.load(Ordering::Acquire);
+    for index in 0..PENDING_CAP {
+        let pid = PENDING_PID[index].load(Ordering::Acquire);
         if pid == 0 {
             continue;
         }
-        if reap_killed(pid, PENDING_BOUND) {
-            slot.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire).ok();
+        let starttime = PENDING_START[index].load(Ordering::Acquire);
+        let same = read_stat_line(pid)
+            .and_then(|stat| tree::parse_identity(&stat))
+            .is_some_and(|(now, _)| now == starttime);
+        if !same {
+            forget_reap(pid);
+            continue;
+        }
+        match reap_killed(pid, PENDING_BOUND) {
+            // Only a bound that expired keeps the memory; a reap that
+            // landed - or a pid that turned out not to be ours - ends it.
+            ReapOutcome::Timeout => {}
+            ReapOutcome::Reaped | ReapOutcome::NotOurs => forget_reap(pid),
         }
     }
 }
 
-/// The Linux body of [`sweep`].
+/// The Linux body of [`sweep`]: the leaders come from the registry, and the
+/// body is [`sweep_with_leaders`] - a test injects `None` there (review H1's
+/// second half).
 #[cfg(target_os = "linux")]
 fn sweep_linux(scope: &Scope) -> SweepReport {
+    sweep_with_leaders(scope, registry::live_leaders())
+}
+
+/// The body of [`sweep_linux`] with the leaders injected: `None` - the
+/// registry ask failed - ends NOTHING, for EVERY scope (review H1). "No
+/// leaders" is not an answer to "who are the leaders?": a sweep that cannot
+/// tell a registered leader from a stranger would reap a leader's wait out
+/// from under its `Supervised`, so it does not run at all.
+#[cfg(target_os = "linux")]
+fn sweep_with_leaders(scope: &Scope, leaders: Option<Vec<u32>>) -> SweepReport {
     let self_pid = std::process::id();
     let prefix = server_marker_prefix();
+    let Some(live) = leaders else {
+        return SweepReport::default();
+    };
     // The registered engine leaders: never orphans. They belong to their
     // `Supervised`, which waits for them, and a sweep that reaped one would
     // steal that wait.
-    let leaders: HashSet<u32> = registry::live_leaders().into_iter().collect();
-    // The live engine markers, for `Gone` only: the markers of the registered
-    // leaders, read from their environment. A leader whose environment cannot
-    // be read leaves liveness unknown, and `Gone` waits rather than risk the
-    // one thing it must never do - reap a live engine's worker.
-    let live = if matches!(scope, Scope::Gone) {
-        match live_engine_markers(&leaders) {
-            Some(markers) => markers,
-            None => return SweepReport::default(),
-        }
-    } else {
-        HashSet::new()
-    };
+    let leaders: HashSet<u32> = live.into_iter().collect();
     // The pids a previous sweep signalled but could not reap.
     retry_pending();
     let mut report = SweepReport::default();
@@ -298,25 +438,12 @@ fn sweep_linux(scope: &Scope) -> SweepReport {
         let Some(marker) = read_engine_marker(pid) else {
             continue;
         };
-        if !scope_matches(&marker, scope, &prefix, &live) {
+        if !scope_matches(&marker, scope, &prefix) {
             continue;
         }
         end_orphan(pid, starttime, &mut report);
     }
     report
-}
-
-/// The markers of the registered leaders, read from their environment: the
-/// engines that are still live, so `Gone` spares their orphans. `None` when any
-/// leader's environment cannot be read - liveness is unknown, and `Gone` must
-/// not guess.
-#[cfg(target_os = "linux")]
-fn live_engine_markers(leaders: &HashSet<u32>) -> Option<HashSet<String>> {
-    let mut markers = HashSet::new();
-    for leader in leaders {
-        markers.insert(read_engine_marker(*leader)?);
-    }
-    Some(markers)
 }
 
 /// The `FLOWTILLA_ENGINE` marker in `pid`'s environment, `None` when it carries
@@ -351,7 +478,8 @@ fn read_stat_line(pid: u32) -> Option<String> {
 /// it through the descriptor, and reap it on its pid alone. A pid the kernel
 /// recycled between the scan and the pin - a stranger wearing the number - is
 /// left, and a `KILL` that does not land within [`REAP_BOUND`] is remembered
-/// for the next sweep.
+/// for the next sweep - with its start time (review M1); a pid that is not
+/// this server's child to reap is never remembered.
 #[cfg(target_os = "linux")]
 fn end_orphan(pid: u32, starttime: u64, report: &mut SweepReport) {
     // The descriptor first: it pins the process, so the number cannot be
@@ -372,36 +500,52 @@ fn end_orphan(pid: u32, starttime: u64, report: &mut SweepReport) {
         return;
     }
     report.killed.push(pid);
-    if reap_killed(pid, REAP_BOUND) {
-        report.reaped.push(pid);
-    } else {
-        remember_for_reap(pid);
-        report.pending.push(pid);
+    remember_unless_reaped(pid, starttime, report);
+}
+
+/// The tail of [`end_orphan`]'s kill: the reap of the signalled pid and the
+/// memory of it (review M1). Only a bound that expired is remembered, WITH
+/// THE START TIME that proves the pid; [`ReapOutcome::NotOurs`] - the pid was
+/// never this server's child to reap - is never remembered: a stranger
+/// wearing its number would be retried blind, and a new child of the server
+/// (a new engine leader that has just exited) is exactly what the number can
+/// have become.
+#[cfg(target_os = "linux")]
+fn remember_unless_reaped(pid: u32, starttime: u64, report: &mut SweepReport) {
+    match reap_killed(pid, REAP_BOUND) {
+        ReapOutcome::Reaped => report.reaped.push(pid),
+        ReapOutcome::NotOurs => {}
+        ReapOutcome::Timeout => {
+            remember_for_reap(pid, starttime);
+            report.pending.push(pid);
+        }
     }
 }
 
 /// Reap one signalled pid: `waitid` on the pid alone (`P_PID`, `EXITED |
 /// NOHANG`), retried within `bound`. Never `waitpid(-1)`, never `P_ALL` - the
 /// sweep reaps only the pids it signalled, and a `Supervised` leader's own wait
-/// is never taken. `false` when the bound passes or the pid is no longer this
-/// server's child to reap: the caller remembers it.
+/// is never taken. The answer is three-way ([`ReapOutcome`], review M1): only
+/// [`ReapOutcome::Timeout`] is remembered by the caller; `ECHILD` - the pid is
+/// no longer this server's child to reap - answers [`ReapOutcome::NotOurs`] and
+/// is left unremembered.
 #[cfg(target_os = "linux")]
-fn reap_killed(pid: u32, bound: Duration) -> bool {
+fn reap_killed(pid: u32, bound: Duration) -> ReapOutcome {
     let Some(target) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
-        return false;
+        return ReapOutcome::NotOurs;
     };
     let until = Instant::now() + bound;
     loop {
         match waitid(WaitId::Pid(target), WaitIdOptions::EXITED | WaitIdOptions::NOHANG) {
-            Ok(Some(_)) => return true,
-            // No longer this server's child to reap - reaped elsewhere or never
-            // ours: stop, and let the caller remember it.
-            Err(errno) if errno == Errno::CHILD => return false,
+            Ok(Some(_)) => return ReapOutcome::Reaped,
+            // No longer this server's child to reap - reaped elsewhere or
+            // never ours: stop, and leave it unremembered (review M1).
+            Err(errno) if errno == Errno::CHILD => return ReapOutcome::NotOurs,
             // Not a zombie yet (the `KILL` is still landing) or a read that
             // merely failed: retry within the bound.
             _ => {
                 if Instant::now() >= until {
-                    return false;
+                    return ReapOutcome::Timeout;
                 }
                 std::thread::sleep(REAP_POLL);
             }
@@ -425,34 +569,104 @@ mod tests {
         let one = format!("{prefix}1");
         let twelve = format!("{prefix}12");
         let ten = format!("{prefix}10");
-        let none = HashSet::new();
-        assert!(scope_matches(&one, &Scope::Engine(one.clone()), &prefix, &none));
+        assert!(scope_matches(&one, &Scope::Engine(one.clone()), &prefix));
         assert!(
-            !scope_matches(&twelve, &Scope::Engine(one.clone()), &prefix, &none),
+            !scope_matches(&twelve, &Scope::Engine(one.clone()), &prefix),
             "<pid>:1 must not match <pid>:12: the engine scope is exact, not a prefix"
         );
         assert!(
-            !scope_matches(&ten, &Scope::Engine(one.clone()), &prefix, &none),
+            !scope_matches(&ten, &Scope::Engine(one.clone()), &prefix),
             "<pid>:1 must not match <pid>:10"
         );
         assert!(
-            scope_matches(&twelve, &Scope::All, &prefix, &none),
+            scope_matches(&twelve, &Scope::All, &prefix),
             "All matches any marker under the prefix"
         );
         assert!(
-            !scope_matches("9999:1", &Scope::All, &prefix, &none),
+            !scope_matches("9999:1", &Scope::All, &prefix),
             "All matches only this server's prefix, never another server's"
         );
         assert!(
-            scope_matches(&twelve, &Scope::Gone, &prefix, &none),
-            "Gone matches a marker under the prefix that is not live"
+            !scope_matches(&twelve, &Scope::Gone, &prefix),
+            "a marker never noted ended is never Gone: absence from the leader list is not gone-ness (review H1)"
         );
-        let mut live = HashSet::new();
-        live.insert(twelve.clone());
+    }
+
+    /// Review H1: `Gone` matches ONLY the markers noted ended. A marker under
+    /// the prefix that has never been noted ended is NOT Gone - an engine
+    /// between its fork and its registration is not a gone engine - and after
+    /// [`note_engine_ended`] it is. The plant "Gone matches 'not in live
+    /// leaders' again instead of the ended set" fails this.
+    #[test]
+    fn gone_never_matches_a_marker_not_noted_ended() {
+        let prefix = server_marker_prefix();
+        let marker = format!("{prefix}999999");
         assert!(
-            !scope_matches(&twelve, &Scope::Gone, &prefix, &live),
-            "a live engine's marker is not gone"
+            !scope_matches(&marker, &Scope::Gone, &prefix),
+            "a marker never noted ended is never Gone: the fork-to-registration window is not a gone engine"
         );
+        note_engine_ended(&marker);
+        assert!(
+            scope_matches(&marker, &Scope::Gone, &prefix),
+            "an ended engine's marker is Gone"
+        );
+    }
+
+    /// Review M1: a pid that is NOT OURS is never remembered. The reap path
+    /// runs on pid 1 - a process this test has no claim on, and `waitid`
+    /// never signals: `ECHILD` answers [`ReapOutcome::NotOurs`], nothing is
+    /// remembered, and the report stays clear. The plant "`reap_killed` maps
+    /// `ECHILD` to `Timeout`" fails this: pid 1 is remembered, and a later
+    /// retry reaps a stranger wearing its number.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pid_that_is_not_ours_is_not_remembered() {
+        let mut report = SweepReport::default();
+        remember_unless_reaped(1, 0, &mut report);
+        assert!(
+            report.killed.is_empty() && report.reaped.is_empty() && report.pending.is_empty(),
+            "the reap path on a pid that is not ours ends nothing: {report:?}"
+        );
+        let remembered: Vec<u32> = PENDING_PID
+            .iter()
+            .map(|slot| slot.load(Ordering::Acquire))
+            .filter(|pid| *pid != 0)
+            .collect();
+        assert!(
+            remembered.is_empty(),
+            "a pid that is not ours to reap is never remembered (review M1): {remembered:?}"
+        );
+    }
+
+    /// Review H1's second half: a sweep whose `live_leaders` ask failed -
+    /// `None` - cannot tell a registered leader from a stranger, and ends
+    /// NOTHING, for every scope. The test hands the internal sweep a marked
+    /// direct child and `None`: the report stays empty and the child stands.
+    /// The plant "a sweep runs when `live_leaders` is `None`" fails this: the
+    /// sweep runs, ends the marked child, and the report answers it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sweep_that_cannot_tell_leaders_apart_ends_nothing() {
+        let marker = next_engine_marker();
+        // The marked direct child: a plain `sleep` carrying this engine's
+        // marker - the sweep's own find (parent is this process, the marker
+        // in its environment). A sweep that runs would end it.
+        let mut child = match Command::new("sleep").arg("300").env(ENGINE_MARKER_VAR, &marker).spawn() {
+            Ok(child) => child,
+            Err(e) => panic!("the marked child spawns: {e}"),
+        };
+        let report = sweep_with_leaders(&Scope::Engine(marker), None);
+        assert!(
+            report.is_clear() && report.reaped.is_empty() && report.pending.is_empty(),
+            "a sweep whose live_leaders ask failed ends nothing, yet it answered {report:?}"
+        );
+        assert!(
+            matches!(child.try_wait(), Ok(None)),
+            "the marked child stands while the sweep ends nothing: a sweep that cannot tell leaders apart must not run"
+        );
+        // The child stands and is this test's to end.
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     /// The probe is untouched: the sweep ends the marked orphan and leaves the
@@ -496,8 +710,8 @@ mod tests {
         let Some(orphan) = wait_for_reparented(self_pid, &tag) else {
             panic!("the marked orphan reparents to this process");
         };
-        // The sweep ends it and leaves the probe.
-        let report = sweep(&Scope::All);
+        // The sweep ends it and leaves the probe. Relies on nextest's process-per-test: the sweep is this test process's, and `Scope::Engine` with the marker it spawned can only end its own orphan.
+        let report = sweep(&Scope::Engine(marker));
         assert!(
             report.killed.contains(&orphan),
             "the sweep ends the marked orphan: {report:?}"

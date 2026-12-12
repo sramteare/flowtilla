@@ -318,6 +318,13 @@ impl Boot {
     /// retry), both streams in files in the scratch dir.
     fn start(dir: &Path, script: &str, env: &[(&str, &str)], fake_port: u16, markers: Vec<String>) -> Self {
         let config = write_config(dir, script, env);
+        Self::start_with_config(dir, &config, fake_port, markers)
+    }
+
+    /// The same spawn over a config the caller wrote itself: the two-engine
+    /// test's config holds two profiles and two models, a shape
+    /// [`write_config`] (one profile, one model) does not make.
+    fn start_with_config(dir: &Path, config: &Path, fake_port: u16, markers: Vec<String>) -> Self {
         let cache = dir.join("cache");
         if let Err(e) = fs::create_dir_all(&cache) {
             panic!("the cache dir creates: {e}");
@@ -338,7 +345,7 @@ impl Boot {
                 };
                 let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
                     .arg("--config")
-                    .arg(&config)
+                    .arg(config)
                     .arg("--host")
                     .arg("127.0.0.1")
                     .arg("--port")
@@ -433,6 +440,57 @@ fn write_config(dir: &Path, script: &str, env: &[(&str, &str)]) -> PathBuf {
         }],
         "models": [{"model": "m.gguf", "alias": "m",
                     "backend": "openai_child", "profile": "fakechild"}],
+    });
+    let path = dir.join("config.json");
+    let text = serde_json::to_string_pretty(&config);
+    let text = match text {
+        Ok(text) => text,
+        Err(e) => panic!("the config is valid JSON: {e}"),
+    };
+    if let Err(e) = fs::write(&path, text) {
+        panic!("the config file writes: {e}");
+    }
+    path
+}
+
+/// The two-profile, two-model `--config` of the two-engine test: each model
+/// gets its OWN profile - its own script, its own `env` pairs, its own launch
+/// and with it its own `{port}` (the router picks a free one per engine) -
+/// the health pair and the caps as [`write_config`] shapes them. The two
+/// models sit on their OWN cards (`"gpu": "0"` and `"gpu": "1"` - no card
+/// makes a model conflict with every other, and a clash swaps the resident
+/// out) under `co-resident`, the server setting that loads a model whose
+/// cards are free BESIDE the residents instead of swapping one out.
+fn write_two_model_config(
+    dir: &Path,
+    script1: &str,
+    env1: &[(&str, &str)],
+    script2: &str,
+    env2: &[(&str, &str)],
+) -> PathBuf {
+    let profile = |name: &str, script: &str, env: &[(&str, &str)]| {
+        let env_pairs: Vec<(String, String)> = env.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect();
+        json!({
+            "name": name,
+            "argv": ["sh", "-c", script],
+            "env": env_pairs,
+            "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+            "stop": "signals",
+            "caps": {"tools": false, "grammar": false, "logprobs": false,
+                     "vision": false, "prompt_cache": false, "multi_card": "one"},
+        })
+    };
+    let config = json!({
+        "version": 2,
+        "server": {"co-resident": true},
+        "engine": {},
+        "profiles": [profile("fakechild1", script1, env1), profile("fakechild2", script2, env2)],
+        "models": [
+            {"model": "m1.gguf", "alias": "m1", "gpu": "0",
+             "backend": "openai_child", "profile": "fakechild1"},
+            {"model": "m2.gguf", "alias": "m2", "gpu": "1",
+             "backend": "openai_child", "profile": "fakechild2"},
+        ],
     });
     let path = dir.join("config.json");
     let text = serde_json::to_string_pretty(&config);
@@ -624,13 +682,45 @@ async fn stop_and_wait(boot: &mut Boot, within: Duration) -> ExitStatus {
     }
 }
 
-/// The unload route `boot_openai_child.rs` uses: `POST /v1/unload` for the
-/// model, retried under a bound while the core answers `model_busy` 409, and
-/// the 200 `unloaded` answer asserted.
-async fn unload_model(boot: &mut Boot) {
+/// Load the named model ahead of a request: `POST /v1/load {"model": N}`, the
+/// 200 `loaded` answer asserted. Only the FIRST model loads eagerly (`main.rs`
+/// step k), so the two-engine test loads the second itself.
+async fn load_model(boot: &mut Boot, model: &str) {
     let deadline = tokio::time::Instant::now() + LOAD_WAIT;
+    let body_json = format!(r#"{{"model":"{model}"}}"#);
     let body = loop {
-        let answer = raw(boot.port, request("POST", "/v1/unload", Some(r#"{"model":"m"}"#)), None).await;
+        let answer = raw(boot.port, request("POST", "/v1/load", Some(&body_json)), None).await;
+        if status_of(&answer) == Some(409) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the /v1/load stayed busy within {} s: {} {}",
+                LOAD_WAIT.as_secs(),
+                String::from_utf8_lossy(&answer),
+                boot.tails()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        } else {
+            break answer;
+        }
+    };
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(
+        status_of(&body),
+        Some(200),
+        "the /v1/load answer: {text} {}",
+        boot.tails()
+    );
+    assert!(text.contains("loaded"), "the /v1/load answer: {text}");
+}
+
+/// The unload route `boot_openai_child.rs` uses: `POST /v1/unload` for
+/// `model`, retried under a bound while the core answers `model_busy` 409, and
+/// the 200 `unloaded` answer asserted.
+async fn unload_model(boot: &mut Boot, model: &str) {
+    let deadline = tokio::time::Instant::now() + LOAD_WAIT;
+    let body_json = format!(r#"{{"model":"{model}"}}"#);
+    let body = loop {
+        let answer = raw(boot.port, request("POST", "/v1/unload", Some(&body_json)), None).await;
         if status_of(&answer) == Some(409) {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -654,12 +744,13 @@ async fn unload_model(boot: &mut Boot) {
     assert!(text.contains("unloaded"), "the /v1/unload answer: {text}");
 }
 
-/// One completed streamed chat: the turn that leaves the engine (a model that
-/// was only preloaded answers every `/v1/unload` with 409 `model_busy`, the
-/// rule `boot_openai_child.rs`'s unload test documents), read to `[DONE]`.
-async fn chat_complete(boot: &Boot, content: &str) {
+/// One completed streamed chat on `model`: the turn that leaves the engine (a
+/// model that was only preloaded answers every `/v1/unload` with 409
+/// `model_busy`, the rule `boot_openai_child.rs`'s unload test documents),
+/// read to `[DONE]`.
+async fn chat_complete(boot: &Boot, model: &str, content: &str) {
     let body = json!({
-        "model": "m",
+        "model": model,
         "messages": [{"role": "user", "content": content}],
         "stream": true,
     })
@@ -807,6 +898,82 @@ async fn assert_no_socats(fake_port: u16, context: &str) {
     }
 }
 
+/// `(state, starttime)` from `/proc/<pid>/stat`: the state proves the process
+/// is not a zombie, the start time proves the pid is still the SAME process -
+/// a recycled number has a new start time. The start time is field 22 (clock
+/// ticks since boot), the twentieth token past the comm: state, ppid, pgrp,
+/// session, ...
+fn state_and_start(target: u32) -> Option<(char, u64)> {
+    let text = fs::read_to_string(format!("/proc/{target}/stat")).ok()?;
+    let after_comm = &text[text.rfind(')')? + 1..];
+    let mut fields = after_comm.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let starttime: u64 = fields.nth(19)?.parse().ok()?;
+    Some((state, starttime))
+}
+
+/// Assert `pid` still stands as the process it was: its stat line reads a
+/// state that is not `Z` and its start time is `starttime` - the same pid,
+/// never a recycled number.
+fn assert_still_standing(pid: u32, starttime: u64, what: &str, boot: &Boot) {
+    match state_and_start(pid) {
+        Some((state, start)) if state != 'Z' && start == starttime => {}
+        Some((state, start)) => panic!(
+            "{what}: pid {pid} is not standing (state {state}, start time {start}, expected {starttime}): {}",
+            boot.tails()
+        ),
+        None => panic!("{what}: pid {pid} has no stat line any more: {}", boot.tails()),
+    }
+}
+
+/// Poll `GET /metrics` until BOTH models read `loaded`: the quoted `"loaded"`
+/// matches a loaded row's value and nothing else (`"unloaded"` carries no
+/// quote before `loaded`), so the count of them is the count of loaded
+/// models.
+async fn wait_both_loaded(boot: &mut Boot) {
+    let deadline = tokio::time::Instant::now() + LOAD_WAIT;
+    loop {
+        let exited = try_wait_or_panic(&mut boot.child);
+        assert!(
+            exited.is_none(),
+            "flowtilla exited with {exited:?} before both models loaded: {}",
+            boot.tails()
+        );
+        let body = raw(boot.port, request("GET", "/metrics", None), None).await;
+        let text = String::from_utf8_lossy(&payload_of(&body)).into_owned();
+        let loaded = text.matches("\"loaded\"").count();
+        if loaded >= 2 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "GET /metrics never showed BOTH models loaded within {} s (loaded rows: {loaded}, body: {text}): {}",
+            LOAD_WAIT.as_secs(),
+            boot.tails()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Wait (bounded) until a non-zombie direct child of `parent` carries
+/// `marker`, answering its pid: the reparented worker of one of the two
+/// engines - its birther subshell exited, so the server (the child subreaper)
+/// holds it while its engine still serves.
+async fn wait_for_child_with_marker(parent: u32, marker: &str, context: &str) -> u32 {
+    let deadline = tokio::time::Instant::now() + MARKER_WAIT;
+    loop {
+        if let Some(pid) = child_with_marker(parent, marker) {
+            return pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{context}: no child of {parent} carrying `{marker}` appeared within {} s",
+            MARKER_WAIT.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// R2's end: within [`LEFTOVER_WAIT`], nothing of the engine tree is alive -
 /// no process carrying any of `markers` (the TERM-ignoring child and the
 /// leader's script marker), the recorded leader pid gone or a zombie (a zombie
@@ -896,8 +1063,8 @@ async fn r1u_late_in_group_child_ends_with_unload() {
     wait_health(&mut boot).await;
     wait_loaded(&mut boot).await;
     wait_for_marker(&marker).await;
-    chat_complete(&boot, "free the engine").await;
-    unload_model(&mut boot).await;
+    chat_complete(&boot, "m", "free the engine").await;
+    unload_model(&mut boot, "m").await;
     assert_no_leftovers(&[marker], "R1u (unload, late in-group child)").await;
     let status = stop_and_wait(&mut boot, BOOT_WAIT).await;
     assert!(
@@ -1088,8 +1255,8 @@ async fn w1u_child_orphans_a_setsid_worker_on_term_and_the_stop_ends_it() {
     let mut boot = Boot::start(&dir, &script, &env, fake_port, vec![marker.clone()]);
     wait_health(&mut boot).await;
     wait_loaded(&mut boot).await;
-    chat_complete(&boot, "free the engine").await;
-    unload_model(&mut boot).await;
+    chat_complete(&boot, "m", "free the engine").await;
+    unload_model(&mut boot, "m").await;
     // The premise: the child's TERM trap ran (the file is its first word), so
     // the setsid grandchild was started.
     wait_for_file(&dir.join("w1un")).await;
@@ -1214,6 +1381,116 @@ async fn pa_the_engine_command_runs_in_a_process_group_of_its_own() {
         "flowtilla ended by our SIGTERM with {status}, not success: {}",
         boot.tails()
     );
+    fake.kill();
+    drop(fake);
+}
+
+/// M2 - the two-engine proof: one engine's end leaves another LIVE engine's
+/// tree alone. Two openai-child models, each with its OWN profile - and with
+/// it its own launch port, the router picking a free one per engine - and a
+/// double-forked child worker carrying a unique argv tag
+/// (`sleep 600.<n><digits>`): the worker's birther subshell exits at once, so
+/// the worker REPARENTS to flowtilla (the child subreaper) while its engine
+/// still serves - the documented orphan-on-purpose shape. Unload model 1: its
+/// tree is gone (its end-of-engine sweep ends ITS marker's orphans, the ladder
+/// ends its leader); wait one and a half Gone ticks (the tick is 2 s); model
+/// 2's worker AND leader stand (same pids, start times unchanged, state not
+/// `Z`) and model 2 still answers a chat. Then stop: nothing of either
+/// remains. This is the real-binary proof that the engine scope is the exact
+/// marker and not a prefix: a `starts_with` here ends model 2's reparented
+/// worker for model 1's end, and the standing assertion fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_engines_one_end_leaves_the_other_alone() {
+    require_program("socat");
+    let dir = scratch("two_engines_one_end_leaves_the_other_alone");
+    let chat = vec![Step::SseHead(200), chat_chunk("ok"), chat_done()];
+    let fake = start(vec![health_route(), Route::post("/v1/chat/completions", vec![chat])]);
+    let fake_port = fake.port;
+    let digits = marker_digits();
+    let tag1 = format!("600.1{digits}");
+    let tag2 = format!("600.2{digits}");
+    let script_marker1 = format!("ets-two-m1-{digits}");
+    let script_marker2 = format!("ets-two-m2-{digits}");
+    // Each script: the double-forked tagged worker (`( sleep 600.<n>$ETS_MARKER & )`
+    // - the subshell exits at once, so the sleep reparents to flowtilla), the
+    // socat forwarder in the background, and `wait` so the shell itself stays
+    // the leader (its cmdline carries the script's unique marker). The digits
+    // ride in `ETS_MARKER` ONLY: the leader's cmdline carries the UNEXPANDED
+    // `600.<n>$ETS_MARKER`, so the tag `600.<n><digits>` matches the worker's
+    // argv and the leader's script text never.
+    let script1 = format!(
+        "# {script_marker1}\n\
+         ( sleep 600.1$ETS_MARKER & )\n\
+         socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port} &\n\
+         wait\n"
+    );
+    let script2 = format!(
+        "# {script_marker2}\n\
+         ( sleep 600.2$ETS_MARKER & )\n\
+         socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port} &\n\
+         wait\n"
+    );
+    let env = [("ETS_MARKER", digits.as_str())];
+    let config = write_two_model_config(&dir, &script1, &env, &script2, &env);
+    let markers = vec![
+        tag1.clone(),
+        tag2.clone(),
+        script_marker1.clone(),
+        script_marker2.clone(),
+    ];
+    let mut boot = Boot::start_with_config(&dir, &config, fake_port, markers.clone());
+    wait_health(&mut boot).await;
+    // Only the first model loads eagerly (`main.rs` step k): load the second.
+    load_model(&mut boot, "m2").await;
+    wait_both_loaded(&mut boot).await;
+    wait_for_marker(&tag1).await;
+    wait_for_marker(&tag2).await;
+    // The premise: both workers reparented to flowtilla (their birthers are
+    // gone; the server holds them while the engines serve).
+    let server = boot.child.id();
+    let _worker1 = wait_for_child_with_marker(server, &tag1, "two engines: model 1's worker").await;
+    let worker2 = wait_for_child_with_marker(server, &tag2, "two engines: model 2's worker").await;
+    let Some(leader2) = child_with_marker(server, &script_marker2) else {
+        panic!(
+            "model 2's leader (the shell, `{script_marker2}`) is no child of flowtilla: {}",
+            boot.tails()
+        );
+    };
+    let Some((_, wstart2)) = state_and_start(worker2) else {
+        panic!("model 2's worker has a stat line");
+    };
+    let Some((_, lstart2)) = state_and_start(leader2) else {
+        panic!("model 2's leader has a stat line");
+    };
+    // Free model 1 (a chat leaves the engine) and unload it.
+    chat_complete(&boot, "m1", "free the first engine").await;
+    unload_model(&mut boot, "m1").await;
+    // Model 1's tree is gone: the ladder ended its leader, and its
+    // end-of-engine sweep ended its marker's orphans.
+    assert_no_leftovers(
+        &[tag1.clone(), script_marker1.clone()],
+        "two engines: model 1's tree after its unload",
+    )
+    .await;
+    // One and a half Gone ticks (the tick is 2 s): the periodic sweep ran at
+    // least once over model 2's reparented worker - and left it, its engine
+    // having ended nowhere.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Model 2 stands: the worker and the leader are the same pids they were
+    // (start times unchanged, state not `Z`).
+    assert_still_standing(worker2, wstart2, "two engines: model 2's worker", &boot);
+    assert_still_standing(leader2, lstart2, "two engines: model 2's leader", &boot);
+    // Model 2 still answers a chat.
+    chat_complete(&boot, "m2", "the second engine still serves").await;
+    // The stop: nothing of either remains.
+    let status = stop_and_wait(&mut boot, BOOT_WAIT).await;
+    assert!(
+        status.success(),
+        "flowtilla ended by our SIGTERM with {status}, not success: {}",
+        boot.tails()
+    );
+    assert_no_leftovers(&markers, "two engines: after the stop").await;
+    assert_no_socats(fake_port, "two engines: after the stop").await;
     fake.kill();
     drop(fake);
 }

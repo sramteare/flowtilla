@@ -886,6 +886,10 @@ impl Supervised {
         // still running (the ECHILD fallback's `None`) stays registered.
         if status.is_some() {
             registry::deregister(self.pid);
+            // The engine has ENDED (review H1): its marker joins the reaper's
+            // ended set, so the `Gone` sweep may end the orphans its tree
+            // left - and only those.
+            crate::process::reaper::note_engine_ended(&self.marker);
         }
         Ok(status)
     }
@@ -974,6 +978,10 @@ impl Drop for Supervised {
             match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
                 Ok(Some(status)) => {
                     self.reaped = Some(status);
+                    // The engine has ENDED (review H1): its marker joins the
+                    // reaper's ended set, so the `Gone` sweep may end the
+                    // orphans its tree left - and only those.
+                    crate::process::reaper::note_engine_ended(&self.marker);
                     return;
                 }
                 // Gone from the process table already: nothing to reap.
