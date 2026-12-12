@@ -6,6 +6,12 @@
 # so golden and stub cannot drift - and applies the engine's merge and totals
 # exactly as `serve/engine/process.py` 532-541 does.
 #
+# TM10b-1 G1a-r2 adds `"info_seed"`: the REAL
+# `serve.engine.process.ProcessEngine(engine_bin, [], lazy=True).info` of a
+# freshly constructed engine - the `version` seed `__init__` writes right
+# after `self.info = {}` (process.py 322, 330-333), NOT `{}`. Recorded
+# exactly as Python gives it.
+#
 # Run it with the reference tree's own interpreter, the reference taken ONLY
 # from $BASALT_REF (no default, no home path):
 #
@@ -17,6 +23,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 
 REF = os.environ.get("BASALT_REF")
 if not REF:
@@ -29,7 +36,7 @@ STUB = os.path.join(HERE, "view_engine.py")
 sys.path.insert(0, REF)
 
 # The real parser, the reference's public entry point (process.py 91-102).
-from serve.engine.process import conversation_facts
+from serve.engine.process import ProcessEngine, conversation_facts
 
 
 def stub_conv_lines():
@@ -71,6 +78,20 @@ def scrub(value, pointer, nonfinite):
     return value
 
 
+def info_seed():
+    """The REAL `ProcessEngine.info` of a freshly constructed engine, before
+    any INFO word: `self.info = {}` then the BUILD.json `version` seed
+    (basalt @ 0db0a4faa serve/engine/process.py 322, 330-333) - `null` where
+    the engine's folder has no BUILD.json. The engine_bin path is BUILT under
+    a temp folder at run time (nothing is written: the constructor only READS
+    `<engine_bin's folder>/BUILD.json`, and a missing file fails that read the
+    same way whether or not the folder exists); only the     map is recorded, so
+    no local path ever reaches golden.json. `lazy=True` makes the constructor
+    return right after the seed (process.py 334-335): no process, no files."""
+    engine_bin = os.path.join(tempfile.gettempdir(), "basalt_tm10b_info_seed", "engine")
+    return ProcessEngine(engine_bin, [], lazy=True).info
+
+
 def build():
     """The golden document's text, key order Python's dicts give it."""
     lines = stub_conv_lines()
@@ -99,7 +120,8 @@ def build():
             "conversation_totals": scrub(conversation_totals, f"/steps/{index}/conversation_totals", nonfinite),
         })
     doc = {
-        "source": "basalt @ 0db0a4faa serve/engine/process.py 91-102, 532-541",
+        "source": "basalt @ 0db0a4faa serve/engine/process.py 91-102, 322, 330-333, 532-541",
+        "info_seed": info_seed(),
         "steps": steps,
         "nonfinite": nonfinite,
     }
