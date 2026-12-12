@@ -20,7 +20,7 @@ use flowtilla_engine::backend::SlotRow;
 use flowtilla_engine::fake::{FakeBackend, FakeSlots};
 use flowtilla_engine::fake_api::Gate;
 use flowtilla_router::api::ReplicaBackend;
-use flowtilla_server::facts::Facts;
+use flowtilla_server::facts::{EngineFacts, Facts};
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
 
@@ -360,7 +360,7 @@ async fn an_engine_that_reports_no_slot_answers_one_idle_row() {
 #[tokio::test]
 async fn slots_n_ctx_is_the_wired_engine_facts_context() {
     let server = TestServer::start_with(&["A"], vec![fake_backend("A")], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 n_ctx: 8192,
                 ..Facts::default()
@@ -418,7 +418,7 @@ async fn slots_answers_the_engine_s_own_rows() {
         ]))
         .build();
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 3,
                 ..Facts::default()
@@ -470,7 +470,7 @@ async fn a_hung_engine_does_not_stall_slots() {
         // cannot pass this test's own bound - the read must be bounded by
         // `SLOTS_READ_WAIT`, not by the server's control wait.
         cfg.control_wait = Duration::from_secs(30);
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
@@ -545,7 +545,7 @@ async fn a_short_table_is_answered_by_the_fallback_rows() {
         }]))
         .build();
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 4,
                 ..Facts::default()
@@ -574,7 +574,7 @@ async fn a_short_table_is_answered_by_the_fallback_rows() {
 #[tokio::test]
 async fn an_unsupported_engine_answers_max_one_batch_idle_rows() {
     let server = TestServer::start_with(&["A"], vec![fake_backend("A")], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 4,
                 ..Facts::default()
@@ -650,7 +650,7 @@ async fn a_two_row_table_under_a_batch_of_three_answers_the_fallback_rows() {
             .build(),
     );
     let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 3,
                 ..Facts::default()
@@ -740,7 +740,7 @@ async fn an_over_long_table_answers_the_fallback_rows() {
         ]))
         .build();
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
@@ -790,7 +790,7 @@ async fn an_exact_table_is_renumbered_from_zero() {
         ]))
         .build();
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
@@ -822,7 +822,7 @@ async fn in_flight_above_the_batch_answers_every_row_busy() {
     let gate = Gate::new();
     let backend = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
     let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
@@ -877,7 +877,7 @@ async fn a_failed_slots_read_answers_the_fallback_rows() {
         .slots_answer(FakeSlots::Fail("the engine's slots read failed".to_string()))
         .build();
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
@@ -913,7 +913,7 @@ async fn two_hung_replicas_answer_together() {
         Arc::new(FakeBackend::builder("A").slots_answer(FakeSlots::Hang).build()),
     ];
     let server = TestServer::start_pool_with("A", backends, |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
@@ -1240,7 +1240,7 @@ async fn held_slots(batch: u32, in_flight: usize, queue_depth: Option<u32>) -> V
             .build(),
     );
     let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(move |_| {
+        cfg.engine_facts = EngineFacts::from_fn(move |_| {
             Some(Facts {
                 batch,
                 ..Facts::default()
@@ -1293,7 +1293,7 @@ async fn an_empty_table_answers_the_fallback_rows() {
             .build(),
     );
     let server = TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(|_| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()

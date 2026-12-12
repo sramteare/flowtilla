@@ -943,7 +943,7 @@ async fn start_generation(
     // the context to hand.
     //
     // `total = max(1, engine.batch)` (`serve/service.py` 1080).
-    let facts = (shared.cfg.engine_facts)(model);
+    let facts = shared.cfg.engine_facts.of_model(model);
     // TG1b-2: the context window the clip case's room is fitted against, read
     // before `total` takes the facts (`basalt @ 0db0a4faa serve/service.py`
     // 1499-1502).
@@ -1057,7 +1057,7 @@ async fn start_generation_inner(
     // `serve/service.py` 1446-1464, 1466-1470) - hold `None`: `Facts` carries no field
     // for either, so they are always unknown and their checks never run (the
     // followups line of [`media`]).
-    let vision = (shared.cfg.engine_facts)(model).map(|facts| facts.vision);
+    let vision = shared.cfg.engine_facts.of_model(model).map(|facts| facts.vision);
     if let Err(message) = media::check_media(&gen_request, vision, None, None) {
         let error = EngineError::Failed {
             status: Some(400),

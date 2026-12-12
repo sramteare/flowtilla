@@ -53,7 +53,7 @@ pub(crate) async fn health(State(shared): State<Shared>, _req: Request) -> Respo
         return answer;
     }
     let alias = shown_alias(&shared);
-    let facts = shown_model(&shared).and_then(|model| (shared.cfg.engine_facts)(model));
+    let facts = shown_model(&shared).and_then(|model| shared.cfg.engine_facts.of_model(model));
     // The shown model's row of the core's books: the words `loaded` and
     // `loading` answer L567 and the load's percent L568. The read is bounded
     // by `control_wait` like every other router answer, and one that does not
@@ -189,7 +189,7 @@ pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Respon
             q(name),
             shared.cfg.created,
             q(value_of(name)),
-            (shared.cfg.engine_facts)(model).map_or(0, |facts| facts.n_ctx),
+            shared.cfg.engine_facts.of_model(model).map_or(0, |facts| facts.n_ctx),
         )
     };
     // A slot with no Service yet, as `Registry.placeholder`
@@ -339,7 +339,11 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
         // Python: `total = max(1, engine.batch)` (`serve/service.py` 1080,
         // 1086) - the row count a LOADED service answers whatever its engine
         // says of its slots; 1 while the model has no engine facts.
-        let count = (shared.cfg.engine_facts)(target.resident).map_or(1, |facts| facts.batch.max(1)) as usize;
+        let count = shared
+            .cfg
+            .engine_facts
+            .of_model(target.resident)
+            .map_or(1, |facts| facts.batch.max(1)) as usize;
         // R5.4 + TG1b-2: the replica's engine rows, read outside the core's
         // snapshot, with the live turns seated over them ([`placed_slots`]); a
         // replica with no engine at all stands out of the answer.
@@ -366,7 +370,11 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
             // `/props` and `/v1/models` already read (L23, L173). While LC5 has
             // wired no facts the row falls back to the SLOT's own context: a
             // known gap until the facts land, not Python's figure.
-            let n_ctx = (shared.cfg.engine_facts)(target.resident).map_or(u64::from(row.n_ctx), |facts| facts.n_ctx);
+            let n_ctx = shared
+                .cfg
+                .engine_facts
+                .of_model(target.resident)
+                .map_or(u64::from(row.n_ctx), |facts| facts.n_ctx);
             // TG1b-2: `live` is the turn [`place_live`] seated on this row, if
             // any - a row carrying one answers the request's own figures
             // (`serve/service.py` 1158-1175): the state, the counts, the rate,
@@ -498,7 +506,7 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
         return json_response(StatusCode::OK, "{\"service\": \"basalt\"}");
     };
     let alias = alias_of(&shared, model);
-    let Some(facts) = (shared.cfg.engine_facts)(model) else {
+    let Some(facts) = shared.cfg.engine_facts.of_model(model) else {
         return json_response(
             StatusCode::OK,
             &format!("{{\"service\": \"basalt\", \"model\": {}}}", q(&alias)),
@@ -572,7 +580,7 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
         Ok(sleeping) => sleeping,
         Err(answer) => return answer,
     };
-    let Some(facts) = (shared.cfg.engine_facts)(name) else {
+    let Some(facts) = shared.cfg.engine_facts.of_model(name) else {
         return json_response(
             StatusCode::OK,
             &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}}}", q(&alias)),

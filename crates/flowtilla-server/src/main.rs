@@ -1540,6 +1540,10 @@ fn checked_books(
     let multi = config_multi(settings);
     let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
     let mut failures: Vec<Option<String>> = Vec::with_capacity(booked.len());
+    // ENGINE-FACTS: each replica's live-facts watch, taken where its backend is
+    // built - keyed per replica, so a pool's replicas keep their own. A model
+    // whose checks fail has no backend and so no watch.
+    let mut live = BTreeMap::new();
     for entry in &booked {
         let outcome = check_model(
             &loaded.models[entry.index],
@@ -1550,12 +1554,17 @@ fn checked_books(
         );
         match outcome {
             Ok(backend) => {
+                if let Some(watch) = backend.live_facts() {
+                    live.insert(entry.replica, watch);
+                }
                 backends.insert(entry.replica, backend);
                 failures.push(None);
             }
             Err(why) => failures.push(Some(why)),
         }
     }
+    // The table is filled here, before the spawn and before `cfg` is shared.
+    cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, std::collections::BTreeSet::new());
     Ok((booked, backends, failures))
 }
 

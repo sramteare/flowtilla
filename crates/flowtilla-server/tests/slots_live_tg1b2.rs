@@ -32,7 +32,7 @@ use flowtilla_hw::hardware::{CardReading, Snapshot};
 use flowtilla_router::api::{
     Config, Hooks, ModelId, ReplicaBackend, Reply, RequestSummary, RouterHandle, Setup, Views,
 };
-use flowtilla_server::facts::Facts;
+use flowtilla_server::facts::{EngineFacts, Facts};
 use flowtilla_server::routes::{app, ServerConfig};
 use flowtilla_server::testing::TestServer;
 use serde_json::{json, Value};
@@ -99,7 +99,7 @@ async fn held_server_with_ctx(
             .build(),
     );
     let server = match TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(move |_| {
+        cfg.engine_facts = EngineFacts::from_fn(move |_| {
             Some(Facts {
                 batch: count,
                 n_ctx,
@@ -449,7 +449,7 @@ async fn owner_rig(
     }
     let cfg = ServerConfig {
         models: vec![(model, "A".to_string())],
-        engine_facts: Arc::new(|_| {
+        engine_facts: EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
