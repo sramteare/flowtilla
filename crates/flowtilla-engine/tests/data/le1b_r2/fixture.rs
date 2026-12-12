@@ -162,6 +162,9 @@ pub struct Served {
     dir: PathBuf,
     rec: PathBuf,
     words: Vec<String>,
+    /// The `--gate-bdone` gate's file (C1a round 3b run 3b): `Some` only for a fake built by
+    /// [`Served::tee_rendered_gating_bdone`], and it EXISTS from [`Served::hold_bdone`] on.
+    gate: Option<PathBuf>,
 }
 
 impl Served {
@@ -180,6 +183,23 @@ impl Served {
         Self::with(name, sinks, fake_words, Some(render))
     }
 
+    /// The tee'd fake WITH the render AND a `BDONE` gate (C1a round 3b run 3b): the wrapper is
+    /// started with `--gate-bdone <file>` under this test's scratch dir, so while that file
+    /// EXISTS every `BDONE ` line the child writes is held and never reaches the session
+    /// (`tests/basalt_la4/tee_engine.py`) - a slot's release drain runs out at `BDONE_WAIT_S`
+    /// and the request's core stays DRAINING past its run's `DONE`. [`Served::hold_bdone`]
+    /// closes the gate, [`Served::release_bdone`] opens it again.
+    pub fn tee_rendered_gating_bdone(
+        name: &str,
+        sinks: SinkMaker,
+        fake_words: &[&str],
+        render: Arc<RenderModel>,
+    ) -> Self {
+        let mut served = Self::tee_rendered(name, sinks, fake_words, render);
+        served.gate = Some(served.dir.join("hold-bdone"));
+        served
+    }
+
     fn with(name: &str, sinks: SinkMaker, fake_words: &[&str], render: Option<Arc<RenderModel>>) -> Self {
         let dir = scratch(name);
         let rec = dir.join("stdin.bin");
@@ -193,7 +213,25 @@ impl Served {
             dir,
             rec,
             words: fake_words.iter().map(|word| (*word).to_string()).collect(),
+            gate: None,
         }
+    }
+
+    /// Close the `BDONE` gate: from here the wrapper holds every `BDONE ` the child writes.
+    pub fn hold_bdone(&self) {
+        let gate = self.gate_path();
+        std::fs::File::create(gate).unwrap_or_else(|why| panic!("the BDONE gate file creates: {why}"));
+    }
+
+    /// Open the `BDONE` gate again: the held lines travel and a draining core's drain ends.
+    pub fn release_bdone(&self) {
+        let gate = self.gate_path();
+        std::fs::remove_file(gate).unwrap_or_else(|why| panic!("the BDONE gate opens: {why}"));
+    }
+
+    /// The gate file of a fake built with [`Served::tee_rendered_gating_bdone`].
+    fn gate_path(&self) -> &Path {
+        self.gate.as_deref().expect("this fake carries no --gate-bdone gate")
     }
 
     /// Start one generation through the `Backend` method, its `on_spawn` pid under a [`KillGuard`].
@@ -203,6 +241,10 @@ impl Served {
             let _ = tx.send(spawned);
         });
         let mut words = self.words.clone();
+        if let Some(gate) = &self.gate {
+            words.push("--gate-bdone".to_string());
+            words.push(gate.display().to_string());
+        }
         words.extend([
             "--record".to_string(),
             self.rec.display().to_string(),
