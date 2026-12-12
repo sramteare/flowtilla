@@ -281,6 +281,29 @@ impl Core for BatchCore {
 }
 
 impl BatchCore {
+    /// A held prompt's `PROMPT ERR` as `request_err(err, shown)` reads it (P1905-1907,
+    /// P1913-1915), shared by [`BatchCore::step_holding`] and the room wait's re-hold
+    /// (`step_rehold`, process.py 1721): `split_err` (errors.py:8-20) strips the code prefix, the
+    /// `REQUEST_ERRS` classification reads the stripped message, and a text prompt's coded
+    /// context ERR is shown in the server's words (`PromptText.explain`, prompt.py:118-128),
+    /// which also sets `n`. Any other error - and every error of an ids prompt - keeps the
+    /// stripped message. Answers (whether it is a request error, the message to show).
+    pub(super) fn explained(&mut self, err: &str) -> (bool, String) {
+        let message = split_err(err).2;
+        let request = REQUEST_ERRS.iter().any(|p| message.starts_with(p));
+        let message = match &self.spec.prompt {
+            Prompt::Text(_) => match text_prompt::explain(err) {
+                Some((shown, n)) => {
+                    self.n = n;
+                    shown
+                }
+                None => message,
+            },
+            Prompt::Ids(_) => message,
+        };
+        (request, message)
+    }
+
     /// The held-prompt reply wait (P1902-1914).  A cancel is only remembered: Python checks it
     /// nowhere in this stretch.  A consumer close has no yield to land on here either
     /// (P1883-P1914 runs synchronously): it is remembered and acts when the core enters the
@@ -335,18 +358,7 @@ impl BatchCore {
                     // other error - and every error of an ids prompt - keeps the stripped
                     // message, `shown` being None there.  No hold ever completed: the finally
                     // never saw a handle, so no PFREE, nothing to release.
-                    let message = split_err(&err).2;
-                    let request = REQUEST_ERRS.iter().any(|p| message.starts_with(p));
-                    let message = match &self.spec.prompt {
-                        Prompt::Text(_) => match text_prompt::explain(&err) {
-                            Some((shown, n)) => {
-                                self.n = n;
-                                shown
-                            }
-                            None => message,
-                        },
-                        Prompt::Ids(_) => message,
-                    };
+                    let (request, message) = self.explained(&err);
                     self.state = BatchState::Ended;
                     out.push(Output::End(End::Error(request_or_engine(request, message, err))));
                 }

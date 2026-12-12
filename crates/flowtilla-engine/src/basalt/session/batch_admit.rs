@@ -22,12 +22,11 @@
 
 use std::time::Duration;
 
-use super::super::wire::{split_err, Command, REQUEST_ERRS};
+use super::super::wire::Command;
 use super::batch::{BatchCore, PROMPT_SILENT};
 use super::batch_back::{prompt_reply, AttachBack, BatchState, PromptReply};
 use super::ctl::LOST_STEP;
 use super::err_kind::request_or_engine;
-use super::text_prompt;
 use super::{End, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard};
 
 /// `self.slot_cv.wait(timeout=10.0)` (P1622): the cap of one wait for a free slot.
@@ -266,18 +265,7 @@ impl BatchCore {
                     // PROMPT ERR (process.py 1913-1915) goes through `PromptText.explain` for a
                     // text prompt - as `step_holding`'s Err arm does; the classification stays
                     // `REQUEST_ERRS` over the stripped message.
-                    let message = split_err(&err).2;
-                    let request = REQUEST_ERRS.iter().any(|p| message.starts_with(p));
-                    let message = match &self.spec.prompt {
-                        Prompt::Text(_) => match text_prompt::explain(&err) {
-                            Some((shown, n)) => {
-                                self.n = n;
-                                shown
-                            }
-                            None => message,
-                        },
-                        Prompt::Ids(_) => message,
-                    };
+                    let (request, message) = self.explained(&err);
                     self.end_run(
                         End::Error(request_or_engine(request, message, err)),
                         true,
