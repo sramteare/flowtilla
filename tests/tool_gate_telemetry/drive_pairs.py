@@ -20,11 +20,13 @@ tm13-fields survey lists, field by field:
 The comparison is type-aware (`eq` below), the way the tool sees values: a
 bool equals only the same bool, two numbers equal when their values are
 (`0 == 0.0`), two NaNs are equal and an infinity only the same-signed
-infinity. A function the tool lacks is an error entry, not a crash. One JSON
-object goes to stdout: `{"pairs": N, "diffs": [...], "errors": [...]}`; every
-diff names case, model, family and field with both values (a non-finite value
-rides as its `"NaN"`/`"Infinity"`/`"-Infinity"` token, since JSON cannot hold
-it).
+infinity. A key one side lacks is never equal to the other side's value -
+absent is not null, not even as a JSON `null` - and rides in a diff as the
+token `"<absent>"`. A function the tool lacks is an error entry, not a crash.
+One JSON object goes to stdout: `{"pairs": N, "diffs": [...], "errors": [...]}`;
+every diff names case, model, family and field with both values (a non-finite
+value rides as its `"NaN"`/`"Infinity"`/`"-Infinity"` token, since JSON cannot
+hold it).
 
 The tool is loaded through the sibling gate's `load_tool` (imported from
 `tests/tool_gate/drive.py`, never copied or edited), from the tools dir at
@@ -204,6 +206,13 @@ def is_number(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+MISSING = object()   # a key one side does not have; never equal to anything, None included
+
+
+def field(side, key):
+    return side[key] if key in side else MISSING
+
+
 def eq(a, b):
     """Type-aware equality, the way the tool sees values: a bool equals only
     the same bool; two numbers (int or float, not bool) equal when their
@@ -211,7 +220,11 @@ def eq(a, b):
     infinity equals only the same-signed infinity; None equals only None, a
     string only an equal string; lists and tuples compare element by element
     and length; dicts compare key by key over the union of keys, recursively
-    with the same rules; anything else is not equal."""
+    with the same rules, a key one side lacking being MISSING - never equal
+    to anything, the other side's None included; anything else is not
+    equal."""
+    if a is MISSING or b is MISSING:
+        return False
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
     if is_number(a) and is_number(b):
@@ -229,13 +242,15 @@ def eq(a, b):
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         return len(a) == len(b) and all(eq(x, y) for x, y in zip(a, b))
     if isinstance(a, dict) and isinstance(b, dict):
-        return all(eq(a.get(key), b.get(key)) for key in set(a) | set(b))
+        return all(eq(field(a, key), field(b, key)) for key in set(a) | set(b))
     return False
 
 
 def token(value):
     """A non-finite float as the pairs file's token, so the driver's JSON
-    output stays JSON."""
+    output stays JSON; a key one side lacks as `"<absent>"`."""
+    if value is MISSING:
+        return "<absent>"
     if isinstance(value, float) and not math.isfinite(value):
         if math.isnan(value):
             return "NaN"
@@ -251,7 +266,8 @@ def compare(family, py, ft, case, model, diffs):
     """One family's field-by-field comparison; every differing field is a
     diff entry naming case, model, family and field with both values. The
     whole-dict families compare over the union of both sides' keys, so a key
-    only one side has is a diff naming that key."""
+    only one side has is a diff naming that key, the absent side as
+    `"<absent>"` - absent is never null."""
     def add(field, a, b):
         diffs.append(
             {"case": case, "model": model, "family": family,
@@ -264,8 +280,8 @@ def compare(family, py, ft, case, model, diffs):
         for index, (a, b) in enumerate(zip(py["rows"], ft["rows"])):
             if isinstance(a, dict) and isinstance(b, dict):
                 for key in sorted(set(a) | set(b)):
-                    if not eq(a.get(key), b.get(key)):
-                        add(f"{index}.{key}", a.get(key), b.get(key))
+                    if not eq(field(a, key), field(b, key)):
+                        add(f"{index}.{key}", field(a, key), field(b, key))
             elif not eq(a, b):
                 add(str(index), a, b)
         for index, (a, b) in enumerate(zip(py["lines"], ft["lines"])):
@@ -274,8 +290,8 @@ def compare(family, py, ft, case, model, diffs):
         return
     if family == "engine":
         for key in sorted(set(py["engine"]) | set(ft["engine"])):
-            if not eq(py["engine"].get(key), ft["engine"].get(key)):
-                add(key, py["engine"].get(key), ft["engine"].get(key))
+            if not eq(field(py["engine"], key), field(ft["engine"], key)):
+                add(key, field(py["engine"], key), field(ft["engine"], key))
         if not eq(py["figures"], ft["figures"]):
             add("maya_figures", py["figures"], ft["figures"])
         return
@@ -286,8 +302,8 @@ def compare(family, py, ft, case, model, diffs):
     else:
         raise ValueError(f"compare: unknown family {family!r}")
     for key in keys:
-        if not eq(py.get(key), ft.get(key)):
-            add(key, py.get(key), ft.get(key))
+        if not eq(field(py, key), field(ft, key)):
+            add(key, field(py, key), field(ft, key))
 
 
 def main():

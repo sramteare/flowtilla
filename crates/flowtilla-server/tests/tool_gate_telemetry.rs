@@ -26,12 +26,14 @@
 //! the diffs and errors.
 //!
 //! The second test plants a field on the Flowtilla side in-test (never in
-//! the product) - one per family, plus the two the round-2 comparison added:
-//! a NaN field set to null with its `nonfinite` entry removed (the hole then
-//! never restores) and a record field that is the number 1 on both sides set
-//! to `true` (the type-aware eq must reject a bool against a number) - and
-//! asserts each diff shows up: the gate's own proof that a broken field is
-//! caught.
+//! the product) - one per family, plus the three the round-2/3 comparisons
+//! added: a NaN field set to null with its `nonfinite` entry removed (the
+//! hole then never restores), a record field that is the number 1 on both
+//! sides set to `true` (the type-aware eq must reject a bool against a
+//! number) and a record field that is null on both sides dropped on the
+//! Flowtilla side only (the round-3 eq must reject absent against null) -
+//! and asserts each diff shows up: the gate's own proof that a broken field
+//! is caught.
 //!
 //! `$FLOWTILLA_TOOLS_DIR` unset: both tests print the standard skip line and
 //! pass, as `tool_gate.rs` does.
@@ -64,7 +66,7 @@ const NAN_CASE: &str = "29-nan-and-inf";
 /// killed).
 const DRIVER_BUDGET: Duration = Duration::from_secs(90);
 
-/// The self-test's whole budget: its four planted driver runs draw on it.
+/// The self-test's whole budget: its seven planted driver runs draw on it.
 const SELF_BUDGET: Duration = Duration::from_secs(100);
 
 fn read(path: &Path) -> String {
@@ -390,7 +392,44 @@ fn llm_stats_parses_python_and_flowtilla_metrics_alike() {
                 .map_or(0, Vec::len)
         })
         .sum();
-    println!("the pairs carry {py_nonfinite_total} python non-finite float(s)");
+    // The independent recount: for every corpus case and every model of its
+    // `expected.metrics`, the case's `floats` pointers under
+    // `/metrics/<model>/` (the model escaped the way pair_for escapes it),
+    // counted with their own loop, never through pair_for.
+    let mut counted: usize = 0;
+    for (stem, case) in corpus() {
+        let Some(floats) = case.get("floats").and_then(Value::as_array) else {
+            panic!("{stem}: the case carries a floats list");
+        };
+        let models = case_field(&case, "expected", &stem)
+            .get("metrics")
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("{stem}: expected.metrics is not an object"));
+        for (model, _) in models {
+            // RFC 6901: a model name's `~` and `/` are escaped as `~0` and
+            // `~1`, the way pair_for escapes them; the trailing slash keeps
+            // the segment boundary, as pair_for's prefix check does.
+            let prefix = format!("/metrics/{}/", model.replace('~', "~0").replace('/', "~1"));
+            for entry in floats {
+                let pointer = entry
+                    .as_array()
+                    .and_then(|pair| pair.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("{stem}: a floats entry is not a [pointer, kind] pair"));
+                if pointer.starts_with(&prefix) {
+                    counted += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "the pairs carry {py_nonfinite_total} python non-finite float(s); \
+         an independent count of the corpus's floats under /metrics/<model>/ is {counted}"
+    );
+    assert_eq!(
+        counted, py_nonfinite_total,
+        "the pairs' python non-finite count differs from an independent count of the corpus's floats"
+    );
     assert!(
         py_nonfinite_total > 0,
         "the corpus's non-finite floats never reached the pairs' python side: \
@@ -562,6 +601,42 @@ fn mutate_slot_to_bool(entry: &mut Value) {
     fields.insert("slot".to_string(), Value::Bool(true));
 }
 
+/// The round-3 proof: a record field that is JSON null on BOTH sides
+/// (`requests[0].draft_len`) is dropped on the Flowtilla side only - an
+/// absent key is a diff, never a match with null, so the records family must
+/// diff it: python null, flowtilla "<absent>".
+fn mutate_null_key_dropped(entry: &mut Value) {
+    fn record_draft_len(side: &Value) -> Option<&Value> {
+        side.get("requests")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.first())
+            .and_then(|record| record.get("draft_len"))
+    }
+    for side_name in ["python", "flowtilla"] {
+        let Some(side) = entry.get(side_name) else {
+            panic!("the pair carries the {side_name} side");
+        };
+        match record_draft_len(side) {
+            Some(field) if field.is_null() => {}
+            other => panic!("requests[0].draft_len is null on the {side_name} side, found {other:?}"),
+        }
+    }
+    let Some(record) = flowtilla_mut(entry)
+        .get_mut("requests")
+        .and_then(Value::as_array_mut)
+        .and_then(|rows| rows.get_mut(0))
+    else {
+        panic!("the case carries a request record");
+    };
+    let Some(fields) = record.as_object_mut() else {
+        panic!("the record is an object");
+    };
+    assert!(
+        fields.remove("draft_len").is_some(),
+        "the flowtilla record carries the draft_len key to drop"
+    );
+}
+
 /// One planted-field mutation of the self-test: its name, the corpus case it
 /// drives, the in-test mutation of the pair, and the (family, field) diffs
 /// it must show up as.
@@ -604,10 +679,12 @@ fn run_planted(tools_dir: &Path, dir: &Path, name: &str, entry: &Value, within: 
 /// The self-test: a planted field breaks the diff. For the corpus case with
 /// a request record, the pair is mutated once per family - `totals.reused +
 /// 1`, `live.queued + 1`, `requests[0].ttft_s + 0.01`, `live.slots.active +
-/// 1` - and for the corpus case with non-finite floats, twice more: the NaN
-/// field set to null with its `nonfinite` entry removed, and a record field
-/// that is the number 1 on both sides set to `true`. The driver runs on each
-/// planted pair, and the expected (family, field) must appear in its diffs.
+/// 1` - plus one more, a record field that is null on both sides dropped on
+/// the Flowtilla side only (absent must diff, never match null). For the
+/// corpus case with non-finite floats, twice more: the NaN field set to null
+/// with its `nonfinite` entry removed, and a record field that is the number
+/// 1 on both sides set to `true`. The driver runs on each planted pair, and
+/// the expected (family, field) must appear in its diffs.
 #[test]
 fn a_planted_field_breaks_the_diff() {
     let tools_dir = match tools_dir(std::env::var("FLOWTILLA_TOOLS_DIR").ok()) {
@@ -628,7 +705,7 @@ fn a_planted_field_breaks_the_diff() {
     let dir = scratch("planted");
     let deadline = Instant::now() + SELF_BUDGET;
 
-    let plants: [Plant; 6] = [
+    let plants: [Plant; 7] = [
         (
             "totals-reused",
             PLANT_CASE,
@@ -653,6 +730,12 @@ fn a_planted_field_breaks_the_diff() {
         ),
         ("nan-field-null", NAN_CASE, mutate_nan_field_null, &[("live", "tok_s")]),
         ("slot-to-bool", NAN_CASE, mutate_slot_to_bool, &[("records", "1.slot")]),
+        (
+            "null-key-dropped",
+            PLANT_CASE,
+            mutate_null_key_dropped,
+            &[("records", "0.draft_len")],
+        ),
     ];
     for (name, case_stem, mutate, expected) in plants {
         let Some((_, base)) = bases.iter().find(|(stem, _)| *stem == case_stem) else {

@@ -17,19 +17,24 @@ fields field by field - without ever vendoring the tool.
   them, and fails on any diff (naming case, model, family and field with both
   values), on any driver error, unless the pairs carry no Python non-finite
   floats at all (case 29-nan-and-inf carries some, so a count above zero is
-  the M1 regression guard), and unless the driver's pair count is above zero
-  and equal to the number of (case, model) entries.
-- `a_planted_field_breaks_the_diff`: the self-test. Six plants, in-test only
-  (never in the product): on the corpus case with a request record
+  the M1 regression guard), unless an independent count of the corpus's
+  `floats` pointers under `/metrics/<model>/` equals the pairs' python
+  non-finite count, and unless the driver's pair count is above zero and
+  equal to the number of (case, model) entries.
+- `a_planted_field_breaks_the_diff`: the self-test. Seven plants, in-test
+  only (never in the product): on the corpus case with a request record
   (`27-one-finished-request`), once per family - `totals.reused + 1`,
-  `live.queued + 1`, `requests[0].ttft_s + 0.01`, `live.slots.active + 1`;
-  on the corpus case with non-finite floats (`29-nan-and-inf`), twice more -
-  the field where Python has NaN (`live.tok_s`) set to null with its
-  `nonfinite` entry removed (the M1 proof: the hole is then never restored),
-  and a record field that is the number 1 on both sides (`requests[1].slot`)
-  set to `true` (the M2 proof: the type-aware eq must reject a bool against
-  a number). The driver runs on each planted pair, and the expected
-  (family, field) must appear in its diffs.
+  `live.queued + 1`, `requests[0].ttft_s + 0.01`, `live.slots.active + 1` -
+  plus one more, the round-3 proof: a record field that is null on both sides
+  (`requests[0].draft_len`) dropped on the Flowtilla side only (absent must
+  diff, never match null); on the corpus case with non-finite floats
+  (`29-nan-and-inf`), twice more - the field where Python has NaN
+  (`live.tok_s`) set to null with its `nonfinite` entry removed (the M1
+  proof: the hole is then never restored), and a record field that is the
+  number 1 on both sides (`requests[1].slot`) set to `true` (the M2 proof:
+  the type-aware eq must reject a bool against a number). The driver runs on
+  each planted pair, and the expected (family, field) must appear in its
+  diffs.
 
 The driver (`python3 -I tests/tool_gate_telemetry/drive_pairs.py --tools-dir
 DIR --pairs FILE`) loads `$TOOLS_DIR/llm-stats` through the sibling gate's
@@ -50,12 +55,13 @@ only the same bool; two numbers (int or float, not bool) equal when their
 values are, so `0 == 0.0` as the tool sees them; two NaNs are equal, and an
 infinity equals only the same-signed infinity; None equals only None, a
 string only an equal string; lists and tuples compare element by element and
-length; dicts compare key by key over the union of keys, recursively. A
-function the tool lacks or that raises is an error entry, not a crash. The
-driver prints one JSON object `{"pairs": N, "diffs": [...], "errors": [...]}`;
-every diff names case, model, family and field with both values (a non-finite
-value rides as its `"NaN"`/`"Infinity"`/`"-Infinity"` token, since JSON
-cannot hold it).
+length; dicts compare key by key over the union of keys, recursively - and a
+key one side lacks is never equal to the other side's value: absent is not
+null, and rides in a diff as the token `"<absent>"`. A function the tool
+lacks or that raises is an error entry, not a crash. The driver prints one
+JSON object `{"pairs": N, "diffs": [...], "errors": [...]}`; every diff names
+case, model, family and field with both values (a non-finite value rides as
+its `"NaN"`/`"Infinity"`/`"-Infinity"` token, since JSON cannot hold it).
 
 ## The fixture-pair source
 
