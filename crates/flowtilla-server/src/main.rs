@@ -773,8 +773,10 @@ fn telemetry_switch_off() -> bool {
 /// hub, no monitor rings, no engine-log tails - `cfg.live` keeps its Default
 /// of `None`s, so the four live paths answer the fallback's 404, and the ring
 /// task is dropped unspawned: dropping the `RingTask` drops the channel's
-/// receiver, so every `LogRing::add` gets `TrySendError::Closed` and returns at
-/// once (`telemetry/logs.rs`'s `fn add`), and the ring's one blocking sender
+/// receiver, so every `LogRing::add` AFTER the drop gets `TrySendError::Closed`
+/// and returns at once (`telemetry/logs.rs`'s `fn add`; the one warning below
+/// is sent BEFORE the drop, reaches stderr and is discarded with the receiver),
+/// and the ring's one blocking sender
 /// `add_blocking` - whose only caller is the tail `tail_file`, never spawned in
 /// OFF - never runs. Everything else - the books, the registry, the load,
 /// the routes, the drain gate - is exactly the ON server's. The boot the stop
