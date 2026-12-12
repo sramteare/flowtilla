@@ -309,6 +309,28 @@ pub struct PoolSessions {
     pub entries: Vec<(SessionKey, ReplicaId)>,
 }
 
+/// A model booked but not yet registered (rule 12c, `add_service`): the model
+/// entry and its replicas as [`Setup::stage_model`](crate::api::Setup::stage_model)
+/// reserved them, held OUTSIDE `models` and `replicas` until the start-up
+/// slot turns READY and [`registry::on_registered`](crate::registry::on_registered)
+/// installs them into the books under the slot's name.
+///
+/// In the Python a starting or a refused model is in none of the router's
+/// books - services, engines, pools, front, current included - until
+/// `add_service` runs at READY (`serve/router.py` 699-713 @ basalt
+/// 0db0a4faa); this is the Rust's half of that: the books hold nothing about a
+/// model the registration has not taken yet, so the gate's `core.models`
+/// membership stays the Python's `services` and a refused model never bypasses
+/// it. Nothing in the core reads a staged entry - the invariant checker walks
+/// the books, and a staged model is in none of them until it is installed.
+#[derive(Debug)]
+pub struct Staged {
+    /// The model entry to install, under the slot's name at READY.
+    pub entry: Model,
+    /// The replicas to install with it, in the order they were staged.
+    pub replicas: Vec<(ReplicaId, Replica)>,
+}
+
 /// Everything the router knows (design.md §4.1).
 ///
 /// One owner, events in, effects out: no locks, no I/O and no clock of its own
@@ -321,6 +343,16 @@ pub struct Core {
     pub models: BTreeMap<ModelId, Model>,
     /// Every replica, keyed by its id (P1).
     pub replicas: BTreeMap<ReplicaId, Replica>,
+    /// Models booked but not yet registered (rule 12c, `add_service`,
+    /// `serve/router.py` 699-713 @ basalt 0db0a4faa): the entries and
+    /// replicas [`Setup::stage_model`](crate::api::Setup::stage_model)
+    /// reserved for the start-up slots, OUTSIDE `models` and `replicas`.
+    /// Nothing in the core reads them - the gate's `core.models` membership
+    /// is the Python's `services` - and the one touch is the install in
+    /// [`registry::on_registered`](crate::registry::on_registered) when a
+    /// slot turns READY; a slot that ends FAILED never installs, and its
+    /// staged entry stays here, unread.
+    pub staged: BTreeMap<ModelId, Staged>,
     /// The process tree per replica, the engine's own pid first then its sidecars
     /// (rule R1.2 `_own_pids`): the memory they hold on a card is the router's,
     /// not an outside job's. Kept while the replica's process is alive - a Parked
@@ -485,6 +517,7 @@ impl Core {
             config,
             models: BTreeMap::new(),
             replicas: BTreeMap::new(),
+            staged: BTreeMap::new(),
             pids: BTreeMap::new(),
             placements: BTreeMap::new(),
             queue: VecDeque::new(),
