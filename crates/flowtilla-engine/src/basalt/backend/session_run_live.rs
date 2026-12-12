@@ -6,7 +6,7 @@
 use crate::basalt::metrics_agg::{prompt_tokens_seen, Tm9Cell};
 use crate::basalt::session::Now;
 use crate::basalt::session::{Core, SessionSpec};
-use crate::generate::{FinishReason, GenRequest, Producer, Prompt, Timings, Usage};
+use crate::generate::{Delta, FinishReason, GenRequest, Producer, Prompt, Timings, Usage};
 
 use super::session_map::{cost_of, pass_spec_of};
 use super::session_task::TokenSink;
@@ -73,6 +73,42 @@ pub(super) struct RequestSide {
     /// The pass waiting for this pass's END (`LE1b` r1b, `LE1b` r1c F1): set when the sink's
     /// `next_pass` said `Some`, taken when the request moves to the next pass's core.
     pub(super) next: Option<SessionSpec>,
+    /// The request's two one-shot events (TG1b-2), grouped: a struct holding more than three
+    /// bools is the lint's own threshold, and neither flag may be an `#[allow]` away.
+    pub(super) sent: RequestOnce,
+    /// The count this request's `Counted` carried, kept when the count goes out (`act`'s Counted
+    /// arm): the prompt length a reported `reused` is capped by and a decoding slot row reports
+    /// (Python caps `reused` at the prompt's own count, `basalt @ 0db0a4faa serve/service.py`
+    /// 1644-1645). `None` while no count has gone out. Never reset at a pass boundary.
+    pub(super) counted_n: Option<u32>,
+    /// The last `ReadNote::Read`'s `ms` - a Read that carries no `ms` keeps the previous value.
+    /// Never reset at a pass boundary.
+    pub(super) read_ms: Option<f64>,
+    /// The `ReadNote::Cached { n }` of the request as the engine wrote it, UNCAPPED: Python's
+    /// `pp["cache"]` is the LAST resume of the current run (`_note_resume` overwrites it and
+    /// `_reset_read` empties it per run, `basalt @ 0db0a4faa serve/service.py` 2138-2140), so every
+    /// Cached figure taken while no token-carrying Delta has gone out REPLACES the last one, and the
+    /// first Delta that carries a token takes it for good. The cap (Python's `min(int(...),
+    /// len(ids))`, S2138-2140) is applied by [`prompt_len`] at that first Delta. Never reset at a
+    /// pass boundary.
+    pub(super) reused_raw: Option<u32>,
+    /// The last `ReadNote::Read`'s `read`: the prompt tokens read so far, the engine's own
+    /// progress figure (`serve/service.py` 1162-1163). Never reset at a pass boundary.
+    pub(super) prefill_done: Option<u32>,
+    /// The tokens the request's CURRENT pass has delivered: `act`'s Token arm raises it by one at
+    /// every token the pass delivers, whatever line carried it (a `BT` window's id, a solo run's
+    /// `T`), and the pass end sets it back to 0. These are the tokens a finished pass's `windows`
+    /// figure is summed with (`basalt @ 0db0a4faa serve/service.py` 2116-2121, 2543-2546:
+    /// `window_tokens += n - n_pass0`, every token the pass delivered), never the core's snapshot.
+    pub(super) pass_tokens: u32,
+    /// The FINISHED passes' windows and the tokens those passes delivered: `windows` is a finished
+    /// pass `DONE`/`BDONE`'s own figure and `window_tokens` what that pass delivered
+    /// ([`pass_tokens`](Self::pass_tokens)), and a pass whose DONE carries no `windows` figure
+    /// adds nothing to either (the gate of `serve/service.py` 2116-2121).
+    pub(super) win_done: (u32, u32),
+    /// The run in progress, snapshotted at every delivered token from the core's
+    /// [`Core::window_stats`]; back to `(0, 0)` at a pass end, as a new pass's core starts there.
+    pub(super) win_run: (u32, u32),
 }
 
 impl RequestSide {
@@ -93,6 +129,22 @@ impl RequestSide {
         // arrived (`serve/service.py` 2286-2288 keeps it when the engine's `last` changed).
         self.last_done = Some(last.clone());
         self.passes.note(&usage, &timings, last.reused, last.prompt_ms);
+        // The finished pass's window figures join the request's sums (TG1b-2) behind the ONE gate
+        // Python puts them behind (`basalt @ 0db0a4faa serve/service.py` 2116-2121 and
+        // 2543-2546, `if windows:`): ONLY when that pass's `DONE`/`BDONE` carries a truthy
+        // `windows` figure do the WINDOWS (its own figure, `serve/service.py` 1164-1167, never the
+        // core's running counter) and the TOKENS the pass DELIVERED (`pass_tokens`, its `n -
+        // n_pass0` - a solo run's tokens and a token outside any `BT` line delivered all the same,
+        // where the core's last snapshot would read 0) join the sums. A pass whose DONE carries no
+        // windows adds nothing to either. The run in progress is over with the pass: a new pass's
+        // core starts at `(0, 0)`.
+        let windows = last.windows.map_or(0, whole);
+        if windows > 0 {
+            self.win_done.0 = self.win_done.0.saturating_add(windows);
+            self.win_done.1 = self.win_done.1.saturating_add(self.pass_tokens);
+        }
+        self.pass_tokens = 0;
+        self.win_run = (0, 0);
         // The producer's end is owed here and in `finish`: `finish_between_passes` ends it for
         // the cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is
         // waiting (`next` is `None`), leaving it open when one is.
@@ -417,6 +469,71 @@ fn counted(mut usage: Usage, completion_tokens: Option<u32>) -> Usage {
     usage
 }
 
+/// The request's own prompt length in tokens from the ids the session holds (TG1b-2): the
+/// `Prompt::Tokens` count, the figure Python clamps a reported `reused` by as a LAST resort
+/// (`basalt @ 0db0a4faa serve/service.py` L2140 `min(int(run_last["reused"]), len(ids))`, `ids` being
+/// the REQUEST's prompt, L1895). `None` for a prompt the session holds no ids for - a text or
+/// message prompt the engine tokenizes itself, whose length is the count the engine reported
+/// ([`prompt_len`]).
+#[must_use]
+pub(super) fn ending_prompt_len(request: &GenRequest) -> Option<u32> {
+    match &request.input {
+        crate::generate::Prompt::Tokens(ids) => Some(u32::try_from(ids.len()).unwrap_or(u32::MAX)),
+        crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => None,
+    }
+}
+
+/// The prompt length the adapter's two figures read (TG1b-2): the count the request's `Counted`
+/// carried when there is one, else the request's own token length, else `None` - a prompt whose
+/// length nobody knows caps nothing and reports no prefill. Python caps a reported `reused` at the
+/// prompt's own count (`basalt @ 0db0a4faa serve/service.py` 1644-1645), and a text prompt's length
+/// IS the engine's count, never the `0` a session holding no ids would give.
+#[must_use]
+pub(super) fn prompt_len(req: &RequestSide) -> Option<u32> {
+    req.counted_n.or_else(|| ending_prompt_len(&req.request))
+}
+
+/// What happens exactly once per request, however many passes it runs (TG1b-2): the two events
+/// it owes and its first token. None is ever reset at a pass boundary: they move whole to the
+/// next pass's core. (Grouped apart from `RequestSide`, whose bools would pass clippy's
+/// `struct_excessive_bools` with them.)
+#[derive(Debug, Default)]
+pub(super) struct RequestOnce {
+    /// Whether this request's `Counted` went out (`act`'s Counted arm): ONCE per REQUEST, so a
+    /// second pass's `PT` never sends another - the producer's own refusal is not what holds it
+    /// (Python's `tokens_known(prompt)`, `basalt @ 0db0a4faa serve/service.py` 1630).
+    pub(super) counted_sent: bool,
+    /// Whether a Delta that carried a token went out: the FIRST non-empty Delta takes the
+    /// request's `prompt_ms` and `reused` (Python's `_note`, `serve/service.py` 1637-1645).
+    pub(super) first_sent: bool,
+    /// Whether this request got its first token, empty Delta or not: Python calls `_note` for
+    /// EVERY token (`basalt @ 0db0a4faa serve/service.py` 2022, 2234) and `_note` freezes
+    /// `first_token`, `prompt_ms` and `reused` at the first one (1637-1645), even while a
+    /// buffering shaper holds the text back. From here on the read figures stop moving; the
+    /// first token-carrying Delta still carries them.
+    pub(super) token_seen: bool,
+}
+
+/// An engine figure as the trait's count (TG1b-2): never negative, never over `u32::MAX`.
+#[must_use]
+pub(super) fn whole(raw: i64) -> u32 {
+    u32::try_from(raw.max(0)).unwrap_or(u32::MAX)
+}
+
+/// Whether a Delta carries a token (TG1b-2): text, reasoning or a tool-call fragment. `sink.push`
+/// hands an empty Delta back while the shaper still holds the text, and that one is not the
+/// request's first.
+#[must_use]
+pub(super) fn carries_a_token(delta: &Delta) -> bool {
+    !delta.content.is_empty() || !delta.reasoning.is_empty() || !delta.tool_calls.is_empty()
+}
+
+/// Python's `round(ms, 1)` of a prompt read (`basalt @ 0db0a4faa serve/service.py` 1637-1643).
+#[must_use]
+pub(super) fn round_ms(ms: f64) -> f64 {
+    (ms * 10.0).round() / 10.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Bound, PassTally, RequestSide};
@@ -608,6 +725,14 @@ mod tests {
             last_done: None,
             ending: false,
             next: None,
+            sent: super::RequestOnce::default(),
+            counted_n: None,
+            read_ms: None,
+            reused_raw: None,
+            prefill_done: None,
+            pass_tokens: 0,
+            win_done: (0, 0),
+            win_run: (0, 0),
         };
         drop(req);
     }

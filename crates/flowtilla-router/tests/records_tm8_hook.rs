@@ -103,6 +103,7 @@ fn running(
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     turn
@@ -145,6 +146,9 @@ fn a_request_ended_with_a_summary_stores_that_summary_in_the_history_record() {
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].turn, turn);
     assert_eq!(records[0].replica, replica);
+    // TG1b-2: the router writes the record's slot from the turn's live entry; no
+    // TurnStarted came here, so the stored slot is None.
+    let summary = RequestSummary { slot: None, ..summary };
     assert_eq!(records[0].summary.as_ref(), Some(&summary), "{:?}", records[0].summary);
 }
 

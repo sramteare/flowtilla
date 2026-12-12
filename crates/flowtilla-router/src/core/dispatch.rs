@@ -141,6 +141,14 @@ impl Core {
                     self, turn, replica, generation, summary, now,
                 ));
             }
+            Event::TurnStarted { turn, start } => {
+                effects.extend(crate::schedule::on_turn_started(self, turn, start));
+                decides = false;
+            }
+            Event::SlotSeen { turn, slot } => {
+                effects.extend(crate::schedule::on_slot_seen(self, turn, slot));
+                decides = false;
+            }
             Event::ProcessExited { pid, generation } => {
                 effects.extend(crate::registry::on_process_exited(self, pid, generation, now));
                 effects.extend(crate::park::on_process_exited(self, pid, generation, now));

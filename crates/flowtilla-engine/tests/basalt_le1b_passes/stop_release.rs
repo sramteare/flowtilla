@@ -136,11 +136,8 @@ impl TokenSink for StopWrap {
 
 /// The stream's first delta under the helpers' bound.
 async fn first_delta(stream: &mut flowtilla_engine::generate::GenStream) {
-    let first = tokio::time::timeout(Duration::from_secs(30), stream.next())
-        .await
-        .expect("the stream answers")
-        .expect("a delta comes");
-    assert!(matches!(first, GenEvent::Delta(_)), "the first token streams");
+    let first = next_event(stream).await;
+    assert!(matches!(first, Some(GenEvent::Delta(_))), "the first token streams");
 }
 
 /// Brief test 1: the sink's stop releases WITHOUT the cancel - the release WAITS for the old
@@ -379,4 +376,17 @@ async fn a_plain_hang_up_takes_the_wait_path() {
         "the hang-up's release ended before the held BDONE and PFREE'd the slot"
     );
     engine.unload().await;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next())
+            .await
+            .expect("the stream answers");
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

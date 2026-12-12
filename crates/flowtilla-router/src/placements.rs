@@ -121,6 +121,7 @@ pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     core.queue.push_back(load.turn);

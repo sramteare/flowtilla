@@ -396,18 +396,24 @@ async fn slots_answers_the_engine_s_own_rows() {
                 busy: false,
                 n_ctx: 4096,
                 n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             SlotRow {
                 id: 1,
                 busy: true,
                 n_ctx: 4096,
                 n_past: 100,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             SlotRow {
                 id: 2,
                 busy: false,
                 n_ctx: 4096,
                 n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
         ]))
         .build();
@@ -534,6 +540,8 @@ async fn a_short_table_is_answered_by_the_fallback_rows() {
             busy: true,
             n_ctx: 4096,
             n_past: 42,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         }]))
         .build();
     let server = TestServer::start_with(&["A"], vec![Arc::new(backend) as Arc<dyn ReplicaBackend>], |cfg| {
@@ -627,12 +635,16 @@ async fn a_two_row_table_under_a_batch_of_three_answers_the_fallback_rows() {
                     busy: false,
                     n_ctx: 4096,
                     n_past: 0,
+                    owner: None,
+                    live: flowtilla_engine::backend::SlotLive::default(),
                 },
                 SlotRow {
                     id: 1,
                     busy: false,
                     n_ctx: 4096,
                     n_past: 0,
+                    owner: None,
+                    live: flowtilla_engine::backend::SlotLive::default(),
                 },
             ]))
             .build(),
@@ -698,24 +710,32 @@ async fn an_over_long_table_answers_the_fallback_rows() {
                 busy: false,
                 n_ctx: 4096,
                 n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             SlotRow {
                 id: 1,
                 busy: true,
                 n_ctx: 4096,
                 n_past: 10,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             SlotRow {
                 id: 2,
                 busy: false,
                 n_ctx: 4096,
                 n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             SlotRow {
                 id: 3,
                 busy: false,
                 n_ctx: 4096,
                 n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
         ]))
         .build();
@@ -756,12 +776,16 @@ async fn an_exact_table_is_renumbered_from_zero() {
                 busy: false,
                 n_ctx: 4096,
                 n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             SlotRow {
                 id: 9,
                 busy: true,
                 n_ctx: 4096,
                 n_past: 50,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
         ]))
         .build();
@@ -1204,6 +1228,8 @@ async fn held_slots(batch: u32, in_flight: usize, queue_depth: Option<u32>) -> V
             busy: false,
             n_ctx: 4096,
             n_past: 0,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         })
         .collect();
     let backend = Arc::new(

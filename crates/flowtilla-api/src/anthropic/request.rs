@@ -160,6 +160,7 @@ pub fn messages_request(
         // (`serve/handler.py` 1609) reads it and as the chat mapper reads it
         // (`serve/api/openai.py` 106).
         stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
+        tag: None,
     })
 }
 

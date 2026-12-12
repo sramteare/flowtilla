@@ -243,6 +243,10 @@ impl SoloCore {
             }
             SoloLine::Pt(n) if self.kind == Kind::Text => {
                 self.allow.on_pt(n); // the engine counted the text (P2084-2089)
+                                     // The count goes out BEFORE the heartbeat of P2090: a `Delta` already sent closes
+                                     // the producer's count for good (`GenState::count_can_send`), and the heartbeat
+                                     // sends one (TG1b-2). The PT's own `max_new` does not ride it.
+                out.push(Output::Counted { n });
                 out.push(Output::Heartbeat); // P2090: the heartbeat here skips the cancel check
             }
             SoloLine::Pp(read, total, ms, tok_s) => {
@@ -273,7 +277,7 @@ impl SoloCore {
             SoloLine::Done(last) => self.finish_done(last, out), // P2129-2131
             SoloLine::Err(err) => self.finish_err(err, out),     // P2132
             // a PT without a text prompt, and every line the loop has no branch for (P2117).
-            SoloLine::Pt(_) | SoloLine::Silence => {}
+            SoloLine::Pt(..) | SoloLine::Silence => {}
         }
     }
 
@@ -296,7 +300,7 @@ impl SoloCore {
                 SoloLine::Err(_) => self.finish_done(self.tally.last.clone(), out),
                 SoloLine::Lp(_)
                 | SoloLine::Token(_)
-                | SoloLine::Pt(_)
+                | SoloLine::Pt(..)
                 | SoloLine::Pp(..)
                 | SoloLine::Pl(..)
                 | SoloLine::Resume(_)

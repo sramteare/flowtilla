@@ -267,6 +267,8 @@ pub fn parse_slots(format: PayloadFormat, body: &[u8]) -> Result<Vec<SlotRow>, E
             busy,
             n_ctx,
             n_past,
+            owner: None,
+            live: crate::backend::SlotLive::default(),
         });
     }
     Ok(rows)

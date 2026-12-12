@@ -217,6 +217,7 @@ fn hand_hold(driver: &mut Driver, cards: &[Card], holder: &str, state: HoldState
         error: None,
         session: None,
         prefix: String::new(),
+        live: None,
     };
     driver.core_mut().turns.insert(turn, held);
     driver.core_mut().queue.push_back(turn);
@@ -988,6 +989,7 @@ fn a_reserve_ends_the_picks_touching_its_cards() {
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     driver.core_mut().queue.push_back(c_turn);
