@@ -188,13 +188,48 @@ fn basalt_tm9_goldens_byte_for_byte() {
     );
 }
 
+/// Drop the entries of processes that are GONE, so the per-process scratch
+/// tree does not pile up across runs (Integrator LOW #125, #128). An entry is
+/// dropped only when its name is exactly `<prefix><digits><suffix>`, the digits
+/// parse as a pid that is not this process's, and `/proc/<pid>` does not exist.
+/// A name that does not match exactly is never touched, and nothing is dropped
+/// when a run ENDS: a failed run's logs stay on disk for diagnosis. A missing
+/// `parent` is fine, and so is every error - pruning is best-effort.
+fn prune_dead(parent: &Path, prefix: &str, suffix: &str) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let own = std::process::id();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(digits) = name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(suffix)) else {
+            continue;
+        };
+        let Ok(pid) = digits.parse::<u32>() else {
+            continue;
+        };
+        if pid == own || Path::new(&format!("/proc/{pid}")).exists() {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// A scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is git-ignored). The dir
 /// carries the process id, so two runs of this file in one worktree never remove each other's
 /// engine logs: each run owns `<name>-<pid>`.
 fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../logs/tmp/basalt_tm9")
-        .join(format!("{name}-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/basalt_tm9");
+    prune_dead(&root, &format!("{name}-"), "");
+    let dir = root.join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("the scratch dir creates under logs/tmp: {err}"));
     dir
