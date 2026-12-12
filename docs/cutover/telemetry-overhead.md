@@ -124,7 +124,8 @@ FLOWTILLA_TELEMETRY=off`), CANDIDATE with the variable unset. Python has no such
   `/metrics`, the switch has to cover that block too: the warning names it and the test asserts what it answers.
 - Two telemetry pieces still run in an OFF boot, so BASE pays for them and the record understates their cost: the
   `srv` log tee (the tracing layer installed at start-up, before the switch is read; with no ring task its sends
-  return at once) and the per-request spans (`telemetry/spans.rs`; exported only when an OTLP endpoint is set).
+  return at once, but each flowtilla INFO-and-up event is still formatted before the send, so BASE pays a per-log
+  cost) and the per-request spans (`telemetry/spans.rs`; exported only when an OTLP endpoint is set).
 
 ## 6. The record
 

@@ -664,6 +664,51 @@ async fn a_chat_answers_the_same_with_telemetry_on_and_off() {
     );
 }
 
+/// The thread name the hub runs under, as `/proc/<pid>/task/*/comm` shows it:
+/// Linux cuts a thread name to 15 bytes, so `telemetry/mod.rs`'s
+/// `flowtilla-telemetry` reads `flowtilla-telem`. The hub holds the monitor
+/// rings.
+const HUB_THREAD: &str = "flowtilla-telem";
+/// The hardware sampler's thread, cut the same way: `telemetry/hw.rs`'s
+/// `flowtilla-hw-sampler` reads `flowtilla-hw-sa`.
+const SAMPLER_THREAD: &str = "flowtilla-hw-sa";
+/// Every thread the sampler runs (`flowtilla-hw-sampler`, `-read`, `-static`)
+/// starts with this.
+const HW_THREAD_PREFIX: &str = "flowtilla-hw-";
+
+/// The names of the live threads of `pid`, from `/proc/<pid>/task/*/comm`
+/// (cut to 15 bytes, see [`HUB_THREAD`]); empty when the process is gone.
+fn thread_names(pid: u32) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| fs::read_to_string(entry.path().join("comm")).ok())
+        .map(|name| name.trim_end().to_owned())
+        .collect()
+}
+
+/// The control of the observation below: an ON boot (the variable unset) runs
+/// the hub thread and the hardware sampler thread, so their absence in the OFF
+/// boot is a finding and not a blind spot of [`thread_names`].
+#[tokio::test(flavor = "multi_thread")]
+async fn telemetry_on_runs_the_hub_and_sampler_threads() {
+    let (mut boot, fake, _dir) = booted("tm12_on_threads", "", None).await;
+    let threads = thread_names(boot.child.id());
+    assert!(
+        threads.iter().any(|name| name == HUB_THREAD),
+        "an ON boot runs no {HUB_THREAD} thread: {threads:?}: {}",
+        boot.tails()
+    );
+    assert!(
+        threads.iter().any(|name| name == SAMPLER_THREAD),
+        "an ON boot runs no {SAMPLER_THREAD} thread: {threads:?}: {}",
+        boot.tails()
+    );
+    finish(&mut boot, fake).await;
+}
+
 /// The OFF boot says so exactly once and serves no live route: stderr carries
 /// the warning line exactly once; the four live routes (`/api/logs`,
 /// `/api/logs/stream`, `/api/monitor`, `/api/monitor/clear`) answer what
@@ -701,6 +746,18 @@ async fn telemetry_off_says_so_once_and_serves_no_live_routes() {
             boot.tails()
         );
     }
+    // What the warning claims: no hub (it holds the monitor rings) and no
+    // sampler run. The engine-log tails are tokio tasks on the blocking pool
+    // and leave no thread of their own to see; they start in the same
+    // `wire_live_routes` call the OFF boot skips.
+    let threads = thread_names(boot.child.id());
+    assert!(
+        !threads
+            .iter()
+            .any(|name| name == HUB_THREAD || name.starts_with(HW_THREAD_PREFIX)),
+        "an OFF boot still runs a telemetry thread: {threads:?}: {}",
+        boot.tails()
+    );
     finish(&mut boot, fake).await;
 }
 
