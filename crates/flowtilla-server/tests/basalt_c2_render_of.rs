@@ -1,0 +1,209 @@
+#![allow(clippy::doc_markdown, clippy::expect_used, clippy::unwrap_used)]
+//! C2a1: `qwen4_render_of` builds the chat render for a Qwen4 pack only, the
+//! way Python picks the dialect per model from the pack (`basalt @ 0db0a4faa,
+//! serve/server.py` 494-498): the pack's `chat_template.jinja` when it has one
+//! - the bundled template is not a Qwen4 one, so a pack without the section
+//!   decides exactly as if `template` were `None` - then
+//!   `dialect_for(arch, template, chat_protocol)`.
+//!
+//! The packs are written under `logs/tmp/basalt_c2_render_of` (no `/tmp`, no
+//! `/dev/null`; `logs/` is git-ignored) by a minimal copy of the writer of
+//! `crates/flowtilla-engine/tests/basalt_pk1_pack/support.rs` - that file's
+//! `temp_subdir` writes under the system temp dir and its other helpers stay
+//! dead in this test, so only `write_pack`'s layout, `meta_json` and
+//! `QWEN4_TEMPLATE` are carried here. The tokenizer is the tiny qwen4 dir the
+//! S binary tests use (`tests/data/lc5b_tok`), loaded the way `qwen4_shape_model`
+//! loads it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use flowtilla_engine::basalt::pack;
+use flowtilla_engine::shaping::AnswerRoom;
+use flowtilla_models::bpe::Bpe;
+use flowtilla_models::parse::CALL_START;
+use flowtilla_server::basalt_kit::{qwen4_render_of, qwen4_shape_model, KitSettings};
+use serde_json::json;
+
+/// The header window of a pack: the first 64 KiB hold the header and the
+/// section index (`basalt @ 0db0a4faa, tools/model_file.py` 27
+/// `HEADER_BYTES`; `support.rs`'s `HEADER_BYTES`).
+const HEADER_BYTES: usize = 65536;
+
+/// A template that writes thinking off as `<think></think>` (Qwen4's): what
+/// `is_qwen4_template` (`basalt @ 0db0a4faa, serve/models/qwen4.py` 136-142)
+/// recognises (`support.rs`'s `QWEN4_TEMPLATE`).
+const QWEN4_TEMPLATE: &str = "{% if enable_thinking %}reasoning{% else %}<think></think>{% endif %}";
+
+/// The scratch dir of one test under `logs/tmp/` (no `/tmp`, no `/dev/null`;
+/// `logs/` is git-ignored), the pattern `basalt_s_binary.rs`'s `scratch` uses.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../logs/tmp/basalt_c2_render_of")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("the scratch dir creates under logs/tmp");
+    dir
+}
+
+/// The tiny qwen4 tokenizer dir the kit and the S binary tests use
+/// (`tests/data/lc5b_tok`, the pattern `basalt_s_binary.rs`'s `tokenizer` uses).
+fn tokenizer_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok")
+}
+
+/// The kit's unit settings (`lc5b_basalt_kit.rs`'s `settings`).
+fn kit_settings() -> KitSettings {
+    KitSettings {
+        thinking_loop_tokens: 64,
+        reasoning_budget_tokens: None,
+        answer_room: AnswerRoom::Auto,
+    }
+}
+
+/// The kit's leaked tokenizer: `qwen4_shape_model` leaks the `Bpe` once by
+/// design, and `qwen4_render_of` takes the same `&'static Bpe` the binary's
+/// `basalt_backend` hands it.
+fn kit_tok() -> &'static Bpe {
+    qwen4_shape_model(&tokenizer_dir(), kit_settings())
+        .expect("the tiny qwen4 pack builds a kit")
+        .tok
+}
+
+/// The meta section with the `gguf_kv` the test bends (`support.rs`'s
+/// `meta_json`, minus the optional `name`).
+fn meta_json(gguf_kv: serde_json::Value) -> Vec<u8> {
+    let mut meta = serde_json::Map::new();
+    meta.insert("gguf_kv".to_string(), gguf_kv);
+    serde_json::to_vec(&serde_json::Value::Object(meta)).unwrap()
+}
+
+/// Write the pack at `path`: the 64-byte header `<8sIIQ40s`, the 128-byte
+/// index entries inside the first 64 KiB, the sections right after, every
+/// digest the real sha256 (`support.rs`'s `write_pack` with its default
+/// `Head`; `basalt @ 0db0a4faa, tools/model_file.py` 21-32, 277-321).
+fn write_pack(path: &Path, secs: &[(&str, &[u8])]) {
+    let mut entries = Vec::new();
+    let mut offset = HEADER_BYTES as u64;
+    let mut body = Vec::new();
+    for &(name, data) in secs {
+        entries.push((name, offset, data.len() as u64, pack::sha256(data)));
+        body.extend_from_slice(data);
+        offset += data.len() as u64;
+    }
+    let n = u32::try_from(entries.len()).unwrap();
+    let mut out = Vec::new();
+    out.extend_from_slice(b"BASALTMF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&offset.to_le_bytes());
+    out.extend_from_slice(&[0u8; 40]);
+    for (name, off, size, digest) in &entries {
+        let mut entry = [0u8; 128];
+        entry[..name.len()].copy_from_slice(name.as_bytes());
+        entry[64..72].copy_from_slice(&off.to_le_bytes());
+        entry[72..80].copy_from_slice(&size.to_le_bytes());
+        entry[80..112].copy_from_slice(digest);
+        out.extend_from_slice(&entry);
+    }
+    out.resize(HEADER_BYTES, 0);
+    out.extend_from_slice(&body);
+    fs::write(path, &out).unwrap();
+}
+
+/// (a) The Qwen4 pack with a template: arch `qwen4exp`, protocol `qwen4`, a
+/// `tokenizer/chat_template.jinja` section - the render is Qwen4's, with
+/// `minimal_off` true, `no_think_lead` empty, and the forced opening of
+/// `serve/models/qwen.py` 38-39.
+#[test]
+fn a_qwen4_pack_with_a_template_gets_the_qwen4_render() {
+    let dir = scratch("qwen4_with_template");
+    let path = dir.join("model.basalt");
+    let meta = meta_json(json!({
+        "general.architecture": "qwen4exp",
+        "tokenizer.chat_protocol": "qwen4",
+    }));
+    write_pack(
+        &path,
+        &[
+            ("meta", &meta),
+            ("tokenizer/vocab.json", b"{}"),
+            ("tokenizer/chat_template.jinja", QWEN4_TEMPLATE.as_bytes()),
+        ],
+    );
+    let render = qwen4_render_of(&path, kit_tok()).expect("the qwen4 pack gets a render");
+    assert!(render.minimal_off, "minimal_off true (serve/models/__init__.py 38)");
+    assert!(
+        render.no_think_lead.is_empty(),
+        "no_think_lead empty (serve/models/qwen.py 38-39)"
+    );
+    assert_eq!(
+        (render.forced_opening)(Some("f")),
+        format!("{CALL_START}\n<function=f>\n"),
+        "the named tool's opening (serve/models/qwen.py 38-39)"
+    );
+    assert_eq!(
+        (render.forced_opening)(None),
+        format!("{CALL_START}\n"),
+        "the unnamed opening (serve/models/qwen.py 38-39)"
+    );
+}
+
+/// (b) The live MXFP8 shape: arch `qwen4exp`, protocol `qwen4`, NO template
+/// section - the bundled template is not a Qwen4 one, so the pack decides as
+/// if `template` were `None` and the protocol alone picks Qwen4
+/// (`serve/server.py` 494-498).
+#[test]
+fn a_qwen4_pack_without_a_template_still_gets_the_render() {
+    let dir = scratch("qwen4_no_template");
+    let path = dir.join("model.basalt");
+    let meta = meta_json(json!({
+        "general.architecture": "qwen4exp",
+        "tokenizer.chat_protocol": "qwen4",
+    }));
+    write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
+    assert!(
+        qwen4_render_of(&path, kit_tok()).is_some(),
+        "the protocol alone picks Qwen4 (serve/server.py 495-498)"
+    );
+}
+
+/// (c) arch `qwen4exp`, no protocol, no template: the Qwen dialect - the live
+/// Qwen3.8 case - gets no render.
+#[test]
+fn a_qwen_arch_pack_without_the_protocol_gets_no_render() {
+    let dir = scratch("qwen_no_protocol");
+    let path = dir.join("model.basalt");
+    let meta = meta_json(json!({ "general.architecture": "qwen4exp" }));
+    write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
+    assert!(
+        qwen4_render_of(&path, kit_tok()).is_none(),
+        "the Qwen dialect gets no render (dialect_for answers Qwen)"
+    );
+}
+
+/// (d) arch `gemma4`: known but not ported (`serve/models/__init__.py`
+/// 89-107) - no render.
+#[test]
+fn an_unported_arch_pack_gets_no_render() {
+    let dir = scratch("gemma4_unported");
+    let path = dir.join("model.basalt");
+    let meta = meta_json(json!({ "general.architecture": "gemma4" }));
+    write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
+    assert!(
+        qwen4_render_of(&path, kit_tok()).is_none(),
+        "the unported arch gets no render (dialect_for refuses it)"
+    );
+}
+
+/// (e) An empty file: not a pack, `Pack::open` refuses - no render.
+#[test]
+fn an_empty_file_gets_no_render() {
+    let dir = scratch("empty_file");
+    let path = dir.join("model.basalt");
+    fs::write(&path, b"").unwrap();
+    assert!(
+        qwen4_render_of(&path, kit_tok()).is_none(),
+        "an empty file is not a pack"
+    );
+}
