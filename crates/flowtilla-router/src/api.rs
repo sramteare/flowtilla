@@ -114,6 +114,13 @@ impl Setup {
             model,
             crate::core::state::Model::new(name.to_string(), vec![replica], placements),
         );
+        // A model booked at construction is a service the router was built
+        // with, and the first of them is the front (`serve/router.py` 346 @
+        // basalt 0db0a4faa: `_front = self.services[0] if self.services else
+        // None`).
+        if self.core.front.is_none() {
+            self.core.front = Some(model);
+        }
         (model, replica)
     }
 
@@ -156,6 +163,11 @@ impl Setup {
         let generation = self.core.next_generation();
         let replica = self.resident_replica(model, card, generation, pid);
         self.book_resident(model, name, replica);
+        // The first model booked at construction is the front
+        // (`serve/router.py` 346 @ basalt 0db0a4faa).
+        if self.core.front.is_none() {
+            self.core.front = Some(model);
+        }
         (model, replica, generation)
     }
 
@@ -186,6 +198,11 @@ impl Setup {
         self.core.models.insert(model, entry);
         self.core.residents.push(model);
         self.core.current = Some(model);
+        // The first model booked at construction is the front
+        // (`serve/router.py` 346 @ basalt 0db0a4faa).
+        if self.core.front.is_none() {
+            self.core.front = Some(model);
+        }
         (model, replicas.into_iter().zip(generations).collect())
     }
 

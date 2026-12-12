@@ -283,8 +283,12 @@ fn slot_targets(core: &Core) -> Vec<SlotTarget> {
 
 /// The model the read-only routes show (rule R5.2 `shown()`): the swap's
 /// target, else the externally held model, else the current one - a hold
-/// serves no request, and with none of those standing the routes show the
-/// first model, as `Router.shown` does (`serve/router.py` L534-540).
+/// serves no request - else the front, the first model the router took, as
+/// `Router.shown` does (`serve/router.py` 748-754 @ basalt 0db0a4faa:
+/// `target or self.front`). A target the books do not hold - a hold's
+/// stand-in, Python's `CardHold` - is dropped, and the front is dropped the
+/// same way; with no front the routes show `None`, where Python raises
+/// `ServerStarting` (`serve/router.py` 681-685) and the HTTP layer maps it.
 fn shown(core: &Core) -> Option<ModelId> {
     let target = core
         .swap
@@ -295,7 +299,7 @@ fn shown(core: &Core) -> Option<ModelId> {
     if let Some(model) = target.filter(|model| core.models.contains_key(model)) {
         return Some(model);
     }
-    core.models.keys().next().copied()
+    core.front.filter(|model| core.models.contains_key(model))
 }
 
 /// The [`SlotTarget`] of one loaded replica, or `None` where the replica is not
