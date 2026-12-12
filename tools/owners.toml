@@ -1787,3 +1787,10 @@ why = "C2: the render only for a Qwen4 pack"
 glob = "tools/c1a_reply_fixtures.py"
 owner = "LE4"
 why = "C1a r3b: reply golden generator over Python's PromptText"
+
+# 2026-12-12: LD-R OpenAI reasoning (lane D)
+
+[[own]]
+glob = "crates/flowtilla-api/tests/openai_reasoning_content.rs"
+owner = "LE4"
+why = "LD-R: an earlier turn's reasoning_content and preserve_reasoning on the OpenAI route"
