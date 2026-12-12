@@ -6,6 +6,7 @@
 pub mod bpe;
 pub mod byte_tok;
 pub mod jinja;
+pub mod literals;
 pub mod parse;
 pub mod pyfmt;
 pub mod qwen4_dialect;
