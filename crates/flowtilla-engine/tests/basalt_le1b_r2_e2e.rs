@@ -27,6 +27,11 @@ mod render_models;
 /// a continuation and the resume (`data/le1b_r2/rendered_ids.rs`).
 #[path = "data/le1b_r2/rendered_ids.rs"]
 mod rendered_ids;
+/// C1a round 3b run 2b-2: the continuation's `reply=` and the prompt's ids against Python's own
+/// `PromptText.ids()` on the lc5b tokenizer (`data/le1b_r2/reply_golden.rs`), split out with this
+/// file for the rules' 400-line cap.
+#[path = "data/le1b_r2/reply_golden.rs"]
+mod reply_golden;
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
 

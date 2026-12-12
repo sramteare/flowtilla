@@ -45,8 +45,8 @@ const PARK_WAIT: Duration = Duration::from_millis(500);
 /// (`fake_batch.py`'s INFO line) - and that word is the switch the session's render path reads.
 /// 512 leaves a rendered prompt of ~73 of the fake's tokens and the answer's cap [`MAX_NEW`] both
 /// inside the context.
-const CTX: u32 = 512;
-const WORDS: [&str; 4] = ["--max-running", "2", "--ready", "512"];
+pub const CTX: u32 = 512;
+pub const WORDS: [&str; 4] = ["--max-running", "2", "--ready", "512"];
 
 /// The fake engine's specials, in its own order (`fake_batch.py` 35): each is ONE id of the prompt's
 /// count, whatever its length in bytes.
@@ -61,7 +61,7 @@ const FAKE_SPECIALS: [&str; 7] = [
 ];
 
 /// A model on the Qwen4 template with the given tokenizer (`tests/basalt_le4_render.rs` 48-58).
-fn rendered_model(tok: &'static Bpe) -> RenderModel {
+pub fn rendered_model(tok: &'static Bpe) -> RenderModel {
     RenderModel {
         template: RenderTemplate::Qwen4(EncodeOptions::default()),
         tok,
@@ -75,7 +75,7 @@ fn rendered_model(tok: &'static Bpe) -> RenderModel {
 
 /// A thinking request over one user turn: the shape the fixture's `think_req` has over tokens, as
 /// a message list - the prompt C1a renders and the session encodes in the background.
-fn messages_req() -> GenRequest {
+pub fn messages_req() -> GenRequest {
     let message = ChatMessage::new(Role::User, vec![ContentPart::Text("Hello".to_string())]);
     let mut request = GenRequest::new(Prompt::Messages(vec![message]), MAX_NEW);
     request.reasoning.thinking = true;
@@ -105,7 +105,7 @@ async fn next_event(stream: &mut GenStream) -> Option<GenEvent> {
 
 /// Read one stream to its `Error`, past the deltas of the pass that ran (as
 /// `tests/basalt_c1a_render_text.rs` 447-457's `refusal_of` does).
-async fn refusal(stream: &mut GenStream) -> EngineError {
+pub async fn refusal(stream: &mut GenStream) -> EngineError {
     loop {
         match next_event(stream).await {
             Some(GenEvent::Error(error)) => return error,
@@ -117,7 +117,7 @@ async fn refusal(stream: &mut GenStream) -> EngineError {
 }
 
 /// Wait, bounded, until the recording holds `count` run lines.
-async fn wait_for_runs(engine: &Served, count: usize) {
+pub async fn wait_for_runs(engine: &Served, count: usize) {
     for _ in 0..600 {
         if engine.runs().len() >= count {
             return;

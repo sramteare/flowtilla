@@ -227,9 +227,15 @@ impl Served {
         .unwrap_or_else(|err| panic!("a lease of the running generation is taken, the answer was: {err}"))
     }
 
+    /// The whole stdin recording, as the tee wrote it: the `PROMPT`/`PROMPTI` lines and the text
+    /// bodies they carry included, which [`Self::runs`] filters out.
+    pub fn recording(&self) -> Vec<u8> {
+        std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"))
+    }
+
     /// The lines of the engine's stdin that start a run (`GEN`, `BGEN`, `SGEN`), in order.
     pub fn runs(&self) -> Vec<String> {
-        let bytes = std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"));
+        let bytes = self.recording();
         String::from_utf8_lossy(&bytes)
             .lines()
             .filter(|line| line.starts_with("GEN ") || line.starts_with("BGEN ") || line.starts_with("SGEN "))
