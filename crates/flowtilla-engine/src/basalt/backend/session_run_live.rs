@@ -7,9 +7,10 @@ use crate::basalt::metrics_agg::{prompt_tokens_seen, Tm9Cell};
 use crate::basalt::session::Now;
 use crate::basalt::session::{Core, Prompt as SessionPrompt, SessionSpec};
 use crate::generate::{Delta, FinishReason, GenRequest, Producer, Prompt, Timings, Usage};
+use crate::outcome::EngineError;
 
 use super::session_map::{cost_of, pass_spec_of};
-use super::session_task::TokenSink;
+use super::session_task::{PassStep, TokenSink};
 
 /// One live request: its core, and the request side (`RequestSide`) that can leave it before
 /// the core is done. A pass's END, not the core's `finished()`, is where the request's next
@@ -77,6 +78,19 @@ pub(super) struct RequestSide {
     /// The pass waiting for this pass's END (`LE1b` r1b, `LE1b` r1c F1): set when the sink's
     /// `next_pass` said `Some`, taken when the request moves to the next pass's core.
     pub(super) next: Option<SessionSpec>,
+    /// C1a round 3b: the request PARKED at its pass end - the sink's [`PassStep::Wait`] answered
+    /// because the rendered prompt's ids are not in its cell yet. `Some` is the parked state and
+    /// carries the engine finish of the pass that parked, which [`TokenSink::resume_pass`]'s
+    /// [`PassStep::End`] ends the reply with; `None` is not parked. A parked request keeps its
+    /// place and its producer open - [`session_run_passes`](super::session_run_passes)'s
+    /// `end_pass_or_drop` neither ends nor drops it - until the background encode's
+    /// [`Event::Encoded`](super::session_run::Event::Encoded) resumes it, and a cancel or a
+    /// leaving while parked ends it as a cancelled one does.
+    ///
+    /// An `Option` and not a `bool` for two reasons: the resume's `End` arm needs the finish the
+    /// pass parked on, and a fourth `bool` field here is the `struct_excessive_bools` lint's
+    /// threshold - the same reason `sent` is a struct of its own.
+    pub(super) parked: Option<FinishReason>,
     /// The request's two one-shot events (TG1b-2), grouped: a struct holding more than three
     /// bools is the lint's own threshold, and neither flag may be an `#[allow]` away.
     pub(super) sent: RequestOnce,
@@ -127,6 +141,11 @@ impl RequestSide {
     /// a FINISHED core keeps the tallied figures whatever the producer's own flag says (a dying
     /// engine's machinery cancels too - `la4_fb5`'s late `BDONE` past the EOF). An unbuildable
     /// next spec is the request's error, ending it as any other spec error does.
+    ///
+    /// C1a round 3b: "the sink decides" is the sink's [`TokenSink::pass_step`] and not
+    /// `next_pass`, so a rendered prompt whose ids are not encoded yet PARKS this request
+    /// ([`parked`](Self::parked), [`PassStep::Wait`] of [`pass_end`](Self::pass_end)) instead of
+    /// ending its reply, and a failed encode fails it with the tokenizer's text.
     pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last, draining: bool) {
         let (engine_finish, usage, timings) = cost_of(last);
         // TM9: the request's last DONE - the reference's `engine.last` once this pass's line
@@ -149,11 +168,47 @@ impl RequestSide {
         }
         self.pass_tokens = 0;
         self.win_run = (0, 0);
-        // The producer's end is owed here and in `finish`: `finish_between_passes` ends it for
-        // the cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is
-        // waiting (`next` is `None`), leaving it open when one is.
-        if let Some(words) = self.sink.next_pass(engine_finish) {
-            match pass_spec_of(&self.request, &words, self.own.as_ref()) {
+        self.pass_end(engine_finish, draining);
+    }
+
+    /// The pass end's own answer (C1a round 3b run 2a): the sink's [`TokenSink::pass_step`]
+    /// decides where `next_pass` could only continue or end, and the four answers are -
+    ///
+    /// - [`PassStep::Next`]: another GEN on the same sink and stream, its words built into
+    ///   [`next`](Self::next) as today; an unbuildable spec is the request's error, ending it as
+    ///   any other spec error does;
+    /// - [`PassStep::End`]: today's end - [`end_reply`](Self::end_reply);
+    /// - [`PassStep::Wait`]: the reply MAY continue but the rendered prompt's ids are not in the
+    ///   session's cell yet, so the request PARKS - [`parked`](Self::parked) is set, neither
+    ///   `finish` nor the producer's end is owed, and the loop carries on with the other cores;
+    /// - [`PassStep::Fail`]: the prompt's encode failed, and the reply fails with its text.
+    ///
+    /// The producer's end is owed here and in `finish`: `finish_between_passes` ends it for the
+    /// cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is waiting
+    /// (`next` is `None`) and the request is not parked, leaving it open when one is.
+    fn pass_end(&mut self, engine_finish: FinishReason, draining: bool) {
+        let step = self.sink.pass_step(engine_finish);
+        self.answer(step, engine_finish, draining);
+    }
+
+    /// A parked request's pass end answered by the encode (C1a round 3b run 2a): the session's
+    /// background encode filled the cell and sent the loop's `Event::Encoded`, so
+    /// [`TokenSink::resume_pass`] runs the parked pass step again with the engine the pass parked
+    /// on. The pass's figures were noted when it parked, so only the sink's answer is handled
+    /// here - through the very [`answer`](Self::answer) the pass end's own answer goes through,
+    /// and the caller reads [`parked`](Self::parked) and [`next`](Self::next) after it: a next
+    /// pass to start, a reply ended (and failed, when the encode failed) to close, or a request
+    /// parked once more.
+    pub(super) fn resumed(&mut self, draining: bool) {
+        let engine = self.parked.take().unwrap_or(FinishReason::Stop);
+        let step = self.sink.resume_pass();
+        self.answer(step, engine, draining);
+    }
+
+    /// The four answers of a pass step, the one way they are answered (C1a round 3b run 2a).
+    fn answer(&mut self, step: PassStep, engine: FinishReason, draining: bool) {
+        match step {
+            PassStep::Next(words) => match pass_spec_of(&self.request, &words, self.own.as_ref()) {
                 Err(error) => {
                     // TM9: the request's ending figures land before its error terminal -
                     // Python's `finally` adds them for this ending too (service.py 2282-2309).
@@ -161,8 +216,19 @@ impl RequestSide {
                     self.producer.error(error);
                 }
                 Ok(spec) => self.next = Some(spec),
-            }
-        } else if draining && (self.producer.cancelled() || self.producer.state().consumer_left()) {
+            },
+            PassStep::End => self.end_reply(engine, draining),
+            PassStep::Wait => self.parked = Some(engine),
+            PassStep::Fail(text) => self.fail_encode(text),
+        }
+    }
+
+    /// The reply ends here (C1a round 3b): the sink's `finish` with the engine's finish, the ONE
+    /// `Done` of the tallied figures - except a reply the client cancelled or hung up while the
+    /// core still drains (`draining`, the release's "wait", `LE1b` r1c3 P1214-P1215/P1240), which
+    /// ends as the cancelled one through [`finish_between_passes`](Self::finish_between_passes).
+    fn end_reply(&mut self, engine_finish: FinishReason, draining: bool) {
+        if draining && (self.producer.cancelled() || self.producer.state().consumer_left()) {
             // `LE1b` r1c3: the END of a request the client cancelled (or whose consumer left)
             // while its release was still waiting for the slot's `BDONE` (P1214-P1215 cut the
             // unbounded drain short to the "wait", P1240): the reply ends as the cancelled one,
@@ -182,6 +248,26 @@ impl RequestSide {
             self.producer
                 .done_stopped(finish, usage, self.passes.timings(), end.stop_sequence);
         }
+    }
+
+    /// The prompt's encode failed (C1a round 3b run 2a): the cell holds `Err` and the request
+    /// fails with the tokenizer's own text.
+    ///
+    /// `rust_differs`: Python lets the tokenizer's `KeyError`/`IndexError` from
+    /// `PromptText.ids()` (basalt @ 0db0a4faa serve/prompt.py 45-53) escape `do_POST` -
+    /// `handler.py` catches neither - so the server logs a traceback and the connection closes
+    /// with no answer at all. Flowtilla answers 500 `server_error` with the tokenizer's text,
+    /// which arrives as an error frame on an OPEN stream: the client is told what failed instead
+    /// of watching a dead connection.
+    fn fail_encode(&mut self, text: String) {
+        // TM9: the request's ending figures land before its error terminal - Python's `finally`
+        // adds them for this ending too (service.py 2282-2309).
+        self.note_ending(None);
+        self.producer.error(EngineError::Failed {
+            status: Some(500),
+            kind: "server_error".to_string(),
+            message: text,
+        });
     }
 
     /// A cancel or a leaving raised between two passes: no next pass starts (the Python's cancel
@@ -730,6 +816,7 @@ mod tests {
             last_done: None,
             ending: false,
             next: None,
+            parked: None,
             sent: super::RequestOnce::default(),
             counted_n: None,
             read_ms: None,

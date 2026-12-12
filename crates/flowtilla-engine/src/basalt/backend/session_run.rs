@@ -126,6 +126,10 @@ impl SessionTask {
         // C1a: the render comes in `handles`. It is set here and not read by `Task::new`, so the
         // task's own unit tests keep building one without it.
         task.render = render;
+        // C1a round 3b: the loop's own sender, the way back in for the background encode of a
+        // rendered prompt's ids (`Event::Encoded`). Set here beside the render, for the same
+        // reason: `Task::new` leaves it `None` and the unit tests keep building one without it.
+        task.wake = Some(tx);
         tokio::spawn(task.run(events, requests));
         SessionHandle::new(requests_tx, replica, generation)
     }
@@ -148,12 +152,17 @@ async fn pump(rx: mpsc::UnboundedReceiver<RoutedLine>, which: Channel, tx: mpsc:
     let _ = tx.send(Event::Closed(which));
 }
 
-/// One engine line as the task's forwarders hand it over.
+/// One engine line as the task's forwarders hand it over - or, for [`Event::Encoded`], the
+/// session's own background encode (C1a round 3b) answering for the core at that place.
 pub(super) enum Event {
     Ctl(RoutedLine),
     Slot(usize, RoutedLine),
     Prompt(RoutedLine),
     Closed(Channel),
+    /// The background encode of a rendered prompt's ids finished (C1a round 3b): the ids (or the
+    /// encode's error text) are in the cell the request's sink reads, and the request that PARKED
+    /// at its pass end waiting for them is resumed here (`session_run_passes.rs`).
+    Encoded(usize),
 }
 
 /// Which engine channel ended.
@@ -214,6 +223,12 @@ pub(super) struct Task {
     pub(super) tm9: Tm9Cell,
     /// This task's engine's generation - the number its counter writes are guarded with.
     pub(super) generation: u64,
+    /// The loop's own sender (C1a round 3b): [`SessionTask::spawn`] sets it from the `tx` it
+    /// already makes for the pumps, and the background encode of a rendered prompt's ids sends
+    /// its [`Event::Encoded`] through it once the cell is filled (`session_run_steps.rs`).
+    /// `None` on a task built without one - the unit tests - and then no encode is spawned and
+    /// the prompt's cell stays empty. Not [`Task::wake`], which is the clock's next wake.
+    pub(super) wake: Option<mpsc::UnboundedSender<Event>>,
 }
 
 impl Task {
@@ -254,6 +269,9 @@ impl Task {
             suspend,
             tm9,
             generation,
+            // `SessionTask::spawn` sets it from the `tx` it makes for the pumps (C1a round 3b);
+            // a task built here has no way back into the loop, so no encode is spawned.
+            wake: None,
         }
     }
 

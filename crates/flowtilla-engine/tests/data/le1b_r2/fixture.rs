@@ -17,6 +17,7 @@ use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Sp
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::session_task::{PromptIdsCell, SinkFacts, SinkMaker};
+use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt, Usage};
 use flowtilla_engine::process::tree;
@@ -167,11 +168,28 @@ impl Served {
     /// The fake of one test, started with the caller's words (a batched engine names
     /// `--max-running`).
     pub fn tee(name: &str, sinks: SinkMaker, fake_words: &[&str]) -> Self {
+        Self::with(name, sinks, fake_words, None)
+    }
+
+    /// The fake WITH the model's chat render (C1a round 3b, `ServedBasalt::with_render`): a
+    /// `Prompt::Messages` request is then rendered and handed over as text, and the session
+    /// encodes its ids in the background. The fake advertises `text_prompt=1` only with two
+    /// slots, so `fake_words` must name `--max-running 2` (and a `--ready` context big enough
+    /// for the render's settle).
+    pub fn tee_rendered(name: &str, sinks: SinkMaker, fake_words: &[&str], render: Arc<RenderModel>) -> Self {
+        Self::with(name, sinks, fake_words, Some(render))
+    }
+
+    fn with(name: &str, sinks: SinkMaker, fake_words: &[&str], render: Option<Arc<RenderModel>>) -> Self {
         let dir = scratch(name);
         let rec = dir.join("stdin.bin");
         let (backend, inbox) = BasaltBackend::new(tee_bin(), dir.clone(), "engine", None, options(&dir));
+        let served = ServedBasalt::new(backend, inbox, REPLICA, sinks);
         Self {
-            backend: ServedBasalt::new(backend, inbox, REPLICA, sinks),
+            backend: match render {
+                Some(render) => served.with_render(render),
+                None => served,
+            },
             dir,
             rec,
             words: fake_words.iter().map(|word| (*word).to_string()).collect(),
