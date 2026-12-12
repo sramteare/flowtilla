@@ -1543,8 +1543,15 @@ fn push_record(records: &mut VecDeque<RequestRecord>, record: RequestRecord) {
 /// [`on_totals_reset_done`] says how the file reset went: Python's request that
 /// settles during a reset waits on `status_lock`
 /// (`basalt @ 0db0a4faa serve/service.py` 2284, `serve/handler.py` 737-742).
+/// A turn already held is not held twice: Python writes ONE row per finished
+/// request (`basalt @ 0db0a4faa serve/service.py` 2325, the row in the request's
+/// own `finally`), and a duplicate report for a turn whose record the cap
+/// evicted must not number it twice when the outcome comes.
 fn hold_settle(core: &mut Core, model: ModelId, turn: TurnId, replica: ReplicaId, summary: RequestSummary) {
     if let Some(state) = core.totals_resets.get_mut(&model) {
+        if state.held.iter().any(|held| held.turn == turn) {
+            return;
+        }
         state.held.push_back(HeldSettle { turn, replica, summary });
     }
 }
@@ -1681,6 +1688,17 @@ pub fn on_totals_reset_done(core: &mut Core, ticket: u64, ok: bool, now: Instant
 /// `TotalsResetDone { ok: false }` for its ticket would end it, plus one line
 /// naming the ticket. A later answer for that ticket then names no running reset
 /// and is ignored ([`on_totals_reset_done`]).
+///
+/// The sweep also keeps a pending reset's deadline armed. [`on_totals_reset`]
+/// folds the deadline into [`Core::next_deadline`] ONCE, as the earlier of two:
+/// when an earlier deadline fires first - a queued request's queue beat - the
+/// fold keeps the earlier, and once that `Tick` has run and the queue has
+/// drained nothing re-arms the reset's bound, so the reset would stay pending
+/// for good. So every `Tick` folds the earliest pending reset's deadline back
+/// in, keeping an earlier deadline only while it is strictly future and
+/// replacing one that has already passed - a passed deadline will never come
+/// ([`beat`]'s reading of it, `docs/design.md` §4.1, M9), exactly as [`beat`]
+/// re-arms and as `schedule::vram::arm` keeps the earlier of two.
 pub fn sweep_totals_resets(core: &mut Core, now: Instant) -> Vec<Effect> {
     let due: Vec<(ModelId, u64)> = core
         .totals_resets
@@ -1693,6 +1711,12 @@ pub fn sweep_totals_resets(core: &mut Core, now: Instant) -> Vec<Effect> {
         end_totals_reset(core, model, false, now, &mut effects);
         effects.push(Effect::Log {
             line: format!("totals reset {ticket} of model {model:?} ran past its deadline: ended as failed"),
+        });
+    }
+    if let Some(at) = core.totals_resets.values().map(|state| state.running.1).min() {
+        core.next_deadline = Some(match core.next_deadline {
+            Some(now_at) if now_at > now => now_at.min(at),
+            _ => at,
         });
     }
     effects

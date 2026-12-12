@@ -19,7 +19,7 @@
 //! helpers, copied (test files do not import from each other).
 
 use flowtilla_router::api::RequestSummary;
-use flowtilla_router::bounds::HISTORY_LIMIT;
+use flowtilla_router::bounds::{HISTORY_LIMIT, TOTALS_RESET_DEADLINE};
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::types::{
     Effect, Event, Generation, ModelId, Need, ReplicaId, ReplicaState, RequestRecord, Turn, TurnId, TurnKind, TurnState,
@@ -692,5 +692,154 @@ fn every_settle_of_one_pending_reset_is_accounted_even_whose_record_the_cap_evic
     assert!(
         !records.iter().any(|record| record.summary.is_none()),
         "no kept row is left unsummarised"
+    );
+}
+
+/// Python: adapted - the router's own bound on a reset that never answers rides
+/// the core's `Tick`, and `next_deadline` is the actor's promise of the next one
+/// (`docs/design.md` §4.1). `on_totals_reset` folds the reset's deadline into
+/// that promise ONCE, as the earlier of two: when an earlier deadline fires
+/// first - a queued request's queue beat - the fold keeps the earlier, and once
+/// that `Tick` has run and the queue has drained nothing re-arms the reset's
+/// bound, so the reset would stay pending for good. The sweep is what keeps it
+/// armed: every `Tick` folds the earliest pending reset's deadline back in.
+///
+/// The property: a reset begun while an earlier deadline (a queued request's
+/// beat) stands survives that deadline's `Tick` and the queue's drain; advancing
+/// to the next deadline repeatedly ends the reset as failed exactly at
+/// `TOTALS_RESET_DEADLINE` - one line names the ticket, the count is kept.
+#[test]
+fn the_sweep_rearms_a_pending_reset_when_an_earlier_deadline_fires_first() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, generation) = resident(&mut driver);
+
+    // One accounted request, so the sweep's "count kept" has a count to keep.
+    settle(&mut driver, model, replica, generation);
+    assert_eq!(requests_done(&driver, model), 1, "one accounted");
+    // A request still running: the pass decides nothing for the queued model
+    // while one runs, so no swap opens under it.
+    grant(&mut driver, model, replica, generation);
+
+    // A second model with no engine: its request queues, and the queue's beat
+    // arms the earlier deadline.
+    let other = driver.core_mut().next_model();
+    driver
+        .core_mut()
+        .models
+        .insert(other, Model::new("other".to_string(), vec![], vec![]));
+    let queued = driver.join(other);
+    let Some(earlier) = driver.core().next_deadline else {
+        panic!("the queue's beat arms a deadline");
+    };
+    assert!(
+        earlier < driver.now() + TOTALS_RESET_DEADLINE,
+        "the beat's deadline is earlier than the reset's would be"
+    );
+
+    // The reset begins while that earlier deadline stands: the fold keeps the
+    // earlier one, so the reset's own bound is not armed yet.
+    let began = driver.now();
+    let reset = driver.step(Event::TotalsReset { model, ticket: 7 });
+    assert_eq!(resets(&reset), vec![("acct".to_string(), 7u64)], "the reset goes out");
+    assert_eq!(
+        driver.core().next_deadline,
+        Some(earlier),
+        "the fold keeps the earlier deadline"
+    );
+
+    // The earlier `Tick` happens: the reset is not due, so it stands pending.
+    let at_earlier = driver.advance_to_next_deadline();
+    assert!(
+        !driver.core().totals_resets.is_empty(),
+        "the reset is not due at the earlier deadline: {at_earlier:?}"
+    );
+    // ...and the queue drains.
+    driver.step(Event::Unsubmitted(queued));
+    assert!(driver.core().queue.is_empty(), "the queue drained");
+
+    // Advancing to the next deadline repeatedly: the reset must end as failed
+    // at TOTALS_RESET_DEADLINE.
+    let mut swept = Vec::new();
+    for _ in 0..4 {
+        if driver.core().totals_resets.is_empty() {
+            break;
+        }
+        swept.extend(driver.advance_to_next_deadline());
+    }
+    assert!(
+        driver.core().totals_resets.is_empty(),
+        "the reset ended as failed: {:?}",
+        driver.core().totals_resets
+    );
+    let named = logs(&swept);
+    assert_eq!(named.len(), 1, "one line names the ticket: {named:?}");
+    assert!(named[0].contains('7'), "the line names ticket 7: {named:?}");
+    assert_eq!(
+        driver.now(),
+        began + TOTALS_RESET_DEADLINE,
+        "the reset ended at its own deadline"
+    );
+    assert_eq!(requests_done(&driver, model), 1, "the count is kept: {swept:?}");
+}
+
+/// Python: adapted - one row per finished request: `serve/service.py` 2325
+/// writes the row in the request's own `finally`, which runs once per request.
+/// A duplicate report for a turn whose record the history cap already evicted
+/// must not number the turn twice: the turn's `HeldSettle` stands once, however
+/// often the turn is reported while the reset runs.
+///
+/// The property: `HISTORY_LIMIT` + 1 settles during one pending reset (the cap
+/// evicts the first turn's record), then a second report for that first turn,
+/// then `ok: true` - exactly one `RequestAccounted` per turn: 501 accounted,
+/// numbers 1..501 in settle order, `requests_done` 501.
+#[test]
+fn a_turn_reported_twice_during_one_pending_reset_is_numbered_once() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, generation) = resident(&mut driver);
+
+    driver.step(Event::TotalsReset { model, ticket: 1 });
+
+    // HISTORY_LIMIT + 1 settles: the cap evicts the first turn's record from
+    // the history while its settle stands held.
+    let (first, _) = settle(&mut driver, model, replica, generation);
+    for _ in 0..HISTORY_LIMIT {
+        settle(&mut driver, model, replica, generation);
+    }
+    assert!(
+        !records_of(&driver, model).iter().any(|record| record.turn == first),
+        "the cap evicted the first turn's record"
+    );
+
+    // A second report for the evicted turn: its lease is stale (the turn left
+    // at its first end), so the report stores nothing it numbers now - and it
+    // must not add the turn to the held settles a second time.
+    let second = driver.step(Event::RequestEnded {
+        turn: first,
+        replica,
+        generation,
+        summary: Some(Box::new(reported())),
+    });
+    assert!(
+        numbers(&second).is_empty(),
+        "the second report numbers nothing while the reset runs: {second:?}"
+    );
+
+    let outcome = driver.step(Event::TotalsResetDone { ticket: 1, ok: true });
+    let accounted = numbers(&outcome);
+    assert_eq!(
+        accounted.len(),
+        HISTORY_LIMIT + 1,
+        "one RequestAccounted per turn: {}",
+        accounted.len()
+    );
+    assert!(
+        ascending_by_one(&accounted, 1),
+        "the numbers are 1..={} in settle order",
+        HISTORY_LIMIT + 1
+    );
+    assert_eq!(
+        requests_done(&driver, model),
+        HISTORY_LIMIT as u64 + 1,
+        "the count is one per turn, not two for the reported-twice turn"
     );
 }

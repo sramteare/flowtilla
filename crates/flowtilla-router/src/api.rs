@@ -51,6 +51,8 @@ pub use crate::actor::{
     AccountingHook, Hooks, KillHook, PersistHook, RegistryCtl, ReplicaBackend, ReplyWaiter, Router, RouterError,
     RouterHandle,
 };
+/// The server's outer cap on a reset's route wait derives from this bound.
+pub use crate::bounds::TOTALS_RESET_DEADLINE;
 pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RETRY_AFTER_S};
 pub use crate::core::state::Config;
 pub use crate::core::types::{

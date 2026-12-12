@@ -153,6 +153,27 @@ plant p_reset_unknown_silent \
     $'        return effects;' \
     1 || FAILED=1
 
+# i (F-router step 1): the sweep no longer re-arms the pending resets'
+# deadlines - on_totals_reset folded the reset's bound into next_deadline once,
+# behind an earlier deadline, and nothing re-arms it once that earlier
+# deadline's Tick ran and the queue drained.
+plant p_no_rearm \
+    the_sweep_rearms_a_pending_reset_when_an_earlier_deadline_fires_first \
+    "$SCHED" \
+    $'    if let Some(at) = core.totals_resets.values().map(|state| state.running.1).min() {\n        core.next_deadline = Some(match core.next_deadline {\n            Some(now_at) if now_at > now => now_at.min(at),\n            _ => at,\n        });\n    }\n    effects' \
+    $'    effects' \
+    1 || FAILED=1
+
+# j (F-router step 2): a turn already held is held again on a duplicate report,
+# so a turn whose record the cap evicted is numbered twice although Python
+# writes one row per finished request (`basalt @ 0db0a4faa serve/service.py` 2325).
+plant p_no_dedupe \
+    a_turn_reported_twice_during_one_pending_reset_is_numbered_once \
+    "$SCHED" \
+    $'        if state.held.iter().any(|held| held.turn == turn) {\n            return;\n        }\n        state.held.push_back(HeldSettle { turn, replica, summary });' \
+    $'        state.held.push_back(HeldSettle { turn, replica, summary });' \
+    1 || FAILED=1
+
 FINAL_SCHED_MD5=$(md5sum "$SCHED" | cut -d' ' -f1)
 echo "md5 schedule.rs: $SCHED_MD5 -> $FINAL_SCHED_MD5"
 if [[ "$FINAL_SCHED_MD5" != "$SCHED_MD5" ]]; then
@@ -163,4 +184,4 @@ if [[ $FAILED -ne 0 ]]; then
     echo "PLANTS: at least one plant did not fail as expected"
     exit 1
 fi
-echo "PLANTS: all nine failed as expected and the file is restored"
+echo "PLANTS: all eleven failed as expected and the file is restored"
