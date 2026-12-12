@@ -269,6 +269,12 @@ impl Core for BatchCore {
     fn finished(&self) -> bool {
         matches!(self.state, BatchState::Ended)
     }
+
+    /// `_count_window`/`window_stats` (P244-250, P1779): this request's slot windows and the
+    /// tokens they delivered - the figure the glue snapshots at every delivered token (TG1b-2).
+    fn window_stats(&self) -> (i64, i64) {
+        self.windows
+    }
 }
 
 impl BatchCore {
@@ -283,6 +289,10 @@ impl BatchCore {
                     self.handle = handle;
                     self.held_ok = true;
                     self.n = n;
+                    // The reply counts the prompt (P1896-1905), and the count is the prompt's own
+                    // count alone (TG1b-2). Before the take loop's outputs, so the count reaches the
+                    // producer ahead of the request's first Delta.
+                    out.push(Output::Counted { n });
                     self.enter_wait_ctl(now, None, board, out); // P1481
                 }
                 PromptReply::Err(err) => {

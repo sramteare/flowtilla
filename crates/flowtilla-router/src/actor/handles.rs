@@ -24,7 +24,7 @@ use crate::bounds::{STOP_WAIT, WORK_QUEUE_CAPACITY};
 use crate::core::state::Core;
 use crate::core::types::{
     Card, Event, Generation, IdSource, Join, Load, ModelId, Preload, Release, ReplicaId, Reserve, SleepControl, TurnId,
-    Unload, Views,
+    TurnStart, Unload, Views,
 };
 use crate::records::RequestSummary;
 use crate::registry::{Checked, Registry, StartupView};
@@ -488,6 +488,29 @@ impl RouterHandle {
             generation,
             summary: summary.map(Box::new),
         })
+    }
+
+    /// The route stamped a granted request's start (TG1b-2): the report
+    /// channel, as `request_ended` rides it, so the start is never dropped,
+    /// never waits, and always reaches the core before the turn's own end.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn turn_started(&self, turn: TurnId, start: TurnStart) -> Result<(), RouterError> {
+        self.report(Event::TurnStarted { turn, start })
+    }
+
+    /// A `/slots` read saw an engine row owned by `turn` (TG1b-2): the report
+    /// channel, as `turn_started` rides it - never dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn slot_seen(&self, turn: TurnId, slot: u32) -> Result<(), RouterError> {
+        self.report(Event::SlotSeen { turn, slot })
     }
 
     /// A holder's process was observed gone (R2.7).

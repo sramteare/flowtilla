@@ -9,7 +9,7 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::basalt::session::{Input, Now, Output};
+use crate::basalt::session::{Input, Now, Output, ReadNote};
 use crate::basalt::wire::{Command, EngineLine};
 use crate::generate::Delta;
 
@@ -17,7 +17,7 @@ use super::owner_send;
 use super::session_map::{claimed, pass_spec_of, spec_of};
 use super::session_run::{Bound, Channel, Event, Live, RequestSide, Task};
 use super::session_run_ctl::depth_of;
-use super::session_run_live::PassTally;
+use super::session_run_live::{carries_a_token, prompt_len, round_ms, whole, PassTally, RequestOnce};
 use super::session_task::SessionRequest;
 
 impl Task {
@@ -144,6 +144,19 @@ impl Task {
             },
         };
         let (core, start) = self.new_core(&spec);
+        // A SOLO token prompt has no engine line that counts it: the GEN head carries the ids
+        // and `PT` is the text prompt's count alone (P2084), so the request's own length is the
+        // count (TG1b-2). A batched engine's held prompt IS counted -
+        // by the engine's own `PROMPT <handle> <n>` reply, which its core emits - and a prompt
+        // `spec_of` refused never reached a core, so it owes no count either.
+        let mut start = start;
+        if self.solo {
+            if let crate::generate::Prompt::Tokens(ids) = &request.input {
+                start.push(Output::Counted {
+                    n: i64::try_from(ids.len()).unwrap_or(i64::MAX),
+                });
+            }
+        }
         // A core's place is its id for its whole life: a free place is taken, else the table grows.
         let free = self.cores.iter().position(Option::is_none);
         let id = free.unwrap_or_else(|| {
@@ -173,6 +186,14 @@ impl Task {
                     last_done: None,
                     ending: false,
                     next: None,
+                    sent: RequestOnce::default(),
+                    counted_n: None,
+                    read_ms: None,
+                    reused_raw: None,
+                    prefill_done: None,
+                    pass_tokens: 0,
+                    win_done: (0, 0),
+                    win_run: (0, 0),
                 }),
             });
         }
@@ -268,6 +289,13 @@ impl Task {
                     // the last word at the pass's END, and the lines it still reads belong to
                     // the drain alone.
                     let stall_at = Now(self.now().0 + self.bounds.stall);
+                    // The run's window figures at this delivered token (TG1b-2), read off the
+                    // core before the request side is taken: a draining core stores nothing.
+                    let windows = self
+                        .cores
+                        .get(id)
+                        .and_then(Option::as_ref)
+                        .map_or((0, 0), |live| live.core.window_stats());
                     if let Some(req) = self
                         .cores
                         .get_mut(id)
@@ -275,7 +303,30 @@ impl Task {
                         .and_then(|live| live.req.as_mut())
                     {
                         req.bound = Bound::Stall { at: stall_at };
-                        let delta = req.sink.push(u32::try_from(token).unwrap_or(u32::MAX), logprobs);
+                        let mut delta = req.sink.push(u32::try_from(token).unwrap_or(u32::MAX), logprobs);
+                        // The token is delivered to this request's pass, whatever line carried it
+                        // (TG1b-2 M1): the count the pass's `DONE` `windows` figure is summed with
+                        // at the pass end (`basalt @ 0db0a4faa serve/service.py` 2116-2121,
+                        // 2543-2546's `n - n_pass0`), raised here where the delivery happens.
+                        req.pass_tokens = req.pass_tokens.saturating_add(1);
+                        // The request's first token freezes its read figures (TG1b-2 M2).
+                        req.sent.token_seen = true;
+                        req.win_run = (whole(windows.0), whole(windows.1));
+                        // The FIRST Delta that carries a token takes the request's read figures
+                        // (Python's `_note`, `basalt @ 0db0a4faa serve/service.py` 1637-1645);
+                        // the empty Delta a buffering shaper hands back takes nothing.
+                        if !req.sent.first_sent && carries_a_token(&delta) {
+                            delta.prompt_ms = req.read_ms.map(round_ms);
+                            // The engine's reused figure is capped by the prompt's own length
+                            // (Python's `min(int(s.get("prompt_tokens") or pp["cache"]), ...)`,
+                            // `basalt @ 0db0a4faa serve/service.py` 1644-1645): here the cap is
+                            // applied, once, at the first Delta that carries a token.
+                            delta.reused = match prompt_len(req) {
+                                Some(len) => req.reused_raw.map(|raw| raw.min(len)),
+                                None => req.reused_raw,
+                            };
+                            req.sent.first_sent = true;
+                        }
                         // A full channel is the too-slow request: `Producer::delta` raises the
                         // cancel itself, the stop watch hands it to the core as `Input::Cancel`,
                         // and the request ends on the engine's own `DONE` behind the STOP.
@@ -314,8 +365,12 @@ impl Task {
                 }
                 // The read-progress note is the engine's own note of a window that came: it
                 // pushes the stall bound like a token does (R3b concern 3); the note itself
-                // is the request's own display: R6.
-                Output::Progress(_) => {
+                // is the request's own display: R6. Its figures are the request's read state
+                // (TG1b-2): the position is the slot's progress (`basalt @ 0db0a4faa
+                // serve/service.py` 1162-1163), the `ms` what the first Delta reports, and the
+                // LAST `RESUME` taken before the first Delta that carries a token the request's
+                // `reused` (capped by the prompt's length at that Delta, S2138-2140).
+                Output::Progress(note) => {
                     let stall_at = Now(self.now().0 + self.bounds.stall);
                     if let Some(req) = self
                         .cores
@@ -324,6 +379,58 @@ impl Task {
                         .and_then(|live| live.req.as_mut())
                     {
                         req.bound = Bound::Stall { at: stall_at };
+                        match note {
+                            ReadNote::Read { read, ms, .. } => {
+                                req.prefill_done = Some(whole(read));
+                                // A Read with no `ms` keeps the previous value, and the read
+                                // time freezes at the request's first token (Python's `_note`
+                                // takes `prompt_progress` then, `basalt @ 0db0a4faa
+                                // serve/service.py` 1637-1642). The slot row's progress above
+                                // is not `_note`'s and keeps moving.
+                                if let Some(ms) = ms {
+                                    if !req.sent.token_seen {
+                                        req.read_ms = Some(ms);
+                                    }
+                                }
+                            }
+                            ReadNote::Cached { n } => {
+                                // Python's `pp["cache"]` is the LAST resume of the current run
+                                // (`_note_resume` overwrites it, `_reset_read` empties it per run),
+                                // so every Cached figure taken before the request's first token
+                                // REPLACES the one before it, and the first token freezes it
+                                // (`_note`, `basalt @ 0db0a4faa serve/service.py` 1643-1645,
+                                // called for every token, 2022 and 2234; 2138-2140); the first
+                                // token-carrying Delta carries it.
+                                // UNCAPPED here: the cap is the prompt's own length, which the
+                                // count may not have arrived by yet. The first Delta that
+                                // carries a token applies it (`serve/service.py` 1644-1645).
+                                if !req.sent.token_seen {
+                                    req.reused_raw = Some(whole(n));
+                                }
+                            }
+                        }
+                    }
+                }
+                // The engine counted the prompt (TG1b-2): the count reaches the producer once
+                // per REQUEST - a second pass's `PT` sends no second one, and the request-level
+                // flag is what holds it, not the producer's own refusal. A negative count is
+                // not sent at all.
+                Output::Counted { n } => {
+                    if let Some(req) = self
+                        .cores
+                        .get_mut(id)
+                        .and_then(Option::as_mut)
+                        .and_then(|live| live.req.as_mut())
+                    {
+                        if !req.sent.counted_sent && n >= 0 {
+                            req.sent.counted_sent = true;
+                            // The count the request sent is the prompt length a reported `reused`
+                            // is capped by and a decoding slot row reports (TG1b-2). The request's
+                            // own flag is what holds a second count; the producer's refusal is not
+                            // relied on.
+                            req.counted_n = Some(whole(n));
+                            let _ = req.producer.counted(whole(n));
+                        }
                     }
                 }
                 // `_mark_silent` + `_kill_silent` (P2165-2180): the reason is stored as the

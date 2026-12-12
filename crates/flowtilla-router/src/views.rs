@@ -23,8 +23,8 @@ use flowtilla_config::placements::GpuMode;
 use crate::core::state::Core;
 use crate::core::transitions::replica_generation;
 use crate::core::types::{
-    Card, CardRow, Cards, Effect, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, QueuedTurn, ReplicaId,
-    ReplicaState, ReplicaView, Reply, RequestRecord, SlotTarget, SwapView, TelemetryView, TurnState, Views,
+    Card, CardRow, Cards, Effect, LiveTurn, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, QueuedTurn,
+    ReplicaId, ReplicaState, ReplicaView, Reply, RequestRecord, SlotTarget, SwapView, TelemetryView, TurnState, Views,
 };
 
 /// A read-only view (rules R2.9, R5): the rows the core can answer with, in one
@@ -303,6 +303,13 @@ fn shown(core: &Core) -> Option<ModelId> {
 /// its `in_flight` is the replica's count in `Core::in_flight`, 0 when absent -
 /// the figure the `/slots` read's engine fallback answers with (TG1b-1 round 2,
 /// review M2).
+///
+/// Its `live` is every request of THIS replica that still runs and that the route
+/// reported a start for (TG1b-2): a [`TurnState::Running`] turn whose `live` is
+/// `Some`, as a [`LiveTurn`], oldest first - by `start.started_unix_s`
+/// (`f64::total_cmp`), then by turn id - from the same snapshot as `in_flight`. A
+/// granted turn with no `TurnStarted` counts in `in_flight` and is listed here
+/// nowhere, and a turn that has left is listed nowhere.
 fn slot_row(core: &Core, resident: ModelId, replica: ReplicaId, pooled: bool) -> Option<SlotTarget> {
     let entry = core.replicas.get(&replica)?;
     let crate::core::types::ReplicaState::Resident { placement, .. } = entry.state else {
@@ -313,12 +320,35 @@ fn slot_row(core: &Core, resident: ModelId, replica: ReplicaId, pooled: bool) ->
     } else {
         placement.and_then(|at| core.placements.get(&at).and_then(|p| p.gpu_mode))
     };
+    // TG1b-2: the replica's started requests, oldest first - the route's ONE
+    // clock read of each start, then the turn id.
+    let mut live: Vec<LiveTurn> = core
+        .turns
+        .iter()
+        .filter(|(_, turn)| {
+            matches!(turn.state, TurnState::Running { replica: at, .. } if at == replica) && turn.live.is_some()
+        })
+        .filter_map(|(id, turn)| {
+            turn.live.as_ref().map(|live| LiveTurn {
+                turn: *id,
+                live: live.clone(),
+            })
+        })
+        .collect();
+    live.sort_by(|a, b| {
+        a.live
+            .start
+            .started_unix_s
+            .total_cmp(&b.live.start.started_unix_s)
+            .then(a.turn.cmp(&b.turn))
+    });
     Some(SlotTarget {
         resident,
         replica,
         cards: entry.cards.clone(),
         gpu_mode,
         in_flight: core.in_flight.get(&replica).copied().unwrap_or(0),
+        live,
     })
 }
 

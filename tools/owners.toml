@@ -1613,3 +1613,49 @@ why = "LA4-FA2b golden (from Python's real ProcessEngine), generator and plants"
 glob = "crates/flowtilla-server/tests/engine_tree_stop.rs"
 owner = "P1"
 why = "engine-tree stop real-binary guards (late child, mid-ladder exit, setsid, two engines, probe untouched)"
+# 2026-12-11: TG1b-2 (lane B/C: /slots live rows, TurnFigures)
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_tg1b2_adapter.rs"
+owner = "TG1"
+why = "TG1b-2 Basalt Counted and slot table adapter tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/slots_live_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 router live slot tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/turn_figures_rate_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 TurnFigures rate tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/slots_tg1b2/**"
+owner = "TG1"
+why = "TG1b-2 /slots goldens from Python's slot_table"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/slots_tg1b2_engine/**"
+owner = "TG1"
+why = "TG1b-2 real-binary fake engine"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/records_tm8_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 record figures tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/slots_live_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 server live slot tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/slots_real_binary_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 /slots through the real binary"
+
+[[own]]
+glob = "tools/slots_fixtures.py"
+owner = "TG1"
+why = "TG1b-2 golden generator over Python's slot_table"

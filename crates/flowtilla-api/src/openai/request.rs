@@ -399,6 +399,7 @@ pub fn chat_request(
         // IR-9: `serve/api/openai.py` 106 passes `stream_tools=bool(req.get("stream"))` -
         // the same `stream` read the handler's `truthy` (serve/handler.py 1053, 1061) is.
         stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
+        tag: None,
     })
 }
 
@@ -494,6 +495,7 @@ pub fn completions_request(
         // IR-9: `run_raw` has no tool parser (serve/service.py 2387-2639): the
         // flag decides nothing on this path, and the S1719 default stands.
         stream_tools: true,
+        tag: None,
     })
 }
 

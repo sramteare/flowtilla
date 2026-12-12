@@ -57,6 +57,7 @@ pub use crate::core::types::{
     QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer, SleepResult, SwapHalf,
     SwapPhase, SwapView, TelemetryView, TurnId, Views,
 };
+pub use crate::core::types::{LiveTurn, RateRing, TurnFigures, TurnStart};
 pub use crate::ram_store::serialize_ledger;
 pub use crate::records::{
     figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, row, rows, summary_of, Figures,

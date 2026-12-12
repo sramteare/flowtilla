@@ -164,7 +164,7 @@ impl Engine {
 /// would be a cancel).
 async fn terminal(stream: &mut GenStream) -> GenEvent {
     loop {
-        match bounded!(stream.next()) {
+        match next_event(stream).await {
             Some(GenEvent::Delta(_)) => {}
             Some(event) => return event,
             None => panic!("the stream closed with no terminal event"),
@@ -190,7 +190,7 @@ async fn a_queued_solo_request_dies_not_sent_when_the_engine_ends() {
     let mut running = engine.generate("ab", 1000).await;
     for _ in 0..2 {
         assert!(
-            matches!(bounded!(running.next()), Some(GenEvent::Delta(_))),
+            matches!(next_event(&mut running).await, Some(GenEvent::Delta(_))),
             "the running request streams"
         );
     }
@@ -226,7 +226,7 @@ async fn a_request_buffered_at_the_engines_end_ends_not_sent() {
     let engine = Engine::start("buffered").await;
     let mut first = engine.generate("ab", 1000).await;
     assert!(
-        matches!(bounded!(first.next()), Some(GenEvent::Delta(_))),
+        matches!(next_event(&mut first).await, Some(GenEvent::Delta(_))),
         "the first request streams"
     );
     let first_task = tokio::spawn(async move { terminal(&mut first).await });
@@ -246,4 +246,17 @@ async fn a_request_buffered_at_the_engines_end_ends_not_sent() {
         );
     }
     let _ = engine.dir;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }
