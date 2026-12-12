@@ -212,7 +212,7 @@ async fn a_slow_quit_inside_its_rung_saves_and_ends_clean() {
                 exit.note
             );
         }
-        other @ (RunState::Down | RunState::Starting { .. } | RunState::Running { .. }) => {
+        other @ (RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Running { .. }) => {
             panic!("the child ended after its save: {other:?}");
         }
     }

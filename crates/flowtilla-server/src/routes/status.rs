@@ -246,6 +246,7 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
         | Reply::Cards(_)
         | Reply::Metrics(_)
         | Reply::History(_)
+        | Reply::Telemetry(_)
         | Reply::Stopped
         | Reply::Error { .. } => return confused_reply("slots read", &reply),
     };
@@ -701,6 +702,7 @@ fn view_rows(reply: &Reply) -> ViewRows {
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
+        | Reply::Telemetry(_)
         | Reply::Stopped
         | Reply::Error { .. } => ViewRows::Other,
     }

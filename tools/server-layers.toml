@@ -181,6 +181,10 @@ telemetry = ["telemetry::hw", "telemetry::registry"]
   "telemetry::totals",
 ]
 "telemetry::hw" = ["telemetry::registry"]
+# `live_input` turns the live state into the `/metrics` input (TM10b, lane A):
+# it reads the engine facts and keeps the per-model totals over `totals`'s file
+# functions; it takes the handles it reads as arguments and reaches no handler.
+"telemetry::live_input" = ["facts", "telemetry::totals"]
 "telemetry::logs" = []
 "telemetry::monitor" = []
 "telemetry::prom" = []

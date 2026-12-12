@@ -103,7 +103,21 @@ pub enum RunState {
         /// The generation the router gave this start.
         generation: Generation,
     },
-    /// A process exists (ready or still loading).
+    /// The process is forked and has not answered `READY` yet (LA4-FA2b): the
+    /// fork-to-READY window is a load - health `Loading`, no request taken -
+    /// while the pid is already known (kill, `held_mib`) and a death in the window
+    /// still lands as `Exited`. Python: `ended` stays True until READY, so
+    /// `alive()` is false and `loading` true through the window (basalt @
+    /// 0db0a4faa serve/engine/process.py 311, 336, 440, 674-676, 726-727).
+    Forked {
+        /// The engine's own pid.
+        pid: u32,
+        /// The engine's pid first, then its children.
+        pids: Vec<u32>,
+        /// The never-reused generation this process was started under.
+        generation: Generation,
+    },
+    /// A process exists and has answered `READY`.
     Running {
         /// The engine's own pid.
         pid: u32,
