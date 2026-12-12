@@ -283,6 +283,18 @@ impl RouterHandle {
         let generation = *self.generations.borrow().get(&replica)?;
         Some(GrantedEngine { backend, generation })
     }
+
+    /// One replica's backend for a READ-ONLY figure read, whether or not an
+    /// engine stands on it (TM10b-2a, pulled forward from TM10b-3): the
+    /// `/metrics` input reads a cold or loading replica's engine view (the INFO
+    /// map's BUILD.json `version` seed, basalt @ 0db0a4faa
+    /// serve/engine/process.py 330-333) and load progress through it. Never a
+    /// grant: a request still goes through [`Self::engine`] and its generation.
+    /// `None` for a replica the router has no backend for.
+    #[must_use]
+    pub fn backend(&self, replica: ReplicaId) -> Option<Arc<dyn ReplicaBackend>> {
+        self.backends.get(&replica).cloned()
+    }
     /// The core's never-reused id source (design.md §3.2: "a handler
     /// allocates a `TurnId` (a never-reused u64 from an atomic counter)"): a
     /// handler draws its turn ids here, so they can never collide with the
