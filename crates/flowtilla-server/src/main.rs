@@ -249,8 +249,7 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
         .map_or((None, None), |(model, name)| (Some(*model), Some(name.clone())));
     cfg.card_count = card_count;
     cfg.created = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
-    let host = first.host().to_owned();
-    let port = first.port();
+    let (host, port) = (first.host().to_owned(), first.port());
     // h. bind first: a taken port fails before anything starts
     // (`serve/server.py:660-663 @ basalt 0db0a4faa`).
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
@@ -260,6 +259,11 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
             return REFUSED;
         }
     };
+    // The cards the sampler watches: every engine of the books, first sight of a
+    // card winning (`serve/router.py:1382 @ basalt 0db0a4faa`, the
+    // `dict.fromkeys` union over `_watched_cards`). Read before `spawn` takes the
+    // books; nothing shows them until TM10b-2 wires `/metrics`.
+    let watched = setup.watched_cards();
     // i. the actor, and one machine reading pushed before the first request
     // (the second `Arc` of the same reader stands behind `hardware`).
     let handle = setup.spawn(backends, Some(Arc::clone(&hardware)), startup::production_hooks(ledger));
@@ -289,7 +293,7 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     let telemetry = telemetry::TelemetryBoot::start(
         TELEMETRY_CAP,
         Arc::clone(&hardware),
-        (0..card_count).collect(),
+        watched,
         PathBuf::from("/"),
         telemetry::SAMPLE_PERIOD,
         telemetry::SAMPLE_DEADLINE,
@@ -336,14 +340,16 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // with the final `Core`, of which the stop keeps no use here - only its
     // error speaks, and a stop the router refused is re-filed from a fresh
     // future (`stop_after_first`).
-    let stop = stop_factory(handle);
-    let force = kill_engine_children;
+    let (stop, force) = (stop_factory(handle), kill_engine_children);
     let rc = stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await;
     // The hub joins after the drain and the router stop, as Python's sampler
     // stops with the server (`serve/server.py:816 @ basalt 0db0a4faa`): the
-    // sampler first, so no send races the hub's end. Its answer needs no action
-    // here - the server is stopping either way - so it is discarded, not logged.
-    let _ = telemetry.shutdown();
+    // sampler first, so no send races the hub's end. Its answer says whether the
+    // hub joined inside its bound, and a stop that ran the bound out is said:
+    // the server is stopping either way, so the rc stands.
+    if !telemetry.shutdown() {
+        tracing::warn!("the telemetry hub did not stop within its bound");
+    }
     rc
 }
 

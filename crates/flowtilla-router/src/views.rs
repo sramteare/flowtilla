@@ -359,3 +359,59 @@ pub fn watched_cards(core: &Core, model: ModelId) -> Vec<Card> {
         cards.into_iter().collect()
     }
 }
+
+/// The one list the hardware sampler watches, over EVERY engine of the router:
+/// the models in the order they registered, each one's replicas in the order the
+/// books keep them, and each replica's cards read as [`watched_cards`] reads one
+/// model's - a placed model's engine walks the model's placements in the order
+/// they were written, each sorted, card 0 where a placement's cards are unknown
+/// or none; a plain model's engine is its own cards, sorted, or card 0 where it
+/// has none. A card already in the list is not added twice: first seen wins, and
+/// the order is the order seen, never a sort of it.
+///
+/// Python: `Router.start_telemetry`'s
+/// `cards = list(dict.fromkeys(i for svc in self.engines for i in _watched_cards(svc)))`
+/// (`serve/router.py` 1382 @ basalt 0db0a4faa) over the engines in order,
+/// `self.engines = [r for s in self.services for r in self.replicas_for(s)]`
+/// (`serve/router.py` 334: every service in config order, each one's replicas,
+/// primary first), each engine's own list being `_watched_cards`
+/// (`serve/router.py` 119-129: the placements when it has them, `sorted(cards)
+/// if cards else [0]` per placement, and `getattr(svc, "gpu_indices", None) or
+/// [0]` when it has none).
+///
+/// Adapted: the books key the models by the never-reused ids they registered
+/// under, so walking them is walking the config order, and a model's replicas
+/// stand in one `Vec`, primary first; a replica's cards are a sorted set (S6),
+/// so the order a config wrote `gpu_indices` in is gone here and that one row
+/// comes out sorted where the Python's list keeps it as written.
+#[must_use]
+pub fn watched_union(core: &Core) -> Vec<Card> {
+    let mut watched: Vec<Card> = Vec::new();
+    for entry in core.models.values() {
+        for replica in &entry.replicas {
+            let mut cards: Vec<Card> = Vec::new();
+            if entry.placements.is_empty() {
+                match core.replicas.get(replica).and_then(|replica| replica.cards.as_ref()) {
+                    Some(own) if !own.is_empty() => cards.extend(own.iter().copied()),
+                    _ => cards.push(0),
+                }
+            } else {
+                // Every replica of a placed model reads the same placements, so
+                // the first one's walk is the whole of it and the rest only
+                // repeat cards the dedup below has already seen.
+                for placement in &entry.placements {
+                    match core.placements.get(placement).and_then(|entry| entry.cards.as_ref()) {
+                        Some(placed) if !placed.is_empty() => cards.extend(placed.iter().copied()),
+                        _ => cards.push(0),
+                    }
+                }
+            }
+            for card in cards {
+                if !watched.contains(&card) {
+                    watched.push(card);
+                }
+            }
+        }
+    }
+    watched
+}
