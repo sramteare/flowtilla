@@ -51,6 +51,21 @@ restore() {
     fi
 }
 
+# named_check NAME TEST (TM10b-2a G-server, M2): the plant's comment names the
+# test that catches it; the run's FAIL line must carry that test. A plant that
+# failed some OTHER test is a SCRIPT ERROR, not a plant that bit.
+named_check() {
+    local name="$1"
+    local want="$2"
+    local log="$OUT/$name.log"
+    if grep -q "FAIL.*$want" "$log"; then
+        echo "  named test $want FAILED as expected"
+    else
+        echo "PLANT $name DID NOT FAIL ITS NAMED TEST $want"
+        fail=1
+    fi
+}
+
 # p_zero_first: the core zeroes requests_done at the reset's BEGINNING (the
 # old order) instead of on the report -> test a: the failed reset's chat 4 is
 # numbered 1, the file's requests is not the golden's 4.
@@ -75,6 +90,7 @@ assert text.count(anchor) == 1, "anchor not unique"
 open(path, "w").write(text.replace(anchor, plant))
 PY
 plant_run p_zero_first
+named_check p_zero_first a_failed_file_reset_keeps_the_books_and_the_core
 restore p_zero_first "$SCHED"
 
 # p_no_report: the forwarder never calls totals_reset_done -> test c (and a,
@@ -92,6 +108,7 @@ assert text.count(anchor) == 1, "anchor not unique"
 open(path, "w").write(text.replace(anchor, plant))
 PY
 plant_run p_no_report
+named_check p_no_report c_two_resets_in_a_row_are_both_answered
 restore p_no_report "$LIVE"
 
 # p_ok_on_error: the forwarder reports ok always -> test a: the failed reset's
@@ -109,21 +126,24 @@ assert text.count(anchor) == 1, "anchor not unique"
 open(path, "w").write(text.replace(anchor, plant))
 PY
 plant_run p_ok_on_error
+named_check p_ok_on_error a_failed_file_reset_keeps_the_books_and_the_core
 restore p_ok_on_error "$LIVE"
 
 # --- TM10b-2a F-server (lane A): the unit-test plants -------------------------
 #
 # The same helpers as above; the FILTER below selects the lib's unit tests
 # (crates/flowtilla-server/src/telemetry/live_input.rs, `mod tests`), so each
-# plant_run below runs the five new tests and requires the run to FAIL with
-# tests run. TOTALS is this run's second planted file.
+# plant_run below runs the tests and requires the run to FAIL with tests run
+# AND its named test among the failures (named_check). TOTALS is this run's
+# second planted file.
 
 FILTER='binary(flowtilla_server) & test(/telemetry::live_input::tests/)'
 TOTALS='crates/flowtilla-server/src/telemetry/totals.rs'
 
 # p_timer_from_expect_reset: the keeper arms RESET_BOUND at Hold instead of
-# the outer cap -> test a: the 503 fires at 35 s, before the owner's Ok at
-# 40 s; the route hears a failure instead of the owner's answer.
+# the outer cap -> test a: the 503 fires at 30 s, before the take at ~50 s;
+# the route hears the failure instead of the owner's answer. (c, d and g fail
+# under it too: c's first check, d's stale-expiry story, g's late truth.)
 echo "== p_timer_from_expect_reset: the route's timer runs from expect_reset"
 cp "$LIVE" "$OUT/p_timer_from_expect_reset.orig"
 python3 - "$LIVE" <<'PY'
@@ -136,28 +156,32 @@ assert text.count(anchor) == 1, "anchor not unique"
 open(path, "w").write(text.replace(anchor, plant))
 PY
 plant_run p_timer_from_expect_reset
+named_check p_timer_from_expect_reset a_queued_reset_is_answered_with_the_owners_ok_not_a_503
 restore p_timer_from_expect_reset "$LIVE"
 
 # p_reset_give_up: the forwarder uses `reset` (the 30 s give-up) instead of
 # `reset_awaited` -> test b: the forwarder answers a failure at 30 s while
-# the owner answers Ok at 40 s; the route hears the failure.
+# the owner answers Ok at 40 s; the route hears the failure. (g fails under
+# it too: its take + 60 s truth arrives after the 30 s give-up.)
 echo "== p_reset_give_up: the forwarder uses the 30 s give-up reset"
 cp "$LIVE" "$OUT/p_reset_give_up.orig"
 python3 - "$LIVE" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path).read()
-anchor = "let answer = match handle.reset_awaited(deadline).await {"
-plant = "let _ = deadline;\n                let answer = match handle.reset().await {"
+anchor = "let answer = match handle.reset_awaited(owner_deadline).await {"
+plant = "let _ = owner_deadline;\n                let answer = match handle.reset().await {"
 assert text.count(anchor) == 1, "anchor not unique"
 open(path, "w").write(text.replace(anchor, plant))
 PY
 plant_run p_reset_give_up
+named_check p_reset_give_up b_a_slow_reset_is_awaited_past_the_thirty_second_give_up
 restore p_reset_give_up "$LIVE"
 
 # p_no_outer_cap: the keeper arms no timer at Hold -> test c: with no
-# forwarder taking the reset and no Started, the route is never answered;
-# the test's outer-cap bound expires as a failure.
+# forwarder taking the reset and no Take to extend, the route is never
+# answered; the test's bound expires as a failure. (f fails under it too:
+# the cap's 503 - the answer f's story hangs on - never comes.)
 echo "== p_no_outer_cap: the keeper arms no timer at Hold"
 cp "$LIVE" "$OUT/p_no_outer_cap.orig"
 python3 - "$LIVE" <<'PY'
@@ -170,11 +194,14 @@ assert text.count(anchor) == 1, "anchor not unique"
 open(path, "w").write(text.replace(anchor, plant))
 PY
 plant_run p_no_outer_cap
+named_check p_no_outer_cap c_a_dead_forwarder_is_answered_503_at_the_outer_cap
 restore p_no_outer_cap "$LIVE"
 
 # p_epoch_unchecked: the keeper answers ANY expiry for a waiting ticket,
 # whatever epoch it was armed under -> test d: the stale outer-cap expiry
-# (fired after Started re-armed the ticket) preempts the owner's answer.
+# (fired after the reset's Take extended the ticket) preempts the owner's
+# answer. (g fails under it too: its stale 155 s expiry is not ignored, and
+# the 503 preempts the owner's 190 s truth.)
 echo "== p_epoch_unchecked: the keeper answers any expiry"
 cp "$LIVE" "$OUT/p_epoch_unchecked.orig"
 python3 - "$LIVE" <<'PY'
@@ -187,6 +214,7 @@ assert text.count(anchor) == 1, "anchor not unique"
 open(path, "w").write(text.replace(anchor, plant))
 PY
 plant_run p_epoch_unchecked
+named_check p_epoch_unchecked d_an_old_epochs_expiry_after_started_is_ignored
 restore p_epoch_unchecked "$LIVE"
 
 # p_owner_no_deadline: the owner never refuses a reset past its deadline ->
@@ -204,8 +232,59 @@ assert text.count(anchor) == 1, "anchor not unique"
 open(path, "w").write(text.replace(anchor, plant))
 PY
 plant_run p_owner_no_deadline
+named_check p_owner_no_deadline e_the_owner_refuses_a_reset_past_its_deadline_and_the_file_agrees
 restore p_owner_no_deadline "$TOTALS"
+
+# --- TM10b-2a G-server (lane A), M1: the Take decision's plants ---------------
+
+# p_take_always_true: the keeper answers a Take for an answered/unknown ticket
+# with true anyway -> test f: the forwarder asks the owner for a reset whose
+# 503 already went out; the owner's op stream carries a Reset op and the test
+# fails on "the owner received an op". (a-e and g keep their tickets waiting at
+# the take, so only f bites.)
+echo "== p_take_always_true: the keeper answers every Take true"
+cp "$LIVE" "$OUT/p_take_always_true.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "let _ = reply.send(false);"
+plant = "let _ = reply.send(true);"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_take_always_true
+named_check p_take_always_true f_a_core_queued_reset_past_its_cap_never_reaches_the_owner
+restore p_take_always_true "$LIVE"
+
+# p_take_no_extend: the keeper's Take does not extend the expiry -> test g:
+# the un-extended cap (155 s) fires before the owner's Ok (190 s) and the
+# route hears a 503 instead of the truth. (d fails under it too: with no
+# re-arm the epoch-1 expiry at 155 s is not stale.)
+echo "== p_take_no_extend: the Take does not extend the expiry"
+cp "$LIVE" "$OUT/p_take_no_extend.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = (
+    "                        let later = owner_deadline + RESET_BOUND;\n"
+    "                        if later > waiting.deadline {\n"
+    "                            epoch += 1;\n"
+    "                            waiting.epoch = epoch;\n"
+    "                            waiting.deadline = later;\n"
+    "                            arm_timer(&tickets, ticket, epoch, later - Instant::now());\n"
+    "                        }\n"
+)
+plant = "                        let _ = owner_deadline;\n"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_take_no_extend
+named_check p_take_no_extend g_a_taken_late_reset_is_answered_with_the_owners_ok
+restore p_take_no_extend "$LIVE"
 
 echo "== final md5s"
 md5sum "$LIVE" "$OUT/p_no_report.orig" "$OUT/p_ok_on_error.orig" "$SCHED" "$OUT/p_zero_first.orig"
+md5sum "$TOTALS" "$OUT/p_timer_from_expect_reset.orig" "$OUT/p_reset_give_up.orig" "$OUT/p_no_outer_cap.orig" "$OUT/p_epoch_unchecked.orig" "$OUT/p_owner_no_deadline.orig" "$OUT/p_take_always_true.orig" "$OUT/p_take_no_extend.orig"
 exit "$fail"

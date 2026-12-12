@@ -190,6 +190,18 @@ fn give_up(core: &mut Core, model: ModelId, error: &Outcome, now: Instant, effec
 
 /// Keep the earlier of two deadlines (`docs/design.md` §4.1: `next_deadline` is
 /// the actor's promise of the next `Tick`).
+///
+/// The plain min is safe HERE where it is not at a totals reset's start (H1):
+/// a VRAM wait exists only while the turn whose load it gates stands in the
+/// queue (both `gate` callers decide on a queued head), and that turn cannot
+/// leave the queue while the wait stands - a grant needs the engine the wait
+/// holds back, a failure's `release` drops the wait, and the wait's own 15 s
+/// bound is what the queue's `Tick`s enforce long before the 30 min queue
+/// deadline could empty the queue. So the condition that keeps the actor awake
+/// is `beat` (invariant I7): while the queue is non-empty every pass ends with
+/// `beat` re-arming `next_deadline` past a passed one, in the same pass that
+/// called `arm`, and the actor parks only on an empty queue - a past deadline
+/// `arm` kept is always replaced before the park rule reads it.
 fn arm(core: &mut Core, at: Instant) {
     core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));
 }

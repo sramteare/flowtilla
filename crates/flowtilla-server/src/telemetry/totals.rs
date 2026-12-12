@@ -1019,6 +1019,13 @@ pub(crate) enum TotalsOp {
 /// (`no totals file configured`'s). The owner answers this WITHOUT touching
 /// the file: the refusal is reported as a failure and the core keeps its
 /// count, so the file and the core agree.
+///
+/// Declared difference (`rust_differs`, TM10b-2a L5, beside the 500 note on
+/// [`TotalsState::reset`]): Python's `/api/totals-reset` holds `status_lock`
+/// with NO timeout - the answer is always the true outcome, a late reset
+/// included (basalt @ 0db0a4faa serve/handler.py 737-742) - while Flowtilla's
+/// owner refuses a reset whose deadline has passed, so a reset the core's
+/// sweep has already ended as failed can never be applied to the file late.
 fn reset_past_deadline() -> (u16, Value) {
     let mut error = Map::new();
     error.insert(

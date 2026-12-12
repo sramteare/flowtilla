@@ -172,7 +172,8 @@ const RESET_MARGIN: Duration = Duration::from_secs(5);
 /// owner refuses a reset at `stamped + TOTALS_RESET_DEADLINE - RESET_MARGIN`,
 /// and the stamp is at or after the hold by the effect's delivery time), so
 /// the route's 503 can only mean "never answered", never "answered late".
-fn outer_cap() -> Duration {
+/// `pub(crate)` so the tests use THIS cap, never a copy (TM10b-2a L6).
+pub(crate) fn outer_cap() -> Duration {
     TOTALS_RESET_DEADLINE + RESET_BOUND
 }
 
@@ -214,19 +215,28 @@ enum Forward {
 }
 
 /// One message to the registry's ticket keeper: a route's ticket is taken, a
-/// ticket's reset is started, a ticket is answered, or a ticket's timer has
-/// fired. The keeper is the only owner of the waiting senders and of the
-/// timers, so the registry holds no lock (plan §7: the state is owned by one
-/// task).
+/// taken reset is asked of the keeper whether it may still run, a ticket is
+/// answered, or a ticket's timer has fired. The keeper is the only owner of
+/// the waiting senders and of the timers, so the registry holds no lock
+/// (plan §7: the state is owned by one task).
 enum Ticket {
     /// A route waits on `ticket`; its sender is kept until an answer comes.
     /// The keeper arms the outer cap ([`outer_cap`]) from this message.
     Hold { ticket: u64, sender: AnswerSender },
-    /// The model's forwarder has TAKEN `ticket`'s reset (before it asks the
-    /// owner): the keeper re-arms the route's bound from now, when that is
-    /// later than the cap already armed. `Started` is about the ROUTE's wait;
-    /// the owner's deadline is stamped in the hook.
-    Started { ticket: u64 },
+    /// The model's forwarder has taken `ticket`'s reset and asks the keeper
+    /// whether it may still run (TM10b-2a M1): the keeper - the ONE place
+    /// that decides - answers `true` when the ticket is still waiting and
+    /// untaken, marking it taken and extending the bound to at least
+    /// `owner_deadline + RESET_BOUND` (never shortening it), and `false` when
+    /// the ticket was already answered (its 503 went out), is unknown, or was
+    /// taken before. A `false` answer means the forwarder does NOT touch the
+    /// owner and answers nothing: the route has its 503, the file is untouched
+    /// and the core keeps its count - a 503 ALWAYS means the reset never ran.
+    Take {
+        ticket: u64,
+        owner_deadline: Instant,
+        reply: oneshot::Sender<bool>,
+    },
     /// `ticket` is answered - by the model's forwarder, by its bound, or by the
     /// hook for a model with no forwarder.
     Answer {
@@ -617,10 +627,13 @@ impl TotalsRegistry {
     /// the core: there is no book to reset, so no effect can come and none is
     /// asked for. A held model with a path gets a fresh ticket and a receiver
     /// that is answered when the effect arrives, or by the ticket keeper's
-    /// bound: the outer cap ([`outer_cap`]) armed at the `Hold`, re-armed
-    /// [`RESET_BOUND`] from the forwarder's TAKE when that is later - so the
-    /// `(503, the totals reset was not answered)` means "never answered",
-    /// never "answered late" (TM10b-2a step 1).
+    /// bound: the outer cap ([`outer_cap`]) armed at the `Hold`; the
+    /// forwarder's `Take` then asks the keeper whether the reset may still
+    /// run, and the keeper answers false for a ticket already answered (the
+    /// 503 stands and the reset never runs) or extends the bound to at least
+    /// the owner's deadline plus [`RESET_BOUND`] - so the `(503, the totals
+    /// reset was not answered)` means "never answered", never "answered late"
+    /// (TM10b-2a step 1, M1).
     #[must_use = "the ticket and the answer are the route's; dropping them loses the reset"]
     pub fn expect_reset(&self, model: &str) -> Option<(u64, ResetAnswer)> {
         let tickets = self.inner.tickets.clone()?;
@@ -690,31 +703,37 @@ impl TotalsRegistry {
 }
 
 /// One waiting ticket's state in the keeper: the route's sender, the epoch
-/// its live timer was armed under, and the deadline that timer fires at.
+/// its live timer was armed under, the deadline that timer fires at, and
+/// whether the forwarder already took the reset (TM10b-2a M1: a taken ticket
+/// is never taken again, and its reset is never asked of the owner twice).
 struct Waiting {
     sender: AnswerSender,
     epoch: u64,
     deadline: Instant,
+    taken: bool,
 }
 
 /// The ticket keeper: the only owner of the waiting reset senders, one message
 /// per operation, so no route's ticket is answered twice and no lock stands
 /// between two resets (plan §7).
 ///
-/// The keeper owns the route's timers, and why (TM10b-2a step 1): the 503 of
-/// a reset must mean "never answered", never "answered late". A bound that
+/// The keeper owns the route's timers, and why (TM10b-2a step 1, M1): the 503
+/// of a reset must mean "never answered", never "answered late". A bound that
 /// ran from `expect_reset` alone could fire while the reset sat queued behind
 /// another (the core queues them) or behind the forwarder's backlog of
 /// accounts - the route would hear 503 for a reset the owner was about to
 /// apply. So `Hold` arms the OUTER cap ([`outer_cap`], past the owner's
-/// latest possible answer), and `Started` - sent when the forwarder TAKES the
-/// reset - re-arms [`RESET_BOUND`] from now when that is LATER: the bound
-/// runs from the take, and never shortens below the cap already armed. A
-/// timer that fires sends an expiry carrying the epoch it was armed under;
-/// the keeper ignores an expiry whose epoch is not the ticket's current one
-/// (it was re-armed since, so a later timer owns the bound) and an answer for
-/// a ticket already answered. The timers are spawned sleep tasks sending
-/// messages here - no lock type, the state stays with one task.
+/// latest possible answer), and `Take` - the forwarder's question, when it
+/// takes the reset - is the ONE decision of whether the reset may still run:
+/// an answered, unknown or already-taken ticket gets `false` (the reset never
+/// runs and the 503 stands), a waiting one gets `true` and its bound extends
+/// to at least `owner_deadline + RESET_BOUND`, never shortening the cap
+/// already armed: after a take, no 503 can come before the owner applied or
+/// refused. A timer that fires sends an expiry carrying the epoch it was
+/// armed under; the keeper ignores an expiry whose epoch is not the ticket's
+/// current one (it was re-armed since, so a later timer owns the bound) and
+/// an answer for a ticket already answered. The timers are spawned sleep
+/// tasks sending messages here - no lock type, the state stays with one task.
 async fn keep_tickets(tickets: mpsc::UnboundedSender<Ticket>, mut rx: mpsc::UnboundedReceiver<Ticket>) {
     let mut waiting: HashMap<u64, Waiting> = HashMap::new();
     let mut epoch: u64 = 0;
@@ -729,18 +748,38 @@ async fn keep_tickets(tickets: mpsc::UnboundedSender<Ticket>, mut rx: mpsc::Unbo
                         sender,
                         epoch,
                         deadline,
+                        taken: false,
                     },
                 );
                 arm_timer(&tickets, ticket, epoch, outer_cap());
             }
-            Ticket::Started { ticket } => {
-                if let Some(waiting) = waiting.get_mut(&ticket) {
-                    let later = Instant::now() + RESET_BOUND;
-                    if later > waiting.deadline {
-                        epoch += 1;
-                        waiting.epoch = epoch;
-                        waiting.deadline = later;
-                        arm_timer(&tickets, ticket, epoch, RESET_BOUND);
+            Ticket::Take {
+                ticket,
+                owner_deadline,
+                reply,
+            } => {
+                // The ONE decision of whether a reset may still run (TM10b-2a
+                // M1): an answered, unknown or already-taken ticket gets a
+                // `false` - the forwarder then leaves the file alone and the
+                // core keeps its count, consistent with the 503 that went out.
+                match waiting.get_mut(&ticket) {
+                    None | Some(Waiting { taken: true, .. }) => {
+                        let _ = reply.send(false);
+                    }
+                    Some(waiting) => {
+                        let _ = reply.send(true);
+                        waiting.taken = true;
+                        // The bound runs to the owner's latest possible
+                        // answer plus the route's bound, never shortening the
+                        // cap already armed: after a take, no 503 can come
+                        // before the owner applied or refused.
+                        let later = owner_deadline + RESET_BOUND;
+                        if later > waiting.deadline {
+                            epoch += 1;
+                            waiting.epoch = epoch;
+                            waiting.deadline = later;
+                            arm_timer(&tickets, ticket, epoch, later - Instant::now());
+                        }
                     }
                 }
             }
@@ -788,8 +827,10 @@ fn arm_timer(tickets: &mpsc::UnboundedSender<Ticket>, ticket: u64, epoch: u64, a
 /// ([`TotalsHandle::reset_awaited`]), so the forwarder never reports a failure
 /// the owner did not answer, and the owner refuses a reset past its deadline
 /// instead of applying it late - so the file and the core agree on every path.
-/// A dead owner is still covered by the core's sweep
-/// ([`TOTALS_RESET_DEADLINE`]).
+/// A reset whose ticket was already answered is never started at all (TM10b-2a
+/// M1): the keeper's `Take` answers false, the forwarder reports the failure
+/// and leaves the file alone, consistent with the 503 that went out. A dead
+/// owner is still covered by the core's sweep ([`TOTALS_RESET_DEADLINE`]).
 async fn forward(
     handle: TotalsHandle,
     mut rx: mpsc::UnboundedReceiver<Forward>,
@@ -814,19 +855,40 @@ async fn forward(
                 book.note(&row);
             }
             Forward::Reset { ticket, stamped } => {
-                // The route's bound runs from the TAKE: the keeper re-arms it
-                // before the owner is asked (TM10b-2a step 1).
-                if tickets.send(Ticket::Started { ticket }).is_err() {
-                    tracing::debug!("the ticket keeper is gone: the reset's ticket {ticket} is not re-armed");
-                }
                 // The owner's deadline, stamped in the hook when the core's
                 // effect arrived: the owner applies only before it, so
                 // whichever side gives up first the file and the core agree
                 // (TM10b-2a step 2b).
-                let deadline = stamped + TOTALS_RESET_DEADLINE - RESET_MARGIN;
+                let owner_deadline = stamped + TOTALS_RESET_DEADLINE - RESET_MARGIN;
+                // The keeper is the ONE place that decides whether a reset
+                // may still run (TM10b-2a M1): a ticket already answered -
+                // its 503 went out - or unknown means the reset must NOT run.
+                // The forwarder does not touch the owner, reports the failure
+                // and answers nothing (the route has its answer): the file
+                // stays untouched and the core keeps its count, consistent
+                // with the 503.
+                let (reply, may_run) = oneshot::channel();
+                if tickets
+                    .send(Ticket::Take {
+                        ticket,
+                        owner_deadline,
+                        reply,
+                    })
+                    .is_err()
+                {
+                    tracing::debug!("the ticket keeper is gone: the reset's ticket {ticket} is not asked");
+                }
+                if !may_run.await.unwrap_or(false) {
+                    if let Some(router) = router.borrow().clone() {
+                        if let Err(err) = router.totals_reset_done(ticket, false) {
+                            tracing::debug!("the router is gone: the reset of ticket {ticket} is not reported: {err}");
+                        }
+                    }
+                    continue;
+                }
                 // Awaited with NO give-up: the outcome reported is always the
                 // one the owner applied (TM10b-2a step 2).
-                let answer = match handle.reset_awaited(deadline).await {
+                let answer = match handle.reset_awaited(owner_deadline).await {
                     Ok(inner) => inner,
                     Err(_) => Err(not_answered()),
                 };
@@ -924,29 +986,22 @@ impl AccountingHook for TotalsRegistry {
 
 #[cfg(test)]
 mod tests {
-    //! The route's bound and the owner's deadline (TM10b-2a F-server): the
-    //! 503 of a reset must mean "never answered", never "answered late", and
-    //! the file and the core must agree on every path. A-d run on virtual
-    //! time over a fake owner (the test drains the ops channel); e runs over
-    //! a REAL owner on the real clock with an explicit past deadline - the
-    //! brief's fallback, because virtual time cannot cross the owner's
-    //! blocking-pool work.
+    //! The route's bound and the owner's deadline (TM10b-2a F-server, M1 and
+    //! M2 of G-server): the 503 of a reset must mean "never answered", never
+    //! "answered late", and the file and the core must agree on every path.
+    //! A-d and f, g run on virtual time over a fake owner (the test drains
+    //! the ops channel); e runs over a REAL owner on the real clock with an
+    //! explicit past deadline - the brief's fallback, because virtual time
+    //! cannot cross the owner's blocking-pool work.
 
     use std::fs;
     use std::path::Path;
 
-    use flowtilla_router::api::TOTALS_RESET_DEADLINE;
     use tokio::sync::oneshot::error::TryRecvError;
     use tokio::time::Instant;
 
     use super::*;
     use crate::telemetry::totals::TotalsOp;
-
-    /// The cap the keeper arms at `Hold`: the core's sweep deadline plus the
-    /// route's bound.
-    fn outer_cap() -> Duration {
-        TOTALS_RESET_DEADLINE + RESET_BOUND
-    }
 
     /// One finished request's figures: the five the accounting adds, and
     /// nothing else the books read.
@@ -1071,9 +1126,12 @@ mod tests {
         );
     }
 
-    /// a. Queued behind a slow owner: the account holds the forwarder 40 s
-    /// (virtual), the reset waits behind it, and the owner's Ok reaches the
-    /// route - not the 503 of a bound that ran from `expect_reset`.
+    /// a. Queued behind a slow forwarder: TWO accounts hold the forwarder
+    /// 25 s each (virtual) - past the take but never past the owner's own
+    /// bound, so nothing gives up - the reset waits behind them and is TAKEN
+    /// only at ~50 s, and the owner's Ok reaches the route then - not the 503
+    /// of a bound that ran from `expect_reset` (a bound armed at the Hold and
+    /// left there fires at [`RESET_BOUND`], 30 s, before the take).
     #[tokio::test(start_paused = true)]
     async fn a_queued_reset_is_answered_with_the_owners_ok_not_a_503() {
         let (handle, mut ops) = fake_owner();
@@ -1082,19 +1140,22 @@ mod tests {
             panic!("a held model has a ticket");
         };
         registry.add_request("m", &summary(7, None, 3), 1, None);
+        registry.add_request("m", &summary(8, None, 4), 2, None);
         AccountingHook::totals_reset(&registry, "m", ticket);
 
         let owner = tokio::spawn(async move {
-            match next_op(&mut ops).await {
-                TotalsOp::Account(number, _adds, reply) => {
-                    assert_eq!(number, 1, "the core's number reaches the books");
-                    tokio::time::sleep(Duration::from_secs(40)).await;
-                    let _ = reply.send(());
-                }
-                TotalsOp::Reset(_, _reply) => panic!("the reset arrived before the account the owner holds"),
-                TotalsOp::SetPrices(_, _reply) => panic!("a SetPrices arrived"),
-                TotalsOp::Snapshot(reply) => {
-                    let _ = reply.send(Value::Null);
+            for number in 1u64..=2 {
+                match next_op(&mut ops).await {
+                    TotalsOp::Account(got, _adds, reply) => {
+                        assert_eq!(got, number, "the core's number reaches the books");
+                        tokio::time::sleep(Duration::from_secs(25)).await;
+                        let _ = reply.send(());
+                    }
+                    TotalsOp::Reset(_, _reply) => panic!("the reset arrived before the two accounts the owner holds"),
+                    TotalsOp::SetPrices(_, _reply) => panic!("a SetPrices arrived"),
+                    TotalsOp::Snapshot(reply) => {
+                        let _ = reply.send(Value::Null);
+                    }
                 }
             }
             match next_op(&mut ops).await {
@@ -1102,7 +1163,7 @@ mod tests {
                     let _ = reply.send(Ok(reset_ok()));
                 }
                 TotalsOp::Account(_, _, _reply) => panic!("the account arrived after the reset"),
-                TotalsOp::SetPrices(_, _reply) => panic!("a SetPrices arrived after the account and the reset"),
+                TotalsOp::SetPrices(_, _reply) => panic!("a SetPrices arrived after the accounts and the reset"),
                 TotalsOp::Snapshot(reply) => {
                     let _ = reply.send(Value::Null);
                 }
@@ -1110,7 +1171,7 @@ mod tests {
         });
 
         let began = Instant::now();
-        answer_is_the_owners_ok(answer, owner, began, Duration::from_secs(40)).await;
+        answer_is_the_owners_ok(answer, owner, began, Duration::from_secs(50)).await;
     }
 
     /// b. A slow reset is AWAITED: the owner answers Ok at 40 s (virtual) and
@@ -1144,7 +1205,9 @@ mod tests {
     }
 
     /// c. A dead forwarder: nothing takes the reset, so the route is answered
-    /// 503 at the OUTER cap - not before [`RESET_BOUND`], and never never.
+    /// 503 at the OUTER cap - NOT at `outer_cap() - 1 s`, and yes by
+    /// `outer_cap() + 1 s` - and never never. A cap armed at [`RESET_BOUND`]
+    /// instead would answer at 30 s, and this test's first check catches it.
     #[tokio::test(start_paused = true)]
     async fn c_a_dead_forwarder_is_answered_503_at_the_outer_cap() {
         let (handle, _ops) = fake_owner();
@@ -1157,32 +1220,28 @@ mod tests {
             panic!("a dead forwarder keeps its receiver");
         };
 
-        let Some(before) = RESET_BOUND.checked_sub(Duration::from_secs(1)) else {
-            panic!("RESET_BOUND is shorter than a second");
+        let Some(before) = outer_cap().checked_sub(Duration::from_secs(1)) else {
+            panic!("outer_cap is shorter than a second");
         };
         tokio::time::sleep(before).await;
         match answer.try_recv() {
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Closed) => panic!("the keeper dropped the route's sender"),
-            Ok(answer) => panic!("the route was answered before RESET_BOUND: {answer:?}"),
+            Ok(answer) => panic!("the route was answered before outer_cap(): {answer:?}"),
         }
-        let timed = tokio::time::timeout(outer_cap() + Duration::from_secs(10), answer).await;
-        let Ok(inner) = timed else {
-            panic!("a dead forwarder is answered at the outer cap, never never");
-        };
-        let Ok(inner) = inner else {
-            panic!("the keeper dropped the route's sender");
-        };
-        match inner {
-            Err((status, _body)) => assert_eq!(status, 503, "a never-answered reset is the 503"),
-            Ok(body) => panic!("the route heard a success from a dead forwarder: {body}"),
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        match answer.try_recv() {
+            Err(TryRecvError::Empty) => panic!("the route is not answered 503 by outer_cap() + 1 s"),
+            Err(TryRecvError::Closed) => panic!("the keeper dropped the route's sender"),
+            Ok(Err((status, _body))) => assert_eq!(status, 503, "a never-answered reset is the 503"),
+            Ok(Ok(body)) => panic!("the route heard a success from a dead forwarder: {body}"),
         }
     }
 
     /// d. One answer per ticket: the outer-cap timer armed at `Hold` fires
-    /// AFTER `Started` re-armed the ticket (150 s in, so the re-arm reaches
-    /// 185 s); the stale epoch-1 expiry at 155 s is ignored, and the owner's
-    /// answer at 156 s is the only one the route hears.
+    /// AFTER the reset's `Take` re-armed the ticket (150 s in, so the take's
+    /// extension reaches 300 s); the stale epoch-1 expiry at 155 s is ignored,
+    /// and the owner's answer at 156 s is the only one the route hears.
     #[tokio::test(start_paused = true)]
     async fn d_an_old_epochs_expiry_after_started_is_ignored() {
         let (handle, mut ops) = fake_owner();
@@ -1228,10 +1287,16 @@ mod tests {
     /// holding the owner past `TOTALS_RESET_DEADLINE`.
     #[tokio::test]
     async fn e_the_owner_refuses_a_reset_past_its_deadline_and_the_file_agrees() {
-        // `CARGO_TARGET_TMPDIR` is set for integration tests only, so the
-        // scratch dir hangs off the crate's own target: the workspace's
-        // `target/`, inside this worktree.
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fserver_e");
+        // The scratch dir hangs off the crate's own target - the workspace's
+        // `target/`, inside this worktree - with a name unique to THIS run
+        // (process id and a counter), and is removed at the end (TM10b-2a L7).
+        static SCRATCH: AtomicU64 = AtomicU64::new(0);
+        let slot = SCRATCH.fetch_add(1, Ordering::SeqCst);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!(
+            "fserver_e_{}_{}",
+            std::process::id(),
+            slot
+        ));
         if let Err(e) = fs::create_dir_all(&dir) {
             panic!("the scratch dir is made: {e}");
         }
@@ -1309,5 +1374,97 @@ mod tests {
         assert_eq!(saved.get("prompt"), Some(&Value::from(10)), "the totals were added");
         assert_eq!(saved.get("written"), Some(&Value::from(5)), "the totals were added");
         assert!(!prev.exists(), "the account did not move the file");
+        if let Err(e) = fs::remove_dir_all(&dir) {
+            panic!("the scratch dir is removed: {e}");
+        }
+    }
+
+    /// f. A core-queued reset whose outer cap fires first (TM10b-2a M1): the
+    /// hook arrives at t0 + `outer_cap()` + 10 s, long after the cap's 503
+    /// went out. The keeper - the ONE place that decides whether a reset may
+    /// still run - answers the forwarder's `Take` FALSE (the ticket was
+    /// answered), so the forwarder never touches the owner: the route's 503
+    /// stands, the file is untouched and the core keeps its count, consistent
+    /// with it. Observed on the owner's op stream: no op ever arrives.
+    #[tokio::test(start_paused = true)]
+    async fn f_a_core_queued_reset_past_its_cap_never_reaches_the_owner() {
+        let (handle, mut ops) = fake_owner();
+        let (registry, _kept) = model_registry(handle, Some(PathBuf::from("m.json")), false);
+        let Some((ticket, mut answer)) = registry.expect_reset("m") else {
+            panic!("a held model has a ticket");
+        };
+
+        // The core queues the reset: its effect reaches the hook only after
+        // the outer cap has already answered the route.
+        tokio::time::sleep(outer_cap() + Duration::from_secs(10)).await;
+        AccountingHook::totals_reset(&registry, "m", ticket);
+        // Let the forwarder's Take round-trip run.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+
+        match answer.try_recv() {
+            Err(TryRecvError::Empty) => panic!("the route is not answered 503 at the cap"),
+            Err(TryRecvError::Closed) => panic!("the keeper dropped the route's sender"),
+            Ok(Err((status, _body))) => assert_eq!(status, 503, "the cap's answer is the 503"),
+            Ok(Ok(body)) => panic!("the route heard a success: {body}"),
+        }
+        match ops.try_recv() {
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => panic!("the owner's channel closed"),
+            Ok(_op) => panic!("the owner received an op for a reset whose 503 went out"),
+        }
+    }
+
+    /// g. Took late, answered with the truth (TM10b-2a M1): the core queues
+    /// the reset, its hook arrives at t0 + 130 s - past the outer cap (155 s)
+    /// an UN-extended ticket would arm - and the Take extends the bound to
+    /// the owner's deadline plus [`RESET_BOUND`] (245 s + 35 s = 280 s), so
+    /// the owner's Ok at take + 60 s (190 s) is the route's answer, not a
+    /// 503. Without the extension the cap fires at 155 s and the route hears
+    /// the 503 while the owner is about to apply.
+    #[tokio::test(start_paused = true)]
+    async fn g_a_taken_late_reset_is_answered_with_the_owners_ok() {
+        let (handle, mut ops) = fake_owner();
+        let (registry, _kept) = model_registry(handle, Some(PathBuf::from("m.json")), false);
+        let Some((ticket, answer)) = registry.expect_reset("m") else {
+            panic!("a held model has a ticket");
+        };
+
+        // The core queues the reset: the hook's stamp is 130 s after the
+        // Hold, so the owner's deadline is 130 s + 115 s and the Take's
+        // extension reaches 280 s - past the un-extended cap's 155 s.
+        tokio::time::sleep(Duration::from_secs(130)).await;
+        let took = Instant::now();
+        AccountingHook::totals_reset(&registry, "m", ticket);
+
+        let owner = tokio::spawn(async move {
+            match next_op(&mut ops).await {
+                TotalsOp::Reset(_deadline, reply) => {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    let _ = reply.send(Ok(reset_ok()));
+                }
+                TotalsOp::Account(_, _, _reply) => panic!("an account arrived"),
+                TotalsOp::SetPrices(_, _reply) => panic!("a SetPrices arrived"),
+                TotalsOp::Snapshot(reply) => {
+                    let _ = reply.send(Value::Null);
+                }
+            }
+        });
+
+        let timed = tokio::time::timeout(Duration::from_secs(300), answer).await;
+        let Ok(inner) = timed else {
+            panic!("the route is not answered within the bound");
+        };
+        owner.abort();
+        let Ok(inner) = inner else {
+            panic!("the keeper dropped the route's sender");
+        };
+        match inner {
+            Ok(body) => assert_eq!(body, reset_ok(), "the route hears the owner's Ok, not a 503"),
+            Err((status, body)) => panic!("the route heard a failure instead of the owner's Ok: {status}: {body}"),
+        }
+        assert!(
+            Instant::now() - took >= Duration::from_secs(60),
+            "the route heard an answer before the owner gave it at 60 s after the take"
+        );
     }
 }

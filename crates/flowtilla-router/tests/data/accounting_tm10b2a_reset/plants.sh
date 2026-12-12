@@ -174,6 +174,57 @@ plant p_no_dedupe \
     $'        state.held.push_back(HeldSettle { turn, replica, summary });' \
     1 || FAILED=1
 
+# The G-router additions: the H1 plant runs the actor binary's own filter, and
+# its binary holds ONE test, whose Summary reads "1 test run" - so this runner
+# takes the filter as an argument and its tests-run grep accepts both numbers.
+plant_bin() {
+    local name=$1 expected=$2 filter=$3 file=$4 old=$5 new=$6 count=$7
+    restore || return 1
+    if ! apply "$file" "$old" "$new" "$count"; then
+        echo "PLANT $name: APPLY FAILED"
+        restore
+        return 1
+    fi
+    local out
+    out=$(cargo nextest run --retries 0 -p flowtilla-router -E "$filter" 2>&1)
+    if ! printf '%s\n' "$out" | grep -qE '[1-9][0-9]* tests? run'; then
+        echo "PLANT $name: SCRIPT ERROR - no nextest Summary with tests run"
+        printf '%s\n' "$out" | tail -n 20
+        restore
+        return 1
+    fi
+    if printf '%s\n' "$out" | grep -q "FAIL.*$expected"; then
+        echo "PLANT $name: FAILED as expected - $(printf '%s\n' "$out" | grep -E '[0-9]+ tests? run')"
+        printf '%s\n' "$out" | grep -A 3 "panicked at"
+    else
+        echo "PLANT $name: DID NOT FAIL - $expected still passed"
+        printf '%s\n' "$out" | grep -E 'Summary|tests run'
+        restore
+        return 1
+    fi
+    restore
+}
+
+# k (H1, G-router): the plain min fold is back at on_totals_reset - the reset's
+# bound folds behind a past queue-beat deadline instead of replacing it, the
+# actor parks on the idle router, and the sweep's Tick never comes.
+plant_bin p_plain_min_fold_at_on_totals_reset \
+    a_reset_begun_on_an_idle_router_is_still_swept \
+    'binary(/actor_totals_reset_tm10b2a/)' \
+    "$SCHED" \
+    $'    core.next_deadline = Some(match core.next_deadline {\n        Some(now_at) if now_at > now => now_at.min(at),\n        _ => at,\n    });\n    effects.push(Effect::TotalsReset { model: name, ticket });' \
+    $'    core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));\n    effects.push(Effect::TotalsReset { model: name, ticket });' \
+    1 || FAILED=1
+
+# l (L3, G-router): the new guard is removed - a duplicate report for an evicted
+# held turn pushes a history row again.
+plant p_duplicate_pushes_a_row_for_an_evicted_turn \
+    a_duplicate_report_for_an_evicted_turn_pushes_no_history_row \
+    "$SCHED" \
+    $'                let held = core\n                    .totals_resets\n                    .get(&model)\n                    .is_some_and(|state| state.held.iter().any(|held| held.turn == turn));\n                if !held {' \
+    $'                if true {' \
+    1 || FAILED=1
+
 FINAL_SCHED_MD5=$(md5sum "$SCHED" | cut -d' ' -f1)
 echo "md5 schedule.rs: $SCHED_MD5 -> $FINAL_SCHED_MD5"
 if [[ "$FINAL_SCHED_MD5" != "$SCHED_MD5" ]]; then

@@ -1397,7 +1397,12 @@ fn give_free_slots(core: &mut Core, replica: ReplicaId) {
 /// number, does not move and emits nothing: the settle waits on its
 /// [`HeldSettle`] until [`on_totals_reset_done`] says how the file reset went
 /// (`basalt @ 0db0a4faa serve/service.py` 2284: a request settling during a
-/// reset waits on `status_lock`). Where the core does not hold the model, the
+/// reset waits on `status_lock`). Where no record stands and the turn is
+/// ALREADY held - a duplicate report for a turn whose record the history cap
+/// evicted - nothing is pushed either: the held settle already carries it, and
+/// Python writes one row per finished request (`basalt @ 0db0a4faa
+/// serve/service.py` 2325) into a capped deque (250), so the evicted row stays
+/// evicted. Where the core does not hold the model, the
 /// record is still pushed with its summary and stands unnumbered, and nothing is
 /// emitted.
 fn attach_or_push_record(
@@ -1479,15 +1484,29 @@ fn attach_or_push_record(
                 return None;
             };
             if pending {
-                push_record(
-                    records,
-                    RequestRecord {
-                        turn,
-                        replica,
-                        summary: Some(summary.clone()),
-                        number: None,
-                    },
-                );
+                // L3: a turn already held carries its settle - a duplicate
+                // report for a turn whose record the cap evicted pushes no row
+                // of its own, the held settle being the one row Python writes
+                // per finished request (`basalt @ 0db0a4faa serve/service.py`
+                // 2325, the capped deque at 250). [`hold_settle`] still runs:
+                // it is the one that keeps a turn held once. `core.totals_resets`
+                // is a field disjoint from `core.history` that `records` borrows,
+                // so the two borrows coexist.
+                let held = core
+                    .totals_resets
+                    .get(&model)
+                    .is_some_and(|state| state.held.iter().any(|held| held.turn == turn));
+                if !held {
+                    push_record(
+                        records,
+                        RequestRecord {
+                            turn,
+                            replica,
+                            summary: Some(summary.clone()),
+                            number: None,
+                        },
+                    );
+                }
                 hold_settle(core, model, turn, replica, summary);
                 return None;
             }
@@ -1652,9 +1671,17 @@ pub fn on_totals_reset(core: &mut Core, model: ModelId, ticket: u64, now: Instan
             held: VecDeque::new(),
         },
     );
-    // The sweep's clock, kept at the earlier of two deadlines as
-    // `schedule::vram::arm` keeps it.
-    core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));
+    // The sweep's clock: the reset's bound REPLACES a deadline that has already
+    // passed and joins an earlier future one as the sooner of the two, exactly
+    // as [`sweep_totals_resets`] folds it back in on every `Tick`. A plain min
+    // would keep a past deadline - after a request the field holds the last
+    // queue beat - and the actor's park rule drops it with the queue empty, so
+    // no `Tick` would ever come for the sweep and the reset would stay pending
+    // for good (H1).
+    core.next_deadline = Some(match core.next_deadline {
+        Some(now_at) if now_at > now => now_at.min(at),
+        _ => at,
+    });
     effects.push(Effect::TotalsReset { model: name, ticket });
     effects
 }
@@ -1690,15 +1717,15 @@ pub fn on_totals_reset_done(core: &mut Core, ticket: u64, ok: bool, now: Instant
 /// and is ignored ([`on_totals_reset_done`]).
 ///
 /// The sweep also keeps a pending reset's deadline armed. [`on_totals_reset`]
-/// folds the deadline into [`Core::next_deadline`] ONCE, as the earlier of two:
-/// when an earlier deadline fires first - a queued request's queue beat - the
-/// fold keeps the earlier, and once that `Tick` has run and the queue has
-/// drained nothing re-arms the reset's bound, so the reset would stay pending
-/// for good. So every `Tick` folds the earliest pending reset's deadline back
-/// in, keeping an earlier deadline only while it is strictly future and
-/// replacing one that has already passed - a passed deadline will never come
-/// ([`beat`]'s reading of it, `docs/design.md` §4.1, M9), exactly as [`beat`]
-/// re-arms and as `schedule::vram::arm` keeps the earlier of two.
+/// arms the reset's bound once, and every `Tick` folds the earliest pending
+/// reset's deadline back in, both the same way: an earlier deadline is kept
+/// only while it is strictly future, and one that has already passed is
+/// replaced - a passed deadline will never come ([`beat`]'s reading of it,
+/// `docs/design.md` §4.1, M9), exactly as [`beat`] re-arms. A plain min fold at
+/// either end would keep a past deadline - after a request, the last queue
+/// beat - which the actor's park rule drops with the queue empty, and the
+/// reset would stay pending for good: no `Tick` would ever come for the sweep
+/// (H1).
 pub fn sweep_totals_resets(core: &mut Core, now: Instant) -> Vec<Effect> {
     let due: Vec<(ModelId, u64)> = core
         .totals_resets
@@ -1787,7 +1814,12 @@ fn end_totals_reset(core: &mut Core, model: ModelId, ok: bool, now: Instant, eff
                 held: VecDeque::new(),
             },
         );
-        core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));
+        // The same fold as at the reset's start (H1): the queued reset's bound
+        // replaces a past deadline instead of folding behind it.
+        core.next_deadline = Some(match core.next_deadline {
+            Some(now_at) if now_at > now => now_at.min(at),
+            _ => at,
+        });
         effects.push(Effect::TotalsReset {
             model: name,
             ticket: next,

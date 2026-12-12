@@ -843,3 +843,88 @@ fn a_turn_reported_twice_during_one_pending_reset_is_numbered_once() {
         "the count is one per turn, not two for the reported-twice turn"
     );
 }
+
+/// Python: one row per finished request, written in the request's own `finally`
+/// (`basalt @ 0db0a4faa serve/service.py` 2325), into a capped deque
+/// (`deque(maxlen=500)`, 250): the newest 500 rows stand, the evicted ones are
+/// gone for good. A duplicate report for a turn whose record the cap already
+/// evicted must not push a second row: the turn's `HeldSettle` already carries
+/// its summary, and the row the outcome numbers is the one row Python writes.
+///
+/// The property: `HISTORY_LIMIT` + 1 settles during one pending reset (the cap
+/// evicts the first turn's record), a duplicate report for that evicted turn,
+/// then `ok: true` - the history holds exactly the newest `HISTORY_LIMIT` rows,
+/// numbered ascending from 2, and no row stands for the evicted turn.
+#[test]
+fn a_duplicate_report_for_an_evicted_turn_pushes_no_history_row() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, generation) = resident(&mut driver);
+
+    driver.step(Event::TotalsReset { model, ticket: 1 });
+
+    // HISTORY_LIMIT + 1 settles: the cap evicts the first turn's record from
+    // the history while its settle stands held.
+    let (first, _) = settle(&mut driver, model, replica, generation);
+    for _ in 0..HISTORY_LIMIT {
+        settle(&mut driver, model, replica, generation);
+    }
+    assert!(
+        !records_of(&driver, model).iter().any(|record| record.turn == first),
+        "the cap evicted the first turn's record"
+    );
+
+    // A duplicate report for the evicted turn: the turn is already held, so the
+    // report stores no row of its own - the held settle carries it.
+    let second = driver.step(Event::RequestEnded {
+        turn: first,
+        replica,
+        generation,
+        summary: Some(Box::new(reported())),
+    });
+    assert!(
+        numbers(&second).is_empty(),
+        "the second report numbers nothing while the reset runs: {second:?}"
+    );
+    assert!(
+        !records_of(&driver, model).iter().any(|record| record.turn == first),
+        "the duplicate report pushed no row for the held turn"
+    );
+
+    let outcome = driver.step(Event::TotalsResetDone { ticket: 1, ok: true });
+    let accounted = numbers(&outcome);
+    assert_eq!(
+        accounted.len(),
+        HISTORY_LIMIT + 1,
+        "one RequestAccounted per turn: {}",
+        accounted.len()
+    );
+    assert!(
+        ascending_by_one(&accounted, 1),
+        "the numbers are 1..={} in settle order",
+        HISTORY_LIMIT + 1
+    );
+    assert_eq!(
+        requests_done(&driver, model),
+        HISTORY_LIMIT as u64 + 1,
+        "the count is one per turn"
+    );
+
+    let records = records_of(&driver, model);
+    assert_eq!(
+        records.len(),
+        HISTORY_LIMIT,
+        "the history holds the newest {HISTORY_LIMIT}: {}",
+        records.len()
+    );
+    assert!(
+        !records.iter().any(|record| record.turn == first),
+        "no row stands for the evicted turn"
+    );
+    let kept: Vec<u64> = records.iter().filter_map(|record| record.number).collect();
+    assert_eq!(kept.len(), HISTORY_LIMIT, "every kept row is numbered: {}", kept.len());
+    assert!(
+        ascending_by_one(&kept, 2),
+        "the kept rows are the newest {HISTORY_LIMIT}, numbered 2..={}",
+        HISTORY_LIMIT + 1
+    );
+}
