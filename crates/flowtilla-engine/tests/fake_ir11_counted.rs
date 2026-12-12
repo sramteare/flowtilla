@@ -78,7 +78,7 @@ async fn sent_says_the_count_before_the_first_token() {
         .expect("the engine answers");
     let events = collect(&mut stream).await;
     assert!(
-        matches!(events.first(), Some(GenEvent::Counted { prompt_tokens: 7 })),
+        matches!(events.first(), Some(GenEvent::Counted { prompt_tokens: 7, .. })),
         "the first event is the count: {events:?}"
     );
     let counted = events.iter().filter(|e| matches!(e, GenEvent::Counted { .. })).count();

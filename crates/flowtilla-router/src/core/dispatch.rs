@@ -76,7 +76,7 @@ impl Core {
         let mut decides = true;
         match ev {
             Event::Join(join) => effects.extend(crate::schedule::on_join(self, &join, now)),
-            Event::Leave(turn) => effects.extend(crate::schedule::on_leave(self, turn, now)),
+            Event::Leave(turn) => effects.extend(crate::schedule::on_leave(self, turn, None, now)),
             Event::Unsubmitted(turn) => {
                 effects.extend(crate::schedule::on_unsubmitted(self, turn, now));
             }
@@ -135,8 +135,19 @@ impl Core {
                 turn,
                 replica,
                 generation,
+                summary,
             } => {
-                effects.extend(crate::schedule::on_request_ended(self, turn, replica, generation, now));
+                effects.extend(crate::schedule::on_request_ended(
+                    self, turn, replica, generation, summary, now,
+                ));
+            }
+            Event::TurnStarted { turn, start } => {
+                effects.extend(crate::schedule::on_turn_started(self, turn, start));
+                decides = false;
+            }
+            Event::SlotSeen { turn, slot } => {
+                effects.extend(crate::schedule::on_slot_seen(self, turn, slot));
+                decides = false;
             }
             Event::ProcessExited { pid, generation } => {
                 effects.extend(crate::registry::on_process_exited(self, pid, generation, now));

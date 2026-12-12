@@ -8,6 +8,7 @@
 
 /// What one model's engine reports about itself: the numbers and flags the two
 /// status routes answer with, and nothing else. Plain data, no logic.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
     /// The engine's name, e.g. `"basalt"` (`build_info` is `"<engine> <version>"`).
@@ -55,6 +56,15 @@ pub struct Facts {
     /// The K/V ceiling of all sessions together, if the engine has elastic KV
     /// (`info["elastic_kv_ceiling"]`).
     pub elastic_kv_ceiling: Option<u64>,
+
+    /// Python's per-model `fit_max_tokens` (`--fit-max-tokens`,
+    /// `serve/server.py` 501 -> `serve/service.py` 210): `true` makes an
+    /// over-long cap clip to the room the counted prompt leaves instead of the
+    /// engine's overflow 400 (`clip = unset or fit_max_tokens`,
+    /// `serve/service.py` 1502; `serve/handler.py` 1422, 1515; the clip runs in
+    /// `PromptText.settle`, `serve/prompt.py` 100-111); `false` - Python's
+    /// default - until Flowtilla can configure it (a filed followup).
+    pub fit_max_tokens: bool,
 }
 
 /// How the status routes get one model's engine facts: `None` is "no facts",

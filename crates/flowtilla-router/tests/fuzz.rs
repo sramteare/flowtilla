@@ -76,6 +76,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flowtilla_hw::hardware::{CardReading, GpuProcess, PidIdentity, Snapshot};
@@ -83,8 +84,8 @@ use flowtilla_router::core::state::{Config, Core, Placement};
 use flowtilla_router::core::transitions::replica_pid;
 use flowtilla_router::core::types::{
     Card, CardRow, Effect, Event, Generation, HoldState, Join, Load, ModelId, OpId, OpKind, OpResult, Outcome, Preload,
-    Release, ReplicaId, ReplicaState, Reply, Reserve, ReserveAnswer, SleepControl, SwapPhase, TurnId, TurnState,
-    Unload, Views,
+    Release, ReplicaId, ReplicaState, Reply, Reserve, ReserveAnswer, SleepControl, SwapPhase, TurnId, TurnStart,
+    TurnState, Unload, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -138,6 +139,22 @@ const SLOTS: usize = 8;
 /// The fixed message the worker-error action reports (the `failed_loads.rs`
 /// guard tests use).
 const WORKER_ERROR_MESSAGE: &str = "the pass fell over";
+
+/// How often the harness reports a granted request's start (TG1b-2,
+/// `Event::TurnStarted`): sometimes, never always, so the core's ignore paths -
+/// a turn that ended first, a second report for one turn - are drawn too.
+const START_REPORT_PERCENT: u64 = 35;
+
+/// How often a start is reported for a turn that already ended, on top of
+/// [`START_REPORT_PERCENT`]: a granted turn's guard only ever sends
+/// `request_ended`, so a late start is an edge the core must ignore.
+const STALE_START_PERCENT: u64 = 20;
+
+/// How often the harness reports a `/slots` read seeing an engine row (TG1b-2
+/// run (ii), `Event::SlotSeen`): sometimes, never always, for a turn the fuzz
+/// knows - a running one or one that already ended - so the core's ignore path is
+/// drawn too, the way [`START_REPORT_PERCENT`] draws a late start.
+const SLOT_SEEN_PERCENT: u64 = 30;
 
 /// How many worker-error actions the run drew, for the summary line that proves
 /// the action is actually drawn.
@@ -1083,7 +1100,18 @@ impl Run {
                             }
                             self.answered.insert(*turn);
                         }
-                        Reply::Granted { turn, .. } | Reply::Turn { turn } => {
+                        Reply::Granted { turn, .. } => {
+                            self.answered.insert(*turn);
+                            // TG1b-2: the route stamps a granted request's start
+                            // and reports it back, drawn sometimes and never
+                            // always (`report_start`).
+                            self.report_start(*turn);
+                            // TG1b-2 run (ii): a `/slots` read also sees the
+                            // engine's own row for the request, drawn the same
+                            // way (`report_slot_seen`).
+                            self.report_slot_seen();
+                        }
+                        Reply::Turn { turn } => {
                             self.answered.insert(*turn);
                         }
                         _ => {}
@@ -1105,6 +1133,87 @@ impl Run {
                 | Effect::ApplyVramReserve { .. } => {}
             }
         }
+    }
+
+    /// The route's start report for a granted request (TG1b-2): drawn sometimes
+    /// and never always, and sometimes for a turn that already ended - the
+    /// ignore path, since a granted turn's guard only ever sends
+    /// `request_ended`. The report goes on `due`, so [`Run::drain_due`] hands it
+    /// over the way it hands over a spawn report, and the core's invariant check
+    /// runs over the live entries it leaves.
+    fn report_start(&mut self, turn: TurnId) {
+        if !self.rng.chance(START_REPORT_PERCENT) {
+            return;
+        }
+        let start = self.start_of();
+        self.due.push(Event::TurnStarted { turn, start });
+        if !self.rng.chance(STALE_START_PERCENT) {
+            return;
+        }
+        let Some(spent) = self.spent_turn() else {
+            return;
+        };
+        let start = self.start_of();
+        self.due.push(Event::TurnStarted { turn: spent, start });
+    }
+
+    /// A `/slots` read's engine row for a turn the fuzz knows (TG1b-2 run (ii),
+    /// `Event::SlotSeen`): drawn sometimes and never always, for a turn this run
+    /// joined - still running, or one that already ended, which is the core's
+    /// ignore path - with a slot below 4, the range the fuzz's own starts carry
+    /// as `total`. Like [`Run::report_start`]'s reports it goes on `due`, so
+    /// [`Run::drain_due`] hands it over and the core's invariant check runs over
+    /// the live entry it writes.
+    fn report_slot_seen(&mut self) {
+        if !self.rng.chance(SLOT_SEEN_PERCENT) {
+            return;
+        }
+        let known = self.joins.len();
+        let at = self.rng.index(known);
+        let Some(turn) = self.joins.get(at).copied() else {
+            return;
+        };
+        let slot = u32::try_from(self.rng.below(4)).unwrap_or(0);
+        self.due.push(Event::SlotSeen { turn, slot });
+    }
+
+    /// One start the route would stamp: `total` 1..=4, a drawn clock read, the
+    /// chat path, the fuzz's model name, and a cap on new tokens or none.
+    fn start_of(&mut self) -> TurnStart {
+        let ticks = u32::try_from(self.rng.below(1_000)).unwrap_or(0);
+        let started_unix_s = 1_700_000_000.0 + f64::from(ticks) / 8.0;
+        let max_tokens = match self.rng.below(4) {
+            0 => None,
+            drawn => Some(u32::try_from(drawn * 37).unwrap_or(37)),
+        };
+        TurnStart {
+            started_unix_s,
+            path: "/v1/chat/completions",
+            model: Arc::from("fuzz"),
+            max_tokens,
+            total: u32::try_from(self.rng.between(1, 4)).unwrap_or(1),
+            figures: std::sync::Arc::default(),
+        }
+    }
+
+    /// A turn this run joined that is no longer running, for the ignore path:
+    /// the core keeps no live entry for one, whatever the report says.
+    fn spent_turn(&mut self) -> Option<TurnId> {
+        let spent: Vec<TurnId> = self
+            .joins
+            .iter()
+            .copied()
+            .filter(|turn| {
+                !matches!(
+                    self.driver.core().turns.get(turn).map(|entry| &entry.state),
+                    Some(TurnState::Running { .. })
+                )
+            })
+            .collect();
+        if spent.is_empty() {
+            return None;
+        }
+        spent.get(self.rng.index(spent.len())).copied()
     }
 
     /// The answers the effects carried, folded into the harness's books.
@@ -1361,6 +1470,7 @@ impl Run {
                 turn,
                 replica,
                 generation,
+                summary: None,
             };
             self.record(&ended);
             let effects = self.driver.step(ended);
@@ -1489,6 +1599,7 @@ impl Run {
                             turn,
                             replica,
                             generation,
+                            summary: None,
                         });
                         self.free_slot(turn);
                     }
@@ -2218,6 +2329,7 @@ impl Run {
                         turn,
                         replica,
                         generation,
+                        summary: None,
                     };
                     self.record(&release);
                     let effects = self.driver.step(release);
@@ -2410,6 +2522,8 @@ fn describe_event(event: &Event) -> String {
         Event::Spawned { replica, pids, .. } => format!("replica {replica:?} spawned as {pids:?}"),
         Event::OpDone { op, result } => format!("op {op:?} answered {result:?}"),
         Event::RequestEnded { turn, replica, .. } => format!("the engine released {turn:?} on {replica:?}"),
+        Event::TurnStarted { turn, start } => format!("the route started {turn:?} at {}", start.started_unix_s),
+        Event::SlotSeen { turn, slot } => format!("a /slots read saw {turn:?} on slot {slot}"),
         Event::ProcessExited { pid, .. } => format!("process {pid} exited"),
         Event::KillRequested { pid } => format!("a kill of {pid}"),
         Event::HolderExited { identity } => format!("holder pid {} exited", identity.pid),
@@ -2449,6 +2563,8 @@ fn event_kind(event: &Event) -> &'static str {
         Event::Spawned { .. } => "Spawned",
         Event::OpDone { .. } => "OpDone",
         Event::RequestEnded { .. } => "RequestEnded",
+        Event::TurnStarted { .. } => "TurnStarted",
+        Event::SlotSeen { .. } => "SlotSeen",
         Event::ProcessExited { .. } => "ProcessExited",
         Event::KillRequested { .. } => "KillRequested",
         Event::HolderExited { .. } => "HolderExited",
@@ -2683,6 +2799,22 @@ fn the_fuzz_draws_every_event_variant() {
             turn: TurnId(0),
             replica: ReplicaId(0),
             generation: Generation(1),
+            summary: None,
+        },
+        Event::TurnStarted {
+            turn: TurnId(0),
+            start: TurnStart {
+                started_unix_s: 0.0,
+                path: "/v1/chat/completions",
+                model: Arc::from("fuzz"),
+                max_tokens: None,
+                total: 1,
+                figures: std::sync::Arc::default(),
+            },
+        },
+        Event::SlotSeen {
+            turn: TurnId(0),
+            slot: 0,
         },
         Event::ProcessExited {
             pid: 0,

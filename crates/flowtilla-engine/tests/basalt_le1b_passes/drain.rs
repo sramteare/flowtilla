@@ -37,7 +37,7 @@ async fn read_to_end(stream: &mut GenStream) -> Ended {
     let mut deltas = 0;
     let mut text = String::new();
     loop {
-        match bounded!(stream.next()) {
+        match next_event(stream).await {
             Some(GenEvent::Delta(delta)) => {
                 deltas += 1;
                 text.push_str(&delta.content);
@@ -88,7 +88,7 @@ async fn drain_setup(name: &'static str) -> (Served, KillGuard, GenStream) {
 /// cancel then puts the core's stop flag up (`BSTOP` at the next poll); the leaving is the
 /// `GeneratorExit` that hands the slot to the release drain.
 async fn cancel_then_leave(stream: &mut GenStream) {
-    let first = bounded!(stream.next());
+    let first = next_event(stream).await;
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "the first pass's tokens stream"
@@ -118,7 +118,7 @@ async fn a_next_pass_does_not_wait_for_the_old_slots_bdone() {
         !engine.log_has("LATEBDONE"),
         "the request ended at the pass's END: the old slot's BDONE was still to come"
     );
-    assert_eq!(bounded!(stream.next()).map(drop), None, "ONE Done ends the reply");
+    assert_eq!(next_event(&mut stream).await.map(drop), None, "ONE Done ends the reply");
     // The draining core held the slot's claims until its BDONE; when it comes the slot frees
     // and the engine takes the next request.
     tokio::time::timeout(BOUND, async {
@@ -248,4 +248,15 @@ async fn a_first_pass_prompt_is_dropped_and_its_words_kept() {
     assert_eq!(ended.usage.completion_tokens, 2, "the first pass's cap of 2");
     assert_eq!(ended.usage.prompt_tokens, 3, "the request's own prompt");
     engine.unload().await;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut GenStream) -> Option<GenEvent> {
+    loop {
+        let event = bounded!(stream.next());
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

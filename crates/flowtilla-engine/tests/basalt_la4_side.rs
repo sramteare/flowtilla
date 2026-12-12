@@ -181,7 +181,7 @@ async fn slots_reports_the_slot_a_run_holds() {
     // A long enough stream to catch the board mid-run: 200 tokens at the stub's
     // 0.02 s gap run for seconds.
     let mut stream = engine.generate(200).await;
-    match bounded!(stream.next()) {
+    match next_event(&mut stream).await {
         Some(GenEvent::Delta(delta)) => assert!(!delta.content.is_empty(), "the run speaks"),
         event => panic!("expected a token, got {event:?}"),
     }
@@ -196,7 +196,7 @@ async fn slots_reports_the_slot_a_run_holds() {
     assert_eq!(busy, 1, "the running request holds one slot");
     let mut end = None;
     for _ in 0..400 {
-        match bounded!(stream.next()) {
+        match next_event(&mut stream).await {
             Some(GenEvent::Done { .. } | GenEvent::Error(_)) => {
                 end = Some(true);
                 break;
@@ -222,7 +222,7 @@ async fn slots_reports_the_slot_a_run_holds() {
 async fn answer_now_names_no_request_and_is_unsupported() {
     let engine = Engine::start("answer-now").await;
     let mut stream = engine.generate(200).await;
-    match bounded!(stream.next()) {
+    match next_event(&mut stream).await {
         Some(GenEvent::Delta(_)) => {}
         event => panic!("expected a token, got {event:?}"),
     }
@@ -236,4 +236,17 @@ async fn answer_now_names_no_request_and_is_unsupported() {
         "expected Unsupported(answer_now), got {answer:?}"
     );
     let _ = engine.dir;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

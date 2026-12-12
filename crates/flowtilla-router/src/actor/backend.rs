@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use flowtilla_engine::backend::{
-    Backend, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow,
-    SlotTable, SpawnReport,
+    Backend, EngineView, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome,
+    Ready, SlotRow, SlotTable, SpawnReport,
 };
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
@@ -89,6 +89,10 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// [`Backend::metrics`]: the engine's counters (P0a).
     fn metrics_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Metrics>>;
 
+    /// [`Backend::engine_view`]: what the engine shows of itself for `/metrics`
+    /// (TM10b-1, G1).
+    fn engine_view_op(self: Arc<Self>) -> BoxedFuture<EngineResult<EngineView>>;
+
     /// [`Backend::answer_now`]: the soft stop of one request (P0a).
     fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>>;
 
@@ -152,6 +156,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn metrics_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Metrics>> {
         Box::pin(async move { self.metrics().await })
+    }
+
+    fn engine_view_op(self: Arc<Self>) -> BoxedFuture<EngineResult<EngineView>> {
+        Box::pin(async move { self.engine_view().await })
     }
 
     fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>> {

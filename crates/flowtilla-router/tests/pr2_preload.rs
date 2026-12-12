@@ -260,6 +260,7 @@ fn a_request_on_the_preloaded_model_still_holds_the_unload_gate() {
         turn: request,
         replica: at,
         generation,
+        summary: None,
     });
     driver.assert_invariants();
     let effects = driver.step(Event::Unload(Unload {

@@ -122,6 +122,11 @@ lints = ["clippy::cast_precision_loss"]
 reason = "the MiB figure is far below the 53 bits an `f64`'s mantissa carries; the Python divides an unbounded int"
 
 [[allow]]
+path = "crates/flowtilla-server/src/facts.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Facts: vision, video, autoload and fit_max_tokens are four separate engine facts the Python reports or reads (info vision/video, autoload, --fit-max-tokens); they do not form states"
+
+[[allow]]
 path = "crates/flowtilla-server/src/routes/turn.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
 reason = "the crate's unit tests live in this file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and one reply table is long"
@@ -251,6 +256,11 @@ reason = "the Python's one table of refusals"
 path = "crates/flowtilla-config/tests/every_option.rs"
 lints = ["clippy::too_many_lines"]
 reason = "the Python's one table over every option"
+
+[[allow]]
+path = "crates/flowtilla-engine/tests/basalt_tm9.rs"
+lints = ["dead_code"]
+reason = "the shared basalt_la4/write_stub.rs module's writer is dead here: this file uses only start_failure"
 
 [[allow]]
 path = "crates/flowtilla-engine/tests/common/mod.rs"

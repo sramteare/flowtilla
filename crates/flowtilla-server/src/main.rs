@@ -47,6 +47,7 @@ use flowtilla_router::api::{
 use flowtilla_server::basalt_kit::{qwen4_shape_model, KitSettings};
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
+use flowtilla_server::telemetry;
 use sha2::{Digest, Sha256};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
@@ -65,6 +66,19 @@ const DRAIN_GRACE: Duration = Duration::from_secs(10);
 /// @ basalt 0db0a4faa`), a detached thread that ends the process with the
 /// decided code in case a runtime task still holds the process.
 const EXIT_BACKSTOP: Duration = Duration::from_secs(10);
+
+/// The engine-tree exit sweep's bound at `Done`: the sweep ends the orphans an
+/// engine's end left reparented to this server, pass after pass until a whole
+/// scan finds the tree clear. The bound is a safety cap - a wedged orphan is
+/// remembered for a later pass, not waited on forever - and stands well under
+/// the exit backstop.
+const EXIT_SWEEP_BOUND: Duration = Duration::from_secs(5);
+
+/// The engine-tree periodic sweep's beat: while the server serves, a gone
+/// engine's orphan - a worker that outlived its engine's end sweep and
+/// reparented to this server - is ended here, one slow tick at a time. The
+/// exit sweep at `Done` is the last word; this is the backstop between.
+const REAPER_TICK: Duration = Duration::from_secs(2);
 
 /// The two seconds a failed eager first load lets the server serve before
 /// the stop begins, so the requests already waiting on the load receive the
@@ -96,6 +110,12 @@ const EAGER_ROW_POLL: Duration = Duration::from_secs(1);
 /// the direct-children walk (rule 5).
 const FORCE_KILL_BOUND: Duration = Duration::from_secs(2);
 
+/// The telemetry hub's inbox bound (TM10b-1): how many messages the inbox takes
+/// before a send drops and is counted. No TM2 test or doc names a production
+/// bound - TM2's cap 1 and cap 4 are its own drop scenarios - so this is the
+/// room one server keeps between two hub ticks.
+const TELEMETRY_CAP: usize = 1024;
+
 /// The steps of `fn main`, in the Python's order (`serve/server.py
 /// @ basalt 0db0a4faa`): telemetry, the command line, the start-up refusals
 /// this build still holds, then everything below inside one multi-thread
@@ -115,6 +135,14 @@ fn main() -> ExitCode {
             return ExitCode::from(REFUSED);
         }
     };
+    // a2. the engine-tree orphan reaper's subreaper mark, before any engine
+    // is spawned (`flowtilla_engine::process::reaper`; spec, not port).
+    if let Err(err) = flowtilla_engine::process::reaper::adopt_orphans() {
+        tracing::warn!("cannot become the child subreaper ({err}): an orphaned engine-tree process would go to init");
+    }
+    // a3. the engine-tree periodic sweep, started with the mark and before
+    // any engine is spawned: it ends only ended engines' orphans.
+    spawn_reaper_tick();
     // b. the command line (`serve/config.py`'s parse; a refusal is its text).
     let words: Vec<String> = std::env::args().skip(1).collect();
     let cli = match parse_server_cli(&words) {
@@ -161,6 +189,20 @@ fn main() -> ExitCode {
         tracing::warn!("no exit backstop timer: a task that outlives the stop could hold the process");
     }
     ExitCode::from(code)
+}
+
+/// The engine-tree periodic sweep, on a thread of its own: a detached loop
+/// ends a gone engine's reparented orphans one slow tick at a time and runs
+/// until the process ends. It needs no runtime, and `Scope::Gone` matches only
+/// the markers of engines that have ended, so it may start before any engine
+/// exists. The exit sweep at `Done` is the last word, and a sweep never reaps a
+/// registered leader or a live engine's worker, so this backstop and the stop
+/// never conflict.
+fn spawn_reaper_tick() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(REAPER_TICK);
+        let _ = flowtilla_engine::process::reaper::sweep(&flowtilla_engine::process::reaper::Scope::Gone);
+    });
 }
 
 /// The runtime-side steps (task LC5 e-l): the machine, the config, the router
@@ -242,8 +284,7 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
         .map_or((None, None), |(model, name)| (Some(*model), Some(name.clone())));
     cfg.card_count = card_count;
     cfg.created = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
-    let host = first.host().to_owned();
-    let port = first.port();
+    let (host, port) = (first.host().to_owned(), first.port());
     // h. bind first: a taken port fails before anything starts
     // (`serve/server.py:660-663 @ basalt 0db0a4faa`).
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
@@ -253,6 +294,14 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
             return REFUSED;
         }
     };
+    // The cards the sampler watches: every configured model's `--gpu` cards, a
+    // plain model's being `gpus_in_play` of its `--gpu` (`serve/server.py:514 @
+    // basalt 0db0a4faa`, "the cards /metrics reads"), unioned first seen first
+    // (`serve/router.py:1382 @ basalt 0db0a4faa`). From the model SETTINGS, not
+    // the books: this build books a plain replica on its FIRST `--gpu` card only,
+    // so the books cannot give `--gpu 1,0`'s card 0. Read before `spawn` takes
+    // the books; nothing shows them until TM10b-2 wires `/metrics`.
+    let watched = startup::watched_cards(&settings);
     // i. the actor, and one machine reading pushed before the first request
     // (the second `Arc` of the same reader stands behind `hardware`).
     let handle = setup.spawn(backends, Some(Arc::clone(&hardware)), startup::production_hooks(ledger));
@@ -273,6 +322,20 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
             return REFUSED;
         }
     };
+    // m. the telemetry hub and the hardware sampler (TM10b-1): Python starts one
+    // sampler at server start (`serve/server.py:816 @ basalt 0db0a4faa` ->
+    // `serve/router.py:1377-1385`), every 1.0 s (`serve/util/telemetry.py:371 @
+    // basalt 0db0a4faa`). After every start-up refusal above, so no `return
+    // REFUSED` leaves a thread running, and every card reported is sampled.
+    // TM10b-2 wires `telemetry` into `app()`; this item only boots it.
+    let telemetry = telemetry::TelemetryBoot::start(
+        TELEMETRY_CAP,
+        Arc::clone(&hardware),
+        watched,
+        PathBuf::from("/"),
+        telemetry::SAMPLE_PERIOD,
+        telemetry::SAMPLE_DEADLINE,
+    );
     let api_key = cfg.api_key.clone();
     let app = routes::app(handle.clone(), cfg);
     tracing::info!("ready http://{host}:{port}/v1");
@@ -315,9 +378,17 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // with the final `Core`, of which the stop keeps no use here - only its
     // error speaks, and a stop the router refused is re-filed from a fresh
     // future (`stop_after_first`).
-    let stop = stop_factory(handle);
-    let force = kill_engine_children;
-    stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await
+    let (stop, force) = (stop_factory(handle), kill_engine_children);
+    let rc = stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await;
+    // The hub joins after the drain and the router stop, as Python's sampler
+    // stops with the server (`serve/server.py:816 @ basalt 0db0a4faa`): the
+    // sampler first, so no send races the hub's end. Its answer says whether the
+    // hub joined inside its bound, and a stop that ran the bound out is said:
+    // the server is stopping either way, so the rc stands.
+    if !telemetry.shutdown() {
+        tracing::warn!("the telemetry hub did not stop within its bound");
+    }
+    rc
 }
 
 /// The wait for the first stop event, in the order a tie is decided:
@@ -725,6 +796,10 @@ where
             state = next;
             if state.phase == Phase::Done {
                 final_reap(&force);
+                let _ = flowtilla_engine::process::reaper::sweep_until_clear(
+                    &flowtilla_engine::process::reaper::Scope::All,
+                    EXIT_SWEEP_BOUND,
+                );
                 return state.rc;
             }
         }

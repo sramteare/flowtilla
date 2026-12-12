@@ -57,6 +57,7 @@ pub(crate) fn fail_swap(core: &mut Core, target: ReplicaId, error: &Outcome) -> 
     swap.phase = SwapPhase::Failing {
         error: error.clone(),
         answered: false,
+        during: swap.phase.half(),
     };
     true
 }
@@ -846,6 +847,9 @@ pub(crate) fn cleanup_opened(
                 swap.phase = SwapPhase::Failing {
                     error: error.clone(),
                     answered,
+                    // From a running half, that half; from `Failing`, the half it
+                    // failed in, carried over: the shown word never moves.
+                    during: swap.phase.half(),
                 };
             }
         }

@@ -57,7 +57,11 @@ fn admitted() -> (BatchCore, SlotBoard) {
     ));
     assert_eq!(
         out,
-        vec![Output::Send(Command::PMatch { handle: 1 }), bgen(1, 8, false)],
+        vec![
+            Output::Counted { n: 5 },
+            Output::Send(Command::PMatch { handle: 1 }),
+            bgen(1, 8, false)
+        ],
         "P1667, P1672-P1674: the admission of slot 1 is open"
     );
     (core, board)
@@ -85,18 +89,18 @@ fn a_close_remembered_in_holding_ends_the_request_before_the_first_take() {
     );
     assert_eq!(
         out.len(),
-        2,
+        3,
         "P1377: the close lands at the take loop's yield entry, before any take: {out:?}"
     );
     assert_eq!(
-        out[0],
+        out[1],
         Output::Send(Command::PFree { handle: 1 }),
         "P1436: the finally frees the held prompt"
     );
     assert!(
-        matches!(out[1], Output::End(End::Done { .. })),
+        matches!(out[2], Output::End(End::Done { .. })),
         "the take loop's `return False` end is done, not an error: {:?}",
-        out[1]
+        out[2]
     );
     assert!(core.finished());
     assert!(board.ctl_free, "no take came: the lines are still free");
@@ -170,7 +174,10 @@ fn a_close_in_the_slot_wait_ends_at_once_and_no_slot_is_claimed() {
         2.0,
         Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5 }),
     );
-    assert_eq!(out, vec![Output::Send(Command::PMatch { handle: 1 })]);
+    assert_eq!(
+        out,
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })]
+    );
     // the `PMATCH` reply lands the part B wait: the one slot is busy, the loop's turn gives
     // the lines back (P1614-P1621) and suspends at the `slot_cv.wait` (P1622) sending nothing.
     let out = step(
@@ -232,7 +239,7 @@ fn a_close_during_the_match_ends_right_after_the_reply() {
     );
     assert_eq!(
         out,
-        vec![Output::Send(Command::PMatch { handle: 1 })],
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })],
         "P1921: the `PMATCH` of `_meet`"
     );
     let out = step(&mut core, &mut board, 2.5, Input::ConsumerLeft);
@@ -329,7 +336,7 @@ fn a_cancel_during_the_solo_drain_is_recorded_by_solo_kept() {
     );
     assert_eq!(
         out,
-        vec![Output::Send(Command::PMatch { handle: 1 })],
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })],
         "the take answers with `_meet`'s PMATCH (P1452-1460, P1921)"
     );
     let mut out = step(

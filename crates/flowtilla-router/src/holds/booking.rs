@@ -584,6 +584,7 @@ fn book(
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     core.queue.push_back(turn);
