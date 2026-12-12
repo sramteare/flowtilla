@@ -1,0 +1,883 @@
+//! S-r2: a `/v1/completions` request through the REAL `flowtilla` binary - its HTTP route, the
+//! Basalt backend, the stdin wire - to the conformance fake engine, and back.
+//!
+//! The binary is booted the way `tests/tool_gate.rs` boots it (`Boot::start`: a free loopback
+//! port, `XDG_CACHE_HOME` and `RUST_LOG` set, both streams into the scratch dir, the test process
+//! a child subreaper so its `Drop` ends exactly this test's tree). The one thing the boot tests
+//! never did is a BASALT model: `--config` carries one entry with no `"backend"` (which is
+//! `BackendKind::Basalt`, `crates/flowtilla-config/src/profile.rs` 66-72), and the binary needs
+//! `--engine-bin BIN` on its command line, because the config file refuses `server.engine-bin`
+//! (`crates/flowtilla-server/src/main.rs` 1039-1043). BIN is a scratch-dir shell script that runs
+//! `crates/flowtilla-engine/tests/basalt_la4/tee_engine.py --record <scratch>/stdin.bin`, the
+//! RAW-BYTE tee, around `conformance/fake-engine/fake_batch.py`; the line-based
+//! `tests/data/basalt/tee_engine.py` deadlocks here, a text prompt's PROMPT body carries no
+//! trailing newline (`serve/engine/process.py` 1877-1878) and that tee relays stdin line by line.
+//!
+//! The script appends `--max-running 2 --ready <CTX>` behind the binary's own words, so the fake
+//! advertises `text_prompt=1 batch_slots=2` (`fake_batch.py:77-80`: `fit` defaults to the slot
+//! count, and `text_prompt=1` needs `fit >= 2`) and answers `READY <CTX>`. It also writes the
+//! argv it was handed to `<scratch>/engine.argv`, which is how the run reports which config word
+//! reaches the engine: `--max-running` cannot come from the file at all (`MODEL_OPTIONS`,
+//! `crates/flowtilla-config/src/schema.rs` 25-51, puts it in a model's ROUTER flags, and
+//! `LaunchSpec::flags` never reach a Basalt engine's argv - `crates/flowtilla-engine/src/basalt/
+//! argv.rs` 202-231 builds `[engine_bin, "--serve"] + engine_words`), while `"ready"` is neither a
+//! server nor a model option and so becomes the engine word `--ready`.
+//!
+//! The fake counts a text prompt as its UTF-8 byte length (`fake_batch.py` 36-47) and answers
+//! `READY <ctx>`; CTX below is that context and `n` a prompt's byte length, and EVERY expected
+//! number in this file is computed from those two, never copied from a run.
+//!
+//! The rules of the run are the boot tests': no `/tmp` and no `/dev/null` (every file lives under
+//! `logs/tmp/basalt_s_binary`), free ports from binding `127.0.0.1:0`, every wait bounded, a
+//! signal only ever to this test's own process tree, and no HTTP client crate (`reqwest` is
+//! banned here): the requests are hand-written HTTP/1.1 on a `TcpStream`, as `tool_gate.rs` does.
+
+#![allow(
+    clippy::doc_markdown,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
+#[path = "support/proc_guard.rs"]
+mod proc_guard;
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use flowtilla_engine::basalt::session::text_prompt::{overflow_error_text, room_error_text};
+use flowtilla_engine::shaping::CTX_SLACK;
+use proc_guard::{become_subreaper, descendants, end_tree, own_pid, REAP_WAIT};
+use serde_json::{json, Value};
+
+/// The whole test's budget, from the boot to the end of its teardown: one deadline under
+/// nextest's 120 s termination (`.config/nextest.toml`: 4 periods of 30 s), so the `Boot`'s drop
+/// always runs.
+const TEST_BUDGET: Duration = Duration::from_secs(100);
+/// The bound of the start-up wait: the eager load launches the fake and waits for its `READY`.
+const BOOT_WAIT: Duration = Duration::from_secs(45);
+/// The bound of the server's exit after our own SIGTERM, part of the teardown's reserve.
+const STOP_WAIT: Duration = Duration::from_secs(20);
+/// The grace the stopped binary's engine tree may take to leave this test's tree.
+const TREE_GRACE: Duration = Duration::from_secs(10);
+/// The bound of one raw socket read.
+const READ_WAIT: Duration = Duration::from_secs(30);
+/// The context the fake advertises (`--ready`): every expected cap is computed from it.
+const CTX: i64 = 4096;
+/// The model's alias, the id `/v1/models` lists and a request names.
+const ALIAS: &str = "fake";
+/// The fake's slots: the script's `--max-running`, so it advertises `text_prompt=1`.
+const SLOTS: i64 = 2;
+/// The wait of one `/slots` look while a request stands: 2000 looks of 5 ms, inside the run's
+/// prefill (test (e)).
+const SLOTS_LOOKS: usize = 2000;
+
+/// Request (a)'s prompt: 3000 ASCII bytes, so the fake's prompt read (`fake_batch.py` 198-201,
+/// one 32-token chunk per `STEP / 2` = 10 ms) keeps the run alive about a second - long enough
+/// for `/slots` to be read while it stands (test (e)). `n` is its UTF-8 byte length.
+fn prompt_a() -> String {
+    "flowtilla ".repeat(300)
+}
+
+/// (d)'s prompt: one byte past what the context leaves, so `ctx - CTX_SLACK - n` is below 1 and
+/// the settle refuses with `room_error` instead of clipping.
+fn prompt_d() -> String {
+    let no_room = usize::try_from(CTX - CTX_SLACK + 1).unwrap_or(0);
+    "x".repeat(no_room.max(1))
+}
+
+/// A scratch dir of one test under `logs/tmp/` (no `/tmp`, no `/dev/null`; `logs/` is
+/// git-ignored).
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../logs/tmp/basalt_s_binary")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("the scratch dir creates under logs/tmp");
+    dir
+}
+
+/// A free loopback port, as `tool_gate.rs` 142-145 takes it.
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free loopback port");
+    listener.local_addr().expect("the bound address").port()
+}
+
+/// The raw-byte tee of `crates/flowtilla-engine/tests/basalt_la4/tee_engine.py`, which records
+/// every stdin byte it relays and starts `conformance/fake-engine/fake_batch.py` on the rest.
+fn tee() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../flowtilla-engine/tests/basalt_la4/tee_engine.py")
+}
+
+/// The tiny qwen4 tokenizer dir the kit tests use (`crates/flowtilla-server/tests/data/lc5b_tok`):
+/// a Basalt model needs `--tokenizer DIR` on the command line of its engine
+/// (`crates/flowtilla-server/src/main.rs` 1048-1054).
+fn tokenizer() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok")
+}
+
+/// The engine binary of one test: a scratch-dir script that logs the argv the binary handed it,
+/// then runs the tee around the fake with the two words the file cannot carry.
+fn engine_bin(dir: &Path) -> String {
+    let rec = dir.join("stdin.bin");
+    let argv_log = dir.join("engine.argv");
+    let bin = dir.join("run_engine.sh");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{argv}\"\nexec python3 \"{tee}\" --record \"{rec}\" \
+         \"$@\" --max-running {slots} --ready {ctx}\n",
+        argv = argv_log.display(),
+        tee = tee().display(),
+        rec = rec.display(),
+        slots = SLOTS,
+        ctx = CTX,
+    );
+    fs::write(&bin, script).expect("the wrapper script writes into the scratch dir");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("the wrapper script is executable");
+    bin.display().to_string()
+}
+
+/// The v2 `--config` of one test: one Basalt model (an entry with no `"backend"` is Basalt), its
+/// model file an empty file of the scratch dir, and `"ready"` the context - neither a server nor
+/// a model option, so it becomes the engine word `--ready`. The tokenizer is a SERVER option
+/// (`schema.rs` 84-148): a model entry that names one is refused, and the server's own words are
+/// merged into every model's (`cli.rs` `model_settings`), where the binary reads `--tokenizer`
+/// off them (`main.rs` 1048-1054).
+fn write_config(dir: &Path) -> PathBuf {
+    let model = dir.join("model.basalt");
+    fs::write(&model, b"").expect("the empty model file writes");
+    let config = json!({
+        "version": 2,
+        "server": {"tokenizer": tokenizer().display().to_string()},
+        "engine": {},
+        "models": [{
+            "model": model.display().to_string(),
+            "alias": ALIAS,
+            "ready": CTX,
+        }],
+    });
+    let path = dir.join("config.json");
+    let text = serde_json::to_string_pretty(&config).expect("the config is valid JSON");
+    fs::write(&path, text).expect("the config file writes");
+    path
+}
+
+/// The last bytes of one of the binary's log files, for every assertion message: a refused
+/// start-up is visible in the test failure itself (`tool_gate.rs` 181-185).
+fn tail(path: &Path) -> String {
+    let raw = fs::read(path).unwrap_or_default();
+    let from = raw.len().saturating_sub(2000);
+    String::from_utf8_lossy(&raw[from..]).into_owned()
+}
+
+/// The started binary: the child we own, its port and its two log files. Its `Drop` is the last
+/// guard, as `tool_gate.rs` 259-330's is: it kills and reaps this test's whole process tree.
+struct Boot {
+    child: Child,
+    port: u16,
+    out_log: PathBuf,
+    err_log: PathBuf,
+}
+
+impl Boot {
+    /// Spawn the built `flowtilla` on a free loopback port over this test's config and engine
+    /// script, with `XDG_CACHE_HOME` and `RUST_LOG` set and both streams redirected into files in
+    /// the scratch dir.
+    fn start(dir: &Path) -> Self {
+        // Before the spawn: every process the server starts, and every orphan of one, stays in
+        // this test's own tree for `Drop`'s `end_tree`.
+        become_subreaper();
+        let config = write_config(dir);
+        let bin = engine_bin(dir);
+        let port = free_port();
+        let cache = dir.join("cache");
+        fs::create_dir_all(&cache).expect("the cache dir creates");
+        let out_log = dir.join("flowtilla.out.log");
+        let err_log = dir.join("flowtilla.err.log");
+        let out = fs::File::create(&out_log).expect("the stdout log opens");
+        let err = fs::File::create(&err_log).expect("the stderr log opens");
+        let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--engine-bin")
+            .arg(&bin)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .current_dir(dir)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("RUST_LOG", "info")
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err))
+            .spawn()
+            .expect("the flowtilla binary spawns");
+        Self {
+            child,
+            port,
+            out_log,
+            err_log,
+        }
+    }
+
+    /// The tails of both logs, for an assertion message.
+    fn tails(&self) -> String {
+        format!(
+            "stdout tail:\n{}\nstderr tail:\n{}",
+            tail(&self.out_log),
+            tail(&self.err_log)
+        )
+    }
+}
+
+impl Drop for Boot {
+    fn drop(&mut self) {
+        // The whole tree of THIS test process: nextest runs each test in its own process, and
+        // `Boot::start` made it a child subreaper, so the server, the tee, the fake and every
+        // orphan of theirs are in it (`tool_gate.rs` 322-336).
+        end_tree(REAP_WAIT);
+        let _ = self.child.try_wait();
+    }
+}
+
+/// The answer of a socket that never answered: status 0, no content type, no body.
+fn no_answer() -> Reply {
+    Reply {
+        status: 0,
+        content_type: String::new(),
+        chunked: false,
+        body: Vec::new(),
+    }
+}
+
+/// One answer of the binary: its status line's code, its `Content-Type`, whether it arrived
+/// chunked, and its body bytes (de-chunked when it did).
+struct Reply {
+    status: u16,
+    content_type: String,
+    chunked: bool,
+    body: Vec<u8>,
+}
+
+/// The body of a `Transfer-Encoding: chunked` answer taken apart: every chunk's hex length line,
+/// its bytes and the final `0` chunk out, so the frames read whole. A streamed answer arrives
+/// this way (it carries no `Content-Length`) and a chunk boundary can fall anywhere in a frame.
+fn unchunk(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        let stop = body[i..]
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .map_or(body.len(), |n| i + n);
+        let head = String::from_utf8_lossy(&body[i..stop]).into_owned();
+        let size = usize::from_str_radix(head.split(';').next().unwrap_or("").trim(), 16).unwrap_or(0);
+        if size == 0 {
+            break;
+        }
+        i = (stop + 2).min(body.len());
+        let end = (i + size).min(body.len());
+        out.extend_from_slice(&body[i..end]);
+        i = end;
+        if body[i..].starts_with(b"\r\n") {
+            i += 2;
+        } else if body.get(i) == Some(&b'\n') {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The bytes after an answer's header block.
+fn payload_of(answer: &[u8]) -> Vec<u8> {
+    match answer.windows(4).position(|window| window == b"\r\n\r\n") {
+        Some(n) => answer[n + 4..].to_vec(),
+        None => Vec::new(),
+    }
+}
+
+/// One hand-written HTTP/1.1 request with `Connection: close`, as `tool_gate.rs` 344-352 writes
+/// its GETs; `body` empty is a GET, non-empty a POST of that JSON.
+fn wire(method: &str, path: &str, body: &[u8]) -> Vec<u8> {
+    let length = if body.is_empty() {
+        String::new()
+    } else {
+        format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len())
+    };
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: s-r2-basalt-binary\r\nAccept: */*\r\n\
+         {length}Connection: close\r\n\r\n"
+    );
+    let mut req = head.into_bytes();
+    req.extend_from_slice(body);
+    req
+}
+
+/// Send one request on a fresh socket and read the answer until EOF, the per-read [`READ_WAIT`]
+/// or the caller's absolute `deadline`, whichever comes first (as `tool_gate.rs` 354-378). A
+/// refused connect, or a deadline already passed, is an empty answer, not a panic: the health
+/// poll starts before the binary has bound its port.
+fn exchange(port: u16, req: &[u8], deadline: Instant) -> Reply {
+    // The bound one socket call may take at `now`: the shorter of [`READ_WAIT`] and what is left
+    // before `deadline`, or `None` - expired - when that is under a millisecond (as
+    // `tool_gate.rs` 380-390's `bound_left`: std rounds a sub-microsecond timeout down to a zero
+    // timeval, which on Linux means NO timeout).
+    let left = || {
+        let bound = deadline.saturating_duration_since(Instant::now()).min(READ_WAIT);
+        (bound >= Duration::from_millis(1)).then_some(bound)
+    };
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Some(bound) = left() else {
+        return no_answer();
+    };
+    let Ok(mut socket) = TcpStream::connect_timeout(&addr, bound) else {
+        return no_answer();
+    };
+    let Some(bound) = left() else {
+        return no_answer();
+    };
+    let _ = socket.set_write_timeout(Some(bound));
+    if socket.write_all(req).is_err() {
+        return no_answer();
+    }
+    let mut data: Vec<u8> = Vec::new();
+    let mut buf = [0_u8; 8192];
+    while let Some(bound) = left() {
+        let _ = socket.set_read_timeout(Some(bound));
+        match socket.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
+            Err(e) => panic!("the answer reads: {e}"),
+        }
+    }
+    let text = String::from_utf8_lossy(&data).into_owned();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    let header = |want: &str| {
+        text.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case(want).then(|| value.trim().to_string())
+        })
+    };
+    let chunked = header("transfer-encoding").is_some_and(|value| value.contains("chunked"));
+    let body = payload_of(&data);
+    Reply {
+        status,
+        content_type: header("content-type").unwrap_or_default(),
+        chunked,
+        body: if chunked { unchunk(&body) } else { body },
+    }
+}
+
+/// `GET /health` until it answers 200: the binary leaves the start-up 503 only once its eager
+/// load has shown the model, and a Basalt model's load is the engine's `READY` handshake
+/// (`main.rs` 294-305). A binary that died is said so with its log tails.
+fn wait_health(boot: &mut Boot, within: Duration) {
+    let deadline = Instant::now() + within;
+    loop {
+        let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
+        assert!(
+            exited.is_none(),
+            "flowtilla exited with {exited:?} before /health was 200: {}",
+            boot.tails()
+        );
+        let reply = exchange(boot.port, &wire("GET", "/health", &[]), deadline);
+        if reply.status == 200 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "GET /health never answered 200 within {} s (last: {}): {}",
+            within.as_secs(),
+            reply.status,
+            boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The engine's stdin recording of one test: every byte the tee relayed to the fake.
+fn recording(dir: &Path) -> Vec<u8> {
+    fs::read(dir.join("stdin.bin")).expect("the tee recorded the engine's stdin")
+}
+
+/// Every `PROMPT <n>` head of the recording with the `n` body bytes that follow it, in order.
+fn prompt_bodies(bytes: &[u8]) -> Vec<(usize, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(at) = bytes[i..].windows(b"PROMPT ".len()).position(|w| w == b"PROMPT ") {
+        let at = i + at;
+        let mut j = at + b"PROMPT ".len();
+        let mut digits = String::new();
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            digits.push(char::from(bytes[j]));
+            j += 1;
+        }
+        if digits.is_empty() || j >= bytes.len() || bytes[j] != b'\n' {
+            i = at + 1;
+            continue;
+        }
+        let Ok(n) = digits.parse::<usize>() else {
+            i = at + 1;
+            continue;
+        };
+        let end = (j + 1 + n).min(bytes.len());
+        out.push((n, bytes[j + 1..end].to_vec()));
+        i = end;
+    }
+    out
+}
+
+/// The recording with every `PROMPT <n>` head and its `n` body bytes taken out, split into lines:
+/// what is left holds the engine's command lines. A PROMPT body carries no trailing newline (the
+/// wire's byte trap, `serve/engine/process.py` 1877-1878), so the body merges with the next
+/// command written after it - the recording of a held prompt reads
+/// `STATS\nPROMPT 2\nabPMATCH 1\nGEN 54 #1\n` - and the heads cannot be read off line starts.
+fn commands(bytes: &[u8]) -> Vec<String> {
+    let mut kept = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"PROMPT ") {
+            let mut j = i + b"PROMPT ".len();
+            let mut digits = String::new();
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                digits.push(char::from(bytes[j]));
+                j += 1;
+            }
+            if !digits.is_empty() && j < bytes.len() && bytes[j] == b'\n' {
+                let n: usize = digits.parse().unwrap_or(usize::MAX);
+                i = (j + 1 + n).min(bytes.len());
+                continue;
+            }
+        }
+        kept.push(bytes[i]);
+        i += 1;
+    }
+    let mut lines: Vec<String> = String::from_utf8_lossy(&kept).split('\n').map(str::to_string).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// The run lines of a recording (the `GEN`/`GENI`/`BGEN`/`BGENI`/`SGEN`/`SGENI` heads), in order:
+/// the heads `fake_batch.py` 160 answers, a held prompt's run being `GEN <cap> #<handle>` on a
+/// one-request engine and `BGEN <slot> <cap> ...` beside others.
+fn runs(bytes: &[u8]) -> Vec<String> {
+    commands(bytes)
+        .into_iter()
+        .filter(|line| {
+            matches!(
+                line.split_whitespace().next().unwrap_or(""),
+                "GEN" | "GENI" | "BGEN" | "BGENI" | "SGEN" | "SGENI"
+            )
+        })
+        .collect()
+}
+
+/// The cap of one run line: the word after the head, or after the slot for the slot heads
+/// (`GEN <cap>...`, `SGEN <slot> <cap>...`, `BGEN <slot> <cap>...`; wire.rs 747-819).
+fn cap_of(line: &str) -> i64 {
+    let mut words = line.split_whitespace();
+    let head = words.next().unwrap_or("");
+    if matches!(head, "SGEN" | "SGENI" | "BGEN" | "BGENI") {
+        words.next();
+    }
+    words
+        .next()
+        .and_then(|word| word.parse().ok())
+        .unwrap_or_else(|| panic!("the run line carries a cap: {line:?}"))
+}
+
+/// `GET /slots`'s rows, or an empty list.
+fn slot_rows(boot: &Boot, deadline: Instant) -> Vec<Value> {
+    let reply = exchange(boot.port, &wire("GET", "/slots", &[]), deadline);
+    serde_json::from_slice::<Value>(&reply.body)
+        .ok()
+        .and_then(|body| body.as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// One booted binary and its scratch dir, the fixture every test below starts from.
+struct Rig {
+    dir: PathBuf,
+    boot: Boot,
+    deadline: Instant,
+}
+
+impl Rig {
+    fn new(name: &str) -> Self {
+        let dir = scratch(name);
+        let mut boot = Boot::start(&dir);
+        wait_health(&mut boot, BOOT_WAIT);
+        Self {
+            dir,
+            boot,
+            deadline: Instant::now() + TEST_BUDGET,
+        }
+    }
+
+    /// `POST /v1/completions` with this JSON body.
+    fn completions(&self, body: &Value) -> Reply {
+        let req = wire(
+            "POST",
+            "/v1/completions",
+            serde_json::to_vec(body).expect("the body is JSON").as_slice(),
+        );
+        exchange(self.boot.port, &req, self.deadline)
+    }
+
+    /// The engine's stdin recording.
+    fn recording(&self) -> Vec<u8> {
+        recording(&self.dir)
+    }
+
+    /// The end of one test: our own SIGTERM to the binary, the wait for its exit, and then no
+    /// live process left in this test's own tree - no orphan tee, no orphan fake. The test
+    /// process is a child subreaper ([`Boot::start`]), so an engine the server failed to end is
+    /// still ours to see here, whatever its parent was (`tool_gate.rs` 238-256, 486-518).
+    fn ended(&mut self) {
+        let pid = self.boot.child.id();
+        if self
+            .boot
+            .child
+            .try_wait()
+            .expect("try_wait the flowtilla child")
+            .is_none()
+        {
+            let deadline = Instant::now() + STOP_WAIT;
+            let mut kill = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .spawn()
+                .expect("kill TERM on our own child");
+            while kill.try_wait().expect("try_wait the kill").is_none() {
+                assert!(
+                    Instant::now() < deadline,
+                    "kill -TERM did not return within {} s",
+                    STOP_WAIT.as_secs()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            loop {
+                if self
+                    .boot
+                    .child
+                    .try_wait()
+                    .expect("try_wait the flowtilla child")
+                    .is_some()
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "flowtilla did not exit within {} s of our SIGTERM: {}",
+                    STOP_WAIT.as_secs(),
+                    self.boot.tails()
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let deadline = Instant::now() + TREE_GRACE;
+        let left = loop {
+            let left = live_tree();
+            if left.is_empty() || Instant::now() >= deadline {
+                break left;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        assert!(
+            left.is_empty(),
+            "processes {left:?} of this test's own tree are still alive {} s after the binary stopped",
+            TREE_GRACE.as_secs()
+        );
+    }
+}
+
+/// The live processes of this test's own tree: every descendant of the test process but a
+/// zombie, which has ended and only waits to be reaped (`/proc/<pid>/stat` state `Z`, or `X`
+/// while it goes away; `tool_gate.rs` 207-232).
+fn live_tree() -> Vec<u32> {
+    descendants(own_pid())
+        .into_iter()
+        .filter(|pid| match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rfind(')')
+                .and_then(|end| stat[end + 1..].split_whitespace().next())
+                .is_some_and(|state| state != "Z" && state != "X"),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    || err.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+            {
+                false
+            }
+            Err(err) => panic!("/proc/{pid}/stat cannot be read: {err}"),
+        })
+        .collect()
+}
+
+/// (a) A prompt with no `max_tokens`: the request travels the route, the Basalt backend and the
+/// stdin wire to the fake, and comes back 200 with a completion. The recording holds
+/// `PROMPT <len(P)>` followed by exactly P, and the first generate line carries the cap the
+/// settle left, `ctx - CTX_SLACK - n` (serve/handler.py 1414-1422, serve/prompt.py 100-111).
+#[test]
+fn a_prompt_with_no_max_tokens_reaches_the_engine_with_the_clamped_cap() {
+    let mut rig = Rig::new("unset_cap");
+    let prompt = prompt_a();
+    let n = i64::try_from(prompt.len()).expect("the prompt's byte length fits");
+    let reply = rig.completions(&json!({"model": ALIAS, "prompt": prompt.clone()}));
+    assert_eq!(
+        reply.status,
+        200,
+        "the completion answers 200: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let body: Value = serde_json::from_slice(&reply.body).expect("the completion is JSON");
+    let text = body["choices"][0]["text"].as_str().unwrap_or_default().to_string();
+    assert!(!text.is_empty(), "a completion comes back: {body}");
+    let bytes = rig.recording();
+    let held = prompt_bodies(&bytes);
+    assert_eq!(held.len(), 1, "ONE held prompt went to the engine: {held:?}");
+    assert_eq!(held[0].0, prompt.len(), "the PROMPT head names the body's byte length");
+    assert_eq!(
+        held[0].1,
+        prompt.as_bytes(),
+        "the body is exactly the prompt, nothing added"
+    );
+    let lines = runs(&bytes);
+    assert_eq!(lines.len(), 1, "ONE run over the held prompt: {lines:?}");
+    assert_eq!(
+        cap_of(&lines[0]),
+        CTX - CTX_SLACK - n,
+        "the run's cap is ctx - 8 - n, the settle's clamp of the unset cap"
+    );
+    rig.ended();
+}
+
+/// (b) The same with a `max_tokens` above the room: Python's overflow refusal, as a 400 JSON
+/// before any completion (serve/prompt.py 22-29 through serve/handler.py 863-867). The recording
+/// holds the PROMPT for it and NO generate line.
+#[test]
+fn an_over_long_max_tokens_is_refused_with_pythons_overflow_body() {
+    let mut rig = Rig::new("overflow");
+    let prompt = prompt_a();
+    let n = i64::try_from(prompt.len()).expect("the prompt's byte length fits");
+    let over = CTX - CTX_SLACK - n + 1;
+    let reply = rig.completions(&json!({"model": ALIAS, "prompt": prompt.clone(), "max_tokens": over}));
+    assert_eq!(
+        reply.status,
+        400,
+        "the refusal is the request's fault: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(
+        reply.content_type.starts_with("application/json"),
+        "the refusal is JSON, got {:?}",
+        reply.content_type
+    );
+    let body: Value = serde_json::from_slice(&reply.body).expect("the refusal is JSON");
+    let expected = json!({"error": {"type": "invalid_request_error", "message": overflow_error_text(n, over, CTX)}});
+    assert_eq!(body, expected, "the body is Python's, key for key");
+    let bytes = rig.recording();
+    let held = prompt_bodies(&bytes);
+    assert_eq!(
+        held.len(),
+        1,
+        "the PROMPT went out before the count refused it: {held:?}"
+    );
+    assert_eq!(held[0].1, prompt.as_bytes(), "the body is exactly the prompt");
+    assert!(
+        runs(&bytes).is_empty(),
+        "NO generate line for a refused prompt: {:?}",
+        commands(&bytes)
+    );
+    rig.ended();
+}
+
+/// (c) The same with `"stream": true`, and HERE THE BINARY MATCHES PYTHON: the refusal goes out
+/// INSIDE the stream, not as a 400 JSON.
+///
+/// Python opens the SSE stream before the count does. `_completions`
+/// (`basalt @ 0db0a4faa, serve/handler.py` 1460-1461 area) calls `self._sse()` first and reads the
+/// run after it, and calls no `primed`; the count's refusal is then a `ValueError` that reaches the
+/// 400 handler (`serve/handler.py` 863-867), but `_json` in that same class sees the stream is
+/// already open (`if self.sse_open: return self._stream_error(obj)`) and hands the object to
+/// `_stream_error`, which - for a path that is neither `/v1/messages` nor `/v1/responses` - writes
+/// one `data: {"error": ...}` frame and then `data: [DONE]`. The answer is therefore a **200** with
+/// `Content-Type: text/event-stream`: a single frame carrying
+/// `{"error": {"type": "invalid_request_error", "message": ...}}`, then `data: [DONE]`.
+/// (`routes/util.rs` 421-423's override of the format's `primed` to `false` is that same fact.)
+///
+/// The refusal's own words and type are Python's too: the frame carries exactly
+/// `overflow_error_text(n, M, ctx)`, the same body (b) answers, and the recording holds the
+/// PROMPT for it with NO generate line, as in (b).
+#[test]
+fn a_streamed_over_long_max_tokens_answers_the_refusal_inside_the_stream() {
+    let mut rig = Rig::new("overflow_stream");
+    let prompt = prompt_a();
+    let n = i64::try_from(prompt.len()).expect("the prompt's byte length fits");
+    let over = CTX - CTX_SLACK - n + 1;
+    let reply = rig.completions(&json!({
+        "model": ALIAS, "prompt": prompt, "max_tokens": over, "stream": true,
+    }));
+    assert_eq!(
+        reply.status,
+        200,
+        "Python opens the SSE stream before the count, so the refusal rides the stream: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(
+        reply.content_type.starts_with("text/event-stream"),
+        "the refusal rides the stream, got {:?}",
+        reply.content_type
+    );
+    assert!(reply.chunked, "a streamed answer arrives chunked");
+    let frames = sse_frames(&reply.body);
+    assert_eq!(frames.len(), 1, "ONE error frame and the terminator: {:?}", reply.body);
+    assert_eq!(
+        frames[0],
+        json!({"error": {"type": "invalid_request_error", "message": overflow_error_text(n, over, CTX)}}),
+        "the frame carries Python's refusal, key for key"
+    );
+    assert!(
+        String::from_utf8_lossy(&reply.body).contains("data: [DONE]"),
+        "the stream ends on Python's terminator: {:?}",
+        reply.body
+    );
+    let bytes = rig.recording();
+    let held = prompt_bodies(&bytes);
+    assert_eq!(
+        held.len(),
+        1,
+        "the PROMPT went out before the count refused it: {held:?}"
+    );
+    assert!(
+        runs(&bytes).is_empty(),
+        "NO generate line for a refused prompt: {:?}",
+        commands(&bytes)
+    );
+    rig.ended();
+}
+
+/// (d) A prompt so long that the context leaves no room at all, with no `max_tokens`: Python's
+/// `room_error` refusal, as a 400 (serve/prompt.py 100-111, the clip's `room < 1` arm).
+#[test]
+fn a_prompt_with_no_room_is_refused_with_pythons_room_body() {
+    let mut rig = Rig::new("no_room");
+    let prompt = prompt_d();
+    let n = i64::try_from(prompt.len()).expect("the prompt's byte length fits");
+    assert!(
+        CTX - CTX_SLACK - n < 1,
+        "the prompt leaves no room: ctx - 8 - n = {}",
+        CTX - CTX_SLACK - n
+    );
+    let reply = rig.completions(&json!({"model": ALIAS, "prompt": prompt}));
+    assert_eq!(
+        reply.status,
+        400,
+        "the refusal is the request's fault: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let body: Value = serde_json::from_slice(&reply.body).expect("the refusal is JSON");
+    assert_eq!(
+        body,
+        json!({"error": {"type": "invalid_request_error", "message": room_error_text(n, CTX)}}),
+        "the body is Python's room_error, key for key"
+    );
+    rig.ended();
+}
+
+/// The JSON of the `data: {..}` frames of an SSE body, in order; the terminator is not a frame.
+fn sse_frames(body: &[u8]) -> Vec<Value> {
+    String::from_utf8_lossy(body)
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|data| *data != "[DONE]")
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .collect()
+}
+
+/// (e) `/slots` while request (a) stands, and HERE THE BINARY AND PYTHON DIFFER too - the second
+/// finding of this round. Python's `slot_table` (`basalt @ 0db0a4faa, serve/service.py` 1095-1180,
+/// `st["max_tokens"]` 1855) shows the request's settled cap, `ctx - CTX_SLACK - n`: the figure
+/// `PromptText.settle` leaves once the engine counted the prompt (`serve/service.py` 1946-1965).
+///
+/// This binary answers `null` there, and the reason is not a race: the binary never wires
+/// `engine_facts`. `book_models` (`crates/flowtilla-server/src/main.rs` 949-999) fills `cfg.models`
+/// and nothing else, so the config stands at `ServerConfig::default()`'s `no_facts`
+/// (`routes/mod.rs` 121-149), and every route that asks for the facts gets `None`:
+/// - `routes/turn.rs` 945-963 reads no facts, so a request that set no cap starts with
+///   `max_tokens: None` (the route cannot know the context to resolve `n_ctx - CTX_SLACK` from);
+/// - the `Counted` arm's clip (`routes/turn.rs` 1440-1455) is behind `if let Some(n_ctx) =
+///   guard.n_ctx`, which is `None` too, so nothing is ever settled into `figures.max_tokens`;
+/// - `routes/status.rs` 1130-1140 then answers the start's `None`, as `null`, and the row's own
+///   `n_ctx` falls back to the engine's board row (`status.rs` 314), which is 0 for a Basalt one.
+///
+/// The CAP ON THE WIRE is still right - test (a) reads `ctx - 8 - n` off the engine's stdin -
+/// because the engine resolves it off its own `READY` context (`session_run_steps.rs` 518-545),
+/// not off the router's facts. What is missing is only the figure `/slots` reports. The test
+/// pins what the binary does, so the gap stays visible; the row's `prompt_tokens` IS the engine's
+/// count, which is how the read knows the count arrived and the request still stands.
+///
+/// Lane B/C's engine-facts hook H2 wires `engine_facts` into `book_models`; when H2 lands this
+/// test must flip to assert `row["max_tokens"] == settled` and be renamed to say the slot shows
+/// the settled cap. Until then it pins the gap.
+#[test]
+fn slots_show_the_counts_but_no_cap_the_binary_never_wires() {
+    let mut rig = Rig::new("slots_cap");
+    let prompt = prompt_a();
+    let n = prompt.len();
+    let settled = CTX - CTX_SLACK - i64::try_from(n).expect("the prompt's byte length fits");
+    let body = json!({"model": ALIAS, "prompt": prompt});
+    let (tx, rx) = std::sync::mpsc::channel();
+    let port = rig.boot.port;
+    let deadline = rig.deadline;
+    let payload = serde_json::to_vec(&body).expect("the body is JSON");
+    std::thread::spawn(move || {
+        let reply = exchange(port, &wire("POST", "/v1/completions", &payload), deadline);
+        let _ = tx.send(reply.status);
+    });
+    let mut seen: Option<Value> = None;
+    for _ in 0..SLOTS_LOOKS {
+        if let Ok(status) = rx.try_recv() {
+            assert_eq!(status, 200, "the request the /slots read watched answered 200");
+            break;
+        }
+        for row in slot_rows(&rig.boot, deadline) {
+            if row["prompt_tokens"].as_u64() == Some(u64::try_from(n).unwrap_or(u64::MAX)) {
+                seen = Some(row);
+                break;
+            }
+        }
+        if seen.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let row = seen.unwrap_or_else(|| panic!("no /slots row ever carried the engine's count of the prompt"));
+    assert_eq!(
+        row["is_processing"],
+        Value::Bool(true),
+        "the request still stood while it was read: {row:?}"
+    );
+    assert_eq!(
+        row["prompt_tokens"].as_i64(),
+        Some(i64::try_from(n).expect("the prompt's byte length fits")),
+        "the row carries the engine's count of the prompt: {row:?}"
+    );
+    // Python's `st["max_tokens"]` 1855 would be `settled`; the binary has no facts to settle from.
+    assert_eq!(
+        row["max_tokens"],
+        Value::Null,
+        "Python's row would show the settled cap {settled} = ctx - 8 - n; this binary shows no cap: {row:?}"
+    );
+    rig.ended();
+}

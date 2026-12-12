@@ -26,7 +26,7 @@ use std::time::Duration;
 use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Spawned};
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
-use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
+use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkFacts, SinkMaker};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::basalt::session::text_prompt::overflow_error_text;
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt};
@@ -106,6 +106,19 @@ fn sinks() -> SinkMaker {
     Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
+/// The same maker, recording each request's own `max_new` on the way through (as
+/// `tests/basalt_le2_served_maker.rs` 119-125 records it). The maker is called with the request
+/// the session RESOLVED for a text prompt (`session_run_steps.rs` 89: `resolve_text_prompt` runs
+/// before the sink is made at 120), so this sees Python's `max_new = ctx - CTX_SLACK`
+/// (serve/handler.py 1416-1419) itself - the number the batch core's settle then clamps to the
+/// room, and the one no run line can show on its own.
+fn recording_sinks(tx: std::sync::mpsc::Sender<u32>) -> SinkMaker {
+    Arc::new(move |request: &GenRequest, _: &SinkFacts| {
+        let _ = tx.send(request.max_new);
+        Box::new(ByteSink::new())
+    })
+}
+
 /// The drop guard that ends the child when an assertion below fails (as
 /// `tests/basalt_le2_served.rs` 118-139).
 struct KillGuard {
@@ -138,11 +151,16 @@ struct Served {
 
 impl Served {
     fn new(name: &str) -> Self {
+        Self::with(name, sinks())
+    }
+
+    /// The same served engine over a maker that records the resolved cap (see [`recording_sinks`]).
+    fn with(name: &str, maker: SinkMaker) -> Self {
         let dir = scratch(name);
         let bin = engine_bin(&dir);
         let (backend, inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
         Self {
-            backend: ServedBasalt::new(backend, inbox, REPLICA, sinks()),
+            backend: ServedBasalt::new(backend, inbox, REPLICA, maker),
             rec: dir.join("stdin.bin"),
         }
     }
@@ -261,14 +279,25 @@ async fn next_event(stream: &mut GenStream) -> Option<GenEvent> {
 /// and a reply comes back (serve/handler.py 1414-1422, serve/prompt.py 100-111).
 #[tokio::test]
 async fn an_unset_text_cap_is_resolved_and_clipped_to_the_room() {
-    let engine = Served::new("unset");
+    let (tx, seen) = std::sync::mpsc::channel::<u32>();
+    let engine = Served::with("unset", recording_sinks(tx));
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(GenRequest::text("ab".to_string(), 0), 1).await;
     let (text, finish) = collect(&mut stream).await;
     let runs = engine.runs();
+    let resolved = seen.try_recv().expect("the sink maker ran for the request");
     engine.unload().await;
     // The fake counts a text prompt as its UTF-8 byte length (fake_batch.py:36-47).
     let n = i64::try_from("ab".len()).unwrap_or(i64::MAX);
+    // Python's `max_new = ctx - CTX_SLACK` for an unset cap (serve/handler.py 1416-1419), the cap
+    // the session resolves BEFORE the settle clamps it to the room - the plant of this assertion
+    // (`ctx.max(0)`, session_run_steps.rs 525) survives every run line below, since the settle
+    // clamps 64 and 56 to the same room, and only the maker sees which one went out.
+    assert_eq!(
+        resolved,
+        u32::try_from(CTX - CTX_SLACK).expect("ctx - 8 fits a u32"),
+        "the sink maker sees the resolved cap ctx - 8, not the room-clamped one"
+    );
     assert_eq!(runs.len(), 1, "ONE run over the held prompt: {runs:?}");
     assert_eq!(
         cap_of(&runs[0]),
@@ -283,11 +312,19 @@ async fn an_unset_text_cap_is_resolved_and_clipped_to_the_room() {
 /// (no unset, no clip - the settle keeps it, serve/prompt.py 100-111).
 #[tokio::test]
 async fn an_explicit_text_cap_that_fits_goes_out_unchanged() {
-    let engine = Served::new("fits");
+    let (tx, seen) = std::sync::mpsc::channel::<u32>();
+    let engine = Served::with("fits", recording_sinks(tx));
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(GenRequest::text("abc".to_string(), 10), 1).await;
     let (text, finish) = collect(&mut stream).await;
     let runs = engine.runs();
+    // No unset, so the resolve keeps the client's own cap (session_run_steps.rs 529-531): the
+    // maker sees the request's 10, and so does the run line.
+    assert_eq!(
+        seen.try_recv().expect("the sink maker ran for the request"),
+        10,
+        "an explicit cap reaches the sink as the client set it"
+    );
     engine.unload().await;
     assert_eq!(runs.len(), 1, "ONE run over the held prompt: {runs:?}");
     assert_eq!(cap_of(&runs[0]), 10, "the request's own cap, unchanged");
