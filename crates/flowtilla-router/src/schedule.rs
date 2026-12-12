@@ -48,15 +48,17 @@ mod pool;
 mod swap;
 mod vram;
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
-use crate::bounds::{HISTORY_LIMIT, HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL};
+use crate::bounds::{HISTORY_LIMIT, HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL, TOTALS_RESET_DEADLINE};
 use crate::choice;
-use crate::core::state::{Core, Tombstone};
-use crate::core::transitions::{may_end_model, replica_carries_op, replica_pid, turn_is_terminal};
+use crate::core::state::{Core, Tombstone, TotalsResetState};
+use crate::core::transitions::{may_end_model, replica_carries_op, replica_generation, replica_pid, turn_is_terminal};
 use crate::core::types::{
-    Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
-    ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnLive, TurnStart, TurnState, Unload,
+    Effect, Generation, HeldSettle, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload,
+    ReplicaId, ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnLive, TurnStart, TurnState,
+    Unload,
 };
 use crate::records::RequestSummary;
 
@@ -221,29 +223,26 @@ pub fn on_leave(core: &mut Core, turn: TurnId, summary: Option<Box<RequestSummar
         }
         return Vec::new();
     }
-    let Some((model, kind, holds, own_generation, replica, generation, running, queued)) =
-        core.turns.get(&turn).map(|entry| {
-            // The replica, and the generation the request was SERVED on, read
-            // before the turn leaves (TM10b-2a: the accounting effect carries
-            // the generation the request was served on).
-            let (replica, generation) = match &entry.state {
-                TurnState::Running {
-                    replica, generation, ..
-                } => (Some(*replica), Some(*generation)),
-                TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => (None, None),
-            };
-            (
-                entry.model,
-                entry.kind,
-                entry.holds,
-                entry.own_generation,
-                replica,
-                generation,
-                matches!(entry.state, TurnState::Running { .. }),
-                matches!(entry.state, TurnState::Queued { .. }),
-            )
-        })
-    else {
+    let Some((model, kind, holds, own_generation, replica, running, queued)) = core.turns.get(&turn).map(|entry| {
+        // The replica the request ran on, read before the turn leaves. The
+        // generation the accounting carries is NOT read here: it is the
+        // replica's generation when the record is numbered
+        // ([`attach_or_push_record`], `basalt @ 0db0a4faa serve/service.py`
+        // 1265-1270).
+        let replica = match &entry.state {
+            TurnState::Running { replica, .. } => Some(*replica),
+            TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => None,
+        };
+        (
+            entry.model,
+            entry.kind,
+            entry.holds,
+            entry.own_generation,
+            replica,
+            matches!(entry.state, TurnState::Running { .. }),
+            matches!(entry.state, TurnState::Queued { .. }),
+        )
+    }) else {
         // design.md §3.2: a `Leave` or an `Unsubmitted` that overtook its `Join`
         // on the other channel names an id the core has not seen; the tombstone
         // says the id is spent, and the `Join` that arrives later consumes it.
@@ -325,8 +324,8 @@ pub fn on_leave(core: &mut Core, turn: TurnId, summary: Option<Box<RequestSummar
     //
     // TM10b-2a: a summary stored here is the request's accounting - the record
     // is numbered and moved to the back (`attach_or_push_record`), and the
-    // `RequestAccounted` effect goes out with the generation the request was
-    // served on, read above before the turn left.
+    // `RequestAccounted` effect goes out with the generation the replica is at
+    // when the record is numbered, not the one the request was served on.
     let mut accounted = None;
     if running && kind == TurnKind::Request {
         if let Some(replica) = replica {
@@ -338,7 +337,7 @@ pub fn on_leave(core: &mut Core, turn: TurnId, summary: Option<Box<RequestSummar
             if let Some(reported) = &mut reported {
                 reported.slot = slot;
             }
-            accounted = attach_or_push_record(core, model, turn, replica, reported, generation);
+            accounted = attach_or_push_record(core, model, turn, replica, reported);
         }
     }
     record(core, turn, now, model, kind);
@@ -1228,7 +1227,7 @@ pub fn on_request_ended(
             line: format!("stale lease on turn {turn:?}: {replica:?} at {generation:?}"),
         }];
         if let Some(summary) = summary {
-            effects.extend(store_ended_summary(core, turn, replica, *summary, generation));
+            effects.extend(store_ended_summary(core, turn, replica, *summary));
         }
         return effects;
     }
@@ -1384,18 +1383,40 @@ fn give_free_slots(core: &mut Core, replica: ReplicaId) {
 /// [`Effect::RequestAccounted`] the accounting hook takes
 /// (`crate::actor::backend::AccountingHook`); a summary that stores nothing (a
 /// second report for the same turn, a report that carries none) takes no number
-/// and emits nothing. `generation` is the generation the request was SERVED on:
-/// the granted generation read before the turn leaves in [`on_leave`], the
-/// event's on the stale-lease path.
+/// and emits nothing.
+///
+/// The generation the accounting carries is the replica's generation NOW, read
+/// here at the moment the record is numbered: Python's `_drop_stale_best` reads
+/// the engine's generation when it looks (`basalt @ 0db0a4faa serve/service.py`
+/// 1265-1270: `gen = getattr(self.engine, "gen", self._best_gen)`), so a request
+/// accounted after its engine moved on is accounted on the newer generation, not
+/// on the one it was served on.
+///
+/// TM10b-2a M2: where the model has a reset in flight (`Core::totals_resets`),
+/// the summary is stored on its record - pushed where none stands - but takes no
+/// number, does not move and emits nothing: the settle waits on its
+/// [`HeldSettle`] until [`on_totals_reset_done`] says how the file reset went
+/// (`basalt @ 0db0a4faa serve/service.py` 2284: a request settling during a
+/// reset waits on `status_lock`). Where the core does not hold the model, the
+/// record is still pushed with its summary and stands unnumbered, and nothing is
+/// emitted.
 fn attach_or_push_record(
     core: &mut Core,
     model: ModelId,
     turn: TurnId,
     replica: ReplicaId,
     summary: Option<RequestSummary>,
-    generation: Option<Generation>,
 ) -> Option<Effect> {
     let records = core.history.entry(model).or_default();
+    // `core.replicas` is a field disjoint from `core.history` that `records`
+    // borrows, so the two borrows coexist.
+    let generation = core.replicas.get(&replica).and_then(|at| replica_generation(&at.state));
+    // A reset in flight holds the number: Python's request that settles during a
+    // reset waits on `status_lock` and accounts only once the file reset's
+    // outcome is known (`basalt @ 0db0a4faa serve/service.py` 2284,
+    // `serve/handler.py` 737-742). `core.totals_resets` is a field disjoint from
+    // `core.history` that `records` borrows, so the two borrows coexist.
+    let pending = core.totals_resets.contains_key(&model);
     match records.iter().position(|record| record.turn == turn) {
         // The turn's record already carries a summary: the second report is
         // dropped (`basalt @ 0db0a4faa serve/service.py` 2325: one row per
@@ -1405,16 +1426,21 @@ fn attach_or_push_record(
             None
         }
         // The record stands without a summary. A report that carries none leaves
-        // it as it is; one that carries a summary stores it, moves the record to
-        // the back, numbers it and caps from the front after the move.
+        // it as it is; one that carries a summary stores it, and then either a
+        // reset in flight holds it where it stands or it moves to the back, takes
+        // the number and caps from the front after the move.
         Some(at) => {
             let summary = summary?;
             records[at].summary = Some(summary.clone());
+            if pending {
+                hold_settle(core, model, turn, replica, summary);
+                return None;
+            }
             // Take the number: `requests_done += 1` (`basalt @ 0db0a4faa
             // serve/service.py` 2303-2304). `core.models` is a field disjoint
             // from `core.history` that `records` borrows, so the two borrows
             // coexist; where the core does not hold the model the record stands
-            // unnumbered and nothing is emitted.
+            // with its summary and unnumbered, and nothing is emitted.
             let entry = core.models.get_mut(&model)?;
             entry.requests_done += 1;
             let number = entry.requests_done;
@@ -1441,36 +1467,59 @@ fn attach_or_push_record(
         // the summary arrives (the move above).
         None => {
             let Some(summary) = summary else {
-                records.push_back(RequestRecord {
-                    turn,
-                    replica,
-                    summary: None,
-                    number: None,
-                });
-                while records.len() > HISTORY_LIMIT {
-                    records.pop_front();
-                }
+                push_record(
+                    records,
+                    RequestRecord {
+                        turn,
+                        replica,
+                        summary: None,
+                        number: None,
+                    },
+                );
                 return None;
             };
+            if pending {
+                push_record(
+                    records,
+                    RequestRecord {
+                        turn,
+                        replica,
+                        summary: Some(summary.clone()),
+                        number: None,
+                    },
+                );
+                hold_settle(core, model, turn, replica, summary);
+                return None;
+            }
             // Take the number before the push, so the record stands numbered:
             // `requests_done += 1` (`basalt @ 0db0a4faa serve/service.py`
-            // 2303-2304). `core.models` is a field disjoint from `core.history`
-            // that `records` borrows, so the two borrows coexist; where the core
-            // does not hold the model the record stands unnumbered and nothing
-            // is emitted.
-            let entry = core.models.get_mut(&model)?;
+            // 2303-2304). Where the core does not hold the model the record is
+            // still pushed, with its summary and unnumbered, and nothing is
+            // emitted.
+            let Some(entry) = core.models.get_mut(&model) else {
+                push_record(
+                    records,
+                    RequestRecord {
+                        turn,
+                        replica,
+                        summary: Some(summary),
+                        number: None,
+                    },
+                );
+                return None;
+            };
             entry.requests_done += 1;
             let number = entry.requests_done;
             let name = entry.name.clone();
-            records.push_back(RequestRecord {
-                turn,
-                replica,
-                summary: Some(summary.clone()),
-                number: Some(number),
-            });
-            while records.len() > HISTORY_LIMIT {
-                records.pop_front();
-            }
+            push_record(
+                records,
+                RequestRecord {
+                    turn,
+                    replica,
+                    summary: Some(summary.clone()),
+                    number: Some(number),
+                },
+            );
             Some(Effect::RequestAccounted {
                 model: name,
                 number,
@@ -1478,6 +1527,25 @@ fn attach_or_push_record(
                 summary: Box::new(summary),
             })
         }
+    }
+}
+
+/// A record pushed newest last, bounded by `HISTORY_LIMIT` from the front
+/// (`basalt @ 0db0a4faa serve/service.py` 250: `deque(maxlen=500)`).
+fn push_record(records: &mut VecDeque<RequestRecord>, record: RequestRecord) {
+    records.push_back(record);
+    while records.len() > HISTORY_LIMIT {
+        records.pop_front();
+    }
+}
+
+/// A settle of a model with a reset in flight waits on its [`HeldSettle`] until
+/// [`on_totals_reset_done`] says how the file reset went: Python's request that
+/// settles during a reset waits on `status_lock`
+/// (`basalt @ 0db0a4faa serve/service.py` 2284, `serve/handler.py` 737-742).
+fn hold_settle(core: &mut Core, model: ModelId, turn: TurnId, replica: ReplicaId, summary: RequestSummary) {
+    if let Some(state) = core.totals_resets.get_mut(&model) {
+        state.held.push_back(HeldSettle { turn, replica, summary });
     }
 }
 
@@ -1497,13 +1565,7 @@ fn attach_or_push_record(
 /// turn (it never reached an engine, so Python's `busy` was never set and its
 /// `finally` writes no row, `basalt @ 0db0a4faa serve/service.py` 2283-2285,
 /// 2325).
-fn store_ended_summary(
-    core: &mut Core,
-    turn: TurnId,
-    replica: ReplicaId,
-    summary: RequestSummary,
-    generation: Generation,
-) -> Vec<Effect> {
+fn store_ended_summary(core: &mut Core, turn: TurnId, replica: ReplicaId, summary: RequestSummary) -> Vec<Effect> {
     let (model, kind, running, failed) = match core.turns.get(&turn) {
         Some(entry) => (
             entry.model,
@@ -1531,26 +1593,32 @@ fn store_ended_summary(
     }
     // TM10b-2a: the summary stored here is the stale-lease report's row - it is
     // numbered and moved to the back like any stored summary, and the
-    // `RequestAccounted` effect carries the generation the event names (the
-    // turn's own end, already past, is the one that served it).
-    match attach_or_push_record(core, model, turn, replica, Some(summary), Some(generation)) {
+    // `RequestAccounted` effect carries the generation the replica is at when
+    // the record is numbered (`basalt @ 0db0a4faa serve/service.py`
+    // 1265-1270), not the one this event names.
+    match attach_or_push_record(core, model, turn, replica, Some(summary)) {
         Some(effect) => vec![effect],
         None => Vec::new(),
     }
 }
 
-/// A model's totals were reset (TM10b-2a, `/api/totals-reset`, `basalt @
-/// 0db0a4faa serve/handler.py` 739-740): its `requests_done` goes to zero from
-/// here - the next accounted request is `r_0001` again - and
-/// [`Effect::TotalsReset`] hands the route's `ticket` back to the accounting
-/// hook. It is emitted ALWAYS, even for a model the core does not hold (then
-/// the name is the empty string, and a line is logged), so the route's wait is
-/// always answered. It decides nothing: dispatch runs no pass after it, as it
-/// does for [`on_vram_reserve`].
+/// A model's totals reset BEGINS (TM10b-2a, `/api/totals-reset`, `basalt @
+/// 0db0a4faa serve/handler.py` 737-742): Python resets the FILE first and
+/// zeroes `requests_done` only when that did not raise, all under
+/// `status_lock`. So the count is NOT zeroed here - the model's reset becomes
+/// pending in [`Core::totals_resets`], [`Effect::TotalsReset`] hands the route's
+/// `ticket` to the accounting hook, and the summaries stored while it is pending
+/// are held unnumbered until [`Event::TotalsResetDone`] says how the file reset
+/// went. A reset that arrives while one runs queues behind it, as the lock
+/// serializes them, and emits nothing now.
+///
+/// It is emitted ALWAYS, even for a model the core does not hold (then the name
+/// is the empty string, a line is logged, and no state is kept), so the route's
+/// wait is always answered. It decides nothing: dispatch runs no pass after it,
+/// as it does for [`on_vram_reserve`].
 pub fn on_totals_reset(core: &mut Core, model: ModelId, ticket: u64, now: Instant) -> Vec<Effect> {
-    let _ = now;
     let mut effects = Vec::new();
-    let Some(entry) = core.models.get_mut(&model) else {
+    let Some(entry) = core.models.get(&model) else {
         effects.push(Effect::Log {
             line: format!(
                 "a totals reset names a model the core does not hold ({model:?}): the route's wait is answered with the empty name"
@@ -1562,29 +1630,145 @@ pub fn on_totals_reset(core: &mut Core, model: ModelId, ticket: u64, now: Instan
         });
         return effects;
     };
-    entry.requests_done = 0;
     let name = entry.name.clone();
+    // A reset already runs: the lock serializes them, so this one queues.
+    if let Some(state) = core.totals_resets.get_mut(&model) {
+        state.queued.push_back(ticket);
+        return effects;
+    }
+    let at = now + TOTALS_RESET_DEADLINE;
+    core.totals_resets.insert(
+        model,
+        TotalsResetState {
+            running: (ticket, at),
+            queued: VecDeque::new(),
+            held: VecDeque::new(),
+        },
+    );
+    // The sweep's clock, kept at the earlier of two deadlines as
+    // `schedule::vram::arm` keeps it.
+    core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));
     effects.push(Effect::TotalsReset { model: name, ticket });
     effects
 }
 
 /// The file reset's outcome for `ticket` ([`Event::TotalsResetDone`], TM10b-2a
-/// M2).
-///
-/// STUB in the M2 hooks commit: the fix run fills it.
+/// M2, `basalt @ 0db0a4faa serve/handler.py` 737-742): on `ok` the model's
+/// `requests_done` goes to zero, on a failure it stays; then every settle held
+/// while the reset ran is numbered and accounted in the order it settled, and
+/// the next queued reset of the model begins. A ticket that names no running
+/// reset - a late answer after [`sweep_totals_resets`] ended it as failed - is
+/// logged and ignored.
 pub fn on_totals_reset_done(core: &mut Core, ticket: u64, ok: bool, now: Instant) -> Vec<Effect> {
-    let _ = (core, ticket, ok, now);
-    Vec::new()
+    let mut effects = Vec::new();
+    let Some(model) = core
+        .totals_resets
+        .iter()
+        .find(|(_, state)| state.running.0 == ticket)
+        .map(|(model, _)| *model)
+    else {
+        effects.push(Effect::Log {
+            line: format!("the outcome of totals reset {ticket} names no running reset: ignored"),
+        });
+        return effects;
+    };
+    end_totals_reset(core, model, ok, now, &mut effects);
+    effects
 }
 
 /// The `Tick` half of TM10b-2a M2: a pending totals reset past its
-/// [`crate::bounds::TOTALS_RESET_DEADLINE`] ends as failed, as a
-/// `TotalsResetDone { ok: false }` would end it.
-///
-/// STUB in the M2 hooks commit: the fix run fills it.
+/// [`crate::bounds::TOTALS_RESET_DEADLINE`] ends as failed, exactly as a
+/// `TotalsResetDone { ok: false }` for its ticket would end it, plus one line
+/// naming the ticket. A later answer for that ticket then names no running reset
+/// and is ignored ([`on_totals_reset_done`]).
 pub fn sweep_totals_resets(core: &mut Core, now: Instant) -> Vec<Effect> {
-    let _ = (core, now);
-    Vec::new()
+    let due: Vec<(ModelId, u64)> = core
+        .totals_resets
+        .iter()
+        .filter(|(_, state)| state.running.1 <= now)
+        .map(|(model, state)| (*model, state.running.0))
+        .collect();
+    let mut effects = Vec::new();
+    for (model, ticket) in due {
+        end_totals_reset(core, model, false, now, &mut effects);
+        effects.push(Effect::Log {
+            line: format!("totals reset {ticket} of model {model:?} ran past its deadline: ended as failed"),
+        });
+    }
+    effects
+}
+
+/// One model's pending reset ends: the count is zeroed on `ok` and kept on a
+/// failure, every held settle is numbered and accounted in the order it settled,
+/// and the next queued reset begins - or the model's entry goes.
+fn end_totals_reset(core: &mut Core, model: ModelId, ok: bool, now: Instant, effects: &mut Vec<Effect>) {
+    let Some(mut state) = core.totals_resets.remove(&model) else {
+        return;
+    };
+    if ok {
+        if let Some(entry) = core.models.get_mut(&model) {
+            entry.requests_done = 0;
+        }
+    }
+    let name = match core.models.get(&model) {
+        Some(entry) => entry.name.clone(),
+        None => String::new(),
+    };
+    let held = std::mem::take(&mut state.held);
+    for settle in held {
+        // The accounting never depends on the record: Python's `finally` numbers
+        // and books the request whatever the history cap did to its row
+        // (`basalt @ 0db0a4faa serve/service.py` 2303-2309, 2325). The generation
+        // it is accounted on is the replica's now (1265-1270).
+        let generation = core
+            .replicas
+            .get(&settle.replica)
+            .and_then(|at| replica_generation(&at.state));
+        let Some(entry) = core.models.get_mut(&model) else {
+            continue;
+        };
+        entry.requests_done += 1;
+        let number = entry.requests_done;
+        effects.push(Effect::RequestAccounted {
+            model: name.clone(),
+            number,
+            generation,
+            summary: Box::new(settle.summary.clone()),
+        });
+        // Where the cap has not already dropped the row, it takes the number and
+        // moves to the back, so history order is number order, and the cap
+        // evicts from the front after the move. A row the cap already dropped is
+        // simply not placed, as Python's capped deque drops it too.
+        if let Some(records) = core.history.get_mut(&model) {
+            if let Some(at) = records.iter().position(|record| record.turn == settle.turn) {
+                records[at].number = Some(number);
+                if let Some(record) = records.remove(at) {
+                    records.push_back(record);
+                }
+                while records.len() > HISTORY_LIMIT {
+                    records.pop_front();
+                }
+            }
+        }
+    }
+    // The lock serializes the resets: the next queued one begins now, AFTER every
+    // accounted settle has gone out, and its own held settles start empty.
+    if let Some(next) = state.queued.pop_front() {
+        let at = now + TOTALS_RESET_DEADLINE;
+        core.totals_resets.insert(
+            model,
+            TotalsResetState {
+                running: (next, at),
+                queued: state.queued,
+                held: VecDeque::new(),
+            },
+        );
+        core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));
+        effects.push(Effect::TotalsReset {
+            model: name,
+            ticket: next,
+        });
+    }
 }
 
 /// True where a `RequestEnded` names the replica and generation the turn is

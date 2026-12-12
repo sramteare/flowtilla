@@ -466,7 +466,9 @@ fn d_a_seeded_counter_numbers_the_next_request_from_the_seed() {
 }
 
 /// Python: `/api/totals-reset` zeroes `requests_done` (`basalt @ 0db0a4faa
-/// serve/handler.py` 739-740), so the next request starts again at 1.
+/// serve/handler.py` 739-740), so the next request starts again at 1. The file
+/// is reset first; the count is zeroed only after that reset succeeded
+/// (`basalt @ 0db0a4faa serve/handler.py` 737-742).
 ///
 /// The property: request (`r_0001`), reset, request - and the effects are
 /// [`RequestAccounted`] 1, [`TotalsReset`], [`RequestAccounted`] 1 in that
@@ -485,6 +487,7 @@ fn e_a_totals_reset_restarts_the_counter_between_two_requests() {
     });
 
     let reset_effects = driver.step(Event::TotalsReset { model, ticket: 7 });
+    driver.step(Event::TotalsResetDone { ticket: 7, ok: true });
 
     let second = grant(&mut driver, model, replica, generation);
     let second_effects = driver.step(Event::RequestEnded {

@@ -86,16 +86,16 @@ plant p_no_counter \
     b_a_late_summary_moves_its_record_to_the_back_so_order_is_number_order \
     "$SCHED" \
     'let number = entry.requests_done;' \
-    'let number = turn.0;' \
-    2 || FAILED=1
+    'let number = 1;' \
+    3 || FAILED=1
 
 # b: the record is attached in place, never moved to the back.
 plant p_no_move \
     b_a_late_summary_moves_its_record_to_the_back_so_order_is_number_order \
     "$SCHED" \
     'records.push_back(record);' \
-    'records.insert(at, record);' \
-    1 || FAILED=1
+    'records.push_front(record);' \
+    3 || FAILED=1
 
 # c: a Failed turn's summary is numbered although it stores nothing.
 plant p_number_unstored \
@@ -111,7 +111,7 @@ plant p_no_seed \
     "$SCHED" \
     'entry.requests_done += 1;' \
     'entry.requests_done = 1;' \
-    2 || FAILED=1
+    3 || FAILED=1
 
 # e: the reset keeps the counter instead of zeroing it.
 plant p_reset_keeps_counter \
@@ -141,8 +141,8 @@ plant p_cap_from_back \
 plant p_generation_from_event_or_now \
     i_the_accounted_effect_carries_the_generations_generation \
     "$SCHED" \
-    $'                TurnState::Running {\n                    replica, generation, ..\n                } => (Some(*replica), Some(*generation)),' \
-    $'                TurnState::Running {\n                    replica, ..\n                } => (Some(*replica), None),' \
+    'let generation = core.replicas.get(&replica).and_then(|at| replica_generation(&at.state));' \
+    'let generation: Option<Generation> = None;' \
     1 || FAILED=1
 
 # TM10b-2a P1b h2: the TM8 settle-order test, run against the TM8 test file.
@@ -156,8 +156,8 @@ plant p_tm8_attach_in_place \
     summaries_number_and_order_the_history_as_they_settle \
     "$SCHED" \
     'records.push_back(record);' \
-    'records.insert(at, record);' \
-    1 || FAILED=1
+    'records.push_front(record);' \
+    3 || FAILED=1
 
 # h2-b: the rendered ids come from the turn's number, not the accounted
 # counter - the same break as `p_number_from_turn` above - against the renamed
