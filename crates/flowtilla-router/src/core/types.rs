@@ -882,10 +882,21 @@ impl TurnFigures {
     /// were read are dropped (no lock: the route never waits for a reader).
     #[must_use]
     pub fn tok_s(&self, now_unix_ns: u64) -> f64 {
-        use std::sync::atomic::{fence, Ordering};
-        use std::time::Duration;
+        use std::sync::atomic::Ordering;
         let n = self.generated.load(Ordering::Acquire);
         let first = self.first_token_unix_ns.load(Ordering::Relaxed);
+        self.tok_s_of(n, first, now_unix_ns)
+    }
+
+    /// [`TurnFigures::tok_s`] over a `generated` count `n` and a first-token stamp `first` the
+    /// caller already loaded: a reader that decides a row from one read of the figures (Python's
+    /// one `dict(st)`, `basalt @ 0db0a4faa serve/service.py` 1173) rates from that same read, so a
+    /// first token landing after it cannot give a prefill row a rate. The ring's stamps are still
+    /// copied here, and only the samples up to `n` are taken.
+    #[must_use]
+    pub fn tok_s_of(&self, n: u32, first: u64, now_unix_ns: u64) -> f64 {
+        use std::sync::atomic::{fence, Ordering};
+        use std::time::Duration;
         if n == 0 || first == 0 {
             return 0.0;
         }

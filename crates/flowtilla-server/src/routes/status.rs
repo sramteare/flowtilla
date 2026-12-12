@@ -1157,7 +1157,8 @@ impl Loaded {
 }
 
 /// [`live_figures`] over one [`Loaded`] read: nothing here loads a figure
-/// again, so `state`, `prefill_done` and `ttft_s` come from the same stamp.
+/// again, so `state`, `prefill_done`, `ttft_s` and `tok_s` come from the same
+/// read.
 fn live_row(row: &SlotRow, live: &LiveTurn, loaded: &Loaded, now_unix_ns: u64, prefill_readers: usize) -> RowFigures {
     let start = &live.live.start;
     let figures = &start.figures;
@@ -1186,7 +1187,10 @@ fn live_row(row: &SlotRow, live: &LiveTurn, loaded: &Loaded, now_unix_ns: u64, p
         if is_decoding { "decoding" } else { "prefill" },
         Value::from(api),
         Value::from(start.model.to_string()),
-        Value::from(py_round(figures.tok_s(now_unix_ns), 1)),
+        Value::from(py_round(
+            figures.tok_s_of(generated_figure, first_token_ns, now_unix_ns),
+            1,
+        )),
         Value::from(generated_figure),
         if settled_cap == TurnFigures::UNKNOWN {
             start.max_tokens.map_or(Value::Null, Value::from)
@@ -1876,7 +1880,9 @@ mod tests {
         let figures = Arc::clone(&live[0].live.start.figures);
         figures.prompt_tokens.store(100, Ordering::Relaxed);
         let loaded = Loaded::of(&figures);
+        // The first token lands after the read: its stamp and its count.
         figures.first_token_unix_ns.store(NOW, Ordering::Relaxed);
+        figures.note_token(NOW);
         let row = SlotRow {
             id: 0,
             busy: true,
@@ -1887,6 +1893,12 @@ mod tests {
         };
         let answered = live_row(&row, &live[0], &loaded, NOW, 1);
         assert_eq!(answered.0, "prefill", "the read saw no stamp");
+        assert_eq!(
+            answered.3,
+            Value::from(0.0),
+            "a prefill row rates from its own read, not from the token that landed after it: {}",
+            answered.3
+        );
         assert_eq!(
             answered.9,
             Value::Null,
