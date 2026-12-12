@@ -259,11 +259,14 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
             return REFUSED;
         }
     };
-    // The cards the sampler watches: every engine of the books, first sight of a
-    // card winning (`serve/router.py:1382 @ basalt 0db0a4faa`, the
-    // `dict.fromkeys` union over `_watched_cards`). Read before `spawn` takes the
-    // books; nothing shows them until TM10b-2 wires `/metrics`.
-    let watched = setup.watched_cards();
+    // The cards the sampler watches: every configured model's `--gpu` cards, a
+    // plain model's being `gpus_in_play` of its `--gpu` (`serve/server.py:514 @
+    // basalt 0db0a4faa`, "the cards /metrics reads"), unioned first seen first
+    // (`serve/router.py:1382 @ basalt 0db0a4faa`). From the model SETTINGS, not
+    // the books: this build books a plain replica on its FIRST `--gpu` card only,
+    // so the books cannot give `--gpu 1,0`'s card 0. Read before `spawn` takes
+    // the books; nothing shows them until TM10b-2 wires `/metrics`.
+    let watched = startup::watched_cards(&settings);
     // i. the actor, and one machine reading pushed before the first request
     // (the second `Arc` of the same reader stands behind `hardware`).
     let handle = setup.spawn(backends, Some(Arc::clone(&hardware)), startup::production_hooks(ledger));
