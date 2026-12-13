@@ -122,3 +122,324 @@ impl Default for EncodeOptions {
         }
     }
 }
+
+// ---- R1d ----
+
+// TEMP until R1a: the real `to_json` lives in `deepseek41_tools.rs`
+// (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 78-83,
+// `json.dumps(value, ensure_ascii=False)` with an `ensure_ascii=True`
+// retry) and the integration step swaps this stand-in for it. It is NOT
+// built on `crate::jinja::py_json_dumps` as first planned: that function
+// takes a `minijinja::Value`, the crate's order-preserving converter for it
+// is private, minijinja's own serde conversion sorts keys (`BTreeMap`), and
+// copying the private machinery would trip the jscpd gate. This stand-in is
+// self-contained: `", "`/`": "` separators, insertion order, ints exact,
+// floats via [`crate::pyfmt::repr`], Python-style string escapes.
+fn to_json(v: &serde_json::Value) -> String {
+    let mut out = String::new();
+    dump_json(v, &mut out);
+    out
+}
+
+const JSON_ESCAPES: [(char, &str); 7] = [
+    ('"', "\\\""),
+    ('\\', "\\\\"),
+    ('\n', "\\n"),
+    ('\r', "\\r"),
+    ('\t', "\\t"),
+    ('\u{8}', "\\b"),
+    ('\u{c}', "\\f"),
+];
+
+fn dump_json(v: &serde_json::Value, out: &mut String) {
+    use std::fmt::Write as _;
+    match v {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                out.push_str(&i.to_string());
+            } else if let Some(u) = n.as_u64() {
+                out.push_str(&u.to_string());
+            } else if let Some(f) = n.as_f64() {
+                out.push_str(&crate::pyfmt::repr(f));
+            }
+        }
+        serde_json::Value::String(s) => {
+            out.push('"');
+            for c in s.chars() {
+                match JSON_ESCAPES.iter().find(|(ch, _)| *ch == c) {
+                    Some((_, esc)) => out.push_str(esc),
+                    None if u32::from(c) < 0x20 => {
+                        let _ = write!(out, "\\u{:04x}", u32::from(c));
+                    }
+                    None => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+        serde_json::Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                dump_json(item, out);
+            }
+            out.push(']');
+        }
+        serde_json::Value::Object(map) => {
+            out.push('{');
+            for (i, (key, item)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                dump_json(&serde_json::Value::String(key.clone()), out);
+                out.push_str(": ");
+                dump_json(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// The DSML tag names, each with its leading space (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 431-433).
+pub const TOOL_CALLS_BLOCK_NAME: &str = " calls";
+pub const TOOL_CALL_TAG_NAME: &str = " invoke";
+pub const TOOL_PARAMETER_TAG_NAME: &str = " parameter";
+
+/// The numeric budget of each effort name, in the Python dict's order
+/// (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 451-455).
+pub const REASONING_EFFORT_MAPPINGS: [(&str, i64); 3] = [("low", 50), ("high", 75), ("max", 100)];
+
+/// The effort name used when the request gives none (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 456).
+pub const DEFAULT_REASONING_EFFORT: &str = "high";
+
+/// The effort prefix with its `{budget}` placeholder kept verbatim; the
+/// rendering fills it in by hand (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 446-449).
+pub const REASONING_EFFORT_TEMPLATE: &str =
+    "Reasoning Effort: {budget} (range 1-100, the higher the value, the more thorough the reasoning)\n\n";
+
+/// The tools section of the system prompt with its placeholders kept
+/// verbatim; [`render_tools`] fills them in by hand (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 483-507).
+pub const TOOLS_TEMPLATE: &str = r#"## Tools
+
+You have access to a set of tools to help answer the user's question. You can invoke tools by writing a "<{dsml_token}{tc_block_name}>" block like the following:
+
+<{dsml_token}{tc_block_name}>
+<{dsml_token}{tool_call_tag_name} name="$TOOL_NAME">
+<{dsml_token}{tool_parameter_tag_name} name="$PARAMETER_NAME" string="true|false">$PARAMETER_VALUE</{dsml_token}{tool_parameter_tag_name}>
+...
+</{dsml_token}{tool_call_tag_name}>
+<{dsml_token}{tool_call_tag_name} name="$TOOL_NAME2">
+...
+</{dsml_token}{tool_call_tag_name}>
+</{dsml_token}{tc_block_name}>
+
+String parameters should be specified as is and set `string="true"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string="false"`.
+
+If thinking_mode is enabled (triggered by {thinking_start_token}), you MUST output your complete reasoning inside {thinking_start_token}...{thinking_end_token} BEFORE any tool calls or final response.
+
+Otherwise, output directly after {thinking_end_token} with tool calls or final response.
+
+### Available Tool Schemas
+
+{tool_schemas}
+
+You MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.
+"#;
+
+/// Python's `str()` of an effort value, for the error message of
+/// [`render_reasoning_effort`] (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 467-471). Scalars follow Python;
+/// containers fall back to JSON (Python's `repr` quotes their strings
+/// singly — an untested corner).
+fn py_str(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "None".to_string(),
+        serde_json::Value::Bool(true) => "True".to_string(),
+        serde_json::Value::Bool(false) => "False".to_string(),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string()
+            } else if let Some(f) = n.as_f64() {
+                crate::pyfmt::repr(f)
+            } else {
+                String::new()
+            }
+        }
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => to_json(v),
+    }
+}
+
+/// Python's `list(REASONING_EFFORT_MAPPINGS)` as the error message shows it,
+/// `['low', 'high', 'max']` (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 470).
+fn effort_names_repr() -> String {
+    let names: Vec<String> = REASONING_EFFORT_MAPPINGS
+        .iter()
+        .map(|(name, _)| format!("'{name}'"))
+        .collect();
+    format!("[{}]", names.join(", "))
+}
+
+/// The budget of a valid effort (Python's check, basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 467): an integer within
+/// [1, 100], or a name of [`REASONING_EFFORT_MAPPINGS`].
+fn effort_budget(effort: &serde_json::Value) -> Option<i64> {
+    match effort {
+        serde_json::Value::Number(n) => {
+            let i = n.as_i64()?;
+            if (1..=100).contains(&i) {
+                Some(i)
+            } else {
+                None
+            }
+        }
+        serde_json::Value::String(s) => REASONING_EFFORT_MAPPINGS
+            .iter()
+            .find(|(name, _)| name == s)
+            .map(|(_, budget)| *budget),
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Array(_)
+        | serde_json::Value::Object(_) => None,
+    }
+}
+
+/// The V4.1 numeric reasoning effort prefix: rendered only at message index
+/// 0 in thinking mode (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py`
+/// 459-476). `effort` is `None` for Python's `None` (a JSON null), which
+/// takes [`DEFAULT_REASONING_EFFORT`].
+///
+/// # Errors
+///
+/// An effort that is neither an integer within [1, 100] nor a name of
+/// [`REASONING_EFFORT_MAPPINGS`]: Python raises a `ValueError` whose exact
+/// message [`EncodeError`] carries.
+pub fn render_reasoning_effort(
+    index: i64,
+    thinking_mode: &str,
+    effort: Option<&serde_json::Value>,
+) -> Result<String, EncodeError> {
+    let default = serde_json::Value::String(DEFAULT_REASONING_EFFORT.to_string());
+    let effort = effort.unwrap_or(&default);
+    let Some(budget) = effort_budget(effort) else {
+        return Err(EncodeError(format!(
+            "Invalid reasoning effort for deepseek_v41: {}, should be int within [1,100] or {}",
+            py_str(effort),
+            effort_names_repr()
+        )));
+    };
+    if index == 0 && thinking_mode == "thinking" {
+        Ok(REASONING_EFFORT_TEMPLATE.replace("{budget}", &budget.to_string()))
+    } else {
+        Ok(String::new())
+    }
+}
+
+/// Render tool schemas into the V4.1 system prompt format (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 511-523).
+#[must_use]
+pub fn render_tools(tools: &[serde_json::Value]) -> String {
+    let schemas: Vec<String> = tools.iter().map(to_json).collect();
+    TOOLS_TEMPLATE
+        .replace("{dsml_token}", DSML_TOKEN)
+        .replace("{tc_block_name}", TOOL_CALLS_BLOCK_NAME)
+        .replace("{tool_call_tag_name}", TOOL_CALL_TAG_NAME)
+        .replace("{tool_parameter_tag_name}", TOOL_PARAMETER_TAG_NAME)
+        .replace("{thinking_start_token}", THINKING_START_TOKEN)
+        .replace("{thinking_end_token}", THINKING_END_TOKEN)
+        .replace("{tool_schemas}", &schemas.join("\n"))
+}
+
+/// Encode tool call arguments into V4.1 DSML parameter format (basalt @
+/// 0db0a4faa `serve/models/deepseek41_encoding.py` 526-561). `arguments` is
+/// normally a JSON object; a JSON string is parsed (up to twice, so a
+/// double-encoded object works too), and a value that is still not an object
+/// is wrapped as `{"arguments": <the original>}`. String values are written
+/// as-is with `string="true"`, every other type as JSON with `string="false"`.
+///
+/// # Errors
+///
+/// A `tool_call` without an `arguments` key: Python raises a `KeyError` whose
+/// message [`EncodeError`] carries.
+pub fn encode_arguments_to_dsml(tool_call: &serde_json::Value) -> Result<String, EncodeError> {
+    let raw = tool_call
+        .get("arguments")
+        .ok_or_else(|| EncodeError("'arguments'".to_string()))?;
+    let mut arguments = raw.clone();
+    if !arguments.is_object() {
+        // Tolerate JSON strings, including double-encoded ones.
+        for _ in 0..2 {
+            match &arguments {
+                serde_json::Value::String(s) => match serde_json::from_str::<serde_json::Value>(s) {
+                    Ok(parsed) => arguments = parsed,
+                    Err(_) => break,
+                },
+                serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::Array(_)
+                | serde_json::Value::Object(_) => break,
+            }
+        }
+        if !arguments.is_object() {
+            arguments = serde_json::json!({ "arguments": raw });
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(map) = arguments.as_object() {
+        for (key, value) in map {
+            let is_str = value.is_string();
+            let rendered = if is_str {
+                value.as_str().map_or_else(String::new, ToString::to_string)
+            } else {
+                to_json(value)
+            };
+            parts.push(format!(
+                "<{DSML_TOKEN}{TOOL_PARAMETER_TAG_NAME} name=\"{key}\" string=\"{is_str}\">{rendered}</{DSML_TOKEN}{TOOL_PARAMETER_TAG_NAME}>"
+            ));
+        }
+    }
+    Ok(parts.join("\n"))
+}
+
+/// Find the index of the last user message, -1 when there is none (basalt @
+/// 0db0a4faa `serve/models/deepseek41_encoding.py` 564-584). A
+/// mid-conversation system message counts as a user message; a user message
+/// whose `content_blocks` hold only tool results does not start a new turn.
+#[must_use]
+pub fn find_last_user_index(messages: &[serde_json::Value]) -> i64 {
+    let mut last_user_index = -1;
+    for idx in (0..messages.len()).rev() {
+        let msg = &messages[idx];
+        let role = msg.get("role").and_then(serde_json::Value::as_str);
+        let counts_as_user = role == Some("user") || (role == Some("system") && idx > 0);
+        if !counts_as_user {
+            continue;
+        }
+        let only_tool_results = match msg.get("content_blocks") {
+            Some(serde_json::Value::Array(list)) if !list.is_empty() => !list.iter().any(|block| {
+                matches!(
+                    block.get("type").and_then(serde_json::Value::as_str),
+                    Some("text" | "image" | "image_url")
+                )
+            }),
+            _ => false,
+        };
+        if only_tool_results {
+            continue;
+        }
+        last_user_index = i64::try_from(idx).unwrap_or(-1);
+        break;
+    }
+    last_user_index
+}
