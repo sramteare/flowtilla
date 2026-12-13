@@ -296,13 +296,18 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
 }
 
 RESERVED=0
+RESERVE_PENDING=0
+RELEASING=0
 reserve_card() {
   local deadline=$((SECONDS + READY_TIMEOUT)) body code
   body="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}" # PLANT:pid
   while :; do
+    RESERVE_PENDING=1 # PLANT:pending
     code="$(http_code POST "$ROUTER/v1/cards" "$body")"
+    case "$code" in 4*) RESERVE_PENDING=0 ;; esac
     if [ "${code:0:1}" = "2" ]; then
       RESERVED=1
+      RESERVE_PENDING=0
       log "reserved card $CARD"
       return 0
     fi
@@ -364,6 +369,7 @@ print("-1 0")
 start_flowtilla() {
   "$FLOWTILLA_BIN" --config "$STATE_DIR/canary.json" --engine-bin "$ENGINE_BIN" \
     --host 127.0.0.1 --port "$PORT" &
+  [ -z "${CANARY_TEST_SPAWN_DELAY:-}" ] || sleep "$CANARY_TEST_SPAWN_DELAY" # test hook: widens the window between the fork and the pid
   FT_PID=$!
   log "started flowtilla (pid $FT_PID)"
 }
@@ -425,7 +431,9 @@ stop_sampler() {
 
 release_card() {
   local deadline=$((SECONDS + RELEASE_RETRY)) body code
-  [ "$RESERVED" = "1" ] || { log "not releasing card $CARD: this process never reserved it"; return 0; } # PLANT:reserved
+  [ "$RELEASING" = "1" ] && return 0 # PLANT:releasing
+  [ "$RESERVED" = "1" ] || [ "$RESERVE_PENDING" = "1" ] || { log "not releasing card $CARD: this process never reserved it"; return 0; } # PLANT:reserved
+  RELEASING=1
   body="{\"release\":[$CARD],\"holder\":\"$HOLDER\"}"
   while :; do
     code="$(http_code POST "$ROUTER/v1/cards" "$body")" # PLANT:release
@@ -435,6 +443,7 @@ release_card() {
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
       log "failed to release card $CARD: the router did not answer"
+      RELEASING=0
       return 1
     fi
     sleep 1
@@ -460,6 +469,7 @@ on_signal() {
   trap - TERM INT
   stop_sampler
   stop_flowtilla
+  kill $(jobs -p) 2>/dev/null; wait # PLANT:jobs
   if release_card; then
     exit 0
   fi

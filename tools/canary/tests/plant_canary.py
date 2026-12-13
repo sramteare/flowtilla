@@ -35,8 +35,29 @@ TESTS_DIR = HERE
 MARKERS = [
     "portcheck", "ramfloor", "pid", "rereserve", "release", "clear", "cachedir",
     "reserved", "residents", "freevram", "rebodycard", "rebodypid", "startwait", "tokenizer",
+    "pending", "releasing", "jobs",
 ]
 MARKER_OF = {"rebodycard": "rebody", "rebodypid": "rebody"}
+# The test(s) each plant must make fail (a plant may fail more; these must be among them).
+EXPECTED = {
+    "portcheck": ("test_check_fails_when_port_busy",),
+    "ramfloor": ("test_check_fails_ram_below_floor",),
+    "pid": ("test_run_reserves_and_renders",),
+    "rereserve": ("test_rereserve_after_router_restart",),
+    "release": ("test_sigterm_releases",),
+    "clear": ("test_waits_for_card_clear",),
+    "cachedir": ("test_run_reserves_and_renders",),
+    "reserved": ("test_unreserved_card_is_not_released",),
+    "residents": ("test_residents_guard_alone",),
+    "freevram": ("test_free_vram_guard_alone",),
+    "rebodycard": ("test_rereserve_after_router_restart",),
+    "rebodypid": ("test_rereserve_after_router_restart",),
+    "startwait": ("test_start_default_runner_argv_and_no_wait",),
+    "tokenizer": ("test_run_reserves_and_renders",),
+    "pending": ("test_sigterm_during_reserve_releases",),
+    "releasing": ("test_one_release_when_sigterm_arrives_mid_release",),
+    "jobs": ("test_sigterm_during_spawn_leaves_no_flowtilla",),
+}
 RAN_RE = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
 FAILED_RE = re.compile(r"^(?:FAIL|ERROR): (\S+)", re.MULTILINE)
 PID_FIELD = r',\"pid\":$$'
@@ -154,7 +175,9 @@ def main() -> int:
     failed = False
     with tempfile.TemporaryDirectory(prefix="canary-plant-") as tmp:
         for name in MARKERS:
-            copy = planted_copy(name, Path(tmp))
+            plant_dir = Path(tmp) / name
+            plant_dir.mkdir()
+            copy = planted_copy(name, plant_dir)
             syntax = subprocess.run(["bash", "-n", str(copy)], capture_output=True, text=True)
             if syntax.returncode != 0:
                 print(f"SURVIVED {name} (bash -n failed: {syntax.stderr.strip()})")
@@ -172,6 +195,10 @@ def main() -> int:
                 reason = "no failed test names in the output"
             elif len(names) >= n:
                 reason = f"all {n} tests failed (crash)"
+            elif [t for t in EXPECTED.get(name, ()) if t not in names]:
+                reason = "the named tests did not fail: " + ", ".join(
+                    t for t in EXPECTED.get(name, ()) if t not in names
+                )
             else:
                 reason = ""
             if reason:
