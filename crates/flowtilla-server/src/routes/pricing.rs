@@ -2,10 +2,12 @@
 //!
 //! One mount lives here. The gated one - [`gated_router`], TM10b-2b-2 B1 - is
 //! the route the app will merge: the Python's `do_POST` gates in order
-//! (`basalt @ 0db0a4faa serve/handler.py` 618-628 - the `starting_guard`
-//! 142-148, `_authorized` 453-462, the `OWN_PAGE_ROUTES` own-page check 71-86
-//! over `_own_page` 1016-1031), the control body (656-660, the 413/400 of 46 and
-//! 291-295), and then the route itself on the SHOWN model (`Router.shown`,
+//! (`basalt @ 0db0a4faa serve/handler.py` 618-628 - `_authorized` 453-462, the
+//! `OWN_PAGE_ROUTES` own-page check 71-86 over `_own_page` 1016-1031), the
+//! control body (656-660, the 413/400 of 46 and 291-295), the start-up 503 -
+//! the `starting_guard` 142-148 only CATCHES the `ServerStarting` that
+//! `router.shown()` 706/732 raises, and that runs after all of those - and
+//! then the route itself on the SHOWN model (`Router.shown`,
 //! `serve/router.py` 748-754, read here through the router's telemetry view -
 //! the one source TM10b-2a added, never re-derived): the validation, the
 //! sentences and the answers are the handler's own (`serve/handler.py`
@@ -166,16 +168,10 @@ fn owner_for(routes: &PricingRoutes, name: &str) -> Option<TotalsHandle> {
 }
 
 /// `serve/handler.py` 705-730 on the SHOWN model, in the `do_POST` order: the
-/// start-up 503, the gates, the control body, the shown model's owner, then
+/// gates, the control body, the start-up 503, the shown model's owner, then
 /// the owner's `set_prices` - the prices stored, `_save_totals`, and the answer.
 async fn pricing(State(routes): State<PricingRoutes>, req: Request) -> Response {
-    // 1. The start-up gate: while the registry is wired and has shown no model
-    // yet, the request is the start-up 503 with `Retry-After` (rule R5.1,
-    // `serve/handler.py` 142-148's `starting_guard`).
-    if let Some(answer) = starting_gate(&routes.shared) {
-        return answer;
-    }
-    // 2. The gates of a control POST, in the Python's order (handler 621-628):
+    // 1. The gates of a control POST, in the Python's order (handler 621-628):
     // the key, then this route's own-page check (`/api/pricing` is not under
     // `/v1/`, so the page check does not run).
     let (parts, body) = req.into_parts();
@@ -183,12 +179,20 @@ async fn pricing(State(routes): State<PricingRoutes>, req: Request) -> Response 
         return deny;
     }
     let req = Request::from_parts(parts, body);
-    // 3. The control body: the cap's 413 before a byte is read, then the JSON
+    // 2. The control body: the cap's 413 before a byte is read, then the JSON
     // object or the 400.
     let fields = match json_control_body(req).await {
         Ok(fields) => fields,
         Err(answer) => return answer,
     };
+    // 3. The start-up gate: while the registry is wired and has shown no model
+    // yet, the request is the start-up 503 with `Retry-After` (rule R5.1,
+    // `serve/handler.py` 142-148's `starting_guard` - it only CATCHES the
+    // `ServerStarting` that `router.shown()` 706 raises, and that runs after
+    // the gates and the control body above).
+    if let Some(answer) = starting_gate(&routes.shared) {
+        return answer;
+    }
     // 4. The shown model, from the router's telemetry view.
     let name = match shown_model(&routes.shared, "pricing change").await {
         Ok(name) => name,
@@ -211,7 +215,7 @@ async fn pricing(State(routes): State<PricingRoutes>, req: Request) -> Response 
 }
 
 /// `serve/handler.py` 731-744 on the SHOWN model, in the `do_POST` order: the
-/// start-up 503, the gates, the control body, the shown model - and then the
+/// gates, the control body, the start-up 503, the shown model - and then the
 /// reset the CORE runs: the registry's ticket (`TotalsRegistry::expect_reset`)
 /// rides `RouterHandle::totals_reset`, the core's `Effect::TotalsReset` reaches
 /// the registry's accounting hook in the order of the accounted requests, and
@@ -222,13 +226,7 @@ async fn pricing(State(routes): State<PricingRoutes>, req: Request) -> Response 
 /// order; the shown model's owner is never touched directly here - the
 /// registry's forwarder is the model's books' one writer.
 async fn totals_reset(State(routes): State<PricingRoutes>, req: Request) -> Response {
-    // 1. The start-up gate: while the registry is wired and has shown no model
-    // yet, the request is the start-up 503 with `Retry-After` (rule R5.1,
-    // `serve/handler.py` 142-148's `starting_guard`).
-    if let Some(answer) = starting_gate(&routes.shared) {
-        return answer;
-    }
-    // 2. The gates of a control POST, in the Python's order (handler 621-628):
+    // 1. The gates of a control POST, in the Python's order (handler 621-628):
     // the key, then this route's own-page check (`/api/totals-reset` is not
     // under `/v1/`, so the page check does not run).
     let (parts, body) = req.into_parts();
@@ -236,9 +234,17 @@ async fn totals_reset(State(routes): State<PricingRoutes>, req: Request) -> Resp
         return deny;
     }
     let req = Request::from_parts(parts, body);
-    // 3. The control body: the cap's 413 before a byte is read, then the JSON
+    // 2. The control body: the cap's 413 before a byte is read, then the JSON
     // object or the 400.
     if let Err(answer) = json_control_body(req).await {
+        return answer;
+    }
+    // 3. The start-up gate: while the registry is wired and has shown no model
+    // yet, the request is the start-up 503 with `Retry-After` (rule R5.1,
+    // `serve/handler.py` 142-148's `starting_guard` - it only CATCHES the
+    // `ServerStarting` that `router.shown()` 732 raises, and that runs after
+    // the gates and the control body above).
+    if let Some(answer) = starting_gate(&routes.shared) {
         return answer;
     }
     // 4. The shown model, from the router's telemetry view.

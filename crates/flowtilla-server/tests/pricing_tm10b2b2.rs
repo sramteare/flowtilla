@@ -75,13 +75,14 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::{header, HeaderMap};
-use flowtilla_router::api::{Config, Hooks, ModelId, RouterHandle, Setup, SlotEntry};
+use flowtilla_router::api::{Checked, Config, Hooks, ModelId, RouterHandle, Setup, SlotEntry, Views};
 use flowtilla_server::routes::pricing::{gated_router as pricing_router, PricingRoutes};
 use flowtilla_server::routes::{app, ServerConfig};
-use flowtilla_server::telemetry::live_input::TotalsRegistry;
+use flowtilla_server::telemetry::live_input::{TotalsRegistry, TotalsSetup};
 use flowtilla_server::telemetry::totals::CliPrices;
 use rig::{method_not_found, router_over, serve, serve_session, session_registry, snapshot, CONTROL_WAIT, MODEL};
 use serde_json::{json, Value};
@@ -113,6 +114,18 @@ const READ_WAIT: Duration = Duration::from_secs(20);
 /// `tests/totals_tm4_route.rs` (`serde_refusal("nan")`) for the same body on
 /// the same route.
 const SERDE_NAN: &str = "expected value at line 1 column 28";
+/// The key the two start-up tests carry: F1's order is proved on a KEYED
+/// server, where the key gate (`_authorized`, `serve/handler.py` 619) has
+/// something to refuse before the start-up gate ever runs.
+const STARTUP_KEY: &str = "tm10b2b2-fix1-startup-key";
+/// The shown-model test's two models. ALPHA is configured FIRST (the plant's
+/// `cfg.models[0]`); BETA is registered FIRST in the start-up registry, so
+/// BETA is the front - the model the router SHOWS (`serve/router.py` 706-708:
+/// `add_service` sets `_front` only while it is None, the first registration,
+/// never the config's first). The shown name (beta) therefore differs from the
+/// first configured name (alpha), which is what F3 pins.
+const ALPHA: &str = "alpha";
+const BETA: &str = "beta";
 
 /// The goldens document.
 fn goldens() -> Value {
@@ -662,6 +675,16 @@ async fn the_pricing_goldens_replay() {
 /// request and a router with no shown model - and the plant that drops the gate
 /// from the handler turns THIS test red: the request would reach the telemetry
 /// view, find no shown model and answer the `owner_gone` 503 instead.
+///
+/// F1's order, over the same keyed rig: the `starting_guard` only CATCHES the
+/// `ServerStarting` that `router.shown()` raises (706 for this route), and
+/// `shown()` runs AFTER `_authorized` (619), the own-page check (626-627, over
+/// `_own_page` 1016-1031) and the control body (654-660) - so during start-up
+/// (a) a keyless request answers the 401, not the 503; (b) a foreign-Origin
+/// request answers 403 and a text/plain one 415; and only (c) a valid, keyed,
+/// same-host JSON POST answers the start-up 503 with `Retry-After`. The plant
+/// that puts `starting_gate` back FIRST (the old order) turns (a) red; the
+/// plant that drops the gate entirely turns (c) red.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_starting_gate_answers_the_startup_503() {
     let mut setup = Setup::new(Config::default());
@@ -673,6 +696,7 @@ async fn the_starting_gate_answers_the_startup_503() {
         .unwrap_or_else(|err| panic!("the reading reaches the actor: {err}"));
     let cfg = ServerConfig {
         models: vec![(model, MODEL.to_string())],
+        api_key: STARTUP_KEY.to_string(),
         control_wait: CONTROL_WAIT,
         ..ServerConfig::default()
     };
@@ -680,11 +704,72 @@ async fn the_starting_gate_answers_the_startup_503() {
     let router = app(handle, cfg).merge(pricing_router(state).method_not_allowed_fallback(method_not_found));
     let port = serve(router).await;
 
+    // (a) The key gate first: a keyless request on a keyed server answers the
+    // 401 (`_authorized`, handler 619 over 453-462), never the start-up 503.
     let answer = send(
         port,
         "POST",
         "/api/pricing",
         &[("Content-Type", "application/json")],
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        401,
+        "the key gate answers before the start-up gate (handler 619): {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+
+    // (b) The own-page check is before the start-up gate too: a foreign Origin
+    // answers the 403 (handler 626-627 over `_own_page` 1028-1030), a
+    // text/plain body the 415 (`_own_page` 1018-1020).
+    let bearer = format!("Bearer {STARTUP_KEY}");
+    let answer = send(
+        port,
+        "POST",
+        "/api/pricing",
+        &[
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+            ("Origin", "http://evil.example"),
+        ],
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        403,
+        "the own-page check answers before the start-up gate (handler 626-627): {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let answer = send(
+        port,
+        "POST",
+        "/api/pricing",
+        &[("Authorization", bearer.as_str()), ("Content-Type", "text/plain")],
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        415,
+        "the content-type check answers before the start-up gate (`_own_page` 1018-1020): {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+
+    // (c) A valid, keyed, same-host JSON POST passes every gate that precedes
+    // the start-up gate and answers IT: the 503 with `Retry-After`.
+    let same_origin = format!("http://127.0.0.1:{port}");
+    let answer = send(
+        port,
+        "POST",
+        "/api/pricing",
+        &[
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+            ("Origin", same_origin.as_str()),
+        ],
         b"{}",
     )
     .await;
@@ -716,6 +801,20 @@ async fn the_starting_gate_answers_the_startup_503() {
 /// `remove_dir_all` each other's totals files out from under their owners.
 fn scratch_reset() -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/tm10b2b2b2-reset");
+    prune_dead(&root);
+    let dir = root.join(format!("in-process-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("the scratch dir creates: {err}"));
+    dir
+}
+
+/// A scratch dir of the shown-model test under `logs/tmp/` (the task rule: no
+/// `/tmp`), carrying THIS process's id AND this test's own name - the
+/// `scratch_reset()` rule's: nextest runs one binary's tests at once, and a
+/// fixed dir would have each `remove_dir_all` the others' totals files out from
+/// under their owners.
+fn scratch_shown() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/tm10b2b2b2-shown");
     prune_dead(&root);
     let dir = root.join(format!("in-process-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -1076,6 +1175,14 @@ async fn the_totals_reset_goldens_replay() {
 /// the plant that drops the gate from the gated reset handler turns THIS test
 /// red: the request would reach the telemetry view, find no shown model and
 /// answer the `owner_gone` 503 instead of the start-up 503 with `Retry-After`.
+///
+/// F1's order over the same keyed rig, the reset route's half (the guard
+/// catches `router.shown()` at 732, after `_authorized` 619, the own-page check
+/// 626-627 and the control body 654-660): (a) keyless answers the 401, (b) a
+/// foreign Origin 403 and a text/plain body 415, (c) only a valid, keyed,
+/// same-host JSON POST answers the start-up 503 with `Retry-After`. The plant
+/// that puts `starting_gate` back FIRST in the reset handler turns (a) red; the
+/// plant that drops the gate turns (c) red.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_totals_reset_starting_gate_answers_the_startup_503() {
     let mut setup = Setup::new(Config::default());
@@ -1087,6 +1194,7 @@ async fn the_totals_reset_starting_gate_answers_the_startup_503() {
         .unwrap_or_else(|err| panic!("the reading reaches the actor: {err}"));
     let cfg = ServerConfig {
         models: vec![(model, MODEL.to_string())],
+        api_key: STARTUP_KEY.to_string(),
         control_wait: CONTROL_WAIT,
         ..ServerConfig::default()
     };
@@ -1094,11 +1202,72 @@ async fn the_totals_reset_starting_gate_answers_the_startup_503() {
     let router = app(handle, cfg).merge(pricing_router(state).method_not_allowed_fallback(method_not_found));
     let port = serve(router).await;
 
+    // (a) The key gate first: a keyless request on a keyed server answers the
+    // 401 (`_authorized`, handler 619 over 453-462), never the start-up 503.
     let answer = send(
         port,
         "POST",
         "/api/totals-reset",
         &[("Content-Type", "application/json")],
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        401,
+        "the key gate answers before the start-up gate (handler 619): {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+
+    // (b) The own-page check is before the start-up gate too: a foreign Origin
+    // answers the 403 (handler 626-627 over `_own_page` 1028-1030), a
+    // text/plain body the 415 (`_own_page` 1018-1020).
+    let bearer = format!("Bearer {STARTUP_KEY}");
+    let answer = send(
+        port,
+        "POST",
+        "/api/totals-reset",
+        &[
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+            ("Origin", "http://evil.example"),
+        ],
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        403,
+        "the own-page check answers before the start-up gate (handler 626-627): {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let answer = send(
+        port,
+        "POST",
+        "/api/totals-reset",
+        &[("Authorization", bearer.as_str()), ("Content-Type", "text/plain")],
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        415,
+        "the content-type check answers before the start-up gate (`_own_page` 1018-1020): {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+
+    // (c) A valid, keyed, same-host JSON POST passes every gate that precedes
+    // the start-up gate and answers IT: the 503 with `Retry-After`.
+    let same_origin = format!("http://127.0.0.1:{port}");
+    let answer = send(
+        port,
+        "POST",
+        "/api/totals-reset",
+        &[
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+            ("Origin", same_origin.as_str()),
+        ],
         b"{}",
     )
     .await;
@@ -1121,5 +1290,221 @@ async fn the_totals_reset_starting_gate_answers_the_startup_503() {
         answer.headers.get("retry-after").and_then(|value| value.to_str().ok()),
         Some("5"),
         "the start-up 503 carries the `Retry-After` (rule R4.10, `RETRY_AFTER_S`)"
+    );
+}
+
+/// The shown-model test's two totals files, seeded in `dir`: ALPHA's and BETA's,
+/// each with a distinct `since` so the two are tellable apart before any
+/// operation. The registry reads each once at start-up (`serve/server.py`
+/// 781-801), so the seed stands before it spawns. Returns the base path text,
+/// the two files' paths and ALPHA's seed bytes (the "untouched" comparison).
+fn seed_two_model_totals(dir: &Path) -> (String, PathBuf, PathBuf, Vec<u8>) {
+    let base = dir.join("shown-totals");
+    let base_text = base
+        .to_str()
+        .unwrap_or_else(|| panic!("the base path is text"))
+        .to_owned();
+    let alpha_file = dir.join("shown-totals.alpha.json");
+    let beta_file = dir.join("shown-totals.beta.json");
+    let alpha_seed = json!({
+        "since": 1_111_i64,
+        "requests": 1,
+        "prompt": 2,
+        "reused": 0,
+        "written": 0,
+        "prompt_ms": 0.0,
+        "decode_ms": 0.0
+    });
+    let beta_seed = json!({
+        "since": 2_222_i64,
+        "requests": 3,
+        "prompt": 4,
+        "reused": 0,
+        "written": 0,
+        "prompt_ms": 0.0,
+        "decode_ms": 0.0
+    });
+    let alpha_text = serde_json::to_string(&alpha_seed).unwrap_or_else(|err| panic!("the seed is written: {err}"));
+    let beta_text = serde_json::to_string(&beta_seed).unwrap_or_else(|err| panic!("the seed is written: {err}"));
+    fs::write(&alpha_file, alpha_text.as_bytes()).unwrap_or_else(|err| panic!("ALPHA's seed file writes: {err}"));
+    fs::write(&beta_file, beta_text.as_bytes()).unwrap_or_else(|err| panic!("BETA's seed file writes: {err}"));
+    let alpha_bytes = alpha_text.into_bytes();
+    (base_text, alpha_file, beta_file, alpha_bytes)
+}
+
+/// The shown-model test's router: BETA's slot registers FIRST, so BETA is the
+/// front - the model the router SHOWS (`serve/router.py` 706-708, `add_service`'
+/// `_front`) - and ALPHA's second. This is the server's own registration path
+/// (`registry::on_registered`, the actor-side half of `add_service`): the front
+/// is the first registration and `current` is never set, so `shown` falls back
+/// to the front. The synchronous Telemetry-view round trip at the end drains the
+/// registration commands (the actor's biased select takes `reg_rx` before
+/// `cmd_rx`) before the first request can race them. Returns the handle and the
+/// two models' ids, ALPHA first.
+async fn shown_model_router(registry: &TotalsRegistry) -> (RouterHandle, ModelId, ModelId) {
+    let mut setup = Setup::new(Config::default());
+    let slots_registry = setup.startup([
+        SlotEntry::new(BETA, "basalt.basalt", 4096),
+        SlotEntry::new(ALPHA, "basalt.basalt", 4096),
+    ]);
+    assert_eq!(
+        slots_registry.slots().len(),
+        2,
+        "the start-up registry carries the two configured slots"
+    );
+    let beta_id = slots_registry.slots().first().map_or(ModelId(0), |slot| slot.model);
+    let alpha_id = slots_registry.slots().get(1).map_or(ModelId(1), |slot| slot.model);
+    let handle = setup.spawn_with_registry(
+        slots_registry,
+        BTreeMap::new(),
+        None,
+        Hooks {
+            accounting: Arc::new(registry.clone()),
+            ..Hooks::logging()
+        },
+    );
+    registry.attach_router(handle.clone());
+    handle
+        .hw(snapshot())
+        .unwrap_or_else(|err| panic!("the reading reaches the actor: {err}"));
+    handle
+        .registry()
+        .ready(0, Checked::served(BETA))
+        .unwrap_or_else(|err| panic!("BETA's slot comes up: {err}"));
+    handle
+        .registry()
+        .ready(1, Checked::served(ALPHA))
+        .unwrap_or_else(|err| panic!("ALPHA's slot comes up: {err}"));
+    handle
+        .registry()
+        .finish()
+        .unwrap_or_else(|err| panic!("the registration finishes: {err}"));
+    handle
+        .views(Views::Telemetry)
+        .unwrap_or_else(|err| panic!("the actor takes the view read: {err}"))
+        .await
+        .unwrap_or_else(|err| panic!("the view read is answered: {err}"));
+    (handle, alpha_id, beta_id)
+}
+
+/// F3: the routes act on the SHOWN model - the name the core reports through
+/// `TelemetryView.shown` (`serve/router.py` 748-754's `Router.shown`, read here
+/// through the router's telemetry view, never re-derived) - not on the first
+/// CONFIGURED model. BETA is registered first (the front - the shown model);
+/// ALPHA is configured first (`cfg.models[0]`). POST `/api/pricing` writes
+/// BETA's totals file and leaves ALPHA's byte-identical; POST
+/// `/api/totals-reset` moves BETA's file to `.prev.json` and leaves ALPHA's
+/// alone (no `.prev.json`, byte-identical). The plant that replaces the shown
+/// name with the first configured model's name (`cfg.models[0].1`) turns THIS
+/// test red: the routes would act on ALPHA's files.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_routes_act_on_the_shown_model_not_the_first_configured() {
+    let dir = scratch_shown();
+    let (base_text, alpha_file, beta_file, alpha_seed) = seed_two_model_totals(&dir);
+    let models = vec![ALPHA.to_string(), BETA.to_string()];
+    let start = TotalsRegistry::spawn(&TotalsSetup {
+        given: Some(&base_text),
+        config: None,
+        models: &models,
+        multi: true,
+        reset: false,
+        prices: CliPrices::default(),
+        now: stamp(),
+    });
+    assert!(
+        start.refusals.is_empty(),
+        "the two models are accepted: {:?}",
+        start.refusals
+    );
+    let registry = start.registry;
+    let (handle, alpha_id, beta_id) = shown_model_router(&registry).await;
+    let cfg = ServerConfig {
+        models: vec![(alpha_id, ALPHA.to_string()), (beta_id, BETA.to_string())],
+        control_wait: CONTROL_WAIT,
+        ..ServerConfig::default()
+    };
+    let state = PricingRoutes::new(handle.clone(), cfg.clone(), registry);
+    let router = app(handle, cfg).merge(pricing_router(state).method_not_allowed_fallback(method_not_found));
+    let port = serve(router).await;
+
+    // POST /api/pricing acts on the SHOWN model (BETA): BETA's file carries the
+    // new price; ALPHA's - the first CONFIGURED model - is byte-identical.
+    let answer = send(
+        port,
+        "POST",
+        "/api/pricing",
+        &[("Content-Type", "application/json")],
+        br#"{"cost_input_per_million": 7.5}"#,
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        200,
+        "the pricing POST on the shown model: {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let beta_after: Value =
+        serde_json::from_slice(&fs::read(&beta_file).unwrap_or_else(|err| panic!("BETA's file reads: {err}")))
+            .unwrap_or_else(|err| panic!("BETA's file is JSON: {err}"));
+    assert_eq!(
+        beta_after["cost_input_per_million"].as_f64(),
+        Some(7.5),
+        "the price landed on the SHOWN model's file"
+    );
+    assert_eq!(
+        fs::read(&alpha_file).unwrap_or_else(|err| panic!("ALPHA's file reads: {err}")),
+        alpha_seed,
+        "the first CONFIGURED model's file is untouched by the pricing"
+    );
+
+    // POST /api/totals-reset acts on the SHOWN model (BETA): BETA's file moves
+    // to `.prev.json` carrying its pre-reset state, the fresh file zeroes the
+    // counters and keeps the price; ALPHA's stays alone (no `.prev.json`,
+    // byte-identical).
+    let answer = send(
+        port,
+        "POST",
+        "/api/totals-reset",
+        &[("Content-Type", "application/json")],
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        200,
+        "the totals reset on the shown model: {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let beta_prev = dir.join("shown-totals.beta.prev.json");
+    assert!(beta_prev.is_file(), "the SHOWN model's file moved to .prev.json");
+    assert!(
+        !dir.join("shown-totals.alpha.prev.json").exists(),
+        "the first CONFIGURED model's file did not move"
+    );
+    let beta_prev_value: Value =
+        serde_json::from_slice(&fs::read(&beta_prev).unwrap_or_else(|err| panic!("BETA's .prev.json reads: {err}")))
+            .unwrap_or_else(|err| panic!("BETA's .prev.json is JSON: {err}"));
+    assert_eq!(
+        beta_prev_value["cost_input_per_million"].as_f64(),
+        Some(7.5),
+        "the .prev.json carries the SHOWN model's pre-reset state"
+    );
+    let beta_reset: Value =
+        serde_json::from_slice(&fs::read(&beta_file).unwrap_or_else(|err| panic!("BETA's file reads: {err}")))
+            .unwrap_or_else(|err| panic!("BETA's file is JSON: {err}"));
+    assert_eq!(
+        beta_reset["requests"].as_u64(),
+        Some(0),
+        "the SHOWN model's counters are zeroed by the reset"
+    );
+    assert_eq!(
+        beta_reset["cost_input_per_million"].as_f64(),
+        Some(7.5),
+        "the reset keeps the price it was given"
+    );
+    assert_eq!(
+        fs::read(&alpha_file).unwrap_or_else(|err| panic!("ALPHA's file reads: {err}")),
+        alpha_seed,
+        "ALPHA's file is still untouched after the reset"
     );
 }

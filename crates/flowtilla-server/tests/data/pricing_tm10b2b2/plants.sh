@@ -66,37 +66,49 @@ trap restore_all EXIT
 broken=0
 not_caught=0
 
-# The one judge (integrator rule, 2026-12-11). Sets CAUGHT=1 when a named
-# test failed, CAUGHT=0 when the run passed; SCRIPT ERROR exits 2.
-judge() { # $1 plant name, $2 log file, $3 cargo exit code
-    if grep -qE 'could not compile|^error\[E|^error: could not' "$2"; then
-        echo "SCRIPT ERROR: $1 did not compile"
+# The one judge (integrator rule, 2026-12-11; F5, fix round 1: it now requires
+# the NAMED catcher test for each plant, the way plants_mount.sh checks names -
+# any FAIL line is no longer "caught"). Sets CAUGHT=1 when every named test
+# failed, CAUGHT=0 when the run passed or a named test stayed green; SCRIPT
+# ERROR exits 2.
+judge() { # $1 plant name, $2 log file, $3 cargo exit code, $4.. named tests that must go red
+    local name=$1 log=$2 rc=$3
+    shift 3
+    local expected=("$@")
+    local one
+    if grep -qE 'could not compile|^error\[E|^error: could not' "$log"; then
+        echo "SCRIPT ERROR: $name did not compile"
         restore_all
         exit 2
     fi
-    if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$2" || grep -q 'no tests to run' "$2"; then
-        echo "SCRIPT ERROR: $1 ran no tests"
+    if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$log" || grep -q 'no tests to run' "$log"; then
+        echo "SCRIPT ERROR: $name ran no tests"
         restore_all
         exit 2
     fi
-    if [ "$3" -eq 0 ]; then
-        echo "$1 NOT CAUGHT"
+    if [ "$rc" -eq 0 ]; then
+        echo "$name NOT CAUGHT (the run passed)"
         not_caught=$((not_caught + 1))
         CAUGHT=0
         return
     fi
-    if ! grep -qE '^[[:space:]]+FAIL \[' "$2"; then
-        echo "SCRIPT ERROR: $1 failed with no named test"
-        restore_all
-        exit 2
-    fi
-    echo "$1 caught by:"
-    grep -E '^[[:space:]]+FAIL \[' "$2" | sort -u
+    for one in "${expected[@]}"; do
+        if ! grep -qE "FAIL \[.*${one}" "$log"; then
+            echo "$name NOT CAUGHT: ${one} stayed green"
+            not_caught=$((not_caught + 1))
+            CAUGHT=0
+            return
+        fi
+    done
+    echo "$name caught by:"
+    grep -E '^[[:space:]]+FAIL \[' "$log" | sort -u
     CAUGHT=1
 }
 
-plant() { # name file sed-expression
+plant() { # name file sed-expression expected-tests... (F5: the named catchers)
     local name=$1 file=$2 expr=$3
+    shift 3
+    local expected=("$@")
     local before after rc
     before=$(md5sum "$file" | cut -d' ' -f1)
     cp "$file" "$OUT/$name.orig"
@@ -110,7 +122,47 @@ plant() { # name file sed-expression
     "${RUN[@]}" "${SELECT[@]}" > "$OUT/$name.txt" 2>&1
     rc=$?
     CAUGHT=1
-    judge "$name" "$OUT/$name.txt" "$rc"
+    judge "$name" "$OUT/$name.txt" "$rc" "${expected[@]}"
+    cp "$OUT/$name.orig" "$file"
+    after=$(md5sum "$file" | cut -d' ' -f1)
+    if [ "$before" != "$after" ]; then
+        echo "$name: BROKEN md5 $before -> $after"
+        broken=$((broken + 1))
+    elif [ "$CAUGHT" -eq 1 ]; then
+        echo "$name: OK caught, md5 restored $after"
+    else
+        echo "$name: NOT CAUGHT, md5 restored $after"
+    fi
+}
+
+# plant_py - the python-edit sibling of plant() for the fix-round-1 plants whose
+# edit is a block MOVE (the start-up gate back to the top of a handler), which a
+# one-line sed cannot express. Same contract as plant(): the python program reads
+# the file path from argv[1] on stdin, the named catchers follow the file, and
+# the md5 is checked after the restore.
+plant_py() { # name file expected-tests... (python edit program on stdin)
+    local name=$1 file=$2
+    shift 2
+    local expected=("$@")
+    local before after rc
+    before=$(md5sum "$file" | cut -d' ' -f1)
+    cp "$file" "$OUT/$name.orig"
+    python3 - "$file" || {
+        echo "SCRIPT ERROR: $name the edit did not apply"
+        cp "$OUT/$name.orig" "$file"
+        restore_all
+        exit 2
+    }
+    if cmp -s "$file" "$OUT/$name.orig"; then
+        echo "SCRIPT ERROR: $name the anchor matched nothing - the edit changed nothing"
+        cp "$OUT/$name.orig" "$file"
+        restore_all
+        exit 2
+    fi
+    "${RUN[@]}" "${SELECT[@]}" > "$OUT/$name.txt" 2>&1
+    rc=$?
+    CAUGHT=1
+    judge "$name" "$OUT/$name.txt" "$rc" "${expected[@]}"
     cp "$OUT/$name.orig" "$file"
     after=$(md5sum "$file" | cut -d' ' -f1)
     if [ "$before" != "$after" ]; then
@@ -147,21 +199,24 @@ echo "baseline: OK"
 # shown model and answers the owner_gone 503 where the start-up 503 (with
 # `Retry-After`, rule R5.1) is owed - the start-up gate's test goes red.
 plant P1-starting-gate-removed "$PRICING" \
-    '/^async fn pricing(/,/^}$/ { /^    if let Some(answer) = starting_gate(&routes\.shared) {$/,/^    }$/d }'
+    '/^async fn pricing(/,/^}$/ { /^    if let Some(answer) = starting_gate(&routes\.shared) {$/,/^    }$/d }' \
+    the_starting_gate_answers_the_startup_503
 
 # P2 the key gate is dropped from `post_gates`: on the keyed server of the
 # G1-401 goldens the route answers the whole reply where the Python's
 # `_authorized` (`serve/handler.py` 453-462 at 621-622) answers the 401 -
 # `G1-401-pricing` goes red.
 plant P2-key-gate-removed "$GATES" \
-    '/^pub(crate) fn post_gates/,/^}$/ { /^    if let Some(deny) = check_auth(shared, headers) {$/,/^    }$/d }'
+    '/^pub(crate) fn post_gates/,/^}$/ { /^    if let Some(deny) = check_auth(shared, headers) {$/,/^    }$/d }' \
+    the_pricing_goldens_replay
 
 # P3 the own-page check is dropped from `post_gates`: a foreign origin controls
 # the server where the Python's `_own_page` (`serve/handler.py` 1016-1031, over
 # `OWN_PAGE_ROUTES` 71-86 at 627-628) answers the 403 - `G1-403-pricing` goes
 # red.
 plant P3-own-page-removed "$GATES" \
-    '/^pub(crate) fn post_gates/,/^}$/ { /^    if let Some(deny) = own_page(shared, what, headers) {$/,/^    }$/d }'
+    '/^pub(crate) fn post_gates/,/^}$/ { /^    if let Some(deny) = own_page(shared, what, headers) {$/,/^    }$/d }' \
+    the_pricing_goldens_replay
 
 # TM10b-2b-2 B2 plants: the three the B2 brief names, each mutating the gated
 # `totals_reset` handler in src/routes/pricing.rs (P1-P3 above plant the
@@ -178,13 +233,16 @@ plant P3-own-page-removed "$GATES" \
 # shorter test bound (all consts), so this plant run takes ~5 x 155 s and the
 # report names that.
 plant P4-reset-starting-gate-removed "$PRICING" \
-    '/^async fn totals_reset(/,/^}$/ { /^    if let Some(answer) = starting_gate(&routes\.shared) {$/,/^    }$/d }'
+    '/^async fn totals_reset(/,/^}$/ { /^    if let Some(answer) = starting_gate(&routes\.shared) {$/,/^    }$/d }' \
+    the_totals_reset_starting_gate_answers_the_startup_503
 
 plant P5-reset-post-gates-removed "$PRICING" \
-    '/^async fn totals_reset(/,/^}$/ { /^    if let Err(deny) = post_gates(&routes\.shared, "\/api\/totals-reset", RESET_WHAT, &parts\.headers) {$/,/^    }$/d }'
+    '/^async fn totals_reset(/,/^}$/ { /^    if let Err(deny) = post_gates(&routes\.shared, "\/api\/totals-reset", RESET_WHAT, &parts\.headers) {$/,/^    }$/d }' \
+    the_totals_reset_goldens_replay
 
 plant P6-reset-send-to-core-removed "$PRICING" \
-    '/^async fn totals_reset(/,/^}$/ { /^            if let Err(err) = routes\.shared\.handle\.totals_reset(\*model_id, ticket) {$/,/^            }$/d }'
+    '/^async fn totals_reset(/,/^}$/ { /^            if let Err(err) = routes\.shared\.handle\.totals_reset(\*model_id, ticket) {$/,/^            }$/d }' \
+    the_totals_reset_goldens_replay
 
 # P7 (TM10b-2b-2 B3a) the post_gates call is dropped from the gated PRICING
 # handler ALONE (the reset handler keeps its own): on the keyed server of the
@@ -201,7 +259,8 @@ plant P6-reset-send-to-core-removed "$PRICING" \
 RUN=(cargo nextest run --retries 0 -p flowtilla-server --test totals_tm4_route --test pricing_tm10b2b2)
 SELECT=()
 plant P7-pricing-post-gates-removed "$PRICING" \
-    '/^async fn pricing(/,/^}$/ { /^    if let Err(deny) = post_gates(&routes\.shared, "\/api\/pricing", PRICING_WHAT, &parts\.headers) {$/,/^    }$/d }'
+    '/^async fn pricing(/,/^}$/ { /^    if let Err(deny) = post_gates(&routes\.shared, "\/api\/pricing", PRICING_WHAT, &parts\.headers) {$/,/^    }$/d }' \
+    the_pricing_goldens_replay
 
 # P7b the TM4 side of P7's run: the route tests stayed green under the plant -
 # they catch nothing about gating. A red TM4 run here is a finding (broken),
@@ -216,6 +275,56 @@ elif ! grep -qE '^[[:space:]]+PASS \[.*totals_tm4_route' "$P7_LOG"; then
 else
     echo "P7b: totals_tm4_route stayed green under P7 - catches nothing about gating"
 fi
+
+# Fix round 1 (F1, F3). P7 above left RUN/SELECT on the two-binary set; the
+# fix-round plants run the pricing test binary alone (every catcher below is in
+# it), so the selection goes back to the default.
+RUN=(cargo nextest run --retries 0 -p flowtilla-server --test pricing_tm10b2b2)
+SELECT=(-E 'binary(/pricing_tm10b2b2/)')
+
+# P-order-pricing (F1): the start-up gate goes back FIRST in the pricing handler
+# - the order before fix round 1, when `starting_gate` ran before `_authorized`.
+# The edit MOVES the gate's three code lines from after the control body to the
+# top of the handler (its comment stays behind, cosmetic and temporary), so a
+# keyless request on the keyed start-up rig is answered by the gate (503) before
+# the key gate can answer its 401 - case (a) of the start-up test goes red. The
+# old P1 (gate removed entirely) is still caught by case (c) above.
+plant_py P-order-pricing-starting-gate-first "$PRICING" the_starting_gate_answers_the_startup_503 <<'PYEOF'
+import sys
+path = sys.argv[1]
+lines = open(path).read().split("\n")
+sig = next(i for i, line in enumerate(lines) if line.startswith("async fn pricing("))
+gate = next(i for i in range(sig, len(lines)) if "if let Some(answer) = starting_gate(&routes.shared) {" in lines[i])
+block = lines[gate:gate + 3]
+del lines[gate:gate + 3]
+lines[sig + 1:sig + 1] = block
+open(path, "w").write("\n".join(lines))
+PYEOF
+
+# P-order-reset (F1): the same move in the totals-reset handler - case (a) of
+# the reset route's start-up test goes red.
+plant_py P-order-reset-starting-gate-first "$PRICING" the_totals_reset_starting_gate_answers_the_startup_503 <<'PYEOF'
+import sys
+path = sys.argv[1]
+lines = open(path).read().split("\n")
+sig = next(i for i, line in enumerate(lines) if line.startswith("async fn totals_reset("))
+gate = next(i for i in range(sig, len(lines)) if "if let Some(answer) = starting_gate(&routes.shared) {" in lines[i])
+block = lines[gate:gate + 3]
+del lines[gate:gate + 3]
+lines[sig + 1:sig + 1] = block
+open(path, "w").write("\n".join(lines))
+PYEOF
+
+# P-shown (F3): the routes act on the first CONFIGURED model instead of the
+# SHOWN one. shown_model - the single source of the shown name for BOTH handlers
+# - answers the first configured model's name rather than the telemetry view's
+# shown name. The two-model test (BETA registered first = shown, ALPHA configured
+# first = cfg.models[0]) goes red: the routes write ALPHA's files where BETA's
+# are owed. (The brief's expression is `routes.shared.cfg.models[0].1.clone()`;
+# inside shown_model the same state is `shared.cfg.models[0].1.clone()`.)
+plant P-shown-first-configured-model "$PRICING" \
+    's/Reply::Telemetry(view) => Ok(view\.shown),/Reply::Telemetry(_) => Ok(Some(shared.cfg.models[0].1.clone())),/' \
+    the_routes_act_on_the_shown_model_not_the_first_configured
 
 if [ "$(md5sum "$PRICING" | sort)" = "$BASELINE_PRICING" ]; then
     echo "restored: routes/pricing.rs matches its pre-plant md5"

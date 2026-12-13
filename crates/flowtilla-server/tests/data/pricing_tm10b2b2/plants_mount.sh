@@ -29,21 +29,6 @@
 #    alternative - the Option condition inverted, the routes mounted regardless
 #    - and the report names the deviation.
 #
-# DOCUMENTED DEVIATION (2026-12-13): in this tree `cargo nextest run` cannot
-# build the package: cargo 1.99 compiles the package's bin for every
-# `cargo test`/`cargo nextest` invocation even with `--test` selection (a
-# minimal probe under a scratch dir proved it), and the B3b hunk's
-# `LiveRoutes.totals` field breaks the bin's `LiveRoutes { .. }` literal in
-# src/main.rs (E0063) - a hook file this round reports by name and never
-# edits. The script still calls plain `cargo nextest run` first; when the ONLY
-# build error is that known bin breakage and the selected test binary was
-# freshly rebuilt by the same cargo step, the script runs the fresh binary
-# directly and judges its libtest output (a `test result:` line with a nonzero
-# count stands in for the nextest Summary line - the run proved tests ran).
-# Any other build error, a stale binary or a run with no tests is a SCRIPT
-# ERROR (exit 2), never a plant that bit. In a healthy tree the nextest path
-# is the only one taken.
-#
 # Plain cargo: this script names no runner, no guard and no memory cap - the
 # caller wraps the whole script in one. Scratch copies and the per-plant test
 # output live under target/plants/tm10b2b2b3b/, this run's own folder inside
@@ -90,67 +75,28 @@ trap restore_all EXIT
 broken=0
 not_caught=0
 
-# The known bin-only breakage: the package bin (src/main.rs) fails on the
-# E0063 the B3b hunk's field causes, and nothing else fails to build.
-bin_only_break() { # $1 log
-    grep -q 'could not compile `flowtilla-server` (bin "flowtilla")' "$1" &&
-        grep -q 'main\.rs' "$1" &&
-        ! grep -qE 'could not compile `flowtilla-server` \(test' "$1"
-}
-
-# One run of the tests: nextest first, the fresh binary directly when the only
-# breakage is the known one. Sets LOG, RC and MODE (nextest|fallback).
-run_tests() { # $1 planted file (for the freshness check)
-    local planted=$1
+# One run of the tests: plain `cargo nextest run`. Sets LOG and RC.
+run_tests() {
     LOG="$OUT/last-nextest.txt"
     "${RUN[@]}" "${SELECT[@]}" > "$LOG" 2>&1
     RC=$?
-    MODE=nextest
-    if [ "$RC" -ne 0 ] && bin_only_break "$LOG"; then
-        local bin
-        bin=$(ls -t target/debug/deps/pricing_mount_tm10b2b2-* | grep -v '\.d$' | head -1)
-        if [ -z "$bin" ] || [ ! -x "$bin" ]; then
-            echo "SCRIPT ERROR: the test binary stands nowhere"
-            exit 2
-        fi
-        if [ ! "$bin" -nt "$planted" ]; then
-            echo "SCRIPT ERROR: the test binary $bin is older than the planted $planted - it was not rebuilt"
-            exit 2
-        fi
-        LOG="$OUT/last-fallback.txt"
-        "$bin" --test-threads=2 > "$LOG" 2>&1
-        RC=$?
-        MODE=fallback
-    fi
 }
 
 # The one judge. Sets CAUGHT=1 when every named test failed, CAUGHT=0 when the
-# run passed; a build error (other than the known bin breakage, which the
-# fallback above handled), a run with no tests, or a malformed failure list is
-# a SCRIPT ERROR (exit 2), never a plant that bit.
+# run passed or a named test stayed green; a build error or a run with no tests
+# is a SCRIPT ERROR (exit 2), never a plant that bit.
 judge() { # $1 plant name, $2.. named tests that must go red
     local name=$1
     shift
     local expected=("$@")
     local one
-    if [ "$MODE" = nextest ]; then
-        if grep -qE 'could not compile|^error\[E|^error: could not' "$LOG"; then
-            echo "SCRIPT ERROR: $name did not compile"
-            exit 2
-        fi
-        if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$LOG" || grep -q 'no tests to run' "$LOG"; then
-            echo "SCRIPT ERROR: $name ran no tests"
-            exit 2
-        fi
-    else
-        if ! grep -qE '^test result: ' "$LOG"; then
-            echo "SCRIPT ERROR: $name ran no tests"
-            exit 2
-        fi
-        if ! grep -E '^test result:' "$LOG" | grep -qE '[1-9][0-9]* passed|[1-9][0-9]* failed'; then
-            echo "SCRIPT ERROR: $name ran no tests"
-            exit 2
-        fi
+    if grep -qE 'could not compile|^error\[E|^error: could not' "$LOG"; then
+        echo "SCRIPT ERROR: $name did not compile"
+        exit 2
+    fi
+    if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$LOG" || grep -q 'no tests to run' "$LOG"; then
+        echo "SCRIPT ERROR: $name ran no tests"
+        exit 2
     fi
     if [ "$RC" -eq 0 ]; then
         echo "$name NOT CAUGHT (the run passed)"
@@ -159,28 +105,15 @@ judge() { # $1 plant name, $2.. named tests that must go red
         return
     fi
     for one in "${expected[@]}"; do
-        if [ "$MODE" = nextest ]; then
-            if ! grep -qE "FAIL \[.*${one}" "$LOG"; then
-                echo "$name NOT CAUGHT: ${one} stayed green"
-                not_caught=$((not_caught + 1))
-                CAUGHT=0
-                return
-            fi
-        else
-            if ! grep -qE "^    ${one}\$" "$LOG"; then
-                echo "$name NOT CAUGHT: ${one} stayed green"
-                not_caught=$((not_caught + 1))
-                CAUGHT=0
-                return
-            fi
+        if ! grep -qE "FAIL \[.*${one}" "$LOG"; then
+            echo "$name NOT CAUGHT: ${one} stayed green"
+            not_caught=$((not_caught + 1))
+            CAUGHT=0
+            return
         fi
     done
     echo "$name caught by:"
-    if [ "$MODE" = nextest ]; then
-        grep -E '^[[:space:]]+FAIL \[' "$LOG" | sort -u
-    else
-        grep -E '^    [a-z]' "$LOG" | sort -u
-    fi
+    grep -E '^[[:space:]]+FAIL \[' "$LOG" | sort -u
     CAUGHT=1
 }
 
@@ -220,31 +153,20 @@ plant() { # $1 name, $2 file, $3 python edit program on stdin, $4.. named tests
 # Baseline (integrator rule): the un-planted tree must run the tests and be
 # green before any plant is judged.
 run_tests "$MOD"
-if [ "$MODE" = nextest ]; then
-    if grep -qE 'could not compile|^error\[E|^error: could not' "$LOG"; then
-        echo "SCRIPT ERROR: baseline did not compile"
-        exit 2
-    fi
-    if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$LOG" || grep -q 'no tests to run' "$LOG"; then
-        echo "SCRIPT ERROR: baseline ran no tests"
-        exit 2
-    fi
-else
-    if ! grep -E '^test result:' "$LOG" | grep -q '^test result: ok\.'; then
-        echo "SCRIPT ERROR: baseline is not green"
-        exit 2
-    fi
+if grep -qE 'could not compile|^error\[E|^error: could not' "$LOG"; then
+    echo "SCRIPT ERROR: baseline did not compile"
+    exit 2
+fi
+if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$LOG" || grep -q 'no tests to run' "$LOG"; then
+    echo "SCRIPT ERROR: baseline ran no tests"
+    exit 2
 fi
 if [ "$RC" -ne 0 ]; then
     echo "SCRIPT ERROR: baseline is not green"
     exit 2
 fi
-if [ "$MODE" = nextest ]; then
-    grep -E 'Summary' "$LOG"
-else
-    grep -E '^test result:' "$LOG"
-fi
-echo "baseline: OK ($MODE mode)"
+grep -E 'Summary' "$LOG"
+echo "baseline: OK"
 
 # P1 the pricing merge is removed from app(): the routes are not mounted, the
 # keyed cases answer the fallback 404 - case b and case d go red (case a, c and

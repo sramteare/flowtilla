@@ -72,9 +72,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, StatusCode};
 use flowtilla_hw::hardware::{CardReading, Snapshot};
-use flowtilla_router::api::{Config, Hooks, ModelId, RouterHandle, Setup};
+use flowtilla_router::api::{Config, Hooks, ModelId, RouterHandle, Setup, SlotEntry};
 use flowtilla_server::routes::{app, ServerConfig};
 use flowtilla_server::telemetry::live_input::{TotalsRegistry, TotalsSetup};
 use flowtilla_server::telemetry::totals::CliPrices;
@@ -103,6 +103,10 @@ const CONTROL_WAIT: Duration = Duration::from_secs(5);
 /// (`tools/pricing_fixtures.py`'s `totals-seed` step), so the registry's
 /// start-up read meets the same figure the reference's did.
 const SEED_SINCE: i64 = 1_700_000_000;
+/// The key the start-up order test (case f) carries: F1's order is proved on a
+/// KEYED server, where the key gate (`_authorized`, `serve/handler.py` 619) has
+/// something to refuse before the start-up gate ever runs.
+const STARTUP_KEY: &str = "tm10b2b2-fix1-startup-key";
 
 /// The goldens document.
 fn goldens() -> Value {
@@ -199,9 +203,10 @@ fn key_of(doc: &Value) -> String {
         .to_owned()
 }
 
-/// One answer: its status and its whole body.
+/// One answer: its status, its head's headers and its whole body.
 struct Answer {
     status: u16,
+    headers: HeaderMap,
     body: Vec<u8>,
 }
 
@@ -249,24 +254,37 @@ async fn send(port: u16, method: &str, path: &str, headers: &[(&str, &str)], bod
     })
     .await
     .unwrap_or_else(|err| panic!("the blocking read ends: {err}"));
-    let (status, body) = answer_of(&raw_bytes);
-    Answer { status, body }
+    let (status, headers, body) = answer_of(&raw_bytes);
+    Answer { status, headers, body }
 }
 
-/// Split one answer's bytes into its status and its body.
-fn answer_of(raw: &[u8]) -> (u16, Vec<u8>) {
+/// Split one answer's bytes into its status, its head's headers and its body
+/// (the `pricing_tm10b2b2.rs` client's own split): the start-up test reads the
+/// `Retry-After` of the 503 from the headers.
+fn answer_of(raw: &[u8]) -> (u16, HeaderMap, Vec<u8>) {
     let head_end = raw
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
         .map_or(raw.len(), |at| at + 4);
     let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
-    let status = head
-        .lines()
+    let mut lines = head.lines();
+    let status = lines
         .next()
         .and_then(|line| line.split(' ').nth(1))
         .and_then(|code| code.parse().ok())
         .unwrap_or_else(|| panic!("the answer carries a status line: {head:?}"));
-    (status, raw[head_end..].to_vec())
+    let mut headers = HeaderMap::new();
+    for line in lines.skip(1) {
+        if let Some((name, value)) = line.split_once(':') {
+            if let (Ok(name), Ok(value)) = (
+                header::HeaderName::from_bytes(name.trim().as_bytes()),
+                header::HeaderValue::from_str(value.trim()),
+            ) {
+                headers.insert(name, value);
+            }
+        }
+    }
+    (status, headers, raw[head_end..].to_vec())
 }
 
 /// One golden step's request headers: the key when the case is keyed, the
@@ -694,6 +712,112 @@ async fn e_without_a_totals_registry_the_routes_are_not_mounted() {
             got,
             json!({"error": {"message": "not found"}}),
             "POST {path} answers the app's 404"
+        );
+    }
+}
+
+/// Case f (fix round 1, F1): the start-up ORDER over the mount. The
+/// `starting_guard` (`basalt @ 0db0a4faa serve/handler.py` 142-149) only
+/// CATCHES the `ServerStarting` that `router.shown()` raises - 706 for
+/// `/api/pricing`, 732 for `/api/totals-reset` - and `shown()` runs AFTER
+/// `_authorized` (619), the own-page check (626-627 over `_own_page`
+/// 1016-1031) and the control body (654-660). Over the never-registered rig -
+/// the start-up gate standing, the routes mounted through `cfg.live.totals` -
+/// the app answers, on BOTH routes: (a) a keyless request on the keyed server
+/// the 401, not the 503; (b) a foreign Origin 403 and a text/plain body 415;
+/// (c) a valid, keyed, same-host JSON POST the start-up 503 with `Retry-After`.
+#[tokio::test(flavor = "multi_thread")]
+async fn f_the_start_up_order_holds_over_the_mount_on_both_routes() {
+    let mut setup = Setup::new(Config::default());
+    let slots_registry = setup.startup([SlotEntry::new(MODEL, "basalt.basalt", 4096)]);
+    let model = slots_registry.slots().first().map_or(ModelId(0), |slot| slot.model);
+    let handle = setup.spawn_with_registry(slots_registry, BTreeMap::new(), None, Hooks::logging());
+    handle
+        .hw(snapshot())
+        .unwrap_or_else(|err| panic!("the reading reaches the actor: {err}"));
+    let mut cfg = ServerConfig {
+        models: vec![(model, MODEL.to_string())],
+        api_key: STARTUP_KEY.to_string(),
+        control_wait: CONTROL_WAIT,
+        ..ServerConfig::default()
+    };
+    cfg.live.totals = Some(TotalsRegistry::default());
+    let port = serve(app(handle, cfg)).await;
+    let same_origin = format!("http://127.0.0.1:{port}");
+    let bearer = format!("Bearer {STARTUP_KEY}");
+
+    for path in ["/api/pricing", "/api/totals-reset"] {
+        // (a) The key gate first: a keyless request on a keyed server answers
+        // the 401 (`_authorized`, handler 619 over 453-462), never the 503.
+        let answer = send(port, "POST", path, &[("Content-Type", "application/json")], b"{}").await;
+        assert_eq!(
+            answer.status,
+            StatusCode::UNAUTHORIZED.as_u16(),
+            "POST {path}: the key gate answers before the start-up gate (handler 619): {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+
+        // (b) The own-page check is before the start-up gate too: a foreign
+        // Origin answers the 403 (handler 626-627 over `_own_page`
+        // 1028-1030), a text/plain body the 415 (`_own_page` 1018-1020).
+        let answer = send(
+            port,
+            "POST",
+            path,
+            &[
+                ("Authorization", bearer.as_str()),
+                ("Content-Type", "application/json"),
+                ("Origin", "http://evil.example"),
+            ],
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::FORBIDDEN.as_u16(),
+            "POST {path}: the own-page check answers before the start-up gate (handler 626-627): {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        let answer = send(
+            port,
+            "POST",
+            path,
+            &[("Authorization", bearer.as_str()), ("Content-Type", "text/plain")],
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE.as_u16(),
+            "POST {path}: the content-type check answers before the start-up gate (`_own_page` 1018-1020): {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+
+        // (c) A valid, keyed, same-host JSON POST passes every gate that
+        // precedes the start-up gate and answers IT: the 503 with
+        // `Retry-After` (`_starting`, handler 431-432).
+        let answer = send(
+            port,
+            "POST",
+            path,
+            &[
+                ("Authorization", bearer.as_str()),
+                ("Content-Type", "application/json"),
+                ("Origin", same_origin.as_str()),
+            ],
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+            "POST {path}: the start-up 503 stands: {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.headers.get("retry-after").and_then(|value| value.to_str().ok()),
+            Some("5"),
+            "POST {path}: the start-up 503 carries the `Retry-After` (rule R4.10, `RETRY_AFTER_S`)"
         );
     }
 }
