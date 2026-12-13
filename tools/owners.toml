@@ -1962,3 +1962,10 @@ why = "prep 1: Python-made configs and goldens for the per-model defaults"
 glob = "tools/chat_defaults_fixtures.py"
 owner = "LC2"
 why = "prep 1: generator of the chat-defaults goldens, from the real Python parser"
+
+# 2026-12-13: H3, the routes use the per-model chat defaults (lane D)
+
+[[own]]
+glob = "crates/flowtilla-server/tests/defaults_h3.rs"
+owner = "LC2"
+why = "H3: each route passes the model's own chat defaults to its request"
