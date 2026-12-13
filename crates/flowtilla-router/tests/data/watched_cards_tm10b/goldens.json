@@ -1,0 +1,201 @@
+{
+ "rows": [
+  {
+   "name": "one_model_on_card_1_of_2",
+   "services": [
+    {
+     "gpu_indices": [
+      1
+     ],
+     "placements": null
+    }
+   ],
+   "union": [
+    1
+   ]
+  },
+  {
+   "name": "overlapping_models_first_seen",
+   "services": [
+    {
+     "gpu_indices": [
+      1
+     ],
+     "placements": null
+    },
+    {
+     "gpu_indices": [
+      0,
+      1
+     ],
+     "placements": null
+    }
+   ],
+   "union": [
+    1,
+    0
+   ]
+  },
+  {
+   "name": "placement_without_cards",
+   "services": [
+    {
+     "gpu_indices": [
+      1
+     ],
+     "placements": [
+      {
+       "gpu_indices": null,
+       "vision_gpu": null
+      }
+     ]
+    }
+   ],
+   "union": [
+    0
+   ]
+  },
+  {
+   "name": "placements_sorted_each",
+   "services": [
+    {
+     "gpu_indices": [
+      2
+     ],
+     "placements": [
+      {
+       "gpu_indices": [
+        2,
+        1
+       ],
+       "vision_gpu": null
+      },
+      {
+       "gpu_indices": [
+        0
+       ],
+       "vision_gpu": null
+      }
+     ]
+    }
+   ],
+   "union": [
+    1,
+    2,
+    0
+   ]
+  },
+  {
+   "name": "pool_replicas_1_then_0",
+   "services": [
+    {
+     "gpu_indices": [
+      1
+     ],
+     "placements": null
+    },
+    {
+     "gpu_indices": [
+      0
+     ],
+     "placements": null
+    }
+   ],
+   "union": [
+    1,
+    0
+   ]
+  },
+  {
+   "name": "cardless_replica_position",
+   "services": [
+    {
+     "gpu_indices": [
+      1
+     ],
+     "placements": null
+    },
+    {
+     "gpu_indices": null,
+     "placements": null
+    },
+    {
+     "gpu_indices": [
+      2
+     ],
+     "placements": null
+    }
+   ],
+   "union": [
+    1,
+    0,
+    2
+   ]
+  },
+  {
+   "name": "placement_with_vision_card",
+   "services": [
+    {
+     "gpu_indices": [
+      1
+     ],
+     "placements": [
+      {
+       "gpu_indices": [
+        1
+       ],
+       "vision_gpu": 3
+      }
+     ]
+    }
+   ],
+   "union": [
+    1,
+    3
+   ]
+  },
+  {
+   "name": "the_public_setup_watches_one_model_on_card_1_of_2",
+   "services": [
+    {
+     "gpu_indices": [
+      1
+     ],
+     "placements": null
+    }
+   ],
+   "union": [
+    1
+   ]
+  },
+  {
+   "name": "the_public_setup_watches_overlapping_models_first_seen",
+   "services": [
+    {
+     "gpu_indices": [
+      1
+     ],
+     "placements": null
+    },
+    {
+     "gpu_indices": [
+      0
+     ],
+     "placements": [
+      {
+       "gpu_indices": [
+        0,
+        1
+       ],
+       "vision_gpu": null
+      }
+     ]
+    }
+   ],
+   "union": [
+    1,
+    0
+   ]
+  }
+ ]
+}

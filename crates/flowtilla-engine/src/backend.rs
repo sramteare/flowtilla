@@ -334,6 +334,12 @@ pub enum Health {
 /// conversation-cache resume of `docs/design.md` §5.3's `RESUME`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotRow {
+    /// The engine's owner tag of the request in this slot (`GenRequest::tag`),
+    /// `None` when the slot is idle or its owner is unknown (TG1b-2; Python's
+    /// `owners`, basalt @ 0db0a4faa `serve/service.py` 1104).
+    pub owner: Option<u64>,
+    /// What the engine knows live of the slot's request (TG1b-2).
+    pub live: SlotLive,
     /// The slot's number.
     pub id: u32,
     /// Whether a request runs in it.
@@ -342,6 +348,83 @@ pub struct SlotRow {
     pub n_ctx: u32,
     /// The tokens of its context already read.
     pub n_past: u32,
+}
+
+/// What an engine knows live of a busy slot's request (TG1b-2): only what
+/// Python takes from the engine's own view - the prompt read so far while the
+/// request reads (`progress`, basalt @ 0db0a4faa `serve/service.py` 1162-1163)
+/// and the draft windows (`window_stats`, 1164-1167). The request's own figures
+/// are the route's. All `None`/0 for an idle slot and for an engine that keeps
+/// none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SlotLive {
+    /// Prompt tokens read so far, while the request still reads its prompt.
+    pub prefill_done: Option<u32>,
+    /// Draft windows run for the request so far (finished passes plus the run
+    /// in progress).
+    pub windows: u32,
+    /// The tokens those windows delivered.
+    pub window_tokens: u32,
+}
+
+/// The engine's slot table and its queue depth, read together (TG1b-1): one
+/// snapshot, so the rows and the depth cannot disagree.
+///
+/// Python: `slot_stats` reads the engine's `queue_depth()` beside its slot
+/// view (basalt @ 0db0a4faa `serve/service.py` 1078-1087). `queue_depth` is
+/// `None` for an engine that reports none.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SlotTable {
+    /// One row per slot the engine opened.
+    pub rows: Vec<SlotRow>,
+    /// The requests waiting in the engine for a slot, when it reports them.
+    pub queue_depth: Option<u32>,
+}
+
+/// One engine's live facts (ENGINE-FACTS): the figures Python reads off the
+/// engine object at READY and resets at a (re)start (basalt @ 0db0a4faa
+/// serve/engine/process.py 317, 351, 399, 436, 447), published by the adapter on
+/// a watch so a reader borrows the latest set without a message or a lock.
+/// Only READY-time engine attributes live here: an INFO word Python reads live
+/// on every call (such as `elastic_kv_ceiling`, serve/service.py 1324) is read
+/// from [`EngineView::info`], the one source of the INFO words.
+/// Frozen-interface change approved by the integrator (ENGINE-FACTS H1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LiveFacts {
+    /// The engine's context (`engine.max_context`): the `--max-context` flag
+    /// before any start (P317), 0 from each (re)start until READY (P351), READY's
+    /// own figure after it (P399).
+    pub max_context: u64,
+    /// The last READY's context (`engine.known_ctx`, P436), kept across a
+    /// failed restart; 0 before the first READY.
+    pub known_ctx: u64,
+    /// The engine's batch (`engine.batch`, P447): READY's `INFO batch_slots`,
+    /// taken once per READY from the same INFO words [`EngineView::info`] shows;
+    /// 0 before the first READY and for a solo engine. Readers use `max(1, batch)`.
+    pub batch: u32,
+}
+
+/// What an engine shows of itself beyond its counters: the figures Python's
+/// `/metrics` engine and live blocks and `prom_snapshot` read off the engine
+/// object (basalt @ 0db0a4faa serve/service.py 1222-1235, 1240, 1257-1262).
+/// Frozen-interface change approved by the integrator (TM10b-1, G1 + G8).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngineView {
+    /// The last `INFO` words, verbatim: [`Backend::engine_info`] (TM9).
+    pub info: serde_json::Map<String, serde_json::Value>,
+    /// The conversation-cache figures (Python's `engine.conversation`), in the
+    /// order the keys first appeared; empty where the engine reports none.
+    pub conversation: serde_json::Map<String, serde_json::Value>,
+    /// The restore totals (Python's `engine.conversation_totals`, read by
+    /// `prom_snapshot`); `None` until the engine reports them.
+    pub conversation_totals: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The console's Prometheus totals (Python's `console.prom_totals()`);
+    /// `None` for an engine with no console port (a plan non-goal family).
+    pub console_prom_totals: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The last prompt-read rate the engine reported (Python's
+    /// `engine.prefill_tok_s_mean`, the read line's fifth field); `None` until
+    /// one came, and again at every spawn.
+    pub prefill_tok_s_mean: Option<f64>,
 }
 
 /// What one engine's counters say.
@@ -353,8 +436,20 @@ pub struct SlotRow {
 /// `None` where the engine reports none.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Metrics {
-    /// The prompt tokens read since the engine came up, cache hits excluded.
+    /// The prompt tokens READ since the engine came up, cache hits excluded: each
+    /// request's ending adds `prompt_tokens_seen(len(ids), last) - last.reused`, the
+    /// server's own `read = prompt - reused` quantity (`basalt @ 0db0a4faa
+    /// serve/service.py` 1280 - the prefill-rate record's figure, not the exposed
+    /// total). Python's exposed `basalt_prompt_tokens_total` includes the cache hits: it
+    /// is this plus [`Self::prefix_cache_hit_tokens_total`].
     pub prompt_tokens_total: u64,
+    /// The prompt tokens served from the engine's prefix cache since it came up, when
+    /// the engine reports them. Python's `basalt_prompt_tokens_total` =
+    /// `prompt_tokens_total` + this (`basalt @ 0db0a4faa serve/service.py` 2304-2305,
+    /// 2650-2655; `serve/prometheus.py` 189-195 exports this as
+    /// `basalt_prefix_cache_hit_tokens_total`). `None` for an engine that reports no
+    /// cache hits.
+    pub prefix_cache_hit_tokens_total: Option<u64>,
     /// The reply tokens generated since the engine came up.
     pub generated_tokens_total: u64,
     /// The requests running inside it.
@@ -543,6 +638,20 @@ pub trait Backend: Send + Sync + 'static {
         std::future::ready(Err(EngineError::Unsupported("slots")))
     }
 
+    /// The engine's slot table with its queue depth, from one read (TG1b-1).
+    ///
+    /// The default is [`Backend::slots`] with no queue depth, so a backend
+    /// that does not override it answers exactly as before.
+    fn slot_table(&self) -> impl Future<Output = EngineResult<SlotTable>> + Send {
+        let rows = self.slots();
+        async move {
+            rows.await.map(|rows| SlotTable {
+                rows,
+                queue_depth: None,
+            })
+        }
+    }
+
     /// The engine's counters: what it has served and what runs in it.
     ///
     /// Python: the figures the server's `/metrics` aggregates from the
@@ -551,6 +660,39 @@ pub trait Backend: Send + Sync + 'static {
     /// [`EngineError::Unsupported`].
     fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
         std::future::ready(Err(EngineError::Unsupported("metrics")))
+    }
+
+    /// The engine's last `INFO` words as Python's `ProcessEngine.info` dict
+    /// (basalt @ 0db0a4faa serve/engine/process.py 110-121, 381, 523-526): keys in
+    /// arrival order, integers as integers, everything else as the engine sent it.
+    /// Frozen-interface change approved by the integrator (lane F, TM9). The generic
+    /// adapter keeps this default.
+    fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("engine_info")))
+    }
+
+    /// The engine's [`EngineView`]. The default is [`Self::engine_info`] with
+    /// every other figure empty, and an `Unsupported` INFO read answers
+    /// `Unsupported`; an adapter that keeps more figures overrides it, and an
+    /// adapter that wraps another forwards it.
+    fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
+        let info = self.engine_info();
+        async move {
+            Ok(EngineView {
+                info: info.await?,
+                ..EngineView::default()
+            })
+        }
+    }
+
+    /// The engine's [`LiveFacts`] as a watch the adapter publishes on: `None`
+    /// for an adapter that keeps none (the default; the generic adapter keeps
+    /// it). Taken once, from the same backend the router holds for the replica
+    /// (where the server builds it), so a respawned engine publishes on the
+    /// watch the server reads.
+    /// Frozen-interface change approved by the integrator (ENGINE-FACTS H1).
+    fn live_facts(&self) -> Option<tokio::sync::watch::Receiver<LiveFacts>> {
+        None
     }
 
     /// The text as token ids, for an engine that tokenizes on its own.

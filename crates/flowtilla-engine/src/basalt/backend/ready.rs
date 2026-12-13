@@ -20,6 +20,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 
+use crate::basalt::metrics_agg::{InfoWords, InfoWordsCell};
 use crate::basalt::wire;
 
 use super::facts;
@@ -142,6 +143,7 @@ pub(crate) async fn handshake(
     mut control_rx: UnboundedReceiver<RoutedLine>,
     ready_s: Duration,
     video_state: &watch::Sender<Option<String>>,
+    words: &InfoWordsCell,
 ) -> Result<ReadyOk, HandshakeFail> {
     let (pipe_back_tx, mut pipe_back_rx) = unbounded_channel();
     let (eof_tx, mut eof_rx) = unbounded_channel();
@@ -178,6 +180,10 @@ pub(crate) async fn handshake(
                             for (key, value) in facts {
                                 info.insert(key, value);
                             }
+                            // TM9: the raw line into the adapter's words (process.py
+                            // P394) - the BTreeMap above keeps lane A's strings, the
+                            // words keep the order and the types.
+                            words.send_modify(|held| held.update_line(&line.text));
                         }
                         // Everything else is read from the line text, as the
                         // Python's READY loop does (process.py:379-386): a
@@ -210,6 +216,9 @@ pub(crate) async fn handshake(
     let Some(max_context) = context else {
         return Err(HandshakeFail::NoContext { unparsed });
     };
+    // The engine's own version (INFO engine=) beats the BUILD.json fallback
+    // (process.py P437-439), at READY - after every pre-READY word is merged.
+    words.send_modify(InfoWords::engine_override);
     let Ok(Some(pipe)) = tokio::time::timeout(PIPE_BACK, pipe_back_rx.recv()).await else {
         return Err(HandshakeFail::NoPipe { unparsed });
     };

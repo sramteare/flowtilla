@@ -16,7 +16,8 @@ use std::time::Duration;
 use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Spawned};
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
-use flowtilla_engine::basalt::backend::session_task::{SinkFacts, SinkMaker};
+use flowtilla_engine::basalt::backend::session_task::{PromptIdsCell, SinkFacts, SinkMaker};
+use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt, Usage};
 use flowtilla_engine::process::tree;
@@ -161,21 +162,76 @@ pub struct Served {
     dir: PathBuf,
     rec: PathBuf,
     words: Vec<String>,
+    /// The `--gate-bdone` gate's file (C1a round 3b run 3b): `Some` only for a fake built by
+    /// [`Served::tee_rendered_gating_bdone`], and it EXISTS from [`Served::hold_bdone`] on.
+    gate: Option<PathBuf>,
 }
 
 impl Served {
     /// The fake of one test, started with the caller's words (a batched engine names
     /// `--max-running`).
     pub fn tee(name: &str, sinks: SinkMaker, fake_words: &[&str]) -> Self {
+        Self::with(name, sinks, fake_words, None)
+    }
+
+    /// The fake WITH the model's chat render (C1a round 3b, `ServedBasalt::with_render`): a
+    /// `Prompt::Messages` request is then rendered and handed over as text, and the session
+    /// encodes its ids in the background. The fake advertises `text_prompt=1` only with two
+    /// slots, so `fake_words` must name `--max-running 2` (and a `--ready` context big enough
+    /// for the render's settle).
+    pub fn tee_rendered(name: &str, sinks: SinkMaker, fake_words: &[&str], render: Arc<RenderModel>) -> Self {
+        Self::with(name, sinks, fake_words, Some(render))
+    }
+
+    /// The tee'd fake WITH the render AND a `BDONE` gate (C1a round 3b run 3b): the wrapper is
+    /// started with `--gate-bdone <file>` under this test's scratch dir, so while that file
+    /// EXISTS every `BDONE ` line the child writes is held and never reaches the session
+    /// (`tests/basalt_la4/tee_engine.py`) - a slot's release drain runs out at `BDONE_WAIT_S`
+    /// and the request's core stays DRAINING past its run's `DONE`. [`Served::hold_bdone`]
+    /// closes the gate, [`Served::release_bdone`] opens it again.
+    pub fn tee_rendered_gating_bdone(
+        name: &str,
+        sinks: SinkMaker,
+        fake_words: &[&str],
+        render: Arc<RenderModel>,
+    ) -> Self {
+        let mut served = Self::tee_rendered(name, sinks, fake_words, render);
+        served.gate = Some(served.dir.join("hold-bdone"));
+        served
+    }
+
+    fn with(name: &str, sinks: SinkMaker, fake_words: &[&str], render: Option<Arc<RenderModel>>) -> Self {
         let dir = scratch(name);
         let rec = dir.join("stdin.bin");
         let (backend, inbox) = BasaltBackend::new(tee_bin(), dir.clone(), "engine", None, options(&dir));
+        let served = ServedBasalt::new(backend, inbox, REPLICA, sinks);
         Self {
-            backend: ServedBasalt::new(backend, inbox, REPLICA, sinks),
+            backend: match render {
+                Some(render) => served.with_render(render),
+                None => served,
+            },
             dir,
             rec,
             words: fake_words.iter().map(|word| (*word).to_string()).collect(),
+            gate: None,
         }
+    }
+
+    /// Close the `BDONE` gate: from here the wrapper holds every `BDONE ` the child writes.
+    pub fn hold_bdone(&self) {
+        let gate = self.gate_path();
+        std::fs::File::create(gate).unwrap_or_else(|why| panic!("the BDONE gate file creates: {why}"));
+    }
+
+    /// Open the `BDONE` gate again: the held lines travel and a draining core's drain ends.
+    pub fn release_bdone(&self) {
+        let gate = self.gate_path();
+        std::fs::remove_file(gate).unwrap_or_else(|why| panic!("the BDONE gate opens: {why}"));
+    }
+
+    /// The gate file of a fake built with [`Served::tee_rendered_gating_bdone`].
+    fn gate_path(&self) -> &Path {
+        self.gate.as_deref().expect("this fake carries no --gate-bdone gate")
     }
 
     /// Start one generation through the `Backend` method, its `on_spawn` pid under a [`KillGuard`].
@@ -185,6 +241,10 @@ impl Served {
             let _ = tx.send(spawned);
         });
         let mut words = self.words.clone();
+        if let Some(gate) = &self.gate {
+            words.push("--gate-bdone".to_string());
+            words.push(gate.display().to_string());
+        }
         words.extend([
             "--record".to_string(),
             self.rec.display().to_string(),
@@ -209,14 +269,31 @@ impl Served {
         .unwrap_or_else(|err| panic!("a lease of the running generation is taken, the answer was: {err}"))
     }
 
+    /// The whole stdin recording, as the tee wrote it: the `PROMPT`/`PROMPTI` lines and the text
+    /// bodies they carry included, which [`Self::runs`] filters out.
+    pub fn recording(&self) -> Vec<u8> {
+        std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"))
+    }
+
+    /// The recording as far as the tee has written it: empty while the tee has not created its
+    /// `--record` file yet (`tee_engine.py` opens it after starting the child), which a wait that
+    /// polls from the request's start can see. Any other read error is a failure.
+    pub fn recording_so_far(&self) -> Vec<u8> {
+        match std::fs::read(&self.rec) {
+            Ok(bytes) => bytes,
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(why) => panic!("the recording reads: {why}"),
+        }
+    }
+
     /// The lines of the engine's stdin that start a run (`GEN`, `BGEN`, `SGEN`), in order.
     pub fn runs(&self) -> Vec<String> {
-        let bytes = std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"));
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter(|line| line.starts_with("GEN ") || line.starts_with("BGEN ") || line.starts_with("SGEN "))
-            .map(str::to_string)
-            .collect()
+        run_lines(&self.recording())
+    }
+
+    /// [`Self::runs`] over [`Self::recording_so_far`]: no runs while the file is not there yet.
+    pub fn runs_so_far(&self) -> Vec<String> {
+        run_lines(&self.recording_so_far())
     }
 
     /// The engine was asked to end, and did.
@@ -227,6 +304,15 @@ impl Served {
             self.dir.display()
         );
     }
+}
+
+/// The run lines (`GEN`, `BGEN`, `SGEN`) of a stdin recording, in order.
+fn run_lines(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter(|line| line.starts_with("GEN ") || line.starts_with("BGEN ") || line.starts_with("SGEN "))
+        .map(str::to_string)
+        .collect()
 }
 
 /// What a read-to-end stream answered: every Delta's reasoning, content and tool-call
@@ -293,6 +379,23 @@ pub fn sink_for(req: &GenRequest, prompt_ids: Option<&[u32]>) -> ShaperSink<Byte
         max_context: 0,
         prompt_len: u32::try_from(prompt_ids.map_or(0, <[u32]>::len)).unwrap_or(u32::MAX),
         prompt_ids: prompt_ids.map(std::sync::Arc::from),
+        prompt_ids_later: None,
+        prompt_clips: false,
+        batched: false,
+    };
+    ShaperSink::for_request(&model(""), req, &facts)
+}
+
+/// A `ShaperSink` over a rendered prompt (C1a round 3b): `prompt_ids` None - the session held no
+/// ids at start - and the cell the session fills in the background. The test owns the cell:
+/// empty (the encode is still running) or filled with `Ok` of the prompt's ids, or `Err`.
+pub fn sink_with_cell(req: &GenRequest, cell: PromptIdsCell) -> ShaperSink<ByteTokenizer, OutputParser> {
+    let facts = SinkFacts {
+        max_context: 0,
+        prompt_len: 0,
+        prompt_ids: None,
+        prompt_ids_later: Some(cell),
+        prompt_clips: false,
         batched: false,
     };
     ShaperSink::for_request(&model(""), req, &facts)

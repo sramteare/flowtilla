@@ -22,7 +22,17 @@ reader takes it, before the fake handles it) and the release (`BDONE-RELEASED
 <slot>`, after a `HOLDCAP <slot>` when the 20 s safety cap let it go instead)
 under one lock: one total order. A session that frees only after the BDONE runs
 into the cap and fails at its loud `HOLDCAP` line (`stop_bound.rs` H1 test).
+LE1b r2 adds `--hold-bt-for-bstop` (needs `--log`): the fake's later `BT ` lines wait -
+before `_lock`, never under it - for a `BSTOP ` line on stdin, which sets `_bstop_seen` once
+the fake's reader has put it in the fake's line queue (the wrapper swaps `queue.Queue` for one
+that flags it), up to a 10 s cap that appends `HOLDBT-CAP` to the
+`--log` file when it runs out. The FIRST `BT ` goes out as now, so the sink's stop is
+asked for by the tokens it carries while the fake is blocked on the second: the reader
+thread still queues the `BSTOP`, and once released the main loop takes it and the slot
+ends `cancel` (FLAKE-LE1B-STOP: the run must end only through the stop, whatever the
+load). Without the option nothing changes.
 """
+import queue
 import runpy
 import sys
 import threading
@@ -50,6 +60,9 @@ else:
 hold_bdone = "--hold-bdone" in sys.argv
 if hold_bdone:
     sys.argv.remove("--hold-bdone")
+hold_bt = "--hold-bt-for-bstop" in sys.argv
+if hold_bt:
+    sys.argv.remove("--hold-bt-for-bstop")                               # the fake never sees it
 one_slot = "--fit" in sys.argv and int(sys.argv[sys.argv.index("--fit") + 1]) == 1
 log_path = sys.argv[sys.argv.index("--log") + 1] if "--log" in sys.argv else None
 FAKE = Path(__file__).resolve().parent / "../../../../conformance/fake-engine/fake_batch.py"
@@ -61,6 +74,20 @@ _sent_done = [False]                                                  # the late
 _pending = []                                                         # its thread, joined on a normal end
 HOLD_CAP_S = 20.0                                                     # --hold-bdone's safety cap
 _seq = [0]                                                            # the event log's last number
+_bstop_seen = threading.Event()                                       # a `BSTOP ` line came on stdin
+_bt_seen = [0]                                                        # the fake's `BT ` lines so far
+_holdbt_out = [False]                                                 # the BT hold ran its cap once
+HOLDBT_CAP_S = 10.0                                                   # --hold-bt-for-bstop's safety cap
+
+
+class _BstopQueue(queue.Queue):
+    """`--hold-bt-for-bstop`: the fake's line queue (`fake_batch.py` 34). A `BSTOP ` line sets
+    `_bstop_seen` only AFTER it is in the queue, so the main loop takes it before its next window."""
+
+    def put(self, item, block=True, timeout=None):
+        super().put(item, block, timeout)
+        if isinstance(item, str) and item.startswith("BSTOP "):
+            _bstop_seen.set()
 
 
 def _event(text):
@@ -126,6 +153,15 @@ def _hold(line, slot, wait=None, marker="LATEBDONE"):
 
 class Proxy:
     def write(self, s):
+        if hold_bt and s.startswith("BT "):
+            _bt_seen[0] += 1
+            if _bt_seen[0] > 1 and not _bstop_seen.is_set() and not _holdbt_out[0]:
+                if not _bstop_seen.wait(HOLDBT_CAP_S):                 # never wait while holding `_lock`
+                    _holdbt_out[0] = True
+                    if log_path:                                       # append only when writing
+                        with open(log_path, "a") as f:
+                            f.write("HOLDBT-CAP\n")
+                            f.flush()
         with _lock:
             if one_slot and s.startswith("INFO engine=0.0.1") and " batch_slots=" not in s:
                 s = "INFO engine=0.0.1 batch_slots=1" + s[len("INFO engine=0.0.1"):]
@@ -160,6 +196,10 @@ class Proxy:
 
 # The fake's QUIT end is os._exit(0): a BDONE still held then dies with the process, as the
 # daemon thread of the in-fake extension did - the wrapper adds no line the fake would not print.
+if hold_bt:
+    if not log_path:
+        raise SystemExit("--hold-bt-for-bstop needs --log")
+    queue.Queue = _BstopQueue                                     # the fake builds its queue from this
 sys.stdout = Proxy()
 if hold_bdone:
     sys.stdin = _Stdin(sys.stdin)

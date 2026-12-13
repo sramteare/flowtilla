@@ -16,8 +16,6 @@
     clippy::unwrap_used
 )]
 
-use std::sync::Arc;
-
 use flowtilla_server::facts::{EngineFacts, Facts};
 use flowtilla_server::testing::TestServer;
 use serde_json::json;
@@ -48,11 +46,12 @@ fn basalt_facts() -> Facts {
         dialect_caps: caps.as_object().expect("an object").clone(),
         batch: 0,
         elastic_kv_ceiling: None,
+        fit_max_tokens: false,
     }
 }
 
 fn facts_for_every_model(facts: Facts) -> EngineFacts {
-    Arc::new(move |_model| Some(facts.clone()))
+    EngineFacts::from_fn(move |_model| Some(facts.clone()))
 }
 
 /// The one-model server showing `A`, loaded in the core's books, with these

@@ -129,6 +129,8 @@ fn started(effects: &[Effect]) -> Vec<(OpId, ReplicaId, OpKind)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -167,6 +169,7 @@ fn ended(driver: &mut Driver, turn: TurnId) {
         turn,
         replica,
         generation,
+        summary: None,
     });
 }
 

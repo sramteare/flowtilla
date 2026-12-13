@@ -211,6 +211,8 @@ fn engine_events(driver: &Driver) -> Vec<String> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -366,6 +368,7 @@ fn request_ended(driver: &mut Driver, turn: TurnId) {
         turn,
         replica,
         generation,
+        summary: None,
     });
 }
 
@@ -445,6 +448,8 @@ fn last_load(effects: &[Effect]) -> Option<OpId> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -462,6 +467,8 @@ fn kills(effects: &[Effect]) -> Vec<u32> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -1224,6 +1231,8 @@ fn refused_turn(effects: &[Effect], turn: TurnId) -> Outcome {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect();

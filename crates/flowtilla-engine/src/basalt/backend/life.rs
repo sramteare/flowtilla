@@ -23,12 +23,14 @@ use std::sync::mpsc::Sender;
 use tokio::sync::watch;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Ready, SlotRow, SpawnReport,
+    Backend, EngineView, Exit, Generation, Health, LaunchSpec, LiveFacts, Metrics, ParkCheck, ParkOutcome, Ready,
+    SlotRow, SlotTable, SpawnReport,
 };
 use crate::basalt::backend::session_task::SessionHandle;
+use crate::basalt::metrics_agg::{new_cell, Tm9Cell};
 use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
-use crate::outcome::EngineResult;
+use crate::outcome::{EngineError, EngineResult};
 use crate::process::stop::StopBounds;
 
 use super::lines::{self, Lines, LinesInbox};
@@ -85,6 +87,21 @@ pub struct BasaltBackend {
     /// [`Backend::death_note`](crate::backend::Backend::death_note) reads it
     /// first (P629-630). A new start clears it (Python's P328).
     pub(super) silent: watch::Sender<Option<String>>,
+    /// The engine's live figures (ENGINE-FACTS P1): Python's
+    /// `ProcessEngine.max_context`, `known_ctx` and `batch`
+    /// (`LiveFacts`), published on a watch
+    /// [`Backend::live_facts`](crate::backend::Backend::live_facts) hands out.
+    /// Written at the claim (P351, `start`) and once at READY (P399, P436,
+    /// P447, `after_ready`).
+    ///
+    /// `new` seeds it with [`LiveFacts::default`], i.e. `(0, 0, 0)`, because
+    /// `BasaltBackend::new` is handed no argv (the launch argv arrives with each
+    /// [`LaunchSpec`]). Python seeds `max_context` from the `--max-context` flag
+    /// when the engine object is built (basalt @ 0db0a4faa serve/engine/process.py
+    /// P317), so golden G1 reads `(8192, 0, 0)` there: that figure now arrives
+    /// through [`Self::with_configured_context`], the builder the server calls with
+    /// the model's own words, and `new` keeps its constructor's contract.
+    pub(super) facts: watch::Sender<LiveFacts>,
     /// The highest generation [`Backend::exited`] already returned, 0 when
     /// none: a watcher armed before a restart waits for the NEW process.
     last_reported: AtomicU64,
@@ -95,6 +112,10 @@ pub struct BasaltBackend {
     /// The sleep family's book (R4): driver, reader, bound, asleep state, figures.
     pub(super) suspend: SuspendBook,
     pub(super) conv_figures: ConvFiguresCell, // R5a: CONV figures, fed by the side drain (P532-541)
+    /// TM9 (lane F, telemetry): the INFO words and the metrics counters of the live
+    /// process (`metrics_agg.rs`) - the side task feeds the words after READY, the
+    /// session task the counters, `engine_info`/`metrics` read them; reset every spawn.
+    pub(super) tm9: Tm9Cell,
     /// Receivers held so the watches stay writable (a `watch` fails every
     /// `send` once its last receiver is gone). Held, never read.
     _run_seen: watch::Receiver<RunState>,
@@ -131,6 +152,10 @@ impl BasaltBackend {
         let (video, keep_video) = watch::channel(None);
         let (session, keep_session) = watch::channel(None);
         let (silent, keep_silent) = watch::channel(None);
+        // The engine's live figures start at the default: P317's `--max-context`
+        // seed has no argv to read here, it arrives through
+        // [`BasaltBackend::with_configured_context`] (see [`BasaltBackend::facts`]).
+        let (facts, _) = watch::channel(LiveFacts::default());
         let (inbox, lines_tx) = lines::inbox_channel();
         (
             Self {
@@ -147,11 +172,13 @@ impl BasaltBackend {
                 video,
                 session,
                 silent,
+                facts,
                 last_reported: AtomicU64::new(0),
                 last_generation: AtomicU64::new(0),
                 lines_tx,
                 suspend: SuspendBook::default(),
                 conv_figures: super::conv::new_cell(),
+                tm9: new_cell(),
                 _run_seen: keep_run,
                 _ctl_seen: keep_ctl,
                 _stop_seen: keep_stop,
@@ -169,6 +196,20 @@ impl BasaltBackend {
     #[must_use]
     pub fn with_bounds(mut self, bounds: Bounds) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    /// A backend whose live facts already carry the context its engine is
+    /// launched with: `max_context` becomes `max_context`, while `known_ctx` and
+    /// `batch` stay 0 - nothing has run yet. Python reads the `--max-context`
+    /// word when it builds the engine object
+    /// (basalt @ 0db0a4faa serve/engine/process.py P317), so golden G1's lazy
+    /// engine with `--max-context 8192` reads `(8192, 0, 0)`; a start still
+    /// zeroes `max_context` at the claim (P351), so the seed lives only until
+    /// the first spawn.
+    #[must_use]
+    pub fn with_configured_context(self, max_context: u64) -> Self {
+        self.facts.send_modify(|facts| facts.max_context = max_context);
         self
     }
 
@@ -195,7 +236,7 @@ impl BasaltBackend {
     /// start claimed this backend.
     pub(super) fn commands(&self) -> Option<Sender<Command>> {
         match self.state() {
-            RunState::Running { .. } | RunState::Starting { .. } => self.ctl.borrow().clone(),
+            RunState::Running { .. } | RunState::Forked { .. } | RunState::Starting { .. } => self.ctl.borrow().clone(),
             RunState::Down | RunState::Exited { .. } => None,
         }
     }
@@ -250,6 +291,11 @@ impl BasaltBackend {
                 pid,
                 generation,
                 "the backend went away with the engine still running".to_string(),
+            ),
+            RunState::Forked { pid, generation, .. } => (
+                pid,
+                generation,
+                "the backend went away with the engine still starting".to_string(),
             ),
             RunState::Starting { generation } => (
                 0,
@@ -340,6 +386,64 @@ impl Backend for BasaltBackend {
         std::future::ready(Ok(self.health_of()))
     }
 
+    /// The engine's last `INFO` words (TM9): Python's `ProcessEngine.info` dict
+    /// (basalt @ 0db0a4faa serve/engine/process.py 110-121, 381, 523-526), and
+    /// `Unsupported` before the first INFO word arrives - the BUILD.json `version` seed
+    /// is not an INFO word.
+    fn engine_info(&self) -> impl Future<Output = EngineResult<serde_json::Map<String, serde_json::Value>>> + Send {
+        std::future::ready(match self.tm9.info.borrow().snapshot() {
+            Some(words) => Ok(words),
+            None => Err(EngineError::Unsupported("engine_info")),
+        })
+    }
+
+    /// The engine's whole face (TM10b-1, G1a): the INFO words, the
+    /// conversation-cache figures and their restore totals - Python's
+    /// `ProcessEngine.info` holds the `version` seed `__init__` writes right
+    /// after `self.info = {}` (basalt @ 0db0a4faa serve/engine/process.py
+    /// 322, 330-333: `null` where the engine's folder has no BUILD.json), so
+    /// it is NEVER `{}` once the engine object exists; the words merge per
+    /// INFO line (P525-526), `conversation` (P324, merged per CONV line
+    /// P532-535) and `conversation_totals` (P325, summed per `restored` line
+    /// P536-541); the engine block spreads all three (serve/service.py
+    /// 1229-1235, 1250, 1257-1262). Where [`Backend::engine_info`] owes
+    /// `Unsupported` before the first INFO word (TM9's gate), this answers
+    /// the whole word map - seed included - with `Ok`: the conversation
+    /// figures still show. `console_prom_totals` and `prefill_tok_s_mean`
+    /// stay `None`: the console port and the read-rate figure are later
+    /// runs'.
+    fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
+        let (conversation, conversation_totals) =
+            super::conv_read::engine_view_figures(&self.conversation(), self.conversation_totals());
+        let info = self.tm9.info.borrow().map().clone();
+        std::future::ready(Ok(EngineView {
+            info,
+            conversation,
+            conversation_totals,
+            console_prom_totals: None,
+            prefill_tok_s_mean: None,
+        }))
+    }
+
+    /// The engine's counters (TM9): the finished requests' figures the session task
+    /// tallied (basalt @ 0db0a4faa serve/engine/process.py 748-756; serve/service.py
+    /// 1280, 2304-2309) and the live request count. `kv_used_frac` is `None`: Basalt
+    /// reports no KV share.
+    fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
+        std::future::ready(Ok(self.tm9.metrics_snapshot()))
+    }
+
+    /// The engine's live figures (ENGINE-FACTS P1): the watch
+    /// [`BasaltBackend::facts`] publishes on - Python's
+    /// `ProcessEngine.max_context` / `known_ctx` / `batch`, reset to 0 at the
+    /// claim (basalt @ 0db0a4faa serve/engine/process.py P351) and set from the
+    /// READY line and `INFO batch_slots` at the end of a successful start
+    /// (P399, P436, P447). Every call answers a NEW receiver of the SAME watch,
+    /// so the router may take it once, at booking, and keep reading it.
+    fn live_facts(&self) -> Option<watch::Receiver<LiveFacts>> {
+        Some(self.facts.subscribe())
+    }
+
     /// The engine's static face: always unloadable (the ladder ends any process)
     /// and VRAM-capable (the `VRAM` word is the engine protocol's); its sleep
     /// family is as capable as the checkpoint driver injected (`suspend.available()`).
@@ -374,6 +478,13 @@ impl Backend for BasaltBackend {
     /// back over its channel - one row per slot it opened, the `/slots`
     /// view's figures the board keeps.
     fn slots(&self) -> impl Future<Output = EngineResult<Vec<SlotRow>>> + Send {
+        let table = self.slots_engine();
+        async move { table.await.map(|table| table.rows) }
+    }
+
+    /// The slot table with the board's queue depth (TG1b-1): the same board
+    /// read as `slots`, one snapshot.
+    fn slot_table(&self) -> impl Future<Output = EngineResult<SlotTable>> + Send {
         self.slots_engine()
     }
 

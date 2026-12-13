@@ -329,6 +329,8 @@ async fn a_delta_carrying_every_field_survives_the_channel() {
             token: 7,
             logprob: -0.25,
         }],
+        prompt_ms: None,
+        reused: None,
     };
     producer.delta(&delta).expect("the channel takes it");
     producer.done_simple(FinishReason::Stop);

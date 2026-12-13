@@ -15,13 +15,14 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use flowtilla_engine::backend::{
-    Backend, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow,
-    SpawnReport,
+    Backend, EngineView, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome,
+    Ready, SlotRow, SlotTable, SpawnReport,
 };
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
 
-use crate::core::types::{OpResult, Outcome, RamNeeds};
+use crate::core::types::{Generation, OpResult, Outcome, RamNeeds};
+use crate::records::RequestSummary;
 
 /// A future the actor can hold over a `dyn` backend: the concrete backend's
 /// `impl Future` boxed where its type is known (the blanket implementation
@@ -82,8 +83,20 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// [`Backend::slots`]: the engine's slot table (P0a).
     fn slots_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Vec<SlotRow>>>;
 
+    /// [`Backend::slot_table`]: the engine's slot table with its queue depth
+    /// (TG1b-1).
+    fn slot_table_op(self: Arc<Self>) -> BoxedFuture<EngineResult<SlotTable>>;
+
     /// [`Backend::metrics`]: the engine's counters (P0a).
     fn metrics_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Metrics>>;
+
+    /// [`Backend::engine_view`]: what the engine shows of itself for `/metrics`
+    /// (TM10b-1, G1).
+    fn engine_view_op(self: Arc<Self>) -> BoxedFuture<EngineResult<EngineView>>;
+
+    /// [`Backend::live_facts`]: the engine's live facts as a watch (ENGINE-FACTS),
+    /// `None` for an adapter that keeps none. Synchronous: no op, no deadline.
+    fn live_facts(&self) -> Option<tokio::sync::watch::Receiver<flowtilla_engine::backend::LiveFacts>>;
 
     /// [`Backend::answer_now`]: the soft stop of one request (P0a).
     fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>>;
@@ -142,8 +155,20 @@ impl<B: Backend> ReplicaBackend for B {
         Box::pin(async move { self.slots().await })
     }
 
+    fn slot_table_op(self: Arc<Self>) -> BoxedFuture<EngineResult<SlotTable>> {
+        Box::pin(async move { self.slot_table().await })
+    }
+
     fn metrics_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Metrics>> {
         Box::pin(async move { self.metrics().await })
+    }
+
+    fn engine_view_op(self: Arc<Self>) -> BoxedFuture<EngineResult<EngineView>> {
+        Box::pin(async move { self.engine_view().await })
+    }
+
+    fn live_facts(&self) -> Option<tokio::sync::watch::Receiver<flowtilla_engine::backend::LiveFacts>> {
+        Backend::live_facts(self)
     }
 
     fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>> {
@@ -179,8 +204,20 @@ pub trait PersistHook: Send + Sync + 'static {
     fn persist(&self, needs: &RamNeeds) -> Result<(), String>;
 }
 
-/// The actor's machine seams: how it kills and how it persists. They are the
-/// two effects the actor cannot do through a [`ReplicaBackend`] or the
+/// The accounting seam (TM10b-2a): where the server's totals books take each
+/// accounted request and each totals reset, in the order the core emitted
+/// them (`Effect::RequestAccounted`, `Effect::TotalsReset`). The actor calls
+/// it on its own loop, so neither call may block: hand the work to a task.
+pub trait AccountingHook: Send + Sync {
+    /// A request accounted as `model`'s history row `number`.
+    fn accounted(&self, model: &str, number: u64, generation: Option<Generation>, summary: &RequestSummary);
+    /// `model`'s totals were reset; `ticket` names the route's wait.
+    fn totals_reset(&self, model: &str, ticket: u64);
+}
+
+/// The actor's machine seams: how it kills, how it persists and where the
+/// totals books take accounted requests. They are the effects the actor
+/// cannot do through a [`ReplicaBackend`] or the
 /// [`flowtilla_hw::hardware::Hardware`] reader.
 #[derive(Clone)]
 pub struct Hooks {
@@ -188,6 +225,22 @@ pub struct Hooks {
     pub kill: Arc<dyn KillHook>,
     /// The ledger seam (`Effect::PersistRamNeeds`).
     pub persist: Arc<dyn PersistHook>,
+    /// The accounting seam (`Effect::RequestAccounted`, `Effect::TotalsReset`).
+    pub accounting: Arc<dyn AccountingHook>,
+}
+
+/// An accounting hook that only logs: the stand-in until the server wires its
+/// totals registry.
+struct LogAccounting;
+
+impl AccountingHook for LogAccounting {
+    fn accounted(&self, model: &str, number: u64, _generation: Option<Generation>, _summary: &RequestSummary) {
+        tracing::debug!("no accounting hook is wired; {model} request {number} was only logged");
+    }
+
+    fn totals_reset(&self, model: &str, _ticket: u64) {
+        tracing::warn!("no accounting hook is wired; the totals reset of {model} was only logged");
+    }
 }
 
 /// A kill hook that only logs: the stand-in until the server wires real
@@ -218,6 +271,7 @@ impl Hooks {
         Self {
             kill: Arc::new(LogKill),
             persist: Arc::new(LogPersist),
+            accounting: Arc::new(LogAccounting),
         }
     }
 }

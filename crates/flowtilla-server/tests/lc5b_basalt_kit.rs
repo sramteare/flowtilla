@@ -162,6 +162,8 @@ fn ir6_the_kit_sink_routes_thinking_by_the_request_switch() {
         max_context: 0,
         prompt_len: 4,
         prompt_ids: None,
+        prompt_ids_later: None,
+        prompt_clips: false,
         batched: false,
     };
     let think = ShapeEncode::encode(kit.tok, "<think>", true);

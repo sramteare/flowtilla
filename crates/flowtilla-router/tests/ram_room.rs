@@ -395,6 +395,7 @@ impl Rig {
             turn,
             replica,
             generation,
+            summary: None,
         });
         self.seen.extend(effects);
     }
@@ -413,6 +414,8 @@ impl Rig {
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
                 | Effect::ApplyVramReserve { .. }
+                | Effect::RequestAccounted { .. }
+                | Effect::TotalsReset { .. }
                 | Effect::Log { .. } => None,
             })
             .collect()
@@ -477,6 +480,8 @@ impl Rig {
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
                 | Effect::ApplyVramReserve { .. }
+                | Effect::RequestAccounted { .. }
+                | Effect::TotalsReset { .. }
                 | Effect::Log { .. } => None,
             })
             .collect()
@@ -503,7 +508,9 @@ impl Rig {
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
-                | Effect::ApplyVramReserve { .. } => None,
+                | Effect::ApplyVramReserve { .. }
+                | Effect::RequestAccounted { .. }
+                | Effect::TotalsReset { .. } => None,
             })
             .collect()
     }
@@ -1553,6 +1560,8 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -1570,6 +1579,8 @@ fn started(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -1588,6 +1599,8 @@ fn failed(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -1610,6 +1623,8 @@ fn credit_of(effects: &[Effect], replica: ReplicaId) -> Option<u64> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     })
 }

@@ -160,6 +160,12 @@ pub fn messages_request(
         // (`serve/handler.py` 1609) reads it and as the chat mapper reads it
         // (`serve/api/openai.py` 106).
         stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
+        tag: None,
+        // The gate (C): this route's translation does not yet carry everything
+        // Python's render reads (prior reasoning, joined text blocks, the role
+        // mapping), so its message lists stay refused on an engine that renders.
+        // LD-R opens it.
+        render_ok: false,
     })
 }
 
@@ -424,6 +430,7 @@ fn translate(fields: &Map<String, Value>, think_unasked: bool) -> Result<Transla
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
+                reasoning_content: None,
             }),
             other => {
                 let mut results = Vec::new();
@@ -447,6 +454,7 @@ fn translate(fields: &Map<String, Value>, think_unasked: bool) -> Result<Transla
                     tool_calls: calls,
                     tool_call_id: None,
                     name: None,
+                    reasoning_content: None,
                 });
             }
         }
@@ -568,6 +576,7 @@ fn system_message(system: &Value) -> Result<ChatMessage, String> {
         tool_calls: Vec::new(),
         tool_call_id: None,
         name: None,
+        reasoning_content: None,
     })
 }
 
@@ -705,6 +714,7 @@ fn tool_message(block: &Value) -> Result<ChatMessage, String> {
         tool_calls: Vec::new(),
         tool_call_id: block.get("tool_use_id").and_then(Value::as_str).map(String::from),
         name: None,
+        reasoning_content: None,
     })
 }
 

@@ -141,6 +141,8 @@ fn reserve_lines(effects: &[Effect]) -> Vec<String> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -603,7 +605,7 @@ async fn the_wake_re_applies_the_reserve_on_the_engine() {
     // The turn ends, so the sleep control is not busy with a running one.
     let generation = handle.engine(replica).expect("the engine").generation;
     handle
-        .request_ended(turn, replica, generation)
+        .request_ended(turn, replica, generation, None)
         .expect("an ending report always has room");
     drive().await;
 

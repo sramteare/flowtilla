@@ -90,6 +90,8 @@ fn ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -106,6 +108,8 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -123,6 +127,7 @@ fn released(driver: &mut Driver, turn: TurnId) {
         turn,
         replica,
         generation,
+        summary: None,
     });
 }
 

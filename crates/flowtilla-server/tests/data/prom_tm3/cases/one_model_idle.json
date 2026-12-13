@@ -1,0 +1,113 @@
+{
+ "entries": [
+  [
+   {
+    "engine": {
+     "model": "TestModel",
+     "max_context": 4096
+    },
+    "live": {
+     "state": "idle"
+    },
+    "totals": {}
+   },
+   {
+    "ttft": [
+     [
+      0.01,
+      0.025,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "e2e": [
+     [
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0,
+      120.0,
+      300.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "tpot": [
+     [
+      0.002,
+      0.005,
+      0.01,
+      0.02,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "finished": {},
+    "drafts_offered": 0,
+    "drafts_accepted": 0
+   }
+  ]
+ ],
+ "expected": "# HELP basalt_requests_running Number of requests currently running.\n# TYPE basalt_requests_running gauge\nbasalt_requests_running{model_name=\"TestModel\"} 0\n# HELP basalt_requests_waiting Number of requests waiting to be processed.\n# TYPE basalt_requests_waiting gauge\nbasalt_requests_waiting{model_name=\"TestModel\"} 0\n# HELP basalt_prompt_tokens_total Number of prefill tokens processed.\n# TYPE basalt_prompt_tokens_total counter\nbasalt_prompt_tokens_total{model_name=\"TestModel\"} 0\n# HELP basalt_generation_tokens_total Number of generation tokens processed.\n# TYPE basalt_generation_tokens_total counter\nbasalt_generation_tokens_total{model_name=\"TestModel\"} 0\n# HELP basalt_prefix_cache_hit_tokens_total Number of prefix cache hit tokens.\n# TYPE basalt_prefix_cache_hit_tokens_total counter\nbasalt_prefix_cache_hit_tokens_total{model_name=\"TestModel\"} 0\n# HELP basalt_prefix_cache_query_tokens_total Number of prefix cache queried tokens.\n# TYPE basalt_prefix_cache_query_tokens_total counter\nbasalt_prefix_cache_query_tokens_total{model_name=\"TestModel\"} 0\n# HELP basalt_draft_tokens_total Total number of speculative draft tokens proposed.\n# TYPE basalt_draft_tokens_total counter\nbasalt_draft_tokens_total{model_name=\"TestModel\"} 0\n# HELP basalt_draft_tokens_accepted_total Total number of speculative draft tokens accepted.\n# TYPE basalt_draft_tokens_accepted_total counter\nbasalt_draft_tokens_accepted_total{model_name=\"TestModel\"} 0\n# HELP basalt_time_to_first_token_seconds Histogram of time to first token in seconds.\n# TYPE basalt_time_to_first_token_seconds histogram\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"0.01\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"0.025\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"0.05\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"0.1\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"0.25\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"0.5\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"1\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"2.5\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"5\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"10\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"30\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"60\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"TestModel\",le=\"+Inf\"} 0\nbasalt_time_to_first_token_seconds_sum{model_name=\"TestModel\"} 0\nbasalt_time_to_first_token_seconds_count{model_name=\"TestModel\"} 0\n# HELP basalt_request_duration_seconds Histogram of end to end request latency in seconds.\n# TYPE basalt_request_duration_seconds histogram\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"0.1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"0.25\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"0.5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"2.5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"10\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"30\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"60\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"120\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"300\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"TestModel\",le=\"+Inf\"} 0\nbasalt_request_duration_seconds_sum{model_name=\"TestModel\"} 0\nbasalt_request_duration_seconds_count{model_name=\"TestModel\"} 0\n# HELP basalt_time_per_output_token_seconds Histogram of time per output token in seconds.\n# TYPE basalt_time_per_output_token_seconds histogram\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"0.002\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"0.005\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"0.01\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"0.02\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"0.05\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"0.1\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"0.25\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"0.5\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"1\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"TestModel\",le=\"+Inf\"} 0\nbasalt_time_per_output_token_seconds_sum{model_name=\"TestModel\"} 0\nbasalt_time_per_output_token_seconds_count{model_name=\"TestModel\"} 0\n# HELP basalt_model_state Current model state (1 for active state).\n# TYPE basalt_model_state gauge\nbasalt_model_state{model_name=\"TestModel\",state=\"idle\"} 1\nbasalt_model_state{model_name=\"TestModel\",state=\"reading\"} 0\nbasalt_model_state{model_name=\"TestModel\",state=\"generating\"} 0\nbasalt_model_state{model_name=\"TestModel\",state=\"loading\"} 0\nbasalt_model_state{model_name=\"TestModel\",state=\"asleep\"} 0\nbasalt_model_state{model_name=\"TestModel\",state=\"unloaded\"} 0\n# HELP basalt_decode_tokens_per_second Current live decode throughput in tokens per second.\n# TYPE basalt_decode_tokens_per_second gauge\nbasalt_decode_tokens_per_second{model_name=\"TestModel\"} 0\n# HELP basalt_prefill_tokens_per_second Current live prefill throughput in tokens per second.\n# TYPE basalt_prefill_tokens_per_second gauge\nbasalt_prefill_tokens_per_second{model_name=\"TestModel\"} 0\n# HELP basalt_max_context_tokens Configured maximum context length in tokens.\n# TYPE basalt_max_context_tokens gauge\nbasalt_max_context_tokens{model_name=\"TestModel\"} 4096\n# HELP basalt_prompt_seconds_total Total time spent in prompt processing in seconds.\n# TYPE basalt_prompt_seconds_total counter\nbasalt_prompt_seconds_total{model_name=\"TestModel\"} 0\n# HELP basalt_decode_seconds_total Total time spent in token generation in seconds.\n# TYPE basalt_decode_seconds_total counter\nbasalt_decode_seconds_total{model_name=\"TestModel\"} 0\n"
+}

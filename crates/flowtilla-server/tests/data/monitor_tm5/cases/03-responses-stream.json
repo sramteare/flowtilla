@@ -1,0 +1,336 @@
+{
+ "name": "03-responses-stream",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "r00000000001",
+   "path": "/v1/responses",
+   "unix": 3000.75,
+   "counter": 30.0,
+   "req": {
+    "model": "resp-1",
+    "stream": true,
+    "input": "go"
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.0,
+   "item": {
+    "type": "response.created",
+    "response": {
+     "id": "resp_1"
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.125,
+   "item": {
+    "type": "response.output_text.delta",
+    "delta": "Hel"
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.2,
+   "item": {
+    "type": "response.output_text.delta",
+    "delta": null
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.25,
+   "item": {
+    "type": "response.reasoning_text.delta",
+    "delta": "hm"
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.375,
+   "item": {
+    "type": "response.output_item.added",
+    "output_index": 0,
+    "item": {
+     "type": "function_call",
+     "id": "ite_1",
+     "call_id": "call_9",
+     "name": "tool_x"
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.4,
+   "item": {
+    "type": "response.function_call_arguments.delta",
+    "output_index": 0,
+    "delta": "{\"a\""
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.45,
+   "item": {
+    "type": "response.function_call_arguments.delta",
+    "item_id": "ite_1",
+    "delta": ": 1}"
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.5,
+   "item": {
+    "type": "response.output_item.added",
+    "item": {
+     "type": "function_call",
+     "id": "ite_2",
+     "name": "tool_y",
+     "arguments": "{\"b\": 2}"
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.625,
+   "item": {
+    "type": "response.output_item.done",
+    "item": {
+     "type": "function_call",
+     "id": "ite_2",
+     "call_id": "call_8",
+     "name": "tool_y",
+     "arguments": "{\"b\": 22}"
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.65,
+   "item": {
+    "type": "response.output_item.done",
+    "item": {
+     "type": "message"
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.7,
+   "item": {
+    "type": "response.output_item.done",
+    "output_index": 0,
+    "item": {
+     "type": "function_call",
+     "id": "ite_1",
+     "call_id": "call_9",
+     "name": "tool_x",
+     "arguments": "{\"a\": 12}"
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.75,
+   "item": {
+    "type": "response.completed",
+    "response": {
+     "id": "resp_1",
+     "usage": {
+      "input_tokens": 3,
+      "output_tokens": 4
+     }
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "r00000000001",
+   "api": "responses",
+   "counter": 30.8,
+   "item": {
+    "type": "response.incomplete"
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "mid"
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "r00000000001",
+   "unix": 3001.25,
+   "counter": 30.875,
+   "last_timings": null
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "done"
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "r00000000001",
+   "as": "done_detail"
+  }
+ ],
+ "results": {
+  "mid": {
+   "requests": [
+    {
+     "id": "r00000000001",
+     "path": "/v1/responses",
+     "model": "resp-1",
+     "started_at": 3000.75,
+     "finished_at": null,
+     "state": "generating",
+     "stream": true,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {
+      "input_tokens": 3,
+      "output_tokens": 4
+     },
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": 0.125
+    }
+   ],
+   "in_flight": 0
+  },
+  "done": {
+   "requests": [
+    {
+     "id": "r00000000001",
+     "path": "/v1/responses",
+     "model": "resp-1",
+     "started_at": 3000.75,
+     "finished_at": 3001.25,
+     "state": "completed",
+     "stream": true,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": 200,
+     "usage": {
+      "input_tokens": 3,
+      "output_tokens": 4
+     },
+     "timings": {},
+     "wallclock_s": 0.875,
+     "first_token_s": 0.125
+    }
+   ],
+   "in_flight": 0
+  },
+  "done_detail": {
+   "id": "r00000000001",
+   "path": "/v1/responses",
+   "model": "resp-1",
+   "started_at": 3000.75,
+   "finished_at": 3001.25,
+   "state": "completed",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"resp-1\",\n  \"stream\": true,\n  \"input\": \"go\"\n}",
+   "input_truncated": false,
+   "output": "Hel",
+   "output_truncated": false,
+   "reasoning": "hm",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [
+    {
+     "id": "call_9",
+     "name": "tool_x",
+     "arguments": "{\"a\": 12}"
+    },
+    {
+     "id": "",
+     "name": "",
+     "arguments": ": 1}"
+    },
+    {
+     "id": "call_8",
+     "name": "tool_y",
+     "arguments": "{\"b\": 22}"
+    }
+   ],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {
+    "input_tokens": 3,
+    "output_tokens": 4
+   },
+   "timings": {},
+   "wallclock_s": 0.875,
+   "first_token_s": 0.125
+  }
+ },
+ "results_text": {
+  "mid": "{\"requests\": [{\"id\": \"r00000000001\", \"path\": \"/v1/responses\", \"model\": \"resp-1\", \"started_at\": 3000.75, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {\"input_tokens\": 3, \"output_tokens\": 4}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": 0.125}], \"in_flight\": 0}",
+  "done": "{\"requests\": [{\"id\": \"r00000000001\", \"path\": \"/v1/responses\", \"model\": \"resp-1\", \"started_at\": 3000.75, \"finished_at\": 3001.25, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"input_tokens\": 3, \"output_tokens\": 4}, \"timings\": {}, \"wallclock_s\": 0.875, \"first_token_s\": 0.125}], \"in_flight\": 0}",
+  "done_detail": "{\"id\": \"r00000000001\", \"path\": \"/v1/responses\", \"model\": \"resp-1\", \"started_at\": 3000.75, \"finished_at\": 3001.25, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"resp-1\\\",\\n  \\\"stream\\\": true,\\n  \\\"input\\\": \\\"go\\\"\\n}\", \"input_truncated\": false, \"output\": \"Hel\", \"output_truncated\": false, \"reasoning\": \"hm\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [{\"id\": \"call_9\", \"name\": \"tool_x\", \"arguments\": \"{\\\"a\\\": 12}\"}, {\"id\": \"\", \"name\": \"\", \"arguments\": \": 1}\"}, {\"id\": \"call_8\", \"name\": \"tool_y\", \"arguments\": \"{\\\"b\\\": 22}\"}], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"input_tokens\": 3, \"output_tokens\": 4}, \"timings\": {}, \"wallclock_s\": 0.875, \"first_token_s\": 0.125}"
+ }
+}

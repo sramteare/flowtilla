@@ -429,6 +429,10 @@ impl Format for CompletionsFormat {
     fn route(&self) -> &'static str {
         "completions"
     }
+
+    fn path(&self) -> &'static str {
+        "/v1/completions"
+    }
 }
 
 /// One `OpenAI` raw answer's writer: the `text_completion.chunk` frames of a

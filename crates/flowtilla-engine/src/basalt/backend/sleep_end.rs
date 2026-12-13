@@ -106,7 +106,9 @@ impl BasaltBackend {
     fn resume_before_quit(&self) -> Option<String> {
         let pid = match self.state() {
             RunState::Running { pid, .. } => pid,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
+                return None
+            }
         };
         self.suspend.driver.resume(pid)
     }
@@ -140,7 +142,7 @@ impl BasaltBackend {
     /// started or already ended is a success for both: nothing is left to release.
     pub(super) async fn stop_engine(&self) -> EngineResult<()> {
         match self.state() {
-            RunState::Running { .. } | RunState::Starting { .. } => {}
+            RunState::Running { .. } | RunState::Forked { .. } | RunState::Starting { .. } => {}
             RunState::Down => return Ok(()),
             // The process was there and is gone: Python's close skips the ladder
             // but still reaches the figures' reset in its `finally` (P2224, P2240).
@@ -161,7 +163,11 @@ impl BasaltBackend {
                 // The owner thread is gone (it stops its child on its way
                 // out) or never answered: (F) an outcome that stayed
                 // unknown is a timeout, never a silent Ok.
-                if matches!(self.state(), RunState::Running { .. } | RunState::Starting { .. }) {
+                // A forked engine not yet READY is a process too (LA4-FA2b).
+                if matches!(
+                    self.state(),
+                    RunState::Running { .. } | RunState::Starting { .. } | RunState::Forked { .. }
+                ) {
                     Err(EngineError::TimedOut {
                         op: "unload",
                         after_s: whole_secs(ladder),

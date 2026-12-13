@@ -71,6 +71,10 @@ pub mod ram_store;
 #[cfg(not(feature = "internals"))]
 pub(crate) mod ram_store;
 #[cfg(feature = "internals")]
+pub mod records;
+#[cfg(not(feature = "internals"))]
+pub(crate) mod records;
+#[cfg(feature = "internals")]
 pub mod registry;
 #[cfg(not(feature = "internals"))]
 pub(crate) mod registry;

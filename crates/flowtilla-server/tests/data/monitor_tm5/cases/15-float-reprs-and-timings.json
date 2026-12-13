@@ -1,0 +1,233 @@
+{
+ "name": "15-float-reprs-and-timings",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 15000.0,
+   "counter": 800.0,
+   "req": {
+    "model": "m",
+    "stream": true
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "e00000000001",
+   "api": "openai",
+   "counter": 800.5,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "hi"
+      }
+     }
+    ],
+    "timings": "fast"
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "e00000000001",
+   "unix": 15001.0,
+   "counter": 801.0,
+   "last_timings": {
+    "generated": 5,
+    "decode_ms": 50.0
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000001",
+   "as": "timings_kept"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000002",
+   "path": "/v1/chat/completions",
+   "unix": 15100.0,
+   "counter": 900.0,
+   "req": {
+    "model": "m",
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "f",
+       "description": 1e+16,
+       "parameters": {
+        "properties": {
+         "p": {
+          "type": "string",
+          "description": {
+           "d": "  ",
+           "e": 1e-05
+          }
+         },
+         "q": {
+          "type": "number",
+          "description": [
+           1e+16,
+           " "
+          ]
+         }
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000002",
+   "as": "tools"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "e00000000003",
+   "path": "/v1/chat/completions",
+   "unix": 15200.0,
+   "counter": 950.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "e00000000003",
+   "code": 400,
+   "obj": {
+    "error": 1e+16
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "e00000000003",
+   "as": "error"
+  }
+ ],
+ "results": {
+  "timings_kept": {
+   "id": "e00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 15000.0,
+   "finished_at": 15001.0,
+   "state": "completed",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "hi",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {},
+   "timings": "fast",
+   "wallclock_s": 1.0,
+   "first_token_s": 0.5
+  },
+  "tools": {
+   "id": "e00000000002",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 15100.0,
+   "finished_at": null,
+   "state": "queued",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"f\",\n        \"description\": 1e+16,\n        \"parameters\": {\n          \"properties\": {\n            \"p\": {\n              \"type\": \"string\",\n              \"description\": {\n                \"d\": \"  \",\n                \"e\": 1e-05\n              }\n            },\n            \"q\": {\n              \"type\": \"number\",\n              \"description\": [\n                1e+16,\n                \" \"\n              ]\n            }\n          }\n        }\n      }\n    }\n  ]\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [
+    {
+     "name": "f",
+     "description": "1e+16",
+     "params": [
+      {
+       "name": "p",
+       "type": "string",
+       "required": false,
+       "description": "{'d': '\\x85\\xa0\\u2028', 'e': 1e-05}"
+      },
+      {
+       "name": "q",
+       "type": "number",
+       "required": false,
+       "description": "[1e+16, '\\xa0']"
+      }
+     ]
+    }
+   ],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": null,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": null
+  },
+  "error": {
+   "id": "e00000000003",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 15200.0,
+   "finished_at": null,
+   "state": "error",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"error\": 1e+16}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": {
+    "message": "1e+16"
+   },
+   "http_status": 400,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": null
+  }
+ },
+ "results_text": {
+  "timings_kept": "{\"id\": \"e00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 15000.0, \"finished_at\": 15001.0, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"hi\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {}, \"timings\": \"fast\", \"wallclock_s\": 1.0, \"first_token_s\": 0.5}",
+  "tools": "{\"id\": \"e00000000002\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 15100.0, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"tools\\\": [\\n    {\\n      \\\"type\\\": \\\"function\\\",\\n      \\\"function\\\": {\\n        \\\"name\\\": \\\"f\\\",\\n        \\\"description\\\": 1e+16,\\n        \\\"parameters\\\": {\\n          \\\"properties\\\": {\\n            \\\"p\\\": {\\n              \\\"type\\\": \\\"string\\\",\\n              \\\"description\\\": {\\n                \\\"d\\\": \\\"  \\\",\\n                \\\"e\\\": 1e-05\\n              }\\n            },\\n            \\\"q\\\": {\\n              \\\"type\\\": \\\"number\\\",\\n              \\\"description\\\": [\\n                1e+16,\\n                \\\" \\\"\\n              ]\\n            }\\n          }\\n        }\\n      }\\n    }\\n  ]\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [{\"name\": \"f\", \"description\": \"1e+16\", \"params\": [{\"name\": \"p\", \"type\": \"string\", \"required\": false, \"description\": \"{'d': '\\\\x85\\\\xa0\\\\u2028', 'e': 1e-05}\"}, {\"name\": \"q\", \"type\": \"number\", \"required\": false, \"description\": \"[1e+16, '\\\\xa0']\"}]}], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}",
+  "error": "{\"id\": \"e00000000003\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 15200.0, \"finished_at\": null, \"state\": \"error\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"error\\\": 1e+16}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": {\"message\": \"1e+16\"}, \"http_status\": 400, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}"
+ }
+}

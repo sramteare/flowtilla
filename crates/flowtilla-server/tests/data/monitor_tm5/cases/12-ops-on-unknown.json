@@ -1,0 +1,87 @@
+{
+ "name": "12-ops-on-unknown",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "never0000000",
+   "code": 200,
+   "obj": {
+    "x": 1
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "never0000000",
+   "unix": 9000.25,
+   "counter": 900.0,
+   "last_timings": {
+    "a": 1
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "never0000000",
+   "api": "openai",
+   "counter": 900.5,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "nope"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "empty"
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "never0000000",
+   "as": "none"
+  },
+  {
+   "op": "clear-one",
+   "m": 0,
+   "as": "c"
+  },
+  {
+   "op": "gather",
+   "models": [
+    0
+   ],
+   "id": null,
+   "as": "g"
+  }
+ ],
+ "results": {
+  "empty": {
+   "requests": [],
+   "in_flight": 0
+  },
+  "none": null,
+  "c": 0,
+  "g": {
+   "requests": [],
+   "in_flight": 0,
+   "capacity": 100
+  }
+ },
+ "results_text": {
+  "empty": "{\"requests\": [], \"in_flight\": 0}",
+  "none": "null",
+  "c": "0",
+  "g": "{\"requests\": [], \"in_flight\": 0, \"capacity\": 100}"
+ }
+}

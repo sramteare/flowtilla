@@ -6,9 +6,15 @@ serve.prompt.PromptText, serve.models.qwen4.Qwen4Template, Qwen4ChatEncoder,
 tools/qwen4_golden.RENDER) to produce every expected value. Never re-implements
 their logic and never stores the vocabulary in the repo (hashes only).
 
-Run:
+Run (the reference tree comes from the BASALT_REF environment variable, a
+basalt-live checkout with its own .venv; there is no default path):
   BASALT/.venv/bin/python -I crates/flowtilla-models/tests/data/qwen4/gen_qwen4_corpora.py \
-      --basalt BASALT --pack PACK [--check]
+      --pack PACK [--out DIR] [--check]
+
+--out DIR writes the four files into DIR (default: this script's directory);
+--check compares the files in --out byte for byte instead of writing them.
+`tokenizer/chat_template.jinja` is OPTIONAL: the sections read are the ones
+the pack carries (the template only feeds the header's hashes and sizes).
 """
 
 import argparse
@@ -24,6 +30,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REL_SCRIPT = "crates/flowtilla-models/tests/data/qwen4/gen_qwen4_corpora.py"
 
+# The sections the corpora are built from. `tokenizer/chat_template.jinja` is
+# OPTIONAL: packs may carry no template (it only feeds the header's hashes
+# and sizes); the sections actually read are the ones the pack carries.
 SECTIONS = [
     "tokenizer/vocab.json",
     "tokenizer/merges.txt",
@@ -99,7 +108,7 @@ def tokenizer_meta(gen):
         entry = {"literal": lit, "id": i, "type": tok.token_types[i]}
         (parse_only if tok.token_types[i] == 3 else always).append(entry)
     return {
-        "section_bytes": {os.path.basename(s): len(gen.raw[s]) for s in SECTIONS},
+        "section_bytes": {os.path.basename(s): len(gen.raw[s]) for s in gen.sections},
         "vocab_size": len(tok.tokens),
         "n_merges": len(gen.raw["tokenizer/merges.txt"].decode("utf-8").split("\n")),
         "pre": tjson["pre"],
@@ -363,10 +372,11 @@ def build_encoding_corpus(gen):
 # ---------------------------------------------------------------- main
 
 class Gen:
-    def __init__(self, basalt, pack, raw, tok, specials):
+    def __init__(self, basalt, pack, raw, sections, tok, specials):
         self.basalt = basalt
         self.pack = pack
         self.raw = raw
+        self.sections = sections
         self.tok = tok
         self.specials = specials
         self.commit = subprocess.run(
@@ -376,61 +386,85 @@ class Gen:
     def header(self):
         return {
             "generated_by": REL_SCRIPT,
+            # Frozen: the committed goldens carry this exact string, and the
+            # first pack's jsonl files must stay byte-identical; the current
+            # invocation is documented in the README instead.
             "command": "BASALT/.venv/bin/python -I " + REL_SCRIPT + " --basalt BASALT --pack PACK",
             "basalt_commit": self.commit,
             "pack": os.path.basename(self.pack),
             "tokenizer_sha256": {os.path.basename(s): hashlib.sha256(self.raw[s]).hexdigest()
-                                 for s in SECTIONS},
+                                 for s in self.sections},
             "sources": SOURCES,
         }
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--basalt", required=True)
     ap.add_argument("--pack", required=True)
+    ap.add_argument("--out", default=HERE)
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
 
-    sys.path.insert(0, args.basalt)
-    sys.path.insert(0, os.path.join(args.basalt, "tools"))
+    basalt = os.environ.get("BASALT_REF")
+    if not basalt:
+        sys.exit("BASALT_REF is not set: point it at the basalt-live checkout")
+
+    sys.path.insert(0, basalt)
+    sys.path.insert(0, os.path.join(basalt, "tools"))
     from tools.model_file import ModelFile
     from serve.server import tokenizer_of
 
     mf = ModelFile(args.pack)
-    raw = {s: mf.read(s) for s in SECTIONS}
-    tok = tokenizer_of({os.path.basename(s): raw[s] for s in SECTIONS})
+    sections = [s for s in SECTIONS if s in mf.sections]
+    raw = {s: mf.read(s) for s in sections}
+    tok = tokenizer_of({os.path.basename(s): raw[s] for s in sections})
 
-    meta_fields, specials = tokenizer_meta(Gen(args.basalt, args.pack, raw, tok, []))
-    gen = Gen(args.basalt, args.pack, raw, tok, specials)
+    meta_fields, specials = tokenizer_meta(Gen(basalt, args.pack, raw, sections, tok, []))
+    gen = Gen(basalt, args.pack, raw, sections, tok, specials)
     meta = dict(gen.header())
     meta.update(meta_fields)
 
-    outputs = {
-        "tokenizer_meta.json": json.dumps(meta, ensure_ascii=False, indent=1) + "\n",
-        "tokenizer_corpus.jsonl": jsonl_text(gen.header(), build_tokenizer_corpus(gen)),
-        "plain_cut_corpus.jsonl": jsonl_text(gen.header(), build_plain_cut_corpus(gen)),
-        "encoding_corpus.jsonl": jsonl_text(gen.header(), build_encoding_corpus(gen)),
+    tok_cases = build_tokenizer_corpus(gen)
+    pc_cases = build_plain_cut_corpus(gen)
+    enc_cases = build_encoding_corpus(gen)
+    meta["counts"] = {
+        "tokenizer_corpus": len(tok_cases),
+        "plain_cut_corpus": len(pc_cases),
+        "encoding_corpus": len(enc_cases),
     }
 
+    outputs = {
+        "tokenizer_meta.json": json.dumps(meta, ensure_ascii=False, indent=1) + "\n",
+        "tokenizer_corpus.jsonl": jsonl_text(gen.header(), tok_cases),
+        "plain_cut_corpus.jsonl": jsonl_text(gen.header(), pc_cases),
+        "encoding_corpus.jsonl": jsonl_text(gen.header(), enc_cases),
+    }
+
+    out = args.out
     if args.check:
         bad = False
         for fn, want in outputs.items():
-            with open(os.path.join(HERE, fn), "rb") as fh:
-                if fh.read() != want.encode("utf-8"):
-                    bad = True
-                    print("DIFFERS: " + fn)
+            try:
+                with open(os.path.join(out, fn), "rb") as fh:
+                    got = fh.read()
+            except OSError:
+                got = None
+            if got != want.encode("utf-8"):
+                bad = True
+                print("DIFFERS: " + fn)
         if bad:
             sys.exit(1)
         print("check ok: all files match")
         return
 
+    os.makedirs(out, exist_ok=True)
     for fn, text in outputs.items():
-        with open(os.path.join(HERE, fn), "w", encoding="utf-8") as fh:
+        path = os.path.join(out, fn)
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
-        print("%s: %d bytes" % (fn, os.path.getsize(os.path.join(HERE, fn))))
+        print("%s: %d bytes" % (fn, os.path.getsize(path)))
     for fn in ("tokenizer_corpus.jsonl", "plain_cut_corpus.jsonl", "encoding_corpus.jsonl"):
-        with open(os.path.join(HERE, fn), encoding="utf-8") as fh:
+        with open(os.path.join(out, fn), encoding="utf-8") as fh:
             print("%s: %d cases" % (fn, sum(1 for _ in fh) - 1))
 
 

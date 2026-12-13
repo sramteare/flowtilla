@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# tools/flowtilla-as-basalt - launch the flowtilla server under argv[0]
+# `basalt` (plan §10.2 item 2, TG1, integrator decision (a)).
+#
+# llm-serve recognises a server by the basename of argv[0] (`basalt` or
+# `llama-server`), so Flowtilla becomes visible to the operator tools with
+# this one-word disguise and no tool change: exec -a passes the name only,
+# the real executable stays `flowtilla` - llm-serve's gpu_holders matches
+# /proc/<pid>/exe, so the server is never counted as a GPU holder.
+#
+# usage: flowtilla-as-basalt <flowtilla binary> [flowtilla args...]
+#
+# Refusals (exit 2, one-line reason), because they would break llm-serve:
+# - an argument containing `--serve`: do_status reads a `*basalt*--serve*`
+#   ps line as an ENGINE line of a Python serve.server process;
+# - `--mock-engine`: is_server_listener excludes it, so the server would
+#   stay invisible to llm-serve.
+set -u
+
+if [ "$#" -lt 1 ]; then
+  echo "flowtilla-as-basalt: usage: flowtilla-as-basalt <flowtilla binary> [flowtilla args...]" >&2
+  exit 2
+fi
+
+for arg in "$@"; do
+  case "$arg" in
+    *--serve*)
+      echo "flowtilla-as-basalt: refusing '$arg': an argument containing --serve makes llm-serve's do_status read the basalt ps line as an ENGINE line of a Python serve.server process" >&2
+      exit 2
+      ;;
+  esac
+  if [ "$arg" = "--mock-engine" ]; then
+    echo "flowtilla-as-basalt: refusing '--mock-engine': llm-serve's is_server_listener excludes --mock-engine, so the server would stay invisible to llm-serve" >&2
+    exit 2
+  fi
+done
+
+bin="$1"
+shift
+exec -a basalt "$bin" "$@"

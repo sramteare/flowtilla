@@ -153,6 +153,16 @@ pub trait Hardware: Send + Sync {
         let _ = indices;
         Err(HwError::Unsupported)
     }
+
+    /// The static machine block, read once (basalt @ 0db0a4faa serve/util/telemetry.py 287-296).
+    ///
+    /// # Errors
+    ///
+    /// [`HwError::Unsupported`] where the reader has no cards (the default).
+    fn card_static(&self, indices: &[u32]) -> Result<crate::card_stats::StaticInfo, HwError> {
+        let _ = indices;
+        Err(HwError::Unsupported)
+    }
 }
 
 /// A [`Hardware`] whose card readings are reused for [`FREE_CACHE_S`], per
@@ -279,5 +289,9 @@ impl<C: Hardware, R: Hardware> Hardware for MachineReader<C, R> {
 
     fn card_stats(&self, indices: &[u32]) -> Result<Vec<crate::card_stats::CardStats>, HwError> {
         self.card_reader.card_stats(indices)
+    }
+
+    fn card_static(&self, indices: &[u32]) -> Result<crate::card_stats::StaticInfo, HwError> {
+        self.card_reader.card_static(indices)
     }
 }

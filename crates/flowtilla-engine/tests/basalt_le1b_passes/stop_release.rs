@@ -18,6 +18,18 @@ use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest};
 /// that waits for the `BDONE` (r1c2 mixed them up).
 const LATE3: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "3"];
 
+/// `LATE3` plus `--hold-bt-for-bstop` (FLAKE-LE1B-STOP r2): the fake holds its later `BT `
+/// lines until the sink's `BSTOP` is queued on its stdin, so the run ends only through the
+/// stop, whatever the load.
+const LATE3_HOLD: &[&str] = &[
+    "--max-running",
+    "2",
+    "--continuous",
+    "--late-bdone",
+    "3",
+    "--hold-bt-for-bstop",
+];
+
 /// The one-slot batched engine (the fake publishes a single slot only with an explicit
 /// `--fit`, `fake_batch.py:78-81`, r1c3): the follow-up request has no other slot to take.
 const LATE3_ONE: &[&str] = &["--max-running", "1", "--fit", "1", "--continuous", "--late-bdone", "3"];
@@ -124,11 +136,8 @@ impl TokenSink for StopWrap {
 
 /// The stream's first delta under the helpers' bound.
 async fn first_delta(stream: &mut flowtilla_engine::generate::GenStream) {
-    let first = tokio::time::timeout(Duration::from_secs(30), stream.next())
-        .await
-        .expect("the stream answers")
-        .expect("a delta comes");
-    assert!(matches!(first, GenEvent::Delta(_)), "the first token streams");
+    let first = next_event(stream).await;
+    assert!(matches!(first, Some(GenEvent::Delta(_))), "the first token streams");
 }
 
 /// Brief test 1: the sink's stop releases WITHOUT the cancel - the release WAITS for the old
@@ -189,13 +198,23 @@ async fn a_single_pass_stop_string_waits_for_the_bdone_on_a_batched_engine() {
             pushed: 0,
         })
     });
-    let engine = Served::tee("stop-wait-bdone", maker, LATE3);
+    let engine = Served::tee("stop-wait-bdone", maker, LATE3_HOLD);
     let _guard = engine.start(1).await;
-    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    // "LONGREPLY": the fake's ~55-token reply (fake_batch.py:78-82) and a cap of 48 - the
+    // margin no longer decides the order: `--hold-bt-for-bstop` holds the fake's `BT ` lines
+    // until the sink's `BSTOP` is queued, so the run ends through the stop whatever the load
+    // (FLAKE-LE1B-STOP r2; the 10-token reply at cap 8 once ended "length" in ~50 ms under load).
+    let mut stream = engine
+        .generate(b"LONGREPLY".iter().map(|&b| u32::from(b)).collect(), 48, 1)
+        .await;
     let ended = collect_all(&mut stream).await;
     assert!(
         engine.log_has("LATEBDONE"),
         "the Done waited for the slot's BDONE: the release ran unbounded (P1254)"
+    );
+    assert!(
+        !engine.log_has("HOLDBT-CAP"),
+        "the stop arrived before the hold's 10 s cap ran out"
     );
     assert!(
         ended.usage.completion_tokens >= 4,
@@ -357,4 +376,17 @@ async fn a_plain_hang_up_takes_the_wait_path() {
         "the hang-up's release ended before the held BDONE and PFREE'd the slot"
     );
     engine.unload().await;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next())
+            .await
+            .expect("the stream answers");
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

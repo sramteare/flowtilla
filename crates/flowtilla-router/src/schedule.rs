@@ -48,16 +48,19 @@ mod pool;
 mod swap;
 mod vram;
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
-use crate::bounds::{HISTORY_LIMIT, HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL};
+use crate::bounds::{HISTORY_LIMIT, HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL, TOTALS_RESET_DEADLINE};
 use crate::choice;
-use crate::core::state::{Core, Tombstone};
-use crate::core::transitions::{may_end_model, replica_carries_op, replica_pid, turn_is_terminal};
+use crate::core::state::{Core, Tombstone, TotalsResetState};
+use crate::core::transitions::{may_end_model, replica_carries_op, replica_generation, replica_pid, turn_is_terminal};
 use crate::core::types::{
-    Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
-    ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
+    Effect, Generation, HeldSettle, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload,
+    ReplicaId, ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnLive, TurnStart, TurnState,
+    Unload,
 };
+use crate::records::RequestSummary;
 
 use coresident::{load_beside, olds, waiting_before};
 use fail::{
@@ -170,12 +173,18 @@ pub fn on_join(core: &mut Core, join: &Join, now: Instant) -> Vec<Effect> {
 /// its record with its model (F3's `requests` row), its model's pick goes when
 /// no turn of it is left, and the worker re-decides.
 ///
+/// The `summary` is the route's report of the finished request: the
+/// `RequestEnded` that ends a request carries it, and a `Leave` or an
+/// `Unsubmitted` carries none. A record this leave pushes carries the summary
+/// as given, and a record already standing keeps its place while
+/// [`on_request_ended`] attaches the summary to it - exactly once per turn.
+///
 /// Rule T11, `docs/design-rules-scheduling.md` §1. The session sends this only
 /// once the engine has released the request (`Event::RequestEnded`); a handler
 /// that gives up before its grant sends `Event::Unsubmitted`. A turn the core
 /// has never seen, or one that already left, is spent: it is logged and
 /// ignored, never a panic (design.md §3.2, §4.1).
-pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
+pub fn on_leave(core: &mut Core, turn: TurnId, summary: Option<Box<RequestSummary>>, now: Instant) -> Vec<Effect> {
     if core.tombstones.contains_key(&turn) {
         // Review round 2's MEDIUM: a tombstone stands, and the turn may still
         // stand in the books, `Failed` - the handler's expected leave after a
@@ -215,6 +224,11 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
         return Vec::new();
     }
     let Some((model, kind, holds, own_generation, replica, running, queued)) = core.turns.get(&turn).map(|entry| {
+        // The replica the request ran on, read before the turn leaves. The
+        // generation the accounting carries is NOT read here: it is the
+        // replica's generation when the record is numbered
+        // ([`attach_or_push_record`], `basalt @ 0db0a4faa serve/service.py`
+        // 1265-1270).
         let replica = match &entry.state {
             TurnState::Running { replica, .. } => Some(*replica),
             TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => None,
@@ -235,6 +249,20 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
         record(core, turn, now, UNKNOWN_MODEL, TurnKind::Request);
         return vec![spent(turn, "was reported before its join arrived")];
     };
+    // The record's slot is read from the live entry in the same step, before the
+    // turn leaves (TG1b-2): the route's start is the only place a slot comes
+    // from, so the summary's own `slot` is overwritten here with what the live
+    // entry held - `None` where no `TurnStarted` came, because Python never
+    // assigned a slot to a request that never started
+    // (`basalt @ 0db0a4faa serve/service.py` 1659-1667, 2326: the row's `slot`
+    // is `_slot_of(st)`, and a request with no `st` has no slot to read).
+    //
+    // A summary that arrives AFTER the turn left keeps the route's slot (`None`):
+    // the live entry is gone by then, so a `Leave` first and then a stale
+    // `RequestEnded` (via [`store_ended_summary`]) writes the summary as the
+    // route sent it. Lane F confirmed a granted turn's guard only ever sends
+    // `request_ended`, so this ordering is an edge.
+    let live = core.turns.get_mut(&turn).and_then(|entry| entry.live.take());
     if running {
         if holds {
             core.running = core.running.saturating_sub(1);
@@ -293,19 +321,39 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
     // ran - queued, failed, or left before its grant - leaves no record: a
     // request that never reached its engine is no one's finished request, and
     // a preload or a `/v1/load` turn is no request.
+    //
+    // TM10b-2a: a summary stored here is the request's accounting - the record
+    // is numbered and moved to the back (`attach_or_push_record`), and the
+    // `RequestAccounted` effect goes out with the generation the replica is at
+    // when the record is numbered, not the one the request was served on.
+    let mut accounted = None;
     if running && kind == TurnKind::Request {
         if let Some(replica) = replica {
-            let records = core.history.entry(model).or_default();
-            records.push_back(RequestRecord { turn, replica });
-            while records.len() > HISTORY_LIMIT {
-                records.pop_front();
+            // The record's slot is read from the live entry in the same step,
+            // before the turn leaves (TG1b-2), and it is ALWAYS overwritten:
+            // what the route's summary said about the slot never reaches the row.
+            let slot = live.as_ref().and_then(|live| live.slot);
+            let mut reported = summary.map(|reported| *reported);
+            if let Some(reported) = &mut reported {
+                reported.slot = slot;
             }
+            accounted = attach_or_push_record(core, model, turn, replica, reported);
         }
     }
     record(core, turn, now, model, kind);
     // As in `on_join`: the pass is dispatch's, once per event, and every path
     // that reaches here is an event dispatch runs it after.
-    Vec::new()
+    //
+    // The slot this turn held is free now, so the replica's other started
+    // requests that took no slot re-ask for the lowest free one
+    // ([`give_free_slots`], `basalt @ 0db0a4faa serve/service.py` 1659-1667,
+    // 1677, 1700, 2326).
+    if running && live.is_some() {
+        if let Some(replica) = replica {
+            give_free_slots(core, replica);
+        }
+    }
+    accounted.into_iter().collect()
 }
 
 /// A turn the handler never submitted: its place goes and nothing is counted
@@ -315,7 +363,7 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
 /// one that was granted anyway is spent exactly as a `Leave` spends it, so the
 /// two share the one path.
 pub fn on_unsubmitted(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
-    on_leave(core, turn, now)
+    on_leave(core, turn, None, now)
 }
 
 /// A preload is queued (rule F8): the sleep gate refuses it while the GPU
@@ -365,6 +413,7 @@ pub fn on_preload(core: &mut Core, preload: Preload, now: Instant) -> Vec<Effect
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     core.queue.push_back(preload.turn);
@@ -1145,9 +1194,12 @@ fn cleanup_answered(
 
 /// A request ended and the engine released it (rule T11): the turn leaves, but
 /// only where the event names the replica and the generation the turn is
-/// actually running on. A lease of an older generation is refused: the request
-/// ended on an engine the replica has already left, and the turn is not this
-/// one's to end (`docs/design.md` §3.2, M5).
+/// actually running on. A lease that is not the turn's current one is refused:
+/// a turn is granted once and the route ends it once with the grant's
+/// generation, so such a report is a duplicate or a buggy one, not an engine
+/// replaced mid-request, and the turn is not this one's to end (`docs/design.md`
+/// §3.2, M5). Its summary stores nothing while the turn still runs - the turn's
+/// own end writes the one row.
 ///
 /// Rule T11 through [`on_leave`]; the lease check is this handler's own, since
 /// the event carries the replica and the generation (`docs/design.md` §3.2).
@@ -1156,14 +1208,626 @@ pub fn on_request_ended(
     turn: TurnId,
     replica: ReplicaId,
     generation: Generation,
+    summary: Option<Box<RequestSummary>>,
     now: Instant,
 ) -> Vec<Effect> {
     if !lease_matches(core, turn, replica, generation) {
-        return vec![Effect::Log {
+        // A stale lease is a duplicate or buggy report, not an engine replaced
+        // mid-request: a turn is granted once and the route ends it once with
+        // the grant's generation (`TurnGuard::end_now` sends the one
+        // `RequestEnded`), so a report whose lease is not the turn's current
+        // one names an end that already happened or never will. The turn's own
+        // end stores its one row (`basalt @ 0db0a4faa serve/service.py`
+        // 2325-2337 writes a row per finished request, in the request's
+        // `finally` when `busy` is set, 2283-2285); a summary on a stale lease
+        // stores nothing here while the turn still runs - the lease check still
+        // decides everything else, and the stale lease ends no turn, releases
+        // no replica and changes no state but the history.
+        let mut effects = vec![Effect::Log {
             line: format!("stale lease on turn {turn:?}: {replica:?} at {generation:?}"),
         }];
+        if let Some(summary) = summary {
+            effects.extend(store_ended_summary(core, turn, replica, *summary));
+        }
+        return effects;
     }
-    on_leave(core, turn, now)
+    on_leave(core, turn, summary, now)
+}
+
+/// A granted request's start (TG1b-2, `Event::TurnStarted`): the route's ONE
+/// clock read of the start, the path it came in on, the served model's name, the
+/// request's cap on new tokens and the replica's slot count, kept on the turn's
+/// live entry until the turn's own end.
+///
+/// What it keeps: a turn that is in `core.turns`, of kind [`TurnKind::Request`],
+/// in state [`TurnState::Running`] and whose `live` is still `None` takes the
+/// start, and its slot is the lowest free one - Python's `_slot_of`,
+/// `basalt @ 0db0a4faa serve/service.py` 1659-1667: the LOWEST index `i <
+/// start.total` that no OTHER turn holds, where a turn holds `s` when it runs on
+/// the SAME replica and its `live` is `Some` with `slot == Some(s)` and
+/// `s < start.total`; `None` when every index is held. The turn being started
+/// holds nothing yet, so it is never among the others.
+///
+/// What it ignores, answering nothing and changing nothing: a turn the core has
+/// never seen, one that already ended or left, any other kind or state, and a
+/// second `TurnStarted` for a turn that already took its start. An ignored
+/// report never creates or changes an entry, so the books stand exactly as they
+/// were.
+pub fn on_turn_started(core: &mut Core, turn: TurnId, start: TurnStart) -> Vec<Effect> {
+    let Some(entry) = core.turns.get(&turn) else {
+        return Vec::new();
+    };
+    // Only a running request whose start has not come yet takes one: a turn the
+    // core has never seen, one that already ended or left, any other kind or
+    // state, and a second `TurnStarted` are all ignored.
+    if entry.kind != TurnKind::Request || entry.live.is_some() {
+        return Vec::new();
+    }
+    let replica = match &entry.state {
+        TurnState::Running { replica, .. } => Some(*replica),
+        TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => None,
+    };
+    let Some(replica) = replica else {
+        return Vec::new();
+    };
+    let total = start.total;
+    // `_slot_of`'s reading, re-asked: every index another running turn of this
+    // replica holds below `total`.
+    let held: Vec<u32> = core
+        .turns
+        .values()
+        .filter(|other| matches!(other.state, TurnState::Running { replica: at, .. } if at == replica))
+        .filter_map(|other| other.live.as_ref().and_then(|live| live.slot))
+        .filter(|slot| *slot < total)
+        .collect();
+    let slot = (0..total).find(|index| !held.contains(index));
+    if let Some(entry) = core.turns.get_mut(&turn) {
+        entry.live = Some(TurnLive { start, slot });
+    }
+    Vec::new()
+}
+
+/// A `/slots` read saw an engine row owned by `turn` (TG1b-2 run (ii),
+/// `Event::SlotSeen`): the row the engine says the request is running in becomes
+/// the request's slot, over the one [`on_turn_started`] gave it.
+///
+/// Python: `st["slot"] = owners[thread]` (`basalt @ 0db0a4faa
+/// serve/service.py` 1110-1113) - the engine's own slot table names the request
+/// it is running, and that row is what the request's record carries when it ends
+/// (2326).
+///
+/// What it takes: a turn that is in `core.turns`, of kind [`TurnKind::Request`],
+/// in state [`TurnState::Running`] and whose `live` is `Some` - its live entry's
+/// `slot` becomes the reported one.
+///
+/// What it ignores, answering nothing and changing nothing: a turn the core has
+/// never seen, one that already ended or left, any other kind or state, and a
+/// running request that never took a start - there is no live entry to write the
+/// row to, and Python's `st` does not exist for a request that never started.
+pub fn on_slot_seen(core: &mut Core, turn: TurnId, slot: u32) -> Vec<Effect> {
+    let takes = core.turns.get(&turn).is_some_and(|entry| {
+        entry.kind == TurnKind::Request && entry.live.is_some() && matches!(entry.state, TurnState::Running { .. })
+    });
+    if !takes {
+        return Vec::new();
+    }
+    if let Some(live) = core.turns.get_mut(&turn).and_then(|entry| entry.live.as_mut()) {
+        live.slot = Some(slot);
+    }
+    Vec::new()
+}
+
+/// Give a replica's started requests the slots the turn that just left freed
+/// (TG1b-2).
+///
+/// Every [`TurnState::Running`] turn on that replica whose `live` is `Some` with
+/// `slot == None` takes the lowest free index below its own `start.total` by the
+/// rule of [`on_turn_started`], oldest first - by `start.started_unix_s`
+/// (`f64::total_cmp`), then by turn id - one after the other, each assignment
+/// counting as held for the next. A turn that finds every index below its own
+/// `total` held takes no slot and waits for the next look.
+///
+/// Python: `_slot_of` re-asks on every look, so a request that took no slot
+/// while the table was full takes the first one freed (`basalt @ 0db0a4faa
+/// serve/service.py` 1659-1667, 1677, 1700, 2326).
+fn give_free_slots(core: &mut Core, replica: ReplicaId) {
+    let mut waiting: Vec<(TurnId, f64, u32)> = core
+        .turns
+        .iter()
+        .filter(|(_, entry)| matches!(entry.state, TurnState::Running { replica: at, .. } if at == replica))
+        .filter(|(_, entry)| entry.live.as_ref().is_some_and(|live| live.slot.is_none()))
+        .filter_map(|(turn, entry)| {
+            entry
+                .live
+                .as_ref()
+                .map(|live| (*turn, live.start.started_unix_s, live.start.total))
+        })
+        .collect();
+    waiting.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    for (turn, _, total) in waiting {
+        // The re-ask, per turn: the lowest index below THIS turn's `total` that
+        // no other running turn of the replica holds, the assignments made here
+        // counting for the next one.
+        let held: Vec<u32> = core
+            .turns
+            .values()
+            .filter(|other| matches!(other.state, TurnState::Running { replica: at, .. } if at == replica))
+            .filter_map(|other| other.live.as_ref().and_then(|live| live.slot))
+            .filter(|slot| *slot < total)
+            .collect();
+        let Some(slot) = (0..total).find(|index| !held.contains(index)) else {
+            continue;
+        };
+        if let Some(entry) = core.turns.get_mut(&turn) {
+            if let Some(live) = entry.live.as_mut() {
+                live.slot = Some(slot);
+            }
+        }
+    }
+}
+
+/// Attach `summary` to the turn's record where one already stands - only where
+/// that record carries none, so a duplicate report never overwrites the first -
+/// and push a new record otherwise, newest last and bounded by `HISTORY_LIMIT`
+/// as the normal push in [`on_leave`] is. One record per turn id, however many
+/// ends report it (`basalt @ 0db0a4faa serve/service.py` 2325-2337 writes one
+/// row per finished request).
+///
+/// TM10b-2a: the number is taken when the summary is STORED - the model's
+/// `requests_done` after the `+= 1` (`basalt @ 0db0a4faa serve/service.py`
+/// 2303-2304), the history row's `r_{number:04}` (2326) - and the record moves
+/// to the BACK then, so history order is number order as Python's appends make
+/// it (a record pushed earlier without a summary that now gets one moves too);
+/// the cap evicts from the FRONT after the move (Python's
+/// `deque(maxlen=500)`, 250). The stored summary comes back as the
+/// [`Effect::RequestAccounted`] the accounting hook takes
+/// (`crate::actor::backend::AccountingHook`); a summary that stores nothing (a
+/// second report for the same turn, a report that carries none) takes no number
+/// and emits nothing.
+///
+/// The generation the accounting carries is the replica's generation NOW, read
+/// here at the moment the record is numbered: Python's `_drop_stale_best` reads
+/// the engine's generation when it looks (`basalt @ 0db0a4faa serve/service.py`
+/// 1265-1270: `gen = getattr(self.engine, "gen", self._best_gen)`), so a request
+/// accounted after its engine moved on is accounted on the newer generation, not
+/// on the one it was served on.
+///
+/// TM10b-2a M2: where the model has a reset in flight (`Core::totals_resets`),
+/// the summary is stored on its record - pushed where none stands - but takes no
+/// number, does not move and emits nothing: the settle waits on its
+/// [`HeldSettle`] until [`on_totals_reset_done`] says how the file reset went
+/// (`basalt @ 0db0a4faa serve/service.py` 2284: a request settling during a
+/// reset waits on `status_lock`). Where no record stands and the turn is
+/// ALREADY held - a duplicate report for a turn whose record the history cap
+/// evicted - nothing is pushed either: the held settle already carries it, and
+/// Python writes one row per finished request (`basalt @ 0db0a4faa
+/// serve/service.py` 2325) into a capped deque (250), so the evicted row stays
+/// evicted. Where the core does not hold the model, the
+/// record is still pushed with its summary and stands unnumbered, and nothing is
+/// emitted.
+fn attach_or_push_record(
+    core: &mut Core,
+    model: ModelId,
+    turn: TurnId,
+    replica: ReplicaId,
+    summary: Option<RequestSummary>,
+) -> Option<Effect> {
+    let records = core.history.entry(model).or_default();
+    // `core.replicas` is a field disjoint from `core.history` that `records`
+    // borrows, so the two borrows coexist.
+    let generation = core.replicas.get(&replica).and_then(|at| replica_generation(&at.state));
+    // A reset in flight holds the number: Python's request that settles during a
+    // reset waits on `status_lock` and accounts only once the file reset's
+    // outcome is known (`basalt @ 0db0a4faa serve/service.py` 2284,
+    // `serve/handler.py` 737-742). `core.totals_resets` is a field disjoint from
+    // `core.history` that `records` borrows, so the two borrows coexist.
+    let pending = core.totals_resets.contains_key(&model);
+    match records.iter().position(|record| record.turn == turn) {
+        // The turn's record already carries a summary: the second report is
+        // dropped (`basalt @ 0db0a4faa serve/service.py` 2325: one row per
+        // finished request). It keeps its place and takes no number.
+        Some(at) if records[at].summary.is_some() => {
+            tracing::debug!("turn {turn:?} already carries a summary: the second report is dropped");
+            None
+        }
+        // The record stands without a summary. A report that carries none leaves
+        // it as it is; one that carries a summary stores it, and then either a
+        // reset in flight holds it where it stands or it moves to the back, takes
+        // the number and caps from the front after the move.
+        Some(at) => {
+            let summary = summary?;
+            records[at].summary = Some(summary.clone());
+            if pending {
+                hold_settle(core, model, turn, replica, summary);
+                return None;
+            }
+            // Take the number: `requests_done += 1` (`basalt @ 0db0a4faa
+            // serve/service.py` 2303-2304). `core.models` is a field disjoint
+            // from `core.history` that `records` borrows, so the two borrows
+            // coexist; where the core does not hold the model the record stands
+            // with its summary and unnumbered, and nothing is emitted.
+            let entry = core.models.get_mut(&model)?;
+            entry.requests_done += 1;
+            let number = entry.requests_done;
+            let name = entry.name.clone();
+            // Move the record to the back, numbered, so history order is number
+            // order. `at` came from `position`, so the remove always answers;
+            // the `if let` only satisfies the type.
+            if let Some(mut record) = records.remove(at) {
+                record.number = Some(number);
+                records.push_back(record);
+            }
+            while records.len() > HISTORY_LIMIT {
+                records.pop_front();
+            }
+            Some(Effect::RequestAccounted {
+                model: name,
+                number,
+                generation,
+                summary: Box::new(summary),
+            })
+        }
+        // No record stands: one is pushed, newest last. A record without a
+        // summary takes no number and emits nothing - the number is taken when
+        // the summary arrives (the move above).
+        None => {
+            let Some(summary) = summary else {
+                push_record(
+                    records,
+                    RequestRecord {
+                        turn,
+                        replica,
+                        summary: None,
+                        number: None,
+                    },
+                );
+                return None;
+            };
+            if pending {
+                // L3: a turn already held carries its settle - a duplicate
+                // report for a turn whose record the cap evicted pushes no row
+                // of its own, the held settle being the one row Python writes
+                // per finished request (`basalt @ 0db0a4faa serve/service.py`
+                // 2325, the capped deque at 250). [`hold_settle`] still runs:
+                // it is the one that keeps a turn held once. `core.totals_resets`
+                // is a field disjoint from `core.history` that `records` borrows,
+                // so the two borrows coexist.
+                let held = core
+                    .totals_resets
+                    .get(&model)
+                    .is_some_and(|state| state.held.iter().any(|held| held.turn == turn));
+                if !held {
+                    push_record(
+                        records,
+                        RequestRecord {
+                            turn,
+                            replica,
+                            summary: Some(summary.clone()),
+                            number: None,
+                        },
+                    );
+                }
+                hold_settle(core, model, turn, replica, summary);
+                return None;
+            }
+            // Take the number before the push, so the record stands numbered:
+            // `requests_done += 1` (`basalt @ 0db0a4faa serve/service.py`
+            // 2303-2304). Where the core does not hold the model the record is
+            // still pushed, with its summary and unnumbered, and nothing is
+            // emitted.
+            let Some(entry) = core.models.get_mut(&model) else {
+                push_record(
+                    records,
+                    RequestRecord {
+                        turn,
+                        replica,
+                        summary: Some(summary),
+                        number: None,
+                    },
+                );
+                return None;
+            };
+            entry.requests_done += 1;
+            let number = entry.requests_done;
+            let name = entry.name.clone();
+            push_record(
+                records,
+                RequestRecord {
+                    turn,
+                    replica,
+                    summary: Some(summary.clone()),
+                    number: Some(number),
+                },
+            );
+            Some(Effect::RequestAccounted {
+                model: name,
+                number,
+                generation,
+                summary: Box::new(summary),
+            })
+        }
+    }
+}
+
+/// A record pushed newest last, bounded by `HISTORY_LIMIT` from the front
+/// (`basalt @ 0db0a4faa serve/service.py` 250: `deque(maxlen=500)`).
+fn push_record(records: &mut VecDeque<RequestRecord>, record: RequestRecord) {
+    records.push_back(record);
+    while records.len() > HISTORY_LIMIT {
+        records.pop_front();
+    }
+}
+
+/// A settle of a model with a reset in flight waits on its [`HeldSettle`] until
+/// [`on_totals_reset_done`] says how the file reset went: Python's request that
+/// settles during a reset waits on `status_lock`
+/// (`basalt @ 0db0a4faa serve/service.py` 2284, `serve/handler.py` 737-742).
+/// A turn already held is not held twice: Python writes ONE row per finished
+/// request (`basalt @ 0db0a4faa serve/service.py` 2325, the row in the request's
+/// own `finally`), and a duplicate report for a turn whose record the cap
+/// evicted must not number it twice when the outcome comes.
+fn hold_settle(core: &mut Core, model: ModelId, turn: TurnId, replica: ReplicaId, summary: RequestSummary) {
+    if let Some(state) = core.totals_resets.get_mut(&model) {
+        if state.held.iter().any(|held| held.turn == turn) {
+            return;
+        }
+        state.held.push_back(HeldSettle { turn, replica, summary });
+    }
+}
+
+/// A `RequestEnded`'s summary into the turn's model's history, exactly once
+/// (`basalt @ 0db0a4faa serve/service.py` 2325-2337 writes one row per
+/// finished request), via [`attach_or_push_record`]. The turn's model comes
+/// from the books, or from the tombstone where the turn has already left them -
+/// the tombstone keeps its model (`crate::core::state::Tombstone`); a turn
+/// neither knows is logged, naming the turn, and dropped. No state but the
+/// history moves.
+///
+/// Three kinds of summary store nothing, so the turn's own end stays the one
+/// row it writes: a `Load`/preload turn's (no request, as [`on_leave`] stores
+/// none for it), a turn that still runs under another lease (the stale report
+/// names an end that is not this turn's current one - the turn's own
+/// `RequestEnded` on its grant's generation stores the row), and a `Failed`
+/// turn (it never reached an engine, so Python's `busy` was never set and its
+/// `finally` writes no row, `basalt @ 0db0a4faa serve/service.py` 2283-2285,
+/// 2325).
+fn store_ended_summary(core: &mut Core, turn: TurnId, replica: ReplicaId, summary: RequestSummary) -> Vec<Effect> {
+    let (model, kind, running, failed) = match core.turns.get(&turn) {
+        Some(entry) => (
+            entry.model,
+            entry.kind,
+            matches!(entry.state, TurnState::Running { .. }),
+            matches!(entry.state, TurnState::Failed),
+        ),
+        None => match core.tombstones.get(&turn) {
+            Some(tombstone) => (tombstone.model, tombstone.kind, false, false),
+            None => {
+                return vec![Effect::Log {
+                    line: format!("a summary for turn {turn:?} names no model: dropped"),
+                }]
+            }
+        },
+    };
+    if kind != TurnKind::Request {
+        return Vec::new();
+    }
+    if running {
+        return Vec::new();
+    }
+    if failed {
+        return Vec::new();
+    }
+    // TM10b-2a: the summary stored here is the stale-lease report's row - it is
+    // numbered and moved to the back like any stored summary, and the
+    // `RequestAccounted` effect carries the generation the replica is at when
+    // the record is numbered (`basalt @ 0db0a4faa serve/service.py`
+    // 1265-1270), not the one this event names.
+    match attach_or_push_record(core, model, turn, replica, Some(summary)) {
+        Some(effect) => vec![effect],
+        None => Vec::new(),
+    }
+}
+
+/// A model's totals reset BEGINS (TM10b-2a, `/api/totals-reset`, `basalt @
+/// 0db0a4faa serve/handler.py` 737-742): Python resets the FILE first and
+/// zeroes `requests_done` only when that did not raise, all under
+/// `status_lock`. So the count is NOT zeroed here - the model's reset becomes
+/// pending in [`Core::totals_resets`], [`Effect::TotalsReset`] hands the route's
+/// `ticket` to the accounting hook, and the summaries stored while it is pending
+/// are held unnumbered until [`Event::TotalsResetDone`] says how the file reset
+/// went. A reset that arrives while one runs queues behind it, as the lock
+/// serializes them, and emits nothing now.
+///
+/// It is emitted ALWAYS, even for a model the core does not hold (then the name
+/// is the empty string, a line is logged, and no state is kept), so the route's
+/// wait is always answered. It decides nothing: dispatch runs no pass after it,
+/// as it does for [`on_vram_reserve`].
+pub fn on_totals_reset(core: &mut Core, model: ModelId, ticket: u64, now: Instant) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    let Some(entry) = core.models.get(&model) else {
+        effects.push(Effect::Log {
+            line: format!(
+                "a totals reset names a model the core does not hold ({model:?}): the route's wait is answered with the empty name"
+            ),
+        });
+        effects.push(Effect::TotalsReset {
+            model: String::new(),
+            ticket,
+        });
+        return effects;
+    };
+    let name = entry.name.clone();
+    // A reset already runs: the lock serializes them, so this one queues.
+    if let Some(state) = core.totals_resets.get_mut(&model) {
+        state.queued.push_back(ticket);
+        return effects;
+    }
+    let at = now + TOTALS_RESET_DEADLINE;
+    core.totals_resets.insert(
+        model,
+        TotalsResetState {
+            running: (ticket, at),
+            queued: VecDeque::new(),
+            held: VecDeque::new(),
+        },
+    );
+    // The sweep's clock: the reset's bound REPLACES a deadline that has already
+    // passed and joins an earlier future one as the sooner of the two, exactly
+    // as [`sweep_totals_resets`] folds it back in on every `Tick`. After a
+    // request the field holds the last queue beat, soon in the past: the
+    // actor's park rule now keeps a passed deadline while a reset is pending
+    // (TM10b-2a round 5), so a plain min would still get its `Tick`, but the
+    // Core's own state would hold a stale instant after the start, and the
+    // Driver (which has no park rule) would see it. The reset's start leaves
+    // `next_deadline` ahead (H1; `a_reset_that_starts_replaces_a_passed_deadline`).
+    core.next_deadline = Some(match core.next_deadline {
+        Some(now_at) if now_at > now => now_at.min(at),
+        _ => at,
+    });
+    effects.push(Effect::TotalsReset { model: name, ticket });
+    effects
+}
+
+/// The file reset's outcome for `ticket` ([`Event::TotalsResetDone`], TM10b-2a
+/// M2, `basalt @ 0db0a4faa serve/handler.py` 737-742): on `ok` the model's
+/// `requests_done` goes to zero, on a failure it stays; then every settle held
+/// while the reset ran is numbered and accounted in the order it settled, and
+/// the next queued reset of the model begins. A ticket that names no running
+/// reset - a late answer after [`sweep_totals_resets`] ended it as failed - is
+/// logged and ignored.
+pub fn on_totals_reset_done(core: &mut Core, ticket: u64, ok: bool, now: Instant) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    let Some(model) = core
+        .totals_resets
+        .iter()
+        .find(|(_, state)| state.running.0 == ticket)
+        .map(|(model, _)| *model)
+    else {
+        effects.push(Effect::Log {
+            line: format!("the outcome of totals reset {ticket} names no running reset: ignored"),
+        });
+        return effects;
+    };
+    end_totals_reset(core, model, ok, now, &mut effects);
+    effects
+}
+
+/// The `Tick` half of TM10b-2a M2: a pending totals reset past its
+/// [`crate::bounds::TOTALS_RESET_DEADLINE`] ends as failed, exactly as a
+/// `TotalsResetDone { ok: false }` for its ticket would end it, plus one line
+/// naming the ticket. A later answer for that ticket then names no running reset
+/// and is ignored ([`on_totals_reset_done`]).
+///
+/// The sweep also keeps a pending reset's deadline armed. [`on_totals_reset`]
+/// arms the reset's bound once, and every `Tick` folds the earliest pending
+/// reset's deadline back in, both the same way: an earlier deadline is kept
+/// only while it is strictly future, and one that has already passed is
+/// replaced - a passed deadline will never come ([`beat`]'s reading of it,
+/// `docs/design.md` §4.1, M9), exactly as [`beat`] re-arms. The actor's park
+/// rule keeps a passed deadline while a reset is pending (TM10b-2a round 5), so
+/// the Tick that runs this sweep always comes; the replacing fold is what makes
+/// that Tick leave `next_deadline` strictly AHEAD of now, so the actor does not
+/// run it again at once (the no-spin test,
+/// `a_pending_reset_never_leaves_a_passed_deadline_after_a_tick`).
+pub fn sweep_totals_resets(core: &mut Core, now: Instant) -> Vec<Effect> {
+    let due: Vec<(ModelId, u64)> = core
+        .totals_resets
+        .iter()
+        .filter(|(_, state)| state.running.1 <= now)
+        .map(|(model, state)| (*model, state.running.0))
+        .collect();
+    let mut effects = Vec::new();
+    for (model, ticket) in due {
+        end_totals_reset(core, model, false, now, &mut effects);
+        effects.push(Effect::Log {
+            line: format!("totals reset {ticket} of model {model:?} ran past its deadline: ended as failed"),
+        });
+    }
+    if let Some(at) = core.totals_resets.values().map(|state| state.running.1).min() {
+        core.next_deadline = Some(match core.next_deadline {
+            Some(now_at) if now_at > now => now_at.min(at),
+            _ => at,
+        });
+    }
+    effects
+}
+
+/// One model's pending reset ends: the count is zeroed on `ok` and kept on a
+/// failure, every held settle is numbered and accounted in the order it settled,
+/// and the next queued reset begins - or the model's entry goes.
+fn end_totals_reset(core: &mut Core, model: ModelId, ok: bool, now: Instant, effects: &mut Vec<Effect>) {
+    let Some(mut state) = core.totals_resets.remove(&model) else {
+        return;
+    };
+    if ok {
+        if let Some(entry) = core.models.get_mut(&model) {
+            entry.requests_done = 0;
+        }
+    }
+    let name = match core.models.get(&model) {
+        Some(entry) => entry.name.clone(),
+        None => String::new(),
+    };
+    let held = std::mem::take(&mut state.held);
+    for settle in held {
+        // The accounting never depends on the record: Python's `finally` numbers
+        // and books the request whatever the history cap did to its row
+        // (`basalt @ 0db0a4faa serve/service.py` 2303-2309, 2325). The generation
+        // it is accounted on is the replica's now (1265-1270).
+        let generation = core
+            .replicas
+            .get(&settle.replica)
+            .and_then(|at| replica_generation(&at.state));
+        let Some(entry) = core.models.get_mut(&model) else {
+            continue;
+        };
+        entry.requests_done += 1;
+        let number = entry.requests_done;
+        effects.push(Effect::RequestAccounted {
+            model: name.clone(),
+            number,
+            generation,
+            summary: Box::new(settle.summary.clone()),
+        });
+        // Where the cap has not already dropped the row, it takes the number and
+        // moves to the back, so history order is number order, and the cap
+        // evicts from the front after the move. A row the cap already dropped is
+        // simply not placed, as Python's capped deque drops it too.
+        if let Some(records) = core.history.get_mut(&model) {
+            if let Some(at) = records.iter().position(|record| record.turn == settle.turn) {
+                records[at].number = Some(number);
+                if let Some(record) = records.remove(at) {
+                    records.push_back(record);
+                }
+                while records.len() > HISTORY_LIMIT {
+                    records.pop_front();
+                }
+            }
+        }
+    }
+    // The lock serializes the resets: the next queued one begins now, AFTER every
+    // accounted settle has gone out, and its own held settles start empty.
+    if let Some(next) = state.queued.pop_front() {
+        let at = now + TOTALS_RESET_DEADLINE;
+        core.totals_resets.insert(
+            model,
+            TotalsResetState {
+                running: (next, at),
+                queued: state.queued,
+                held: VecDeque::new(),
+            },
+        );
+        // The same fold as at the reset's start (H1): the queued reset's bound
+        // replaces a past deadline instead of folding behind it.
+        core.next_deadline = Some(match core.next_deadline {
+            Some(now_at) if now_at > now => now_at.min(at),
+            _ => at,
+        });
+        effects.push(Effect::TotalsReset {
+            model: name,
+            ticket: next,
+        });
+    }
 }
 
 /// True where a `RequestEnded` names the replica and generation the turn is
@@ -1308,7 +1972,7 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             // Morning question 11 (b): a preload turn ENDS at its grant, through
             // the one leave rule (T11) - see the batch below for the whole note.
             for turn in preloaded {
-                effects.extend(on_leave(core, turn, now));
+                effects.extend(on_leave(core, turn, None, now));
             }
         }
         if core.unloading.is_some() {
@@ -1379,7 +2043,7 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             // gate, kept exactly as it is - a request's turn still guards the
             // engine) for as long as that turn stood.
             for turn in preloaded {
-                effects.extend(on_leave(core, turn, now));
+                effects.extend(on_leave(core, turn, None, now));
             }
             if granted > 0 {
                 continue;
@@ -1606,7 +2270,7 @@ fn hold_drain(core: &mut Core, id: HoldId, now: Instant, effects: &mut Vec<Effec
     // R2.3: the worker commits - a `booked` hold becomes `draining`, its turn
     // taken for the drain (`serve/router.py` L1378-1379, under the lock and
     // before the drain runs outside it).
-    crate::holds::drain::begin(core, id, effects);
+    crate::holds::drain::begin(core, id, olds.first().copied(), now, effects);
     // R2.4 step 2's guard, before step 1: an old the hold cannot end fails it at
     // once, and a hold that will fail ends no parked copy
     // (`test_a_failing_hold_ends_no_parked_copy`).
@@ -1837,7 +2501,7 @@ fn head_is_load(core: &Core) -> bool {
 fn answer_load_turns(core: &mut Core, model: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     for turn in live_load_turns(core, model) {
         effects.push(Effect::Reply(Reply::Turn { turn }));
-        effects.extend(on_leave(core, turn, now));
+        effects.extend(on_leave(core, turn, None, now));
     }
 }
 

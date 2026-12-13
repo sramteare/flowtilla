@@ -348,7 +348,12 @@ fn check_invariant_2(
 ) -> Result<(), String> {
     s.yielded_ids.extend(outs.iter().filter_map(|o| match o {
         Output::Token { id, .. } => Some(*id),
-        Output::Send(_) | Output::Heartbeat | Output::Progress(_) | Output::KillEngine { .. } | Output::End(_) => None,
+        Output::Send(_)
+        | Output::Heartbeat
+        | Output::Progress(_)
+        | Output::Counted { .. }
+        | Output::KillEngine { .. }
+        | Output::End(_) => None,
     }));
     let k = s.yielded_ids.len();
     if k > sent.len() || s.yielded_ids.as_slice() != &sent[..k] {

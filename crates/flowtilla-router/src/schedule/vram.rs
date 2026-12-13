@@ -101,7 +101,7 @@ pub(crate) fn gate(
         credit_mib,
     };
     core.vram_wait.insert(replica, wait);
-    arm(core, wait.next);
+    arm(core, now, wait.next);
     false
 }
 
@@ -113,6 +113,13 @@ pub(crate) fn gate(
 ///
 /// The refusal is F1's: the model's batch is failed with it and the swap goes, so
 /// the next request tries again.
+///
+/// The loop works on a SNAPSHOT of the waits that fall due. `give_up` ends the
+/// model's load (`fail::release` drops every wait of that model's replicas), so
+/// a sibling replica's copy in the snapshot could in principle outlive its wait.
+/// It cannot here: a pool's replicas load one at a time (`swap::start_loading`,
+/// then `finish_swap` starts the next), so a model has at most one wait, and
+/// `release` removes only the failed model's own.
 pub(crate) fn on_tick(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     let waiting: Vec<(ReplicaId, VramWait)> = core
         .vram_wait
@@ -158,7 +165,15 @@ pub(crate) fn on_tick(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) 
         if let Some(wait) = core.vram_wait.get_mut(&replica) {
             wait.next = (now + MIN_FREE_VRAM_POLL_S).min(wait.deadline);
         }
-        arm(core, (now + MIN_FREE_VRAM_POLL_S).min(wait.deadline));
+        arm(core, now, (now + MIN_FREE_VRAM_POLL_S).min(wait.deadline));
+    }
+    // A wait whose poll is not due yet is still owed its Tick. While the queue
+    // holds its turn the queue's beat keeps ticking, but a wait outlives its
+    // turn (see `arm`): with an empty queue a Tick that came for another
+    // reason would otherwise leave the poll unarmed, and the wait's bound would
+    // never run.
+    if let Some(next) = core.vram_wait.values().map(|wait| wait.next).min() {
+        arm(core, now, next);
     }
 }
 
@@ -188,10 +203,25 @@ fn give_up(core: &mut Core, model: ModelId, error: &Outcome, now: Instant, effec
     super::fail::fail_end(core, model, error, now, effects);
 }
 
-/// Keep the earlier of two deadlines (`docs/design.md` §4.1: `next_deadline` is
-/// the actor's promise of the next `Tick`).
-fn arm(core: &mut Core, at: Instant) {
-    core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));
+/// Keep the earlier of two FUTURE deadlines (`docs/design.md` §4.1:
+/// `next_deadline` is the actor's promise of the next `Tick`), and replace one
+/// that has already passed.
+///
+/// A plain `min` is not safe here (TM10b-2a H1, round 5): a wait outlives its
+/// turn. `on_leave` and `on_unsubmitted` drop a queued turn (its client went
+/// away) without touching `vram_wait`, so the wait can stand with an EMPTY
+/// queue, where `beat` returns at once. The actor's park rule
+/// (`actor/core_task.rs`) keeps a passed deadline while a wait is pending, so a
+/// Tick always comes; but the poll's own `Tick` leaves `next_deadline` at the
+/// instant that just fired, a plain `min` with the next poll would keep that
+/// passed instant, and the actor would run the same Tick again at once until the
+/// poll fell due (a spin). Replacing a passed deadline leaves the poll armed
+/// strictly ahead (`a_pending_vram_wait_never_leaves_a_passed_deadline_after_a_tick`).
+fn arm(core: &mut Core, now: Instant, at: Instant) {
+    core.next_deadline = Some(match core.next_deadline {
+        Some(armed) if armed > now => armed.min(at),
+        _ => at,
+    });
 }
 
 /// The next restart try of a replica (rule S1's exception path's neighbour): its

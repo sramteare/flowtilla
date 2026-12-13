@@ -232,6 +232,8 @@ pub fn cards_view(driver: &mut Driver) -> Vec<CardRow> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the GET answers its rows")
@@ -250,6 +252,8 @@ pub fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -265,6 +269,7 @@ pub fn end_turn(driver: &mut Driver, turn: TurnId) {
         turn,
         replica,
         generation,
+        summary: None,
     });
 }
 
@@ -285,6 +290,8 @@ fn started_op(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -309,7 +316,9 @@ fn log_line(effect: &Effect) -> Option<&str> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
-        | Effect::ApplyVramReserve { .. } => None,
+        | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. } => None,
     }
 }
 
@@ -390,6 +399,8 @@ pub fn started_op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -405,6 +416,8 @@ pub fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -424,6 +437,8 @@ fn turns(effects: &[Effect]) -> Vec<(TurnId, Option<Outcome>)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => {}
         }
     }
@@ -475,6 +490,8 @@ pub fn killed(effects: &[Effect]) -> Vec<u32> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

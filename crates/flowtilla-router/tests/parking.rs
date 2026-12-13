@@ -153,6 +153,8 @@ impl Rig {
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
                 | Effect::ApplyVramReserve { .. }
+                | Effect::RequestAccounted { .. }
+                | Effect::TotalsReset { .. }
                 | Effect::Log { .. } => None,
             })
             .collect()
@@ -192,6 +194,7 @@ impl Rig {
             turn,
             replica,
             generation,
+            summary: None,
         });
     }
 
@@ -817,6 +820,8 @@ fn op_kind(effect: &Effect) -> Option<OpKind> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -833,7 +838,9 @@ fn log_of(effects: &[Effect]) -> String {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
-            | Effect::ApplyVramReserve { .. } => None,
+            | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. } => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -854,6 +861,8 @@ fn op_id(effect: &Effect) -> Option<OpId> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -869,6 +878,8 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     })
 }

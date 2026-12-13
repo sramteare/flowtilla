@@ -43,14 +43,7 @@ mod responses;
 mod status;
 mod turn;
 mod util;
-
-/// How the `/slots` read gets one replica's per-slot engine rows (rule R5.4:
-/// the (resident, replica, cards, mode) snapshot comes from the owner, the
-/// engine rows from each replica outside it). `crates/flowtilla-engine`'s
-/// `Backend` trait has no row query yet (task 12d's engine HTTP session), so
-/// the seam is this closure: production answers empty rows until it lands, a
-/// test hands a fixed fake row.
-pub type SlotRows = Arc<dyn Fn(flowtilla_router::api::ReplicaId) -> Vec<serde_json::Value> + Send + Sync>;
+pub mod web;
 
 /// What the routes need beyond the router handle: the configured models and
 /// their never-reused ids (assigned with the `Core` by the start-up wiring),
@@ -114,8 +107,6 @@ pub struct ServerConfig {
     /// The `/v1/models` row's `created`: the server's start, in unix seconds
     /// (Python `int(svc.started_at)`).
     pub created: u64,
-    /// The per-replica engine rows of `/slots` (see [`SlotRows`]).
-    pub slot_rows: SlotRows,
     /// The `--gbnf-grammar` option: whether a request may carry its own GBNF
     /// `grammar`. Off by default, as in the Python (`serve/config.py:792`); a
     /// request's grammar is then the 400 "start the server with
@@ -127,16 +118,29 @@ pub struct ServerConfig {
     /// flowtilla-models; a model with none answers those routes 503.
     pub model_text: std::collections::BTreeMap<ModelId, Arc<dyn crate::model_text::ModelText>>,
     /// Each model's engine facts ([`crate::facts::Facts`]): what `/props` and
-    /// `/v1/status` add beyond the core's books. `None` for a model is "no
-    /// facts" and both routes answer as without them; the default answers `None`
-    /// for every model - LC5 fills it, as it fills `slot_rows`.
+    /// `/v1/status` add beyond the core's books, and what `/slots` reads its
+    /// rows' `n_ctx` from (`serve/service.py` 1148: the engine's
+    /// `max_context`). `None` for a model is "no facts" and every route answers
+    /// as without them; the default answers `None` for every model - LC5 fills
+    /// it, and `/slots` falls back to the slot's own context until then.
     pub engine_facts: crate::facts::EngineFacts,
+    /// The routes whose state only the start-up can build (TM10b-2b): each is
+    /// mounted when set. `main.rs` sets every field; `None` is for tests.
+    pub live: LiveRoutes,
+}
+
+/// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 adds `totals`.
+#[derive(Clone, Default)]
+pub struct LiveRoutes {
+    /// `/api/logs`, `/api/logs/stream` (`serve/handler.py` 543-548).
+    pub logs: Option<logs::LogsState>,
+    /// `/api/monitor` (handler.py 505) and `/api/monitor/clear` (629-632).
+    pub monitor: Option<Arc<dyn monitor::MonitorHub>>,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        let empty_rows: SlotRows = Arc::new(|_replica| Vec::new());
-        let no_facts: crate::facts::EngineFacts = Arc::new(|_model| None);
+        let no_facts = crate::facts::EngineFacts::none();
         Self {
             models: Vec::new(),
             api_key: String::new(),
@@ -152,10 +156,10 @@ impl Default for ServerConfig {
             register_wait: REGISTER_WAIT_S,
             queue_beat: QUEUE_BEAT_S,
             created: 0,
-            slot_rows: empty_rows,
             gbnf_grammar: false,
             model_text: std::collections::BTreeMap::new(),
             engine_facts: no_facts,
+            live: LiveRoutes::default(),
         }
     }
 }
@@ -180,13 +184,24 @@ pub(crate) struct Shared {
 /// unknown paths answer 404 `{"error": {"message": "not found"}}` like the
 /// Python's default.
 pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
+    // Built before `Shared` takes the handle and the config.
+    let live_logs = cfg
+        .live
+        .logs
+        .clone()
+        .map(|s| logs::LogsRoutes::new(handle.clone(), cfg.clone(), s));
+    let live_monitor = cfg
+        .live
+        .monitor
+        .clone()
+        .map(|hub| monitor::MonitorState::new(handle.clone(), cfg.clone(), hub));
     let startup = handle.startup();
     let shared = Shared {
         handle,
         cfg: Arc::new(cfg),
         startup,
     };
-    Router::new()
+    let mut app = Router::new()
         .route("/health", get(status::health))
         .route("/api/health", get(status::health))
         .route("/v1/models", get(status::models))
@@ -216,7 +231,22 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/tokenize", post(util::tokenize))
         .route("/detokenize", post(util::detokenize))
         .route("/apply-template", post(util::apply_template))
-        .fallback(fallback)
+        // TM5b: the monitor page and the files it loads. `web::router()`
+        // carries no state; `with_state(())` types it as the app's
+        // `Router<Shared>` so the merge lands before the edge layer, which
+        // then fronts these routes, as Python's `parse_request` fronts the
+        // page and the file branches (`serve/handler.py` 464-503).
+        .merge(web::router().with_state(()));
+    // TM10b-2b-1: merged before the fallback and under the edge layer, as the
+    // web router is, so Python's `parse_request` still fronts them
+    // (handler.py 497-549, 623-744). No path overlaps a mounted one.
+    if let Some(state) = live_logs {
+        app = app.merge(logs::router(state).with_state(()));
+    }
+    if let Some(state) = live_monitor {
+        app = app.merge(monitor::router(state).with_state(()));
+    }
+    app.fallback(fallback)
         .method_not_allowed_fallback(fallback)
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
         .with_state(shared)

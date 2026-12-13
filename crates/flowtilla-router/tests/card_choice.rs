@@ -217,6 +217,7 @@ fn loaded(driver: &mut Driver, model: ModelId, running: u64) {
                     error: None,
                     session: None,
                     prefix: String::new(),
+                    live: None,
                 },
             );
             core.running += 1;
@@ -775,7 +776,9 @@ fn lines(effects: &[Effect]) -> Vec<String> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
-            | Effect::ApplyVramReserve { .. } => None,
+            | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. } => None,
         })
         .collect()
 }
@@ -812,6 +815,7 @@ fn queued_turn(core: &mut Core, model: ModelId, kind: TurnKind, now: Instant) ->
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     core.queue.push_back(turn);
@@ -839,6 +843,7 @@ fn booked_hold(driver: &mut Driver, card: u32) -> HoldId {
             state: HoldState::Booked,
             reason: None,
             turn,
+            drain: None,
         },
     );
     hold

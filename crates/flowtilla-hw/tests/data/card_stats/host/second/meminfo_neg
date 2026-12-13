@@ -1,0 +1,13 @@
+MemTotal:        4000000 kB
+MemFree:          10240 kB
+Buffers:             0 kB
+Cached:              0 kB
+SwapCached:            0 kB
+Active:              0 kB
+Inactive:            0 kB
+Active(file):         0 kB
+Inactive(file):       0 kB
+SReclaimable:         0 kB
+Slab:                 0 kB
+SwapTotal:       1000000 kB
+SwapFree:        900000 kB

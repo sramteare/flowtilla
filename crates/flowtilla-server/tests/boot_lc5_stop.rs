@@ -46,6 +46,8 @@
     clippy::unwrap_used
 )]
 
+#[path = "support/boot_port.rs"]
+mod boot_port;
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
 
@@ -278,6 +280,37 @@ fn ppid_of(pid: u32) -> Option<u32> {
     fields.next()?.parse().ok()
 }
 
+/// One line naming a leftover pid for a failure message: its pid, ppid, pgid,
+/// state and start time from `/proc/<pid>/stat`, and its argv - so a leftover
+/// names itself the way the engine-tree reprokers' describes do, instead of as
+/// a bare pid.
+fn describe_pid(pid: u32) -> String {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return format!("pid {pid} (no /proc stat line)");
+    };
+    let Some(close) = stat.rfind(')') else {
+        return format!("pid {pid} (no stat comm)");
+    };
+    let mut fields = stat[close + 1..].split_whitespace();
+    let state = fields.next().unwrap_or("?");
+    let parent = fields.next().unwrap_or("?");
+    let group = fields.next().unwrap_or("?");
+    // Field 22 is the start time in clock ticks since boot: the pgid (field 5)
+    // is the third token after the comm, so the start time is the seventeenth
+    // token past it.
+    let starttime = fields.nth(16).unwrap_or("?");
+    let argv = fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|raw| {
+            raw.split(|byte| *byte == 0)
+                .filter(|word| !word.is_empty())
+                .map(|word| String::from_utf8_lossy(word).into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    format!("pid {pid} ppid {parent} pgid {group} state {state} starttime {starttime} argv: {argv}")
+}
+
 /// True when `/proc/<pid>/cmdline` names `socat`.
 fn is_socat(pid: u32) -> bool {
     fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|raw| {
@@ -329,27 +362,38 @@ impl Boot {
     }
 
     fn with_config(dir: &Path, config: &Path, fake_port: u16) -> Self {
-        let port = free_port();
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
         let out_log = dir.join("flowtilla.out.log");
         let err_log = dir.join("flowtilla.err.log");
-        let out = fs::File::create(&out_log).expect("the stdout log opens");
-        let err = fs::File::create(&err_log).expect("the stderr log opens");
-        let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
-            .arg("--config")
-            .arg(config)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .current_dir(dir)
-            .env("XDG_CACHE_HOME", &cache)
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::from(out))
-            .stderr(Stdio::from(err))
-            .spawn()
-            .expect("the flowtilla binary spawns");
+        // The port race of 2026-12-11: a free port is dropped before the
+        // child binds it, so a concurrent gate can take it in between - the
+        // helper retries a candidate the child refuses as taken.
+        let (child, port) = boot_port::spawn_on_fresh_port(
+            |port| {
+                let out = fs::File::create(&out_log).expect("the stdout log opens");
+                let err = fs::File::create(&err_log).expect("the stderr log opens");
+                let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
+                    .arg("--config")
+                    .arg(config)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(port.to_string())
+                    .current_dir(dir)
+                    .env("XDG_CACHE_HOME", &cache)
+                    .env("RUST_LOG", "info")
+                    .stdout(Stdio::from(out))
+                    .stderr(Stdio::from(err))
+                    .spawn()
+                    .expect("the flowtilla binary spawns");
+                boot_port::Spawned {
+                    child,
+                    err_log: err_log.clone(),
+                }
+            },
+            boot_port::fresh_ports(),
+        );
         Self {
             child,
             port,
@@ -733,8 +777,9 @@ async fn assert_no_orphans(fake_port: u16) {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "socat processes {left:?} still forward to the fake's port {fake_port} after {} s",
-            SOCAT_GRACE.as_secs()
+            "socat processes still forward to the fake's port {fake_port} after {} s:\n{}\n",
+            SOCAT_GRACE.as_secs(),
+            left.iter().map(|pid| describe_pid(*pid)).collect::<Vec<_>>().join("\n")
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

@@ -35,10 +35,10 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::backend::SlotRow;
+use crate::backend::SlotTable;
 use crate::basalt::session::Now;
 use crate::basalt::wire::Logprobs;
-use crate::generate::{Delta, FinishReason, GenRequest, Producer};
+use crate::generate::{Delta, FinishReason, GenRequest, Producer, Prompt};
 use crate::outcome::EngineError;
 
 mod pass_words;
@@ -90,6 +90,21 @@ impl SilenceBounds {
 /// of a `generate` whose engine is not running.
 pub(super) const NOT_SENT: &str = "the engine is unavailable; this request was not sent";
 
+/// The prompt figure a NOT-SENT refusal's ending adds (TM9): the request was taken by the
+/// engine layer and refused before a core ran - Python's `busy=True` is set BEFORE
+/// `engine.generate` (`basalt @ 0db0a4faa serve/service.py` 1852, the generate at 1925), so
+/// its `finally` (2282-2309) adds the figures for this ending too: `prompt +=
+/// prompt_tokens_seen(len(ids), last)` with `last = {}` (no DONE arrived - 2286-2288), i.e.
+/// the WHOLE prompt, and `written += n` with `n = 0` (nothing was written). The prompt length
+/// is the request's own ids; a text prompt's encoded length is the engine's - unknown without
+/// a DONE, 0 here, the same documented divergence as `RequestSide::ending_prompt_len`.
+pub(super) fn not_sent_prompt_len(request: &GenRequest) -> u32 {
+    match &request.input {
+        Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
+        Prompt::Text(_) | Prompt::Messages(_) => 0,
+    }
+}
+
 /// A request's sink: token ids in, [`Delta`]s out (design decision 4). The wiring puts the
 /// detokenizer, the parser and the [`Shaper`](crate::shaping) behind it; the session task only
 /// feeds it ids and hands what it returns to the request's [`Producer`].
@@ -125,11 +140,53 @@ pub trait TokenSink: Send {
         None
     }
 
+    /// What a pass end asks of the session (C1a round 3b): `next_pass`'s answer plus the two a
+    /// rendered prompt's ids need. The session keeps calling `next_pass` until run 2 switches it
+    /// over; the default is exactly `next_pass`'s answer, so no sink changes.
+    fn pass_step(&mut self, engine: FinishReason) -> PassStep {
+        match self.next_pass(engine) {
+            Some(words) => PassStep::Next(words),
+            None => PassStep::End,
+        }
+    }
+
+    /// Asked after a [`PassStep::Wait`], once the session filled the prompt's ids cell
+    /// ([`PromptIdsCell`]): the parked pass step runs again with the engine it remembered. The
+    /// default ends the reply - a sink that never waits is never asked.
+    fn resume_pass(&mut self) -> PassStep {
+        PassStep::End
+    }
+
     /// The reply ended; `engine` is the engine's own finish (`Cancel` also when the sink's stop
     /// request cancelled it). Returns the [`SinkEnd`]: the last Delta (whatever the sink still
     /// holds), the finish the request reports, the sink's reasoning count, the stop string and
     /// the sink's own n (IR-12: `completion_tokens`, `None` where the sink does not count).
     fn finish(&mut self, engine: FinishReason) -> SinkEnd;
+}
+
+/// A rendered prompt's ids, filled in the background by the session (C1a round 3b): the session
+/// encodes the prompt it sent as text once, and the sink reads the cell at a pass end - a
+/// continuation runs on the ids when they are there, waits for them when the pass may continue,
+/// and fails the reply with the error text when the encode failed. `Ok` is the prompt's ids;
+/// `Err` is the encode's failure text. Run 2 wires the session's encoder; this run ships the
+/// cell and the sink's read of it.
+pub type PromptIdsCell = std::sync::Arc<std::sync::OnceLock<Result<std::sync::Arc<[u32]>, String>>>;
+
+/// What a pass end asks of the session (C1a round 3b): the answer of [`TokenSink::pass_step`] and
+/// the step [`TokenSink::resume_pass`] re-runs after a [`PassStep::Wait`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum PassStep {
+    /// Run another GEN with these words (a continuation, S2258: the prompt so far plus the pass's
+    /// ids and the close's extras).
+    Next(PassWords),
+    /// End the reply here: `finish` comes next.
+    End,
+    /// The reply may continue but the prompt's ids are not in the cell yet: the pass parks
+    /// WITHOUT ending (the shaper is untouched), and the session fills the cell and asks
+    /// [`TokenSink::resume_pass`].
+    Wait,
+    /// The reply fails with this text: the prompt's encode failed (the cell holds `Err`).
+    Fail(String),
 }
 
 /// Everything the reply says at its end (IR-1 / IR-2 / IR-12): the last [`Delta`], the finish
@@ -237,8 +294,9 @@ pub enum SessionJob {
     Request(Box<SessionRequest>),
     /// A `VRAM`/`SLEEP`/`WAKE` command and where its answer goes.
     Ctl(CtlCommand),
-    /// The board's slot rows and where the read goes (R6, `Backend::slots`).
-    Slots(oneshot::Sender<Vec<SlotRow>>),
+    /// The board's slot rows with its queue depth and where the read goes
+    /// (R6, `Backend::slots`; TG1b-1 `Backend::slot_table`).
+    Slots(oneshot::Sender<SlotTable>),
 }
 
 /// One control-line command for the session task: Python's `_vram_command`
@@ -292,6 +350,15 @@ pub struct SinkFacts {
     /// The prompt's token ids when the session has them: `Prompt::Tokens` today, LE4's rendered
     /// ids later; `None` for a text prompt.
     pub prompt_ids: Option<std::sync::Arc<[u32]>>,
+    /// A rendered prompt's ids, filled in the background by the session (C1a round 3b); `None`
+    /// for every other prompt. Run 2 wires the session's encoder; the sink reads the cell at a
+    /// pass end that may continue.
+    pub prompt_ids_later: Option<PromptIdsCell>,
+    /// The request's own prompt is a text prompt the engine may clip (Python's `PromptText.clip`);
+    /// false for ids. C1a round 3b run 2b: the sink's `first_pass` reads it - a prompt that clips
+    /// keeps the request's own cap on pass 1, one that does not clip takes the plan's words and the
+    /// budget's cap (`basalt @ 0db0a4faa, serve/service.py` 1910-1916).
+    pub prompt_clips: bool,
     /// The engine runs a batch: the session's own `!self.solo`. Python skips the reasoning ban
     /// on a batched engine (`basalt @ 0db0a4faa, serve/service.py` 2241: one bias map serves
     /// every slot of the batch).
@@ -367,7 +434,7 @@ impl SessionHandle {
     ///
     /// # Errors
     /// [`EngineError::Died`] with [`NOT_SENT`]: the task ended with its engine process.
-    pub(super) fn slots(&self) -> Result<oneshot::Receiver<Vec<SlotRow>>, EngineError> {
+    pub(super) fn slots(&self) -> Result<oneshot::Receiver<SlotTable>, EngineError> {
         let (reply, answered) = oneshot::channel();
         self.tx
             .send(SessionJob::Slots(reply))

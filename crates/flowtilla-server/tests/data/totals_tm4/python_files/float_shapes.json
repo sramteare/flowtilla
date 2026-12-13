@@ -1,0 +1,9 @@
+{
+  "since": 1e+21,
+  "requests": 0.5,
+  "prompt": 1e+16,
+  "reused": 1e-05,
+  "written": 1.2345678901234567e+19,
+  "prompt_ms": 100.0,
+  "decode_ms": -0.0
+}

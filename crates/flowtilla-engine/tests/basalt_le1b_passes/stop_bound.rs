@@ -145,11 +145,8 @@ fn short_stall() -> SilenceBounds {
 
 /// The stream's first delta under the helpers' bound.
 async fn first_delta(stream: &mut GenStream) {
-    let first = tokio::time::timeout(Duration::from_secs(30), stream.next())
-        .await
-        .expect("the stream answers")
-        .expect("a delta comes");
-    assert!(matches!(first, GenEvent::Delta(_)), "the first token streams");
+    let first = next_event(stream).await;
+    assert!(matches!(first, Some(GenEvent::Delta(_))), "the first token streams");
 }
 
 /// Poll `cond` every 50 ms for at most 5 s.
@@ -230,7 +227,7 @@ async fn a_cancel_during_a_batched_stop_wait_ends_cancelled() {
     let mut stream = deadline
         .step("the request", engine.generate(vec![97, 98, 99], 8, 1))
         .await;
-    let first = deadline.step("the first token", stream.next()).await;
+    let first = deadline.step("the first token", next_event(&mut stream)).await;
     assert!(matches!(first, Some(GenEvent::Delta(_))), "the first token streams");
     deadline
         .event("BSTOP 0 (the sink's stop) before the cancel", || {
@@ -354,4 +351,17 @@ async fn a_detached_release_keeps_the_engine_silence_kill() {
         "the detached drain's silence kill ended the engine"
     );
     assert!(!engine.log_has("LATEBDONE"), "killed before the held BDONE");
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next())
+            .await
+            .expect("the stream answers");
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

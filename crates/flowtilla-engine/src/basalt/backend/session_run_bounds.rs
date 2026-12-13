@@ -42,6 +42,9 @@ impl Task {
         req.bound = Bound::Over;
         req.stalled = true;
         req.stop_delivered |= STOP_CANCEL | STOP_LEFT;
+        // TM9: the stalled stream is an ending of the request the engine took - Python's
+        // `finally` adds the figures for it (serve/service.py 2282-2309).
+        req.note_ending(None);
         req.producer.error(EngineError::TimedOut {
             op,
             after_s: after.as_secs(),

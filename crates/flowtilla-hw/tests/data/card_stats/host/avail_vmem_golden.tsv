@@ -1,0 +1,10 @@
+# golden: psutil 7.2.2 calculate_avail_vmem + virtual_memory,
+# PAGESIZE patched to 4096; PROCFS_PATH patched per case.
+# root: tests/data/card_stats (the meminfo/zoneinfo paths are
+# relative to it; '-' means the file is not part of the case).
+# case	meminfo	zoneinfo	avail_raw	avail_clamped	used	total	cached
+pagecache_beats_negative_free	host/second/meminfo_avail	host/second/zoneinfo	734003200	734003200	3361996800	4096000000	524288000
+negative_clamps_to_zero	host/second/meminfo_neg	host/second/zoneinfo	-199229440	0	4096000000	4096000000	0
+missing_zoneinfo_falls_back	host/second/meminfo_avail	-	629145600	629145600	3466854400	4096000000	524288000
+missing_sreclaimable_falls_back	host/second/meminfo_noslab	host/second/zoneinfo	314572800	314572800	3781427200	4096000000	104857600
+slab_counts_on_the_watermark	host/second/meminfo_slab	host/second/zoneinfo	1141145600	1141145600	2954854400	4096000000	933888000

@@ -111,6 +111,7 @@ fn m5_a_request_ended_on_an_older_generation_is_ignored() {
         turn,
         replica,
         generation: stale,
+        summary: None,
     });
     let logged = driver
         .effects()
@@ -122,6 +123,7 @@ fn m5_a_request_ended_on_an_older_generation_is_ignored() {
         turn,
         replica,
         generation,
+        summary: None,
     });
     let logged = driver
         .effects()
@@ -193,6 +195,7 @@ fn running(
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     turn

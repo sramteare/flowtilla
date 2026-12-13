@@ -1,0 +1,257 @@
+{
+ "entries": [
+  [
+   {
+    "engine": {
+     "model": "ModelA",
+     "max_context": 4096
+    },
+    "live": {
+     "state": "idle"
+    },
+    "totals": {},
+    "hardware": {
+     "gpus": [
+      {
+       "name": "RTX 5080",
+       "mem_used": 100,
+       "mem_total": 16000,
+       "util": 50.0,
+       "temp": 61.0,
+       "power": 120.5,
+       "expert_slots": 4,
+       "vram_parts": {
+        "experts": 1000,
+        "kv": 2000,
+        "other": 300
+       }
+      }
+     ],
+     "ram_used": 10000,
+     "ram_total": 64000
+    }
+   },
+   {
+    "ttft": [
+     [
+      0.01,
+      0.025,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0
+     ],
+     [
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     0.05,
+     1
+    ],
+    "e2e": [
+     [
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0,
+      120.0,
+      300.0
+     ],
+     [
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     1.0,
+     1
+    ],
+    "tpot": [
+     [
+      0.002,
+      0.005,
+      0.01,
+      0.02,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0
+     ],
+     [
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     0.01,
+     1
+    ],
+    "finished": {
+     "stop": 1
+    },
+    "drafts_offered": 0,
+    "drafts_accepted": 0
+   }
+  ],
+  [
+   {
+    "engine": {
+     "model": "ModelB",
+     "max_context": 8192
+    },
+    "live": {
+     "state": "idle"
+    },
+    "totals": {},
+    "hardware": {
+     "gpus": [
+      {
+       "name": "RTX 5090",
+       "mem_used": 200,
+       "mem_total": 32000,
+       "util": 25.0,
+       "temp": 55.0,
+       "power": 220.0
+      }
+     ],
+     "ram_used": 20000,
+     "ram_total": 64000
+    }
+   },
+   {
+    "ttft": [
+     [
+      0.01,
+      0.025,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "e2e": [
+     [
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0,
+      120.0,
+      300.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "tpot": [
+     [
+      0.002,
+      0.005,
+      0.01,
+      0.02,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "finished": {},
+    "drafts_offered": 0,
+    "drafts_accepted": 0
+   }
+  ]
+ ],
+ "expected": "# HELP basalt_requests_running Number of requests currently running.\n# TYPE basalt_requests_running gauge\nbasalt_requests_running{model_name=\"ModelA\"} 0\nbasalt_requests_running{model_name=\"ModelB\"} 0\n# HELP basalt_requests_waiting Number of requests waiting to be processed.\n# TYPE basalt_requests_waiting gauge\nbasalt_requests_waiting{model_name=\"ModelA\"} 0\nbasalt_requests_waiting{model_name=\"ModelB\"} 0\n# HELP basalt_prompt_tokens_total Number of prefill tokens processed.\n# TYPE basalt_prompt_tokens_total counter\nbasalt_prompt_tokens_total{model_name=\"ModelA\"} 0\nbasalt_prompt_tokens_total{model_name=\"ModelB\"} 0\n# HELP basalt_generation_tokens_total Number of generation tokens processed.\n# TYPE basalt_generation_tokens_total counter\nbasalt_generation_tokens_total{model_name=\"ModelA\"} 0\nbasalt_generation_tokens_total{model_name=\"ModelB\"} 0\n# HELP basalt_prefix_cache_hit_tokens_total Number of prefix cache hit tokens.\n# TYPE basalt_prefix_cache_hit_tokens_total counter\nbasalt_prefix_cache_hit_tokens_total{model_name=\"ModelA\"} 0\nbasalt_prefix_cache_hit_tokens_total{model_name=\"ModelB\"} 0\n# HELP basalt_prefix_cache_query_tokens_total Number of prefix cache queried tokens.\n# TYPE basalt_prefix_cache_query_tokens_total counter\nbasalt_prefix_cache_query_tokens_total{model_name=\"ModelA\"} 0\nbasalt_prefix_cache_query_tokens_total{model_name=\"ModelB\"} 0\n# HELP basalt_requests_finished_total Count of finished requests by finish reason.\n# TYPE basalt_requests_finished_total counter\nbasalt_requests_finished_total{model_name=\"ModelA\",finished_reason=\"stop\"} 1\n# HELP basalt_draft_tokens_total Total number of speculative draft tokens proposed.\n# TYPE basalt_draft_tokens_total counter\nbasalt_draft_tokens_total{model_name=\"ModelA\"} 0\nbasalt_draft_tokens_total{model_name=\"ModelB\"} 0\n# HELP basalt_draft_tokens_accepted_total Total number of speculative draft tokens accepted.\n# TYPE basalt_draft_tokens_accepted_total counter\nbasalt_draft_tokens_accepted_total{model_name=\"ModelA\"} 0\nbasalt_draft_tokens_accepted_total{model_name=\"ModelB\"} 0\n# HELP basalt_time_to_first_token_seconds Histogram of time to first token in seconds.\n# TYPE basalt_time_to_first_token_seconds histogram\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"0.01\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"0.025\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"0.05\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"0.1\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"0.25\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"0.5\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"1\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"2.5\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"5\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"10\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"30\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"60\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelA\",le=\"+Inf\"} 1\nbasalt_time_to_first_token_seconds_sum{model_name=\"ModelA\"} 0.05\nbasalt_time_to_first_token_seconds_count{model_name=\"ModelA\"} 1\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"0.01\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"0.025\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"0.05\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"0.1\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"0.25\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"0.5\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"1\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"2.5\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"5\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"10\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"30\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"60\"} 0\nbasalt_time_to_first_token_seconds_bucket{model_name=\"ModelB\",le=\"+Inf\"} 0\nbasalt_time_to_first_token_seconds_sum{model_name=\"ModelB\"} 0\nbasalt_time_to_first_token_seconds_count{model_name=\"ModelB\"} 0\n# HELP basalt_request_duration_seconds Histogram of end to end request latency in seconds.\n# TYPE basalt_request_duration_seconds histogram\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"0.1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"0.25\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"0.5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"1\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"2.5\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"5\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"10\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"30\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"60\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"120\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"300\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"ModelA\",le=\"+Inf\"} 1\nbasalt_request_duration_seconds_sum{model_name=\"ModelA\"} 1\nbasalt_request_duration_seconds_count{model_name=\"ModelA\"} 1\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"0.1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"0.25\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"0.5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"1\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"2.5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"5\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"10\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"30\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"60\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"120\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"300\"} 0\nbasalt_request_duration_seconds_bucket{model_name=\"ModelB\",le=\"+Inf\"} 0\nbasalt_request_duration_seconds_sum{model_name=\"ModelB\"} 0\nbasalt_request_duration_seconds_count{model_name=\"ModelB\"} 0\n# HELP basalt_time_per_output_token_seconds Histogram of time per output token in seconds.\n# TYPE basalt_time_per_output_token_seconds histogram\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"0.002\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"0.005\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"0.01\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"0.02\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"0.05\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"0.1\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"0.25\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"0.5\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"1\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelA\",le=\"+Inf\"} 1\nbasalt_time_per_output_token_seconds_sum{model_name=\"ModelA\"} 0.01\nbasalt_time_per_output_token_seconds_count{model_name=\"ModelA\"} 1\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"0.002\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"0.005\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"0.01\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"0.02\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"0.05\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"0.1\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"0.25\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"0.5\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"1\"} 0\nbasalt_time_per_output_token_seconds_bucket{model_name=\"ModelB\",le=\"+Inf\"} 0\nbasalt_time_per_output_token_seconds_sum{model_name=\"ModelB\"} 0\nbasalt_time_per_output_token_seconds_count{model_name=\"ModelB\"} 0\n# HELP basalt_model_state Current model state (1 for active state).\n# TYPE basalt_model_state gauge\nbasalt_model_state{model_name=\"ModelA\",state=\"idle\"} 1\nbasalt_model_state{model_name=\"ModelA\",state=\"reading\"} 0\nbasalt_model_state{model_name=\"ModelA\",state=\"generating\"} 0\nbasalt_model_state{model_name=\"ModelA\",state=\"loading\"} 0\nbasalt_model_state{model_name=\"ModelA\",state=\"asleep\"} 0\nbasalt_model_state{model_name=\"ModelA\",state=\"unloaded\"} 0\nbasalt_model_state{model_name=\"ModelB\",state=\"idle\"} 1\nbasalt_model_state{model_name=\"ModelB\",state=\"reading\"} 0\nbasalt_model_state{model_name=\"ModelB\",state=\"generating\"} 0\nbasalt_model_state{model_name=\"ModelB\",state=\"loading\"} 0\nbasalt_model_state{model_name=\"ModelB\",state=\"asleep\"} 0\nbasalt_model_state{model_name=\"ModelB\",state=\"unloaded\"} 0\n# HELP basalt_decode_tokens_per_second Current live decode throughput in tokens per second.\n# TYPE basalt_decode_tokens_per_second gauge\nbasalt_decode_tokens_per_second{model_name=\"ModelA\"} 0\nbasalt_decode_tokens_per_second{model_name=\"ModelB\"} 0\n# HELP basalt_prefill_tokens_per_second Current live prefill throughput in tokens per second.\n# TYPE basalt_prefill_tokens_per_second gauge\nbasalt_prefill_tokens_per_second{model_name=\"ModelA\"} 0\nbasalt_prefill_tokens_per_second{model_name=\"ModelB\"} 0\n# HELP basalt_max_context_tokens Configured maximum context length in tokens.\n# TYPE basalt_max_context_tokens gauge\nbasalt_max_context_tokens{model_name=\"ModelA\"} 4096\nbasalt_max_context_tokens{model_name=\"ModelB\"} 8192\n# HELP basalt_prompt_seconds_total Total time spent in prompt processing in seconds.\n# TYPE basalt_prompt_seconds_total counter\nbasalt_prompt_seconds_total{model_name=\"ModelA\"} 0\nbasalt_prompt_seconds_total{model_name=\"ModelB\"} 0\n# HELP basalt_decode_seconds_total Total time spent in token generation in seconds.\n# TYPE basalt_decode_seconds_total counter\nbasalt_decode_seconds_total{model_name=\"ModelA\"} 0\nbasalt_decode_seconds_total{model_name=\"ModelB\"} 0\n# HELP basalt_gpu_expert_slots Number of routed expert slots currently held on the GPU.\n# TYPE basalt_gpu_expert_slots gauge\nbasalt_gpu_expert_slots{model_name=\"ModelA\",gpu=\"0\",name=\"RTX 5080\"} 4\n# HELP basalt_gpu_memory_part_bytes GPU memory breakdown in bytes by part.\n# TYPE basalt_gpu_memory_part_bytes gauge\nbasalt_gpu_memory_part_bytes{model_name=\"ModelA\",gpu=\"0\",name=\"RTX 5080\",part=\"experts\"} 1000\nbasalt_gpu_memory_part_bytes{model_name=\"ModelA\",gpu=\"0\",name=\"RTX 5080\",part=\"kv\"} 2000\nbasalt_gpu_memory_part_bytes{model_name=\"ModelA\",gpu=\"0\",name=\"RTX 5080\",part=\"other\"} 300\n# HELP basalt_gpu_memory_used_bytes GPU memory used in bytes.\n# TYPE basalt_gpu_memory_used_bytes gauge\nbasalt_gpu_memory_used_bytes{gpu=\"0\",name=\"RTX 5080\"} 100\n# HELP basalt_gpu_memory_total_bytes GPU memory total in bytes.\n# TYPE basalt_gpu_memory_total_bytes gauge\nbasalt_gpu_memory_total_bytes{gpu=\"0\",name=\"RTX 5080\"} 16000\n# HELP basalt_gpu_utilization_ratio GPU utilization ratio (0 to 1).\n# TYPE basalt_gpu_utilization_ratio gauge\nbasalt_gpu_utilization_ratio{gpu=\"0\",name=\"RTX 5080\"} 0.5\n# HELP basalt_gpu_temperature_celsius GPU temperature in Celsius.\n# TYPE basalt_gpu_temperature_celsius gauge\nbasalt_gpu_temperature_celsius{gpu=\"0\",name=\"RTX 5080\"} 61\n# HELP basalt_gpu_power_watts GPU power draw in Watts.\n# TYPE basalt_gpu_power_watts gauge\nbasalt_gpu_power_watts{gpu=\"0\",name=\"RTX 5080\"} 120.5\n# HELP basalt_ram_used_bytes Host RAM used in bytes.\n# TYPE basalt_ram_used_bytes gauge\nbasalt_ram_used_bytes 10000\n# HELP basalt_ram_total_bytes Host RAM total in bytes.\n# TYPE basalt_ram_total_bytes gauge\nbasalt_ram_total_bytes 64000\n"
+}

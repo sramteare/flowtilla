@@ -25,7 +25,8 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SpawnReport, Spawned,
+    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SlotRow, SlotTable,
+    SpawnReport, Spawned,
 };
 use crate::capabilities::Capabilities;
 use crate::fake_api::{FakeLog, FaultInjector, FaultOp, Gate, LogEvent, GATE_WAIT_S};
@@ -64,6 +65,27 @@ struct Config {
     reply: Vec<String>,
     /// What the generations say about the prompt count (IR-11).
     count: FakeCount,
+    /// The scripted answer of `Backend::slots` (TG1b-1 round 2, hook 2).
+    slots_answer: FakeSlots,
+    /// The queue depth `Backend::slot_table` reports (TG1b-1 round 4).
+    queue_depth: Option<u32>,
+}
+
+/// What the fake's `Backend::slots` answers (TG1b-1 round 2, hook 2): the
+/// scripted slot table a test drives the `/slots` read with.
+#[derive(Clone, Debug)]
+pub enum FakeSlots {
+    /// The engine has no slot table: `EngineError::Unsupported("slots")`,
+    /// exactly the trait default, so every existing test keeps its behaviour.
+    Unsupported,
+    /// The engine answers these rows.
+    Rows(Vec<SlotRow>),
+    /// The engine answers the read with an error: `EngineError::Failed` (the
+    /// variant a failed engine read uses - the engine is alive and answered
+    /// *this* read with an error), carrying the message.
+    Fail(String),
+    /// The read never resolves (`std::future::pending()`): a hung engine.
+    Hang,
 }
 
 /// IR-11: what the fake's generations say about the prompt count, before any token.
@@ -188,6 +210,8 @@ impl FakeBackend {
                 load_status: BTreeMap::new(),
                 reply: default_reply(model),
                 count: FakeCount::default(),
+                slots_answer: FakeSlots::Unsupported,
+                queue_depth: None,
             },
             log: None,
             faults: None,
@@ -770,6 +794,34 @@ impl Backend for FakeBackend {
         std::future::ready(Ok(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
+    /// The scripted slot table (TG1b-1 round 2, hook 2): [`FakeSlots`] says
+    /// what the engine answers [`Backend::slots`] with. The default
+    /// [`FakeSlots::Unsupported`] is exactly the trait default, so a fake a
+    /// test never scripts keeps answering `Err(Unsupported("slots"))`.
+    fn slots(&self) -> impl Future<Output = EngineResult<Vec<SlotRow>>> + Send {
+        let cfg = Arc::clone(&self.cfg);
+        async move {
+            match &cfg.slots_answer {
+                FakeSlots::Unsupported => Err(EngineError::Unsupported("slots")),
+                FakeSlots::Rows(rows) => Ok(rows.clone()),
+                FakeSlots::Fail(message) => Err(EngineError::Failed {
+                    status: None,
+                    kind: "slots".to_string(),
+                    message: message.clone(),
+                }),
+                FakeSlots::Hang => std::future::pending().await,
+            }
+        }
+    }
+
+    /// The scripted slot table (TG1b-1 round 4): the rows `slots` answers,
+    /// with the builder's queue depth.
+    fn slot_table(&self) -> impl Future<Output = EngineResult<SlotTable>> + Send {
+        let queue_depth = self.cfg.queue_depth;
+        let rows = self.slots();
+        async move { rows.await.map(|rows| SlotTable { rows, queue_depth }) }
+    }
+
     /// Python: the worker's wait for its child: the fake's `exited` resolves
     /// as soon as the process is gone (died by itself, killed, or ended),
     /// once per process; a new start makes the next call wait again.
@@ -1151,6 +1203,25 @@ impl FakeBackendBuilder {
     #[must_use]
     pub fn count(mut self, count: FakeCount) -> Self {
         self.cfg.count = count;
+        self
+    }
+
+    /// The scripted answer of `Backend::slots` (TG1b-1 round 2, hook 2): the
+    /// slot table a `/slots` read of this engine answers with. The default is
+    /// [`FakeSlots::Unsupported`]: the trait default, so every existing test
+    /// keeps its behaviour.
+    #[must_use]
+    pub fn slots_answer(mut self, answer: FakeSlots) -> Self {
+        self.cfg.slots_answer = answer;
+        self
+    }
+
+    /// The queue depth `Backend::slot_table` reports beside the scripted
+    /// rows (TG1b-1 round 4). The default is `None`: an engine that reports
+    /// no queue depth.
+    #[must_use]
+    pub fn queue_depth(mut self, depth: Option<u32>) -> Self {
+        self.cfg.queue_depth = depth;
         self
     }
 

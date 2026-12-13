@@ -1,0 +1,2209 @@
+{
+ "name": "08-tool-calls-cap",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "o00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 8000.25,
+   "counter": 80.0,
+   "req": {
+    "model": "m",
+    "stream": true
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.0,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c0",
+         "function": {
+          "name": "f0",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.01,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 1,
+         "id": "c1",
+         "function": {
+          "name": "f1",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.02,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 2,
+         "id": "c2",
+         "function": {
+          "name": "f2",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.03,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 3,
+         "id": "c3",
+         "function": {
+          "name": "f3",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.04,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 4,
+         "id": "c4",
+         "function": {
+          "name": "f4",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.05,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 5,
+         "id": "c5",
+         "function": {
+          "name": "f5",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.06,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 6,
+         "id": "c6",
+         "function": {
+          "name": "f6",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.07,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 7,
+         "id": "c7",
+         "function": {
+          "name": "f7",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.08,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 8,
+         "id": "c8",
+         "function": {
+          "name": "f8",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.09,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 9,
+         "id": "c9",
+         "function": {
+          "name": "f9",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.1,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 10,
+         "id": "c10",
+         "function": {
+          "name": "f10",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.11,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 11,
+         "id": "c11",
+         "function": {
+          "name": "f11",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.12,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 12,
+         "id": "c12",
+         "function": {
+          "name": "f12",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.13,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 13,
+         "id": "c13",
+         "function": {
+          "name": "f13",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.14,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 14,
+         "id": "c14",
+         "function": {
+          "name": "f14",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.15,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 15,
+         "id": "c15",
+         "function": {
+          "name": "f15",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.16,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 16,
+         "id": "c16",
+         "function": {
+          "name": "f16",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.17,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 17,
+         "id": "c17",
+         "function": {
+          "name": "f17",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.18,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 18,
+         "id": "c18",
+         "function": {
+          "name": "f18",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.19,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 19,
+         "id": "c19",
+         "function": {
+          "name": "f19",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.2,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 20,
+         "id": "c20",
+         "function": {
+          "name": "f20",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.21,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 21,
+         "id": "c21",
+         "function": {
+          "name": "f21",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.22,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 22,
+         "id": "c22",
+         "function": {
+          "name": "f22",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.23,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 23,
+         "id": "c23",
+         "function": {
+          "name": "f23",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.24,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 24,
+         "id": "c24",
+         "function": {
+          "name": "f24",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.25,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 25,
+         "id": "c25",
+         "function": {
+          "name": "f25",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.26,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 26,
+         "id": "c26",
+         "function": {
+          "name": "f26",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.27,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 27,
+         "id": "c27",
+         "function": {
+          "name": "f27",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.28,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 28,
+         "id": "c28",
+         "function": {
+          "name": "f28",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.29,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 29,
+         "id": "c29",
+         "function": {
+          "name": "f29",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.3,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 30,
+         "id": "c30",
+         "function": {
+          "name": "f30",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.31,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 31,
+         "id": "c31",
+         "function": {
+          "name": "f31",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.32,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 32,
+         "id": "c32",
+         "function": {
+          "name": "f32",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.33,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 33,
+         "id": "c33",
+         "function": {
+          "name": "f33",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.34,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 34,
+         "id": "c34",
+         "function": {
+          "name": "f34",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.35,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 35,
+         "id": "c35",
+         "function": {
+          "name": "f35",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.36,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 36,
+         "id": "c36",
+         "function": {
+          "name": "f36",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.37,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 37,
+         "id": "c37",
+         "function": {
+          "name": "f37",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.38,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 38,
+         "id": "c38",
+         "function": {
+          "name": "f38",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.39,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 39,
+         "id": "c39",
+         "function": {
+          "name": "f39",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.4,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 40,
+         "id": "c40",
+         "function": {
+          "name": "f40",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.41,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 41,
+         "id": "c41",
+         "function": {
+          "name": "f41",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.42,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 42,
+         "id": "c42",
+         "function": {
+          "name": "f42",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.43,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 43,
+         "id": "c43",
+         "function": {
+          "name": "f43",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.44,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 44,
+         "id": "c44",
+         "function": {
+          "name": "f44",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.45,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 45,
+         "id": "c45",
+         "function": {
+          "name": "f45",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.46,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 46,
+         "id": "c46",
+         "function": {
+          "name": "f46",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.47,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 47,
+         "id": "c47",
+         "function": {
+          "name": "f47",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.48,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 48,
+         "id": "c48",
+         "function": {
+          "name": "f48",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.49,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 49,
+         "id": "c49",
+         "function": {
+          "name": "f49",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.5,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 50,
+         "id": "c50",
+         "function": {
+          "name": "f50",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.51,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 51,
+         "id": "c51",
+         "function": {
+          "name": "f51",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.52,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 52,
+         "id": "c52",
+         "function": {
+          "name": "f52",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.53,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 53,
+         "id": "c53",
+         "function": {
+          "name": "f53",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.54,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 54,
+         "id": "c54",
+         "function": {
+          "name": "f54",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.55,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 55,
+         "id": "c55",
+         "function": {
+          "name": "f55",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.56,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 56,
+         "id": "c56",
+         "function": {
+          "name": "f56",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.57,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 57,
+         "id": "c57",
+         "function": {
+          "name": "f57",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.58,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 58,
+         "id": "c58",
+         "function": {
+          "name": "f58",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.59,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 59,
+         "id": "c59",
+         "function": {
+          "name": "f59",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.6,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 60,
+         "id": "c60",
+         "function": {
+          "name": "f60",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.61,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 61,
+         "id": "c61",
+         "function": {
+          "name": "f61",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.62,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 62,
+         "id": "c62",
+         "function": {
+          "name": "f62",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.63,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 63,
+         "id": "c63",
+         "function": {
+          "name": "f63",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.64,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 64,
+         "id": "c64",
+         "function": {
+          "name": "f64",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.65,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 65,
+         "id": "c65",
+         "function": {
+          "name": "f65",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.66,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 66,
+         "id": "c66",
+         "function": {
+          "name": "f66",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.67,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 67,
+         "id": "c67",
+         "function": {
+          "name": "f67",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.68,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 68,
+         "id": "c68",
+         "function": {
+          "name": "f68",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 80.69,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 69,
+         "id": "c69",
+         "function": {
+          "name": "f69",
+          "arguments": "a"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 81.0,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 65,
+         "id": "late",
+         "function": {
+          "arguments": "z"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "o00000000001",
+   "api": "openai",
+   "counter": 81.1,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 63,
+         "function": {
+          "arguments": "!"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "o00000000001",
+   "as": "detail"
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "summary"
+  }
+ ],
+ "results": {
+  "detail": {
+   "id": "o00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 8000.25,
+   "finished_at": null,
+   "state": "generating",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [
+    {
+     "id": "c0",
+     "name": "f0",
+     "arguments": "a"
+    },
+    {
+     "id": "c1",
+     "name": "f1",
+     "arguments": "a"
+    },
+    {
+     "id": "c2",
+     "name": "f2",
+     "arguments": "a"
+    },
+    {
+     "id": "c3",
+     "name": "f3",
+     "arguments": "a"
+    },
+    {
+     "id": "c4",
+     "name": "f4",
+     "arguments": "a"
+    },
+    {
+     "id": "c5",
+     "name": "f5",
+     "arguments": "a"
+    },
+    {
+     "id": "c6",
+     "name": "f6",
+     "arguments": "a"
+    },
+    {
+     "id": "c7",
+     "name": "f7",
+     "arguments": "a"
+    },
+    {
+     "id": "c8",
+     "name": "f8",
+     "arguments": "a"
+    },
+    {
+     "id": "c9",
+     "name": "f9",
+     "arguments": "a"
+    },
+    {
+     "id": "c10",
+     "name": "f10",
+     "arguments": "a"
+    },
+    {
+     "id": "c11",
+     "name": "f11",
+     "arguments": "a"
+    },
+    {
+     "id": "c12",
+     "name": "f12",
+     "arguments": "a"
+    },
+    {
+     "id": "c13",
+     "name": "f13",
+     "arguments": "a"
+    },
+    {
+     "id": "c14",
+     "name": "f14",
+     "arguments": "a"
+    },
+    {
+     "id": "c15",
+     "name": "f15",
+     "arguments": "a"
+    },
+    {
+     "id": "c16",
+     "name": "f16",
+     "arguments": "a"
+    },
+    {
+     "id": "c17",
+     "name": "f17",
+     "arguments": "a"
+    },
+    {
+     "id": "c18",
+     "name": "f18",
+     "arguments": "a"
+    },
+    {
+     "id": "c19",
+     "name": "f19",
+     "arguments": "a"
+    },
+    {
+     "id": "c20",
+     "name": "f20",
+     "arguments": "a"
+    },
+    {
+     "id": "c21",
+     "name": "f21",
+     "arguments": "a"
+    },
+    {
+     "id": "c22",
+     "name": "f22",
+     "arguments": "a"
+    },
+    {
+     "id": "c23",
+     "name": "f23",
+     "arguments": "a"
+    },
+    {
+     "id": "c24",
+     "name": "f24",
+     "arguments": "a"
+    },
+    {
+     "id": "c25",
+     "name": "f25",
+     "arguments": "a"
+    },
+    {
+     "id": "c26",
+     "name": "f26",
+     "arguments": "a"
+    },
+    {
+     "id": "c27",
+     "name": "f27",
+     "arguments": "a"
+    },
+    {
+     "id": "c28",
+     "name": "f28",
+     "arguments": "a"
+    },
+    {
+     "id": "c29",
+     "name": "f29",
+     "arguments": "a"
+    },
+    {
+     "id": "c30",
+     "name": "f30",
+     "arguments": "a"
+    },
+    {
+     "id": "c31",
+     "name": "f31",
+     "arguments": "a"
+    },
+    {
+     "id": "c32",
+     "name": "f32",
+     "arguments": "a"
+    },
+    {
+     "id": "c33",
+     "name": "f33",
+     "arguments": "a"
+    },
+    {
+     "id": "c34",
+     "name": "f34",
+     "arguments": "a"
+    },
+    {
+     "id": "c35",
+     "name": "f35",
+     "arguments": "a"
+    },
+    {
+     "id": "c36",
+     "name": "f36",
+     "arguments": "a"
+    },
+    {
+     "id": "c37",
+     "name": "f37",
+     "arguments": "a"
+    },
+    {
+     "id": "c38",
+     "name": "f38",
+     "arguments": "a"
+    },
+    {
+     "id": "c39",
+     "name": "f39",
+     "arguments": "a"
+    },
+    {
+     "id": "c40",
+     "name": "f40",
+     "arguments": "a"
+    },
+    {
+     "id": "c41",
+     "name": "f41",
+     "arguments": "a"
+    },
+    {
+     "id": "c42",
+     "name": "f42",
+     "arguments": "a"
+    },
+    {
+     "id": "c43",
+     "name": "f43",
+     "arguments": "a"
+    },
+    {
+     "id": "c44",
+     "name": "f44",
+     "arguments": "a"
+    },
+    {
+     "id": "c45",
+     "name": "f45",
+     "arguments": "a"
+    },
+    {
+     "id": "c46",
+     "name": "f46",
+     "arguments": "a"
+    },
+    {
+     "id": "c47",
+     "name": "f47",
+     "arguments": "a"
+    },
+    {
+     "id": "c48",
+     "name": "f48",
+     "arguments": "a"
+    },
+    {
+     "id": "c49",
+     "name": "f49",
+     "arguments": "a"
+    },
+    {
+     "id": "c50",
+     "name": "f50",
+     "arguments": "a"
+    },
+    {
+     "id": "c51",
+     "name": "f51",
+     "arguments": "a"
+    },
+    {
+     "id": "c52",
+     "name": "f52",
+     "arguments": "a"
+    },
+    {
+     "id": "c53",
+     "name": "f53",
+     "arguments": "a"
+    },
+    {
+     "id": "c54",
+     "name": "f54",
+     "arguments": "a"
+    },
+    {
+     "id": "c55",
+     "name": "f55",
+     "arguments": "a"
+    },
+    {
+     "id": "c56",
+     "name": "f56",
+     "arguments": "a"
+    },
+    {
+     "id": "c57",
+     "name": "f57",
+     "arguments": "a"
+    },
+    {
+     "id": "c58",
+     "name": "f58",
+     "arguments": "a"
+    },
+    {
+     "id": "c59",
+     "name": "f59",
+     "arguments": "a"
+    },
+    {
+     "id": "c60",
+     "name": "f60",
+     "arguments": "a"
+    },
+    {
+     "id": "c61",
+     "name": "f61",
+     "arguments": "a"
+    },
+    {
+     "id": "c62",
+     "name": "f62",
+     "arguments": "a"
+    },
+    {
+     "id": "c63",
+     "name": "f63",
+     "arguments": "a!"
+    }
+   ],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": null,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": 0.0
+  },
+  "summary": {
+   "requests": [
+    {
+     "id": "o00000000001",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 8000.25,
+     "finished_at": null,
+     "state": "generating",
+     "stream": true,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": 0.0
+    }
+   ],
+   "in_flight": 0
+  }
+ },
+ "results_text": {
+  "detail": "{\"id\": \"o00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 8000.25, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [{\"id\": \"c0\", \"name\": \"f0\", \"arguments\": \"a\"}, {\"id\": \"c1\", \"name\": \"f1\", \"arguments\": \"a\"}, {\"id\": \"c2\", \"name\": \"f2\", \"arguments\": \"a\"}, {\"id\": \"c3\", \"name\": \"f3\", \"arguments\": \"a\"}, {\"id\": \"c4\", \"name\": \"f4\", \"arguments\": \"a\"}, {\"id\": \"c5\", \"name\": \"f5\", \"arguments\": \"a\"}, {\"id\": \"c6\", \"name\": \"f6\", \"arguments\": \"a\"}, {\"id\": \"c7\", \"name\": \"f7\", \"arguments\": \"a\"}, {\"id\": \"c8\", \"name\": \"f8\", \"arguments\": \"a\"}, {\"id\": \"c9\", \"name\": \"f9\", \"arguments\": \"a\"}, {\"id\": \"c10\", \"name\": \"f10\", \"arguments\": \"a\"}, {\"id\": \"c11\", \"name\": \"f11\", \"arguments\": \"a\"}, {\"id\": \"c12\", \"name\": \"f12\", \"arguments\": \"a\"}, {\"id\": \"c13\", \"name\": \"f13\", \"arguments\": \"a\"}, {\"id\": \"c14\", \"name\": \"f14\", \"arguments\": \"a\"}, {\"id\": \"c15\", \"name\": \"f15\", \"arguments\": \"a\"}, {\"id\": \"c16\", \"name\": \"f16\", \"arguments\": \"a\"}, {\"id\": \"c17\", \"name\": \"f17\", \"arguments\": \"a\"}, {\"id\": \"c18\", \"name\": \"f18\", \"arguments\": \"a\"}, {\"id\": \"c19\", \"name\": \"f19\", \"arguments\": \"a\"}, {\"id\": \"c20\", \"name\": \"f20\", \"arguments\": \"a\"}, {\"id\": \"c21\", \"name\": \"f21\", \"arguments\": \"a\"}, {\"id\": \"c22\", \"name\": \"f22\", \"arguments\": \"a\"}, {\"id\": \"c23\", \"name\": \"f23\", \"arguments\": \"a\"}, {\"id\": \"c24\", \"name\": \"f24\", \"arguments\": \"a\"}, {\"id\": \"c25\", \"name\": \"f25\", \"arguments\": \"a\"}, {\"id\": \"c26\", \"name\": \"f26\", \"arguments\": \"a\"}, {\"id\": \"c27\", \"name\": \"f27\", \"arguments\": \"a\"}, {\"id\": \"c28\", \"name\": \"f28\", \"arguments\": \"a\"}, {\"id\": \"c29\", \"name\": \"f29\", \"arguments\": \"a\"}, {\"id\": \"c30\", \"name\": \"f30\", \"arguments\": \"a\"}, {\"id\": \"c31\", \"name\": \"f31\", \"arguments\": \"a\"}, {\"id\": \"c32\", \"name\": \"f32\", \"arguments\": \"a\"}, {\"id\": \"c33\", \"name\": \"f33\", \"arguments\": \"a\"}, {\"id\": \"c34\", \"name\": \"f34\", \"arguments\": \"a\"}, {\"id\": \"c35\", \"name\": \"f35\", \"arguments\": \"a\"}, {\"id\": \"c36\", \"name\": \"f36\", \"arguments\": \"a\"}, {\"id\": \"c37\", \"name\": \"f37\", \"arguments\": \"a\"}, {\"id\": \"c38\", \"name\": \"f38\", \"arguments\": \"a\"}, {\"id\": \"c39\", \"name\": \"f39\", \"arguments\": \"a\"}, {\"id\": \"c40\", \"name\": \"f40\", \"arguments\": \"a\"}, {\"id\": \"c41\", \"name\": \"f41\", \"arguments\": \"a\"}, {\"id\": \"c42\", \"name\": \"f42\", \"arguments\": \"a\"}, {\"id\": \"c43\", \"name\": \"f43\", \"arguments\": \"a\"}, {\"id\": \"c44\", \"name\": \"f44\", \"arguments\": \"a\"}, {\"id\": \"c45\", \"name\": \"f45\", \"arguments\": \"a\"}, {\"id\": \"c46\", \"name\": \"f46\", \"arguments\": \"a\"}, {\"id\": \"c47\", \"name\": \"f47\", \"arguments\": \"a\"}, {\"id\": \"c48\", \"name\": \"f48\", \"arguments\": \"a\"}, {\"id\": \"c49\", \"name\": \"f49\", \"arguments\": \"a\"}, {\"id\": \"c50\", \"name\": \"f50\", \"arguments\": \"a\"}, {\"id\": \"c51\", \"name\": \"f51\", \"arguments\": \"a\"}, {\"id\": \"c52\", \"name\": \"f52\", \"arguments\": \"a\"}, {\"id\": \"c53\", \"name\": \"f53\", \"arguments\": \"a\"}, {\"id\": \"c54\", \"name\": \"f54\", \"arguments\": \"a\"}, {\"id\": \"c55\", \"name\": \"f55\", \"arguments\": \"a\"}, {\"id\": \"c56\", \"name\": \"f56\", \"arguments\": \"a\"}, {\"id\": \"c57\", \"name\": \"f57\", \"arguments\": \"a\"}, {\"id\": \"c58\", \"name\": \"f58\", \"arguments\": \"a\"}, {\"id\": \"c59\", \"name\": \"f59\", \"arguments\": \"a\"}, {\"id\": \"c60\", \"name\": \"f60\", \"arguments\": \"a\"}, {\"id\": \"c61\", \"name\": \"f61\", \"arguments\": \"a\"}, {\"id\": \"c62\", \"name\": \"f62\", \"arguments\": \"a\"}, {\"id\": \"c63\", \"name\": \"f63\", \"arguments\": \"a!\"}], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": 0.0}",
+  "summary": "{\"requests\": [{\"id\": \"o00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 8000.25, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": 0.0}], \"in_flight\": 0}"
+ }
+}

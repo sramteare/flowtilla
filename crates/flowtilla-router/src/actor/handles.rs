@@ -24,8 +24,9 @@ use crate::bounds::{STOP_WAIT, WORK_QUEUE_CAPACITY};
 use crate::core::state::Core;
 use crate::core::types::{
     Card, Event, Generation, IdSource, Join, Load, ModelId, Preload, Release, ReplicaId, Reserve, SleepControl, TurnId,
-    Unload, Views,
+    TurnStart, Unload, Views,
 };
+use crate::records::RequestSummary;
 use crate::registry::{Checked, Registry, StartupView};
 
 /// The router's one actor: [`Router::spawn`] takes the `Core` and its backends
@@ -282,6 +283,18 @@ impl RouterHandle {
         let generation = *self.generations.borrow().get(&replica)?;
         Some(GrantedEngine { backend, generation })
     }
+
+    /// One replica's backend for a READ-ONLY figure read, whether or not an
+    /// engine stands on it (TM10b-2a, pulled forward from TM10b-3): the
+    /// `/metrics` input reads a cold or loading replica's engine view (the INFO
+    /// map's BUILD.json `version` seed, basalt @ 0db0a4faa
+    /// serve/engine/process.py 330-333) and load progress through it. Never a
+    /// grant: a request still goes through [`Self::engine`] and its generation.
+    /// `None` for a replica the router has no backend for.
+    #[must_use]
+    pub fn backend(&self, replica: ReplicaId) -> Option<Arc<dyn ReplicaBackend>> {
+        self.backends.get(&replica).cloned()
+    }
     /// The core's never-reused id source (design.md §3.2: "a handler
     /// allocates a `TurnId` (a never-reused u64 from an atomic counter)"): a
     /// handler draws its turn ids here, so they can never collide with the
@@ -466,18 +479,73 @@ impl RouterHandle {
 
     /// The engine session's word that a request ended and the engine released
     /// it (design.md §3.2: the session names the turn, the replica and the
-    /// generation the request ran on).
+    /// generation the request ran on). The summary the route reports, if it
+    /// reports one, rides along: the router stores it on the record and never
+    /// reads it.
     ///
     /// # Errors
     ///
     /// [`RouterError::Closed`] once the actor has ended; the unbounded
     /// channel it rides never answers busy.
-    pub fn request_ended(&self, turn: TurnId, replica: ReplicaId, generation: Generation) -> Result<(), RouterError> {
+    pub fn request_ended(
+        &self,
+        turn: TurnId,
+        replica: ReplicaId,
+        generation: Generation,
+        summary: Option<RequestSummary>,
+    ) -> Result<(), RouterError> {
         self.report(Event::RequestEnded {
             turn,
             replica,
             generation,
+            summary: summary.map(Box::new),
         })
+    }
+
+    /// Reset `model`'s totals (TM10b-2a, `/api/totals-reset`): the core zeroes
+    /// its `requests_done` and hands `ticket` to the accounting hook in the
+    /// order of the accounted requests. Rides the report channel: never
+    /// dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn totals_reset(&self, model: ModelId, ticket: u64) -> Result<(), RouterError> {
+        self.report(Event::TotalsReset { model, ticket })
+    }
+
+    /// The accounting hook's outcome of the totals reset `ticket`
+    /// (TM10b-2a M2, [`Event::TotalsResetDone`]): `ok` when the books and the
+    /// file were reset. Rides the report channel: never dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn totals_reset_done(&self, ticket: u64, ok: bool) -> Result<(), RouterError> {
+        self.report(Event::TotalsResetDone { ticket, ok })
+    }
+
+    /// The route stamped a granted request's start (TG1b-2): the report
+    /// channel, as `request_ended` rides it, so the start is never dropped,
+    /// never waits, and always reaches the core before the turn's own end.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn turn_started(&self, turn: TurnId, start: TurnStart) -> Result<(), RouterError> {
+        self.report(Event::TurnStarted { turn, start })
+    }
+
+    /// A `/slots` read saw an engine row owned by `turn` (TG1b-2): the report
+    /// channel, as `turn_started` rides it - never dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn slot_seen(&self, turn: TurnId, slot: u32) -> Result<(), RouterError> {
+        self.report(Event::SlotSeen { turn, slot })
     }
 
     /// A holder's process was observed gone (R2.7).

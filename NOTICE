@@ -32,6 +32,14 @@ Derived parts (behaviour ported from Basalt's Python serve/; no Python code is c
 - copied verbatim: conformance/fake-engine/fake_batch.py (from serve/tests/test_parallel.py) and, where
   present, the bundled chat template (serve/chat_template.jinja).
 
+Copied files: `crates/flowtilla-server/web/` holds files copied from Basalt's `serve/web/` (the monitor
+page, its script and stylesheet), under Basalt's MIT License shown above; the page carries Flowtilla
+branding edits (title and wordmark; Basalt's logo, icons and back link removed).
+
+The two Geist fonts are © 2024 The Geist Project Authors under the SIL Open Font License 1.1. Their
+license ships next to them as `crates/flowtilla-server/web/fonts/OFL.txt`; the fonts are embedded in
+the server binary, so a binary release ships that license file with it.
+
 Third-party file: the chat template (prototype/basalt-models/templates/chat_template.jinja, and its test copy
 crates/flowtilla-models/tests/data/jinja_la6/chat_template.jinja) is Qwen's chat template with Unsloth's
 fixes, as bundled by Basalt (serve/chat_template.jinja). Qwen publishes its model templates under the

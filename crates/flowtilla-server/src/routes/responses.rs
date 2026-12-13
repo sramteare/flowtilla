@@ -476,6 +476,10 @@ impl Format for ResponsesFormat {
     fn route(&self) -> &'static str {
         "responses"
     }
+
+    fn path(&self) -> &'static str {
+        "/v1/responses"
+    }
 }
 
 /// One event as its frame: `event: <type>` with the event's JSON as the

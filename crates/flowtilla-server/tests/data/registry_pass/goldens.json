@@ -1,0 +1,546 @@
+{
+ "entries": [
+  {
+   "alias": null,
+   "model": "/m/Qwen-8B.gguf",
+   "max_context": "8192",
+   "entry": [
+    "Qwen-8B.gguf",
+    "Qwen-8B.gguf",
+    8192
+   ]
+  },
+  {
+   "alias": "qwen",
+   "model": "/m/Qwen-8B.gguf",
+   "max_context": null,
+   "entry": [
+    "qwen",
+    "Qwen-8B.gguf",
+    0
+   ]
+  },
+  {
+   "alias": null,
+   "model": null,
+   "max_context": null,
+   "entry": [
+    "basalt",
+    "basalt",
+    0
+   ]
+  },
+  {
+   "alias": "ds",
+   "model": "C:/m/DeepSeek.gguf",
+   "max_context": "262144",
+   "entry": [
+    "ds",
+    "DeepSeek.gguf",
+    262144
+   ]
+  }
+ ],
+ "runs": [
+  {
+   "name": "one_fails_other_serves",
+   "steps": [
+    [
+     "failed",
+     1,
+     "models 'a' and 'b' would share the totals file t.json; rename one of them"
+    ],
+    [
+     "ready",
+     0,
+     "a",
+     "A.gguf"
+    ],
+    [
+     "finish"
+    ]
+   ],
+   "frames": [
+    {
+     "after": "start",
+     "status": {
+      "state": "starting",
+      "total": 2,
+      "checked": 0,
+      "failed": []
+     },
+     "placeholders": [
+      {
+       "id": "a",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "starting"
+       },
+       "meta": {
+        "n_ctx": 4096
+       }
+      },
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "starting"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "starting",
+     "wait_zz": "starting"
+    },
+    {
+     "after": "failed 1 models 'a' and 'b' would share the totals file t.json; rename one of them",
+     "status": {
+      "state": "starting",
+      "total": 2,
+      "checked": 1,
+      "failed": [
+       {
+        "model": "b",
+        "error": "models 'a' and 'b' would share the totals file t.json; rename one of them"
+       }
+      ]
+     },
+     "placeholders": [
+      {
+       "id": "a",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "starting"
+       },
+       "meta": {
+        "n_ctx": 4096
+       }
+      },
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "failed",
+        "error": "models 'a' and 'b' would share the totals file t.json; rename one of them"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "starting",
+     "wait_zz": "starting"
+    },
+    {
+     "after": "ready 0 a A.gguf",
+     "status": {
+      "state": "starting",
+      "total": 2,
+      "checked": 2,
+      "failed": [
+       {
+        "model": "b",
+        "error": "models 'a' and 'b' would share the totals file t.json; rename one of them"
+       }
+      ]
+     },
+     "placeholders": [
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "failed",
+        "error": "models 'a' and 'b' would share the totals file t.json; rename one of them"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "ready",
+     "wait_zz": "starting"
+    },
+    {
+     "after": "finish",
+     "status": {
+      "state": "ready",
+      "total": 2,
+      "checked": 2,
+      "failed": [
+       {
+        "model": "b",
+        "error": "models 'a' and 'b' would share the totals file t.json; rename one of them"
+       }
+      ]
+     },
+     "placeholders": [
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "failed",
+        "error": "models 'a' and 'b' would share the totals file t.json; rename one of them"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "ready",
+     "wait_zz": "unknown"
+    }
+   ]
+  },
+  {
+   "name": "all_fail_give_up",
+   "steps": [
+    [
+     "failed",
+     0,
+     "x"
+    ],
+    [
+     "failed",
+     1,
+     "y"
+    ],
+    [
+     "abort",
+     "no model passed its checks"
+    ]
+   ],
+   "frames": [
+    {
+     "after": "start",
+     "status": {
+      "state": "starting",
+      "total": 2,
+      "checked": 0,
+      "failed": []
+     },
+     "placeholders": [
+      {
+       "id": "a",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "starting"
+       },
+       "meta": {
+        "n_ctx": 4096
+       }
+      },
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "starting"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "starting",
+     "wait_zz": "starting"
+    },
+    {
+     "after": "failed 0 x",
+     "status": {
+      "state": "starting",
+      "total": 2,
+      "checked": 1,
+      "failed": [
+       {
+        "model": "a",
+        "error": "x"
+       }
+      ]
+     },
+     "placeholders": [
+      {
+       "id": "a",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "failed",
+        "error": "x"
+       },
+       "meta": {
+        "n_ctx": 4096
+       }
+      },
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "starting"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "failed",
+     "wait_zz": "starting"
+    },
+    {
+     "after": "failed 1 y",
+     "status": {
+      "state": "starting",
+      "total": 2,
+      "checked": 2,
+      "failed": [
+       {
+        "model": "a",
+        "error": "x"
+       },
+       {
+        "model": "b",
+        "error": "y"
+       }
+      ]
+     },
+     "placeholders": [
+      {
+       "id": "a",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "failed",
+        "error": "x"
+       },
+       "meta": {
+        "n_ctx": 4096
+       }
+      },
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "failed",
+        "error": "y"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "failed",
+     "wait_zz": "starting"
+    },
+    {
+     "after": "abort no model passed its checks",
+     "status": {
+      "state": "ready",
+      "total": 2,
+      "checked": 2,
+      "failed": [
+       {
+        "model": "a",
+        "error": "x"
+       },
+       {
+        "model": "b",
+        "error": "y"
+       }
+      ]
+     },
+     "placeholders": [
+      {
+       "id": "a",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "failed",
+        "error": "x"
+       },
+       "meta": {
+        "n_ctx": 4096
+       }
+      },
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "failed",
+        "error": "y"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": "no model passed its checks",
+     "rc": 2,
+     "wait_a": "failed",
+     "wait_zz": "unknown"
+    }
+   ]
+  },
+  {
+   "name": "both_ready",
+   "steps": [
+    [
+     "ready",
+     0,
+     "a",
+     "A.gguf"
+    ],
+    [
+     "ready",
+     1,
+     "b",
+     "B.gguf"
+    ],
+    [
+     "finish"
+    ]
+   ],
+   "frames": [
+    {
+     "after": "start",
+     "status": {
+      "state": "starting",
+      "total": 2,
+      "checked": 0,
+      "failed": []
+     },
+     "placeholders": [
+      {
+       "id": "a",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "starting"
+       },
+       "meta": {
+        "n_ctx": 4096
+       }
+      },
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "starting"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "starting",
+     "wait_zz": "starting"
+    },
+    {
+     "after": "ready 0 a A.gguf",
+     "status": {
+      "state": "starting",
+      "total": 2,
+      "checked": 1,
+      "failed": []
+     },
+     "placeholders": [
+      {
+       "id": "b",
+       "object": "model",
+       "created": 1700000000,
+       "owned_by": "basalt",
+       "status": {
+        "value": "starting"
+       },
+       "meta": {
+        "n_ctx": 0
+       }
+      }
+     ],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "ready",
+     "wait_zz": "starting"
+    },
+    {
+     "after": "ready 1 b B.gguf",
+     "status": {
+      "state": "starting",
+      "total": 2,
+      "checked": 2,
+      "failed": []
+     },
+     "placeholders": [],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "ready",
+     "wait_zz": "starting"
+    },
+    {
+     "after": "finish",
+     "status": {
+      "state": "ready",
+      "total": 2,
+      "checked": 2,
+      "failed": []
+     },
+     "placeholders": [],
+     "fatal": null,
+     "rc": 0,
+     "wait_a": "ready",
+     "wait_zz": "unknown"
+    }
+   ]
+  }
+ ],
+ "texts": {
+  "refuse_stderr": "[server] error: model '{name}': {why}",
+  "give_up_stderr": "[server] error: {why}",
+  "give_up_default": "start failed",
+  "no_model": "no model passed its checks",
+  "config_error": "--config: {e}",
+  "crash": "the model checks crashed"
+ }
+}

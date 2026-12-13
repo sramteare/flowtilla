@@ -16,7 +16,8 @@ flowtilla-engine = { path = "../flowtilla-engine" }
 # Task 10a: `ram_store.rs` reads and writes `ram-needs.json` (rule R4.4) with
 # these; the file format is JSON, and the key's flags are the Python's
 # `sha256` digest of the launch words (rule R4.4).
-serde_json = { version = "1", features = ["preserve_order"] }
+# float_roundtrip: Python's json round-trips floats exactly; without it a Python-written totals file drifts 1 ULP per load/save (TM4).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.10"
 
 # Task 12a: the actor is one tokio task owning the `Core`: it selects over the

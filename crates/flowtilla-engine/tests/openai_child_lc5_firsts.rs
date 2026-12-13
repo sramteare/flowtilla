@@ -40,6 +40,7 @@ fn chat_req() -> GenRequest {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            reasoning_content: None,
         }]),
         max_new: 16,
         ..GenRequest::text(String::new(), 0)

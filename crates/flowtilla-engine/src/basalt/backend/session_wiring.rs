@@ -8,7 +8,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::backend::{Ready, SlotRow};
+use crate::backend::{Ready, SlotTable};
+use crate::basalt::render::RenderModel;
 use crate::generate::{channel, GenRequest, GenStream, Lease};
 use crate::outcome::{EngineError, EngineResult};
 
@@ -38,7 +39,7 @@ impl BasaltBackend {
         }
         let running = match self.state() {
             RunState::Running { generation, .. } => generation.0,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
                 return Err(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 })
@@ -110,9 +111,42 @@ impl BasaltBackend {
         sinks: SinkMaker,
         bounds: SilenceBounds,
     ) -> Option<SessionHandle> {
+        self.attach_session_task(lines, ready, replica, sinks, bounds, None)
+    }
+
+    /// The wiring's way in with the model's chat render (C1a): [`spawn_session`] with the render
+    /// the attached sessions render a `Prompt::Messages` with
+    /// ([`ServedBasalt::with_render`](crate::basalt::served::ServedBasalt::with_render)). `None` is
+    /// [`spawn_session`] itself - a message list stays refused (`session_map.rs`).
+    #[must_use]
+    pub(crate) fn spawn_session_rendered(
+        &self,
+        lines: Lines,
+        ready: &Ready,
+        replica: u64,
+        sinks: SinkMaker,
+        render: Option<Arc<RenderModel>>,
+    ) -> Option<SessionHandle> {
+        self.attach_session_task(lines, ready, replica, sinks, SilenceBounds::production(), render)
+    }
+
+    /// The body of the three ways in: the live generation, the M7 one-queue-set rule, the stdin
+    /// door and [`SessionTask::spawn`], which carries `render` on to the task it starts.
+    #[must_use]
+    fn attach_session_task(
+        &self,
+        lines: Lines,
+        ready: &Ready,
+        replica: u64,
+        sinks: SinkMaker,
+        bounds: SilenceBounds,
+        render: Option<Arc<RenderModel>>,
+    ) -> Option<SessionHandle> {
         let generation = match self.state() {
             RunState::Running { generation, .. } => generation.0,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
+                return None
+            }
         };
         // M7 (fix run fb2): one queue set, one process (P441-457, P478). `Lines` of a start that
         // was dropped, or of the process before a restart, are dropped here: attaching them to
@@ -128,7 +162,9 @@ impl BasaltBackend {
             BackendLinks {
                 door,
                 figures: Arc::clone(&self.conv_figures),
+                tm9: Arc::clone(&self.tm9),
                 suspend: self.suspend.watch_state(),
+                render,
             },
             replica,
             generation,
@@ -153,10 +189,10 @@ impl BasaltBackend {
     /// or it died mid-handshake) is a timeout, not a hang.
     ///
     /// [`Backend::slots`]: crate::backend::Backend::slots
-    pub(super) async fn slots_engine(&self) -> EngineResult<Vec<SlotRow>> {
+    pub(super) async fn slots_engine(&self) -> EngineResult<SlotTable> {
         let running = match self.state() {
             RunState::Running { generation, .. } => generation.0,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
                 return Err(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 });

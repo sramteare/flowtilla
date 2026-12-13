@@ -111,6 +111,7 @@ fn ended(driver: &mut Driver, turn: TurnId) {
         turn,
         replica,
         generation,
+        summary: None,
     });
 }
 
@@ -132,6 +133,8 @@ fn started(effects: &[Effect]) -> Vec<(OpId, ReplicaId, OpKind)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -603,6 +606,7 @@ fn nothing_sleeps_while_a_turn_runs_or_is_queued_or_a_control_holds() {
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     d.core_mut().queue.push_back(hold_turn);
@@ -616,6 +620,7 @@ fn nothing_sleeps_while_a_turn_runs_or_is_queued_or_a_control_holds() {
             state: HoldState::Booked,
             reason: None,
             turn: hold_turn,
+            drain: None,
         },
     );
     d.core_mut().next_deadline = Some(d.now() + Duration::from_millis(50));

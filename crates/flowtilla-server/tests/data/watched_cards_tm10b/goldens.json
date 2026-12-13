@@ -1,0 +1,105 @@
+{
+ "rows": [
+  {
+   "name": "gpu-list-two-cards",
+   "gpu": [
+    "1,0"
+   ],
+   "union": [
+    1,
+    0
+   ]
+  },
+  {
+   "name": "gpu-list-three-cards",
+   "gpu": [
+    "2,0,1"
+   ],
+   "union": [
+    2,
+    0,
+    1
+   ]
+  },
+  {
+   "name": "gpu-list-sorted",
+   "gpu": [
+    "0,1"
+   ],
+   "union": [
+    0,
+    1
+   ]
+  },
+  {
+   "name": "gpu-single-card",
+   "gpu": [
+    "1"
+   ],
+   "union": [
+    1
+   ]
+  },
+  {
+   "name": "gpu-unset",
+   "gpu": [
+    null
+   ],
+   "union": [
+    0
+   ]
+  },
+  {
+   "name": "gpu-all",
+   "gpu": [
+    "all"
+   ],
+   "union": [
+    0
+   ]
+  },
+  {
+   "name": "two-models-first-seen",
+   "gpu": [
+    "1",
+    "0,1"
+   ],
+   "union": [
+    1,
+    0
+   ]
+  },
+  {
+   "name": "three-models-union",
+   "gpu": [
+    "1,0",
+    "2",
+    "0"
+   ],
+   "union": [
+    1,
+    0,
+    2
+   ]
+  },
+  {
+   "name": "uuid-item-dropped",
+   "gpu": [
+    "GPU-abc,1"
+   ],
+   "union": [
+    1
+   ]
+  },
+  {
+   "name": "spaces-trimmed",
+   "gpu": [
+    " 1 , 0 "
+   ],
+   "union": [
+    1,
+    0
+   ]
+  }
+ ]
+}

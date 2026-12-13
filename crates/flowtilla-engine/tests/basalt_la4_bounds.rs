@@ -220,7 +220,7 @@ impl Engine {
 async fn read_to_error(stream: &mut GenStream) -> (String, EngineError) {
     let mut text = String::new();
     loop {
-        match bounded!(stream.next()) {
+        match next_event(stream).await {
             Some(GenEvent::Delta(delta)) => text.push_str(&delta.content),
             Some(GenEvent::Error(error)) => return (text, error),
             Some(GenEvent::Done { finish_reason, .. }) => {
@@ -264,7 +264,7 @@ async fn a_run_without_first_token_is_cut_at_its_bound() {
 async fn a_run_gone_quiet_is_cut_at_the_stall_bound() {
     let engine = Engine::one_token("stall").await;
     let mut stream = engine.generate("ab").await;
-    match bounded!(stream.next()) {
+    match next_event(&mut stream).await {
         Some(GenEvent::Delta(delta)) => assert_eq!(delta.content, "A", "the stub's one T 65"),
         event => panic!("expected the one token, got {event:?}"),
     }
@@ -280,4 +280,17 @@ async fn a_run_gone_quiet_is_cut_at_the_stall_bound() {
     );
     engine.wait_log("STOP").await;
     engine.unload().await;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

@@ -12,4 +12,5 @@ workspace = true
 # `preserve_order`: a config file's key order decides the word order the
 # Python emits, so the JSON map must keep insertion order.
 clap = { version = "4", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# float_roundtrip: Python's json round-trips floats exactly; without it a Python-written totals file drifts 1 ULP per load/save (TM4).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

@@ -95,6 +95,7 @@ fn hold(core: &mut Core, cards: &[u32], holder: &str, state: HoldState) -> HoldI
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     core.queue.push_back(turn);
@@ -108,6 +109,7 @@ fn hold(core: &mut Core, cards: &[u32], holder: &str, state: HoldState) -> HoldI
             state,
             reason: None,
             turn,
+            drain: None,
         },
     );
     id
@@ -130,6 +132,7 @@ fn queued(core: &mut Core, model: ModelId, kind: TurnKind) -> TurnId {
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     core.queue.push_back(turn);
@@ -435,6 +438,7 @@ fn rust_a_running_turn_on_a_stale_generation() {
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     assert_eq!(
@@ -718,6 +722,7 @@ fn running(core: &mut Core, model: ModelId, replica: ReplicaId, generation: Gene
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     turn

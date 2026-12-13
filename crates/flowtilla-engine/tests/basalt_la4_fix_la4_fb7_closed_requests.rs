@@ -221,7 +221,7 @@ impl Engine {
 async fn a_closed_request_channel_keeps_serving_the_live_core() {
     let mut engine = Engine::start("closed-requests-live-core").await;
     let mut stream = engine.generate("ab", 32).await;
-    match bounded!(stream.next()) {
+    match next_event(&mut stream).await {
         Some(GenEvent::Delta(delta)) => assert_eq!(delta.content, "A", "the stub's one T 65"),
         event => panic!("expected the one token, got {event:?}"),
     }
@@ -240,4 +240,17 @@ async fn a_closed_request_channel_keeps_serving_the_live_core() {
         ),
     }
     let _ = engine.dir;
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }
