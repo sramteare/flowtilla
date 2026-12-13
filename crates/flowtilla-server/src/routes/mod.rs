@@ -139,13 +139,15 @@ pub struct ServerConfig {
     pub sampling_defaults: std::collections::BTreeMap<ModelId, serde_json::Map<String, serde_json::Value>>,
 }
 
-/// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 adds `totals`.
+/// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`.
 #[derive(Clone, Default)]
 pub struct LiveRoutes {
     /// `/api/logs`, `/api/logs/stream` (`serve/handler.py` 543-548).
     pub logs: Option<logs::LogsState>,
     /// `/api/monitor` (handler.py 505) and `/api/monitor/clear` (629-632).
     pub monitor: Option<Arc<dyn monitor::MonitorHub>>,
+    /// `/api/pricing`, `/api/totals-reset` (basalt @ 0db0a4faa serve/handler.py 705-744); the start-up fills it.
+    pub totals: Option<crate::telemetry::live_input::TotalsRegistry>,
 }
 
 impl Default for ServerConfig {
@@ -224,6 +226,11 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .monitor
         .clone()
         .map(|hub| monitor::MonitorState::new(handle.clone(), cfg.clone(), hub));
+    let live_totals = cfg
+        .live
+        .totals
+        .clone()
+        .map(|registry| pricing::PricingRoutes::new(handle.clone(), cfg.clone(), registry));
     let startup = handle.startup();
     let shared = Shared {
         handle,
@@ -274,6 +281,9 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     }
     if let Some(state) = live_monitor {
         app = app.merge(monitor::router(state).with_state(()));
+    }
+    if let Some(routes) = live_totals {
+        app = app.merge(pricing::gated_router(routes).with_state(()));
     }
     app.fallback(fallback)
         .method_not_allowed_fallback(fallback)

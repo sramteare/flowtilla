@@ -78,7 +78,7 @@
 # whose `EngineFacts` closure `ServerConfig` holds (all helper -> helper / leaf).
 # Its handlers are `super`-children that reach it back via the up-navigation
 # rule, not listed here, so it reaches no handler.
-routes = ["security", "model_text", "facts"]
+routes = ["security", "model_text", "facts", "telemetry::live_input"]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
 # retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`
@@ -196,7 +196,12 @@ telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 # the shared `routes::body`/`routes::gates` plus their telemetry part.
 "routes::logs" = ["routes::body", "routes::gates", "telemetry::logs"]
 "routes::monitor" = ["routes::body", "routes::gates", "telemetry::monitor"]
-"routes::pricing" = ["routes::body", "routes::gates", "telemetry::totals"]
+"routes::pricing" = [
+  "routes::body",
+  "routes::gates",
+  "telemetry::live_input",
+  "telemetry::totals",
+]
 
 # TM5b: the monitor page and the files it loads - a handler as above, but it
 # asks no gate (Python checks no key before the page and the file branches,
