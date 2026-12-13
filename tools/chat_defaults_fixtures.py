@@ -132,6 +132,10 @@ CASES = [
     ("room_auto_big_loop", ["--answer-room", "auto", "--thinking-loop-tokens", "100000"], {}),
     # The effort word is lower-cased before it is checked (`type=str.lower`).
     ("effort_uppercase", ["--reasoning-effort", "XHIGH"], {}),
+    # Values Python takes and the engine's types cannot carry: the Rust REFUSES the start (rust_differs).
+    ("room_above_u32", ["--answer-room", "5000000000"], {}),
+    ("budget_above_u32", ["--reasoning-budget-tokens", "5000000000"], {}),
+    ("loop_above_u32", ["--thinking-loop-tokens", "5000000000"], {}),
 ]
 
 # `serve/handler.py` 962-966, verbatim: the `/props` params of a model's sampling defaults.
@@ -178,6 +182,9 @@ def service_fields(argv):
 REFUSALS = [
     ("refuse_effort_bogus", ["--reasoning-effort", "bogus"]),
     ("refuse_effort_uppercase_bogus", ["--reasoning-effort", "HIGHEST"]),
+    # argparse validates EVERY occurrence, not only the last.
+    ("refuse_effort_first_bogus", ["--reasoning-effort", "bogus", "--reasoning-effort", "high"]),
+    ("refuse_effort_last_bogus", ["--reasoning-effort", "high", "--reasoning-effort", "bogus"]),
 ]
 
 

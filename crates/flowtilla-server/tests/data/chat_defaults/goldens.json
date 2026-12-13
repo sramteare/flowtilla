@@ -453,6 +453,63 @@
     "answer_room": "auto",
     "thinking_loop_tokens": 256
    }
+  },
+  {
+   "name": "room_above_u32",
+   "argv": [
+    "--answer-room",
+    "5000000000"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": 5000000000,
+    "thinking_loop_tokens": 256
+   }
+  },
+  {
+   "name": "budget_above_u32",
+   "argv": [
+    "--reasoning-budget-tokens",
+    "5000000000"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 5000000000,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
+   }
+  },
+  {
+   "name": "loop_above_u32",
+   "argv": [
+    "--thinking-loop-tokens",
+    "5000000000"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 5000000000
+   }
   }
  ],
  "refusals": [
@@ -471,6 +528,26 @@
     "HIGHEST"
    ],
    "error": "argument --reasoning-effort: invalid choice: 'highest' (choose from none, low, medium, high, xhigh, max)"
+  },
+  {
+   "name": "refuse_effort_first_bogus",
+   "argv": [
+    "--reasoning-effort",
+    "bogus",
+    "--reasoning-effort",
+    "high"
+   ],
+   "error": "argument --reasoning-effort: invalid choice: 'bogus' (choose from none, low, medium, high, xhigh, max)"
+  },
+  {
+   "name": "refuse_effort_last_bogus",
+   "argv": [
+    "--reasoning-effort",
+    "high",
+    "--reasoning-effort",
+    "bogus"
+   ],
+   "error": "argument --reasoning-effort: invalid choice: 'bogus' (choose from none, low, medium, high, xhigh, max)"
   }
  ]
 }
