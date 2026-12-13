@@ -555,9 +555,14 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
 ///
 /// The props themselves, where the model has engine facts, are the Python's
 /// dict in the Python's key order (`serve/handler.py` 945-980) - see
-/// [`props_body`]. Without facts the props are what the router already holds:
-/// the model's name and whether its engine is up, both of which are the
-/// core's books.
+/// [`props_body`]. Their `params` are the per-model sampling defaults the
+/// start-up wiring booked (`ServerConfig::sampling_defaults_of`, the merge of
+/// `serve/server.py:440`), because the Python reads the service's merged
+/// `sampling_defaults` (`serve/handler.py` 962-966); a model the wiring booked
+/// no defaults for - a hand-built config, or an engine other than the booked
+/// ones - answers the engine's own facts. Without facts the props are what the
+/// router already holds: the model's name and whether its engine is up, both of
+/// which are the core's books.
 pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
@@ -572,6 +577,10 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
             Err(answer) => return answer,
         },
     };
+    let configured = shared
+        .cfg
+        .sampling_defaults_of(name)
+        .map(crate::startup::sampling_params);
     let alias = alias_of(&shared, name);
     let sleeping = match wait_for_load(&shared, &alias).await {
         Ok(sleeping) => sleeping,
@@ -583,18 +592,30 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
             &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}}}", q(&alias)),
         );
     };
-    json_response(StatusCode::OK, &props_body(&facts, &alias, sleeping))
+    json_response(StatusCode::OK, &props_body(&facts, &alias, sleeping, configured))
 }
 
 /// The `/props` body of a model whose engine has answered: the Python's dict
 /// in the Python's key order (`serve/handler.py` 945-980), `model_path` and
 /// `build_info` appended only where the engine gives them. The `basalt` block
 /// is Basalt's own (engine-agnostic: other engines get none yet - followup).
-fn props_body(facts: &crate::facts::Facts, alias: &str, sleeping: bool) -> String {
+/// The `params` row is `configured` - the per-model sampling defaults the
+/// start-up wiring booked, already through `startup::sampling_params` - where
+/// the model has them, and [`generation_params`] over the engine's facts where
+/// it does not.
+fn props_body(
+    facts: &crate::facts::Facts,
+    alias: &str,
+    sleeping: bool,
+    configured: Option<Map<String, Value>>,
+) -> String {
     let mut body = Map::from_iter([
         (
             "default_generation_settings".to_string(),
-            json!({"n_ctx": facts.n_ctx, "params": generation_params(facts)}),
+            json!({
+                "n_ctx": facts.n_ctx,
+                "params": configured.map_or_else(|| generation_params(facts), Value::Object)
+            }),
         ),
         ("total_slots".to_string(), json!(facts.total_slots)),
         ("model_alias".to_string(), json!(alias)),
@@ -622,7 +643,9 @@ fn props_body(facts: &crate::facts::Facts, alias: &str, sleeping: bool) -> Strin
 /// The `params` of `default_generation_settings` (Python `serve/handler.py`
 /// 962-966): the engine's sampling defaults in their own order, kept only
 /// under the names the Python keeps - renamed the way it renames - and
-/// `n_predict` last.
+/// `n_predict` last. The fallback [`props_body`] answers with for a model the
+/// start-up wiring booked no configured sampling defaults for (`configured`
+/// `None`); a booked model reads its configured rows instead.
 fn generation_params(facts: &crate::facts::Facts) -> Value {
     /// The kept names as `(the engine's, the props')`.
     const KEPT: [(&str, &str); 9] = [
