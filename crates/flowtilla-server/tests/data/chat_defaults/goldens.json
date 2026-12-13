@@ -434,6 +434,43 @@
     "answer_room": "auto",
     "thinking_loop_tokens": 100000
    }
+  },
+  {
+   "name": "effort_uppercase",
+   "argv": [
+    "--reasoning-effort",
+    "XHIGH"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": "xhigh",
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
+   }
+  }
+ ],
+ "refusals": [
+  {
+   "name": "refuse_effort_bogus",
+   "argv": [
+    "--reasoning-effort",
+    "bogus"
+   ],
+   "error": "argument --reasoning-effort: invalid choice: 'bogus' (choose from none, low, medium, high, xhigh, max)"
+  },
+  {
+   "name": "refuse_effort_uppercase_bogus",
+   "argv": [
+    "--reasoning-effort",
+    "HIGHEST"
+   ],
+   "error": "argument --reasoning-effort: invalid choice: 'highest' (choose from none, low, medium, high, xhigh, max)"
   }
  ]
 }

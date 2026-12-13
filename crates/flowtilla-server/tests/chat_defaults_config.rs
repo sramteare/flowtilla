@@ -203,7 +203,7 @@ fn every_row_has_its_config_file() {
         .unwrap_or_else(|| panic!("the goldens carry rows"));
     assert!(!rows.is_empty(), "the goldens carry at least one row");
     let mut wanted: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for row in rows {
+    for row in rows.iter().chain(refusal_rows(&doc)) {
         let name = row["name"].as_str().unwrap_or_else(|| panic!("the row is named"));
         let path = PathBuf::from(CONFIGS).join(format!("{name}.json"));
         assert!(Path::new(&path).is_file(), "{name}: the config file stands at {path:?}");
@@ -219,4 +219,28 @@ fn every_row_has_its_config_file() {
         })
         .collect();
     assert_eq!(wanted, held, "the configs folder holds one file per row");
+}
+
+/// The goldens' refusal rows: launch words the real Python's argument parser refuses.
+fn refusal_rows(doc: &Value) -> Vec<&Value> {
+    doc["refusals"]
+        .as_array()
+        .map(|rows| rows.iter().collect())
+        .unwrap_or_default()
+}
+
+/// Every refusal row: `startup::chat_defaults` refuses the launch words with the real Python's own text.
+#[test]
+fn every_refusal_row_matches() {
+    let doc = goldens();
+    let rows = refusal_rows(&doc);
+    assert!(!rows.is_empty(), "the goldens carry at least one refusal");
+    for row in rows {
+        let name = row["name"].as_str().unwrap_or_else(|| panic!("the refusal is named"));
+        let settings = settings_for(row);
+        let Err(err) = startup::chat_defaults(&settings, None) else {
+            panic!("{name}: the Python refuses these words and the Rust accepted them");
+        };
+        assert_eq!(Some(err.as_str()), row["error"].as_str(), "{name}: the refusal text");
+    }
 }

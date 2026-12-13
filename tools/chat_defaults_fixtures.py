@@ -130,6 +130,8 @@ CASES = [
     ("grammar_last_wins", ["--no-grammar", "--grammar"], {}),
     ("room_and_loop", ["--answer-room", "512", "--thinking-loop-tokens", "0"], {}),
     ("room_auto_big_loop", ["--answer-room", "auto", "--thinking-loop-tokens", "100000"], {}),
+    # The effort word is lower-cased before it is checked (`type=str.lower`).
+    ("effort_uppercase", ["--reasoning-effort", "XHIGH"], {}),
 ]
 
 # `serve/handler.py` 962-966, verbatim: the `/props` params of a model's sampling defaults.
@@ -172,6 +174,27 @@ def service_fields(argv):
     }
 
 
+# Launch words the Python refuses: the goldens hold its own text.
+REFUSALS = [
+    ("refuse_effort_bogus", ["--reasoning-effort", "bogus"]),
+    ("refuse_effort_uppercase_bogus", ["--reasoning-effort", "HIGHEST"]),
+]
+
+
+def refusal_text(argv):
+    """What the real Python's argument parser says when it refuses these words (the text after `error: `)."""
+    import contextlib
+    import io
+
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            parse_settings(build_parser(), argv)
+    except SystemExit:
+        return err.getvalue().strip().splitlines()[-1].split("error: ", 1)[1]
+    raise SystemExit(f"the Python accepted {argv}: not a refusal")
+
+
 def entry_file():
     """The `--config` file a row's words are read against: the model entry, and no option - the
     pack's sampling metadata is the pack's, not the config file's."""
@@ -198,7 +221,11 @@ def build_files():
             }
         )
         files[f"configs/{name}.json"] = render(entry_file())
-    files["goldens.json"] = render({"rows": rows})
+    refusals = []
+    for name, argv in REFUSALS:
+        refusals.append({"name": name, "argv": argv, "error": refusal_text(argv)})
+        files[f"configs/{name}.json"] = render(entry_file())
+    files["goldens.json"] = render({"rows": rows, "refusals": refusals})
     return files
 
 
