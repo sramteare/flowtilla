@@ -146,6 +146,7 @@ class FakeRouter:
         self.card_state = {}
         self.reserve_status = None
         self.hide_reserved = False
+        self.reserve_delay = 0.0
         self.lock = threading.Lock()
         outer = self
 
@@ -194,6 +195,8 @@ class FakeRouter:
                                 "time": time.monotonic(),
                             }
                             code = 200
+                    if outer.reserve_delay:
+                        time.sleep(outer.reserve_delay)
                     self.send_response(code)
                     self.end_headers()
                     return
@@ -520,6 +523,37 @@ class TestRun(CanaryTestBase):
         self.assertEqual(self.router.releases(), [], self.router.calls)
         self.assertEqual(self.router.reservations[2]["holder"], "incumbent")
 
+    def test_sigterm_during_reserve_releases(self):
+        # The router commits the reservation, but its 200 is slow: the supervisor's trap runs only
+        # after that request returns, with the reply not yet read. The hold must still be released.
+        self.router.reserve_delay = 3.0
+        self.start_supervisor(extra=["--ready-timeout", "30"])
+        self.assertTrue(self.wait_for(lambda: 2 in self.router.reservations, timeout=15), self.router.calls)
+        self.sup.send_signal(signal.SIGTERM)
+        self.assertIsNotNone(self.wait_exit(timeout=20), self.read_log())
+        self.assertTrue(self.router.releases(), self.router.calls)
+        self.assertNotIn(2, self.router.reservations)
+
+    def test_one_release_when_sigterm_arrives_mid_release(self):
+        self.start_supervisor()
+        self.assertTrue(self.wait_ready(), self.read_log())
+        stub = self.find_stub_pid()
+        self.assertIsNotNone(stub)
+        self.router.release_delay = 3.0
+        os.kill(stub, signal.SIGKILL)
+        self.assertTrue(self.wait_for(lambda: self.router.releases(), timeout=15), self.router.calls)
+        self.sup.send_signal(signal.SIGTERM)
+        self.assertIsNotNone(self.wait_exit(timeout=20), self.read_log())
+        self.assertEqual(len(self.router.releases()), 1, self.router.calls)
+
+    def test_sigterm_during_spawn_leaves_no_flowtilla(self):
+        self.start_supervisor(env_extra={"CANARY_TEST_SPAWN_DELAY": "3"})
+        self.assertTrue(self.wait_for(lambda: self.find_stub_pid() is not None, timeout=20), self.read_log())
+        stub = self.find_stub_pid()
+        self.sup.send_signal(signal.SIGTERM)
+        self.assertIsNotNone(self.wait_exit(timeout=20), self.read_log())
+        self.assertTrue(self.wait_for(lambda: self.find_stub_pid() is None, timeout=8), "flowtilla was left running")
+
     def test_sigterm_releases(self):
         self.router.release_delay = 1.5
         exit_file = self.root / "stub_exit.txt"
@@ -727,6 +761,8 @@ class TestStartSh(CanaryTestBase):
         self.router.reservations[2] = {"holder": "flowtilla-canary", "pid": 1, "time": 0.0}
         self.store()
         t0 = time.monotonic()
+        # CANARY_RUNNER=true bypasses the default runner, so a `--wait` there is invisible to this
+        # test: test_start_default_runner_argv_and_no_wait is the guard for the default runner.
         proc = self.run_start([], env_extra={"CANARY_DRY_RUN": "0", "CANARY_RUNNER": "true"})
         elapsed = time.monotonic() - t0
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
