@@ -561,13 +561,11 @@ $others"
     STEP_SKIPPED=1
     return 0
   fi
-  # tools/tests runs first, then every tools/*/tests directory that exists.
+  # tools/tests runs first, then every other directory under tools/ that holds a test_*.py file.
   local dirs=(tools/tests) dir rc=0 out="" status="" ran=""
-  shopt -s nullglob
-  for dir in tools/*/tests; do
-    dirs+=("$dir")
-  done
-  shopt -u nullglob
+  while IFS= read -r dir; do
+    [ "$dir" = "tools/tests" ] || dirs+=("$dir")
+  done < <(find tools -name 'test_*.py' -not -path '*/logs/*' -not -path '*/__pycache__/*' -printf '%h\n' | LC_ALL=C sort -u)  # PLANT:discover
   for dir in "${dirs[@]}"; do
     echo "--- python3 -m unittest discover -s $dir -p test_*.py"
     # dirs[0] is tools/tests, so this is the line that runs its unit tests, and
@@ -579,7 +577,7 @@ $others"
     status=$?
     printf '%s\n' "$out"
     ran="$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9]*\) test.*/\1/p' | tail -n 1)"
-    if [ -z "$ran" ] || [ "$ran" -eq 0 ]; then
+    if [ -z "$ran" ] || [ "$ran" -eq 0 ]; then  # PLANT:emptyguard
       echo "FAIL pytools: $dir ran 0 tests"
       rc=1
     elif [ "$status" -ne 0 ]; then

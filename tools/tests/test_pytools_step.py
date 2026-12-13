@@ -329,6 +329,15 @@ class PytoolsStepTest(unittest.TestCase):
         self.assertIn("PASS pytools", out)
         self.assertNotIn("SKIP pytools", out)
 
+    # (k) a test file sitting directly in a tools/<dir>/ is run too ----------
+    def test_test_file_directly_in_a_tools_dir_runs(self):
+        repo = self.make_repo("direct-test-file", {"tools/drift/test_drift.py": TEST_FAIL})
+        self.write(repo, "tools/drift/drift.py", "print('a tool')\n")
+        proc = self.run_step(repo)
+        out = proc.stdout + proc.stderr
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("FAIL pytools", out)
+
 
 if __name__ == "__main__":
     unittest.main()

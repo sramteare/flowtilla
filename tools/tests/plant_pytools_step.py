@@ -60,6 +60,8 @@ FAIL_CASES = (
     "test_failing_tool_test_fails_the_step",
     "test_subdir_failing_test_fails_the_step",
     "test_subdir_with_zero_tests_fails_the_step",
+    "test_fake_python3_fails_the_step",
+    "test_test_file_directly_in_a_tools_dir_runs",
 )
 PASS_CASES = (
     "test_unchanged_tree_skips",
@@ -92,6 +94,21 @@ def _to_pipe(line: str) -> str:
         + "if printf '%s\\n' \"$changed\" | grep -q '^tools/'; "
         "then grep_rc=0; else grep_rc=1; fi"
     )
+
+
+DISCOVER_FAILS = (
+    "test_subdir_failing_test_fails_the_step",
+    "test_subdir_with_zero_tests_fails_the_step",
+    "test_test_file_directly_in_a_tools_dir_runs",
+)
+
+
+def _no_discover(line: str) -> str:
+    return _indent(line) + "done < <(true)"
+
+
+def _old_empty_guard(line: str) -> str:
+    return _indent(line) + 'if [ -n "$out" ] && { [ -z "$ran" ] || [ "$ran" -eq 0 ]; }; then'
 
 
 def _others(except_name: str) -> tuple[str, ...]:
@@ -127,12 +144,27 @@ PLANTS = (
         ("test_large_change_list_with_early_match_runs",),
         _others("test_large_change_list_with_early_match_runs"),
     ),
+    Plant(
+        "discover",
+        "# PLANT:discover",
+        _no_discover,
+        DISCOVER_FAILS,
+        tuple(name for name in ALL_CASES if name not in DISCOVER_FAILS),
+    ),
+    Plant(
+        "emptyguard",
+        "# PLANT:emptyguard",
+        _old_empty_guard,
+        ("test_fake_python3_fails_the_step",),
+        _others("test_fake_python3_fails_the_step"),
+    ),
 )
 
 # unittest failure lines look like "FAIL: test_name (module.Class.test_name)";
 # the " (" is what keeps the runner's own summary lines out of the list.
 FAIL_LINE = re.compile(r"^(?:FAIL|ERROR): (\w+) \(", re.MULTILINE)
 RAN_LINE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+VERBOSE_LINE = re.compile(r"^(\w+) \([^)]*\) \.\.\. (.*)$", re.MULTILINE)
 
 
 def run_suite(check_sh: Path | None) -> tuple[int, str]:
@@ -145,13 +177,18 @@ def run_suite(check_sh: Path | None) -> tuple[int, str]:
         env["PYTOOLS_CHECK_SH"] = str(check_sh)
     proc = subprocess.run(
         [sys.executable, "-m", "unittest", "discover", "-s", "tools/tests",
-         "-p", "test_pytools_step.py"],
+         "-p", "test_pytools_step.py", "-v"],
         capture_output=True,
         text=True,
         cwd=ROOT,
         env=env,
     )
     return proc.returncode, proc.stdout + proc.stderr
+
+
+def status_of(out: str) -> dict[str, str]:
+    """Test name -> the status word of its `-v` line (`ok`, `FAIL`, `ERROR`, `skipped ...`)."""
+    return {m.group(1): m.group(2).strip() for m in VERBOSE_LINE.finditer(out)}
 
 
 def plant_copy(p: Plant, text: str) -> Path | None:
@@ -193,9 +230,11 @@ def run_plant(p: Plant, text: str) -> bool:
     broken = sorted(set(FAIL_LINE.findall(out)))
     print(f"{p.name}: planted copy {planted}; run exit {rc}; Ran {count} tests; "
           f"failed: {', '.join(broken) if broken else 'NONE'}")
+    status = status_of(out)
     missing = [name for name in p.must_fail if name not in broken]
     leaked = [name for name in broken if name in p.must_pass]
-    if rc != 0 and count > 0 and not missing and not leaked:
+    not_run = [name for name in p.must_pass if status.get(name) != "ok"]
+    if rc != 0 and count > 0 and not missing and not leaked and not not_run:
         print(f"BITES {p.name}")
         return True
     if rc == 0:
@@ -207,6 +246,8 @@ def run_plant(p: Plant, text: str) -> bool:
     if leaked:
         print(f"PASS rows that failed (the plant broke more than it must): "
               f"{', '.join(leaked)}")
+    if not_run:
+        print(f"PASS rows that did not run ok: {', '.join(not_run)}")
     print(f"SURVIVED {p.name} (the plant went undetected)")
     return False
 
@@ -220,6 +261,11 @@ def main() -> int:
         print(base_out)
         print("SURVIVED pytools (the baseline suite is not green, the plant "
               "proves nothing)")
+        return 1
+    base_status = status_of(base_out)
+    base_bad = [name for name in ALL_CASES if base_status.get(name) != "ok"]
+    if base_bad:
+        print(f"SURVIVED baseline (rows that did not run ok: {', '.join(base_bad)})")
         return 1
     survived = 0
     for p in PLANTS:
