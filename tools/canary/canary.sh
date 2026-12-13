@@ -20,7 +20,6 @@ FLOWTILLA_BIN=""
 ENGINE_BIN=""
 ENGINE_MD5=""
 PACK=""
-TOKENIZER=""
 ALIAS=""
 TEMPLATE="$SCRIPT_DIR/canary.json.in"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/flowtilla-canary"
@@ -45,7 +44,6 @@ usage: canary.sh [options]
   --engine-bin BIN     engine file
   --engine-md5 SUM     expected md5 of the engine file
   --pack FILE          model pack
-  --tokenizer DIR      tokenizer directory
   --alias NAME         model alias
   --template FILE      config template (default canary.json.in next to this script)
   --state-dir DIR      state directory (default ${XDG_STATE_HOME:-$HOME/.local/state}/flowtilla-canary)
@@ -78,7 +76,6 @@ while [ $# -gt 0 ]; do
     --engine-bin) need_value "$1" "$#"; ENGINE_BIN="$2"; shift 2 ;;
     --engine-md5) need_value "$1" "$#"; ENGINE_MD5="$2"; shift 2 ;;
     --pack) need_value "$1" "$#"; PACK="$2"; shift 2 ;;
-    --tokenizer) need_value "$1" "$#"; TOKENIZER="$2"; shift 2 ;;
     --alias) need_value "$1" "$#"; ALIAS="$2"; shift 2 ;;
     --template) need_value "$1" "$#"; TEMPLATE="$2"; shift 2 ;;
     --state-dir) need_value "$1" "$#"; STATE_DIR="$2"; shift 2 ;;
@@ -183,19 +180,6 @@ check_file() {
   return 0
 }
 
-check_tokenizer() {
-  if [ -z "$TOKENIZER" ]; then
-    echo "FAIL tokenizer: not given"
-    return 1
-  fi
-  if [ ! -d "$TOKENIZER" ]; then
-    echo "FAIL tokenizer: $TOKENIZER is not a directory"
-    return 1
-  fi
-  echo "PASS tokenizer"
-  return 0
-}
-
 check_ram() {
   local meminfo="${CANARY_MEMINFO:-/proc/meminfo}" avail floor=0
   if [ ! -r "$meminfo" ]; then
@@ -262,7 +246,6 @@ run_checks() {
   check_file pack "$PACK" || fails=1
   check_file flowtilla "$FLOWTILLA_BIN" || fails=1
   check_file template "$TEMPLATE" || fails=1
-  check_tokenizer || fails=1
   check_ram || fails=1
   check_card || fails=1
   return $fails
@@ -290,7 +273,7 @@ printf '%s\n' "$(printf '%q ' "$0" "$@")" > "$STATE_DIR/args"
 render_config() {
   local out="$STATE_DIR/canary.json"
   mkdir -p "$STATE_DIR/conversations" || { log "cannot create the conversation cache dir"; exit 1; }
-  CACHE_DIR_NAME="$STATE_DIR/conversations" ALIAS_NAME="$ALIAS" PACK_NAME="$PACK" CARD_NUM="$CARD" TOKENIZER_NAME="$TOKENIZER" \
+  CACHE_DIR_NAME="$STATE_DIR/conversations" ALIAS_NAME="$ALIAS" PACK_NAME="$PACK" CARD_NUM="$CARD" \
   python3 -c '
 import os, sys
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -298,7 +281,6 @@ with open(sys.argv[1], encoding="utf-8") as f:
 text = text.replace("@ALIAS@", os.environ["ALIAS_NAME"])
 text = text.replace("@PACK@", os.environ["PACK_NAME"])
 text = text.replace("@CARD@", os.environ["CARD_NUM"])
-text = text.replace("@TOKENIZER@", os.environ["TOKENIZER_NAME"])
 text = text.replace("@CACHE_DIR@", os.environ["CACHE_DIR_NAME"])
 with open(sys.argv[2], "w", encoding="utf-8") as f:
     f.write(text)
@@ -313,12 +295,14 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
   fi
 }
 
+RESERVED=0
 reserve_card() {
   local deadline=$((SECONDS + READY_TIMEOUT)) body code
   body="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}" # PLANT:pid
   while :; do
     code="$(http_code POST "$ROUTER/v1/cards" "$body")"
     if [ "${code:0:1}" = "2" ]; then
+      RESERVED=1
       log "reserved card $CARD"
       return 0
     fi
@@ -353,9 +337,9 @@ holder = os.environ["HOLDER_NAME"]
 min_free = float(os.environ["MIN_FREE_MIB"])
 for c in cards:
     if c.get("card") == want:
-        others = [r for r in (c.get("residents") or []) if r != holder]
+        others = [r for r in (c.get("residents") or []) if r != holder]  # PLANT:residents
         free = c.get("free_mib")
-        ok = isinstance(free, (int, float)) and not isinstance(free, bool) and free >= min_free
+        ok = isinstance(free, (int, float)) and not isinstance(free, bool) and free >= min_free  # PLANT:freevram
         print(len(others), 1 if ok else 0)
         sys.exit(0)
 print("-1 0")
@@ -441,6 +425,7 @@ stop_sampler() {
 
 release_card() {
   local deadline=$((SECONDS + RELEASE_RETRY)) body code
+  [ "$RESERVED" = "1" ] || { log "not releasing card $CARD: this process never reserved it"; return 0; } # PLANT:reserved
   body="{\"release\":[$CARD],\"holder\":\"$HOLDER\"}"
   while :; do
     code="$(http_code POST "$ROUTER/v1/cards" "$body")" # PLANT:release
@@ -533,7 +518,7 @@ for c in cards:
         sys.exit(0 if c.get("reserved_by") == holder else 1)
 sys.exit(1)
 '; then
-      body2="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}"
+      body2="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}" # PLANT:rebody
       code2="$(http_code POST "$ROUTER/v1/cards" "$body2")" # PLANT:rereserve
       if [ "${code2:0:1}" = "2" ]; then
         log "re-reserved after a router restart"

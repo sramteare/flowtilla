@@ -144,6 +144,8 @@ class FakeRouter:
         self.calls = []
         self.release_delay = 0.0
         self.card_state = {}
+        self.reserve_status = None
+        self.hide_reserved = False
         self.lock = threading.Lock()
         outer = self
 
@@ -176,6 +178,10 @@ class FakeRouter:
                     return
                 if "reserve" in payload:
                     card = int(payload["reserve"][0])
+                    if outer.reserve_status:
+                        self.send_response(outer.reserve_status)
+                        self.end_headers()
+                        return
                     holder = payload.get("holder")
                     with outer.lock:
                         res = outer.reservations.get(card)
@@ -251,7 +257,7 @@ class FakeRouter:
             cards.append(
                 {
                     "card": n,
-                    "reserved_by": None if res is None else res["holder"],
+                    "reserved_by": None if (res is None or self.hide_reserved) else res["holder"],
                     "residents": residents,
                     "free_mib": free_mib,
                 }
@@ -296,8 +302,6 @@ class CanaryTestBase(unittest.TestCase):
         self.engine.chmod(0o755)
         self.pack = self.root / "pack.bin"
         self.pack.write_bytes(b"pack")
-        self.tokenizer = self.root / "tokenizer"
-        self.tokenizer.mkdir()
         self.meminfo = self.root / "meminfo"
         self.meminfo.write_text(
             "MemTotal:       262144000 kB\n"
@@ -341,7 +345,6 @@ class CanaryTestBase(unittest.TestCase):
             "--flowtilla", str(self.stub),
             "--engine-bin", str(self.engine),
             "--pack", str(self.pack),
-            "--tokenizer", str(self.tokenizer),
             "--alias", "canary-model",
             "--state-dir", str(self.state),
             "--interval", "1",
@@ -429,7 +432,7 @@ class TestChecks(CanaryTestBase):
     def test_check_passes(self):
         proc = self.run_check()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        for name in ("port", "engine", "pack", "flowtilla", "template", "tokenizer", "ram", "card"):
+        for name in ("port", "engine", "pack", "flowtilla", "template", "ram", "card"):
             self.assertIn(f"PASS {name}", proc.stdout)
         self.assertNotIn("FAIL", proc.stdout)
 
@@ -476,6 +479,7 @@ class TestRun(CanaryTestBase):
         self.assertEqual(cfg["models"][0]["alias"], "canary-model")
         self.assertNotIn("@", (self.state / "canary.json").read_text(encoding="utf-8"))
         self.assertNotIn("placements", cfg)
+        self.assertNotIn("tokenizer", cfg["models"][0])
         self.assertEqual(cfg["models"][0]["conversation-cache-dir"], str(self.state / "conversations"))
         self.assertTrue((self.state / "conversations").is_dir())
         conn = http.client.HTTPConnection("127.0.0.1", self.stub_port, timeout=5)
@@ -501,6 +505,20 @@ class TestRun(CanaryTestBase):
             time.sleep(0.1)
         self.assertIsNotNone(second, self.router.calls)
         self.assertIn("re-reserved after a router restart", self.read_log())
+        self.assertEqual(second[2]["reserve"], [2])
+        self.assertEqual(second[2]["holder"], "flowtilla-canary")
+        self.assertEqual(second[2]["pid"], self.sup.pid)
+
+    def test_unreserved_card_is_not_released(self):
+        self.router.reservations[2] = {"holder": "incumbent", "pid": 1, "time": 0.0}
+        self.router.hide_reserved = True
+        self.router.reserve_status = 409
+        self.start_supervisor(extra=["--ready-timeout", "30"])
+        self.assertTrue(self.wait_for(lambda: self.router.reserves(), timeout=15), self.router.calls)
+        self.sup.send_signal(signal.SIGTERM)
+        self.assertIsNotNone(self.wait_exit(timeout=20), self.read_log())
+        self.assertEqual(self.router.releases(), [], self.router.calls)
+        self.assertEqual(self.router.reservations[2]["holder"], "incumbent")
 
     def test_sigterm_releases(self):
         self.router.release_delay = 1.5
@@ -629,6 +647,28 @@ class TestRun(CanaryTestBase):
         self.assertTrue(self.router.releases(), self.router.calls)
         self.assertFalse(start_file.exists())
 
+    def test_residents_guard_alone(self):
+        self.router.set_card(2, ["other-model"], free_mib=97000)
+        start_file = self.root / "stub_start.txt"
+        self.start_supervisor(
+            extra=["--clear-timeout", "3"],
+            env_extra={"CANARY_STUB_START_FILE": str(start_file)},
+        )
+        self.assertEqual(self.wait_exit(timeout=30), 1, self.read_log())
+        self.assertIn("card not clear", self.read_log())
+        self.assertFalse(start_file.exists())
+
+    def test_free_vram_guard_alone(self):
+        self.router.set_card(2, [], free_mib=1000)
+        start_file = self.root / "stub_start.txt"
+        self.start_supervisor(
+            extra=["--clear-timeout", "3"],
+            env_extra={"CANARY_STUB_START_FILE": str(start_file)},
+        )
+        self.assertEqual(self.wait_exit(timeout=30), 1, self.read_log())
+        self.assertIn("card not clear", self.read_log())
+        self.assertFalse(start_file.exists())
+
 
 class TestStartSh(CanaryTestBase):
     def run_start(self, args, env_extra=None):
@@ -654,7 +694,6 @@ class TestStartSh(CanaryTestBase):
                 "--flowtilla", str(self.stub),
                 "--engine-bin", str(self.engine),
                 "--pack", str(self.pack),
-                "--tokenizer", str(self.tokenizer),
                 "--alias", "canary-model",
                 "--state-dir", str(self.state),
                 "--interval", "1",
@@ -694,6 +733,31 @@ class TestStartSh(CanaryTestBase):
         self.assertLess(elapsed, 8.0)
         self.assertTrue(proc.stdout.rstrip().endswith("started"), proc.stdout)
 
+    def test_start_default_runner_argv_and_no_wait(self):
+        self.router.reservations[2] = {"holder": "flowtilla-canary", "pid": 1, "time": 0.0}
+        self.store()
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        argv_file = self.root / "runner_argv.txt"
+        (bindir / "systemd-run").write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" > "' + str(argv_file) + '"\nexit 0\n', encoding="utf-8"
+        )
+        (bindir / "systemctl").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (bindir / "systemd-run").chmod(0o755)
+        (bindir / "systemctl").chmod(0o755)
+        env = {"CANARY_DRY_RUN": "0", "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", "")}
+        t0 = time.monotonic()
+        proc = self.run_start([], env_extra=env)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertLess(elapsed, 8.0)
+        self.assertTrue(proc.stdout.rstrip().endswith("started"), proc.stdout)
+        argv = argv_file.read_text(encoding="utf-8")
+        self.assertIn("--collect", argv)
+        self.assertIn("--unit=flowtilla-canary", argv)
+        self.assertNotIn("--wait", argv)
+        self.assertIn("canary.sh", argv)
+
     def test_start_refuses_other_holder(self):
         self.router.reservations[2] = {"holder": "someone-else", "pid": 1, "time": 0.0}
         self.store()
@@ -724,6 +788,12 @@ class TestStartSh(CanaryTestBase):
 
 
 class TestOptionParsing(unittest.TestCase):
+    def test_tokenizer_option_is_gone(self):
+        proc = subprocess.run(
+            [CANARY_SH, "--check", "--tokenizer", "x"], capture_output=True, text=True, timeout=5
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+
     def test_missing_option_value_exits_2(self):
         proc = subprocess.run(
             [CANARY_SH, "--check", "--card"],
