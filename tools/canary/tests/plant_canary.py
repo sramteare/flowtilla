@@ -2,12 +2,17 @@
 """Plant bugs in tools/canary/canary.sh, show the tests catching them.
 
 For each marker name in PORTCHECK RAMFLOOR PID RERESERVE RELEASE CLEAR: copy
-canary.sh into a temp dir with the line carrying `# PLANT:<name>` replaced by
-`: planted` (the line's indentation kept), run `python3 -m unittest` on
-test_canary.py with CANARY_SH pointing at the copy, and require a NON-zero
-exit AND `Ran N tests` with N > 0 in the output. First run the unmodified
-script and require exit 0 and N > 0. Print one line per plant (`BITES <name>`
-or `SURVIVED <name>`); exit 1 if any survived or the baseline failed.
+canary.sh (with canary.json.in next to it) into a temp dir and turn the line
+carrying `# PLANT:<name>` into a substitution that keeps the copy valid bash: `pid` drops the pid field from
+the reserve body, `release` and `rereserve` assign 500 to the response code
+so the call never succeeds, the others become `: planted`. Then run `bash -n`
+on the copy and require it passes, run `python3 -m unittest` on test_canary.py
+with CANARY_SH pointing at the copy, and require a NON-zero exit AND
+`Ran N tests` with N > 0 AND a non-empty set of failed test names that is
+smaller than N (a plant that fails every test is a crash). First run the
+unmodified script and require exit 0 and N > 0. Print one line per plant
+(`BITES <name> (failed: ...)` or `SURVIVED <name> (...)`); exit 1 if any
+survived or the baseline failed.
 
 Run from anywhere:
 
@@ -29,6 +34,8 @@ CANARY_SH = HERE.parent / "canary.sh"
 TESTS_DIR = HERE
 MARKERS = ["portcheck", "ramfloor", "pid", "rereserve", "release", "clear"]
 RAN_RE = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
+FAILED_RE = re.compile(r"^(?:FAIL|ERROR): (\S+)", re.MULTILINE)
+PID_FIELD = r',\"pid\":$$'
 
 
 def run_suite(canary_sh: Path) -> subprocess.CompletedProcess:
@@ -50,17 +57,33 @@ def planted_copy(name: str, dest_dir: Path) -> Path:
     if len(hits) != 1:
         raise SystemExit(f"marker PLANT:{name} occurs {len(hits)} times, need exactly 1")
     i = hits[0]
-    indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
-    lines[i] = f"{indent}: planted\n"
+    line = lines[i]
+    indent = line[: len(line) - len(line.lstrip())]
+    if name == "pid":
+        if PID_FIELD not in line:
+            raise SystemExit("the PLANT:pid line has no pid field to drop")
+        lines[i] = line.replace(PID_FIELD, "", 1)
+    elif name in ("release", "rereserve"):
+        var = line.lstrip().split("=", 1)[0]
+        if not var.isidentifier():
+            raise SystemExit(f"cannot find the assignment target on the PLANT:{name} line")
+        lines[i] = f"{indent}{var}=500\n"
+    else:
+        lines[i] = f"{indent}: planted\n"
     dest = dest_dir / "canary.sh"
     dest.write_text("".join(lines), encoding="utf-8")
     dest.chmod(0o755)
+    shutil.copyfile(CANARY_SH.parent / "canary.json.in", dest_dir / "canary.json.in")
     return dest
 
 
 def ran_count(output: str) -> int:
     m = RAN_RE.search(output)
     return int(m.group(1)) if m else 0
+
+
+def failed_names(output: str) -> list[str]:
+    return sorted(set(FAILED_RE.findall(output)))
 
 
 def main() -> int:
@@ -76,14 +99,30 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="canary-plant-") as tmp:
         for name in MARKERS:
             copy = planted_copy(name, Path(tmp))
+            syntax = subprocess.run(["bash", "-n", str(copy)], capture_output=True, text=True)
+            if syntax.returncode != 0:
+                print(f"SURVIVED {name} (bash -n failed: {syntax.stderr.strip()})")
+                failed = True
+                continue
             proc = run_suite(copy)
             out = proc.stdout + proc.stderr
             n = ran_count(out)
-            if proc.returncode != 0 and n > 0:
-                print(f"BITES {name}")
+            names = failed_names(out)
+            if proc.returncode == 0:
+                reason = "the suite passed"
+            elif n <= 0:
+                reason = f"ran {n} tests"
+            elif not names:
+                reason = "no failed test names in the output"
+            elif len(names) >= n:
+                reason = f"all {n} tests failed (crash)"
             else:
-                print(f"SURVIVED {name} (exit {proc.returncode}, ran {n})")
+                reason = ""
+            if reason:
+                print(f"SURVIVED {name} ({reason})")
                 failed = True
+            else:
+                print(f"BITES {name} (failed: {', '.join(names)})")
     return 1 if failed else 0
 
 

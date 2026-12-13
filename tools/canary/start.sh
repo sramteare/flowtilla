@@ -7,8 +7,9 @@
 # `already running` when the unit is active. Before starting, the stored card
 # must be listed on the router and not be reserved by another holder; other
 # residents on the card are not a reason to refuse. CANARY_DRY_RUN=1 prints
-# the runner command line instead of running it. After the start it prints
-# `started` and exits 0; it never waits for Flowtilla. Never loop-retries
+# the runner command line instead of running it. After a successful start it
+# prints `started` and exits 0; a failed start prints `start failed` on
+# stderr and exits 4. It never waits for Flowtilla. Never loop-retries
 # the start.
 set -u
 
@@ -16,21 +17,27 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/flowtilla-canary"
 UNIT="${CANARY_UNIT:-flowtilla-canary}"
-RUNNER="${CANARY_RUNNER:-systemd-run --user --unit=$UNIT -p OOMScoreAdjust=1000 -p TimeoutStopSec=60 -p KillMode=mixed}"
 ROUTER="http://127.0.0.1:8000"
 HOLDER="flowtilla-canary"
 PORT=8020
 CARD=""
 CANARY_ARGS=()
 
+need_value() {
+  if [ "$2" -lt 2 ]; then
+    echo "option $1 needs a value" >&2
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --state-dir) STATE_DIR="${2:-}"; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
-    --unit) UNIT="${2:-}"; shift 2 ;;
-    --router) ROUTER="${2:-}"; ROUTER_SET=1; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
-    --holder) HOLDER="${2:-}"; HOLDER_SET=1; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
-    --port) PORT="${2:-}"; PORT_SET=1; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
-    --card) CARD="${2:-}"; CARD_SET=1; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
+    --state-dir) need_value "$1" "$#"; STATE_DIR="$2"; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
+    --unit) need_value "$1" "$#"; UNIT="$2"; shift 2 ;;
+    --router) need_value "$1" "$#"; ROUTER="$2"; ROUTER_SET=1; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
+    --holder) need_value "$1" "$#"; HOLDER="$2"; HOLDER_SET=1; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
+    --port) need_value "$1" "$#"; PORT="$2"; PORT_SET=1; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
+    --card) need_value "$1" "$#"; CARD="$2"; CARD_SET=1; CANARY_ARGS+=("$1" "$2"); shift 2 ;;
     -h|--help)
       echo "usage: start.sh [canary.sh arguments]"
       exit 0
@@ -39,7 +46,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -z "${CANARY_RUNNER:-}" ]; then
+  RUNNER="systemd-run --user --collect --unit=$UNIT -p OOMScoreAdjust=1000 -p TimeoutStopSec=60 -p KillMode=mixed"
+else
+  RUNNER="$CANARY_RUNNER"
+fi
+
 if [ ${#CANARY_ARGS[@]} -gt 0 ]; then
+  state_given=0
+  for arg in "${CANARY_ARGS[@]}"; do
+    if [ "$arg" = "--state-dir" ]; then
+      state_given=1
+      break
+    fi
+  done
+  if [ "$state_given" = "0" ]; then
+    CANARY_ARGS+=(--state-dir "$STATE_DIR")
+  fi
   mkdir -p "$STATE_DIR" || { echo "cannot create state dir $STATE_DIR" >&2; exit 2; }
   printf '%s\n' "$(printf '%q ' "$SCRIPT_DIR/canary.sh" "${CANARY_ARGS[@]}")" > "$STATE_DIR/args"
 fi
@@ -121,6 +144,20 @@ if [ "${CANARY_DRY_RUN:-0}" = "1" ]; then
   exit 0
 fi
 
-"${cmd[@]}"
-echo "started"
-exit 0
+if [ -z "${CANARY_RUNNER:-}" ]; then
+  if systemctl --user is-failed "$UNIT" 2>/dev/null; then
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+  fi
+fi
+unit_state="$(systemctl --user show -p SubState --value "$UNIT" 2>/dev/null || true)"
+if [ "$unit_state" = "deactivating" ]; then
+  echo "unit is stopping"
+  exit 5
+fi
+
+if "${cmd[@]}"; then
+  echo "started"
+  exit 0
+fi
+echo "start failed" >&2
+exit 4

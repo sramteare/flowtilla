@@ -42,11 +42,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 args = sys.argv[1:]
 config_path = ""
 port = 0
+exit_delay = float(os.environ.get("CANARY_STUB_EXIT_DELAY") or 0)
 for i in range(len(args) - 1):
     if args[i] == "--config":
         config_path = args[i + 1]
     elif args[i] == "--port":
         port = int(args[i + 1])
+    elif args[i] == "--exit-delay":
+        exit_delay = float(args[i + 1])
 
 alias = "unknown"
 try:
@@ -64,6 +67,14 @@ if start_file:
     except Exception:
         pass
 
+pid_file = os.environ.get("CANARY_STUB_PID_FILE")
+if pid_file:
+    try:
+        with open(pid_file, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+    except Exception:
+        pass
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -71,8 +82,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            body = b"ok"
-            code = 200
+            if os.environ.get("CANARY_STUB_SICK"):
+                body = b"sick"
+                code = 503
+            else:
+                body = b"ok"
+                code = 200
         elif self.path == "/v1/models":
             body = json.dumps({"data": [{"id": alias, "object": "model"}]}).encode()
             code = 200
@@ -86,7 +101,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+def on_term(*a):
+    if exit_delay:
+        time.sleep(exit_delay)
+    exit_file = os.environ.get("CANARY_STUB_EXIT_FILE")
+    if exit_file:
+        try:
+            with open(exit_file, "w", encoding="utf-8") as fh:
+                fh.write(repr(time.monotonic()))
+        except Exception:
+            pass
+    sys.exit(0)
+
+
+signal.signal(signal.SIGTERM, on_term)
 ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 '''
 
@@ -474,7 +502,13 @@ class TestRun(CanaryTestBase):
 
     def test_sigterm_releases(self):
         self.router.release_delay = 1.5
-        self.start_supervisor()
+        exit_file = self.root / "stub_exit.txt"
+        self.start_supervisor(
+            env_extra={
+                "CANARY_STUB_EXIT_FILE": str(exit_file),
+                "CANARY_STUB_EXIT_DELAY": "1",
+            }
+        )
         self.assertTrue(self.wait_ready(), self.read_log())
         self.stub_pid = self.find_stub_pid()
         self.assertIsNotNone(self.stub_pid)
@@ -491,6 +525,9 @@ class TestRun(CanaryTestBase):
         answer_time = self.router.release_times[2]
         self.assertGreaterEqual(t_exit, answer_time)
         self.assertGreater(answer_time, t_before)
+        self.assertTrue(exit_file.exists(), self.read_log())
+        stub_exit = float(exit_file.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(answer_time, stub_exit)
         self.assertIn("released card 2", self.read_log())
         gone = False
         for _ in range(20):
@@ -512,6 +549,37 @@ class TestRun(CanaryTestBase):
         self.assertEqual(code, 1, self.read_log())
         self.assertIn("flowtilla exited", self.read_log())
         self.assertTrue(self.router.releases(), self.router.calls)
+
+    def test_not_ready_stops_before_release(self):
+        exit_file = self.root / "stub_exit.txt"
+        pid_file = self.root / "stub_pid.txt"
+        self.start_supervisor(
+            extra=["--ready-timeout", "3"],
+            env_extra={
+                "CANARY_STUB_SICK": "1",
+                "CANARY_STUB_EXIT_FILE": str(exit_file),
+                "CANARY_STUB_EXIT_DELAY": "1",
+                "CANARY_STUB_PID_FILE": str(pid_file),
+            },
+        )
+        self.assertTrue(self.wait_for(pid_file.exists, timeout=10), self.read_log())
+        stub_pid = int(pid_file.read_text(encoding="utf-8"))
+        code = self.wait_exit(timeout=20)
+        self.assertEqual(code, 1, self.read_log())
+        self.assertIn("was not ready", self.read_log())
+        gone = False
+        for _ in range(40):
+            try:
+                os.kill(stub_pid, 0)
+            except ProcessLookupError:
+                gone = True
+                break
+            time.sleep(0.05)
+        self.assertTrue(gone, "the stub process is still alive")
+        self.assertTrue(exit_file.exists(), self.read_log())
+        stub_exit = float(exit_file.read_text(encoding="utf-8"))
+        self.assertIn(2, self.router.release_times)
+        self.assertGreaterEqual(self.router.release_times[2], stub_exit)
 
     def test_router_answering_late(self):
         late = FakeRouter()
@@ -634,6 +702,43 @@ class TestStartSh(CanaryTestBase):
     def test_start_without_stored_args_exits_2(self):
         proc = self.run_start([])
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+
+    def test_start_sh_runner_failure(self):
+        self.router.reservations[2] = {"holder": "flowtilla-canary", "pid": 1, "time": 0.0}
+        self.store()
+        proc = self.run_start(
+            [], env_extra={"CANARY_DRY_RUN": "0", "CANARY_RUNNER": "false"}
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("started", proc.stdout + proc.stderr)
+        self.assertIn("start failed", proc.stdout + proc.stderr)
+
+    def test_start_sh_unit_reaches_runner(self):
+        self.router.reservations[2] = {"holder": "flowtilla-canary", "pid": 1, "time": 0.0}
+        self.store()
+        proc = self.run_start(["--unit", "myunit"], env_extra={"CANARY_RUNNER": ""})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("--unit=myunit", proc.stdout)
+
+
+class TestOptionParsing(unittest.TestCase):
+    def test_missing_option_value_exits_2(self):
+        proc = subprocess.run(
+            [CANARY_SH, "--check", "--card"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("needs a value", proc.stderr)
+        proc = subprocess.run(
+            [START_SH, "--card"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("needs a value", proc.stderr)
 
 
 if __name__ == "__main__":

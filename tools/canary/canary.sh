@@ -61,27 +61,34 @@ usage: canary.sh [options]
 EOF
 }
 
+need_value() {
+  if [ "$2" -lt 2 ]; then
+    echo "option $1 needs a value" >&2
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --card) CARD="${2:-}"; shift 2 ;;
-    --port) PORT="${2:-}"; shift 2 ;;
-    --router) ROUTER="${2:-}"; shift 2 ;;
-    --holder) HOLDER="${2:-}"; shift 2 ;;
-    --flowtilla) FLOWTILLA_BIN="${2:-}"; shift 2 ;;
-    --engine-bin) ENGINE_BIN="${2:-}"; shift 2 ;;
-    --engine-md5) ENGINE_MD5="${2:-}"; shift 2 ;;
-    --pack) PACK="${2:-}"; shift 2 ;;
-    --tokenizer) TOKENIZER="${2:-}"; shift 2 ;;
-    --alias) ALIAS="${2:-}"; shift 2 ;;
-    --template) TEMPLATE="${2:-}"; shift 2 ;;
-    --state-dir) STATE_DIR="${2:-}"; shift 2 ;;
-    --interval) INTERVAL="${2:-}"; shift 2 ;;
-    --ready-timeout) READY_TIMEOUT="${2:-}"; shift 2 ;;
-    --stop-timeout) STOP_TIMEOUT="${2:-}"; shift 2 ;;
-    --release-retry) RELEASE_RETRY="${2:-}"; shift 2 ;;
-    --headroom-mib) HEADROOM_MIB="${2:-}"; shift 2 ;;
-    --clear-timeout) CLEAR_TIMEOUT="${2:-}"; shift 2 ;;
-    --min-free-mib) MIN_FREE_MIB="${2:-}"; shift 2 ;;
+    --card) need_value "$1" "$#"; CARD="$2"; shift 2 ;;
+    --port) need_value "$1" "$#"; PORT="$2"; shift 2 ;;
+    --router) need_value "$1" "$#"; ROUTER="$2"; shift 2 ;;
+    --holder) need_value "$1" "$#"; HOLDER="$2"; shift 2 ;;
+    --flowtilla) need_value "$1" "$#"; FLOWTILLA_BIN="$2"; shift 2 ;;
+    --engine-bin) need_value "$1" "$#"; ENGINE_BIN="$2"; shift 2 ;;
+    --engine-md5) need_value "$1" "$#"; ENGINE_MD5="$2"; shift 2 ;;
+    --pack) need_value "$1" "$#"; PACK="$2"; shift 2 ;;
+    --tokenizer) need_value "$1" "$#"; TOKENIZER="$2"; shift 2 ;;
+    --alias) need_value "$1" "$#"; ALIAS="$2"; shift 2 ;;
+    --template) need_value "$1" "$#"; TEMPLATE="$2"; shift 2 ;;
+    --state-dir) need_value "$1" "$#"; STATE_DIR="$2"; shift 2 ;;
+    --interval) need_value "$1" "$#"; INTERVAL="$2"; shift 2 ;;
+    --ready-timeout) need_value "$1" "$#"; READY_TIMEOUT="$2"; shift 2 ;;
+    --stop-timeout) need_value "$1" "$#"; STOP_TIMEOUT="$2"; shift 2 ;;
+    --release-retry) need_value "$1" "$#"; RELEASE_RETRY="$2"; shift 2 ;;
+    --headroom-mib) need_value "$1" "$#"; HEADROOM_MIB="$2"; shift 2 ;;
+    --clear-timeout) need_value "$1" "$#"; CLEAR_TIMEOUT="$2"; shift 2 ;;
+    --min-free-mib) need_value "$1" "$#"; MIN_FREE_MIB="$2"; shift 2 ;;
     --check) CHECK_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -306,9 +313,9 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
 
 reserve_card() {
   local deadline=$((SECONDS + READY_TIMEOUT)) body code
-  body="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}"
+  body="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}" # PLANT:pid
   while :; do
-    code="$(http_code POST "$ROUTER/v1/cards" "$body")" # PLANT:pid
+    code="$(http_code POST "$ROUTER/v1/cards" "$body")"
     if [ "${code:0:1}" = "2" ]; then
       log "reserved card $CARD"
       return 0
@@ -447,9 +454,7 @@ release_card() {
   done
 }
 
-on_signal() {
-  trap - TERM INT
-  stop_sampler
+stop_flowtilla() {
   if [ -n "${FT_PID:-}" ] && kill -0 "$FT_PID" 2>/dev/null; then
     kill -TERM "$FT_PID" 2>/dev/null
     local waited=0
@@ -462,6 +467,12 @@ on_signal() {
       wait "$FT_PID" 2>/dev/null
     fi
   fi
+}
+
+on_signal() {
+  trap - TERM INT
+  stop_sampler
+  stop_flowtilla
   if release_card; then
     exit 0
   fi
@@ -482,11 +493,7 @@ start_flowtilla
 
 if ! wait_ready; then
   stop_sampler
-  if [ -n "${FT_PID:-}" ] && kill -0 "$FT_PID" 2>/dev/null; then
-    kill -TERM "$FT_PID" 2>/dev/null
-    sleep 1
-    kill -KILL "$FT_PID" 2>/dev/null
-  fi
+  stop_flowtilla
   release_card
   exit 1
 fi
@@ -499,6 +506,7 @@ while :; do
   if ! kill -0 "$FT_PID" 2>/dev/null; then
     log "flowtilla exited"
     stop_sampler
+    stop_flowtilla
     release_card
     exit 1
   fi
