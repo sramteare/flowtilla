@@ -109,6 +109,8 @@ fn replies(effects: &[Effect]) -> Vec<Reply> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -673,6 +675,8 @@ fn logged(effects: &[Effect], needle: &str) -> Vec<String> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

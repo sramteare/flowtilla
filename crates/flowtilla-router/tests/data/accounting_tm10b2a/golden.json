@@ -1,0 +1,24 @@
+{
+  "ids": {
+    "1": "r_0001",
+    "10000": "r_10000",
+    "12345": "r_12345",
+    "7": "r_0007"
+  },
+  "seed": {
+    "next_id": "r_0042",
+    "requests_done": 41
+  },
+  "settle_order": [
+    {
+      "id": "r_0001",
+      "output_tokens": 17,
+      "word": "bravo"
+    },
+    {
+      "id": "r_0002",
+      "output_tokens": 200,
+      "word": "alpha"
+    }
+  ]
+}

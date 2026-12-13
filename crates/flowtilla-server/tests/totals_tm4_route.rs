@@ -274,7 +274,7 @@ mod totals_tm4 {
                             prompt_ms: adds["prompt_ms"].clone(),
                             decode_ms: adds["decode_ms"].clone(),
                         };
-                        handle.add_request(request).await.expect("the owner answers the add");
+                        handle.account(4, request).await.expect("the owner answers the add");
                         if let Some(want) = step["file"].as_str() {
                             let got = fs::read(path.as_ref().expect("the case has a file")).expect("written");
                             assert_eq!(

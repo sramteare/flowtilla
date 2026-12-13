@@ -326,15 +326,21 @@ pub trait HistoryRow {
     fn turn_no(&self) -> u64;
     /// The summary the route reported, if it reported one.
     fn summary(&self) -> Option<&RequestSummary>;
+    /// The row's accounted number (TM10b-2a, Python's `requests_done`), the
+    /// number its `id` renders; `None` before the core numbers it, and then the
+    /// turn's number stands in.
+    fn number(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A model's finished requests as the `/metrics?model=` page reads them:
 /// Python's `hist[::-1][:REQUESTS_SHOWN]` (`basalt @ 0db0a4faa
 /// serve/service.py` 1246, `REQUESTS_SHOWN` at 79) - newest first, at most
 /// `shown` rows. The history is the core's, newest last; `T` is its
-/// [`RequestRecord`] (via [`HistoryRow`]), and the row's `id` is the turn's
-/// number until TM10 numbers the counter Python's `account.requests_done`
-/// is (`serve/service.py` 2326).
+/// [`RequestRecord`] (via [`HistoryRow`]), and the row's `id` is its
+/// accounted number, Python's `account.requests_done` (`serve/service.py`
+/// 2326, TM10b-2a), the turn's number standing in where none was given.
 ///
 /// A record without a summary is skipped: a summary arrives with the request's
 /// end (`Event::RequestEnded`), and a record without one carries none of the
@@ -345,9 +351,13 @@ pub fn rows<T: HistoryRow>(history: &[T], shown: usize) -> Vec<Value> {
     history
         .iter()
         .rev()
-        .filter_map(|record| record.summary().map(|summary| (record.turn_no(), summary)))
+        .filter_map(|record| {
+            record
+                .summary()
+                .map(|summary| (record.number().unwrap_or_else(|| record.turn_no()), summary))
+        })
         .take(shown)
-        .map(|(turn, summary)| row(summary, &format!("r_{turn:04}")))
+        .map(|(number, summary)| row(summary, &format!("r_{number:04}")))
         .collect()
 }
 

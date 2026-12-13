@@ -96,6 +96,20 @@ impl Core {
             Event::SleepControl(control) => {
                 effects.extend(crate::sleep::on_sleep_control(self, control, now));
             }
+            // TM10b-2a: zero the model's counter and emit `Effect::TotalsReset`
+            // (`schedule::on_totals_reset`); the route's wait is answered even
+            // for a model the core does not hold. It decides nothing, as
+            // `VramReserve` does.
+            Event::TotalsReset { model, ticket } => {
+                effects.extend(crate::schedule::on_totals_reset(self, model, ticket, now));
+                decides = false;
+            }
+            // TM10b-2a M2: the file reset's outcome; it decides nothing.
+            // STUB in the M2 hooks commit: the fix run fills it.
+            Event::TotalsResetDone { ticket, ok } => {
+                effects.extend(crate::schedule::on_totals_reset_done(self, ticket, ok, now));
+                decides = false;
+            }
             Event::Stop => {
                 effects.extend(crate::schedule::on_stop(self, now));
                 decides = false;
@@ -179,6 +193,7 @@ impl Core {
                 effects.extend(crate::park::on_tick(self, now));
                 effects.extend(crate::sleep::on_tick(self, now));
                 effects.extend(crate::ram::on_tick(self, now));
+                effects.extend(crate::schedule::sweep_totals_resets(self, now));
             }
             Event::WorkerError { head, error } => {
                 effects.extend(crate::schedule::fail::worker_error(self, head, &error, now));

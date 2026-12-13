@@ -72,6 +72,8 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -90,6 +92,8 @@ fn released(effects: &[Effect]) -> Vec<(Vec<Card>, Option<String>)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -231,6 +235,7 @@ fn hand_hold(driver: &mut Driver, cards: &[Card], holder: &str, state: HoldState
             state,
             reason: None,
             turn,
+            drain: None,
         },
     );
     id
