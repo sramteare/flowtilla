@@ -298,6 +298,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
 RESERVED=0
 RESERVE_PENDING=0
 RELEASING=0
+RELEASE_CODE=""
 reserve_card() {
   local deadline=$((SECONDS + READY_TIMEOUT)) body code
   body="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}" # PLANT:pid
@@ -431,12 +432,17 @@ stop_sampler() {
 
 release_card() {
   local deadline=$((SECONDS + RELEASE_RETRY)) body code
-  [ "$RELEASING" = "1" ] && return 0 # PLANT:releasing
-  [ "$RESERVED" = "1" ] || [ "$RESERVE_PENDING" = "1" ] || { log "not releasing card $CARD: this process never reserved it"; return 0; } # PLANT:reserved
-  RELEASING=1
+  if [ "$RELEASING" = "1" ]; then
+    : # PLANT:inflight
+    [ "${RELEASE_CODE:0:1}" = "2" ] && { log "released card $CARD"; return 0; } # PLANT:releasing
+  else
+    [ "$RESERVED" = "1" ] || [ "$RESERVE_PENDING" = "1" ] || { log "not releasing card $CARD: this process never reserved it"; return 0; } # PLANT:reserved
+    RELEASING=1
+  fi
   body="{\"release\":[$CARD],\"holder\":\"$HOLDER\"}"
   while :; do
-    code="$(http_code POST "$ROUTER/v1/cards" "$body")" # PLANT:release
+    RELEASE_CODE="$(http_code POST "$ROUTER/v1/cards" "$body")" # PLANT:release
+    code="$RELEASE_CODE"
     if [ "${code:0:1}" = "2" ]; then
       log "released card $CARD"
       return 0
