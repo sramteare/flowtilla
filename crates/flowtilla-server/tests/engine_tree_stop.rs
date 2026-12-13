@@ -169,24 +169,67 @@ fn stat_fields(target: u32) -> Option<(char, u32, u32)> {
     Some((state, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
 }
 
-/// The pid of `parent`'s one direct child, read from each process's
-/// `/proc/<pid>/stat` ppid field: the engine leader is the profile's command,
-/// a direct child of the server. `None` when the server has no direct child or
-/// more than one - the caller's test names a single engine.
-fn direct_child_of(parent: u32) -> Option<u32> {
-    let entries = fs::read_dir("/proc").ok()?;
-    let mut found = None;
+/// One child as seen by a single `/proc` scan: everything a failure message
+/// needs, read at the same moment the child was found.
+struct ChildRec {
+    pid: u32,
+    ppid: u32,
+    pgid: u32,
+    state: char,
+    argv: String,
+}
+
+/// The outcome of ONE pass over `/proc`: the children found, the numeric
+/// entries whose stat could not be read (the process went or was unreadable,
+/// so its ppid is unknown), and the error when `/proc` could not be listed at
+/// all - a failed listing must never look like "no child".
+struct ChildScan {
+    children: Vec<ChildRec>,
+    vanished: usize,
+    read_dir_error: Option<String>,
+}
+
+/// EVERY pid whose `/proc/<pid>/stat` ppid field is `parent`, with its state,
+/// group and argv captured in the same pass: the full scan with no early
+/// return, so a failure message names every child as the scan saw it instead
+/// of re-reading `/proc` afterwards.
+fn children_of(parent: u32) -> ChildScan {
+    let entries = match fs::read_dir("/proc") {
+        Ok(entries) => entries,
+        Err(err) => {
+            return ChildScan {
+                children: Vec::new(),
+                vanished: 0,
+                read_dir_error: Some(err.to_string()),
+            };
+        }
+    };
+    let mut scan = ChildScan {
+        children: Vec::new(),
+        vanished: 0,
+        read_dir_error: None,
+    };
     for entry in entries.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+        let Ok(candidate) = entry.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
-        if let Some((_, ppid, _)) = stat_fields(pid) {
-            if ppid == parent && found.replace(pid).is_some() {
-                return None;
-            }
+        let Some(stats) = stat_fields(candidate) else {
+            scan.vanished += 1;
+            continue;
+        };
+        if stats.1 != parent {
+            continue;
         }
+        let argv = proc_cmdline(candidate).map_or_else(|| "<cmdline unreadable>".to_string(), |words| words.join(" "));
+        scan.children.push(ChildRec {
+            pid: candidate,
+            ppid: stats.1,
+            pgid: stats.2,
+            state: stats.0,
+            argv,
+        });
     }
-    found
+    scan
 }
 
 /// One line naming a pid for a failure message: its pid, ppid and pgid (from
@@ -1389,8 +1432,37 @@ async fn pa_the_engine_command_runs_in_a_process_group_of_its_own() {
     let script = format!("exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n");
     let mut boot = Boot::start(&dir, &script, &[], fake_port, Vec::new());
     wait_health(&mut boot).await;
-    let Some(leader) = direct_child_of(boot.child.id()) else {
-        panic!("the engine leader is flowtilla's one direct child: {}", boot.tails());
+    let scan = children_of(boot.child.id());
+    let leader = if let [only] = scan.children.as_slice() {
+        only.pid
+    } else {
+        let listing = match &scan.read_dir_error {
+            Some(err) => format!("could not read /proc: {err}"),
+            None if scan.children.is_empty() => "no direct child at all".to_string(),
+            None => scan
+                .children
+                .iter()
+                .map(|rec| {
+                    format!(
+                        "pid {} ppid {} pgid {} state {} argv: {}",
+                        rec.pid, rec.ppid, rec.pgid, rec.state, rec.argv
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+        let vanished = if scan.vanished > 0 {
+            format!("; vanished during the scan: {}", scan.vanished)
+        } else {
+            String::new()
+        };
+        panic!(
+            "the engine leader is flowtilla's one direct child: {} direct child(ren){vanished} - {}: flowtilla itself: {} - tails: {}",
+            scan.children.len(),
+            listing,
+            describe(boot.child.id()),
+            boot.tails()
+        )
     };
     let Some((_, _, leader_pgid)) = stat_fields(leader) else {
         panic!("the engine leader has a stat line");
