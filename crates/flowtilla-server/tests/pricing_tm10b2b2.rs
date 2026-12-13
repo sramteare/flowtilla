@@ -28,9 +28,18 @@
 //! `tests/live_routes_tm10b2b.rs` rebuilds around a key) and the
 //! `G1-same-reset` step - the session's one totals reset, which zeroes the
 //! counters the later pricing cases' `totals_file_after` records (requests 0,
-//! the prices kept). The other reset cases (`G1-*-reset` but that one, `R1-*`)
-//! and the `S1-*` `Router.shown` cases are out of this round's scope and are
+//! the prices kept). The reset step rides this replay because the pricing
+//! state depends on it; the reset's own gates and core path are TM10b-2b-2 B2's
+//! (`the_totals_reset_goldens_replay` below replays every `/api/totals-reset`
+//! case). The `S1-*` `Router.shown` cases are out of this file's scope and are
 //! skipped, counted, and named in the report.
+//!
+//! Because the gated reset handler sends the registry's ticket to the router
+//! core and awaits the core's effect at the accounting seam, the rig spawns the
+//! router with the session's registry AS its accounting hook and attaches the
+//! router to it - the `tests/totals_reset_tm10b2a.rs` rig's wiring. Without
+//! the seam the ticket is never taken and the keeper answers the 503 of a
+//! reset that was never asked for.
 //!
 //! One case is a recorded difference, not a finding: `P1-refuse-nan` sends the
 //! raw body `{"cost_input_per_million": NaN}`, which Python's `json.loads`
@@ -55,13 +64,15 @@
 //! the plant that drops the gate is judged by `the_starting_gate_answers_the_
 //! startup_503` - a rig whose model never registers, the state the gate exists
 //! for (rule R5.1: `shown()` runs first, the start-up 503 with `Retry-After`
-//! while nothing is registered).
+//! while nothing is registered). B2's gated reset handler gets the same test
+//! for its own route: `the_totals_reset_starting_gate_answers_the_startup_503`.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::{header, HeaderMap, StatusCode};
@@ -91,7 +102,18 @@ const TEST_PID: u32 = 10_000;
 /// The fewest `/api/pricing` cases the golden must carry for this replay to
 /// mean anything: the 21 P1, the 3 P1B and the 6 G1-*-pricing cases.
 const MIN_PRICING_CASES: usize = 30;
-/// The bound of one request's answer.
+/// The fewest `/api/totals-reset` cases the golden must carry for the B2
+/// replay to mean anything: the 6 G1-*-reset gate cases of session A and the
+/// 4 R1-* cases of sessions C and B (the count the goldens carry today).
+const MIN_RESET_CASES: usize = 10;
+/// The bound of one request's answer. The registry's real bound on a reset
+/// answer is `outer_cap()` = `TOTALS_RESET_DEADLINE` (120 s) + `RESET_BOUND`
+/// (35 s) = 155 s - but the harness's `slow-timeout` (`.config/nextest.toml`:
+/// terminated after 4 x 30 s = 120 s) ends a test BEFORE that bound, so this
+/// bound is the one that must fire first: a plant that skips the send to the
+/// core fails as this read's timeout (the brief's "503-after-bound case or a
+/// timeout" - the timeout), never a harness termination. A healthy answer is
+/// milliseconds; this only bounds a hang.
 const READ_WAIT: Duration = Duration::from_secs(20);
 /// The bound of a router answer (`ServerConfig::control_wait`): a generous
 /// figure, so a bound running out is a failure, never a slow pass.
@@ -112,6 +134,20 @@ fn stamp() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
+}
+
+/// Write one golden `totals-seed` step's file: the contents as pretty JSON,
+/// as the reference's start-up seed wrote them.
+fn seed_file(dir: &Path, step: &Value) {
+    let name = step["file"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the seed step carries its file"));
+    let contents = step["contents"]
+        .as_object()
+        .unwrap_or_else(|| panic!("the seed step carries its contents"));
+    let text = serde_json::to_string_pretty(&Value::Object(contents.clone()))
+        .unwrap_or_else(|err| panic!("the seed writes: {err}"));
+    fs::write(dir.join(name), text).unwrap_or_else(|err| panic!("the seed file {name} writes: {err}"));
 }
 
 /// Drop the entries of processes that are GONE, so the per-process scratch
@@ -610,9 +646,38 @@ async fn the_pricing_goldens_replay() {
         "the goldens carry {pricing_cases} /api/pricing cases, the replay owes at least {MIN_PRICING_CASES}"
     );
 
+    let dir = scratch();
+    // The registry reads the totals file once at start-up (the reference's
+    // `load_totals`, `serve/server.py` 781-801): the golden's seed step is
+    // written BEFORE the registry spawns - the replay's seed step rewrites
+    // the same contents.
+    let seed = steps
+        .iter()
+        .find(|step| step["kind"].as_str() == Some("totals-seed"))
+        .unwrap_or_else(|| panic!("the goldens carry a totals-seed step"));
+    seed_file(&dir, seed);
+    // The registry of session A exists before the router: the core's accounting
+    // seam is installed at the spawn, and the seam is the registry the
+    // session's routes take their reset tickets from (the
+    // `tests/totals_reset_tm10b2a.rs` rig's wiring: `Hooks { accounting }`,
+    // then `attach_router`).
+    let given = dir
+        .join("pricing-totals.json")
+        .to_str()
+        .unwrap_or_else(|| panic!("the scratch dir is text"))
+        .to_owned();
+    let registry_a = session_registry(Some(&given));
     let mut setup = Setup::new(Config::default());
     let (model, _replica, _generation) = setup.resident(MODEL, 0, TEST_PID);
-    let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+    let handle = setup.spawn(
+        BTreeMap::new(),
+        None,
+        Hooks {
+            accounting: Arc::new(registry_a.clone()),
+            ..Hooks::logging()
+        },
+    );
+    registry_a.attach_router(handle.clone());
     handle
         .hw(snapshot())
         .unwrap_or_else(|err| panic!("the reading reaches the actor: {err}"));
@@ -620,11 +685,11 @@ async fn the_pricing_goldens_replay() {
     let mut replay = Replay {
         handle,
         model,
-        dir: scratch(),
+        dir,
         keys: [String::new(), String::new()],
         current: None,
         served: None,
-        session_a: None,
+        session_a: Some(registry_a),
         session_b: None,
         seen: 0,
         resets: 0,
@@ -634,16 +699,7 @@ async fn the_pricing_goldens_replay() {
     for step in steps {
         match step["kind"].as_str().unwrap_or_default() {
             "totals-seed" => {
-                let name = step["file"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("the seed step carries its file"));
-                let contents = step["contents"]
-                    .as_object()
-                    .unwrap_or_else(|| panic!("the seed step carries its contents"));
-                let text = serde_json::to_string_pretty(&Value::Object(contents.clone()))
-                    .unwrap_or_else(|err| panic!("the seed writes: {err}"));
-                fs::write(replay.dir.join(name), text)
-                    .unwrap_or_else(|err| panic!("the seed file {name} writes: {err}"));
+                seed_file(&replay.dir, step);
             }
             "api-key" => {
                 // The key is a start-up setting of ONE server: the golden sets
@@ -731,6 +787,433 @@ async fn the_starting_gate_answers_the_startup_503() {
         port,
         "POST",
         "/api/pricing",
+        &[("Content-Type", "application/json")],
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        503,
+        "the start-up 503 stands: {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let body: Value = serde_json::from_slice(&answer.body).unwrap_or_else(|err| panic!("the answer is JSON: {err}"));
+    assert_eq!(
+        body,
+        json!({"error": {
+            "type": "server_error",
+            "message": "the server is starting: 0 of 1 models checked; try again shortly"
+        }}),
+        "the start-up body with its text (rule 12c, `Router.starting_text`)"
+    );
+    assert_eq!(
+        answer.headers.get("retry-after").and_then(|value| value.to_str().ok()),
+        Some("5"),
+        "the start-up 503 carries the `Retry-After` (rule R4.10, `RETRY_AFTER_S`)"
+    );
+}
+
+/// A scratch dir of THIS test under `logs/tmp/` (the task rule: no `/tmp`),
+/// carrying THIS process's id AND this test's own name: nextest runs one
+/// binary's tests at once, and the two replays of this file would otherwise
+/// `remove_dir_all` each other's totals files out from under their owners.
+fn scratch_reset() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/tm10b2b2b2-reset");
+    prune_dead(&root);
+    let dir = root.join(format!("in-process-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("the scratch dir creates: {err}"));
+    dir
+}
+
+/// One session's rig of the B2 reset replay: the golden's session is ONE
+/// server (`tools/pricing_fixtures.py` builds one `Server` per session), so
+/// each session carries its own router handle - whose core processes the
+/// session's reset tickets through the session's registry, the
+/// `tests/totals_reset_tm10b2a.rs` rig's wiring (`Hooks { accounting }` at the
+/// spawn, `attach_router` after) - its own registry over the session's totals
+/// file, and the app over both on a fresh loopback port.
+struct ResetRig {
+    handle: RouterHandle,
+    model: ModelId,
+    registry: TotalsRegistry,
+    dir: PathBuf,
+    /// The key the session's server carries: the golden's `api-key` step sets
+    /// it and the app is rebuilt around it, as [`Replay::app_for`] treats it.
+    key: String,
+    /// The app on its port, and the key it was built for.
+    served: Option<(u16, String)>,
+}
+
+impl ResetRig {
+    /// The rig over one session's totals file. The file is seeded by the
+    /// golden's `totals-seed` step BEFORE this runs - the registry reads the
+    /// file once at start-up, as the reference's `load_totals` did
+    /// (`serve/server.py` 781-801) - and `None` is the session without one.
+    fn new(dir: PathBuf, given: Option<&str>) -> Self {
+        fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("the session dir creates: {err}"));
+        let registry = session_registry(given);
+        let mut setup = Setup::new(Config::default());
+        let (model, _replica, _generation) = setup.resident(MODEL, 0, TEST_PID);
+        let handle = setup.spawn(
+            BTreeMap::new(),
+            None,
+            Hooks {
+                accounting: Arc::new(registry.clone()),
+                ..Hooks::logging()
+            },
+        );
+        registry.attach_router(handle.clone());
+        handle
+            .hw(snapshot())
+            .unwrap_or_else(|err| panic!("the reading reaches the actor: {err}"));
+        Self {
+            handle,
+            model,
+            registry,
+            dir,
+            key: String::new(),
+            served: None,
+        }
+    }
+
+    /// The app on its port, rebuilt when the session's key changed since the
+    /// last request (the key is a start-up setting; the registry outlives the
+    /// app, so the books carry across the rebuild).
+    async fn app_for(&mut self) -> u16 {
+        let rebuild = match &self.served {
+            Some((_, served_key)) => *served_key != self.key,
+            None => true,
+        };
+        if rebuild {
+            let port = serve_session(&self.handle, self.model, &self.key, self.registry.clone()).await;
+            self.served = Some((port, self.key.clone()));
+        }
+        self.served.as_ref().map_or(0, |(port, _)| *port)
+    }
+
+    /// One golden step's request over the real socket. `Err` carries the
+    /// finding, so one run names every case that differs instead of stopping
+    /// at the first.
+    async fn send_step(&mut self, step: &Value) -> Result<(u16, HeaderMap, Vec<u8>), String> {
+        let case = step["case"].as_str().unwrap_or("?").to_owned();
+        let method = step["method"].as_str().unwrap_or_default().to_owned();
+        let path = step["path"].as_str().unwrap_or_default().to_owned();
+        let port = self.app_for().await;
+        let headers = headers_of(step, port);
+        let pairs: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let body = body_of(step);
+        let answer = send(port, &method, &path, &pairs, &body).await;
+        let want = u16::try_from(step["status"].as_u64().unwrap_or_default())
+            .unwrap_or_else(|_| panic!("the golden's status fits a u16"));
+        if answer.status != want {
+            return Err(format!(
+                "{case} {method} {path}: the status is {} where the golden owes {want}",
+                answer.status
+            ));
+        }
+        Ok((answer.status, answer.headers, answer.body))
+    }
+
+    /// One session-A pricing step, as STATE for the reset cases: the request
+    /// over the real socket and the status against the golden - the later
+    /// reset cases' `totals_file_after` records the prices and counters these
+    /// steps leave. The body and the file are `the_pricing_goldens_replay`'s;
+    /// a status mismatch is a finding here, so the replay never builds state
+    /// on a wrong answer.
+    async fn state_request(&mut self, step: &Value) -> Result<(), String> {
+        self.send_step(step).await.map(|_| ())
+    }
+
+    /// One golden `/api/totals-reset` step, answered as the golden owes: the
+    /// status and the body, the totals file's content where the golden records
+    /// one, and the `.prev.json` move where the golden records it - its parsed
+    /// content where the step carries `previous_file` (`null`: none stands),
+    /// and the moved file standing on disk where the answer names it.
+    async fn request(&mut self, step: &Value) -> Result<(), String> {
+        let case = step["case"].as_str().unwrap_or("?").to_owned();
+        let (_, _, body) = self.send_step(step).await?;
+        let text = String::from_utf8_lossy(&body).into_owned();
+        let got: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|err| panic!("{}: {text}: {err}", step["path"].as_str().unwrap_or_default()));
+        let run_dir = self.dir.to_str().unwrap_or_default();
+        try_same(&step["body"], &got, &case, run_dir).map_err(|err| format!("{case} {err}"))?;
+        // The totals file's content after the call, where the golden records
+        // one (the session without a file records `null`).
+        if let Some(after) = step.get("totals_file_after").filter(|value| !value.is_null()) {
+            let name = step["totals_file"]
+                .as_str()
+                .unwrap_or_else(|| panic!("the step records the file it checked"));
+            let raw = fs::read(self.dir.join(name)).unwrap_or_else(|err| panic!("the totals file {name} reads: {err}"));
+            let file: Value =
+                serde_json::from_slice(&raw).unwrap_or_else(|err| panic!("the totals file {name} is JSON: {err}"));
+            try_same(after, &file, &format!("{case} the totals file"), run_dir)
+                .map_err(|err| format!("{case} {err}"))?;
+        }
+        // The `.prev.json` the golden records: `previous_file` is its parsed
+        // content after the call, or `null` when none stands - and `null` is
+        // owed only with none on disk, which is checked for the session
+        // WITHOUT a totals file (the 400 of R1-no-path moved nothing).
+        let prev_name = step["totals_file"].as_str().map(|file| {
+            let base = file.strip_suffix(".json").unwrap_or(file);
+            format!("{base}.prev.json")
+        });
+        if let Some(want) = step.get("previous_file") {
+            match (&prev_name, want) {
+                (Some(prev), parsed) if !parsed.is_null() => {
+                    let raw = fs::read(self.dir.join(prev))
+                        .unwrap_or_else(|err| panic!("the previous file {prev} reads: {err}"));
+                    let file: Value = serde_json::from_slice(&raw)
+                        .unwrap_or_else(|err| panic!("the previous file {prev} is JSON: {err}"));
+                    try_same(parsed, &file, &format!("{case} the previous file"), run_dir)
+                        .map_err(|err| format!("{case} {err}"))?;
+                }
+                (Some(prev), _) => {
+                    if self.dir.join(prev).exists() {
+                        return Err(format!("{case}: the golden owes no previous file, {prev} stands"));
+                    }
+                }
+                (None, _) => {
+                    if !want.is_null() {
+                        return Err(format!(
+                            "{case}: the golden owes a previous file for a session without one"
+                        ));
+                    }
+                    for entry in fs::read_dir(&self.dir).unwrap_or_else(|err| panic!("the scratch dir reads: {err}")) {
+                        let entry = entry.unwrap_or_else(|err| panic!("the scratch dir entry reads: {err}"));
+                        if entry.file_name().to_string_lossy().ends_with(".prev.json") {
+                            return Err(format!(
+                                "{case}: the golden owes no previous file, {} stands",
+                                entry.path().display()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        // A 200 that names a `previous` path recorded the move: the moved
+        // file stands on disk under the run dir. The golden's `<run>` IS this
+        // rig's dir (`try_same` checked the answer names the same path).
+        if let Some(previous) = step["body"]["previous"].as_str() {
+            let relative = previous.strip_prefix(&format!("{RUN}/")).unwrap_or(previous);
+            if !self.dir.join(relative).is_file() {
+                return Err(format!(
+                    "{case}: the answer names {previous} and the moved file does not stand"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The B2 replay's state: the golden's three sessions' rigs, built as the
+/// steps reach them (A and C at their `totals-seed` steps, B at its first
+/// request), and the counts of the walk.
+struct ResetReplay {
+    dir: PathBuf,
+    rig_a: Option<ResetRig>,
+    rig_c: Option<ResetRig>,
+    rig_b: Option<ResetRig>,
+    seen: usize,
+    state_seen: usize,
+    findings: Vec<String>,
+    state_findings: Vec<String>,
+}
+
+impl ResetReplay {
+    /// The golden's `totals-seed` step: the file is seeded BEFORE the session's
+    /// registry spawns - the registry reads the file once at start-up, as the
+    /// reference's `load_totals` did (`serve/server.py` 781-801).
+    fn seed(&mut self, step: &Value) {
+        let name = step["file"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the seed step carries its file"));
+        let sub = self.dir.join(name.strip_suffix(".json").unwrap_or(name));
+        fs::create_dir_all(&sub).unwrap_or_else(|err| panic!("the session dir creates: {err}"));
+        seed_file(&sub, step);
+        let given = sub
+            .join(name)
+            .to_str()
+            .unwrap_or_else(|| panic!("the scratch dir is text"))
+            .to_owned();
+        let rig = ResetRig::new(sub, Some(&given));
+        if name == "pricing-totals.json" {
+            self.rig_a = Some(rig);
+        } else {
+            self.rig_c = Some(rig);
+        }
+    }
+
+    /// One golden request step: session A's pricing steps ride as STATE (their
+    /// answers belong to `the_pricing_goldens_replay`), the
+    /// `/api/totals-reset` steps are the cases, the rest are out of this
+    /// file's B2 subject.
+    async fn request(&mut self, step: &Value) {
+        let path = step["path"].as_str().unwrap_or_default();
+        let session = match step["totals_file"].as_str() {
+            Some("pricing-totals.json") => "A",
+            Some("reset-totals.json") => "C",
+            _ => "B",
+        };
+        if path == "/api/pricing" && session == "A" {
+            let rig = self.rig_a.as_mut().unwrap_or_else(|| panic!("session A's rig stands"));
+            match rig.state_request(step).await {
+                Ok(()) => self.state_seen += 1,
+                Err(finding) => self.state_findings.push(finding),
+            }
+            return;
+        }
+        if path != "/api/totals-reset" {
+            // The pricing cases of session B: this file's B2 subject is the
+            // reset; `the_pricing_goldens_replay` owns them.
+            return;
+        }
+        let rig = match session {
+            "A" => self
+                .rig_a
+                .as_mut()
+                .unwrap_or_else(|| panic!("session A's rig was seeded before its steps")),
+            "C" => self
+                .rig_c
+                .as_mut()
+                .unwrap_or_else(|| panic!("session C's rig was seeded before its steps")),
+            _ => {
+                let dir = self.dir.join("b");
+                self.rig_b.get_or_insert_with(|| ResetRig::new(dir, None))
+            }
+        };
+        if step["case"].as_str() == Some("R1-missing") {
+            // The fixture drops the session's totals file before R1-missing
+            // (`tools/pricing_fixtures.py` 406-407, `Server::drop_totals_file`):
+            // the case's input IS the missing file, and the golden records it -
+            // the answer's `previous` is `null`.
+            let name = step["totals_file"]
+                .as_str()
+                .unwrap_or_else(|| panic!("R1-missing names the file it drops"));
+            fs::remove_file(rig.dir.join(name))
+                .unwrap_or_else(|err| panic!("the totals file is dropped for R1-missing: {err}"));
+        }
+        match rig.request(step).await {
+            Ok(()) => self.seen += 1,
+            Err(finding) => self.findings.push(finding),
+        }
+    }
+}
+
+/// The B2 replay: every `/api/totals-reset` case of the goldens, in order,
+/// over the rig the golden's three servers were - one router handle whose
+/// core processes the session's reset tickets through the session's registry,
+/// one app per session on a real socket. The golden is ONE document over
+/// THREE servers (`tools/pricing_fixtures.py`): session A over the seeded
+/// `pricing-totals.json` (its pricing steps ride the replay as state, their
+/// answers belonging to `the_pricing_goldens_replay`), session C over the
+/// seeded `reset-totals.json` - the fixture DROPS that file before R1-missing,
+/// which the replay reproduces (`tools/pricing_fixtures.py` 406-407) - and
+/// session B without a totals file. Every case is covered by the real core:
+/// the 200s ride a ticket the core answers through the accounting seam, the
+/// 400 of R1-no-path is the registry's own at-once answer (no send), and the
+/// gate cases never reach the reset at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_totals_reset_goldens_replay() {
+    let doc = goldens();
+    let steps = doc["steps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the goldens carry steps"));
+    let reset_cases = steps
+        .iter()
+        .filter(|step| step["kind"].as_str() == Some("request") && step["path"].as_str() == Some("/api/totals-reset"))
+        .count();
+    assert!(
+        reset_cases >= MIN_RESET_CASES,
+        "the goldens carry {reset_cases} /api/totals-reset cases, the replay owes at least {MIN_RESET_CASES}"
+    );
+    let state_steps = steps
+        .iter()
+        .filter(|step| {
+            step["kind"].as_str() == Some("request")
+                && step["path"].as_str() == Some("/api/pricing")
+                && step["totals_file"].as_str() == Some("pricing-totals.json")
+        })
+        .count();
+
+    let mut replay = ResetReplay {
+        dir: scratch_reset(),
+        rig_a: None,
+        rig_c: None,
+        rig_b: None,
+        seen: 0,
+        state_seen: 0,
+        findings: Vec::new(),
+        state_findings: Vec::new(),
+    };
+    for step in steps {
+        match step["kind"].as_str().unwrap_or_default() {
+            "totals-seed" => replay.seed(step),
+            "api-key" => {
+                // The key is a start-up setting of ONE server: the golden sets
+                // it on session A (step 33), and the app is rebuilt around it.
+                replay
+                    .rig_a
+                    .as_mut()
+                    .unwrap_or_else(|| panic!("the golden sets the key after a request step"))
+                    .key = step["key"].as_str().unwrap_or_default().to_owned();
+            }
+            "request" => replay.request(step).await,
+            // `Router.shown` over the stub router: TM10b-2a's subject.
+            "router-shown" => {}
+            other => panic!("the goldens carry a step of kind {other:?}"),
+        }
+    }
+    assert_eq!(
+        replay.seen + replay.findings.len(),
+        reset_cases,
+        "every golden /api/totals-reset case was replayed"
+    );
+    assert_eq!(
+        replay.state_seen + replay.state_findings.len(),
+        state_steps,
+        "every session-A pricing step rode the replay as state"
+    );
+    assert!(
+        replay.findings.is_empty() && replay.state_findings.is_empty(),
+        "the Rust does not answer the goldens ({} reset and {} state findings):\n{}\n{}",
+        replay.findings.len(),
+        replay.state_findings.len(),
+        replay.findings.join("\n"),
+        replay.state_findings.join("\n")
+    );
+}
+
+/// B2's start-up gate: the same never-registered rig as
+/// `the_starting_gate_answers_the_startup_503`, over `/api/totals-reset` -
+/// the plant that drops the gate from the gated reset handler turns THIS test
+/// red: the request would reach the telemetry view, find no shown model and
+/// answer the `owner_gone` 503 instead of the start-up 503 with `Retry-After`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_totals_reset_starting_gate_answers_the_startup_503() {
+    let mut setup = Setup::new(Config::default());
+    let slots_registry = setup.startup([SlotEntry::new(MODEL, "basalt.basalt", 4096)]);
+    let model = slots_registry.slots().first().map_or(ModelId(0), |slot| slot.model);
+    let handle = setup.spawn_with_registry(slots_registry, BTreeMap::new(), None, Hooks::logging());
+    handle
+        .hw(snapshot())
+        .unwrap_or_else(|err| panic!("the reading reaches the actor: {err}"));
+    let cfg = ServerConfig {
+        models: vec![(model, MODEL.to_string())],
+        control_wait: CONTROL_WAIT,
+        ..ServerConfig::default()
+    };
+    let state = PricingRoutes::new(handle.clone(), cfg.clone(), TotalsRegistry::default());
+    let router = app(handle, cfg).merge(pricing_router(state).method_not_allowed_fallback(method_not_found));
+    let port = serve(router).await;
+
+    let answer = send(
+        port,
+        "POST",
+        "/api/totals-reset",
         &[("Content-Type", "application/json")],
         b"{}",
     )

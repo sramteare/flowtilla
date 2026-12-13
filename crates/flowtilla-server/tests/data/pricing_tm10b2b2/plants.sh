@@ -163,6 +163,29 @@ plant P2-key-gate-removed "$GATES" \
 plant P3-own-page-removed "$GATES" \
     '/^pub(crate) fn post_gates/,/^}$/ { /^    if let Some(deny) = own_page(shared, what, headers) {$/,/^    }$/d }'
 
+# TM10b-2b-2 B2 plants: the three the B2 brief names, each mutating the gated
+# `totals_reset` handler in src/routes/pricing.rs (P1-P3 above plant the
+# pricing handler and the shared gates). P4 drops the start-up gate from
+# totals_reset - judged by the reset route's own start-up test (the goldens'
+# servers are all up, so no golden case makes the gate fire). P5 drops the
+# post_gates call from totals_reset - G1-401-reset, G1-403-reset and
+# G1-415-reset go red in the golden replay (the key, own-page and
+# content-type gates all live in post_gates). P6 skips the send to the core -
+# the ticket never completes: every awaiting case (G1-same-reset in BOTH
+# replays, R1-first, R1-again, R1-missing) waits the keeper's real bound,
+# outer_cap() = TOTALS_RESET_DEADLINE (120 s) + RESET_BOUND (35 s) = 155 s,
+# and answers the 503 "the totals reset was not answered" - the code has NO
+# shorter test bound (all consts), so this plant run takes ~5 x 155 s and the
+# report names that.
+plant P4-reset-starting-gate-removed "$PRICING" \
+    '/^async fn totals_reset(/,/^}$/ { /^    if let Some(answer) = starting_gate(&routes\.shared) {$/,/^    }$/d }'
+
+plant P5-reset-post-gates-removed "$PRICING" \
+    '/^async fn totals_reset(/,/^}$/ { /^    if let Err(deny) = post_gates(&routes\.shared, "\/api\/totals-reset", RESET_WHAT, &parts\.headers) {$/,/^    }$/d }'
+
+plant P6-reset-send-to-core-removed "$PRICING" \
+    '/^async fn totals_reset(/,/^}$/ { /^            if let Err(err) = routes\.shared\.handle\.totals_reset(\*model_id, ticket) {$/,/^            }$/d }'
+
 if [ "$(md5sum "$PRICING" | sort)" = "$BASELINE_PRICING" ]; then
     echo "restored: routes/pricing.rs matches its pre-plant md5"
 else

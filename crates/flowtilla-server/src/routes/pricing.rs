@@ -14,10 +14,14 @@
 //! `_save_totals` write with the RAW cache rates (724-725 over `serve/service.py`
 //! 326-345), the reply's `{"since", "requests", **totals}` (726), and the reset
 //! that moves the file, zeroes the counters and answers the `.prev.json` path
-//! (731-743). The shown model's totals owner comes from the
-//! [`TotalsRegistry`](crate::telemetry::live_input::TotalsRegistry), which keys
-//! one [`TotalsHandle`] per model - the single owner of that model's books and
-//! file, never a second one.
+//! (731-743). The reset runs THROUGH THE CORE: the route takes the shown
+//! model's ticket from the [`TotalsRegistry`] (`expect_reset`), rides
+//! `RouterHandle::totals_reset`, and the registry's forwarder - reached from the
+//! core's `Effect::TotalsReset` through the accounting hook, in the order of the
+//! accounted requests - is the model's books' one writer; the route answers the
+//! ticket's receiver. The pricing route acts on the shown model's owner
+//! directly. The registry keys one [`TotalsHandle`] per model - the single owner
+//! of that model's books and file, never a second one.
 //!
 //! The direct one - [`router`] - is TM4's: the ungated routes over one fixed
 //! [`TotalsHandle`], kept because `tests/totals_tm4_route.rs` mounts it and is
@@ -43,6 +47,7 @@ use axum::routing::post;
 use axum::Router;
 use flowtilla_router::api::{Reply, RouterHandle, Views};
 use serde_json::Value;
+use tokio::sync::oneshot::error::TryRecvError;
 
 use super::body::{await_reply, confused_reply, err_body, json_control_body, json_response, router_error_response};
 use super::gates::post_gates;
@@ -53,6 +58,10 @@ use crate::telemetry::totals::{py_json_compact, TotalsHandle};
 /// The `OWN_PAGE_ROUTES` sentence of `serve/handler.py` 72-82 for this route:
 /// the 403's "{what} only from the server's own page".
 const PRICING_WHAT: &str = "pricing can be changed";
+
+/// The `OWN_PAGE_ROUTES` sentence of `serve/handler.py` 82 for the reset
+/// route: the 403's "{what} only from the server's own page".
+const RESET_WHAT: &str = "totals can be reset";
 
 /// The state TM4's mount carries: the handle of the one owner task that holds
 /// the live totals - one message per operation, no lock, no per-price atomics.
@@ -212,32 +221,103 @@ async fn pricing(State(routes): State<PricingRoutes>, req: Request) -> Response 
     }
 }
 
-/// `serve/handler.py` 731-744 on the SHOWN model: the body, then the owner's
-/// `reset` - the move to `.prev.json`, the zeroed state, the save and the
-/// answer. The gates of this route (the key, the own-page check) are the next
-/// round's: today's mount runs the body and the op alone, as TM4's direct mount
-/// does, and the shown model's owner is taken exactly as [`pricing`] takes it.
+/// `serve/handler.py` 731-744 on the SHOWN model, in the `do_POST` order: the
+/// start-up 503, the gates, the control body, the shown model - and then the
+/// reset the CORE runs: the registry's ticket (`TotalsRegistry::expect_reset`)
+/// rides `RouterHandle::totals_reset`, the core's `Effect::TotalsReset` reaches
+/// the registry's accounting hook in the order of the accounted requests, and
+/// the answer - Python's `{"status": "reset", "previous": ...}` (743), or the
+/// `(400, no totals file configured)` of a model without a path (733-735), or
+/// the `(503, the totals reset was not answered)` of one that never came -
+/// arrives on the ticket's receiver. The gates are [`pricing`]'s, in the same
+/// order; the shown model's owner is never touched directly here - the
+/// registry's forwarder is the model's books' one writer.
 async fn totals_reset(State(routes): State<PricingRoutes>, req: Request) -> Response {
+    // 1. The start-up gate: while the registry is wired and has shown no model
+    // yet, the request is the start-up 503 with `Retry-After` (rule R5.1,
+    // `serve/handler.py` 142-148's `starting_guard`).
+    if let Some(answer) = starting_gate(&routes.shared) {
+        return answer;
+    }
+    // 2. The gates of a control POST, in the Python's order (handler 621-628):
+    // the key, then this route's own-page check (`/api/totals-reset` is not
+    // under `/v1/`, so the page check does not run).
+    let (parts, body) = req.into_parts();
+    if let Err(deny) = post_gates(&routes.shared, "/api/totals-reset", RESET_WHAT, &parts.headers) {
+        return deny;
+    }
+    let req = Request::from_parts(parts, body);
+    // 3. The control body: the cap's 413 before a byte is read, then the JSON
+    // object or the 400.
     if let Err(answer) = json_control_body(req).await {
         return answer;
     }
+    // 4. The shown model, from the router's telemetry view.
     let name = match shown_model(&routes.shared, "totals reset").await {
         Ok(name) => name,
         Err(answer) => return answer,
     };
     let Some(name) = name else {
+        // No shown model after the start-up gate: the books have no front to
+        // act on - the 503 of a route with no model.
         return owner_gone();
     };
-    let Some(state) = owner_for(&routes, &name) else {
+    // 5. The registry's ticket and the answer's receiver. `None` is a model
+    // the registry does not hold - the 503 of a route with no model.
+    let Some((ticket, mut answer)) = routes.registry.expect_reset(&name) else {
         return owner_gone();
     };
-    match state.reset().await {
-        Ok(Ok(reply)) => json_response(StatusCode::OK, &py_json_compact(&reply)),
-        Ok(Err((status, body))) => json_response(
+    // 6. The shown model's `ModelId`: the configured models carry the ids the
+    // `Core` gave them (`ServerConfig::models`). The shown name is always a
+    // configured model - the registry refuses a model whose totals path is
+    // bad, and a refused model is a failed slot the start-up never shows
+    // (`serve/server.py` 788-789) - so this arm is the route never dying on a
+    // name it cannot send, not a case the start-up leaves open.
+    let Some((model_id, _)) = routes.shared.cfg.models.iter().find(|(_, model)| model == &name) else {
+        return owner_gone();
+    };
+    // 7. The send - unless the registry already answered the ticket: a model
+    // with NO totals path is answered `(400, no totals file configured)` at
+    // once inside `expect_reset`, and its doc says the route sends NOTHING to
+    // the core then (there is no book to reset, so no effect can come and none
+    // is asked for). `try_recv` is the receiver's own readiness - the
+    // receiver the registry hands over, read the way the registry's own tests
+    // read it - and it is owed exactly when the send is: for a held model with
+    // a path the answer can only be resolved after this route's send reaches
+    // the core, never before.
+    match answer.try_recv() {
+        Ok(inner) => reset_answer(inner),
+        Err(TryRecvError::Empty) => {
+            if let Err(err) = routes.shared.handle.totals_reset(*model_id, ticket) {
+                // The actor ended without taking the reset: the 503 of a
+                // closed actor, as every route answers it.
+                return router_error_response(err);
+            }
+            match answer.await {
+                Ok(inner) => reset_answer(inner),
+                // The sender dropped without an answer: the 503 of a route
+                // whose model is gone.
+                Err(_) => owner_gone(),
+            }
+        }
+        // The sender dropped without an answer (the ticket keeper is gone):
+        // the 503 of a route whose model is gone.
+        Err(TryRecvError::Closed) => owner_gone(),
+    }
+}
+
+/// The reset's answer as the route sends it: the owner's `Ok` - Python's
+/// `{"status": "reset", "previous": ...}` (`serve/handler.py` 743) - as the
+/// 200, the registry's `Err` (`(400, no totals file configured)` of 733-735,
+/// `(503, the totals reset was not answered)` of a reset never answered) as
+/// its own status and body.
+fn reset_answer(inner: Result<Value, (u16, Value)>) -> Response {
+    match inner {
+        Ok(reply) => json_response(StatusCode::OK, &py_json_compact(&reply)),
+        Err((status, body)) => json_response(
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             &py_json_compact(&body),
         ),
-        Err(_) => owner_gone(),
     }
 }
 
