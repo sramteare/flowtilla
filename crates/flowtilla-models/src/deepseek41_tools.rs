@@ -358,6 +358,7 @@ fn require<'a>(value: &'a Value, key: &str) -> Result<&'a Value, EncodeError> {
 /// message.
 fn require_in<'a>(map: &'a Map<String, Value>, key: &str) -> Result<&'a Value, EncodeError> {
     map.get(key).ok_or_else(|| EncodeError(format!("'{key}'")))
+}
 
 // ---- R1b ----
 
