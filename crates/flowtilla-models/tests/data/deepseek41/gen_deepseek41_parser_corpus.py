@@ -35,6 +35,21 @@ of DeepSeek41, and the results of effort_level, template_kwargs, forced_opening 
 listed inputs — all produced by calling the real module and class (serve.models.deepseek41.DeepSeek41()),
 never typed by hand. sort_keys, ensure_ascii=False, one trailing newline.
 
+ORDER. serve/models/deepseek41.py:267-269 returns dict(sorted(tags.items(), key=lambda t: -len(t[0]))):
+the longest tag first, ties in the dict's insertion order, and the tokenizer matches literal tags in that
+order, so the order is part of the answer. sort_keys would write a dict alphabetical, so every
+literal_tags output is recorded as list(result.items()) — an ORDERED LIST of [tag, mark] pairs. The pairs
+list IS the dict's order, item for item: nothing filtered, mapped or reordered. check_dialect_order()
+asserts that on every generation and on --check (a list of [tag, mark] pairs, lengths non-increasing, and
+at least one record whose two equal-length controls come out in the controls' order, not alphabetical).
+The other recorded dicts are plain mappings whose order carries no meaning and stay dicts:
+constants.EFFORTS is read by key (an effort name maps to its value or None) and class_attributes.caps is
+tested by key (a capability flag), so neither is order-bearing and neither is checked.
+
+The literal_tags inputs include a TIE set — two controls of equal length (INVOKE_START and CALLS_START,
+14 characters) plus one longer (EOS, 19) — because Python's sort is stable and the tied pair's recorded
+order is the reverse of alphabetical: that is the only input that tells a stable order from a lost one.
+
 Usage:
     BASALT/.venv/bin/python -I \
         crates/flowtilla-models/tests/data/deepseek41/gen_deepseek41_parser_corpus.py \
@@ -94,8 +109,12 @@ TEMPLATE_INPUTS = [{}, {"preserve_reasoning": True}, {"preserve_reasoning": Fals
                    {"preserve_reasoning": True, "enable_thinking": False}]
 OPENING_NAMES = [None, "", "get_weather", 'we"ather']
 # control token sets as serve/util/text.py's control_literals hands them to frontend.literal_tags:
-# one set whose tags are already LITERAL_TAGS, one whose tags are not (new control marks).
-LITERAL_CONTROLS = [[], ["<think>", "</think>"], ["<｜DSML｜ calls>", "<｜begin▁of▁sentence｜>"]]
+# one set whose tags are already LITERAL_TAGS, one whose tags are not (new control marks), and a TIE set:
+# two controls of EQUAL length (INVOKE_START and CALLS_START, 14 characters each) plus one longer
+# (EOS, 19). Python's sort is stable, so the tied pair comes out in the controls' order — invoke before
+# calls — which is the reverse of alphabetical, the one thing that tells a stable order from a lost one.
+LITERAL_CONTROLS = [[], ["<think>", "</think>"], ["<｜DSML｜ calls>", "<｜begin▁of▁sentence｜>"],
+                    ["<｜DSML｜ invoke", "<｜DSML｜ calls>", "<｜end▁of▁sentence｜>"]]
 
 CONSTANT_NAMES = ["EOS", "THINK_END", "CALLS_START", "CALLS_END", "INVOKE_START", "INVOKE_END", "PARAM_START",
                   "PARAM_END", "CALLS_GAP", "DSML_MARK", "EFFORTS", "INVOKE_PREFIX", "PARAM_PREFIX"]
@@ -462,16 +481,30 @@ def compact_session(s):
 
 # ---------------------------------------------------------------- dialect.json
 
-def io_records(fn_name, fn, inputs):
+def io_records(fn_name, fn, inputs, transform=None):
     recs = []
     for k, v in enumerate(inputs, 1):
         rec = {"name": "dialect.%s#%d" % (fn_name, k), "fn": fn_name, "input": v}
         try:
-            rec["output"] = fn(v)
+            out = fn(v)
+            rec["output"] = transform(out) if transform is not None else out
         except Exception as e:
             rec["error"] = err_str(e)
         recs.append(rec)
     return recs
+
+
+def literal_tags_pairs(result):
+    """The transform for the literal_tags outputs: list(result.items()), the dict's ORDER item for item,
+    as [tag, mark] pairs.
+
+    serve/models/deepseek41.py:267-269 returns dict(sorted(tags.items(), key=lambda t: -len(t[0]))), so
+    the key order is longest-tag-first with ties in the dict's insertion order, and the tokenizer matches
+    literal tags in that order: the order is part of the answer. dialect.json is dumped with sort_keys,
+    which would write a dict alphabetical, so the pairs are recorded as a LIST (lists keep their order).
+    The pairs list IS the dict's order — nothing is filtered, mapped or reordered.
+    """
+    return list(result.items())
 
 
 def dialect_records(d41mod):
@@ -485,12 +518,81 @@ def dialect_records(d41mod):
         "effort_level": io_records("effort_level", d.effort_level, EFFORT_INPUTS),
         "template_kwargs": io_records("template_kwargs", d.template_kwargs, TEMPLATE_INPUTS),
         "forced_opening": io_records("forced_opening", d.forced_opening, OPENING_NAMES),
-        "literal_tags": io_records("literal_tags", d.literal_tags, LITERAL_CONTROLS),
+        "literal_tags": io_records("literal_tags", d.literal_tags, LITERAL_CONTROLS,
+                                   transform=literal_tags_pairs),
     }
 
 
-def dialect_text(d41mod):
-    return json.dumps(dialect_records(d41mod), sort_keys=True, ensure_ascii=False, indent=2) + "\n"
+def check_dialect_order(records):
+    """The assertions dialect.json must satisfy about ORDER, run on every generation and on --check.
+
+    serve/models/deepseek41.py:267-269 returns dict(sorted(tags.items(), key=lambda t: -len(t[0]))):
+    the longest tag first, ties in the dict's insertion order, and the tokenizer matches literal tags in
+    that order — so the order IS part of the answer. dialect.json is dumped with sort_keys=True, which
+    would write a dict output alphabetical and lose it; the literal_tags outputs are therefore recorded as
+    list(result.items()), a list of [tag, mark] pairs, and lists keep their order under sort_keys.
+
+    Three assertions, one plant each (plants.sh):
+      A. every literal_tags output is a non-empty list of [tag, mark] string pairs, no tag twice;
+      B. the tags' lengths are non-increasing (the longest tag comes first);
+      C. at least one record shows a TIE — two controls of equal length — and the tied pair comes out in
+         the CONTROLS' order, not alphabetical: Python's sort is stable, and the tie case is the only
+         thing that tells a stable order from an alphabetical one.
+
+    The other recorded dicts are plain mappings whose order carries no meaning — constants.EFFORTS is
+    read by key and class_attributes.caps is tested by key — so they stay dicts and are not checked.
+    """
+    problems = []
+    recs = records["literal_tags"]
+    if not recs:
+        problems.append("no literal_tags records at all")
+    tie_seen = False
+    for rec in recs:
+        name = rec["name"]
+        out = rec.get("output")
+        if not isinstance(out, list):
+            problems.append("%s: output is a %s, want a list of [tag, mark] pairs (the dict's order)"
+                            % (name, type(out).__name__))
+            continue
+        if not out:
+            problems.append("%s: empty pairs list" % name)
+            continue
+        tags = []
+        bad = False
+        for pair in out:
+            # list(result.items()) yields tuples; json.dumps writes them as JSON arrays, so both are the
+            # same [tag, mark] pair as far as the file and the Rust consumer are concerned.
+            if not (isinstance(pair, (list, tuple)) and len(pair) == 2
+                    and isinstance(pair[0], str) and isinstance(pair[1], str)):
+                problems.append("%s: %r is not a [tag, mark] pair of strings" % (name, pair))
+                bad = True
+                break
+            tags.append(pair[0])
+        if bad:
+            continue
+        lengths = [len(t) for t in tags]
+        if lengths != sorted(lengths, reverse=True):
+            problems.append("%s: tag lengths %r are not non-increasing: the longest tag must come first"
+                            % (name, lengths))
+        if len(set(tags)) != len(tags):
+            problems.append("%s: a tag is recorded twice" % name)
+        where = {c: i for i, c in enumerate(rec["input"])}
+        for a, b in zip(tags, tags[1:]):
+            if len(a) == len(b) and a in where and b in where:
+                if where[a] > where[b]:
+                    problems.append("%s: tied tags %r and %r are out of the controls' order" % (name, a, b))
+                else:
+                    tie_seen = True
+    if not tie_seen:
+        problems.append("no literal_tags record shows two controls of equal length: the stable order for "
+                        "ties would not be covered")
+    return problems
+
+
+def dialect_text(records):
+    """The dialect.json text: sort_keys, ensure_ascii=False, indent 2, one trailing newline. sort_keys is
+    safe here because the only order-bearing value, the literal_tags outputs, is a list of pairs."""
+    return json.dumps(records, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
 
 
 # ---------------------------------------------------------------- main
@@ -572,9 +674,17 @@ def main(argv=None):
     header["sessions_after"] = len(sessions)
     header["note"] = NOTE_TEXT
 
+    dialect = dialect_records(d41mod)
+    problems = check_dialect_order(dialect)
+    if problems:
+        print("dialect.json order check FAILED (%d problem(s)):" % len(problems))
+        for p in problems:
+            print("  " + p)
+        return 1
+
     outputs = {
         "parser_corpus.jsonl": jsonl_text(header, [compact_session(s) for s in sessions]),
-        "dialect.json": dialect_text(d41mod),
+        "dialect.json": dialect_text(dialect),
     }
 
     if args.check:

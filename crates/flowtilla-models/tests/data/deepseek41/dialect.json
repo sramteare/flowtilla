@@ -125,19 +125,52 @@
       "fn": "literal_tags",
       "input": [],
       "name": "dialect.literal_tags#1",
-      "output": {
-        "</think>": "󰸂",
-        "</tool_call>": "󰸇",
-        "</tool_response>": "󰸊",
-        "<think>": "󰸁",
-        "<tool_call>": "󰸈",
-        "<tool_response>": "󰸉",
-        "<|image_pad|>": "󰸄",
-        "<|video_pad|>": "󰸆",
-        "<|vision_end|>": "󰸅",
-        "<|vision_start|>": "󰸃",
-        "｜DSML｜": "󲀀"
-      }
+      "output": [
+        [
+          "<|vision_start|>",
+          "󰸃"
+        ],
+        [
+          "</tool_response>",
+          "󰸊"
+        ],
+        [
+          "<tool_response>",
+          "󰸉"
+        ],
+        [
+          "<|vision_end|>",
+          "󰸅"
+        ],
+        [
+          "<|image_pad|>",
+          "󰸄"
+        ],
+        [
+          "<|video_pad|>",
+          "󰸆"
+        ],
+        [
+          "</tool_call>",
+          "󰸇"
+        ],
+        [
+          "<tool_call>",
+          "󰸈"
+        ],
+        [
+          "</think>",
+          "󰸂"
+        ],
+        [
+          "<think>",
+          "󰸁"
+        ],
+        [
+          "｜DSML｜",
+          "󲀀"
+        ]
+      ]
     },
     {
       "fn": "literal_tags",
@@ -146,19 +179,52 @@
         "</think>"
       ],
       "name": "dialect.literal_tags#2",
-      "output": {
-        "</think>": "󰸂",
-        "</tool_call>": "󰸇",
-        "</tool_response>": "󰸊",
-        "<think>": "󰸁",
-        "<tool_call>": "󰸈",
-        "<tool_response>": "󰸉",
-        "<|image_pad|>": "󰸄",
-        "<|video_pad|>": "󰸆",
-        "<|vision_end|>": "󰸅",
-        "<|vision_start|>": "󰸃",
-        "｜DSML｜": "󲀀"
-      }
+      "output": [
+        [
+          "<|vision_start|>",
+          "󰸃"
+        ],
+        [
+          "</tool_response>",
+          "󰸊"
+        ],
+        [
+          "<tool_response>",
+          "󰸉"
+        ],
+        [
+          "<|vision_end|>",
+          "󰸅"
+        ],
+        [
+          "<|image_pad|>",
+          "󰸄"
+        ],
+        [
+          "<|video_pad|>",
+          "󰸆"
+        ],
+        [
+          "</tool_call>",
+          "󰸇"
+        ],
+        [
+          "<tool_call>",
+          "󰸈"
+        ],
+        [
+          "</think>",
+          "󰸂"
+        ],
+        [
+          "<think>",
+          "󰸁"
+        ],
+        [
+          "｜DSML｜",
+          "󲀀"
+        ]
+      ]
     },
     {
       "fn": "literal_tags",
@@ -167,21 +233,127 @@
         "<｜begin▁of▁sentence｜>"
       ],
       "name": "dialect.literal_tags#3",
-      "output": {
-        "</think>": "󰸂",
-        "</tool_call>": "󰸇",
-        "</tool_response>": "󰸊",
-        "<think>": "󰸁",
-        "<tool_call>": "󰸈",
-        "<tool_response>": "󰸉",
-        "<|image_pad|>": "󰸄",
-        "<|video_pad|>": "󰸆",
-        "<|vision_end|>": "󰸅",
-        "<|vision_start|>": "󰸃",
-        "<｜DSML｜ calls>": "󰸐",
-        "<｜begin▁of▁sentence｜>": "󰸑",
-        "｜DSML｜": "󲀀"
-      }
+      "output": [
+        [
+          "<｜begin▁of▁sentence｜>",
+          "󰸑"
+        ],
+        [
+          "<|vision_start|>",
+          "󰸃"
+        ],
+        [
+          "</tool_response>",
+          "󰸊"
+        ],
+        [
+          "<tool_response>",
+          "󰸉"
+        ],
+        [
+          "<|vision_end|>",
+          "󰸅"
+        ],
+        [
+          "<｜DSML｜ calls>",
+          "󰸐"
+        ],
+        [
+          "<|image_pad|>",
+          "󰸄"
+        ],
+        [
+          "<|video_pad|>",
+          "󰸆"
+        ],
+        [
+          "</tool_call>",
+          "󰸇"
+        ],
+        [
+          "<tool_call>",
+          "󰸈"
+        ],
+        [
+          "</think>",
+          "󰸂"
+        ],
+        [
+          "<think>",
+          "󰸁"
+        ],
+        [
+          "｜DSML｜",
+          "󲀀"
+        ]
+      ]
+    },
+    {
+      "fn": "literal_tags",
+      "input": [
+        "<｜DSML｜ invoke",
+        "<｜DSML｜ calls>",
+        "<｜end▁of▁sentence｜>"
+      ],
+      "name": "dialect.literal_tags#4",
+      "output": [
+        [
+          "<｜end▁of▁sentence｜>",
+          "󰸒"
+        ],
+        [
+          "<|vision_start|>",
+          "󰸃"
+        ],
+        [
+          "</tool_response>",
+          "󰸊"
+        ],
+        [
+          "<tool_response>",
+          "󰸉"
+        ],
+        [
+          "<|vision_end|>",
+          "󰸅"
+        ],
+        [
+          "<｜DSML｜ invoke",
+          "󰸐"
+        ],
+        [
+          "<｜DSML｜ calls>",
+          "󰸑"
+        ],
+        [
+          "<|image_pad|>",
+          "󰸄"
+        ],
+        [
+          "<|video_pad|>",
+          "󰸆"
+        ],
+        [
+          "</tool_call>",
+          "󰸇"
+        ],
+        [
+          "<tool_call>",
+          "󰸈"
+        ],
+        [
+          "</think>",
+          "󰸂"
+        ],
+        [
+          "<think>",
+          "󰸁"
+        ],
+        [
+          "｜DSML｜",
+          "󲀀"
+        ]
+      ]
     }
   ],
   "template_kwargs": [
