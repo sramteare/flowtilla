@@ -1907,3 +1907,58 @@ why = "TM10b-2b-2: Python-made pricing and totals-reset route goldens"
 glob = "tools/pricing_fixtures.py"
 owner = "TM10"
 why = "TM10b-2b-2: generator of the pricing route goldens"
+
+# 2026-12-13: PK2a (lane A)
+
+[[own]]
+glob = "crates/flowtilla-server/tests/pk2_pack_boot.rs"
+owner = "PK2"
+why = "PK2a: a model's tokenizer, dialect and cache dir come from its pack"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/pk2_pack_boot/**"
+owner = "PK2"
+why = "PK2a: the pack writers of the pack boot tests"
+
+# 2026-12-13: PYDIGITS (lane A)
+
+[[own]]
+glob = "crates/flowtilla-config/src/pydigits.rs"
+owner = "LB1"
+why = "PYDIGITS: Python's str.isdigit and int() on digit strings, from a table generated from the real Python"
+
+[[own]]
+glob = "crates/flowtilla-config/tests/pydigits.rs"
+owner = "LB1"
+why = "PYDIGITS: the helper against the golden over every code point"
+
+[[own]]
+glob = "crates/flowtilla-config/tests/data/pydigits/**"
+owner = "LB1"
+why = "PYDIGITS: the generator, golden, plants and README"
+# 2026-12-13: prep 1 (R1 + R2): per-model chat defaults and the /props params (lane E)
+
+[[own]]
+glob = "crates/flowtilla-server/tests/chat_defaults_config.rs"
+owner = "LC2"
+why = "prep 1: per-model ChatDefaults and the /props params against the Python goldens"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/props_chat_defaults.rs"
+owner = "LC2"
+why = "prep 1 R2: /props reads the booked sampling defaults"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/server_config_chat_defaults.rs"
+owner = "LC2"
+why = "prep 1 R2: the per-model chat defaults on ServerConfig"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/chat_defaults/**"
+owner = "LC2"
+why = "prep 1: Python-made configs and goldens for the per-model defaults"
+
+[[own]]
+glob = "tools/chat_defaults_fixtures.py"
+owner = "LC2"
+why = "prep 1: generator of the chat-defaults goldens, from the real Python parser"
