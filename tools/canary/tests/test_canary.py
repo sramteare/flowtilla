@@ -476,6 +476,8 @@ class TestRun(CanaryTestBase):
         self.assertEqual(cfg["models"][0]["alias"], "canary-model")
         self.assertNotIn("@", (self.state / "canary.json").read_text(encoding="utf-8"))
         self.assertNotIn("placements", cfg)
+        self.assertEqual(cfg["models"][0]["conversation-cache-dir"], str(self.state / "conversations"))
+        self.assertTrue((self.state / "conversations").is_dir())
         conn = http.client.HTTPConnection("127.0.0.1", self.stub_port, timeout=5)
         conn.request("GET", "/v1/models")
         resp = conn.getresponse()

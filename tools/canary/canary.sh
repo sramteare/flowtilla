@@ -289,7 +289,8 @@ printf '%s\n' "$(printf '%q ' "$0" "$@")" > "$STATE_DIR/args"
 
 render_config() {
   local out="$STATE_DIR/canary.json"
-  ALIAS_NAME="$ALIAS" PACK_NAME="$PACK" CARD_NUM="$CARD" TOKENIZER_NAME="$TOKENIZER" \
+  mkdir -p "$STATE_DIR/conversations" || { log "cannot create the conversation cache dir"; exit 1; }
+  CACHE_DIR_NAME="$STATE_DIR/conversations" ALIAS_NAME="$ALIAS" PACK_NAME="$PACK" CARD_NUM="$CARD" TOKENIZER_NAME="$TOKENIZER" \
   python3 -c '
 import os, sys
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -298,6 +299,7 @@ text = text.replace("@ALIAS@", os.environ["ALIAS_NAME"])
 text = text.replace("@PACK@", os.environ["PACK_NAME"])
 text = text.replace("@CARD@", os.environ["CARD_NUM"])
 text = text.replace("@TOKENIZER@", os.environ["TOKENIZER_NAME"])
+text = text.replace("@CACHE_DIR@", os.environ["CACHE_DIR_NAME"])
 with open(sys.argv[2], "w", encoding="utf-8") as f:
     f.write(text)
 ' "$TEMPLATE" "$out" || { log "cannot render the template"; exit 1; }

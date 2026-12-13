@@ -12,6 +12,7 @@
       "max-running": 6,
       "max-context": 524288,
       "reasoning-effort": "high",
+      "conversation-cache-dir": "@CACHE_DIR@",
       "conversation-cache-mib": 8192,
       "conversation-cache-slots": 4,
       "conversation-cache-min-tokens": 32768,

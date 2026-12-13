@@ -39,6 +39,7 @@ A canary window is booked and agreed with whoever owns the GPUs, with the card a
 | name | an explicit model alias, so the canary's name never depends on a file name |
 | effort | the incumbent's value for that model (`reasoning-effort`) |
 | parking | 0 (`server.model-cache-mib`) |
+| conversation cache | an explicit `conversation-cache-dir` owned by the canary (under its state directory), never the engine's shared default: two live processes must not share one disk cache, and the pool replicas of the incumbent each get their own directory for the same reason; the directory goes only when a person removes the canary's state directory at its end (no script deletes it), and it must never be pointed under the engine's own cache folders |
 | vision | off: chat completions has no vision yet (section 9) |
 | engine env | Flowtilla sets `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<card>` for its engine itself |
 | unit | a user systemd unit started by the supervisor script (section 4) |
