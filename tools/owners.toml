@@ -1804,3 +1804,10 @@ why = "ENGINE-FACTS P1: the Basalt backend publishes its live engine facts"
 glob = "crates/flowtilla-engine/tests/data/engine_facts_p1/**"
 owner = "TG1"
 why = "ENGINE-FACTS P1: the stub engine script for the live-facts tests"
+
+# 2026-12-12: LD-R OpenAI reasoning (lane D)
+
+[[own]]
+glob = "crates/flowtilla-api/tests/openai_reasoning_content.rs"
+owner = "LE4"
+why = "LD-R: an earlier turn's reasoning_content and preserve_reasoning on the OpenAI route"
