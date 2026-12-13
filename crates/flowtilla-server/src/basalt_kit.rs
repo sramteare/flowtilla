@@ -263,10 +263,24 @@ fn qwen4_forced_opening(name: Option<&str>) -> String {
 
 /// The Qwen4 dialect's `effort_level` (`basalt @ 0db0a4faa, serve/models/qwen4.py`
 /// 129-133): the frontend's level as the Qwen4 template takes it, through
-/// [`effort_level`] of [`EffortInput::Str`]; the `Err` is Python's
-/// `ValueError`, which a string level never raises.
+/// [`effort_level`]; the `Err` is Python's `ValueError`.
+///
+/// Python's `effort_kwargs` (`serve/frontend.py` 115-127) hands the dialect an `int`
+/// for a value that is a run of digits 1..=100 - the number the client sent, or the
+/// number's text - and the Qwen4 dialect refuses an int (`serve/models/qwen4.py`
+/// 129-133) with `unknown reasoning effort {n}: use none, low, medium, high or max`.
+/// Every other level is the string it is. [`effort_kind`]
+/// (`crates/flowtilla-api/src/openai/request.rs` 2144-2151) is the one helper the
+/// Anthropic, Chat Completions and Responses translations all admit a digit 1..=100
+/// through, and the engine's `ReasoningSpec::effort` carries it as text, so this is
+/// the last seam that can still tell Python's two types apart - and the one place a
+/// numeric effort has to be fixed for all three routes at once.
 fn qwen4_effort(level: &str) -> Result<String, String> {
-    effort_level(&EffortInput::Str(level.to_string()))
+    let input = match level.parse::<i64>() {
+        Ok(number) if level.bytes().all(|byte| byte.is_ascii_digit()) => EffortInput::Int(number),
+        _ => EffortInput::Str(level.to_string()),
+    };
+    effort_level(&input)
 }
 
 /// One Qwen4 model's chat render: the dialect's six values (`basalt @

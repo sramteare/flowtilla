@@ -430,6 +430,7 @@ fn translate(fields: &Map<String, Value>, think_unasked: bool) -> Result<Transla
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
+                reasoning_content: None,
             }),
             other => {
                 let mut results = Vec::new();
@@ -453,6 +454,7 @@ fn translate(fields: &Map<String, Value>, think_unasked: bool) -> Result<Transla
                     tool_calls: calls,
                     tool_call_id: None,
                     name: None,
+                    reasoning_content: None,
                 });
             }
         }
@@ -574,6 +576,7 @@ fn system_message(system: &Value) -> Result<ChatMessage, String> {
         tool_calls: Vec::new(),
         tool_call_id: None,
         name: None,
+        reasoning_content: None,
     })
 }
 
@@ -711,6 +714,7 @@ fn tool_message(block: &Value) -> Result<ChatMessage, String> {
         tool_calls: Vec::new(),
         tool_call_id: block.get("tool_use_id").and_then(Value::as_str).map(String::from),
         name: None,
+        reasoning_content: None,
     })
 }
 

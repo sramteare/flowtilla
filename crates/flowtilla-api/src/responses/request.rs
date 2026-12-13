@@ -794,6 +794,7 @@ impl Conversation {
             tool_calls: Vec::new(),
             tool_call_id: call_id.and_then(Value::as_str).map(String::from),
             name: None,
+            reasoning_content: None,
         });
         self.open_turn = None;
         self.thinking.clear();
@@ -832,6 +833,7 @@ fn assistant_message(role: Role, content: Vec<ContentPart>) -> ChatMessage {
         tool_calls: Vec::new(),
         tool_call_id: None,
         name: None,
+        reasoning_content: None,
     }
 }
 

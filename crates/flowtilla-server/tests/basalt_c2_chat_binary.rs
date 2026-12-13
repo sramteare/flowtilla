@@ -27,12 +27,13 @@
 //!
 //! The gate (C), lane D: the Basalt chat render runs for any `Prompt::Messages`, but a route's
 //! translation must carry everything Python's render reads before its message list may be rendered.
-//! Only `openai` does - and even it only while no assistant turn carries a `reasoning_content` this
-//! port checks and then drops (`serve/frontend.py` 686-695), which is why (a) skips that one case and
-//! (e) owns it. The `anthropic` and `responses` translations do not yet (prior reasoning, joined text
-//! blocks, the role mapping), so (c) and (d) hold their FIRST rendered case of each route to the
-//! refusal it gave before the render existed - `spec_of`'s `Unsupported`, worded by each route's own
-//! error table - with no PROMPT. Lane D's LD-R item opens the routes one by one;
+//! Only `openai` does - its translation carries a non-empty `reasoning_content` of ANY
+//! role now (`serve/frontend.py` 690-695), so (a) drives every rendered `openai` case, the
+//! reasoning ones included, and none is skipped. The `anthropic` and `responses` translations do
+//! not yet (prior reasoning, joined text blocks, the role mapping), so (c) and (d) hold their
+//! FIRST rendered case of each route to the refusal it gave before the render existed -
+//! `spec_of`'s `Unsupported`, worded by each route's own error table - with no PROMPT. Lane D's
+//! LD-R item opens the routes one by one;
 //! `GenRequest::render_ok` is the switch each test below reads.
 //!
 //! The `openai` route's cases name `"model": "basalt"`; the Anthropic ones carry no `model` key at all
@@ -493,6 +494,25 @@ fn recording(dir: &Path) -> Vec<u8> {
     fs::read(dir.join("stdin.bin")).expect("the tee recorded the engine's stdin")
 }
 
+/// A rig's recording, waiting for the tee to create it: the engine boots with the
+/// binary, and a request refused before the session - a 400 translation refusal,
+/// a 501 gate - can answer before the engine is up and the file exists, while a
+/// request that reaches the session answers after it. The wait is the boot's own
+/// pace (the engine always boots for a rig), not the request's.
+fn recording_of(rig: &Rig) -> Vec<u8> {
+    let rec = rig.dir.join("stdin.bin");
+    let deadline = Instant::now() + BOOT_WAIT;
+    while !rec.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the tee's recording never appeared: {}",
+            rig.boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fs::read(&rec).expect("the tee recorded the engine's stdin")
+}
+
 /// The same read as [`recording`], except that an absent `stdin.bin` is the empty Vec: the tee
 /// wrapper opens its `--record` file only AFTER starting the child
 /// (`crates/flowtilla-engine/tests/basalt_la4/tee_engine.py`), and a refused request never makes
@@ -778,25 +798,22 @@ fn case_wire(case: &Value) -> Vec<u8> {
         .to_vec()
 }
 
-/// (a)'s loop: ONE binary on pack A, then every RENDERED case of `route` but `skip` - its
+/// (a)'s loop: ONE binary on pack A, then every RENDERED case of `route` - its
 /// `request_wire` BYTE FOR BYTE as the body of `POST {path}`, never parsed, never re-serialized, its
 /// `"model"` (when it carries one) already the rig's alias - each answer read to its end before the
 /// next goes out; and only then the recording is read ONCE, so the i-th PROMPT is the i-th case's:
 /// its header line `PROMPT <nbytes><header_words>` (serve/engine/process.py 1889-1891) and its `text`
 /// (= `body + tail`) as UTF-8 bytes, both the REAL Python's goldens. A case that answers non-2xx, or
-/// sends no PROMPT, is a failure named with the case and its response body; none is skipped. `skip` is
-/// the one case name another test drives on its own - (a) and (e) between them cover every rendered
-/// `openai` case, and none is driven twice. Returns every failure line in case order - empty is a pass.
-fn drive_route(route: &str, path: &str, scratch: &str, skip: &str, want: usize) -> Vec<String> {
+/// sends no PROMPT, is a failure named with the case and its response body; none is skipped, so the
+/// loop covers every rendered `openai` case, the reasoning ones included. Returns every failure line
+/// in case order - empty is a pass.
+fn drive_route(route: &str, path: &str, scratch: &str, want: usize) -> Vec<String> {
     let mut rig = Rig::new(scratch, pack_a);
-    let cases: Vec<Value> = route_cases(route)
-        .into_iter()
-        .filter(|case| case_name(case) != skip)
-        .collect();
+    let cases: Vec<Value> = route_cases(route);
     assert_eq!(
         cases.len(),
         want,
-        "the corpus carries the {want} rendered {route} cases besides {skip}, which another test owns"
+        "the corpus carries the {want} rendered {route} cases"
     );
     // Every case goes out in file order, each answer read to its end before the next is sent.
     let mut replies = Vec::with_capacity(cases.len());
@@ -870,22 +887,24 @@ fn drive_route(route: &str, path: &str, scratch: &str, skip: &str, want: usize) 
     failures
 }
 
-/// (a) Every `openai` corpus case but `openai-assistant_reasoning_content` through the real binary on
+/// (a) Every RENDERED `openai` corpus case through the real binary on
 /// pack A: the case's `request_wire` goes out BYTE FOR BYTE as the body of `POST /v1/chat/completions`,
 /// never parsed and never re-serialized, its `"model"` the rig's alias already, and the i-th PROMPT of
 /// the recording - read ONCE, after every case went out - is the i-th case's own. A case that answers
-/// non-200 or sends no PROMPT fails with its name and the response body; none is skipped. The one case
-/// skipped is (e)'s: its assistant turn carries prior reasoning, which this port's translation checks
-/// and drops, so the gate (C) keeps it refused and no PROMPT is its to compare.
+/// non-200 or sends no PROMPT fails with its name and the response body; none is skipped, the two
+/// `reasoning_content` cases - one on an assistant turn, one on a user turn - and the three
+/// `preserve_reasoning` renders (false, true and the tool loop) included: this port's
+/// translation carries a non-empty one on ANY role (`serve/frontend.py` 690-695) and the engine reads
+/// `chat_template_kwargs.preserve_reasoning` (743), so each of them
+/// reaches the engine as Python's PROMPT. The `openai-user_reasoning_content`
+/// case pins that Python's Qwen4 template ignores a user turn's reasoning, so
+/// it cannot catch a dropped user reasoning; tests/openai_reasoning_content.rs
+/// covers the translation for any role. The corpus's 22nd openai case,
+/// `openai-preserve_reasoning_not_a_bool`, Python refuses with a 400 before any PROMPT; the test
+/// below pins that refusal.
 #[test]
 fn every_openai_corpus_case_reaches_the_engine_as_pythons_prompt() {
-    let failures = drive_route(
-        "openai",
-        "/v1/chat/completions",
-        "corpus_all_cases",
-        "openai-assistant_reasoning_content",
-        16,
-    );
+    let failures = drive_route("openai", "/v1/chat/completions", "corpus_all_cases", 23);
     assert!(
         failures.is_empty(),
         "every openai case reaches the engine as Python's PROMPT, but:\n{}",
@@ -929,7 +948,7 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
     assert_nothing_sent(&name, &bytes);
 }
 
-/// (c), (d) and (e)'s shared body - the gate (C): ONE binary on pack A, ONE case's `request_wire`
+/// (c) and (d)'s shared body - the gate (C): ONE binary on pack A, ONE case's `request_wire`
 /// posted BYTE FOR BYTE to `path` (never parsed, never re-serialized), and the answer is the refusal
 /// the route gave before the Basalt chat render existed: an `application/json` answer that is not
 /// chunked, the status and the body pinned from one read (`want`), and the recording holding NO PROMPT
@@ -949,19 +968,13 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
 /// them, not what they say, so each test pins what ITS route answers and the
 /// message - the one thing all three share - is pinned everywhere.
 ///
-/// `case` is `None` for the corpus's FIRST rendered case of `route` - the one (c)
-/// and (d) post - or the name of the one case (e) owns.
-fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, case: Option<&str>, want: (u16, &str)) {
+/// The case is the corpus's FIRST rendered one of `route` - the one (c) and (d)
+/// post.
+fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, want: (u16, &str)) {
     let mut rig = Rig::new(scratch, pack_a);
     let cases = route_cases(route);
     assert!(!cases.is_empty(), "the corpus carries rendered {route} cases");
-    let chosen = match case {
-        Some(wanted) => cases
-            .iter()
-            .find(|candidate| case_name(candidate) == wanted)
-            .unwrap_or_else(|| panic!("the corpus carries the rendered {route} case {wanted}")),
-        None => &cases[0],
-    };
+    let chosen = &cases[0];
     let name = case_name(chosen);
     let (want_status, want_body) = want;
     let reply = rig.post(path, &case_wire(chosen));
@@ -996,7 +1009,6 @@ fn anthropic_message_lists_stay_refused_on_basalt() {
         "anthropic",
         "/v1/messages",
         "gate_anthropic_first",
-        None,
         (
             500,
             r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
@@ -1014,7 +1026,6 @@ fn responses_message_lists_stay_refused_on_basalt() {
         "responses",
         "/v1/responses",
         "gate_responses_first",
-        None,
         (
             500,
             r#"{"error": {"message": "generate from a message list is unsupported by this engine", "type": "server_error", "param": null, "code": "server_error"}}"#,
@@ -1022,26 +1033,188 @@ fn responses_message_lists_stay_refused_on_basalt() {
     );
 }
 
-/// (e) The gate (C) on the route that IS otherwise open: this port's `OpenAI` translation checks an
-/// assistant turn's `reasoning_content` (`serve/frontend.py` 686-691) and then DROPS it, while
-/// Python's render reads it off the message dict (`serve/frontend.py` 690-695) - so a request carrying
-/// one would render differently from Python's. `openai-assistant_reasoning_content`'s `request_wire`
-/// goes out BYTE FOR BYTE as the body of `POST /v1/chat/completions`, and the answer is the chat
-/// route's **501** with the pinned body - the same refusal (b) reads off a pack with no render at all -
-/// with NO PROMPT in the recording. Its `_empty` sibling (an empty string, which renders exactly like
-/// no field at all) stays in (a) and still renders. LD-R step 4 stores the reasoning and this case
-/// joins (a) too.
+/// A corpus case of `route` and `name` that Python REFUSED: the case carrying
+/// `refused` (Python's own words for the raise) and the `request_wire` that
+/// earned it.
+fn refused_case(route: &str, name: &str) -> Value {
+    let corpus = corpus();
+    let cases = corpus["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the corpus carries its cases: {corpus}"));
+    cases
+        .iter()
+        .find(|case| {
+            case.get("route").and_then(Value::as_str) == Some(route)
+                && case.get("name").and_then(Value::as_str) == Some(name)
+                && case.get("refused").is_some()
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!("the corpus carries the refused {route} case {name}"))
+}
+
+/// (a)'s refused case: `openai-preserve_reasoning_not_a_bool` - Python's
+/// `preserve_kwargs` (serve/frontend.py 155-161, 743) raises on a
+/// `chat_template_kwargs.preserve_reasoning` that is not a bool, so the case
+/// is a **400** `invalid_request_error` whose `message` is the corpus's own
+/// `refused` text word for word, and NO PROMPT reaches the engine: the refusal
+/// stands before the render, on every pack. The reply shape mirrors (b)'s -
+/// collected JSON, not chunked - as `chat.rs`'s 400 checks do.
 #[test]
-fn an_openai_chat_with_prior_reasoning_stays_refused() {
-    a_message_list_stays_refused(
-        "openai",
-        "/v1/chat/completions",
-        "gate_openai_reasoning",
-        Some("openai-assistant_reasoning_content"),
-        (
-            501,
-            r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
-        ),
+fn a_non_bool_preserve_reasoning_is_refused_400_with_pythons_words() {
+    let case = refused_case("openai", "openai-preserve_reasoning_not_a_bool");
+    let name = case_name(&case);
+    let refused = case
+        .get("refused")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{name}: the case carries its refused words"));
+    let mut rig = Rig::new("preserve_refused", pack_a);
+    let reply = rig.chat(&case_wire(&case));
+    assert_eq!(
+        reply.status,
+        400,
+        "{name}: the refusal is 400, body {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(
+        reply.content_type, "application/json",
+        "{name}: the refusal is JSON, got {:?}",
+        reply.content_type
+    );
+    assert!(
+        !reply.chunked,
+        "{name}: the refusal is a collected answer, not a stream"
+    );
+    let body: Value =
+        serde_json::from_slice(&reply.body).unwrap_or_else(|err| panic!("{name}: the refusal body is JSON: {err}"));
+    assert_eq!(body["error"]["type"], "invalid_request_error", "{name}: {body}");
+    assert_eq!(
+        body["error"]["message"], refused,
+        "{name}: the 400's message is the corpus's refused words"
+    );
+    let bytes = recording_of(&rig);
+    assert!(
+        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
+        "{name}: the recording holds NO PROMPT: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(
+        runs(&bytes).is_empty(),
+        "{name}: NO run line went to the engine: {:?}",
+        commands(&bytes)
+    );
+    rig.ended();
+}
+
+/// (a)'s second refused case: `openai-effort_int` - Python's `effort_kwargs`
+/// (serve/frontend.py 122-123) hands the dialect an `int` for a digit run of 1
+/// to 100, and the Qwen4 dialect refuses the `int` (serve/models/qwen4.py
+/// 131-132), so the case is a **400** `invalid_request_error` whose `message`
+/// is the corpus's own `refused` text word for word - the render's `effort_level`
+/// (`qwen4_effort`, crates/flowtilla-server/src/basalt_kit.rs) parses the digit
+/// run back to an `int` so its `Err` is Python's words - and NO PROMPT reaches
+/// the engine: the refusal stands at the render's effort seam, on every pack.
+/// The reply shape mirrors the preserve refusal's - collected JSON, not chunked.
+#[test]
+fn an_int_reasoning_effort_is_refused_400_with_pythons_words() {
+    let case = refused_case("openai", "openai-effort_int");
+    let name = case_name(&case);
+    let refused = case
+        .get("refused")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{name}: the case carries its refused words"));
+    let mut rig = Rig::new("effort_int_refused", pack_a);
+    let reply = rig.chat(&case_wire(&case));
+    assert_eq!(
+        reply.status,
+        400,
+        "{name}: the refusal is 400, body {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(
+        reply.content_type, "application/json",
+        "{name}: the refusal is JSON, got {:?}",
+        reply.content_type
+    );
+    assert!(
+        !reply.chunked,
+        "{name}: the refusal is a collected answer, not a stream"
+    );
+    let body: Value =
+        serde_json::from_slice(&reply.body).unwrap_or_else(|err| panic!("{name}: the refusal body is JSON: {err}"));
+    assert_eq!(body["error"]["type"], "invalid_request_error", "{name}: {body}");
+    assert_eq!(
+        body["error"]["message"], refused,
+        "{name}: the 400's message is the corpus's refused words"
+    );
+    let bytes = recording_of(&rig);
+    assert!(
+        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
+        "{name}: the recording holds NO PROMPT: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(
+        runs(&bytes).is_empty(),
+        "{name}: NO run line went to the engine: {:?}",
+        commands(&bytes)
+    );
+    rig.ended();
+}
+
+/// The effort values Python's `effort_kwargs` refuses (serve/frontend.py 115-127), every one a **400**
+/// `invalid_request_error` whose `message` is the corpus's own `refused` text - the value's repr for
+/// a value outside the table (`"0"`, `101`, `"101"`, `"+5"`), the dialect's int words for a digit run
+/// of 1 to 100 after `strip()` (`" 50 "`, `"007"`, `100`) - with NO PROMPT and NO run line for the
+/// whole run: one binary, every case in file order. A number 0 and `"  HIGH "` are not refusals:
+/// (a)'s loop proves they render.
+#[test]
+fn every_refused_effort_value_is_a_400_with_pythons_words() {
+    const NAMES: [&str; 7] = [
+        "openai-effort_zero_string",
+        "openai-effort_101_number",
+        "openai-effort_101_string",
+        "openai-effort_100_number",
+        "openai-effort_padded_digits",
+        "openai-effort_leading_zeros",
+        "openai-effort_plus_sign",
+    ];
+    let mut rig = Rig::new("effort_refused_all", pack_a);
+    let mut failures = Vec::new();
+    for name in NAMES {
+        let case = refused_case("openai", name);
+        let refused = case
+            .get("refused")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{name}: the case carries its refused words"))
+            .to_string();
+        let reply = rig.chat(&case_wire(&case));
+        let body: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+        if reply.status != 400
+            || body["error"]["type"] != "invalid_request_error"
+            || body["error"]["message"] != refused
+        {
+            failures.push(format!(
+                "{name}: answered {} with {}, want 400 and {refused:?}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            ));
+        }
+    }
+    let bytes = recording_of(&rig);
+    assert!(
+        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
+        "no refused effort value reaches the engine as a PROMPT: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(
+        runs(&bytes).is_empty(),
+        "NO run line went to the engine: {:?}",
+        commands(&bytes)
+    );
+    rig.ended();
+    assert!(
+        failures.is_empty(),
+        "every refused effort value answers Python's 400:\n{}",
+        failures.join("\n")
     );
 }
 
@@ -1069,6 +1242,53 @@ fn a_boot_whose_first_candidate_port_is_taken_retries_on_the_next() {
          boot must have retried on the next one: {}",
         boot.tails()
     );
+}
+
+/// (F2)'s gate: a chat whose messages carry a `document` part stays unrendered
+/// until OpenAI document parts are ported (expand_documents, serve/frontend.py
+/// 220-226): `chat_request` answers `render_ok: false` for it, the session's
+/// `spec_of` refuses the message list, and the route answers the same **501**
+/// (b)'s body - with NO PROMPT and NO run line, as before this slice's gate.
+#[test]
+fn a_document_part_chat_stays_refused_501_with_no_prompt() {
+    let body = json!({
+        "model": ALIAS,
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "what is in it?"},
+            {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}}]}],
+    });
+    let raw = serde_json::to_vec(&body).expect("the body serializes");
+    let mut rig = Rig::new("document_part_refusal", pack_a);
+    let reply = rig.chat(&raw);
+    assert_eq!(
+        reply.status,
+        501,
+        "the document part's chat refusal is 501, body {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(
+        reply.content_type, "application/json",
+        "the refusal is JSON, got {:?}",
+        reply.content_type
+    );
+    assert!(!reply.chunked, "the refusal is a collected answer, not a stream");
+    assert_eq!(
+        String::from_utf8_lossy(&reply.body),
+        r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
+        "the refusal body, pinned from one read"
+    );
+    let bytes = recording_of(&rig);
+    assert!(
+        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
+        "the recording holds NO PROMPT: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(
+        runs(&bytes).is_empty(),
+        "NO run line went to the engine: {:?}",
+        commands(&bytes)
+    );
+    rig.ended();
 }
 
 /// [`assert_nothing_sent`] over the empty recording: the refusal tests' normal case, where the tee
