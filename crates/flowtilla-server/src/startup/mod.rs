@@ -28,10 +28,14 @@ pub use hooks::{
 };
 pub use telemetry::{init_telemetry, init_telemetry_with, otlp_endpoint, traces_endpoint, Telemetry};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use flowtilla_config::cli::{Cli, ModelSettings};
+use flowtilla_api::openai::request::{AnswerRoom, ChatDefaults};
+use flowtilla_config::cli::{AnswerRoom as SettingAnswerRoom, Cli, ModelSettings};
+use flowtilla_config::sampling::{self, ModelDefault, SamplingValue};
+use flowtilla_engine::generate::Sampling;
+use serde_json::{Map, Value};
 
 use crate::routes::ServerConfig;
 use crate::security;
@@ -278,6 +282,319 @@ fn model_cards(model: &ModelSettings) -> Vec<u32> {
 #[must_use]
 fn gpu_text(value: Option<&str>) -> String {
     value.map(str::trim).unwrap_or_default().to_string()
+}
+
+/// The thinking-loop guard's default (`--thinking-loop-tokens`, 256, 0 never:
+/// `basalt @ 0db0a4faa, serve/config.py:864`), the number `main.rs`'s `kit_settings` reads
+/// the same flag with.
+const DEFAULT_THINKING_LOOP_TOKENS: u32 = 256;
+
+/// The words `--reasoning-effort` takes (`serve/config.py:857`: `type=str.lower, choices=(...)`).
+const REASONING_EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+
+/// One model's chat defaults: what every request of that model starts from before its own
+/// body is read - the per-model `svc` fields `basalt @ 0db0a4faa, serve/server.py:509-512`
+/// sets at start-up, over the `sampling_defaults` merge of `serve/server.py:440`.
+///
+/// `pack_sampling` is the model PACK's own sampling metadata, not the `--config` file's:
+/// `serve/engine/modelfile.py` 56-59 and 109 set `cfg["sampling"]` from the GGUF's
+/// `general.sampling.*` keys, and that `cfg` is what `serve/server.py:440` reads the first side
+/// of the merge from. It goes through [`flowtilla_config::sampling::sampling_defaults_from_config`],
+/// so a null value and a `top_k` of 0 (no top-k cut, `serve/config.py:611`) leave their key out
+/// and a value outside `SAMPLING_KEYS`' range refuses the start (`serve/config.py:607-628`).
+/// [`ModelSettings::sampling_launch`] goes over that, the launch flag's winning for a key both
+/// gave, and a launch `top_k` of 0 stands (`serve/config.py:416`: every flag the parse gave a
+/// value for). `None` is a pack that names no sampling metadata, or none was read: `main.rs`'s
+/// `pack_sampling_of` passes the `PackInfo.sampling` of a Basalt model's pack.
+///
+/// # Errors
+///
+/// The Python's `argparse` text for a sampling value, a slot count, a budget or an answer room
+/// the model's words give badly - the re-parse of the merged words `serve/config.py` runs, which
+/// [`flowtilla_config::sampling::check_launch_values`] ports. The merge refuses those before a
+/// `ModelSettings` exists, so this is the guard for a settings pair built another way - and the
+/// pack's own bad value, which [`flowtilla_config::sampling::sampling_defaults_from_config`]
+/// answers as the start-up refusal. A value Python takes and the engine's types cannot carry is refused
+/// too, naming the flag and the value (a declared `rust_differs`): an answer room, a budget or a loop
+/// guard above `u32`, a seed above `i64`.
+pub fn chat_defaults(
+    model: &ModelSettings,
+    pack_sampling: Option<&Map<String, Value>>,
+) -> Result<ChatDefaults, String> {
+    sampling::check_launch_values(&model.argv)?;
+    let merged = sampling_defaults_map(model, pack_sampling)?;
+    // rust_differs: Python takes a seed in -2**63 <= seed < 2**64 (`serve/config.py:540`); the engine's
+    // typed `Sampling.seed` is an `i64`, so a seed above it is refused, never dropped.
+    if let Some(seed) = merged
+        .get("seed")
+        .and_then(Value::as_u64)
+        .filter(|n| i64::try_from(*n).is_err())
+    {
+        return Err(format!(
+            "seed {seed}: a seed above {} cannot be carried (rust_differs: Python takes any seed below 2**64)",
+            i64::MAX
+        ));
+    }
+    Ok(ChatDefaults {
+        reasoning_effort: effort_of(model)?,
+        reasoning_budget_tokens: budget_tokens(model)?,
+        sampling: sampling_from_map(&merged),
+        grammar: grammar_on(model),
+        answer_room: answer_room_of(model.answer_room())?,
+        thinking_loop_tokens: thinking_loop_tokens(model)?,
+    })
+}
+
+/// The `/props` sampling params of a model's merged sampling defaults
+/// (`basalt @ 0db0a4faa, serve/handler.py:962-966`): the nine sampling keys the props route
+/// reports, two of them renamed the way the engine names them (`repetition_penalty` ->
+/// `repeat_penalty`, `penalty_last_n` -> `repeat_last_n`), and `n_predict` -1 - the props
+/// answer carries no generation length of its own.
+///
+/// The keys stand in the order `defaults` carries them, because that is the order the route's
+/// own comprehension walks (`serve/handler.py:963`: `for k, v in svc.sampling_defaults.items()`),
+/// and Python writes the body with `json.dumps` and no `sort_keys` (`serve/handler.py:439`):
+/// the body's key order IS the merged dict's insertion order. `defaults` is the ordered map
+/// [`sampling_defaults_map`] answers, so the filter keeps that order and appends `n_predict`
+/// last.
+#[must_use]
+pub fn sampling_params(defaults: &Map<String, Value>) -> Map<String, Value> {
+    let mut out: Map<String, Value> = Map::new();
+    for (name, value) in defaults {
+        let Some(name) = prop_name(name) else {
+            continue;
+        };
+        out.insert(name, value.clone());
+    }
+    out.insert("n_predict".to_owned(), Value::from(-1_i64));
+    out
+}
+
+/// The `/props` name of a sampling key, or `None` for a key the route does not report. The two
+/// renames are `serve/handler.py` 962's `names` table; the nine kept keys are its filter.
+fn prop_name(name: &str) -> Option<String> {
+    let renamed = match name {
+        "repetition_penalty" => "repeat_penalty",
+        "penalty_last_n" => "repeat_last_n",
+        "temperature" | "top_p" | "top_k" | "min_p" | "seed" | "presence_penalty" | "frequency_penalty" => name,
+        _ => return None,
+    };
+    Some(renamed.to_owned())
+}
+
+/// The merged sampling defaults as Python's `sampling_defaults` dict, in ITS insertion order
+/// (`serve/server.py:440`: `{**sampling_defaults_from_config(cfg), **a.sampling_launch}`). The
+/// pack's keys come first in the pack map's own order; each launch key overrides IN PLACE - a
+/// key the pack named keeps the pack's position with the launch's value - and a key the pack did
+/// not name is appended, in `SAMPLING_KEYS` order, which [`ModelSettings::sampling_launch`]
+/// already answers them in (`serve/config.py:416`). `serde_json`'s `preserve_order` is on in this
+/// crate, so the [`Map`] keeps that insertion order.
+///
+/// # Errors
+///
+/// The start-up refusal for a pack value `SAMPLING_KEYS`' range does not hold
+/// (`serve/config.py:607-628`: a bad pack value refuses to start).
+pub fn sampling_defaults_map(
+    model: &ModelSettings,
+    pack_sampling: Option<&Map<String, Value>>,
+) -> Result<Map<String, Value>, String> {
+    let mut out: Map<String, Value> = Map::new();
+    for (name, value) in pack_defaults(pack_sampling)? {
+        out.insert(name, value_to_json(value));
+    }
+    for (name, value) in model.sampling_launch() {
+        out.insert(name.to_owned(), value_to_json(value));
+    }
+    Ok(out)
+}
+
+/// A [`SamplingValue`] as the JSON value the merged dict carries: a whole number stands as an
+/// integer, a decimal as a float, a `Flag` as a bool - the way Python's `json.dumps` writes the
+/// `int` and `float` `SAMPLING_KEYS` produces.
+fn value_to_json(value: SamplingValue) -> Value {
+    match value {
+        SamplingValue::Whole(n) => {
+            if let Ok(i) = i64::try_from(n) {
+                Value::Number(serde_json::Number::from(i))
+            } else if let Ok(u) = u64::try_from(n) {
+                Value::Number(serde_json::Number::from(u))
+            } else {
+                // Unreachable: the config's range check (`serve/config.py:540`) bounds a seed to
+                // -2**63 <= seed < 2**64, so every whole number that got this far fits i64 or u64.
+                Value::Number(serde_json::Number::from(i64::MAX))
+            }
+        }
+        SamplingValue::Decimal(f) => number(f),
+        SamplingValue::Flag(on) => Value::Bool(on),
+    }
+}
+
+/// A sampling number as JSON. Every value that got this far is finite - the check that let it
+/// in is `SAMPLING_KEYS`' `ok` lambda (`serve/config.py:530-551`) - so a non-finite one would
+/// stand as `null` rather than panic.
+fn number(value: f64) -> Value {
+    serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+/// The pack's own sampling metadata as the merge's first side: the GGUF `general.sampling.*`
+/// keys `serve/engine/modelfile.py` 56-59 collects into `cfg["sampling"]`, wrapped as the
+/// `{"sampling": ...}` block [`flowtilla_config::sampling::sampling_defaults_from_config`]
+/// reads. `None` - a pack whose metadata names no sampling key - leaves the launch flags the
+/// whole answer.
+///
+/// # Errors
+///
+/// The start-up refusal for a pack value `SAMPLING_KEYS`' range does not hold
+/// (`serve/config.py:607-628`: a bad pack value refuses to start).
+fn pack_defaults(pack_sampling: Option<&Map<String, Value>>) -> Result<Vec<(String, SamplingValue)>, String> {
+    let Some(pack) = pack_sampling else {
+        return Ok(Vec::new());
+    };
+    let mut cfg: Map<String, Value> = Map::new();
+    cfg.insert("sampling".to_owned(), Value::Object(Map::clone(pack)));
+    let pairs = sampling::sampling_defaults_from_config(&Value::Object(cfg))?;
+    Ok(pairs
+        .into_iter()
+        .map(|(name, default)| (name, sampled(default)))
+        .collect())
+}
+
+/// A [`ModelDefault`] as the value the merge carries: a `SAMPLING_KEYS` field's own, or
+/// `experimental_speed_projection`'s bool - the one key the pack's block can name that is not
+/// a number.
+fn sampled(default: ModelDefault) -> SamplingValue {
+    match default {
+        ModelDefault::Sampled(value) => value,
+        ModelDefault::Projection(on) => SamplingValue::Flag(on),
+    }
+}
+
+/// The merged sampling dict as [`Sampling`]: the fields the engine knows by name
+/// (`serve/config.py:530-551`'s `SAMPLING_KEYS` past the common ones), and every other key -
+/// the horde samplers, `relaxed_drafting`, the speed projection - carried as given by
+/// [`Sampling::extra`], never dropped. The map is [`sampling_defaults_map`]'s, so the engine
+/// reads the same keys and values the `/props` route reports, in the same order.
+fn sampling_from_map(map: &Map<String, Value>) -> Sampling {
+    let mut sampling = Sampling::default();
+    let mut extra: BTreeMap<String, SamplingValue> = BTreeMap::new();
+    for (name, value) in map {
+        match name.as_str() {
+            "temperature" => sampling.temperature = value.as_f64(),
+            "top_p" => sampling.top_p = value.as_f64(),
+            "min_p" => sampling.min_p = value.as_f64(),
+            "presence_penalty" => sampling.presence_penalty = value.as_f64(),
+            "frequency_penalty" => sampling.frequency_penalty = value.as_f64(),
+            "repetition_penalty" => sampling.repeat_penalty = value.as_f64(),
+            "top_k" => sampling.top_k = value.as_i64(),
+            "penalty_last_n" => sampling.penalty_last_n = value.as_i64(),
+            "seed" => sampling.seed = value.as_i64(),
+            other => {
+                extra.insert(other.to_owned(), json_to_sampling_value(value));
+            }
+        }
+    }
+    sampling.extra = extra;
+    sampling
+}
+
+/// A JSON value of the merged dict back as a [`SamplingValue`], for the keys [`Sampling`] names
+/// no field for: a number stands as whole when it is one and as a decimal when it is not, a bool
+/// as a `Flag`.
+fn json_to_sampling_value(value: &Value) -> SamplingValue {
+    match value {
+        Value::Number(n) => n.as_i64().map_or_else(
+            || SamplingValue::Decimal(n.as_f64().unwrap_or(0.0)),
+            |i| SamplingValue::Whole(i128::from(i)),
+        ),
+        Value::Bool(on) => SamplingValue::Flag(*on),
+        Value::Null | Value::String(_) | Value::Array(_) | Value::Object(_) => SamplingValue::Decimal(0.0),
+    }
+}
+
+/// The default reasoning effort: EVERY `--reasoning-effort` word is lower-cased and checked, as argparse checks each
+/// occurrence (`serve/config.py:857`: `type=str.lower, choices=(...)`), and the last one stands.
+fn effort_of(model: &ModelSettings) -> Result<Option<String>, String> {
+    let mut last = None;
+    for word in model.values("--reasoning-effort") {
+        let lowered = word.to_lowercase();
+        if !REASONING_EFFORTS.contains(&lowered.as_str()) {
+            return Err(format!(
+                "argument --reasoning-effort: invalid choice: '{lowered}' (choose from {})",
+                REASONING_EFFORTS.join(", ")
+            ));
+        }
+        last = Some(lowered);
+    }
+    Ok(last)
+}
+
+/// Whether the server's grammar switch is on for a model's merged words: the last `--grammar`
+/// against the last `--no-grammar`, whichever stands later winning, and on when neither word
+/// is there. The reading `main.rs`'s `grammar_on` gives (`argparse`'s `BooleanOptionalAction`
+/// keeps the last of the pair, `basalt @ 0db0a4faa, serve/config.py:33` `GRAMMAR_DEFAULT`:
+/// grammar on by default); this build repeats it here because `main.rs` is the binary's own
+/// and the library cannot call into it.
+fn grammar_on(model: &ModelSettings) -> bool {
+    let yes = model.argv.iter().rposition(|w| w == "--grammar");
+    let no = model.argv.iter().rposition(|w| w == "--no-grammar");
+    match (yes, no) {
+        (Some(yes), Some(no)) => yes > no,
+        (Some(_) | None, None) => true,
+        (None, Some(_)) => false,
+    }
+}
+
+/// The answer room the chat defaults carry (`--answer-room`,
+/// `basalt @ 0db0a4faa, serve/config.py:867`, read off the merged settings by
+/// `serve/server.py:510`): `auto` leaves the reserve to the cap, a whole number fixes it. A
+/// number past `u32` is REFUSED, naming the flag and the value (`rust_differs`: Python takes any
+/// whole number >= 0, `serve/config.py:696-704`; the engine's field is a `u32`).
+fn answer_room_of(room: SettingAnswerRoom) -> Result<AnswerRoom, String> {
+    match room {
+        SettingAnswerRoom::Auto => Ok(AnswerRoom::Auto),
+        SettingAnswerRoom::Tokens(n) => u32::try_from(n).map(AnswerRoom::Fixed).map_err(|_| {
+            format!(
+                "--answer-room {n}: a fixed answer room above {} tokens cannot be carried (rust_differs: Python takes any whole number)",
+                u32::MAX
+            )
+        }),
+    }
+}
+
+/// The thinking-loop guard (`--thinking-loop-tokens`, default 256, 0 never:
+/// `basalt @ 0db0a4faa, serve/config.py:864`, carried by `serve/server.py:512`), read the way
+/// `main.rs`'s `kit_settings` reads it - the merged words' last value, the default when the
+/// flag is not there. The merge refused a value that is not a whole number >= 0
+/// (`flowtilla_config::sampling::budget_count`); one above `u32` is REFUSED, naming the flag and
+/// the value (`rust_differs`: Python takes any whole number; the engine's field is a `u32`).
+fn thinking_loop_tokens(model: &ModelSettings) -> Result<u32, String> {
+    let Some(text) = model.get("--thinking-loop-tokens") else {
+        return Ok(DEFAULT_THINKING_LOOP_TOKENS);
+    };
+    let n = sampling::budget_count(text)?;
+    u32::try_from(n).map_err(|_| {
+        format!(
+            "--thinking-loop-tokens {n}: a loop guard above {} tokens cannot be carried (rust_differs: Python takes any whole number)",
+            u32::MAX
+        )
+    })
+}
+
+/// The default thinking budget (`--reasoning-budget-tokens`,
+/// `basalt @ 0db0a4faa, serve/config.py:851`, carried by `serve/server.py:509`:
+/// `a.reasoning_budget_tokens or 0`). 0 is none, so it leaves the default out; a budget past
+/// `u32` is REFUSED, naming the flag and the value (`rust_differs`: [`ChatDefaults`]' field is the
+/// engine's `u32`, Python takes any whole number).
+fn budget_tokens(model: &ModelSettings) -> Result<Option<u32>, String> {
+    match model.reasoning_budget_tokens() {
+        None | Some(0) => Ok(None),
+        Some(n) => u32::try_from(n).map(Some).map_err(|_| {
+            format!(
+                "--reasoning-budget-tokens {n}: a budget above {} tokens cannot be carried (rust_differs: Python takes any whole number)",
+                u32::MAX
+            )
+        }),
+    }
 }
 
 /// The words the registration pass gives up with, verbatim from

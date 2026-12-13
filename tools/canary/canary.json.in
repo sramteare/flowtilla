@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "server": {
+    "model-cache-mib": 0
+  },
+  "models": [
+    {
+      "alias": "@ALIAS@",
+      "model": "@PACK@",
+      "gpu": "@CARD@",
+      "max-running": 6,
+      "max-context": 524288,
+      "reasoning-effort": "high",
+      "conversation-cache-dir": "@CACHE_DIR@",
+      "conversation-cache-mib": 8192,
+      "conversation-cache-slots": 4,
+      "conversation-cache-min-tokens": 32768,
+      "conversation-cache-disk-mib": 32768
+    }
+  ]
+}

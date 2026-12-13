@@ -205,12 +205,13 @@ plant_bin() {
     restore
 }
 
-# k (H1, G-router): the plain min fold is back at on_totals_reset - the reset's
-# bound folds behind a past queue-beat deadline instead of replacing it, the
-# actor parks on the idle router, and the sweep's Tick never comes.
+# k (H1, G-router): the plain min fold is back at on_totals_reset - a passed
+# deadline is kept instead of replaced. Since the actor's park rule keeps a
+# passed deadline while a reset is pending the actor test no longer needs the
+# fold, so the Driver test of the fold's own output is the one that bites.
 plant_bin p_plain_min_fold_at_on_totals_reset \
-    a_reset_begun_on_an_idle_router_is_still_swept \
-    'binary(/actor_totals_reset_tm10b2a/)' \
+    a_reset_that_starts_replaces_a_passed_deadline \
+    'binary(/accounting_tm10b2a_reset/)' \
     "$SCHED" \
     $'    core.next_deadline = Some(match core.next_deadline {\n        Some(now_at) if now_at > now => now_at.min(at),\n        _ => at,\n    });\n    effects.push(Effect::TotalsReset { model: name, ticket });' \
     $'    core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));\n    effects.push(Effect::TotalsReset { model: name, ticket });' \
@@ -235,4 +236,4 @@ if [[ $FAILED -ne 0 ]]; then
     echo "PLANTS: at least one plant did not fail as expected"
     exit 1
 fi
-echo "PLANTS: all eleven failed as expected and the file is restored"
+echo "PLANTS: every plant failed as expected and the file is restored"
