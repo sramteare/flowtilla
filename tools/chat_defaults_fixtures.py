@@ -23,6 +23,7 @@ files; nothing here is Rust. The tool writes `goldens.json` and one config file 
                                                   file's options
                               sampling_defaults   the merged dict the Python answers
                               props_params        the `/props` params the Python answers
+                              service             the per-model service fields the launch words give
     configs/<name>.json   the `--config` file the row's words are read against: the model entry
                           and nothing else. The pack's metadata is not the config file's
                           (`serve/engine/modelfile.py` 56-59, 109), so no option of a row reaches
@@ -118,6 +119,19 @@ CASES = [
         ["--repetition-penalty", "1.1", "--temperature", "0.5"],
         {"top_p": 0.95, "temperature": 1.0, "top_k": 20},
     ),
+    # A seed above i64 is valid (serve/config.py 540: -2**63 <= seed < 2**64) and so is the lowest.
+    ("seed_above_i64", ["--seed", "18446744073709551615"], {}),
+    ("seed_lowest", ["--seed", "-9223372036854775808"], {}),
+    # Whole numbers where a float field stands: the launch line's and the pack's.
+    ("whole_numbers", ["--temperature", "1", "--penalty-last-n", "64"], {"top_p": 1, "top_k": 20}),
+    # The other service fields at non-default values.
+    ("effort_and_budget", ["--reasoning-effort", "high", "--reasoning-budget-tokens", "2048"], {}),
+    ("no_grammar", ["--no-grammar"], {}),
+    ("grammar_last_wins", ["--no-grammar", "--grammar"], {}),
+    ("room_and_loop", ["--answer-room", "512", "--thinking-loop-tokens", "0"], {}),
+    ("room_auto_big_loop", ["--answer-room", "auto", "--thinking-loop-tokens", "100000"], {}),
+    # The effort word is lower-cased before it is checked (`type=str.lower`).
+    ("effort_uppercase", ["--reasoning-effort", "XHIGH"], {}),
 ]
 
 # `serve/handler.py` 962-966, verbatim: the `/props` params of a model's sampling defaults.
@@ -148,6 +162,39 @@ def merged(argv, pack_sampling):
     return {**sampling_defaults_from_config({"sampling": pack_sampling}), **a.sampling_launch}
 
 
+def service_fields(argv):
+    """basalt @ 0db0a4faa `serve/server.py` 509-512: the per-model service fields the launch words give."""
+    a = parse_settings(build_parser(), argv)[0]
+    return {
+        "reasoning_effort": a.reasoning_effort,
+        "reasoning_budget_tokens": a.reasoning_budget_tokens or 0,
+        "grammar": bool(a.grammar),
+        "answer_room": a.answer_room,
+        "thinking_loop_tokens": a.thinking_loop_tokens,
+    }
+
+
+# Launch words the Python refuses: the goldens hold its own text.
+REFUSALS = [
+    ("refuse_effort_bogus", ["--reasoning-effort", "bogus"]),
+    ("refuse_effort_uppercase_bogus", ["--reasoning-effort", "HIGHEST"]),
+]
+
+
+def refusal_text(argv):
+    """What the real Python's argument parser says when it refuses these words (the text after `error: `)."""
+    import contextlib
+    import io
+
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            parse_settings(build_parser(), argv)
+    except SystemExit:
+        return err.getvalue().strip().splitlines()[-1].split("error: ", 1)[1]
+    raise SystemExit(f"the Python accepted {argv}: not a refusal")
+
+
 def entry_file():
     """The `--config` file a row's words are read against: the model entry, and no option - the
     pack's sampling metadata is the pack's, not the config file's."""
@@ -170,10 +217,15 @@ def build_files():
                 "pack_sampling": pack_sampling,
                 "sampling_defaults": defaults,
                 "props_params": props_params(defaults),
+                "service": service_fields(argv),
             }
         )
         files[f"configs/{name}.json"] = render(entry_file())
-    files["goldens.json"] = render({"rows": rows})
+    refusals = []
+    for name, argv in REFUSALS:
+        refusals.append({"name": name, "argv": argv, "error": refusal_text(argv)})
+        files[f"configs/{name}.json"] = render(entry_file())
+    files["goldens.json"] = render({"rows": rows, "refusals": refusals})
     return files
 
 

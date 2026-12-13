@@ -7,6 +7,13 @@
    "sampling_defaults": {},
    "props_params": {
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
   },
   {
@@ -26,6 +33,13 @@
     "temperature": 0.7,
     "seed": 42,
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
   },
   {
@@ -49,6 +63,13 @@
     "top_k": 20,
     "presence_penalty": 1.5,
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
   },
   {
@@ -69,6 +90,13 @@
     "temperature": 0.2,
     "top_k": 40,
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
   },
   {
@@ -84,6 +112,13 @@
    "props_params": {
     "min_p": 0.05,
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
   },
   {
@@ -107,6 +142,13 @@
     "repeat_penalty": 1.1,
     "repeat_last_n": 64,
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
   },
   {
@@ -122,6 +164,13 @@
    "props_params": {
     "top_k": 0,
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
   },
   {
@@ -139,6 +188,13 @@
    "props_params": {
     "top_k": 0,
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
   },
   {
@@ -159,6 +215,13 @@
     "top_k": 20,
     "top_p": 0.95,
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
   },
   {
@@ -186,7 +249,228 @@
     "top_k": 20,
     "repeat_penalty": 1.1,
     "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
    }
+  },
+  {
+   "name": "seed_above_i64",
+   "argv": [
+    "--seed",
+    "18446744073709551615"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {
+    "seed": 18446744073709551615
+   },
+   "props_params": {
+    "seed": 18446744073709551615,
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
+   }
+  },
+  {
+   "name": "seed_lowest",
+   "argv": [
+    "--seed",
+    "-9223372036854775808"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {
+    "seed": -9223372036854775808
+   },
+   "props_params": {
+    "seed": -9223372036854775808,
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
+   }
+  },
+  {
+   "name": "whole_numbers",
+   "argv": [
+    "--temperature",
+    "1",
+    "--penalty-last-n",
+    "64"
+   ],
+   "pack_sampling": {
+    "top_p": 1,
+    "top_k": 20
+   },
+   "sampling_defaults": {
+    "top_p": 1.0,
+    "top_k": 20,
+    "temperature": 1.0,
+    "penalty_last_n": 64
+   },
+   "props_params": {
+    "top_p": 1.0,
+    "top_k": 20,
+    "temperature": 1.0,
+    "repeat_last_n": 64,
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
+   }
+  },
+  {
+   "name": "effort_and_budget",
+   "argv": [
+    "--reasoning-effort",
+    "high",
+    "--reasoning-budget-tokens",
+    "2048"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": "high",
+    "reasoning_budget_tokens": 2048,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
+   }
+  },
+  {
+   "name": "no_grammar",
+   "argv": [
+    "--no-grammar"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": false,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
+   }
+  },
+  {
+   "name": "grammar_last_wins",
+   "argv": [
+    "--no-grammar",
+    "--grammar"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
+   }
+  },
+  {
+   "name": "room_and_loop",
+   "argv": [
+    "--answer-room",
+    "512",
+    "--thinking-loop-tokens",
+    "0"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": 512,
+    "thinking_loop_tokens": 0
+   }
+  },
+  {
+   "name": "room_auto_big_loop",
+   "argv": [
+    "--answer-room",
+    "auto",
+    "--thinking-loop-tokens",
+    "100000"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 100000
+   }
+  },
+  {
+   "name": "effort_uppercase",
+   "argv": [
+    "--reasoning-effort",
+    "XHIGH"
+   ],
+   "pack_sampling": {},
+   "sampling_defaults": {},
+   "props_params": {
+    "n_predict": -1
+   },
+   "service": {
+    "reasoning_effort": "xhigh",
+    "reasoning_budget_tokens": 0,
+    "grammar": true,
+    "answer_room": "auto",
+    "thinking_loop_tokens": 256
+   }
+  }
+ ],
+ "refusals": [
+  {
+   "name": "refuse_effort_bogus",
+   "argv": [
+    "--reasoning-effort",
+    "bogus"
+   ],
+   "error": "argument --reasoning-effort: invalid choice: 'bogus' (choose from none, low, medium, high, xhigh, max)"
+  },
+  {
+   "name": "refuse_effort_uppercase_bogus",
+   "argv": [
+    "--reasoning-effort",
+    "HIGHEST"
+   ],
+   "error": "argument --reasoning-effort: invalid choice: 'highest' (choose from none, low, medium, high, xhigh, max)"
   }
  ]
 }

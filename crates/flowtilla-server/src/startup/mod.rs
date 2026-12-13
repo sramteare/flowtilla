@@ -289,6 +289,9 @@ fn gpu_text(value: Option<&str>) -> String {
 /// the same flag with.
 const DEFAULT_THINKING_LOOP_TOKENS: u32 = 256;
 
+/// The words `--reasoning-effort` takes (`serve/config.py:857`: `type=str.lower, choices=(...)`).
+const REASONING_EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+
 /// One model's chat defaults: what every request of that model starts from before its own
 /// body is read - the per-model `svc` fields `basalt @ 0db0a4faa, serve/server.py:509-512`
 /// sets at start-up, over the `sampling_defaults` merge of `serve/server.py:440`.
@@ -318,7 +321,20 @@ pub fn chat_defaults(
 ) -> Result<ChatDefaults, String> {
     sampling::check_launch_values(&model.argv)?;
     Ok(ChatDefaults {
-        reasoning_effort: model.get("--reasoning-effort").map(str::to_owned),
+        reasoning_effort: model
+            .get("--reasoning-effort")
+            .map(|word| {
+                let lowered = word.to_lowercase();
+                if REASONING_EFFORTS.contains(&lowered.as_str()) {
+                    Ok(lowered)
+                } else {
+                    Err(format!(
+                        "argument --reasoning-effort: invalid choice: '{lowered}' (choose from {})",
+                        REASONING_EFFORTS.join(", ")
+                    ))
+                }
+            })
+            .transpose()?,
         reasoning_budget_tokens: budget_tokens(model),
         sampling: sampling_from_map(&sampling_defaults_map(model, pack_sampling)?),
         grammar: grammar_on(model),
@@ -396,7 +412,15 @@ pub fn sampling_defaults_map(
 fn value_to_json(value: SamplingValue) -> Value {
     match value {
         SamplingValue::Whole(n) => {
-            Value::Number(i64::try_from(n).map_or(serde_json::Number::from(i64::MAX), serde_json::Number::from))
+            if let Ok(i) = i64::try_from(n) {
+                Value::Number(serde_json::Number::from(i))
+            } else if let Ok(u) = u64::try_from(n) {
+                Value::Number(serde_json::Number::from(u))
+            } else {
+                // Unreachable: the config's range check (`serve/config.py:540`) bounds a seed to
+                // -2**63 <= seed < 2**64, so every whole number that got this far fits i64 or u64.
+                Value::Number(serde_json::Number::from(i64::MAX))
+            }
         }
         SamplingValue::Decimal(f) => number(f),
         SamplingValue::Flag(on) => Value::Bool(on),
