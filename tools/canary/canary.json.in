@@ -8,7 +8,6 @@
       "alias": "@ALIAS@",
       "model": "@PACK@",
       "gpu": "@CARD@",
-      "tokenizer": "@TOKENIZER@",
       "max-running": 6,
       "max-context": 524288,
       "reasoning-effort": "high",

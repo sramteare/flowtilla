@@ -302,8 +302,6 @@ class CanaryTestBase(unittest.TestCase):
         self.engine.chmod(0o755)
         self.pack = self.root / "pack.bin"
         self.pack.write_bytes(b"pack")
-        self.tokenizer = self.root / "tokenizer"
-        self.tokenizer.mkdir()
         self.meminfo = self.root / "meminfo"
         self.meminfo.write_text(
             "MemTotal:       262144000 kB\n"
@@ -347,7 +345,6 @@ class CanaryTestBase(unittest.TestCase):
             "--flowtilla", str(self.stub),
             "--engine-bin", str(self.engine),
             "--pack", str(self.pack),
-            "--tokenizer", str(self.tokenizer),
             "--alias", "canary-model",
             "--state-dir", str(self.state),
             "--interval", "1",
@@ -435,7 +432,7 @@ class TestChecks(CanaryTestBase):
     def test_check_passes(self):
         proc = self.run_check()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        for name in ("port", "engine", "pack", "flowtilla", "template", "tokenizer", "ram", "card"):
+        for name in ("port", "engine", "pack", "flowtilla", "template", "ram", "card"):
             self.assertIn(f"PASS {name}", proc.stdout)
         self.assertNotIn("FAIL", proc.stdout)
 
@@ -482,6 +479,7 @@ class TestRun(CanaryTestBase):
         self.assertEqual(cfg["models"][0]["alias"], "canary-model")
         self.assertNotIn("@", (self.state / "canary.json").read_text(encoding="utf-8"))
         self.assertNotIn("placements", cfg)
+        self.assertNotIn("tokenizer", cfg["models"][0])
         self.assertEqual(cfg["models"][0]["conversation-cache-dir"], str(self.state / "conversations"))
         self.assertTrue((self.state / "conversations").is_dir())
         conn = http.client.HTTPConnection("127.0.0.1", self.stub_port, timeout=5)
@@ -696,7 +694,6 @@ class TestStartSh(CanaryTestBase):
                 "--flowtilla", str(self.stub),
                 "--engine-bin", str(self.engine),
                 "--pack", str(self.pack),
-                "--tokenizer", str(self.tokenizer),
                 "--alias", "canary-model",
                 "--state-dir", str(self.state),
                 "--interval", "1",
@@ -791,6 +788,12 @@ class TestStartSh(CanaryTestBase):
 
 
 class TestOptionParsing(unittest.TestCase):
+    def test_tokenizer_option_is_gone(self):
+        proc = subprocess.run(
+            [CANARY_SH, "--check", "--tokenizer", "x"], capture_output=True, text=True, timeout=5
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+
     def test_missing_option_value_exits_2(self):
         proc = subprocess.run(
             [CANARY_SH, "--check", "--card"],

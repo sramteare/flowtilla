@@ -34,7 +34,7 @@ CANARY_SH = HERE.parent / "canary.sh"
 TESTS_DIR = HERE
 MARKERS = [
     "portcheck", "ramfloor", "pid", "rereserve", "release", "clear", "cachedir",
-    "reserved", "residents", "freevram", "rebodycard", "rebodypid", "startwait",
+    "reserved", "residents", "freevram", "rebodycard", "rebodypid", "startwait", "tokenizer",
 ]
 MARKER_OF = {"rebodycard": "rebody", "rebodypid": "rebody"}
 RAN_RE = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
@@ -58,6 +58,17 @@ def run_suite(canary_sh: Path) -> subprocess.CompletedProcess:
 
 
 def planted_copy(name: str, dest_dir: Path) -> Path:
+    if name == "tokenizer":
+        dest = dest_dir / "canary.sh"
+        shutil.copyfile(CANARY_SH, dest)
+        dest.chmod(0o755)
+        template = (CANARY_SH.parent / "canary.json.in").read_text(encoding="utf-8")
+        marker = '      "reasoning-effort": "high",\n'
+        if template.count(marker) != 1:
+            raise SystemExit("the template must carry exactly one reasoning-effort line")
+        planted_template = template.replace(marker, marker + '      "tokenizer": "/nowhere",\n')
+        (dest_dir / "canary.json.in").write_text(planted_template, encoding="utf-8")
+        return dest
     if name == "startwait":
         dest = dest_dir / "canary.sh"
         shutil.copyfile(CANARY_SH, dest)
