@@ -562,6 +562,7 @@ impl Replay {
             live: LiveRoutes {
                 logs: Some(LogsState::new(Arc::clone(&self.ring), self.stop.clone())),
                 monitor: Some(Arc::clone(&self.hub)),
+                totals: None,
             },
             ..ServerConfig::default()
         };
