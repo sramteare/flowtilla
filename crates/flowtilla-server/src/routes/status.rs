@@ -8,19 +8,27 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, UNIX_EPOCH};
 
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::response::Response;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use flowtilla_config::placements::GpuMode;
 use flowtilla_engine::backend::{SlotRow, SlotTable};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{
-    LiveTurn, ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RequestRecord, RouterHandle, SlotState, TurnFigures,
-    Views, RETRY_AFTER_S,
+    LiveTurn, ModelId, ModelStatus, ModelValue, ReplicaId, Reply, RouterHandle, SlotState, TurnFigures, Views,
+    RETRY_AFTER_S,
 };
 use futures_util::future::join_all;
 use serde_json::{json, Map, Value};
 
-use super::body::{await_reply, confused_reply, err_body, json_response, q, refusal_answer, router_error_response};
+use crate::telemetry::assemble::{
+    assemble_metrics, render_metrics_prometheus, MetricsError, MetricsInput, MetricsQuery,
+};
+use crate::telemetry::live_input::{live_snapshot, metrics_input_json, LiveHandles, TotalsRegistry};
+use crate::telemetry::prom::{wants_prometheus, CONTENT_TYPE};
+
+use super::body::{
+    await_reply, confused_reply, err_body, json_response, msg_body, q, refusal_answer, router_error_response,
+};
 use super::gates::check_auth;
 use super::{alias_of, await_name, query_model, shown_alias, shown_model, shown_or_answer, starting_gate, Shared};
 
@@ -391,15 +399,23 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
     )
 }
 
-/// GET /metrics: one row per configured model - `loaded`, `unloaded`,
-/// `failed`, `loading`, `parked` or `asleep` (rule R5.6, the Python's
-/// `metrics` page figures), the refused model's reason, the load's progress
-/// and the parked model's held MiB where they exist. The rows are the core's
-/// (`crate::views::model_statuses`); the route only answers before the core
-/// is reached when the start-up has shown no model yet (rule R5.1: the start-up
-/// 503 with `Retry-After`).
+/// GET /metrics: the Python's `/metrics` in both of its branches
+/// (`serve/handler.py` 514-543). The live state is read once per request into
+/// the corpus `input` ([`live_snapshot`](crate::telemetry::live_input::live_snapshot)
+/// over the [`LiveHandles`](crate::telemetry::live_input::LiveHandles) the
+/// shared state carries), and the pure assembly answers it: the JSON branch -
+/// `?model=` names the service, else the shown model, as `router.metrics(shown)`
+/// does - answers `assemble_metrics`' `to_text()`, Python's `json.dumps(...,
+/// ensure_ascii=False)`; the Prometheus branch - when the Accept headers or
+/// `?format=` ask for the exposition (`wants_prometheus`, prometheus.py
+/// 79-104) - answers `render_metrics_prometheus` over the picked services (the
+/// named one, or every one with no `?model=`) at the 0.0.4 content type.
+/// `?model=` for a name nothing answers to is the caller's 404, and the route
+/// only answers before the core is reached when the start-up has shown no model
+/// yet (rule R5.1: the start-up 503 with `Retry-After`).
 ///
-/// Python: `serve/handler.py` (`/metrics`), the figures of `views.py`.
+/// Python: `serve/handler.py` 514-543 (`/metrics`), `serve/router.py` 793-817
+/// (`Router.metrics`), `serve/prometheus.py` 79-104 (`wants_prometheus`).
 pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
@@ -409,10 +425,7 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
     }
     // `?model=` narrows the read to one model - `router.metrics(shown)` of
     // that one Service (`serve/handler.py` 539-541) - and a name nothing
-    // answers to is the caller's 404. The engine figures of the row
-    // (`engine.model`, and a record's engine figures - the path, the tokens,
-    // the timings) are the adapter's and stay phase 2; the `requests` log
-    // itself is the core's per-model history (F3).
+    // answers to is the caller's 404.
     let named = match query_model(&req) {
         None => None,
         Some(given) => match await_name(&shared, &given).await {
@@ -421,62 +434,101 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
         },
     };
     let wanted = named.map(|id| alias_of(&shared, id));
-    let statuses = match metrics_rows(&shared, "metrics read").await {
-        Ok(statuses) => statuses,
-        Err(answer) => return answer,
+    // The live input, built once per request: the router's views, each model's
+    // engine, the totals registry and the start-up registry, shaped as the
+    // corpus `input` the assembly parses (the module docs list what reads what,
+    // and which figures the live state does not have yet). The totals registry
+    // is the start-up's when it wired one and the inert registry otherwise -
+    // the corpus's "no totals attribute" value.
+    let totals = match shared.cfg.live.totals.as_ref() {
+        Some(registry) => registry,
+        None => inert_totals(),
     };
-    let rows: Vec<Value> = statuses
-        .iter()
-        .filter(|status| wanted.as_ref().is_none_or(|name| &status.name == name))
-        .map(|status| {
-            let mut row = Map::new();
-            row.insert("name".to_string(), Value::String(status.name.clone()));
-            row.insert("value".to_string(), Value::String(status.value.as_str().to_string()));
-            row.insert(
-                "error".to_string(),
-                status.error.clone().map_or(Value::Null, Value::String),
+    let handles = LiveHandles {
+        router: &shared.handle,
+        models: &shared.cfg.models,
+        facts: &shared.cfg.engine_facts,
+        created: shared.cfg.created,
+        startup: shared.startup.as_ref(),
+        totals,
+        telemetry: shared.cfg.live.telemetry.as_ref(),
+    };
+    let (value, floats) = metrics_input_json(&live_snapshot(&handles).await);
+    let floats: Vec<(&str, f64)> = floats.iter().map(|(pointer, f)| (pointer.as_str(), *f)).collect();
+    let input = match MetricsInput::from_json(&value, &floats) {
+        Ok(input) => input,
+        Err(e) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &err_body("server_error", &format!("the live /metrics input does not parse: {e}")),
             );
-            row.insert(
-                "progress_percent".to_string(),
-                status.progress_percent.map_or(Value::Null, Value::from),
-            );
-            row.insert(
-                "parked_mib".to_string(),
-                status.parked_mib.map_or(Value::Null, Value::from),
-            );
-            Value::Object(row)
-        })
-        .collect();
-    // F3's `requests` row: the named model's finished requests - or the shown
-    // model's with no `?model=`, as `router.metrics(shown)` reads them - the
-    // core's per-model history (`Service.history`, `serve/service.py` L226),
-    // newest last. A record's engine figures are the adapter's (phase 2), so
-    // the row is the two ids the core keeps of the request.
-    let requests: Vec<Value> = match named.or_else(|| shown_model(&shared)) {
-        Some(model) => match history_rows(&shared, model, "metrics read").await {
-            Ok(records) => records
-                .iter()
-                .map(|record| {
-                    let mut row = Map::new();
-                    row.insert("turn".to_string(), Value::from(record.turn.0));
-                    row.insert("replica".to_string(), Value::from(record.replica.0));
-                    Value::Object(row)
-                })
-                .collect(),
+        }
+    };
+    // The Accept matrix: the exposition when the request asks for it, the JSON
+    // dict otherwise (`serve/handler.py` 514-543).
+    if wants_prometheus(
+        req.headers().get(header::ACCEPT).and_then(|v| v.to_str().ok()),
+        format_of_query(&req).as_deref(),
+    ) {
+        return match render_metrics_prometheus(&input, wanted.as_deref()) {
+            Ok(text) => (StatusCode::OK, [(header::CONTENT_TYPE, CONTENT_TYPE)], text).into_response(),
+            Err(MetricsError::UnknownModel(_)) => model_not_found(),
+            Err(MetricsError::Prom(e)) => json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &err_body("server_error", e.message()),
+            ),
+        };
+    }
+    let target = match wanted {
+        Some(name) => name,
+        None => match shown_or_answer(&shared) {
+            Ok(id) => alias_of(&shared, id),
             Err(answer) => return answer,
         },
-        None => Vec::new(),
     };
-    let body = serde_json::to_string(&Value::Object(
-        [
-            ("models".to_string(), Value::Array(rows)),
-            ("requests".to_string(), Value::Array(requests)),
-        ]
-        .into_iter()
-        .collect::<Map<_, _>>(),
-    ))
-    .unwrap_or_else(|_| "{\"models\": [], \"requests\": []}".to_string());
-    json_response(StatusCode::OK, &body)
+    match assemble_metrics(&input, &target, MetricsQuery::default()) {
+        Ok(json) => json_response(StatusCode::OK, &json.to_text()),
+        Err(MetricsError::UnknownModel(_)) => model_not_found(),
+        Err(MetricsError::Prom(e)) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &err_body("server_error", e.message()),
+        ),
+    }
+}
+
+/// The inert totals registry a `/metrics` read falls back to when the start-up
+/// wired none (`cfg.live.totals` is `None` in tests and in a boot that wired no
+/// books): an inert registry holds no model, so the read's accounting stands
+/// zero and its best answers none - the value the corpus uses for "no totals
+/// attribute". Built once, on first use: the registry's default is an inert
+/// one (no model, no keeper), the shape the read needs.
+fn inert_totals() -> &'static TotalsRegistry {
+    static INERT: std::sync::OnceLock<TotalsRegistry> = std::sync::OnceLock::new();
+    INERT.get_or_init(TotalsRegistry::default)
+}
+
+/// The 404 a `/metrics` name nothing answers to owes: the lookup's own body.
+fn model_not_found() -> Response {
+    json_response(StatusCode::NOT_FOUND, &msg_body("model not found"))
+}
+
+/// `parse_qs(urlsplit(self.path).query).get("format", [None])[0]`: the first
+/// `format=` pair of the query, decoded as [`query_model`] reads `model=` - a
+/// pair with an empty value is dropped, so `?format=` names no format.
+fn format_of_query(req: &Request) -> Option<String> {
+    let query = req.uri().query()?;
+    for pair in query.split('&') {
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        if super::unquote_plus(name) == "format" {
+            return Some(super::unquote_plus(value));
+        }
+    }
+    None
 }
 
 /// GET /v1/status. Python: `serve/handler.py` 601-605 - the shown model's
@@ -756,20 +808,20 @@ async fn view_reply(shared: &Shared, views: Views) -> Result<Reply, Response> {
 /// no read asked for: the reads match on this instead of each spelling out the
 /// core's whole `Reply` variant list (which is [`view_rows`]' job, once).
 enum ViewRows {
-    /// The status rows `/metrics` answers and `/props`' load wait polls.
+    /// The status rows `/models`, `/health` and `/props` read; the `/metrics`
+    /// input's own read carries its rows past this table (the live read of
+    /// `telemetry::assemble` asks the core itself).
     Metrics(Vec<ModelStatus>),
-    /// One model's finished requests (F3's `requests` row).
-    History(Vec<RequestRecord>),
-    /// A reply no row read asked for: the confused answer names it.
+    /// A reply no row read asked for: the confused answer names it. A history
+    /// reply stands here too - no read of this file asks for one any more.
     Other,
 }
 
 /// The [`ViewRows`] of one reply. The rows come out by copy: the reply owns
-/// them, and a read answers a handful of models or requests.
+/// them, and a read answers a handful of models.
 fn view_rows(reply: &Reply) -> ViewRows {
     match reply {
         Reply::Metrics(statuses) => ViewRows::Metrics(statuses.clone()),
-        Reply::History(records) => ViewRows::History(records.clone()),
         Reply::Granted { .. }
         | Reply::Failed { .. }
         | Reply::Turn { .. }
@@ -780,6 +832,7 @@ fn view_rows(reply: &Reply) -> ViewRows {
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
+        | Reply::History(_)
         | Reply::Telemetry(_)
         | Reply::Stopped
         | Reply::Error { .. } => ViewRows::Other,
@@ -787,25 +840,14 @@ fn view_rows(reply: &Reply) -> ViewRows {
 }
 
 /// One read of the core's status rows: [`view_reply`]'s command and await, and
-/// the answer a reply no read asked for owes. `/metrics` answers them and
-/// `/props`' load wait polls them, so the read is one function and not two.
+/// the answer a reply no read asked for owes. `/health`, `/models` and
+/// `/props`' load wait read them - the `/metrics` input's own read asks the
+/// core itself - so the read is one function and not two.
 async fn metrics_rows(shared: &Shared, route: &str) -> Result<Vec<ModelStatus>, Response> {
     let reply = view_reply(shared, Views::Metrics).await?;
     match view_rows(&reply) {
         ViewRows::Metrics(statuses) => Ok(statuses),
-        ViewRows::History(_) | ViewRows::Other => Err(confused_reply(route, &reply)),
-    }
-}
-
-/// One read of the core's per-model request history: as [`metrics_rows`] is
-/// for the status rows. The records are the core's own (F3's `requests` row);
-/// the engine figures a record's full Python form carries are the adapter's
-/// and stay phase 2.
-async fn history_rows(shared: &Shared, model: ModelId, route: &str) -> Result<Vec<RequestRecord>, Response> {
-    let reply = view_reply(shared, Views::History(model)).await?;
-    match view_rows(&reply) {
-        ViewRows::History(records) => Ok(records),
-        ViewRows::Metrics(_) | ViewRows::Other => Err(confused_reply(route, &reply)),
+        ViewRows::Other => Err(confused_reply(route, &reply)),
     }
 }
 

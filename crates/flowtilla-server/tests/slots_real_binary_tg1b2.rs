@@ -506,9 +506,13 @@ async fn wait_loaded(boot: &mut Boot) {
         let answer = raw(boot.port, request("GET", "/metrics", None)).await;
         if status_of(&answer) == Some(200) {
             let body: Value = serde_json::from_slice(&payload_of(&answer)).unwrap_or(Value::Null);
+            // The row is the Python's `/v1/models` entry the assembly carries
+            // (`Service.model_entry`, serve/service.py 114-124): `models[].id`
+            // names the model, `models[].status.value` its word.
             let loaded = body.get("models").and_then(Value::as_array).is_some_and(|models| {
                 models.iter().any(|model| {
-                    model.get("name") == Some(&json!(MODEL)) && model.get("value") == Some(&json!("loaded"))
+                    model.get("id") == Some(&json!(MODEL))
+                        && model.get("status").and_then(|status| status.get("value")) == Some(&json!("loaded"))
                 })
             });
             if loaded {

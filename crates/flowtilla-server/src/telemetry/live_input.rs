@@ -8,26 +8,36 @@
 //! (`swap_status`, `Router.metrics`), `serve/server.py` 781-801 (the totals
 //! start-up), `serve/totals.py` (the per-model totals file).
 //!
-//! STUBS in the `TM10b-2a` hooks commit: every signature here is final; the
-//! bodies answer empty values until the `TM10b-2a` run fills them.
+//! The signatures were frozen in the `TM10b-2a` hooks commit; the
+//! [`live_snapshot`] and [`metrics_input_json`] bodies are filled by TM10's
+//! `/metrics` wiring (lane E), which is the run that reads the live state.
+//! [`telemetry_extra`] still answers no speeds until the sampler wiring
+//! (TM10b-2) asks it - the hardware sampler carries [`Extra::default`] until
+//! then.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
+use flowtilla_engine::backend::{EngineView, LiveFacts};
+use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::pyfmt;
 use flowtilla_router::api::{
-    row, AccountingHook, Generation, ModelId, RequestSummary, RouterHandle, StartupView, TOTALS_RESET_DEADLINE,
+    row, AccountingHook, Generation, LiveTurn, ModelId, ModelStatus, ModelValue, ReplicaId, ReplicaView, Reply,
+    ReplyWaiter, RequestRecord, RequestSummary, RouterError, RouterHandle, SlotState, StartupView, SwapView,
+    TelemetryView, TurnFigures, Views, TOTALS_RESET_DEADLINE,
 };
+use futures_util::future::join_all;
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::facts::EngineFacts;
+use crate::facts::{EngineFacts, Facts};
 use crate::telemetry::hw::Extra;
+use crate::telemetry::registry::{E2E_BUCKETS, TPOT_BUCKETS, TTFT_BUCKETS};
 use crate::telemetry::totals::{
     totals_path_for_model, totals_path_of, totals_reset_file, CliPrices, RequestAdds, TotalsHandle, TotalsOwner,
     TotalsState, OWNER_BOUND,
@@ -59,35 +69,817 @@ pub struct LiveHandles<'a> {
     pub telemetry: Option<&'a TelemetryHandle>,
 }
 
-/// One read of the live state: owned, typed, taken at one moment.
-///
-/// STUB: holds nothing until the `TM10b-2a` run.
+/// One read of the live state: owned, taken at one moment - the corpus `input`
+/// (`{now, services, router}`) [`live_snapshot`] shaped from it, and the
+/// non-finite floats JSON cannot hold that ride it.
 #[derive(Debug, Default)]
 pub struct LiveSnapshot {
-    _private: (),
+    /// The corpus `input` the read shaped.
+    input: Value,
+    /// The non-finite floats, as `(RFC 6901 pointer, value)` pairs.
+    floats: Vec<(String, f64)>,
 }
 
-/// Read the live state once. Every engine read is bounded; a read that runs
-/// out answers that figure's empty value, never a hang.
+/// One read's bound: the router's views, one model's totals snapshot and best
+/// read, and each engine's slot table and view. A read that runs out answers
+/// that figure's empty value - the corpus's no-source figure - and the build
+/// goes on: one wedged engine, a gone actor or a backlog behind the books never
+/// stalls the scrape (the bounded-wait rule of `docs/design.md` §3.1 at the
+/// scrape's own scale - well under llm-stats' poll interval, the `/slots`
+/// read's own rule for an engine read).
+const READ_WAIT: Duration = Duration::from_secs(2);
+
+/// Read the live state once: the router's views (`Views::Metrics`,
+/// `Views::Telemetry`, `Views::Slots` and one `Views::History` per configured
+/// model), each model's primary engine's slot table and view, the totals
+/// registry's accounting and best per model, the start-up registry's view and
+/// the telemetry hub's latest hardware snapshot - shaped as the corpus `input`
+/// [`MetricsInput::from_json`](crate::telemetry::assemble::MetricsInput::from_json)
+/// parses. Every figure comes from a live source or is the value Python gives
+/// in the state the source is missing (the figures the input answers without a
+/// live source are listed at the fields that carry them); none is invented.
 ///
-/// STUB: answers an empty snapshot.
+/// Every read is bounded by [`READ_WAIT`]; a read that runs out, the core's
+/// end, a refusal or another read's shape answers that figure's empty value,
+/// never a hang.
 pub async fn live_snapshot(handles: &LiveHandles<'_>) -> LiveSnapshot {
-    // The stub's one await keeps the final `async` signature (the body reads
-    // the router's views and engines with awaits).
-    std::future::ready(()).await;
-    let _ = handles;
-    LiveSnapshot::default()
+    // The build's ONE clock read: the input's `now`, the rate window's instant
+    // and the queue's `at` conversions all read it, as one scrape is one
+    // moment.
+    let since = UNIX_EPOCH.elapsed().unwrap_or_default();
+    let now = since.as_secs_f64();
+    let now_ns = u64::try_from(since.as_nanos()).unwrap_or(u64::MAX);
+
+    // The router reads, sent together and awaited together: the status rows,
+    // the telemetry view, the `/slots` snapshot and one history read per
+    // configured model. Each answers its empty value on any failure - the
+    // scrape degrades over figures, it never fails over the core.
+    let metrics = handles.router.views(Views::Metrics);
+    let telemetry = handles.router.views(Views::Telemetry);
+    let slots = handles.router.views(Views::Slots);
+    let mut history_reads = Vec::with_capacity(handles.models.len());
+    for (model, name) in handles.models {
+        history_reads.push((name, handles.router.views(Views::History(*model))));
+    }
+    let statuses = status_rows(view_read("status", metrics).await);
+    let telemetry = telemetry_view(view_read("telemetry", telemetry).await);
+    let slots_reads = slot_reads(view_read("slots", slots).await);
+    let mut records: Vec<Vec<RequestRecord>> = Vec::with_capacity(history_reads.len());
+    for (name, read) in history_reads {
+        let what = format!("history of {name}");
+        records.push(history_rows(&what, view_read(&what, read).await));
+    }
+
+    // The telemetry hub's latest hardware snapshot, read once for the whole
+    // build: every service carries the same global `Telemetry`'s snapshot, as
+    // Python's `Service.metrics` reads it (serve/service.py 1245-1246). `None`
+    // - no hub on the shared state, or no sample yet - is the no-attribute
+    // state, and the assembly answers its empty fallback (the corpus's
+    // `telemetry: null`).
+    let hardware: Value = match handles.telemetry.and_then(|hub| hub.snapshot().hardware.clone()) {
+        Some(view) => Value::Object(view.as_object().cloned().unwrap_or_default()),
+        None => Value::Null,
+    };
+
+    // One read of each model's primary engine - the slot table's queue depth
+    // and the engine's own view - concurrent across the models, so one hung
+    // engine answers that model's empty figures only.
+    let engines = {
+        let reads = handles.models.iter().map(|(_model, name)| {
+            let router = handles.router;
+            let primary = primary_replica(&telemetry, name);
+            async move { engine_read(router, primary).await }
+        });
+        join_all(reads).await
+    };
+
+    // The services in config order: the accounting and the best awaited per
+    // model, the rest already read.
+    let mut services = Vec::with_capacity(handles.models.len());
+    for (((model, name), (queue_depth, engine_view)), model_records) in handles.models.iter().zip(engines).zip(records)
+    {
+        // The model's first loaded replica's figures: the in-flight count and
+        // the started requests, cloned out of the snapshot (the turns carry the
+        // route's own figures by `Arc`, so the clone is a pointer bump).
+        let (in_flight, live) = slots_reads
+            .iter()
+            .find(|(resident, _, _)| resident == model)
+            .map_or((0_u64, Vec::new()), |(_, in_flight, live)| (*in_flight, live.clone()));
+        let state = ModelState {
+            name,
+            status: statuses.iter().find(|status| status.name == *name),
+            replicas: replicas_of(&telemetry, name),
+            in_flight,
+            live,
+            records: model_records,
+            live_facts: primary_replica(&telemetry, name).and_then(|replica| handles.facts.live(replica)),
+            facts: handles.facts.of_model(*model),
+            queue_depth,
+            engine_view: engine_view.as_ref(),
+            accounting: accounting_of(handles, name).await,
+            best: totals_best_of(handles, name, generation_of_replicas(replicas_of(&telemetry, name))).await,
+            now_ns,
+            telemetry: hardware.clone(),
+        };
+        services.push(state.service_json());
+    }
+
+    let router = router_object(handles, &telemetry, &statuses, now);
+    let mut root = Map::new();
+    root.insert("now".to_string(), Value::from(now));
+    root.insert("services".to_string(), Value::Array(services));
+    root.insert("router".to_string(), Value::Object(router));
+    // No live source produces a non-finite float today (the module docs say
+    // which); the list is the corpus `input_floats` shape, empty.
+    LiveSnapshot {
+        input: Value::Object(root),
+        floats: Vec::new(),
+    }
 }
 
 /// The snapshot as the corpus `input` (`{now, services, router}`), with the
 /// non-finite floats JSON cannot hold as `(RFC 6901 pointer, value)` pairs and
 /// `null` at those places: what `MetricsInput::from_json` takes. Pure.
-///
-/// STUB: answers an empty object and no floats.
 #[must_use]
 pub fn metrics_input_json(snapshot: &LiveSnapshot) -> (Value, Vec<(String, f64)>) {
-    let _ = snapshot;
-    (Value::Object(serde_json::Map::new()), Vec::new())
+    (snapshot.input.clone(), snapshot.floats.clone())
+}
+
+/// The status read's answer as the core's status rows: the rows, or the empty
+/// rows when the read ran out, the core is gone, was refused, or answered
+/// another read's shape - said on the log, never a hang and never a failure.
+fn status_rows(reply: Option<Reply>) -> Vec<ModelStatus> {
+    match reply {
+        Some(Reply::Metrics(statuses)) => statuses,
+        Some(
+            Reply::Granted { .. }
+            | Reply::Failed { .. }
+            | Reply::Turn { .. }
+            | Reply::Preloaded { .. }
+            | Reply::Unloaded { .. }
+            | Reply::Reserved { .. }
+            | Reply::Released { .. }
+            | Reply::Slept { .. }
+            | Reply::Cards(_)
+            | Reply::Slots(_)
+            | Reply::History(_)
+            | Reply::Telemetry(_)
+            | Reply::Stopped
+            | Reply::Error { .. },
+        ) => {
+            tracing::warn!("the /metrics status read answered another read's shape; its rows stand empty");
+            Vec::new()
+        }
+        None => Vec::new(),
+    }
+}
+
+/// The telemetry read's answer as the router's own `/metrics` figures: the
+/// view, or the empty view on any failure (the empty view is Python's router
+/// with no model, no queue and no swap).
+fn telemetry_view(reply: Option<Reply>) -> TelemetryView {
+    match reply {
+        Some(Reply::Telemetry(view)) => *view,
+        Some(
+            Reply::Granted { .. }
+            | Reply::Failed { .. }
+            | Reply::Turn { .. }
+            | Reply::Preloaded { .. }
+            | Reply::Unloaded { .. }
+            | Reply::Reserved { .. }
+            | Reply::Released { .. }
+            | Reply::Slept { .. }
+            | Reply::Cards(_)
+            | Reply::Slots(_)
+            | Reply::History(_)
+            | Reply::Metrics(_)
+            | Reply::Stopped
+            | Reply::Error { .. },
+        ) => {
+            tracing::warn!("the /metrics telemetry read answered another read's shape; its figures stand empty");
+            TelemetryView::default()
+        }
+        None => TelemetryView::default(),
+    }
+}
+
+/// The `/slots` read's answer as the first slot target per resident, in the
+/// snapshot's order - the model's first loaded replica's figures. The empty
+/// list on any failure: every model's in-flight count and started requests
+/// stand empty.
+fn slot_reads(reply: Option<Reply>) -> Vec<(ModelId, u64, Vec<LiveTurn>)> {
+    let targets = match reply {
+        Some(Reply::Slots(targets)) => targets,
+        Some(
+            Reply::Granted { .. }
+            | Reply::Failed { .. }
+            | Reply::Turn { .. }
+            | Reply::Preloaded { .. }
+            | Reply::Unloaded { .. }
+            | Reply::Reserved { .. }
+            | Reply::Released { .. }
+            | Reply::Slept { .. }
+            | Reply::Cards(_)
+            | Reply::Metrics(_)
+            | Reply::History(_)
+            | Reply::Telemetry(_)
+            | Reply::Stopped
+            | Reply::Error { .. },
+        ) => {
+            tracing::warn!("the /metrics slots read answered another read's shape; its figures stand empty");
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
+    let mut reads: Vec<(ModelId, u64, Vec<LiveTurn>)> = Vec::new();
+    for target in &targets {
+        if !reads.iter().any(|(resident, _, _)| resident == &target.resident) {
+            reads.push((target.resident, target.in_flight, target.live.clone()));
+        }
+    }
+    reads
+}
+
+/// One history read's answer as the model's finished requests, the core's
+/// order (oldest first): the records, or the empty records on any failure -
+/// `what` names the read in the log's sentence.
+fn history_rows(what: &str, reply: Option<Reply>) -> Vec<RequestRecord> {
+    match reply {
+        Some(Reply::History(history)) => history,
+        Some(
+            Reply::Granted { .. }
+            | Reply::Failed { .. }
+            | Reply::Turn { .. }
+            | Reply::Preloaded { .. }
+            | Reply::Unloaded { .. }
+            | Reply::Reserved { .. }
+            | Reply::Released { .. }
+            | Reply::Slept { .. }
+            | Reply::Cards(_)
+            | Reply::Slots(_)
+            | Reply::Metrics(_)
+            | Reply::Telemetry(_)
+            | Reply::Stopped
+            | Reply::Error { .. },
+        ) => {
+            tracing::warn!("the /metrics {what} read answered another read's shape; its rows stand empty");
+            Vec::new()
+        }
+        None => Vec::new(),
+    }
+}
+
+/// One view read, sent and awaited: the command's refusal, the core's end, a
+/// bound run out answers `None` - the read's empty value - with the reason said
+/// on the log. The build never waits past [`READ_WAIT`] for the core and never
+/// fails over it.
+async fn view_read(what: &str, send: Result<ReplyWaiter, RouterError>) -> Option<Reply> {
+    let waiter = match send {
+        Ok(waiter) => waiter,
+        Err(err) => {
+            tracing::warn!("the /metrics {what} read never reached the core ({err}); its figures stand empty");
+            return None;
+        }
+    };
+    match tokio::time::timeout(READ_WAIT, waiter).await {
+        Ok(Ok(reply)) => Some(reply),
+        Ok(Err(RouterError::Closed)) => {
+            tracing::warn!("the /metrics {what} read found the core gone; its figures stand empty");
+            None
+        }
+        Ok(Err(err)) => {
+            tracing::warn!("the /metrics {what} read was refused ({err}); its figures stand empty");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("the /metrics {what} read ran out its bound; its figures stand empty");
+            None
+        }
+    }
+}
+
+/// One model's engine figures for the input: the slot table's queue depth and
+/// the engine's own view, each bounded by [`READ_WAIT`] and each answering its
+/// empty value on any failure - an unsupported, failed or hung read is the
+/// engine that reports nothing, never an invented figure. A failed or timed-out
+/// read is logged, as the `/slots` read's is; Unsupported is not (the normal
+/// answer of an engine with neither).
+async fn engine_read(handle: &RouterHandle, replica: Option<ReplicaId>) -> (Option<u32>, Option<EngineView>) {
+    let Some(replica) = replica else {
+        return (None, None);
+    };
+    let Some(backend) = handle.backend(replica) else {
+        return (None, None);
+    };
+    let queue = async {
+        match tokio::time::timeout(READ_WAIT, Arc::clone(&backend).slot_table_op()).await {
+            Ok(Ok(table)) => table.queue_depth,
+            Ok(Err(EngineError::Unsupported(_))) => None,
+            Ok(Err(_)) => {
+                tracing::warn!(replica = ?replica, "the engine's slot table read failed");
+                None
+            }
+            Err(_) => {
+                tracing::warn!(replica = ?replica, "the engine's slot table read timed out");
+                None
+            }
+        }
+    };
+    let view = async {
+        match tokio::time::timeout(READ_WAIT, Arc::clone(&backend).engine_view_op()).await {
+            Ok(Ok(view)) => Some(view),
+            Ok(Err(EngineError::Unsupported(_))) => None,
+            Ok(Err(_)) => {
+                tracing::warn!(replica = ?replica, "the engine's view read failed");
+                None
+            }
+            Err(_) => {
+                tracing::warn!(replica = ?replica, "the engine's view read timed out");
+                None
+            }
+        }
+    };
+    let (queue, view) = tokio::join!(queue, view);
+    (queue, view)
+}
+
+/// The telemetry view's row of one model, the books' order kept.
+fn replicas_of<'a>(telemetry: &'a TelemetryView, name: &str) -> &'a [ReplicaView] {
+    telemetry
+        .models
+        .iter()
+        .find(|view| view.model == name)
+        .map_or(&[], |view| view.replicas.as_slice())
+}
+
+/// The model's first replica - the books keep the primary first - its id.
+fn primary_replica(telemetry: &TelemetryView, name: &str) -> Option<ReplicaId> {
+    replicas_of(telemetry, name).first().map(|replica| replica.replica)
+}
+
+/// The accounting block's figures: the totals registry's snapshot when the
+/// start-up wired one and it answers, the zero state - Python's fresh service,
+/// `started_at` the server's start - until it does. A snapshot that runs out
+/// its bound, whose owner is gone or that misshapes answers the zero state with
+/// a warn: the accounting never takes the scrape down, as Python's in-process
+/// read never fails.
+async fn accounting_of(handles: &LiveHandles<'_>, name: &str) -> Accounting {
+    let Some(handle) = handles.totals.handle(name) else {
+        return Accounting::zero(handles.created);
+    };
+    let snapshot = match tokio::time::timeout(READ_WAIT, handle.snapshot()).await {
+        Ok(Ok(snapshot)) => snapshot,
+        Ok(Err(_gone)) => {
+            tracing::warn!(model = name, "the totals owner is gone; the accounting stands zero");
+            return Accounting::zero(handles.created);
+        }
+        Err(_) => {
+            tracing::warn!(
+                model = name,
+                "the totals snapshot ran out its bound; the accounting stands zero"
+            );
+            return Accounting::zero(handles.created);
+        }
+    };
+    if let Some(accounting) = Accounting::of(&snapshot) {
+        accounting
+    } else {
+        tracing::warn!(
+            model = name,
+            "the totals snapshot misshapes; the accounting stands zero"
+        );
+        Accounting::zero(handles.created)
+    }
+}
+
+/// The totals registry's best of the model, `None` when the registry does not
+/// hold the model or its answer runs out the bound: the assembly replays the
+/// best from the history then, the corpus-validated path.
+async fn totals_best_of(handles: &LiveHandles<'_>, name: &str, generation: Option<Generation>) -> Option<Value> {
+    let registry = &handles.totals;
+    registry.handle(name)?;
+    let best = tokio::time::timeout(READ_WAIT, registry.best(name, generation))
+        .await
+        .ok()?;
+    Some(Value::Object(best))
+}
+
+/// One model's reads for the input, gathered once so the shaping stays one
+/// function per service.
+struct ModelState<'a> {
+    /// The model's alias, the config's name for it.
+    name: &'a str,
+    /// The core's status row, when the core lists the model.
+    status: Option<&'a ModelStatus>,
+    /// The telemetry view's replicas, the books' order (primary first).
+    replicas: &'a [ReplicaView],
+    /// The model's first loaded replica's in-flight count, 0 when it has none.
+    in_flight: u64,
+    /// The model's first loaded replica's started requests, oldest first.
+    live: Vec<LiveTurn>,
+    /// The model's finished requests, the core's order (oldest first).
+    records: Vec<RequestRecord>,
+    /// The primary replica's live facts, when its backend publishes them.
+    live_facts: Option<LiveFacts>,
+    /// The model's static facts, when the server has them.
+    facts: Option<Facts>,
+    /// The primary engine's queue depth, when it reports one.
+    queue_depth: Option<u32>,
+    /// The primary engine's own view, when it answers the read.
+    engine_view: Option<&'a EngineView>,
+    /// The accounting block's figures.
+    accounting: Accounting,
+    /// The totals registry's best, when it holds the model.
+    best: Option<Value>,
+    /// The build's one clock read, in nanoseconds.
+    now_ns: u64,
+    /// The telemetry hub's hardware snapshot as this service's `telemetry`
+    /// attribute: the global snapshot every service carries, `Null` with no
+    /// hub or no sample yet (the no-attribute state).
+    telemetry: Value,
+}
+
+impl ModelState<'_> {
+    /// The service input, in the corpus `services` entry's key order.
+    fn service_json(&self) -> Value {
+        let (live_reqs, tok_s) = self.live_figures();
+        let (loading, loaded, asleep) = self.standing();
+        let mut service = Map::new();
+        service.insert("model".to_string(), Value::String(self.name.to_string()));
+        let mut status = Map::new();
+        status.insert("busy".to_string(), Value::Bool(self.busy()));
+        status.insert("queued".to_string(), Value::from(0));
+        service.insert("status".to_string(), Value::Object(status));
+        service.insert("live_reqs".to_string(), Value::Array(live_reqs));
+        service.insert("history".to_string(), Value::Array(self.history_json()));
+        service.insert("accounting".to_string(), self.accounting_json());
+        service.insert("loading".to_string(), Value::Bool(loading));
+        service.insert("loaded".to_string(), Value::Bool(loaded));
+        service.insert("asleep".to_string(), Value::Bool(asleep));
+        service.insert("slot_stats".to_string(), self.slot_stats_json());
+        // The rows: neither route branch reads them (`include_slots` false on
+        // both); the queue: the adapters report the depth only, never the rows
+        // (the module docs).
+        service.insert(
+            "slot_table".to_string(),
+            Value::Array(vec![Value::Array(Vec::new()), Value::Array(Vec::new())]),
+        );
+        service.insert("load_progress".to_string(), self.load_progress_json());
+        service.insert("tok_s".to_string(), Value::from(tok_s));
+        service.insert("engine".to_string(), self.engine_json());
+        service.insert("telemetry".to_string(), self.telemetry.clone());
+        service.insert("prom".to_string(), empty_prom());
+        service.insert("gpu_index".to_string(), Value::from(self.gpu_index()));
+        if let Some(best) = &self.best {
+            service.insert("best".to_string(), best.clone());
+            if let Some(generation) = generation_of_replicas(self.replicas) {
+                service.insert("best_gen".to_string(), Value::from(generation.0));
+            }
+        }
+        Value::Object(service)
+    }
+
+    /// `busy`: the model has requests in flight.
+    fn busy(&self) -> bool {
+        self.in_flight > 0
+    }
+
+    /// The standing words of the core's status row: Python's asleep service
+    /// stands loaded AND asleep (the state chain reaches `asleep` only through
+    /// loaded); Flowtilla's parked stands neither - its row carries the held
+    /// MiB.
+    fn standing(&self) -> (bool, bool, bool) {
+        match self.status.map(|status| status.value) {
+            Some(ModelValue::Loading) => (true, false, false),
+            Some(ModelValue::Loaded) => (false, true, false),
+            Some(ModelValue::Asleep) => (false, true, true),
+            Some(ModelValue::Parked | ModelValue::Unloaded | ModelValue::Failed) | None => (false, false, false),
+        }
+    }
+
+    /// The running requests as the corpus `live_reqs` entries, and the model's
+    /// decode rate: every live turn's rate summed at the build's one clock
+    /// read, the figures of each turn read once, in [`TurnFigures`]' order
+    /// (`generated` with `Acquire` first, the stamp after it, the rest
+    /// `Relaxed`).
+    fn live_figures(&self) -> (Vec<Value>, f64) {
+        let mut rows = Vec::new();
+        let mut tok_s = 0.0;
+        for turn in &self.live {
+            let figures = &turn.live.start.figures;
+            let generated = figures.generated.load(Ordering::Acquire);
+            let first_ns = figures.first_token_unix_ns.load(Ordering::Relaxed);
+            let prompt = figures.prompt_tokens.load(Ordering::Relaxed);
+            tok_s += figures.tok_s_of(generated, first_ns, self.now_ns);
+            let decoding = first_ns != 0;
+            let mut row = Map::new();
+            row.insert("busy".to_string(), Value::Bool(true));
+            row.insert("started".to_string(), Value::from(turn.live.start.started_unix_s));
+            row.insert(
+                "prompt_tokens".to_string(),
+                Value::from(if prompt == TurnFigures::UNKNOWN { 0 } else { prompt }),
+            );
+            row.insert("generated".to_string(), Value::from(generated));
+            row.insert(
+                "first_token".to_string(),
+                if first_ns == 0 {
+                    Value::Null
+                } else {
+                    Value::from(Duration::from_nanos(first_ns).as_secs_f64())
+                },
+            );
+            row.insert("queued".to_string(), Value::from(0));
+            row.insert(
+                "phase".to_string(),
+                Value::from(if decoding { "answering" } else { "reading the prompt" }),
+            );
+            rows.push(Value::Object(row));
+        }
+        (rows, tok_s)
+    }
+
+    /// The finished requests as Python's history dicts, the core's order
+    /// (oldest first): a record without a summary is skipped, as
+    /// [`rows`](flowtilla_router::api::rows) skips it, and the `id` is the
+    /// accounted number's, the turn's standing in.
+    fn history_json(&self) -> Vec<Value> {
+        self.records
+            .iter()
+            .filter_map(|record| {
+                let summary = record.summary.as_ref()?;
+                let number = record.number.unwrap_or(record.turn.0);
+                Some(row(summary, &format!("r_{number:04}")))
+            })
+            .collect()
+    }
+
+    /// The accounting block: the figures and the four prices - the prices have
+    /// no live source yet, and `null` is Python's unset price.
+    fn accounting_json(&self) -> Value {
+        let mut accounting = Map::new();
+        accounting.insert("started_at".to_string(), Value::from(self.accounting.started_at));
+        accounting.insert("requests_done".to_string(), Value::from(self.accounting.requests_done));
+        accounting.insert("totals".to_string(), Value::Object(self.accounting.totals.clone()));
+        accounting.insert("cost_input_per_million".to_string(), Value::Null);
+        accounting.insert("cost_output_per_million".to_string(), Value::Null);
+        accounting.insert("cost_cache_write_per_million".to_string(), Value::Null);
+        accounting.insert("cost_cache_hit_per_million".to_string(), Value::Null);
+        Value::Object(accounting)
+    }
+
+    /// The slot statistics: the batch's `max(1, batch)` over the in-flight
+    /// count less the engine's queue depth, the `/slots` read's own rule.
+    fn slot_stats_json(&self) -> Value {
+        let queue_depth = self.queue_depth.unwrap_or(0);
+        let total = self.live_facts.map_or(1, |live| live.batch.max(1));
+        let mut stats = Map::new();
+        stats.insert("total".to_string(), Value::from(total));
+        stats.insert(
+            "active".to_string(),
+            Value::from(self.in_flight.saturating_sub(u64::from(queue_depth))),
+        );
+        stats.insert("queue_depth".to_string(), Value::from(queue_depth));
+        Value::Object(stats)
+    }
+
+    /// The load under way's progress: the kind is live; the percent and the gib
+    /// are the engine session's (task 12d) and stand `null` until it lands.
+    fn load_progress_json(&self) -> Value {
+        let Some(kind) = self.replicas.first().and_then(|replica| replica.loading) else {
+            return Value::Null;
+        };
+        let mut progress = Map::new();
+        progress.insert("kind".to_string(), Value::from(kind.as_str()));
+        progress.insert("percent".to_string(), Value::Null);
+        progress.insert("gib".to_string(), Value::Null);
+        Value::Object(progress)
+    }
+
+    /// The engine block: the context chain's figures, the generation, the INFO
+    /// words and the engine's own figures. An engine that reports nothing gives
+    /// the empty figures, never invented ones.
+    fn engine_json(&self) -> Value {
+        let mut engine = Map::new();
+        if let Some(live) = self.live_facts {
+            engine.insert("max_context".to_string(), Value::from(live.max_context));
+            engine.insert("known_ctx".to_string(), Value::from(live.known_ctx));
+        }
+        if let Some(facts) = &self.facts {
+            engine.insert("configured_ctx".to_string(), Value::from(facts.n_ctx));
+        }
+        if let Some(generation) = generation_of_replicas(self.replicas) {
+            engine.insert("gen".to_string(), Value::from(generation.0));
+        }
+        let view = self.engine_view;
+        engine.insert(
+            "info".to_string(),
+            Value::Object(view.map_or_else(Map::new, |view| view.info.clone())),
+        );
+        // The parse requires the key (null stands for "no source yet").
+        engine.insert(
+            "prefill_tok_s_mean".to_string(),
+            match view.and_then(|view| view.prefill_tok_s_mean) {
+                Some(mean) => Value::from(mean),
+                None => Value::Null,
+            },
+        );
+        engine.insert(
+            "conversation".to_string(),
+            Value::Object(view.map_or_else(Map::new, |view| view.conversation.clone())),
+        );
+        if let Some(totals) = view.and_then(|view| view.conversation_totals.clone()) {
+            engine.insert("conversation_totals".to_string(), Value::Object(totals));
+        }
+        if let Some(totals) = view.and_then(|view| view.console_prom_totals.clone()) {
+            engine.insert("console_prom_totals".to_string(), Value::Object(totals));
+        }
+        Value::Object(engine)
+    }
+
+    /// The model's gpu index: the first replica's first card, 0 where the books
+    /// know no card.
+    fn gpu_index(&self) -> i64 {
+        self.replicas
+            .first()
+            .and_then(|replica| replica.cards.as_ref())
+            .and_then(|cards| cards.first())
+            .map_or(0, |card| i64::from(*card))
+    }
+}
+
+/// The primary replica's engine generation, when the books carry one.
+fn generation_of_replicas(replicas: &[ReplicaView]) -> Option<Generation> {
+    replicas.first().and_then(|replica| replica.generation)
+}
+
+/// The accounting block's figures.
+struct Accounting {
+    /// `started_at`: the totals file's `since`, the server's start on a fresh
+    /// service.
+    started_at: f64,
+    /// `requests_done`: the file's `requests`.
+    requests_done: i64,
+    /// The five counts, as the file carries them.
+    totals: Map<String, Value>,
+}
+
+impl Accounting {
+    /// Python's fresh service: the server's start, every count 0 -
+    /// [`TotalsState::load`](crate::telemetry::totals::TotalsState::load)'s own
+    /// fresh state.
+    fn zero(created: u64) -> Self {
+        let mut totals = Map::new();
+        totals.insert("prompt".to_string(), Value::from(0));
+        totals.insert("reused".to_string(), Value::from(0));
+        totals.insert("written".to_string(), Value::from(0));
+        totals.insert("prompt_ms".to_string(), Value::from(0.0));
+        totals.insert("decode_ms".to_string(), Value::from(0.0));
+        Self {
+            started_at: Duration::from_secs(created).as_secs_f64(),
+            requests_done: 0,
+            totals,
+        }
+    }
+
+    /// The totals owner's snapshot: `{"since", "requests", ...the five counts}`.
+    fn of(snapshot: &Value) -> Option<Self> {
+        let snapshot = snapshot.as_object()?;
+        let started_at = snapshot.get("since")?.as_f64()?;
+        let requests_done = snapshot.get("requests")?.as_i64()?;
+        let mut totals = Map::new();
+        for key in ["prompt", "reused", "written", "prompt_ms", "decode_ms"] {
+            let value = snapshot.get(key)?;
+            totals.insert(key.to_string(), value.clone());
+        }
+        Some(Self {
+            started_at,
+            requests_done,
+            totals,
+        })
+    }
+}
+
+/// The router input: the pools and the replica services empty (the module
+/// docs), the queue and the swap off the telemetry view, the registry off the
+/// start-up view, the errors and the held MiB off the status rows.
+fn router_object(
+    handles: &LiveHandles<'_>,
+    telemetry: &TelemetryView,
+    statuses: &[ModelStatus],
+    now: f64,
+) -> Map<String, Value> {
+    let mut router = Map::new();
+    router.insert("pools".to_string(), Value::Object(Map::new()));
+    router.insert("replicas".to_string(), Value::Array(Vec::new()));
+    let mut queue = Vec::with_capacity(telemetry.queue.len());
+    for turn in &telemetry.queue {
+        let mut entry = Map::new();
+        entry.insert("model".to_string(), Value::String(turn.model.clone()));
+        entry.insert("at".to_string(), Value::from(now - turn.waited.as_secs_f64()));
+        entry.insert("holds".to_string(), Value::Bool(turn.holds));
+        queue.push(Value::Object(entry));
+    }
+    router.insert("queue".to_string(), Value::Array(queue));
+    router.insert(
+        "swap".to_string(),
+        telemetry.swap.as_ref().map_or(Value::Null, swap_json),
+    );
+    if let Some(startup) = handles.startup {
+        let view = startup.borrow();
+        let mut registry = Vec::with_capacity(view.slots.len());
+        for slot in &view.slots {
+            let mut entry = Map::new();
+            entry.insert("name".to_string(), Value::String(slot.name.clone()));
+            entry.insert("file".to_string(), Value::String(slot.file.clone()));
+            entry.insert(
+                "state".to_string(),
+                Value::String(match slot.state {
+                    SlotState::Starting => "starting".to_string(),
+                    SlotState::Ready => "ready".to_string(),
+                    SlotState::Failed => "failed".to_string(),
+                }),
+            );
+            if let Some(error) = &slot.error {
+                entry.insert("error".to_string(), Value::String(error.clone()));
+            }
+            entry.insert("max_context".to_string(), Value::from(slot.max_context));
+            if slot.state == SlotState::Ready {
+                if let Some((_, name)) = handles.models.iter().find(|(id, _)| *id == slot.model) {
+                    entry.insert("model".to_string(), Value::String(name.clone()));
+                }
+            }
+            registry.push(Value::Object(entry));
+        }
+        router.insert("registry".to_string(), Value::Array(registry));
+        router.insert("registry_done".to_string(), Value::Bool(view.done));
+    }
+    router.insert("created".to_string(), Value::from(handles.created));
+    let mut errors = Map::new();
+    for status in statuses {
+        if let Some(error) = &status.error {
+            errors.insert(status.name.clone(), Value::String(error.clone()));
+        }
+    }
+    router.insert("errors".to_string(), Value::Object(errors));
+    let mut cache = Map::new();
+    for status in statuses {
+        if let Some(mib) = status.parked_mib {
+            cache.insert(status.name.clone(), Value::from(mib));
+        }
+    }
+    if !cache.is_empty() {
+        router.insert("cache".to_string(), Value::Object(cache));
+    }
+    router
+}
+
+/// One swap under way as the input's `swap`: `Router.swap_status`'s dict
+/// (router.py 784-791), the elapsed rounded to a tenth as the assembly's own
+/// elapsed figures are.
+fn swap_json(swap: &SwapView) -> Value {
+    let mut row = Map::new();
+    row.insert(
+        "from".to_string(),
+        swap.from
+            .as_ref()
+            .map_or(Value::Null, |from| Value::String(from.clone())),
+    );
+    row.insert("to".to_string(), Value::String(swap.to.clone()));
+    row.insert(
+        "phase".to_string(),
+        Value::String(swap.phase.half().as_str().to_string()),
+    );
+    row.insert(
+        "elapsed_s".to_string(),
+        Value::from(py_round1(swap.elapsed.as_secs_f64())),
+    );
+    row.insert("waiting".to_string(), Value::from(swap.waiting));
+    Value::Object(row)
+}
+
+/// The Prometheus snapshot of a service the hub has not recorded: the three
+/// histograms at their reference bounds with every count 0 - Python's fresh
+/// `PromStats`. The hub carries the live one per model, but nothing feeds it a
+/// finished request yet (the feed is a later `TM10b` round), so the zero snapshot
+/// stands - the state the hub would answer today, never an invented figure.
+fn empty_prom() -> Value {
+    let histogram = |buckets: &[f64]| {
+        let counts = vec![Value::from(0u64); buckets.len() + 1];
+        Value::Array(vec![
+            Value::Array(buckets.iter().map(|bound| Value::from(*bound)).collect()),
+            Value::Array(counts),
+            Value::from(0.0),
+            Value::from(0u64),
+        ])
+    };
+    let mut prom = Map::new();
+    prom.insert("ttft".to_string(), histogram(&TTFT_BUCKETS));
+    prom.insert("e2e".to_string(), histogram(&E2E_BUCKETS));
+    prom.insert("tpot".to_string(), histogram(&TPOT_BUCKETS));
+    prom.insert("finished".to_string(), Value::Object(Map::new()));
+    prom.insert("drafts_offered".to_string(), Value::from(0u64));
+    prom.insert("drafts_accepted".to_string(), Value::from(0u64));
+    Value::Object(prom)
 }
 
 /// The shown model's speeds for the hardware sampler (Python's
