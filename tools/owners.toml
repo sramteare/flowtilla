@@ -1908,6 +1908,21 @@ glob = "tools/pricing_fixtures.py"
 owner = "TM10"
 why = "TM10b-2b-2: generator of the pricing route goldens"
 
+[[own]]
+glob = "crates/flowtilla-server/tests/pricing_tm10b2b2.rs"
+owner = "TM10"
+why = "TM10b-2b-2: the gated pricing and totals-reset route tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/pricing_mount_tm10b2b2.rs"
+owner = "TM10"
+why = "TM10b-2b-2: the routes over the cfg.live.totals mount"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/support/pricing_rig.rs"
+owner = "TM10"
+why = "TM10b-2b-2: the pricing route test rig"
+
 # 2026-12-13: CN1 canary (lane D)
 
 [[own]]
