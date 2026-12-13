@@ -22,13 +22,25 @@ classify() rules, per path, in this order:
      place the file);
   3. crates/<dir>/tests/<file>.rs (exactly one
      component after tests/)                   -> the package alone, plus
-     every package that #[path]-includes or
-     include!s the file (includers_of);
+     every package whose sources name the file
+     (includers_of: a line containing the file's
+     basename in any .rs of its src/, tests/,
+     benches/, examples/ or build.rs counts -
+     #[path], include!, include_str!, a
+     relative join(...) read);
   4. any other path under crates/<dir>/tests/  -> "full": these files are read
      across crates (the server's basalt_c2_chat_binary reads the engine's
      tests/data/basalt_le4/render_corpus.json and tests/basalt_la4/tee_engine.py);
   5. any other path under crates/<dir>/        -> the "rdeps" part for that
-     package (src/**, Cargo.toml, build.rs, benches, README).
+     package (src/**, Cargo.toml, build.rs, benches, README);
+  6. a "package" or "rdeps" plan also selects
+     every package of ALWAYS_PACKAGES that
+     exists in the workspace - currently
+     flowtilla-workspace-checks, whose tests
+     scan every crate's sources and manifests
+     and so depend on all of them without a
+     dependency edge - unless an rdeps part
+     already covers it.
 
 Any "full" makes the whole run full: every package, every lib package gets
 doctests, no filter. Otherwise packages = the reverse closure of the rdeps
@@ -79,6 +91,14 @@ import subprocess
 import sys
 
 CRATES = "crates/"
+
+# The packages a "package" or "rdeps" plan always selects too (classify rule
+# 6): flowtilla-workspace-checks' tests (layers, cycles, deps, externals,
+# manifests, router_api, single_owner, machete_ignores) scan every crate's
+# src/, tests/ and Cargo.toml, so they depend on all of them without a
+# dependency edge - a pre-check that did not run them could print PASS on a
+# change that breaks the gate.
+ALWAYS_PACKAGES = ("flowtilla-workspace-checks",)
 
 # The two log shapes the count modes parse (run 2): nextest's Summary line -
 # "88 tests run", "1 test run" and the failure form "1779/3707 tests run"
@@ -166,12 +186,15 @@ def reverse_closure(deps, pkgs):
 
 
 def includers_of(path, repo="."):
-    """The crate dirs whose sources include `path`, other than its own crate.
+    """The crate dirs whose sources name `path`, other than its own crate.
 
-    The default for classify rule 3. A plain text scan (stdlib only) of the
-    .rs files under crates/*/tests/ and crates/*/src/: a line counts when it
-    contains the file's basename and `#[path` or `include!`. In this workspace
-    a crate dir name equals its package name, so the dirs are the packages.
+    The default for classify rule 3. A plain text scan (stdlib only): every
+    .rs file under crates/<other>/src/, tests/, benches/ and examples/ and
+    each crates/<other>/build.rs counts when a line contains the file's
+    basename - no `#[path`/`include!` requirement, so include_str!,
+    include_bytes!, a relative join(...) read and any other mention count;
+    target/ is never scanned. In this workspace a crate dir name equals its
+    package name, so the dirs are the packages.
     """
     basename = os.path.basename(path)
     parts = path.split("/")
@@ -183,23 +206,29 @@ def includers_of(path, repo="."):
     for crate in sorted(os.listdir(root)):
         if crate == own:
             continue
-        for section in ("tests", "src"):
+        sources = []
+        for section in ("src", "tests", "benches", "examples"):
             base = os.path.join(root, crate, section)
-            for dirpath, _dirnames, filenames in os.walk(base):
-                for filename in sorted(filenames):
-                    if not filename.endswith(".rs"):
-                        continue
-                    full = os.path.join(dirpath, filename)
-                    try:
-                        with open(full, "r", encoding="utf-8", errors="replace") as f:
-                            for line in f:
-                                if basename in line and (
-                                    "#[path" in line or "include!" in line
-                                ):
-                                    found.add(crate)
-                                    break
-                    except OSError:
-                        continue
+            for dirpath, dirnames, filenames in os.walk(base):
+                if "target" in dirnames:
+                    dirnames.remove("target")
+                sources.extend(
+                    os.path.join(dirpath, name)
+                    for name in sorted(filenames)
+                    if name.endswith(".rs")
+                )
+        build = os.path.join(root, crate, "build.rs")
+        if os.path.isfile(build):
+            sources.append(build)
+        for full in sources:
+            try:
+                with open(full, "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if basename in line:
+                            found.add(crate)
+                            break
+            except OSError:
+                continue
     return found
 
 
@@ -247,6 +276,12 @@ def classify(paths, pkg_of_dir, deps, has_lib, includers=lambda path: set()):
     if not rdeps_pkgs and not package_pkgs:
         return {"mode": "none", "packages": [], "doc_packages": [], "filter": None}
     covered = reverse_closure(deps, rdeps_pkgs)
+    # Rule 6: the always-selected packages join the package-only part unless
+    # an rdeps part already covers one (its own crate changed).
+    known = set(pkg_of_dir.values())
+    for name in ALWAYS_PACKAGES:
+        if name in known and name not in covered:
+            package_pkgs.add(name)
     packages = sorted(covered | package_pkgs)
     rdeps_parts = sorted(f"rdeps({p})" for p in rdeps_pkgs)
     package_parts = sorted(f"package(={p})" for p in package_pkgs - covered)

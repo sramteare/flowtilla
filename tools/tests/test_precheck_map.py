@@ -1,10 +1,13 @@
 """Tests for tools/precheck_map.py (lane D pre-check, run 1).
 
-The hermetic rows (1)-(18) pin the golden table of classify(): each row is a
+The hermetic rows (1)-(20) pin the golden table of classify(): each row is a
 constant graph (the nine packages of this workspace, dev-deps included, self
 edges removed - never a cargo call) plus the paths, the expected mode, the
 expected packages and the expected nextest filter. Row 18 also pins the
 doc_packages rule with a small custom graph where one package has no lib.
+Rows 19 and 20 pin the always-package rule (rule 6): flowtilla-workspace-
+checks joins every package/rdeps plan (not repeated when an rdeps part already
+covers it), and a graph without the package gains nothing.
 
 The real-tools tests close the loop against the outside world, not Rust-vs-
 Rust: (a) workspace_graph() on this repo returns exactly the nine packages and
@@ -12,9 +15,11 @@ the dependency edges the lane brief lists, every package with a lib; (b) for
 EVERY package P, the packages `cargo nextest list -E 'rdeps(P)'` itself
 selects equal reverse_closure(deps, {P}) limited to the packages that have
 tests, and more than 0 tests are listed for every P that has tests; (c)
-includers_of() finds a #[path]-included file in a throwaway tree under
+includers_of() finds the crates that name a tests file - #[path], include!,
+include_str!, a join(...) read, a benches/ file - in throwaway trees under
 logs/tmp/. The CLI tests pin --paths (same JSON as classify) and the exit-2
-failure path (a bad --repo never prints an empty plan).
+failure path (a bad --repo never prints an empty plan); row 21 pins the
+always-package rule through the real-repo CLI.
 
 Run from the repository root:
 
@@ -88,7 +93,7 @@ def no_includers(path):
 
 
 class GoldenRows(unittest.TestCase):
-    """The hermetic golden table, rows (1)-(18)."""
+    """The hermetic golden table, rows (1)-(20)."""
 
     def assert_plan(self, paths, mode, packages, filt, includers=no_includers):
         result = precheck_map.classify(
@@ -111,8 +116,8 @@ class GoldenRows(unittest.TestCase):
         self.assert_plan(
             ["crates/flowtilla-server/tests/basalt_c2_chat_binary.rs"],
             "package",
-            ["flowtilla-server"],
-            "package(=flowtilla-server)",
+            ["flowtilla-server", "flowtilla-workspace-checks"],
+            "package(=flowtilla-server) | package(=flowtilla-workspace-checks)",
         )
 
     def test_row_03_tests_data_corpus_is_full(self):
@@ -148,32 +153,38 @@ class GoldenRows(unittest.TestCase):
         self.assert_plan(
             ["crates/flowtilla-engine/src/basalt/render.rs"],
             "rdeps",
-            API_ENGINE_ROUTER_SERVER,
-            "rdeps(flowtilla-engine)",
+            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+            "rdeps(flowtilla-engine) | package(=flowtilla-workspace-checks)",
         )
 
     def test_row_08_server_src_is_rdeps(self):
         self.assert_plan(
             ["crates/flowtilla-server/src/main.rs"],
             "rdeps",
-            ["flowtilla-server"],
-            "rdeps(flowtilla-server)",
+            ["flowtilla-server", "flowtilla-workspace-checks"],
+            "rdeps(flowtilla-server) | package(=flowtilla-workspace-checks)",
         )
 
     def test_row_09_engine_manifest_is_rdeps(self):
         self.assert_plan(
             ["crates/flowtilla-engine/Cargo.toml"],
             "rdeps",
-            API_ENGINE_ROUTER_SERVER,
-            "rdeps(flowtilla-engine)",
+            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+            "rdeps(flowtilla-engine) | package(=flowtilla-workspace-checks)",
         )
 
     def test_row_10_hw_src_is_rdeps(self):
         self.assert_plan(
             ["crates/flowtilla-hw/src/nvml.rs"],
             "rdeps",
-            ["flowtilla-api", "flowtilla-hw", "flowtilla-router", "flowtilla-server"],
-            "rdeps(flowtilla-hw)",
+            [
+                "flowtilla-api",
+                "flowtilla-hw",
+                "flowtilla-router",
+                "flowtilla-server",
+                "flowtilla-workspace-checks",
+            ],
+            "rdeps(flowtilla-hw) | package(=flowtilla-workspace-checks)",
         )
 
     def test_row_11_config_src_is_rdeps(self):
@@ -186,8 +197,9 @@ class GoldenRows(unittest.TestCase):
                 "flowtilla-engine",
                 "flowtilla-router",
                 "flowtilla-server",
+                "flowtilla-workspace-checks",
             ],
-            "rdeps(flowtilla-config)",
+            "rdeps(flowtilla-config) | package(=flowtilla-workspace-checks)",
         )
 
     def test_row_12_workspace_files_are_full(self):
@@ -213,8 +225,13 @@ class GoldenRows(unittest.TestCase):
                 "crates/flowtilla-hw/tests/cuda_map.rs",
             ],
             "rdeps",
-            ["flowtilla-api", "flowtilla-hw", "flowtilla-server"],
-            "rdeps(flowtilla-api) | package(=flowtilla-hw)",
+            [
+                "flowtilla-api",
+                "flowtilla-hw",
+                "flowtilla-server",
+                "flowtilla-workspace-checks",
+            ],
+            "rdeps(flowtilla-api) | package(=flowtilla-hw) | package(=flowtilla-workspace-checks)",
         )
 
     def test_row_15_full_wins_over_mapped_paths(self):
@@ -226,8 +243,8 @@ class GoldenRows(unittest.TestCase):
         self.assert_plan(
             ["crates/flowtilla-engine/tests/fake_x.rs"],
             "package",
-            ["flowtilla-engine", "flowtilla-server"],
-            "package(=flowtilla-engine) | package(=flowtilla-server)",
+            ["flowtilla-engine", "flowtilla-server", "flowtilla-workspace-checks"],
+            "package(=flowtilla-engine) | package(=flowtilla-server) | package(=flowtilla-workspace-checks)",
             includers=lambda path: {"flowtilla-server"},
         )
 
@@ -238,16 +255,16 @@ class GoldenRows(unittest.TestCase):
                 "crates/flowtilla-server/tests/a.rs",
             ],
             "rdeps",
-            ["flowtilla-server"],
-            "rdeps(flowtilla-server)",
+            ["flowtilla-server", "flowtilla-workspace-checks"],
+            "rdeps(flowtilla-server) | package(=flowtilla-workspace-checks)",
         )
 
     def test_row_18_doc_packages_need_a_lib(self):
         result = self.assert_plan(
             ["crates/flowtilla-engine/src/basalt/render.rs"],
             "rdeps",
-            API_ENGINE_ROUTER_SERVER,
-            "rdeps(flowtilla-engine)",
+            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+            "rdeps(flowtilla-engine) | package(=flowtilla-workspace-checks)",
         )
         self.assertEqual(result["doc_packages"], result["packages"])
         custom_pkg_of_dir = {"x": "x", "y": "y"}
@@ -260,6 +277,39 @@ class GoldenRows(unittest.TestCase):
         self.assertEqual(result["packages"], ["x", "y"])
         self.assertEqual(result["doc_packages"], ["x"])
         self.assertEqual(result["filter"], "rdeps(x)")
+
+    def test_row_19_workspace_checks_src_is_rdeps_alone(self):
+        """flowtilla-workspace-checks has no dependents: its own src change is
+        an rdeps of itself alone, and rule 6 does not repeat the package (an
+        rdeps part already covers it)."""
+        self.assert_plan(
+            ["crates/flowtilla-workspace-checks/src/lib.rs"],
+            "rdeps",
+            ["flowtilla-workspace-checks"],
+            "rdeps(flowtilla-workspace-checks)",
+        )
+
+    def test_row_20_always_package_absent_adds_nothing(self):
+        """Row 18's custom graph, without flowtilla-workspace-checks: rule 6
+        adds nothing when the package does not exist in the workspace (the
+        throwaway workspaces of test_precheck_sh.py)."""
+        custom_pkg_of_dir = {"x": "x", "y": "y"}
+        custom_deps = {"x": set(), "y": {"x"}}
+        custom_has_lib = {"x": True, "y": False}
+        result = precheck_map.classify(
+            ["crates/x/src/a.rs"], custom_pkg_of_dir, custom_deps, custom_has_lib
+        )
+        self.assertEqual(result["mode"], "rdeps")
+        self.assertEqual(result["packages"], ["x", "y"])
+        self.assertEqual(result["doc_packages"], ["x"])
+        self.assertEqual(result["filter"], "rdeps(x)")
+        result = precheck_map.classify(
+            ["crates/x/tests/a.rs"], custom_pkg_of_dir, custom_deps, custom_has_lib
+        )
+        self.assertEqual(result["mode"], "package")
+        self.assertEqual(result["packages"], ["x"])
+        self.assertEqual(result["doc_packages"], ["x"])
+        self.assertEqual(result["filter"], "package(=x)")
 
     def test_reverse_closure_seed_and_dependents(self):
         self.assertEqual(
@@ -366,6 +416,67 @@ class RealRepo(unittest.TestCase):
         found = precheck_map.includers_of("crates/a/tests/own_helper.rs", repo=str(root))
         self.assertEqual(found, set())
 
+    def test_c_includers_of_finds_include_str(self):
+        """Review F2: a bare include_str! read of another crate's tests file
+        counts; crate c, which never names the file, gives nothing."""
+        root = Path(tempfile.mkdtemp(dir=str(TMP_BASE)))
+        self.addCleanup(shutil.rmtree, root, True)
+        tests_a = root / "crates" / "a" / "tests"
+        tests_a.mkdir(parents=True)
+        (tests_a / "fake_x.rs").write_text("// the read file\n")
+        src_b = root / "crates" / "b" / "src"
+        src_b.mkdir(parents=True)
+        (src_b / "lib.rs").write_text(
+            'const _X: &str = include_str!("../../a/tests/fake_x.rs");\n'
+        )
+        src_c = root / "crates" / "c" / "src"
+        src_c.mkdir(parents=True)
+        (src_c / "lib.rs").write_text("pub fn unrelated() {}\n")
+        found = precheck_map.includers_of("crates/a/tests/fake_x.rs", repo=str(root))
+        self.assertEqual(found, {"b"})
+
+    def test_c_includers_of_finds_a_join_read(self):
+        """Review F2: a relative join(...) read naming the file counts."""
+        root = Path(tempfile.mkdtemp(dir=str(TMP_BASE)))
+        self.addCleanup(shutil.rmtree, root, True)
+        tests_a = root / "crates" / "a" / "tests"
+        tests_a.mkdir(parents=True)
+        (tests_a / "fake_x.rs").write_text("// the read file\n")
+        src_b = root / "crates" / "b" / "src"
+        src_b.mkdir(parents=True)
+        (src_b / "lib.rs").write_text(
+            "fn read_it() {\n"
+            "    let _ = std::fs::read_to_string(\n"
+            '        Path::new(env!("CARGO_MANIFEST_DIR")).join("../a/tests/fake_x.rs"),\n'
+            "    );\n"
+            "}\n"
+        )
+        src_c = root / "crates" / "c" / "src"
+        src_c.mkdir(parents=True)
+        (src_c / "lib.rs").write_text("pub fn unrelated() {}\n")
+        found = precheck_map.includers_of("crates/a/tests/fake_x.rs", repo=str(root))
+        self.assertEqual(found, {"b"})
+
+    def test_c_includers_of_scans_benches(self):
+        """Review F2: a file under benches/ naming the file counts."""
+        root = Path(tempfile.mkdtemp(dir=str(TMP_BASE)))
+        self.addCleanup(shutil.rmtree, root, True)
+        tests_a = root / "crates" / "a" / "tests"
+        tests_a.mkdir(parents=True)
+        (tests_a / "fake_x.rs").write_text("// the read file\n")
+        benches_b = root / "crates" / "b" / "benches"
+        benches_b.mkdir(parents=True)
+        (benches_b / "read.rs").write_text(
+            "fn main() {\n"
+            '    let _ = std::fs::read_to_string("../a/tests/fake_x.rs");\n'
+            "}\n"
+        )
+        src_c = root / "crates" / "c" / "src"
+        src_c.mkdir(parents=True)
+        (src_c / "lib.rs").write_text("pub fn unrelated() {}\n")
+        found = precheck_map.includers_of("crates/a/tests/fake_x.rs", repo=str(root))
+        self.assertEqual(found, {"b"})
+
 
 def run_git(repo, *args):
     proc = subprocess.run(
@@ -458,9 +569,31 @@ class Cli(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertEqual(json.loads(proc.stdout), expected)
         self.assertEqual(expected["mode"], "rdeps")
-        self.assertEqual(expected["packages"], API_ENGINE_ROUTER_SERVER)
-        self.assertEqual(expected["doc_packages"], API_ENGINE_ROUTER_SERVER)
-        self.assertEqual(expected["filter"], "rdeps(flowtilla-engine)")
+        self.assertEqual(
+            expected["packages"],
+            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+        )
+        self.assertEqual(
+            expected["doc_packages"],
+            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+        )
+        self.assertEqual(
+            expected["filter"],
+            "rdeps(flowtilla-engine) | package(=flowtilla-workspace-checks)",
+        )
+
+    def test_row_21_cli_always_selects_workspace_checks(self):
+        """Review F1 through the real CLI: flowtilla-workspace-checks has no
+        dependency edges, but its tests scan every crate, so a rdeps plan for
+        another crate still carries it in packages and filter."""
+        proc = self.run_cli(
+            "--paths", "crates/flowtilla-router/src/x.rs", "--repo", "."
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        plan = json.loads(proc.stdout)
+        self.assertEqual(plan["mode"], "rdeps")
+        self.assertIn("flowtilla-workspace-checks", plan["packages"])
+        self.assertIn("package(=flowtilla-workspace-checks)", plan["filter"])
 
     def test_bad_repo_exits_2_never_an_empty_plan(self):
         with tempfile.TemporaryDirectory(dir=str(TMP_BASE)) as plain:

@@ -24,7 +24,14 @@ The plants and the golden rows that catch them:
   12. nextest_count ignoring the N/M form (run 2) -> the failure-summary
       golden fails;
   13. --nextest-count exiting 0 for N=0 (run 2) -> the CLI golden fails;
-  14. doctest_count ignoring `failed` (run 2) -> its golden fails.
+  14. doctest_count ignoring `failed` (run 2) -> its golden fails;
+  15. ALWAYS_PACKAGES emptied (rule 6 off) -> rows 02, 07 and the row-21 CLI
+      test fail (the always-package never joins a plan);
+  16. rule 6 without the workspace-membership check (the always-package is
+      added even when it does not exist in the workspace) -> row 20 fails;
+  17. includers_of back to requiring #[path/include! -> the include_str! and
+      join-read includers tests fail;
+  18. includers_of skipping benches/ -> the benches includers test fails.
 
 Run from the repository root:
 
@@ -158,6 +165,33 @@ PLANTS = [
         "doctest-count-ignores-failed",
         "int(m.group(1)) + int(m.group(2))",
         "int(m.group(1))",
+    ),
+    (
+        # rule 6 off: ALWAYS_PACKAGES emptied, the always-selected package
+        # never joins a package/rdeps plan (rows 02, 07, 21).
+        "always-packages-emptied",
+        'ALWAYS_PACKAGES = ("flowtilla-workspace-checks",)',
+        "ALWAYS_PACKAGES = ()",
+    ),
+    (
+        # rule 6 without the workspace-membership check: the always-package is
+        # added even when it does not exist in the workspace (row 20).
+        "always-package-added-when-absent",
+        "        if name in known and name not in covered:",
+        "        if name not in covered:",
+    ),
+    (
+        # includers_of back to requiring #[path/include!: the include_str! and
+        # join-read tests fail (review F2).
+        "includers-requires-path-include",
+        "                        if basename in line:",
+        '                        if basename in line and ("#[path" in line or "include!" in line):',
+    ),
+    (
+        # includers_of skipping benches/: the benches test fails (review F2).
+        "includers-skips-benches",
+        '("src", "tests", "benches", "examples")',
+        '("src", "tests", "examples")',
     ),
 ]
 

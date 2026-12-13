@@ -124,7 +124,7 @@ Nothing in this section is wired yet unless it says so. Each line names the plan
 ## Lane pre-check (`tools/precheck.sh`)
 
 A lane's own quick check before it hands a change over; it is not the gate (the gate is
-`tools/check.sh` plus the integrator's trial gate). It runs only the tests a change needs.
+`tools/check.sh` plus the integrator's trial gate). It runs the tests a change needs: the selected packages and, always, `flowtilla-workspace-checks`, whose tests scan every crate's source and manifests (layering, single owner, manifests) and so depend on all of them without a dependency edge.
 
     tools/precheck.sh [--base REF] [--plan]
 
@@ -138,9 +138,9 @@ the plan and runs nothing: `precheck: mode=<mode> base=<sha> packages=<list>` an
 
 | changed path | mode | tests run |
 | --- | --- | --- |
-| `crates/<c>/tests/<file>.rs` (top of `tests/` only) | `package` | that package, plus any package that `#[path]`-includes the file |
+| `crates/<c>/tests/<file>.rs` (top of `tests/` only) | `package` | that package, plus any package whose sources name the file (`#[path]`, `include!`, `include_str!`, a relative `join(...)` read) (+ `flowtilla-workspace-checks`) |
 | anything else under `crates/<c>/tests/` (`data/**`, `support/**`, any subdirectory, non-`.rs` files) | `full` | the whole workspace: these files are read across crates (the server's `basalt_c2_chat_binary` reads the engine's `tests/data/basalt_le4/render_corpus.json` and `tests/basalt_la4/tee_engine.py`) |
-| `crates/<c>/src/**`, `crates/<c>/Cargo.toml`, other files of the crate | `rdeps` | the package and every workspace package that depends on it (`rdeps(<pkg>)`) |
+| `crates/<c>/src/**`, `crates/<c>/Cargo.toml`, other files of the crate | `rdeps` | the package and every workspace package that depends on it (`rdeps(<pkg>)`) (+ `flowtilla-workspace-checks`) |
 | anything outside `crates/` (`Cargo.toml`, `Cargo.lock`, `tools/`, `.config/`, `docs/`), an unknown crate directory | `full` | the whole workspace |
 | no change against the base | `none` | nothing, exit 0 |
 
