@@ -1781,3 +1781,214 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
     );
     rig.ended();
 }
+
+/// The v2 `--config` of one of the ENGINE-FACTS P3a-2b tests: the same ONE
+/// Basalt model as [`write_config`], with the model's own `"vision"` word -
+/// `schema.rs`'s `option_words` renders it as the entry's `--vision MODE` word,
+/// and `main.rs`'s `vision_of` reads it off the merged settings (`off`: no
+/// vision; `cpu`: a sidecar encoder; `dynamic`: the engine encodes) - and an
+/// optional `"server": {"lazy": true}`, the word that keeps the eager first
+/// load (`main.rs` 360-369) from running, as [`write_lazy_config`] does.
+/// `vision` `None` leaves the key out: the model's vision stays the default,
+/// off. The model is registered and shown like any other, and - eager - loads
+/// at start-up as [`write_config`]'s does.
+fn write_vision_config(dir: &Path, vision: Option<&str>, lazy: bool) -> PathBuf {
+    let model = dir.join("model.basalt");
+    fs::write(&model, b"").expect("the empty model file writes");
+    let mut entry = json!({
+        "model": model.display().to_string(),
+        "alias": ALIAS,
+        "ready": CTX,
+    });
+    if let Some(word) = vision {
+        entry["vision"] = json!(word);
+    }
+    let mut server = json!({"tokenizer": tokenizer().display().to_string()});
+    if lazy {
+        server["lazy"] = json!(true);
+    }
+    let config = json!({
+        "version": 2,
+        "server": server,
+        "engine": {},
+        "models": [entry],
+    });
+    let path = dir.join("config-vision.json");
+    let text = serde_json::to_string_pretty(&config).expect("the config is valid JSON");
+    fs::write(&path, text).expect("the config file writes");
+    path
+}
+
+/// The four no-vision goldens' request bodies, BYTE for BYTE what the REAL
+/// Python handler was asked (`basalt @ 0db0a4faa`, a `--mock-engine` service
+/// started WITHOUT `--vision`), POST `/v1/messages`: none carries a `"model"`
+/// key, and a single-model server resolves an unnamed request to its one model
+/// (`serve/handler.py` 806-810), as this file's one-model configs do. G1 is an
+/// image in a user message; G2 an image in `system`; G3 a video in `system`;
+/// G4 a video in a `tool_result`.
+const G1_REQUEST: &str = r#"{"messages": [{"content": [{"text": "what is this?", "type": "text"}, {"source": {"data": "AA==", "media_type": "image/jpeg", "type": "base64"}, "type": "image"}], "role": "user"}]}"#;
+const G2_REQUEST: &str = r#"{"messages": [{"content": "u", "role": "user"}], "system": [{"text": "x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=sdk-cli; cch=b145e;", "type": "text"}, {"source": {"data": "AA==", "media_type": "image/png", "type": "base64"}, "type": "image"}]}"#;
+const G3_REQUEST: &str = r#"{"messages": [{"content": "u", "role": "user"}], "system": [{"text": "s", "type": "text"}, {"source": "v", "type": "video"}]}"#;
+const G4_REQUEST: &str = r#"{"messages": [{"content": [{"content": [{"source": "v", "type": "video"}], "tool_use_id": "t1", "type": "tool_result"}], "role": "user"}]}"#;
+
+/// The golden 400 bodies, the real Python's own words: the images body
+/// (`_refuse_images`, `serve/service.py` 1507-1508 `self.vision is None`) for
+/// G1 and G2, the videos body (`_check_videos`' same refusal) for G3 and G4.
+const G1_IMAGES: &str = r#"{"error": {"message": "this server was started without image input (--vision), so it cannot read images", "type": "invalid_request_error"}}"#;
+const G3_VIDEOS: &str = r#"{"error": {"message": "this server was started without image input (--vision), so it cannot read videos", "type": "invalid_request_error"}}"#;
+
+/// The raw body of one of the goldens' answers, with the byte-for-byte note the
+/// test owes its report: the JSON equality is the check that stands. The goldens
+/// are the fixture file's text, whose JSON is KEY-SORTED (`message` before
+/// `type`); the real Python writes `json.dumps(obj, ensure_ascii=False)` with no
+/// `sort_keys` (basalt @ 0db0a4faa `serve/handler.py` 439) over
+/// `{"error": {"type": ..., "message": ...}}` (862, 866), `type` first, as this
+/// route's `err_body` does. So the raw text is EXPECTED to differ from the golden
+/// in key order only, and is printed, never asserted.
+fn assert_golden_body(name: &str, reply: &Reply, golden: &str, tails: &str) {
+    assert_eq!(
+        reply.status, 400,
+        "{name}: the no-vision model answers the golden's 400, not {}: {tails}",
+        reply.status
+    );
+    let body: Value = serde_json::from_slice(&reply.body)
+        .unwrap_or_else(|error| panic!("{name}: the 400 body is JSON ({error}): {tails}"));
+    let want: Value = serde_json::from_str(golden).expect("the golden body is JSON");
+    assert_eq!(body, want, "{name}: the 400 body is Python's own: {tails}");
+    let raw = String::from_utf8_lossy(&reply.body).into_owned();
+    if raw == golden {
+        eprintln!("{name}: the raw body equals the golden's text byte for byte");
+    } else {
+        eprintln!(
+            "{name}: the raw body is not the key-sorted golden's text byte for byte (expected: Python writes \
+             `type` first, as this route does): {raw}"
+        );
+    }
+}
+
+/// ENGINE-FACTS P3a-2b: a model without vision answers the real Python's
+/// no-vision 400s, in Python's ORDER.
+///
+/// The goldens are the REAL Python handler's (`basalt @ 0db0a4faa`, a
+/// `--mock-engine` service started WITHOUT `--vision`), POST `/v1/messages`,
+/// the request bodies byte for byte what Python was asked. The ORDER is the
+/// point: the no-vision refusal (`serve/service.py` 1507-1508, `self.vision is
+/// None`) comes BEFORE the system-image (G2) and tool-result-video (G4)
+/// refusals - G2 answers the images body, NOT "a system prompt cannot hold an
+/// image", and G4 the videos body, NOT "a tool result cannot hold a video".
+///
+/// The model is the default (Off) - the config carries no `"vision"` word -
+/// booted EAGER as [`Rig::new`] does, so its vision fact is `Some(false)` from
+/// the start-up fill (`checked_books`, `basalt_launch_vision != Vision::Off`)
+/// and the route's media check reads it through `EngineFacts::vision`.
+#[test]
+fn a_model_without_vision_answers_pythons_no_vision_400s_in_pythons_order() {
+    let dir = scratch("no_vision_400s");
+    let config = write_vision_config(&dir, None, false);
+    let boot = Boot::over(&dir, &config);
+    let mut rig = Rig {
+        dir,
+        boot,
+        deadline: Instant::now() + TEST_BUDGET,
+    };
+    wait_health(&mut rig.boot, BOOT_WAIT);
+    let goldens = [
+        ("G1", G1_REQUEST, G1_IMAGES),
+        ("G2", G2_REQUEST, G1_IMAGES),
+        ("G3", G3_REQUEST, G3_VIDEOS),
+        ("G4", G4_REQUEST, G3_VIDEOS),
+    ];
+    for (name, request, golden) in goldens {
+        let reply = exchange(
+            rig.boot.port,
+            &wire("POST", "/v1/messages", request.as_bytes()),
+            rig.deadline,
+        );
+        assert_golden_body(name, &reply, golden, &rig.boot.tails());
+    }
+    rig.ended();
+}
+
+/// ENGINE-FACTS P3a-2b: the lazy single-model sidecar - dropped - answers the
+/// no-vision 400.
+///
+/// Python drops a sidecar's vision under lazy loading of a SINGLE model
+/// (`serve/server.py` 441-442 `if a.lazy and not multi:
+/// drop_sidecar_vision(cfg)`; `serve/server.py` 369-375), so the `"cpu"`
+/// model's vision fact is `Some(false)` even though the config named a
+/// sidecar (`checked_books` fills it after the drop, `lazy_vision`), and the
+/// route's media check refuses G1 with the images body. The request may load
+/// the lazy model first (the fake engine starts); the answer is still the 400.
+#[test]
+fn a_lazy_single_model_sidecar_answers_the_no_vision_400() {
+    let dir = scratch("lazy_sidecar_400");
+    let config = write_vision_config(&dir, Some("cpu"), true);
+    let boot = Boot::over(&dir, &config);
+    let mut rig = Rig {
+        dir,
+        boot,
+        deadline: Instant::now() + TEST_BUDGET,
+    };
+    wait_health(&mut rig.boot, BOOT_WAIT);
+    let reply = exchange(
+        rig.boot.port,
+        &wire("POST", "/v1/messages", G1_REQUEST.as_bytes()),
+        rig.deadline,
+    );
+    assert_golden_body("G1", &reply, G1_IMAGES, &rig.boot.tails());
+    rig.ended();
+}
+
+/// ENGINE-FACTS P3a-2b: the `dynamic` model's check passes - the route answers
+/// whatever it answers, NEVER the no-vision 400.
+///
+/// `"vision": "dynamic"` is Python's `self.vision is not None` (`EngineVision`,
+/// `serve/server.py` 438-453): `checked_books` fills `Some(true)`, so the
+/// route's media check skips its refusal and the request reaches the fake
+/// engine. The test asserts what it owes the route - no "started without image
+/// input" in the body - AND that the request really got past the check: the
+/// fake engine refuses a message-list prompt with a 500 "generate from a message
+/// list is unsupported by this engine" (pinned in `basalt_c2_chat_binary.rs`), so
+/// a refusal BEFORE the check (a failed load, a 404, a busy model) cannot pass.
+#[test]
+fn a_vision_dynamic_model_does_not_answer_the_no_vision_400() {
+    let dir = scratch("dynamic_vision");
+    let config = write_vision_config(&dir, Some("dynamic"), false);
+    let boot = Boot::over(&dir, &config);
+    let mut rig = Rig {
+        dir,
+        boot,
+        deadline: Instant::now() + TEST_BUDGET,
+    };
+    wait_health(&mut rig.boot, BOOT_WAIT);
+    let reply = exchange(
+        rig.boot.port,
+        &wire("POST", "/v1/messages", G1_REQUEST.as_bytes()),
+        rig.deadline,
+    );
+    let raw = String::from_utf8_lossy(&reply.body).into_owned();
+    assert!(
+        !raw.contains("started without image input"),
+        "the dynamic model's check passes, but the route answered the no-vision 400 \
+         (status {}): {raw} {}",
+        reply.status,
+        rig.boot.tails()
+    );
+    assert_eq!(
+        reply.status,
+        500,
+        "the dynamic model's check passed and the request reached the engine, which refuses a \
+         message list: {raw} {}",
+        rig.boot.tails()
+    );
+    assert!(
+        raw.contains("generate from a message list is unsupported by this engine"),
+        "the 500 is the engine's own refusal, not a refusal before the check: {raw} {}",
+        rig.boot.tails()
+    );
+    eprintln!(
+        "the dynamic model's answer to G1: status {}, body {}",
+        reply.status, raw
+    );
+    rig.ended();
+}
