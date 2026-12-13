@@ -47,7 +47,11 @@ is 262144 - the smallest engine that keeps `_prepare` on the text path (serve/se
 1522, 1492-1496).
 
 Record per case: "name" (route + "-" + the input case's name), "request",
-"route" (openai|anthropic|responses), "text" (body+tail), "body", "tail", "plain" and "cuts"
+"request_wire" (`json.dumps(req)`: the request body exactly as Python received it, default
+separators and no key sorting - the key order the client sent it with, which `request` loses
+because the file's outer `json.dumps` sorts keys; a string, so the outer sort leaves its inside
+alone), for tests that post the case byte for byte, "route" (openai|anthropic|responses),
+"text" (body+tail), "body", "tail", "plain" and "cuts"
 as `PromptText.byte_spans()` / `byte_cuts()` give them - UTF-8 byte offsets (serve/prompt.py
 79-95), "clip", "max_new" (as prepare settles it), "ids" (`PromptText.ids()`), "header_words"
 (`PromptText.header_words()`), "nbytes" (the text's UTF-8 length) and "thinking"
@@ -157,7 +161,7 @@ ROUTES = {"openai": route_openai, "responses": route_responses, "anthropic": rou
 
 def case(svc, route: str, name: str, req: dict) -> dict:
     """One request as the corpus records it: the route's translation, then prepare's TEXT path."""
-    out = {"name": name, "route": route, "request": req}
+    out = {"name": name, "route": route, "request": req, "request_wire": json.dumps(req)}
     try:
         messages, tools, kwargs, force, max_new = ROUTES[route](svc, deepcopy(req))
         prompt, thinking, max_new = svc.prepare(deepcopy(messages), deepcopy(tools),
@@ -206,8 +210,63 @@ def openai_cases():
         ("effort_none", req(ONE_USER, reasoning_effort="none")),
         ("effort_low", req(ONE_USER, reasoning_effort="low")),
         ("effort_high", req(ONE_USER, reasoning_effort="high")),
+        ("effort_int", req(ONE_USER, reasoning_effort=7)),   # a number: Python's int, which Qwen4 refuses (qwen4.py 131-132)
+        # effort_kwargs (serve/frontend.py 115-127): `or` drops a number 0; key = str(value).strip().lower();
+        # a digit run 1..100 is an int (the dialect refuses it, qwen4.py 131-132); any other value not in EFFORT
+        # is effort_kwargs' own refusal with the value's repr
+        ("effort_zero_number", req(ONE_USER, reasoning_effort=0)),
+        ("effort_zero_string", req(ONE_USER, reasoning_effort="0")),
+        ("effort_101_number", req(ONE_USER, reasoning_effort=101)),
+        ("effort_101_string", req(ONE_USER, reasoning_effort="101")),
+        ("effort_100_number", req(ONE_USER, reasoning_effort=100)),
+        ("effort_padded_high", req(ONE_USER, reasoning_effort="  HIGH ")),
+        ("effort_padded_digits", req(ONE_USER, reasoning_effort=" 50 ")),
+        ("effort_leading_zeros", req(ONE_USER, reasoning_effort="007")),
+        ("effort_plus_sign", req(ONE_USER, reasoning_effort="+5")),
         ("max_tokens_64", req(ONE_USER, max_tokens=64)),
         ("stop_list", req(ONE_USER, stop=["END", "gamma"])),
+        # a user turn of two text parts: the Qwen4 encoder renders each part as its own segment
+        ("content_text_parts", {"model": "basalt", "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "Be brief."}, {"type": "text", "text": " Then answer."}]}]}),
+        # an earlier assistant turn's reasoning_content: Python keeps it (serve/frontend.py 690-695)
+        ("assistant_reasoning_content", {"model": "basalt", "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "A1", "reasoning_content": "hmm"},
+            {"role": "user", "content": "q2"}]}),
+        # an empty reasoning_content renders exactly like none (checked on the reference)
+        ("assistant_reasoning_content_empty", {"model": "basalt", "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "A1", "reasoning_content": ""},
+            {"role": "user", "content": "q2"}]}),
+        # a system turn of two text parts: two segments, touching plain spans
+        ("system_text_parts", {"model": "basalt", "messages": [
+            {"role": "system", "content": [
+                {"type": "text", "text": "Be brief."}, {"type": "text", "text": " Then answer."}]},
+            {"role": "user", "content": "u"}]}),
+        # an assistant turn of two text parts
+        ("assistant_text_parts", {"model": "basalt", "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": [{"type": "text", "text": "A"}, {"type": "text", "text": "1"}]},
+            {"role": "user", "content": "q2"}]}),
+        # a user turn's reasoning_content: Python keeps it on any role (serve/frontend.py 690-695)
+        ("user_reasoning_content", {"model": "basalt", "messages": [
+            {"role": "user", "content": "q1", "reasoning_content": "mine"}]}),
+        # chat_template_kwargs.preserve_reasoning (serve/frontend.py 155-161, 743)
+        ("preserve_reasoning_false", {"model": "basalt", "chat_template_kwargs": {"preserve_reasoning": False}, "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "A1", "reasoning_content": "hmm"},
+            {"role": "user", "content": "q2"}]}),
+        ("preserve_reasoning_true", {"model": "basalt", "chat_template_kwargs": {"preserve_reasoning": True}, "messages": [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "A1", "reasoning_content": "hmm"},
+            {"role": "user", "content": "q2"}]}),
+        ("preserve_reasoning_not_a_bool", {"model": "basalt", "chat_template_kwargs": {"preserve_reasoning": "yes"}, "messages": [
+            {"role": "user", "content": "q1"}]}),
+        ("preserve_reasoning_false_tool_loop", {"model": "basalt", "chat_template_kwargs": {"preserve_reasoning": False}, "tools": [WEATHER], "messages": [
+            {"role": "user", "content": "weather in Paris?"},
+            {"role": "assistant", "content": "", "reasoning_content": "checking", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "17C, clear"}]}),
     ]
 
 

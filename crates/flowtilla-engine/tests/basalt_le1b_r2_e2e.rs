@@ -10,13 +10,39 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use flowtilla_engine::generate::{FinishReason, GenRequest, ToolChoice, ToolSpec};
+use flowtilla_models::bpe::Bpe;
 
 #[path = "data/le1b_r2/fixture.rs"]
 mod fixture;
 #[path = "data/le1b_r2/pass_units.rs"]
 mod pass_units;
+/// The LA5 corpus reader and the junction tokenizer (s3's), whole - as the same file includes it.
+#[path = "data/basalt_le4/render_helpers.rs"]
+mod render_helpers;
+/// The LE4b test models' parts, whole - as `tests/basalt_c1a_render_text.rs` 57-63 includes them:
+/// the byte-per-char stand-in tokenizer, the Qwen family's forced opening and the effort hooks.
+#[path = "data/basalt_le4/render_models.rs"]
+mod render_models;
+/// C1a round 3b run 2a: the rendered prompt's ids - the session's background encode, the park at
+/// a continuation and the resume (`data/le1b_r2/rendered_ids.rs`).
+#[path = "data/le1b_r2/rendered_ids.rs"]
+mod rendered_ids;
+/// C1a round 3b run 2b-2: the continuation's `reply=` and the prompt's ids against Python's own
+/// `PromptText.ids()` on the lc5b tokenizer (`data/le1b_r2/reply_golden.rs`), split out with this
+/// file for the rules' 400-line cap.
+#[path = "data/le1b_r2/reply_golden.rs"]
+mod reply_golden;
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
+
+/// `base_effort` is the base dialect's level and the three corpus helpers are not this file's
+/// business either; naming them keeps the two shared modules whole without a dead-code allow, as
+/// `tests/basalt_c1a_render_text.rs` 67-71 does.
+const _: fn(&str) -> Result<String, String> = render_models::base_effort;
+const _: fn() -> Vec<serde_json::Value> = render_helpers::corpus_cases;
+const _: fn(&serde_json::Value) -> Option<GenRequest> = render_helpers::request_from_case;
+const _: fn() -> Result<Option<Bpe>, String> = render_helpers::pack_bpe_or_skip;
+
 use fixture::{
     collect, ids, maker, second_cap, second_prompt, sink_n, think_req, wire, BAN, BUDGET, CLOSE, FORCE, MAX_NEW,
     PROMPT, REPLY, WRAP_UP,

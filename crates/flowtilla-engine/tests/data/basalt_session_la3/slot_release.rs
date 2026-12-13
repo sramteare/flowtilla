@@ -32,7 +32,11 @@ fn admitted_silence(silence_s: f64) -> (BatchCore, SlotBoard) {
     let out = prompt_and_match(&mut core, &mut board, 2.0);
     assert_eq!(
         out,
-        vec![Output::Send(Command::PMatch { handle: 1 }), bgen(1, 8, false)],
+        vec![
+            Output::Counted { n: 5 },
+            Output::Send(Command::PMatch { handle: 1 }),
+            bgen(1, 8, false)
+        ],
         "P1667, P1672-1674: the admission of slot 1 is open"
     );
     (core, board)

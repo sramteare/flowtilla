@@ -216,7 +216,7 @@ impl Engine {
 /// Read one stream to its end; the fake answers every plain request with its whole reply.
 async fn collect(stream: &mut GenStream) -> FinishReason {
     loop {
-        match bounded!(stream.next()) {
+        match next_event(stream).await {
             Some(GenEvent::Delta(_) | GenEvent::Counted { .. }) => {}
             Some(GenEvent::Done { finish_reason, .. }) => return finish_reason,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
@@ -282,13 +282,13 @@ async fn batch_cancel_writes_the_bytes_python_writes() {
     let mut stream = engine.generate(request(50)).await;
     for _ in 0..2 {
         assert!(
-            matches!(bounded!(stream.next()), Some(GenEvent::Delta(_))),
+            matches!(next_event(&mut stream).await, Some(GenEvent::Delta(_))),
             "the fake answers the solo run one T token at a time"
         );
     }
     stream.cancel();
     let mut reason = None;
-    while let Some(event) = bounded!(stream.next()) {
+    while let Some(event) = next_event(&mut stream).await {
         match event {
             GenEvent::Delta(_) | GenEvent::Counted { .. } => {}
             GenEvent::Done { finish_reason, .. } => {
@@ -301,4 +301,17 @@ async fn batch_cancel_writes_the_bytes_python_writes() {
     assert!(reason.is_some(), "the cancelled run still ended on its DONE");
     engine.unload().await;
     engine.assert_stdin("batch_cancel");
+}
+
+/// The stream's next event past the request's one `Counted` (TG1b-2): the engine's prompt
+/// count goes out ahead of the first Delta, and what a test below reads is a Delta.
+async fn next_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    loop {
+        let Ok(event) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next()).await else {
+            return None;
+        };
+        if !matches!(event, Some(GenEvent::Counted { .. })) {
+            return event;
+        }
+    }
 }

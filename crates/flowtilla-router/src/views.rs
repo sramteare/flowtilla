@@ -23,8 +23,8 @@ use flowtilla_config::placements::GpuMode;
 use crate::core::state::Core;
 use crate::core::transitions::replica_generation;
 use crate::core::types::{
-    Card, CardRow, Cards, Effect, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, QueuedTurn, ReplicaId,
-    ReplicaState, ReplicaView, Reply, RequestRecord, SlotTarget, SwapView, TelemetryView, TurnState, Views,
+    Card, CardRow, Cards, Effect, LiveTurn, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, QueuedTurn,
+    ReplicaId, ReplicaState, ReplicaView, Reply, RequestRecord, SlotTarget, SwapView, TelemetryView, TurnState, Views,
 };
 
 /// A read-only view (rules R2.9, R5): the rows the core can answer with, in one
@@ -38,7 +38,7 @@ pub fn on_views(core: &mut Core, views: Views, now: Instant) -> Vec<Effect> {
         Views::Cards => Reply::Cards(card_rows(core)),
         Views::Metrics => Reply::Metrics(model_statuses(core)),
         Views::History(model) => Reply::History(history_of(core, model)),
-        Views::Telemetry => Reply::Telemetry(telemetry_of(core, now)),
+        Views::Telemetry => Reply::Telemetry(Box::new(telemetry_of(core, now))),
     };
     vec![Effect::Reply(reply)]
 }
@@ -133,6 +133,9 @@ fn telemetry_of(core: &Core, now: Instant) -> TelemetryView {
                 waiting: core.queue.len(),
             })
         }),
+        shown: shown(core)
+            .and_then(|model| core.models.get(&model))
+            .map(|entry| entry.name.clone()),
     }
 }
 
@@ -280,8 +283,12 @@ fn slot_targets(core: &Core) -> Vec<SlotTarget> {
 
 /// The model the read-only routes show (rule R5.2 `shown()`): the swap's
 /// target, else the externally held model, else the current one - a hold
-/// serves no request, and with none of those standing the routes show the
-/// first model, as `Router.shown` does (`serve/router.py` L534-540).
+/// serves no request - else the front, the first model the router took, as
+/// `Router.shown` does (`serve/router.py` 748-754 @ basalt 0db0a4faa:
+/// `target or self.front`). A target the books do not hold - a hold's
+/// stand-in, Python's `CardHold` - is dropped, and the front is dropped the
+/// same way; with no front the routes show `None`, where Python raises
+/// `ServerStarting` (`serve/router.py` 681-685) and the HTTP layer maps it.
 fn shown(core: &Core) -> Option<ModelId> {
     let target = core
         .swap
@@ -292,7 +299,7 @@ fn shown(core: &Core) -> Option<ModelId> {
     if let Some(model) = target.filter(|model| core.models.contains_key(model)) {
         return Some(model);
     }
-    core.models.keys().next().copied()
+    core.front.filter(|model| core.models.contains_key(model))
 }
 
 /// The [`SlotTarget`] of one loaded replica, or `None` where the replica is not
@@ -303,6 +310,13 @@ fn shown(core: &Core) -> Option<ModelId> {
 /// its `in_flight` is the replica's count in `Core::in_flight`, 0 when absent -
 /// the figure the `/slots` read's engine fallback answers with (TG1b-1 round 2,
 /// review M2).
+///
+/// Its `live` is every request of THIS replica that still runs and that the route
+/// reported a start for (TG1b-2): a [`TurnState::Running`] turn whose `live` is
+/// `Some`, as a [`LiveTurn`], oldest first - by `start.started_unix_s`
+/// (`f64::total_cmp`), then by turn id - from the same snapshot as `in_flight`. A
+/// granted turn with no `TurnStarted` counts in `in_flight` and is listed here
+/// nowhere, and a turn that has left is listed nowhere.
 fn slot_row(core: &Core, resident: ModelId, replica: ReplicaId, pooled: bool) -> Option<SlotTarget> {
     let entry = core.replicas.get(&replica)?;
     let crate::core::types::ReplicaState::Resident { placement, .. } = entry.state else {
@@ -313,12 +327,35 @@ fn slot_row(core: &Core, resident: ModelId, replica: ReplicaId, pooled: bool) ->
     } else {
         placement.and_then(|at| core.placements.get(&at).and_then(|p| p.gpu_mode))
     };
+    // TG1b-2: the replica's started requests, oldest first - the route's ONE
+    // clock read of each start, then the turn id.
+    let mut live: Vec<LiveTurn> = core
+        .turns
+        .iter()
+        .filter(|(_, turn)| {
+            matches!(turn.state, TurnState::Running { replica: at, .. } if at == replica) && turn.live.is_some()
+        })
+        .filter_map(|(id, turn)| {
+            turn.live.as_ref().map(|live| LiveTurn {
+                turn: *id,
+                live: live.clone(),
+            })
+        })
+        .collect();
+    live.sort_by(|a, b| {
+        a.live
+            .start
+            .started_unix_s
+            .total_cmp(&b.live.start.started_unix_s)
+            .then(a.turn.cmp(&b.turn))
+    });
     Some(SlotTarget {
         resident,
         replica,
         cards: entry.cards.clone(),
         gpu_mode,
         in_flight: core.in_flight.get(&replica).copied().unwrap_or(0),
+        live,
     })
 }
 

@@ -31,6 +31,7 @@ use flowtilla_engine::basalt::backend::reader::Dest;
 use flowtilla_engine::basalt::backend::session_task::{
     ByteSink, PassWords, SilenceBounds, SinkEnd, SinkMaker, TokenSink,
 };
+use flowtilla_engine::basalt::backend::state::RunState;
 use flowtilla_engine::basalt::metrics_agg::{feed_words, new_cell, InfoWords, MetricsAgg};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::basalt::wire::Logprobs;
@@ -187,14 +188,65 @@ fn basalt_tm9_goldens_byte_for_byte() {
     );
 }
 
-/// A scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is git-ignored).
+/// Drop the entries of processes that are GONE, so the per-process scratch
+/// tree does not pile up across runs (Integrator LOW #125, #128). An entry is
+/// dropped only when its name is exactly `<prefix><digits><suffix>`, the digits
+/// parse as a pid that is not this process's, and `/proc/<pid>` does not exist.
+/// A name that does not match exactly is never touched, and nothing is dropped
+/// when a run ENDS: a failed run's logs stay on disk for diagnosis. A missing
+/// `parent` is fine, and so is every error - pruning is best-effort.
+fn prune_dead(parent: &Path, prefix: &str, suffix: &str) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let own = std::process::id();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(digits) = name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(suffix)) else {
+            continue;
+        };
+        let Ok(pid) = digits.parse::<u32>() else {
+            continue;
+        };
+        if pid == own || Path::new(&format!("/proc/{pid}")).exists() {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// A scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is git-ignored). The dir
+/// carries the process id, so two runs of this file in one worktree never remove each other's
+/// engine logs: each run owns `<name>-<pid>`.
 fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../logs/tmp/basalt_tm9")
-        .join(name);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/basalt_tm9");
+    prune_dead(&root, &format!("{name}-"), "");
+    let dir = root.join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("the scratch dir creates under logs/tmp: {err}"));
     dir
+}
+
+/// The pid suffix is what keeps two concurrent runs of this file apart, and P39's plant
+/// drops it. The catcher asserts the property directly: the scratch dir's final component
+/// is always `<name>-<pid>`, so a dropped suffix fails here in every process at once -
+/// no 8-copy concurrency race and no luck needed.
+#[test]
+fn scratch_dirs_carry_the_process_id() {
+    let dir = scratch("pidcheck");
+    assert_eq!(
+        dir.file_name().map(|n| n.to_string_lossy().into_owned()),
+        Some(format!("pidcheck-{}", std::process::id())),
+        "the scratch dir carries the process id: `<name>-<pid>`, never the bare name"
+    );
 }
 
 /// The conformance fake (`tests/basalt_la4/engine.sh`), the harness `tests/basalt_*.rs` use.
@@ -285,6 +337,25 @@ impl Drop for KillGuard {
     }
 }
 
+/// The backend's state, polled until it is `RunState::Exited` (every 50 ms, at most 3 s), so a
+/// start failure's panic names how the child died - the exit status or the signal in `exit.note` -
+/// instead of the `Starting { .. }` read before the backend has seen the child end. When the state
+/// never reaches `Exited`, the last state read is returned. Both start paths call it before
+/// [`write_stub::start_failure`].
+async fn settled_state(backend: &BasaltBackend) -> RunState {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let state = backend.state();
+        if matches!(state, RunState::Exited { .. }) {
+            return state;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return state;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// One `ServedBasalt` over one engine binary, built the way `tests/basalt_le1_hooks.rs`
 /// builds it.
 struct Served {
@@ -317,9 +388,10 @@ impl Served {
             let _ = tx.send(spawned);
         });
         if let Err(err) = bounded!(self.backend.start(&self.spec(), Generation(generation), report)) {
+            let state = settled_state(self.backend.backend()).await;
             panic!(
                 "generation {generation} never answered READY: {}",
-                write_stub::start_failure(&err, &self.backend.backend().state(), &self.log)
+                write_stub::start_failure(&err, &state, &self.log)
             );
         }
         let spawned = seen
@@ -373,10 +445,13 @@ impl Bounded {
         });
         let ready = match bounded!(backend.start(&spec, Generation(1), report)) {
             Ok(ready) => ready,
-            Err(err) => panic!(
-                "generation 1 never answered READY: {}",
-                write_stub::start_failure(&err, &backend.state(), &log)
-            ),
+            Err(err) => {
+                let state = settled_state(&backend).await;
+                panic!(
+                    "generation 1 never answered READY: {}",
+                    write_stub::start_failure(&err, &state, &log)
+                )
+            }
         };
         let spawned = seen
             .try_recv()
@@ -715,7 +790,7 @@ async fn settled_metrics(served: &Served) -> Metrics {
 async fn basalt_tm9_ending_cancel_mid_decode_adds_its_figures() {
     let served = Bounded::start("ending_cancel", "nodone_engine.sh", Vec::new(), short_stall()).await;
     let mut stream = served.generate(vec![97, 98, 99], 5).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "the engine decoded a token before the cancel"
@@ -752,7 +827,7 @@ async fn basalt_tm9_ending_cancel_mid_decode_adds_its_figures() {
 async fn basalt_tm9_ending_disconnect_adds_its_figures() {
     let served = Bounded::start("ending_disconnect", "nodone_engine.sh", Vec::new(), short_stall()).await;
     let mut stream = served.generate(vec![97, 98, 99], 5).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "the engine decoded a token before the consumer left"
@@ -780,7 +855,7 @@ async fn basalt_tm9_ending_engine_error_adds_its_figures() {
     let served = Served::fake("ending_error", stub_bin("err_engine.sh"), Vec::new(), plain_sinks());
     let _guard = served.start(1).await;
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let event = bounded!(stream.next());
+    let event = bounded!(first_event(&mut stream));
     assert!(
         matches!(event, Some(GenEvent::Error(_))),
         "the ERR line ends the request as an error: {event:?}"
@@ -810,7 +885,7 @@ async fn basalt_tm9_ending_engine_death_adds_its_figures() {
     let served = Served::fake("ending_death", stub_bin("death_engine.sh"), Vec::new(), plain_sinks());
     let _guard = served.start(1).await;
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "the engine delivered its one token before dying"
@@ -846,7 +921,7 @@ async fn basalt_tm9_ending_engine_death_adds_its_figures() {
 async fn basalt_tm9_ending_stall_adds_its_figures() {
     let served = Bounded::start("ending_stall", "silence_engine.sh", Vec::new(), short_stall()).await;
     let mut stream = served.generate(vec![97, 98, 99], 5).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "the engine decoded a token, then went silent"
@@ -1047,7 +1122,7 @@ async fn wait_processing(served: &Served, live: u32) -> Metrics {
 /// and code inspection - see the report.
 #[tokio::test]
 async fn basalt_tm9_counting_follows_requests_not_cores() {
-    let marker = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/basalt_tm9/move/marker");
+    let marker = scratch("move").join("marker");
     let served = Served::fake(
         "move",
         stub_bin("move_engine.py"),
@@ -1057,7 +1132,7 @@ async fn basalt_tm9_counting_follows_requests_not_cores() {
     let _guard = served.start(1).await;
     let mut a = served.generate(vec![97, 98, 99], 2, 1).await;
     let mut b = served.generate(vec![113], 300, 1).await;
-    let first_b = bounded!(b.next());
+    let first_b = bounded!(first_event(&mut b));
     assert!(matches!(first_b, Some(GenEvent::Delta(_))), "B is decoding beside A");
     let metrics = wait_processing(&served, 2).await;
     assert_eq!(
@@ -1097,7 +1172,7 @@ async fn basalt_tm9_count_is_one_during_a_decode() {
     let served = Served::fake("decode_count", stub_bin("decode_engine.sh"), Vec::new(), plain_sinks());
     let _guard = served.start(1).await;
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(matches!(first, Some(GenEvent::Delta(_))), "the engine is decoding");
     let metrics = wait_processing(&served, 1).await;
     assert_eq!(metrics.requests_processing, 1, "one request is live during its decode");
@@ -1116,7 +1191,7 @@ async fn basalt_tm9_count_is_one_during_a_decode() {
 /// count is then polled to its property (a timeout never makes the read succeed).
 #[tokio::test]
 async fn basalt_tm9_count_leaves_out_the_request_waiting_for_admission() {
-    let marker = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/basalt_tm9/wait/marker");
+    let marker = scratch("wait").join("marker");
     let served = Served::fake(
         "wait",
         stub_bin("wait_engine.py"),
@@ -1126,7 +1201,7 @@ async fn basalt_tm9_count_leaves_out_the_request_waiting_for_admission() {
     let _guard = served.start(1).await;
     // A: the continuous run in the ONE slot.
     let mut a = served.generate(vec![97, 98, 99], 150, 1).await;
-    let first_a = bounded!(a.next());
+    let first_a = bounded!(first_event(&mut a));
     assert!(
         matches!(first_a, Some(GenEvent::Delta(_))),
         "A is decoding in the slot: {first_a:?}"
@@ -1162,7 +1237,7 @@ async fn basalt_tm9_count_leaves_out_the_request_waiting_for_admission() {
         metrics.requests_processing, 1,
         "B took the slot: the count is B decoding alone"
     );
-    let first_b = bounded!(b.next());
+    let first_b = bounded!(first_event(&mut b));
     assert!(
         matches!(first_b, Some(GenEvent::Delta(_))),
         "B is decoding in the slot now: {first_b:?}"
@@ -1483,7 +1558,7 @@ async fn basalt_tm9_info_after_ready_shows_up() {
     let mut info = bounded!(served.backend.engine_info()).unwrap_or_else(|err| panic!("the start-up words: {err:?}"));
     assert!(info.get("late").is_none(), "the word is not a start-up one: {info:?}");
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(matches!(first, Some(GenEvent::Delta(_))), "the engine is decoding");
     // The word rides the side task's queue: polled to its ARRIVAL - the bound
     // only ever fails the test, a timeout never makes the read succeed.
@@ -1562,7 +1637,7 @@ async fn basalt_tm9_late_ending_after_respawn_adds_nothing() {
     let _guard1 = KillGuard::new(main_pid);
 
     let mut stream = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(stream.next());
+    let first = bounded!(first_event(&mut stream));
     assert!(matches!(first, Some(GenEvent::Delta(_))), "the request is mid-decode");
     let metrics = wait_processing(&served, 1).await;
     assert_eq!(metrics.requests_processing, 1, "the request runs");
@@ -1726,7 +1801,7 @@ async fn basalt_tm9_queued_request_of_a_dead_engine_adds_no_figures() {
     let _guard = served.start(1).await;
     // A: the request in flight - one token, then the engine dies 0.6 s later.
     let mut a = served.generate(vec![97, 98, 99], 5, 1).await;
-    let first = bounded!(a.next());
+    let first = bounded!(first_event(&mut a));
     assert!(
         matches!(first, Some(GenEvent::Delta(_))),
         "A decoded its token: {first:?}"
@@ -1813,4 +1888,14 @@ async fn basalt_tm9_hits_are_capped_at_the_prompt_seen() {
     );
     assert_eq!(metrics.requests_processing, 0, "the request is no longer running");
     served.unload().await;
+}
+
+/// A Basalt stream's first event after the request's own `Counted`: TG1b-2's adapter counts a
+/// prompt before its first Delta (`basalt @ 0db0a4faa serve/service.py` 1630, `tokens_known`), and
+/// these tests are about what comes after it.
+async fn first_event(stream: &mut flowtilla_engine::generate::GenStream) -> Option<GenEvent> {
+    match stream.next().await {
+        Some(GenEvent::Counted { .. }) => stream.next().await,
+        other => other,
+    }
 }

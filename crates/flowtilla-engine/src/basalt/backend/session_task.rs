@@ -140,11 +140,53 @@ pub trait TokenSink: Send {
         None
     }
 
+    /// What a pass end asks of the session (C1a round 3b): `next_pass`'s answer plus the two a
+    /// rendered prompt's ids need. The session keeps calling `next_pass` until run 2 switches it
+    /// over; the default is exactly `next_pass`'s answer, so no sink changes.
+    fn pass_step(&mut self, engine: FinishReason) -> PassStep {
+        match self.next_pass(engine) {
+            Some(words) => PassStep::Next(words),
+            None => PassStep::End,
+        }
+    }
+
+    /// Asked after a [`PassStep::Wait`], once the session filled the prompt's ids cell
+    /// ([`PromptIdsCell`]): the parked pass step runs again with the engine it remembered. The
+    /// default ends the reply - a sink that never waits is never asked.
+    fn resume_pass(&mut self) -> PassStep {
+        PassStep::End
+    }
+
     /// The reply ended; `engine` is the engine's own finish (`Cancel` also when the sink's stop
     /// request cancelled it). Returns the [`SinkEnd`]: the last Delta (whatever the sink still
     /// holds), the finish the request reports, the sink's reasoning count, the stop string and
     /// the sink's own n (IR-12: `completion_tokens`, `None` where the sink does not count).
     fn finish(&mut self, engine: FinishReason) -> SinkEnd;
+}
+
+/// A rendered prompt's ids, filled in the background by the session (C1a round 3b): the session
+/// encodes the prompt it sent as text once, and the sink reads the cell at a pass end - a
+/// continuation runs on the ids when they are there, waits for them when the pass may continue,
+/// and fails the reply with the error text when the encode failed. `Ok` is the prompt's ids;
+/// `Err` is the encode's failure text. Run 2 wires the session's encoder; this run ships the
+/// cell and the sink's read of it.
+pub type PromptIdsCell = std::sync::Arc<std::sync::OnceLock<Result<std::sync::Arc<[u32]>, String>>>;
+
+/// What a pass end asks of the session (C1a round 3b): the answer of [`TokenSink::pass_step`] and
+/// the step [`TokenSink::resume_pass`] re-runs after a [`PassStep::Wait`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum PassStep {
+    /// Run another GEN with these words (a continuation, S2258: the prompt so far plus the pass's
+    /// ids and the close's extras).
+    Next(PassWords),
+    /// End the reply here: `finish` comes next.
+    End,
+    /// The reply may continue but the prompt's ids are not in the cell yet: the pass parks
+    /// WITHOUT ending (the shaper is untouched), and the session fills the cell and asks
+    /// [`TokenSink::resume_pass`].
+    Wait,
+    /// The reply fails with this text: the prompt's encode failed (the cell holds `Err`).
+    Fail(String),
 }
 
 /// Everything the reply says at its end (IR-1 / IR-2 / IR-12): the last [`Delta`], the finish
@@ -308,6 +350,15 @@ pub struct SinkFacts {
     /// The prompt's token ids when the session has them: `Prompt::Tokens` today, LE4's rendered
     /// ids later; `None` for a text prompt.
     pub prompt_ids: Option<std::sync::Arc<[u32]>>,
+    /// A rendered prompt's ids, filled in the background by the session (C1a round 3b); `None`
+    /// for every other prompt. Run 2 wires the session's encoder; the sink reads the cell at a
+    /// pass end that may continue.
+    pub prompt_ids_later: Option<PromptIdsCell>,
+    /// The request's own prompt is a text prompt the engine may clip (Python's `PromptText.clip`);
+    /// false for ids. C1a round 3b run 2b: the sink's `first_pass` reads it - a prompt that clips
+    /// keeps the request's own cap on pass 1, one that does not clip takes the plan's words and the
+    /// budget's cap (`basalt @ 0db0a4faa, serve/service.py` 1910-1916).
+    pub prompt_clips: bool,
     /// The engine runs a batch: the session's own `!self.solo`. Python skips the reasoning ban
     /// on a batched engine (`basalt @ 0db0a4faa, serve/service.py` 2241: one bias map serves
     /// every slot of the batch).

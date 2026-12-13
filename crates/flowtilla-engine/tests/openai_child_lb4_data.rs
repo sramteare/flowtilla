@@ -1034,7 +1034,9 @@ async fn slots_and_metrics_replay_the_fixtures() {
                 id: 0,
                 busy: true,
                 n_ctx: 16384,
-                n_past: 120
+                n_past: 120,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             "the busy slot as parsed"
         );
@@ -1044,7 +1046,9 @@ async fn slots_and_metrics_replay_the_fixtures() {
                 id: 1,
                 busy: false,
                 n_ctx: 16384,
-                n_past: 0
+                n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             "the idle slot prints no context"
         );

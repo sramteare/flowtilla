@@ -23,6 +23,7 @@ use flowtilla_router::core::types::{
     Effect, Event, Generation, ModelId, Need, ReplicaId, ReplicaState, Reply, Turn, TurnId, TurnKind, TurnState, Views,
 };
 use flowtilla_router::driver::Driver;
+use flowtilla_router::records::{rows, REQUESTS_SHOWN};
 
 /// The summary the route reports, every field set to a value no default has,
 /// so a stored summary equal to this one is exactly the reported one (the
@@ -115,6 +116,7 @@ fn running(
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     turn
@@ -205,6 +207,9 @@ fn a_stale_generation_request_ended_stores_nothing_until_the_real_end_stores_the
     assert_eq!(records.len(), 1, "the real end stores exactly one record: {records:?}");
     assert_eq!(records[0].turn, turn, "the record names the turn");
     assert_eq!(records[0].replica, replica, "the record names the replica");
+    // TG1b-2: the router writes the record's slot from the turn's live entry; no
+    // TurnStarted came here, so the stored slot is None.
+    let real = RequestSummary { slot: None, ..real };
     assert_eq!(
         records[0].summary.as_ref(),
         Some(&real),
@@ -284,6 +289,7 @@ fn a_preload_turns_request_ended_stores_no_record() {
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     let effects = driver.step(Event::RequestEnded {
@@ -374,6 +380,9 @@ fn a_request_ended_twice_stores_one_record() {
     });
     let records = history(&driver, model);
     assert_eq!(records.len(), 1, "one record for one request: {records:?}");
+    // TG1b-2: the router writes the record's slot from the turn's live entry; no
+    // TurnStarted came here, so the stored slot is None.
+    let first = RequestSummary { slot: None, ..first };
     assert_eq!(
         records[0].summary.as_ref(),
         Some(&first),
@@ -418,15 +427,23 @@ fn an_unknown_turn_with_a_summary_is_logged_and_stores_no_record() {
     );
 }
 
-/// The integrator's order: history order is the order requests ENDED, as
-/// Python's appends are (`basalt @ 0db0a4faa serve/service.py` 2325). Two
-/// requests end (`Leave`) in order A, B; their summaries arrive B then A - an
-/// attached summary keeps its record's position, and a newly pushed record
-/// would go at the end at the time it is pushed.
+/// The settle order: Python numbers and appends the history row in ONE step
+/// when the request settles - `account.requests_done += 1`
+/// (`basalt @ 0db0a4faa serve/service.py` 2304), then
+/// `self.history.append({"id": f"r_{account.requests_done:04d}", ...})` (2325),
+/// so the history is in settle order, which is number order. Two requests end
+/// (`Leave`) in order A, B; their summaries arrive B then A: B settles first
+/// and is numbered 1, A settles second and is numbered 2, and A's record moves
+/// to the back when its summary is stored.
 ///
-/// The property: the history is [A, B], each carrying its own summary.
+/// The golden: `tests/data/accounting_tm10b2a/golden.json` key `settle_order`
+/// records the real server over two concurrent requests: the history in
+/// settle order, bravo `r_0001` then alpha `r_0002`.
+///
+/// The property: the history is [B, A], each record carrying its own summary,
+/// numbered in the order the summaries settled: B is `r_0001`, A is `r_0002`.
 #[test]
-fn summaries_arriving_out_of_order_keep_the_history_in_the_order_requests_ended() {
+fn summaries_number_and_order_the_history_as_they_settle() {
     let mut driver = Driver::new(Config::default());
     let (model, replica, generation, turn_a, turn_b) = two_granted(&mut driver);
     // A and B end, in that order: the records stand [A, B].
@@ -457,18 +474,35 @@ fn summaries_arriving_out_of_order_keep_the_history_in_the_order_requests_ended(
     let turns: Vec<TurnId> = records.iter().map(|record| record.turn).collect();
     assert_eq!(
         turns,
-        vec![turn_a, turn_b],
-        "the order the requests ended, kept: {turns:?}"
+        vec![turn_b, turn_a],
+        "summaries number and order the history as they settle (service.py 2304/2325)"
     );
     assert_eq!(
         records[0].summary.as_ref(),
-        Some(&summary_a),
-        "A's record carries A's summary, in place"
+        Some(&summary_b),
+        "B's record carries B's summary: B settled first and never moved"
     );
     assert_eq!(
         records[1].summary.as_ref(),
-        Some(&summary_b),
-        "B's record carries B's summary, in place"
+        Some(&summary_a),
+        "A's record carries A's summary: A settled second and moved to the back"
+    );
+    // The rendered view is the requests page's, newest first (`hist[::-1]`,
+    // `basalt @ 0db0a4faa serve/service.py` 1246), rendered through the same
+    // `rows` the TM8 rows tests call: A settled last and stands newest, so
+    // the rows carry A's id first - B is `r_0001`, the request that settled
+    // first, A is `r_0002`.
+    let built = rows(&records, REQUESTS_SHOWN);
+    assert_eq!(built.len(), 2, "both settled requests render a row: {built:?}");
+    assert_eq!(
+        built[0]["id"].as_str(),
+        Some("r_0002"),
+        "A, settled second, renders r_0002: {built:?}"
+    );
+    assert_eq!(
+        built[1]["id"].as_str(),
+        Some("r_0001"),
+        "B, settled first, renders r_0001: {built:?}"
     );
 }
 

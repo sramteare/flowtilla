@@ -244,6 +244,10 @@ impl Backend for MockBackend {
                 Prompt::Tokens(own) => Some(std::sync::Arc::from(own.as_slice())),
                 Prompt::Text(_) | Prompt::Messages(_) => None,
             },
+            // C1a round 3b: the mock engine holds the ids or nothing; no background encode.
+            prompt_ids_later: None,
+            // The mock engine is handed ids or a text prompt of its own making; nothing clips.
+            prompt_clips: false,
             batched: self.engine.batched(),
         };
         let mut sink = (self.sinks)(&request, &facts);

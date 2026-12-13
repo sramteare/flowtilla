@@ -60,6 +60,8 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -75,6 +77,8 @@ fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     })
 }

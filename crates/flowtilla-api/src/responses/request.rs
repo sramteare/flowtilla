@@ -314,6 +314,12 @@ pub fn responses_request(
             // IR-9: the Responses route keeps the S1719 default true
             // (`serve/handler.py` 1155: `run(...)` without a `stream_tools` word).
             stream_tools: true,
+            tag: None,
+            // The gate (C): this route's translation does not yet carry everything
+            // Python's render reads (prior reasoning, joined text blocks, the role
+            // mapping), so its message lists stay refused on an engine that renders.
+            // LD-R opens it.
+            render_ok: false,
         },
         names,
         hosted_skipped: skipped,
@@ -788,6 +794,7 @@ impl Conversation {
             tool_calls: Vec::new(),
             tool_call_id: call_id.and_then(Value::as_str).map(String::from),
             name: None,
+            reasoning_content: None,
         });
         self.open_turn = None;
         self.thinking.clear();
@@ -826,6 +833,7 @@ fn assistant_message(role: Role, content: Vec<ContentPart>) -> ChatMessage {
         tool_calls: Vec::new(),
         tool_call_id: None,
         name: None,
+        reasoning_content: None,
     }
 }
 

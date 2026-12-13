@@ -51,6 +51,57 @@
     }
    }
   },
+  "Qwen4-35B-A3B-MXFP8.basalt": {
+   "arch": "qwen4exp",
+   "cache_dir_name": "503ab92065a67a82",
+   "chat_protocol": "qwen4",
+   "dialect": "Qwen4",
+   "model_name": "ckpt",
+   "sampling": {
+    "temperature": 1.0,
+    "top_k": 20,
+    "top_p": 0.95
+   },
+   "sections": [
+    "tokenizer/merges.txt",
+    "tokenizer/token_type.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/vocab.json",
+    "dense",
+    "dense.index",
+    "experts",
+    "experts.layout",
+    "gguf",
+    "mtp/dense",
+    "mtp/dense.index",
+    "mtp/experts",
+    "mtp/draft_vocab",
+    "vision/mmproj",
+    "vision/text_vocab",
+    "hc8",
+    "head_i8",
+    "dflash2",
+    "meta"
+   ],
+   "tokenizer": {
+    "merges.txt": {
+     "sha256": "e663719cc189ead201db78ccfe0cdc7da8a13abb93483dc281a8021306a5387c",
+     "size": 6749772
+    },
+    "token_type.json": {
+     "sha256": "d735e8826140a2525cf23bd7e2ea7788a709530a9f2a30c1557c0b2b369121ad",
+     "size": 744960
+    },
+    "tokenizer.json": {
+     "sha256": "8cd6c52a22aa6bd9756e89f8fb0bba2a6cd664a1303513b24ce1d6881082af61",
+     "size": 530
+    },
+    "vocab.json": {
+     "sha256": "3b55d58d96265be9c2aa771957fd1006901a0efa1f72caa2b6f281a2db1122f9",
+     "size": 5740407
+    }
+   }
+  },
   "Qwen4-35B-A3B-UD-Q8_K_XL-mtp.basalt": {
    "arch": "qwen4exp",
    "cache_dir_name": "d88e7ebc05510efd",

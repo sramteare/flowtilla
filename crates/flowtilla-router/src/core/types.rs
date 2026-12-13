@@ -364,6 +364,9 @@ pub struct Turn {
     pub session: Option<SessionKey>,
     /// Its prompt prefix, cut to `POOL_PREFIX_CHARS` (T1, P2).
     pub prefix: String,
+    /// Its live entry once the route reported the start (TG1b-2): `None`
+    /// before, and after the turn's own end.
+    pub live: Option<TurnLive>,
 }
 
 /// Where a hold is (R2.1): `booked -> draining -> resident`, and the three
@@ -411,6 +414,25 @@ pub struct Hold {
     pub reason: Option<String>,
     /// Its preload turn, queued like any model's (R2.3).
     pub turn: TurnId,
+    /// Its drain, once it went `draining` (TM10b-2a): when, and the first old it
+    /// ends - what Python's swap block shows for a hold head (basalt @
+    /// 0db0a4faa serve/router.py 1548-1553: the hold's `_swap` sets
+    /// `{"svc": hold, "from": olds[0].model if olds else None, "since": ..}`).
+    /// `None` before the drain began. Read it only while `state` is
+    /// [`HoldState::Draining`]: it is never cleared, so it goes stale once the
+    /// hold moves on.
+    pub drain: Option<HoldDrain>,
+}
+
+/// A hold's drain as it began (TM10b-2a): read by the `/metrics` swap block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldDrain {
+    /// When the hold went `draining` (Python's `swap["since"]`).
+    pub since: Instant,
+    /// The first old the drain ends, in `residents` order (Python's
+    /// `olds[0].model`), captured at the commit: the olds leave `residents` as
+    /// they end. `None` when the hold ended no old.
+    pub from: Option<ModelId>,
 }
 
 /// Which half of a swap is running (S2).
@@ -757,8 +779,230 @@ pub struct CardRow {
     pub last_error: Option<String>,
 }
 
+/// A granted request's start as the route stamped it (TG1b-2): carried by
+/// [`Event::TurnStarted`] and kept on the turn's [`TurnLive`].
+#[derive(Debug, Clone)]
+pub struct TurnStart {
+    /// The route's ONE clock read of the start, unix seconds, unrounded: the
+    /// record's `time` (TM8's `TurnGuard::started`), so a `/slots` row's
+    /// `started` equals it exactly (Python `st["started"]`, basalt @
+    /// 0db0a4faa `serve/service.py` 1853, 2327).
+    pub started_unix_s: f64,
+    /// The route the request came in on: the record's `path` (2326).
+    pub path: &'static str,
+    /// The served model's name, never the one the request asked for: Python's
+    /// `model=request_ctx.model or self.model` (1858), set from
+    /// `self.svc.model` (`serve/handler.py` 817).
+    pub model: std::sync::Arc<str>,
+    /// The request's cap on new tokens; `None` where it has none ("the rest
+    /// of the context"). Python's `max_tokens=max_new` (1855).
+    pub max_tokens: Option<u32>,
+    /// The replica's slot count: Python's `total = max(1, engine.batch)`
+    /// (1080, 1661).
+    pub total: u32,
+    /// The request's live figures, kept by its route as it runs (TG1b-2 run
+    /// (ii)); shared, so a `/slots` read sees them without a message per token.
+    pub figures: std::sync::Arc<TurnFigures>,
+}
+
+/// Equal by value, and `figures` by identity (`Arc::ptr_eq`): two starts are
+/// the same start when they share the route's figures. The stamp compares by
+/// its bits, as the tests that pin it do.
+impl PartialEq for TurnStart {
+    fn eq(&self, other: &Self) -> bool {
+        self.started_unix_s.to_bits() == other.started_unix_s.to_bits()
+            && self.path == other.path
+            && self.model == other.model
+            && self.max_tokens == other.max_tokens
+            && self.total == other.total
+            && std::sync::Arc::ptr_eq(&self.figures, &other.figures)
+    }
+}
+
+/// A started request's live figures, kept by its route as the request runs
+/// (TG1b-2 run (ii)) and read by `/slots`: Python's per-request `st` (basalt @
+/// 0db0a4faa `serve/service.py` 1630-1645, 1887, 1975). Plain atomics, so the
+/// route updates them without a lock and without a message per token.
+///
+/// Ordering: every store is `Relaxed` except one pair - the route stores
+/// `first_token_unix_ns` BEFORE its `generated` increment, which is `Release`,
+/// and a reader loads `generated` with `Acquire` BEFORE it reads
+/// `first_token_unix_ns`, so a reader that sees a token sees the first token's
+/// stamp. The other figures are independent display values: a reader may see
+/// one a moment before another, as a poll between two updates would.
+#[derive(Debug)]
+pub struct TurnFigures {
+    /// Tokens delivered so far (Python's `n`).
+    pub generated: std::sync::atomic::AtomicU32,
+    /// The first delivered token's unix time in ns; 0 before it.
+    pub first_token_unix_ns: std::sync::atomic::AtomicU64,
+    /// The engine's count of the prompt; [`TurnFigures::UNKNOWN`] until told.
+    pub prompt_tokens: std::sync::atomic::AtomicU32,
+    /// The cap settled once the engine counted the prompt;
+    /// [`TurnFigures::UNKNOWN`] until then (the start's cap stands).
+    pub max_tokens: std::sync::atomic::AtomicU32,
+    /// The engine's prompt read time at the first token, in tenths of a ms;
+    /// [`TurnFigures::UNKNOWN`] without one.
+    pub prompt_ms_tenths: std::sync::atomic::AtomicU32,
+    /// Prompt tokens reused from the cache; [`TurnFigures::UNKNOWN`] without one.
+    pub reused: std::sync::atomic::AtomicU32,
+    /// Each delivered token's unix time in ns, token `n` at `(n - 1) % RING_SLOTS`: Python's
+    /// per-request `rate` deque of `(time.time(), n)` samples, one per token, the newest
+    /// [`TurnFigures::RATE_SAMPLES`] kept (`basalt @ 0db0a4faa serve/service.py` 76, 1647). Written
+    /// only by [`TurnFigures::note_token`], read only by [`TurnFigures::tok_s`].
+    pub token_times: RateRing,
+}
+
+impl TurnFigures {
+    /// The value of a figure nobody told yet.
+    pub const UNKNOWN: u32 = u32::MAX;
+    /// Python's `RATE_SAMPLES` (`basalt @ 0db0a4faa serve/service.py` 76): the samples a request
+    /// keeps for its rate.
+    pub const RATE_SAMPLES: u32 = 1024;
+    /// Python's `RATE_WINDOW_S` (75), in ns: the rate is taken over the samples this recent.
+    const RATE_WINDOW_NS: u64 = 2_000_000_000;
+    /// Python's `RATE_MIN_SPAN_S` (84), in ns: below this span there is no windowed rate yet.
+    const RATE_MIN_SPAN_NS: u64 = 250_000_000;
+
+    /// The ring's slots: [`TurnFigures::RATE_SAMPLES`] plus one spare, the slot the writer fills
+    /// for token `n + 1` while a reader still counts `n`. With exactly `RATE_SAMPLES` slots that
+    /// token's stamp would land on token `n - 1023`'s slot - the oldest sample the reader keeps -
+    /// before `generated` says so (integrator review M1); the spare keeps all 1024 of Python's
+    /// samples readable.
+    const RING_SLOTS: u32 = Self::RATE_SAMPLES + 1;
+
+    /// The ring slot of token `n` (counted from 1).
+    fn rate_slot(n: u32) -> usize {
+        usize::try_from(n.saturating_sub(1) % Self::RING_SLOTS).unwrap_or(0)
+    }
+
+    /// One delivered token at `unix_ns` (Python's `_note` appends `(time.time(), n)` for every
+    /// token, `basalt @ 0db0a4faa serve/service.py` 1647): its stamp takes token `n`'s ring slot,
+    /// THEN `generated` rises to `n` with `Release`, so a reader that loads `generated` with
+    /// `Acquire` sees every stamp up to it. The route is the one writer. A slot the writer laps
+    /// (a token `RING_SLOTS` later) only ever holds a newer whole stamp - each slot is one
+    /// `AtomicU64`, never torn - and [`TurnFigures::tok_s`] drops it. The `Release` fence before the
+    /// stamp orders it after the previous token's count: a reader that copies this stamp and then
+    /// fences with `Acquire` sees `generated` at least `n - 1`, so it knows the slot was reused.
+    pub fn note_token(&self, unix_ns: u64) {
+        use std::sync::atomic::{fence, Ordering};
+        let n = self.generated.load(Ordering::Relaxed).saturating_add(1);
+        fence(Ordering::Release);
+        self.token_times.0[Self::rate_slot(n)].store(unix_ns, Ordering::Relaxed);
+        self.generated.store(n, Ordering::Release);
+    }
+
+    /// Python's `_rate_of` at `now_unix_ns` (`basalt @ 0db0a4faa serve/service.py` 1660-1668),
+    /// unrounded: 0.0 before the first token; else, over the newest
+    /// [`TurnFigures::RATE_SAMPLES`] samples, `newest` the last one and `oldest` the first not
+    /// older than the 2 s window - when both exist and span at least 0.25 s, `max(0, (newest.n -
+    /// oldest.n) / (newest.t - oldest.t))`; otherwise `generated / max(0.25 s, now -
+    /// first_token)`. The samples are copied out first and the ones the writer reused while they
+    /// were read are dropped (no lock: the route never waits for a reader).
+    #[must_use]
+    pub fn tok_s(&self, now_unix_ns: u64) -> f64 {
+        use std::sync::atomic::Ordering;
+        let n = self.generated.load(Ordering::Acquire);
+        let first = self.first_token_unix_ns.load(Ordering::Relaxed);
+        self.tok_s_of(n, first, now_unix_ns)
+    }
+
+    /// [`TurnFigures::tok_s`] over a `generated` count `n` and a first-token stamp `first` the
+    /// caller already loaded: a reader that decides a row from one read of the figures (Python's
+    /// one `dict(st)`, `basalt @ 0db0a4faa serve/service.py` 1173) rates from that same read, so a
+    /// first token landing after it cannot give a prefill row a rate. The ring's stamps are still
+    /// copied here, and only the samples up to `n` are taken.
+    #[must_use]
+    pub fn tok_s_of(&self, n: u32, first: u64, now_unix_ns: u64) -> f64 {
+        use std::sync::atomic::{fence, Ordering};
+        use std::time::Duration;
+        if n == 0 || first == 0 {
+            return 0.0;
+        }
+        let low = n.saturating_sub(Self::RATE_SAMPLES - 1).max(1);
+        let copied: Vec<(u32, u64)> = (low..=n)
+            .map(|k| (k, self.token_times.0[Self::rate_slot(k)].load(Ordering::Relaxed)))
+            .collect();
+        // The copied stamps before the count read back ([`TurnFigures::note_token`]'s fence pair):
+        // a stamp the writer stored for a later token shows in `after`, and its sample is dropped.
+        fence(Ordering::Acquire);
+        let after = self.generated.load(Ordering::Acquire);
+        let kept = after.saturating_sub(Self::RATE_SAMPLES - 1).max(1);
+        let samples: Vec<(u32, u64)> = copied.into_iter().filter(|(k, _)| *k >= kept).collect();
+        let newest = samples.last().copied();
+        let oldest = samples
+            .iter()
+            .copied()
+            .find(|(_, t)| now_unix_ns.saturating_sub(*t) <= Self::RATE_WINDOW_NS);
+        if let (Some((n_new, t_new)), Some((n_old, t_old))) = (newest, oldest) {
+            let span = t_new.saturating_sub(t_old);
+            if span >= Self::RATE_MIN_SPAN_NS {
+                let rate = f64::from(n_new.saturating_sub(n_old)) / Duration::from_nanos(span).as_secs_f64();
+                return rate.max(0.0);
+            }
+        }
+        let since = now_unix_ns.saturating_sub(first).max(Self::RATE_MIN_SPAN_NS);
+        f64::from(n) / Duration::from_nanos(since).as_secs_f64()
+    }
+}
+
+/// [`TurnFigures::token_times`]' storage: [`TurnFigures::RATE_SAMPLES`] atomics plus the writer's
+/// spare (`RING_SLOTS`), so the route writes a token's stamp without a lock. Its `Debug` names its
+/// size only.
+pub struct RateRing(Box<[std::sync::atomic::AtomicU64]>);
+
+impl Default for RateRing {
+    fn default() -> Self {
+        Self(
+            (0..TurnFigures::RING_SLOTS)
+                .map(|_| std::sync::atomic::AtomicU64::new(0))
+                .collect(),
+        )
+    }
+}
+
+impl std::fmt::Debug for RateRing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RateRing({} samples)", self.0.len())
+    }
+}
+
+impl Default for TurnFigures {
+    fn default() -> Self {
+        Self {
+            generated: std::sync::atomic::AtomicU32::new(0),
+            first_token_unix_ns: std::sync::atomic::AtomicU64::new(0),
+            prompt_tokens: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
+            max_tokens: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
+            prompt_ms_tenths: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
+            reused: std::sync::atomic::AtomicU32::new(Self::UNKNOWN),
+            token_times: RateRing::default(),
+        }
+    }
+}
+
+/// A started request's live entry on its turn (TG1b-2): its start and the
+/// sticky slot the core gave it (Python's `_slot_of`, basalt @ 0db0a4faa
+/// `serve/service.py` 1659-1667); the turn's own end drops it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnLive {
+    /// The start the route reported.
+    pub start: TurnStart,
+    /// The slot it holds to its end; `None` while every slot is taken.
+    pub slot: Option<u32>,
+}
+
+/// One running request of a replica as a `/slots` read sees it (TG1b-2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveTurn {
+    /// The turn.
+    pub turn: TurnId,
+    /// Its live entry.
+    pub live: TurnLive,
+}
+
 /// One replica a `/slots` read has to ask for its rows (R5, R5.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SlotTarget {
     /// The resident it belongs to.
     pub resident: ModelId,
@@ -771,6 +1015,9 @@ pub struct SlotTarget {
     /// The replica's in-flight count, `Core::in_flight` (the count the pool
     /// choice reads), 0 when absent.
     pub in_flight: u64,
+    /// The replica's started requests, oldest first (started, then turn id),
+    /// from the same snapshot as `in_flight` (TG1b-2).
+    pub live: Vec<LiveTurn>,
 }
 
 /// One finished request's record in its model's history (rule F3's `requests`
@@ -790,6 +1037,13 @@ pub struct RequestRecord {
     /// What the route reported when the request ended; `None` when it reported
     /// nothing. The router never reads it.
     pub summary: Option<RequestSummary>,
+    /// Its number once accounted (TM10b-2a): the model's
+    /// [`Model::requests_done`](crate::core::state::Model::requests_done)
+    /// after the `+= 1` taken when its summary was stored - the history row's
+    /// `r_{number:04}`. `None` until then. The store keeps accounted records
+    /// in number order (Python counts and appends in one block, service.py
+    /// 2303-2325).
+    pub number: Option<u64>,
 }
 
 /// The history row `records::rows` reads: implemented here, where the record
@@ -799,6 +1053,10 @@ pub struct RequestRecord {
 impl crate::records::HistoryRow for RequestRecord {
     fn turn_no(&self) -> u64 {
         self.turn.0
+    }
+
+    fn number(&self) -> Option<u64> {
+        self.number
     }
 
     fn summary(&self) -> Option<&RequestSummary> {
@@ -835,8 +1093,21 @@ pub struct TelemetryView {
     /// The turns waiting in the queue (`TurnState::Queued`), in queue order;
     /// the `holds` filter (router.py 812) is the reader's.
     pub queue: Vec<QueuedTurn>,
-    /// The swap under way, or `None` (router.py 784-791).
+    /// The swap under way, or `None` (router.py 784-791). A card hold's drain
+    /// shows here too, as Python shows it: the hold head runs through `_swap`
+    /// (router.py 1548-1553), so its swap block is `to` = the hold's model
+    /// `"hold:<holder>"` (router.py 293), `from` = the first old it ends (or
+    /// `None`), phase `unloading` (`loading` when it ends none), `elapsed`
+    /// from [`HoldDrain::since`], `waiting` the queue's length now. The P2 run
+    /// of TM10b-2a builds it from the `draining` hold's [`Hold::drain`] when no
+    /// model swap stands.
     pub swap: Option<SwapView>,
+    /// The model the status routes show (basalt @ 0db0a4faa serve/router.py
+    /// 748-754 `Router.shown`): the swap's target, else the externally held
+    /// model, else the current one - a card hold serves no request - else the
+    /// front ([`crate::core::state::Core::front`]). Its name, as the HTTP layer
+    /// keys the totals books and the routes by name; `None` with no model.
+    pub shown: Option<String>,
 }
 
 /// One model and every replica it has, the primary first (`Model::replicas`;
@@ -1041,8 +1312,10 @@ pub enum Reply {
     /// A model's finished-request history (F3's `requests` row): the records
     /// the core kept for it, newest last, bounded by `HISTORY_LIMIT`.
     History(Vec<RequestRecord>),
-    /// The router's own `/metrics` figures (TM10b-1, G2).
-    Telemetry(TelemetryView),
+    /// The router's own `/metrics` figures (TM10b-1, G2), boxed: the view is
+    /// the largest reply, and an unboxed one would make every `Effect` carry
+    /// its size (clippy `large_enum_variant`).
+    Telemetry(Box<TelemetryView>),
     /// A stop answered (F11).
     Stopped,
     /// A command with no turn of its own was refused: a preload's `GpuBusy`
@@ -1125,11 +1398,51 @@ pub enum SleepResult {
     Failed(String),
 }
 
+/// One settle held behind a pending totals reset ([`crate::core::state::TotalsResetState::held`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldSettle {
+    /// The request's turn: its history record, when the cap kept it, takes the
+    /// number.
+    pub turn: TurnId,
+    /// The replica that served it: the accounted generation is this replica's
+    /// generation when the number is taken.
+    pub replica: ReplicaId,
+    /// The stored summary, which the accounting carries.
+    pub summary: RequestSummary,
+}
+
 /// One thing the actor must do for the core (design.md §4.1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     /// Answer a command's oneshot (T10, R2.5, R2.6, F10, E1, R2.9, R5).
     Reply(Reply),
+    /// A request was accounted (TM10b-2a): its summary stored as the model's
+    /// history row number `number`. The actor hands it to the accounting hook
+    /// ([`crate::actor::backend::AccountingHook`]) in emission order, so the
+    /// totals books see requests in number order. Python: the accounting block
+    /// (basalt @ 0db0a4faa serve/service.py 2303-2309).
+    RequestAccounted {
+        /// The model's name.
+        model: String,
+        /// Its number (`requests_done` after the `+= 1`).
+        number: u64,
+        /// The engine generation it ran on.
+        generation: Option<Generation>,
+        /// What the route reported.
+        summary: Box<RequestSummary>,
+    },
+    /// A model's totals reset begins (TM10b-2a, `/api/totals-reset`): the
+    /// accounting hook resets the books and the file, answers the route's
+    /// `ticket`, and reports the outcome back through
+    /// `RouterHandle::totals_reset_done` ([`Event::TotalsResetDone`]). It rides
+    /// the same order as `RequestAccounted`, so no request numbered before the
+    /// reset lands after it, and none numbered after it lands before it.
+    TotalsReset {
+        /// The model's name.
+        model: String,
+        /// The route's ticket, handed back to the hook.
+        ticket: u64,
+    },
     /// Start an engine operation on a replica (design.md §4.1).
     StartOp {
         /// The op's never-reused id.
@@ -1326,6 +1639,35 @@ pub enum Event {
     },
     /// The server is stopping (F11).
     Stop,
+    /// Reset a model's totals (TM10b-2a, `/api/totals-reset`, basalt @
+    /// 0db0a4faa serve/handler.py 731-744). Python resets the FILE first and
+    /// zeroes `requests_done` only when that did not raise, all under
+    /// `status_lock` (737-742), and a request that settles meanwhile waits on
+    /// that lock (serve/service.py 2284). So the core does not zero here: the
+    /// model's reset becomes pending (or queues behind the pending one, as the
+    /// lock serializes them), `Effect::TotalsReset` carries `ticket` to the
+    /// accounting hook, and summaries stored while it is pending are held,
+    /// unnumbered, until [`Event::TotalsResetDone`] says how the file reset
+    /// went.
+    TotalsReset {
+        /// The model.
+        model: ModelId,
+        /// The route's ticket.
+        ticket: u64,
+    },
+    /// The accounting hook's outcome of the file reset of `ticket`
+    /// (TM10b-2a M2): on `ok` the model's `requests_done` goes to zero, on a
+    /// failure it stays; then the held summaries are numbered and accounted in
+    /// the order they settled, and the next queued reset of the model starts.
+    /// A ticket that is not a model's running reset - a late answer after the
+    /// sweep ended it as failed ([`crate::bounds::TOTALS_RESET_DEADLINE`]) - is
+    /// ignored.
+    TotalsResetDone {
+        /// The route's ticket.
+        ticket: u64,
+        /// The file reset succeeded.
+        ok: bool,
+    },
     /// A read-only view (R2.9, R5).
     Views(Views),
     /// A start-up slot registered its model (rule 12c, `add_service`): the
@@ -1369,6 +1711,24 @@ pub enum Event {
         generation: Generation,
         /// Boxed so the event does not grow; stored, never read.
         summary: Option<Box<RequestSummary>>,
+    },
+    /// The route stamped a granted request's start (TG1b-2): the core keeps
+    /// it on the turn's live entry. A turn it no longer runs is ignored.
+    TurnStarted {
+        /// The turn.
+        turn: TurnId,
+        /// The start.
+        start: TurnStart,
+    },
+    /// A `/slots` read saw an engine row owned by this turn (TG1b-2): the
+    /// turn's live slot becomes that row, as Python's `slot_table` writes
+    /// `st["slot"] = owners[thread]` (basalt @ 0db0a4faa `serve/service.py`
+    /// 1110-1113). Ignored for a turn that no longer runs.
+    SlotSeen {
+        /// The turn.
+        turn: TurnId,
+        /// The engine row's slot.
+        slot: u32,
     },
     /// A process was observed gone (design.md §4.1).
     ProcessExited {
@@ -1462,4 +1822,43 @@ pub enum Need {
     /// A placed model: one number per placement (`docs/design-rules-cards-ram.md`
     /// §7.2).
     PerPlacement(BTreeMap<PlacementId, u64>),
+}
+
+#[cfg(test)]
+mod rate_ring_tests {
+    use std::sync::atomic::Ordering;
+
+    use super::TurnFigures;
+
+    /// One ms in ns.
+    const MS: u64 = 1_000_000;
+    /// The first sample's base stamp: 1000 s after the epoch.
+    const BASE: u64 = 1_000_000_000_000;
+
+    /// Integrator review M1: a writer caught between token `n + 1`'s stamp and
+    /// its count's rise leaves the windowed rate standing. 1100 tokens 1 ms
+    /// apart, the first token's stamp 100 s earlier; token 1101's stamp is
+    /// stored in its slot and `generated` still says 1100. The newest 1024
+    /// samples span 1023 ms, so Python's `_rate_of` answers 1023 / 1.023 s =
+    /// 1000.0; a ring whose writer slot is the oldest kept sample's would hand
+    /// that sample token 1101's stamp, the span would saturate to 0, and the
+    /// rate would fall back to the lifetime mean, about 10.9.
+    #[test]
+    fn a_writer_between_its_stamp_and_its_count_leaves_the_windowed_rate() {
+        let figures = TurnFigures::default();
+        figures
+            .first_token_unix_ns
+            .store(BASE - 100_000 * MS, Ordering::Relaxed);
+        let n: u32 = 1100;
+        for k in 1..=n {
+            figures.note_token(BASE + u64::from(k) * MS);
+        }
+        let next = n + 1;
+        figures.token_times.0[TurnFigures::rate_slot(next)].store(BASE + u64::from(next) * MS, Ordering::Relaxed);
+        let rate = figures.tok_s(BASE + u64::from(n) * MS);
+        assert!(
+            (rate - 1000.0).abs() < 1e-6,
+            "the windowed rate over the newest 1024 samples is 1000.0, got {rate}"
+        );
+    }
 }

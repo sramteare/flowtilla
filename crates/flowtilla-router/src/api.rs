@@ -48,8 +48,11 @@ use flowtilla_engine::backend::LaunchSpec;
 use flowtilla_hw::hardware::Hardware;
 
 pub use crate::actor::{
-    Hooks, KillHook, PersistHook, RegistryCtl, ReplicaBackend, ReplyWaiter, Router, RouterError, RouterHandle,
+    AccountingHook, Hooks, KillHook, PersistHook, RegistryCtl, ReplicaBackend, ReplyWaiter, Router, RouterError,
+    RouterHandle,
 };
+/// The server's outer cap on a reset's route wait derives from this bound.
+pub use crate::bounds::TOTALS_RESET_DEADLINE;
 pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RETRY_AFTER_S};
 pub use crate::core::state::Config;
 pub use crate::core::types::{
@@ -57,12 +60,13 @@ pub use crate::core::types::{
     QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer, SleepResult, SwapHalf,
     SwapPhase, SwapView, TelemetryView, TurnId, Views,
 };
+pub use crate::core::types::{LiveTurn, RateRing, TurnFigures, TurnStart};
 pub use crate::ram_store::serialize_ledger;
 pub use crate::records::{
     figures_of_done, figures_without_done, history_finish, prompt_tokens_seen, row, rows, summary_of, Figures,
     HistoryRow, RequestSummary, Times, REQUESTS_SHOWN,
 };
-pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, StartupStatus, StartupView};
+pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, SlotState, StartupStatus, StartupView};
 
 /// Assemble a router's state from outside (closing task C1, item 2): the
 /// builder the server's `TestServer` and its tests go through instead of
@@ -110,6 +114,42 @@ impl Setup {
             model,
             crate::core::state::Model::new(name.to_string(), vec![replica], placements),
         );
+        // A model booked at construction is a service the router was built
+        // with, and the first of them is the front (`serve/router.py` 346 @
+        // basalt 0db0a4faa: `_front = self.services[0] if self.services else
+        // None`).
+        if self.core.front.is_none() {
+            self.core.front = Some(model);
+        }
+        (model, replica)
+    }
+
+    /// A model booked but NOT YET registered (rule 12c, `add_service`,
+    /// `serve/router.py` 699-713 @ basalt 0db0a4faa): the same ids and the
+    /// same replica and model values as [`Setup::model`], held in
+    /// [`Core::staged`](crate::core::state::Core::staged) OUTSIDE the books -
+    /// nothing in the core reads them, and the gate's `core.models` membership
+    /// stays the Python's `services`, until the start-up slot is READY and
+    /// `registry::on_registered` installs the entry and its replicas. Pair it
+    /// with [`Setup::startup_for`], whose slots carry these ids, and with the
+    /// backends map keyed by the returned `ReplicaId`.
+    pub fn stage_model(&mut self, name: &str, card: u32, placements: Vec<PlacementId>) -> (ModelId, ReplicaId) {
+        let model = self.core.next_model();
+        let replica = self.core.next_replica();
+        let staged_replica = crate::core::state::Replica {
+            model,
+            state: crate::core::types::ReplicaState::Cold,
+            ram_need: crate::core::types::Need::Unmeasured,
+            size_bytes: None,
+            cards: Some(std::collections::BTreeSet::from([card])),
+        };
+        self.core.staged.insert(
+            model,
+            crate::core::state::Staged {
+                entry: crate::core::state::Model::new(name.to_string(), vec![replica], placements),
+                replicas: vec![(replica, staged_replica)],
+            },
+        );
         (model, replica)
     }
 
@@ -123,6 +163,11 @@ impl Setup {
         let generation = self.core.next_generation();
         let replica = self.resident_replica(model, card, generation, pid);
         self.book_resident(model, name, replica);
+        // The first model booked at construction is the front
+        // (`serve/router.py` 346 @ basalt 0db0a4faa).
+        if self.core.front.is_none() {
+            self.core.front = Some(model);
+        }
         (model, replica, generation)
     }
 
@@ -153,6 +198,11 @@ impl Setup {
         self.core.models.insert(model, entry);
         self.core.residents.push(model);
         self.core.current = Some(model);
+        // The first model booked at construction is the front
+        // (`serve/router.py` 346 @ basalt 0db0a4faa).
+        if self.core.front.is_none() {
+            self.core.front = Some(model);
+        }
         (model, replicas.into_iter().zip(generations).collect())
     }
 
@@ -204,6 +254,18 @@ impl Setup {
         Registry::new(self.core.ids(), entries)
     }
 
+    /// The start-up registry for the STAGED models (rule 12c): one slot per
+    /// `(model, entry)`, in the given order, the slots carrying THOSE ids - no
+    /// fresh reservation, which would book a second model per name. A `Join`
+    /// for a staged model parks at its own slot, and the READY registration
+    /// installs the staged entry under it (`registry::on_registered`); the
+    /// Python joins the books only at `add_service`
+    /// (`serve/router.py` 699-713 @ basalt 0db0a4faa). Hand it to
+    /// [`Setup::spawn_with_registry`].
+    pub fn startup_for(&mut self, entries: impl IntoIterator<Item = (ModelId, SlotEntry)>) -> Registry {
+        Registry::with_ids(entries)
+    }
+
     /// The full launch spec of `model`'s engine as the start-up wiring built
     /// it from the config (`LaunchSpec::from_model_spec`, task 12c's start-up
     /// wiring): the pack path, the engine words and the rest, which the actor
@@ -213,6 +275,26 @@ impl Setup {
     /// to the name-only spec it builds today. Call before [`Setup::spawn`].
     pub fn launch_spec(&mut self, model: ModelId, spec: LaunchSpec) {
         self.launch_specs.insert(model, spec);
+    }
+
+    /// The model's accounted requests so far (TM10b-2a): the `requests` its
+    /// totals file restored (basalt @ 0db0a4faa serve/service.py 310-311), the
+    /// seed of [`Model::requests_done`](crate::core::state::Model::requests_done),
+    /// so the first history row after a restart is `r_{seed + 1:04}`. Call
+    /// before [`Setup::spawn`]; a model never seeded starts at zero.
+    ///
+    /// A model still staged ([`Setup::stage_model`]) is seeded FIRST, on its
+    /// [`Core::staged`](crate::core::state::Core::staged) entry:
+    /// [`registry::on_registered`](crate::registry::on_registered) installs
+    /// that entry into the books at READY, so the seed rides the registration
+    /// instead of being dropped. A model the books already hold
+    /// ([`Core::models`](crate::core::state::Core::models)) is seeded there.
+    pub fn seed_requests(&mut self, model: ModelId, done: u64) {
+        if let Some(staged) = self.core.staged.get_mut(&model) {
+            staged.entry.requests_done = done;
+        } else if let Some(entry) = self.core.models.get_mut(&model) {
+            entry.requests_done = done;
+        }
     }
 
     /// The cards the hardware sampler watches, over every engine of the state as

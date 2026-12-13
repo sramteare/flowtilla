@@ -716,6 +716,24 @@ fn detail_timings(timings: &Value) -> Value {
     Value::Object(map)
 }
 
+/// What the routes read: every configured model's monitor answer and the
+/// clear over all of them - `serve/monitor.py` 325-341 behind the handler's
+/// two doors. The hub that stores the rings implements this (with its own
+/// lock); a test implements it over plain rings.
+pub trait MonitorHub: Send + Sync {
+    /// `serve/monitor.py` 330-341 `gather` over every model: `Some` with the
+    /// list or the found detail, `None` when `request_id` is set and no model
+    /// holds the record. Answered asynchronously: a hub that stores its rings
+    /// behind an actor answers over a channel, and the handler awaits it
+    /// without holding a worker. The id is owned so the future borrows
+    /// nothing from the request.
+    fn gather(&self, request_id: Option<String>) -> futures_util::future::BoxFuture<'_, Option<Value>>;
+
+    /// `serve/monitor.py` 325-327 `clear` over every model: `{"remaining": n}`.
+    /// Answered asynchronously like [`MonitorHub::gather`].
+    fn clear(&self) -> futures_util::future::BoxFuture<'_, Value>;
+}
+
 /// The monitor's answer over every model (`serve/monitor.py` 330-341): with
 /// an id the first model that holds the record, its detail; without one every
 /// model's summaries in one list, newest first by `started_at` (the order the

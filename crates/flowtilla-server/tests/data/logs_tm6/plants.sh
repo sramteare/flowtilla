@@ -40,7 +40,8 @@
 #   P10 the disconnect path is gone     routes eight_streams_hold_the_slots_and_a_ninth_is_refused
 #   P11 the stop signal is ignored      routes stream_ends_when_the_stop_signal_flips
 #   P12 a full ring channel is not counted ring a_full_ring_channel_drops_and_counts
-#   P13 the tail never yields           tail  tail_yields_between_passes_on_a_current_thread_runtime
+#   P13 the tail never yields (+ add_blocking made droppable, else the planted
+#       worker-thread panic hides the starvation) tail tail_yields_between_passes_on_a_current_thread_runtime
 #   P14 the entry stamp is not rounded  ring  add_rounds_the_entry_timestamp_to_three_decimals
 #   P15 the JSON separators are compact routes api_logs_and_sse_frame_bytes_match_python
 #   P16 the layer sends DEBUG/TRACE     layer events_become_srv_lines_in_the_sink
@@ -50,6 +51,11 @@
 #   P20 the tail skips a file's head when it first appears tail tail_waits_for_a_missing_file
 #   P21 the tail stops after its first pass that read  tail  tail_yields_between_passes_on_a_current_thread_runtime
 #   P22 the tail stops partway through the blob  tail  tail_yields_between_passes_on_a_current_thread_runtime
+#   P23 the old (t*1000).round()/1000   ring   the_stamp_rounding_matches_python_round
+#   P24 no stop/closed check in the Full retry routes a_stream_stuck_on_a_full_channel_gives_its_slot_back_when_the_client_leaves
+#   P25 a dropped snapshot reply answers the default routes a_ring_task_dying_with_a_queued_snapshot_ends_the_stream
+#   P26 the tail drops on a full channel     ring a_3000_line_append_enters_the_ring_whole
+#   P27 the layer has no target filter   layer  the_layer_carries_only_flowtilla_targets
 #
 # CONTROL (not a plant, never counted toward the caught total, judged by its
 # own rule "compiled, N > 0, 0 failed = OK"):
@@ -257,7 +263,7 @@ plant P12 "$TL" "$TL_SNAP" "$RING" \
     's/self\.dropped\.fetch_add\(1, Ordering::Relaxed\);/self.dropped.fetch_add(0, Ordering::Relaxed);/' || bad=1
 plant P13 "$TL" "$TL_SNAP" "$TAIL" \
     logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime \
-    's/let pass_path = path\.clone\(\);.*?partial = next_partial;/let read = tail_step(\&path, \&mut pos, \&mut partial, \&ring, \&src, skip.as_ref());/s; s/tokio::task::yield_now\(\)\.await;//' || bad=1
+    's/let pass_path = path\.clone\(\);.*?partial = next_partial;/let read = tail_step(\&path, \&mut pos, \&mut partial, \&ring, \&src, skip.as_ref());/s; s/tokio::task::yield_now\(\)\.await;//; s/        let _ = self\.cmd\.blocking_send\(cmd\);/        match self.cmd.try_send(cmd) {\n            Err(mpsc::error::TrySendError::Full(_)) => {\n                self.dropped.fetch_add(1, Ordering::Relaxed);\n            }\n            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}\n        }/' || bad=1
 plant P14 "$TL" "$TL_SNAP" "$RING" \
     logs_tm6_add_rounds_the_entry_timestamp_to_three_decimals \
     's/now: py_round3\(now\),/now,/' || bad=1
@@ -269,7 +275,7 @@ plant P16 "$TL" "$TL_SNAP" "$LAYER" \
     's/tracing::Level::DEBUG \| tracing::Level::TRACE => return,/tracing::Level::DEBUG | tracing::Level::TRACE => format!("[server] {message}"),/' || bad=1
 plant P17 "$RL" "$RL_SNAP" "$ROUTES" \
     logs_tm6_a_stream_stays_open_while_the_ring_channel_is_full \
-    's/                SnapshotReply::Full => \{\n                    tokio::time::sleep\(poll\)\.await;\n                \}/                SnapshotReply::Full => return,/' || bad=1
+    's/                SnapshotReply::Full => \{\n                    if frames\.is_closed\(\) \|\| \*stop\.borrow\(\) \{\n                        return;\n                    \}\n                    tokio::time::sleep\(poll\)\.await;\n                \}/                SnapshotReply::Full => return,/' || bad=1
 plant P18 "$TL" "$TL_SNAP" "$RING" \
     logs_tm6_snapshot_answers_the_real_instance_id_while_the_channel_is_full \
     's/        let \(reply, answer\) = oneshot::channel\(\);\n        let _ = self\n            \.cmd\n            \.send\(RingCmd::Snapshot \{\n                after,\n                limit,\n                instance: instance\.map\(str::to_string\),\n                reply,\n            \}\)\n            \.await;\n        answer\.await\.unwrap_or_default\(\)/        let (reply, answer) = oneshot::channel();\n        let full = self\n            .cmd\n            .try_send(RingCmd::Snapshot {\n                after,\n                limit,\n                instance: instance.map(str::to_string),\n                reply,\n            })\n            .is_err();\n        if full {\n            return Snapshot::default();\n        }\n        answer.await.unwrap_or_default()/' || bad=1
@@ -309,6 +315,26 @@ plant P22 "$TL" "$TL_SNAP" "$TAIL" \
     logs_tm6_tail_yields_between_passes_on_a_current_thread_runtime \
     's/    let mut partial: Vec<u8> = Vec::new\(\);\n/    let mut partial: Vec<u8> = Vec::new();\n    let mut planted_passes = 0u32;\n/; s/            tokio::task::yield_now\(\)\.await;/            planted_passes += 1;\n            if planted_passes >= 10 {\n                break;\n            }\n            tokio::task::yield_now().await;/' \
     "the ring's newest id is" || bad=1
+plant P23 "$TL" "$TL_SNAP" "$RING" \
+    logs_tm6_the_stamp_rounding_matches_python_round \
+    's/format!\("\{t:\.3\}"\)\.parse::<f64>\(\)\.unwrap_or\(t\)/(t * 1000.0).round() \/ 1000.0/' || bad=1
+plant P24 "$RL" "$RL_SNAP" "$ROUTES" \
+    logs_tm6_a_stream_stuck_on_a_full_channel_gives_its_slot_back_when_the_client_leaves \
+    's/                    if frames\.is_closed\(\) \|\| \*stop\.borrow\(\) \{\n                        return;\n                    \}\n//' || bad=1
+plant P25 "$RL" "$RL_SNAP" "$ROUTES" \
+    logs_tm6_a_ring_task_dying_with_a_queued_snapshot_ends_the_stream \
+    's/                SnapshotReply::Queued\(answer\) => match answer\.await \{\n                    Ok\(data\) => break data,\n                    Err\(_\) => return,\n                \},/                SnapshotReply::Queued(answer) => break answer.await.unwrap_or_default(),/' \
+    "the stream sent a frame instead of ending" || bad=1
+plant P26 "$TL" "$TL_SNAP" "$RING" \
+    logs_tm6_a_3000_line_append_enters_the_ring_whole \
+    's/ring\.add_blocking\(src, \&text, unix_now\(\)\);/ring.add(src, \&text, unix_now());/' || bad=1
+# P27: the layer's target filter line is removed, so dependency events
+# (hyper/tower/h2 targets) reach the ring as `[server] ` lines - Python's
+# ring never sees a dependency's log (server.py 610-611). Only the filter
+# test emits non-flowtilla targets, so it is the intended catcher.
+plant P27 "$TL" "$TL_SNAP" "$LAYER" \
+    logs_tm6_the_layer_carries_only_flowtilla_targets \
+    's/        if !event\.metadata\(\)\.target\(\)\.starts_with\("flowtilla"\) \{\n            return;\n        \}\n//' || bad=1
 
 # P-late-probe is a CONTROL, not a bug plant: it inserts a 300 ms sleep as the
 # FIRST line of tail_file's body so the tail takes its start position 300 ms

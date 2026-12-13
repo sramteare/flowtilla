@@ -9,9 +9,9 @@
 //! key), 505-513 (`GET /api/monitor` asks the key), 620-632 (the clear's
 //! gates: the key, then the `OWN_PAGE_ROUTES` own-page check).
 //!
-//! The `/api/monitor` cases (the data's key form and the Clear POST) need TM5's
-//! monitor routes mounted in `app()`, which lands with TM10's app work: they
-//! come as a separate patch then. This file holds the page's own cases.
+//! The `/api/monitor` answers need TM5's monitor routes mounted in `app()`; the
+//! mount is `ServerConfig.live` (TM10b-2b-1), so [`keyed_app`] builds one model's
+//! monitor ring and the hub that owns it. The page case needs no mount.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -22,17 +22,32 @@ use axum::body::{to_bytes, Body};
 use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use flowtilla_router::api::{Config, Hooks, Setup};
-use flowtilla_server::routes::{app, ServerConfig};
+use flowtilla_server::routes::{app, LiveRoutes, ServerConfig};
+use flowtilla_server::telemetry::monitor::{MonitorConfig, MonitorRing};
+use flowtilla_server::telemetry::Telemetry;
 use tower::ServiceExt;
 
 const KEY: &str = "the-page-flow-key";
 
 /// The app with an API key set: the page answers without one, the data asks.
+///
+/// The data's two cases need the monitor routes mounted, and the mount is
+/// `ServerConfig.live` (TM10b-2b-1): one model, so one monitor ring, behind the
+/// hub the telemetry thread owns (`main.rs` builds one ring per configured
+/// model the same way).
 fn keyed_app() -> axum::Router {
     let setup = Setup::new(Config::default());
     let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+    let (telemetry, _thread) = Telemetry::start_with_monitors(
+        64,
+        vec![MonitorRing::new(serde_json::json!("page"), MonitorConfig::default())],
+    );
     let cfg = ServerConfig {
         api_key: KEY.to_string(),
+        live: LiveRoutes {
+            monitor: Some(telemetry.monitor_hub()),
+            ..LiveRoutes::default()
+        },
         ..ServerConfig::default()
     };
     app(handle, cfg)
@@ -84,6 +99,50 @@ async fn the_page_answers_without_a_key() {
     let (status, body) = drive(&app, Method::GET, "/api-monitor", &[], Body::empty()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("<title>Flowtilla requests</title>"));
+}
+
+/// The data: `GET /api/monitor` with no key answers 401 - then the page shows
+/// its key form (monitor.js 279) - and with the Bearer key from the form, 200.
+#[tokio::test]
+async fn the_data_answers_the_key_form() {
+    let app = keyed_app();
+    let (status, _) = drive(&app, Method::GET, "/api/monitor", &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let bearer = format!("Bearer {KEY}");
+    let (status, body) = drive(
+        &app,
+        Method::GET,
+        "/api/monitor",
+        &[("authorization", bearer.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The Clear button: a POST with the Bearer key, `Content-Type:
+/// application/json`, the `{}` body and the browser's same-host `Origin`
+/// answers 200 (the gates of `serve/handler.py` 620-628).
+#[tokio::test]
+async fn clear_answers_the_browser_post() {
+    let app = keyed_app();
+    let host = "127.0.0.1:9000";
+    let bearer = format!("Bearer {KEY}");
+    let origin = format!("http://{host}");
+    let (status, body) = drive(
+        &app,
+        Method::POST,
+        "/api/monitor/clear",
+        &[
+            ("authorization", bearer.as_str()),
+            ("content-type", "application/json"),
+            ("host", host),
+            ("origin", origin.as_str()),
+        ],
+        Body::from("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// The edge gate fronts the mounted page: Python's `parse_request` Host check

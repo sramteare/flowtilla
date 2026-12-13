@@ -115,8 +115,12 @@ CUR_ORIG=""
 
 # The whole suite the plants are judged against: the two e2e files plus the in-crate
 # tests (the flipped not-sent tests, the solo and clamp count tests, the backstop and
-# the replacement-basis tests all live in the crate).
-RUN=(cargo nextest run --retries 0 -p flowtilla-engine --lib basalt --test basalt_tm9 --test basalt_tm9_hooks)
+# the replacement-basis tests all live in the crate). The positional filters UNION
+# (round 9, verified with `cargo nextest list`: 77 -> 78, the delta exactly the new
+# line): `basalt` selects every test whose name carries it, and the second positional
+# filter names P39's catcher - a name that carries no `basalt`, which the suite would
+# otherwise skip (nextest skips every test no filter matches), leaving P39 unjudgeable.
+RUN=(cargo nextest run --retries 0 -p flowtilla-engine --lib basalt scratch_dirs_carry_the_process_id --test basalt_tm9 --test basalt_tm9_hooks)
 
 # A snapshot left by an earlier run is older than the working file: never restore
 # from it, never overwrite it - stop and say so.
@@ -574,6 +578,91 @@ plant tm9_p38_no_early_stamp "$AGG" \
 '        self.info.send_modify(|words| words.set_generation(generation));
 ' \
 ''
+
+# --- TM9 flake-fix F1 (round 9): the scratch-dir pid-suffix plant, judged by the suite ------
+# P39 (flake-fix F1; the brief numbered it P38, but tm9_p38_no_early_stamp is already committed,
+# so it takes the next free number): scratch() DROPS the pid suffix, back to the fixed `<name>`
+# path, so two runs of tests/basalt_tm9.rs in one worktree delete each other's engine logs.
+# Round 9 gives the plant an always-biting catcher: `scratch_dirs_carry_the_process_id` calls
+# scratch("pidcheck") and asserts the final component carries the process id, so the dropped
+# suffix fails that test in every process at once - no 8-copy race, no luck. P39 is routed
+# through the script's plant()/judge() path like every other plant and is judged caught only
+# when that named test fails. The 8-copy concurrency run is kept as an EXTRA, informational
+# line: its `cargo nextest run --no-run` build is CHECKED - a non-zero exit or a missing test
+# binary is a SCRIPT ERROR (exit 2), after restoring the file.
+TM9_RS=crates/flowtilla-engine/tests/basalt_tm9.rs
+tm9_concurrency_plant() {
+    local name=tm9_p39_drop_pid_suffix
+    local orig=$PLANTS/$name.orig
+    local log=$PLANTS/$name.log
+    local before after bin pids p i failed=0 rc
+    before=$(md5sum "$TM9_RS" | cut -d' ' -f1)
+    cp "$TM9_RS" "$orig"
+    CUR_FILE=$TM9_RS
+    CUR_ORIG=$orig
+    if ! python3 -c '
+import sys
+path, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
+text = open(path).read()
+n = text.count(old)
+if n != 1:
+    sys.exit("the plant target occurs %d times, expected exactly 1" % n)
+open(path, "w").write(text.replace(old, new, 1))
+' "$TM9_RS" \
+'.join(format!("{name}-{}", std::process::id()));' \
+'.join(name);'; then
+        echo "SCRIPT ERROR: $name anchor did not apply exactly once"
+        restore
+        exit 2
+    fi
+    after=$(md5sum "$TM9_RS" | cut -d' ' -f1)
+    if [ "$before" = "$after" ]; then
+        echo "SCRIPT ERROR: $name changed nothing"
+        restore
+        exit 2
+    fi
+    echo "== PLANT $name: $TM9_RS; running the suite (expected: FAIL) =="
+    "${RUN[@]}" > "$log" 2>&1
+    rc=$?
+    judge "$name" "$log" "$rc"
+    if [ "$rc" -ne 0 ]; then
+        if ! grep -qE '^\s+FAIL \[.*scratch_dirs_carry_the_process_id' "$log"; then
+            echo "SCRIPT ERROR: $name failed but NOT by the catcher"
+            restore
+            exit 2
+        fi
+    fi
+    echo "== EXTRA (informational): 8 copies of the planted test binary at once =="
+    if ! cargo nextest run --no-run -p flowtilla-engine --test basalt_tm9 > "$PLANTS/$name.build.log" 2>&1; then
+        echo "SCRIPT ERROR: $name the test binary did not build"
+        restore
+        exit 2
+    fi
+    bin=$(ls -t target/debug/deps/basalt_tm9-* | grep -v '\.d$' | head -1)
+    if [ -z "$bin" ]; then
+        echo "SCRIPT ERROR: $name no test binary found"
+        restore
+        exit 2
+    fi
+    pids=""
+    for i in 1 2 3 4 5 6 7 8; do
+        "$bin" --exact basalt_tm9_startup_fixture_answers_engine_info > "$PLANTS/$name.$i.log" 2>&1 &
+        pids="$pids $!"
+    done
+    for p in $pids; do
+        wait "$p" || failed=$((failed+1))
+    done
+    echo "$name (informational): $failed of 8 concurrent copies failed"
+    restore
+    after=$(md5sum "$TM9_RS" | cut -d' ' -f1)
+    if [ "$before" != "$after" ]; then
+        echo "PLANT $name: MD5 MISMATCH ($before -> $after)"
+        fail=1
+    else
+        echo "PLANT $name: restored, md5 $after"
+    fi
+}
+tm9_concurrency_plant
 
 echo "== final: the restored tree, no plant (expected: PASS) =="
 "${RUN[@]}" > "$PLANTS/final.log" 2>&1

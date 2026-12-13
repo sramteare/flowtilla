@@ -18,9 +18,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use flowtilla_hw::hardware::Hardware;
-use futures_util::future::Either;
-use tokio::sync::{mpsc, watch};
+use futures_util::future::{BoxFuture, Either};
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::telemetry::monitor::{Model, MonitorHub, MonitorRing};
 use crate::telemetry::registry::{CounterSnapshot, Drafts, GaugeSnapshot, ModelSnapshot, Registry};
 
 /// The bound [`TelemetryThread::shutdown`] waits for the thread to join.
@@ -94,6 +96,18 @@ pub enum TelemetryMsg {
     /// join. Production code must never send it: it kills the hub thread, and
     /// every later send then drops.
     PanicForTest,
+    /// A read of the monitor rings (`GET /api/monitor`,
+    /// basalt @ 0db0a4faa `serve/monitor.py` 330-341 `gather` over every
+    /// model). The answer comes back on `reply`: `None` when an id was asked
+    /// for and no model holds the record.
+    MonitorGather {
+        request_id: Option<String>,
+        reply: oneshot::Sender<Option<Value>>,
+    },
+    /// The clear of the monitor rings (`POST /api/monitor/clear`,
+    /// `serve/monitor.py` 325-327 `clear`): `{"remaining": n}`, the count of
+    /// the requests still in flight.
+    MonitorClear { reply: oneshot::Sender<Value> },
 }
 
 /// What a reader sees: the registry's state at the hub's last handled
@@ -134,6 +148,15 @@ struct HubState {
     dropped: Arc<AtomicU64>,
     snapshots: watch::Sender<Arc<TelemetrySnapshot>>,
     hardware: hw::HwState,
+    /// One ring per configured model, in the config's order
+    /// (`serve/server.py` 505 gives each model its own `LogBuffer`-shaped
+    /// monitor; the rings are what `GET /api/monitor` reads).
+    ///
+    /// Every ring answers `in_flight` 0 until the feed lands: the Python reads
+    /// `len(svc.live_reqs)` per model (`serve/monitor.py` 316), and this build
+    /// has no live-request feed into the hub yet (TM10b-2 wires it), so a
+    /// running request is not counted here.
+    monitors: Vec<MonitorRing>,
 }
 
 /// The one place a message is handled: only the hub task calls it, and after
@@ -171,6 +194,16 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
         }
         TelemetryMsg::Hardware(sample) => {
             state.hardware.apply(*sample);
+        }
+        TelemetryMsg::MonitorGather { request_id, reply } => {
+            // The rings live on this thread, so the read runs here and never
+            // on a request task (`serve/monitor.py` 312-322 holds the model's
+            // lock for the same read).
+            let models: Vec<Model<'_>> = state.monitors.iter().map(|ring| Model { ring, in_flight: 0 }).collect();
+            let _ = reply.send(monitor::gather(&models, request_id.as_deref()));
+        }
+        TelemetryMsg::MonitorClear { reply } => {
+            let _ = reply.send(monitor::clear(&mut state.monitors));
         }
         TelemetryMsg::Gate { entered, release } => {
             let _ = entered.send(());
@@ -261,6 +294,60 @@ impl TelemetryHandle {
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
+
+    /// The [`MonitorHub`] the monitor routes are mounted on: a sender into
+    /// this hub, so `GET /api/monitor` and `POST /api/monitor/clear` read and
+    /// clear the rings on the hub's own thread and never on a request task.
+    #[must_use]
+    pub fn monitor_hub(&self) -> Arc<dyn MonitorHub> {
+        Arc::new(MonitorHubSender { tx: self.tx.clone() })
+    }
+}
+
+/// The handle's side of the monitor routes: every query is a message the hub
+/// thread answers, so the rings are read under one owner and no lock
+/// (basalt @ 0db0a4faa `serve/monitor.py` 312-322 holds the model's lock for
+/// the same read).
+struct MonitorHubSender {
+    tx: mpsc::Sender<TelemetryMsg>,
+}
+
+impl MonitorHub for MonitorHubSender {
+    fn gather(&self, request_id: Option<String>) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async move {
+            let (reply, answered) = oneshot::channel();
+            // A query is never a counted drop: it waits for room in the inbox
+            // rather than dropping like [`TelemetryHandle::send`], because a
+            // client is waiting for the answer.
+            let _ = self
+                .tx
+                .send(TelemetryMsg::MonitorGather {
+                    request_id: request_id.clone(),
+                    reply,
+                })
+                .await;
+            // A send that failed, or a hub that ended before it answered, drops
+            // the reply: the routes then answer as over no model at all, which
+            // is what the hub would answer with no ring.
+            match answered.await {
+                Ok(answer) => answer,
+                Err(_) => monitor::gather(&[], request_id.as_deref()),
+            }
+        })
+    }
+
+    fn clear(&self) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            let (reply, answered) = oneshot::channel();
+            let _ = self.tx.send(TelemetryMsg::MonitorClear { reply }).await;
+            match answered.await {
+                Ok(answer) => answer,
+                // The Python's `clear` over no model leaves nothing
+                // (`serve/monitor.py` 325-327: the sum over an empty list).
+                Err(_) => monitor::clear(&mut []),
+            }
+        })
+    }
 }
 
 /// The join side of the telemetry thread. Dropping it without `shutdown`
@@ -314,6 +401,19 @@ impl Telemetry {
     /// start fails loudly instead.
     #[must_use]
     pub fn start(cap: usize) -> (TelemetryHandle, TelemetryThread) {
+        Self::start_with_monitors(cap, Vec::new())
+    }
+
+    /// [`Telemetry::start`] with the monitor rings the hub owns: one per
+    /// configured model, in the config's order. The rings are the storage
+    /// behind [`TelemetryHandle::monitor_hub`], so the routes read and clear
+    /// them on this thread and nowhere else.
+    ///
+    /// # Panics
+    ///
+    /// As [`Telemetry::start`].
+    #[must_use]
+    pub fn start_with_monitors(cap: usize, monitors: Vec<MonitorRing>) -> (TelemetryHandle, TelemetryThread) {
         let (tx, inbox) = mpsc::channel::<TelemetryMsg>(cap);
         let dropped = Arc::new(AtomicU64::new(0));
         let (snapshots, latest) = watch::channel(Arc::new(TelemetrySnapshot::initial()));
@@ -328,6 +428,7 @@ impl Telemetry {
             dropped,
             snapshots,
             hardware: hw::HwState::default(),
+            monitors,
         };
         let spawned = std::thread::Builder::new().name(THREAD_NAME.to_owned()).spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_time().build() {
@@ -387,7 +488,28 @@ impl TelemetryBoot {
         period: Duration,
         deadline: Duration,
     ) -> TelemetryBoot {
-        let (handle, thread) = Telemetry::start(cap);
+        Self::start_with_monitors(cap, hardware, indices, host_root, period, deadline, Vec::new())
+    }
+
+    /// [`TelemetryBoot::start`] with the monitor rings the hub owns: one per
+    /// configured model, in the config's order. They are the storage behind
+    /// [`TelemetryHandle::monitor_hub`], which the app mounts on
+    /// `GET /api/monitor` and `POST /api/monitor/clear`.
+    ///
+    /// # Panics
+    ///
+    /// As [`TelemetryBoot::start`].
+    #[must_use]
+    pub fn start_with_monitors(
+        cap: usize,
+        hardware: Arc<dyn Hardware>,
+        indices: Vec<u32>,
+        host_root: PathBuf,
+        period: Duration,
+        deadline: Duration,
+        monitors: Vec<MonitorRing>,
+    ) -> TelemetryBoot {
+        let (handle, thread) = Telemetry::start_with_monitors(cap, monitors);
         let sender = handle.clone();
         let sampler = hw::Sampler::start(
             hardware,

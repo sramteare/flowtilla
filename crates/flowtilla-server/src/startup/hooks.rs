@@ -316,6 +316,8 @@ pub fn production_hooks(ledger: Option<PathBuf>) -> Hooks {
     Hooks {
         kill: Arc::new(KillTree),
         persist,
+        // TM10b-2a: lane E wires the totals registry here.
+        accounting: Hooks::logging().accounting,
     }
 }
 

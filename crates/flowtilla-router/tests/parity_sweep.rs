@@ -782,6 +782,8 @@ fn first_op(effects: &[Effect], kind: OpKind) -> OpId {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the transition starts")

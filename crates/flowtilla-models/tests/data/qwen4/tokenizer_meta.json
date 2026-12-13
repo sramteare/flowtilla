@@ -209,5 +209,10 @@
    }
   ],
   "always": []
+ },
+ "counts": {
+  "tokenizer_corpus": 1244,
+  "plain_cut_corpus": 170,
+  "encoding_corpus": 64
  }
 }

@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::backend::Ready;
 use crate::basalt::metrics_agg::Tm9Cell;
+use crate::basalt::render::RenderModel;
 use crate::basalt::session::{EngineFacts, Now, SlotBoard};
 use crate::generate::GenState;
 
@@ -55,6 +56,10 @@ pub(crate) struct BackendLinks {
     /// re-check b NEW-1; Python's FIFO and `sleep_lock` hold requests back across the whole
     /// sleep, `basalt @ 0db0a4faa, serve/engine/process.py` P788-805, P793).
     pub(crate) suspend: watch::Receiver<SuspendState>,
+    /// The model's chat render (C1a): not the backend's own but the served wrapper's
+    /// ([`ServedBasalt::with_render`](crate::basalt::served::ServedBasalt::with_render)), carried
+    /// here with the other hand-overs. `None` leaves a message list refused.
+    pub(crate) render: Option<Arc<RenderModel>>,
 }
 
 impl SessionTask {
@@ -71,6 +76,7 @@ impl SessionTask {
     /// which knows the stdin door and the live generation.
     /// The per-request silence bounds (R3b concern 3) travel with the task: production takes
     /// [`SilenceBounds::production`], a test shrinks them.
+    /// The model's chat render (C1a) travels in `handles` ([`BackendLinks::render`]).
     #[must_use]
     pub(crate) fn spawn(
         lines: Lines,
@@ -82,6 +88,7 @@ impl SessionTask {
         bounds: SilenceBounds,
     ) -> SessionHandle {
         let figures = handles.figures.clone();
+        let render = handles.render.clone();
         let tm9 = handles.tm9.clone();
         let Lines {
             control,
@@ -115,7 +122,15 @@ impl SessionTask {
             info, conv, trace, fatal, figures, tm9, generation,
         ));
         let (requests_tx, requests) = mpsc::unbounded_channel();
-        tokio::spawn(Task::new(handles, ready, can_stop, sinks, slot_ends, bounds, generation).run(events, requests));
+        let mut task = Task::new(handles, ready, can_stop, sinks, slot_ends, bounds, generation);
+        // C1a: the render comes in `handles`. It is set here and not read by `Task::new`, so the
+        // task's own unit tests keep building one without it.
+        task.render = render;
+        // C1a round 3b: the loop's own sender, the way back in for the background encode of a
+        // rendered prompt's ids (`Event::Encoded`). Set here beside the render, for the same
+        // reason: `Task::new` leaves it `None` and the unit tests keep building one without it.
+        task.wake = Some(tx);
+        tokio::spawn(task.run(events, requests));
         SessionHandle::new(requests_tx, replica, generation)
     }
 }
@@ -137,12 +152,17 @@ async fn pump(rx: mpsc::UnboundedReceiver<RoutedLine>, which: Channel, tx: mpsc:
     let _ = tx.send(Event::Closed(which));
 }
 
-/// One engine line as the task's forwarders hand it over.
+/// One engine line as the task's forwarders hand it over - or, for [`Event::Encoded`], the
+/// session's own background encode (C1a round 3b) answering for the core at that place.
 pub(super) enum Event {
     Ctl(RoutedLine),
     Slot(usize, RoutedLine),
     Prompt(RoutedLine),
     Closed(Channel),
+    /// The background encode of a rendered prompt's ids finished (C1a round 3b): the ids (or the
+    /// encode's error text) are in the cell the request's sink reads, and the request that PARKED
+    /// at its pass end waiting for them is resumed here (`session_run_passes.rs`).
+    Encoded(usize),
 }
 
 /// Which engine channel ended.
@@ -179,6 +199,12 @@ pub(super) struct Task {
     /// `slot_thread`: whose lines each slot's queue carries (P2003, P1749).
     pub(super) slot_owner: Vec<Option<usize>>,
     pub(super) sinks: SinkMaker,
+    /// The model's chat render (C1a), on the path `sinks` takes from
+    /// [`ServedBasalt::with_render`](crate::basalt::served::ServedBasalt::with_render): a
+    /// `Prompt::Messages` request is rendered in [`Task::start`]
+    /// (`session_run_steps.rs`) before it goes out. `None` keeps a message list refused
+    /// (`session_map.rs`'s `spec_of`).
+    pub(super) render: Option<Arc<RenderModel>>,
     /// The silence bounds every core's run is watched under (R3b concern 3).
     pub(super) bounds: SilenceBounds,
     /// `slot_ends` as the reader stamped it (P563-567).
@@ -197,6 +223,12 @@ pub(super) struct Task {
     pub(super) tm9: Tm9Cell,
     /// This task's engine's generation - the number its counter writes are guarded with.
     pub(super) generation: u64,
+    /// The loop's own sender (C1a round 3b): [`SessionTask::spawn`] sets it from the `tx` it
+    /// already makes for the pumps, and the background encode of a rendered prompt's ids sends
+    /// its [`Event::Encoded`] through it once the cell is filled (`session_run_steps.rs`).
+    /// `None` on a task built without one - the unit tests - and then no encode is spawned and
+    /// the prompt's cell stays empty. Not [`Task::wake`], which is the clock's next wake.
+    pub(super) wake: Option<mpsc::UnboundedSender<Event>>,
 }
 
 impl Task {
@@ -227,6 +259,9 @@ impl Task {
             prompt_q: VecDeque::new(),
             slot_owner: vec![None; batch],
             sinks,
+            // `SessionTask::spawn` sets it from its own `render` parameter (C1a); a task built
+            // here without one (the unit tests) has no render, so a message list is refused.
+            render: None,
             ends,
             origin: Instant::now(),
             marker,
@@ -234,6 +269,9 @@ impl Task {
             suspend,
             tm9,
             generation,
+            // `SessionTask::spawn` sets it from the `tx` it makes for the pumps (C1a round 3b);
+            // a task built here has no way back into the loop, so no encode is spawned.
+            wake: None,
         }
     }
 
