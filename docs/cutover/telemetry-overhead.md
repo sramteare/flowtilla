@@ -129,9 +129,36 @@ FLOWTILLA_TELEMETRY=off`), CANDIDATE with the variable unset. Python has no such
 
 ## 6. The record
 
-To be filled in after TM8 and TM10 merge: the telemetry-on/off run at the defaults, with BASE and CANDIDATE built
-from the same commit, the commit named, and an A/A taken next to it. The margin read before PB1's performance gate
-is the CANDIDATE's change on each gated row.
+Taken 2026-12-13 on the quiet host at the defaults (40 requests, 4 rounds, concurrency 1, 64 tokens, `--step-ms 5`,
+`--first-ms 20`), one release binary built from `6b234c1` (`cargo build --release -p flowtilla-server`) used as both
+sides. BASE ran with `FLOWTILLA_TELEMETRY=off`, CANDIDATE with it unset.
+
+### Telemetry OFF (BASE) vs ON (CANDIDATE)
+
+| figure | BASE | CANDIDATE | change | allowed | |
+|---|---|---|---|---|---|
+| decode median (tok/s) | 196.71 | 196.67 | -0.02% | -3.00% | PASS |
+| TTFT median (ms) | 21.43 | 21.42 | -0.01 ms | +30.00 ms | PASS |
+| TTFT p95 (ms) | 22.38 | 21.79 | -0.58 ms | +60.00 ms | PASS |
+| failed | 0 | 0 | +0 | +0 | PASS |
+| TTFT p99 (ms) | 23.40 | 23.36 | | not gated | |
+
+### A/A (the same binary on both sides)
+
+| figure | BASE | CANDIDATE | change | allowed | |
+|---|---|---|---|---|---|
+| decode median (tok/s) | 196.66 | 196.60 | -0.03% | -3.00% | PASS |
+| TTFT median (ms) | 21.43 | 21.44 | +0.01 ms | +30.00 ms | PASS |
+| TTFT p95 (ms) | 21.84 | 21.85 | +0.01 ms | +60.00 ms | PASS |
+| failed | 0 | 0 | +0 | +0 | PASS |
+| TTFT p99 (ms) | 22.48 | 22.61 | | not gated | |
+
+The margin read before PB1's performance gate is the CANDIDATE's change on each gated row: none of the gated rows
+moves beyond the noise floor at this commit.
+
+Scope note: this commit carries TM10b-2a's telemetry and this item's off switch, but not yet TM8 (per-request
+records) or TM10's JSON `/metrics` hub assembly. Re-take this record once those merge; when the hub is wired into
+`/metrics`, make the OFF switch cover that block too, as section 5 requires.
 
 ## Changes
 
