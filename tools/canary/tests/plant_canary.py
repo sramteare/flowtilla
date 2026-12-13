@@ -32,7 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CANARY_SH = HERE.parent / "canary.sh"
 TESTS_DIR = HERE
-MARKERS = ["portcheck", "ramfloor", "pid", "rereserve", "release", "clear"]
+MARKERS = ["portcheck", "ramfloor", "pid", "rereserve", "release", "clear", "cachedir"]
 RAN_RE = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
 FAILED_RE = re.compile(r"^(?:FAIL|ERROR): (\S+)", re.MULTILINE)
 PID_FIELD = r',\"pid\":$$'
@@ -51,6 +51,16 @@ def run_suite(canary_sh: Path) -> subprocess.CompletedProcess:
 
 
 def planted_copy(name: str, dest_dir: Path) -> Path:
+    if name == "cachedir":
+        dest = dest_dir / "canary.sh"
+        shutil.copyfile(CANARY_SH, dest)
+        dest.chmod(0o755)
+        template = (CANARY_SH.parent / "canary.json.in").read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = [ln for ln in template if "conversation-cache-dir" not in ln]
+        if len(kept) != len(template) - 1:
+            raise SystemExit("the template must carry exactly one conversation-cache-dir line")
+        (dest_dir / "canary.json.in").write_text("".join(kept), encoding="utf-8")
+        return dest
     text = CANARY_SH.read_text(encoding="utf-8")
     lines = text.splitlines(keepends=True)
     hits = [i for i, ln in enumerate(lines) if f"# PLANT:{name}" in ln]
