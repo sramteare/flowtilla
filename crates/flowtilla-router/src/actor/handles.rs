@@ -283,6 +283,18 @@ impl RouterHandle {
         let generation = *self.generations.borrow().get(&replica)?;
         Some(GrantedEngine { backend, generation })
     }
+
+    /// One replica's backend for a READ-ONLY figure read, whether or not an
+    /// engine stands on it (TM10b-2a, pulled forward from TM10b-3): the
+    /// `/metrics` input reads a cold or loading replica's engine view (the INFO
+    /// map's BUILD.json `version` seed, basalt @ 0db0a4faa
+    /// serve/engine/process.py 330-333) and load progress through it. Never a
+    /// grant: a request still goes through [`Self::engine`] and its generation.
+    /// `None` for a replica the router has no backend for.
+    #[must_use]
+    pub fn backend(&self, replica: ReplicaId) -> Option<Arc<dyn ReplicaBackend>> {
+        self.backends.get(&replica).cloned()
+    }
     /// The core's never-reused id source (design.md §3.2: "a handler
     /// allocates a `TurnId` (a never-reused u64 from an atomic counter)"): a
     /// handler draws its turn ids here, so they can never collide with the
@@ -488,6 +500,29 @@ impl RouterHandle {
             generation,
             summary: summary.map(Box::new),
         })
+    }
+
+    /// Reset `model`'s totals (TM10b-2a, `/api/totals-reset`): the core zeroes
+    /// its `requests_done` and hands `ticket` to the accounting hook in the
+    /// order of the accounted requests. Rides the report channel: never
+    /// dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn totals_reset(&self, model: ModelId, ticket: u64) -> Result<(), RouterError> {
+        self.report(Event::TotalsReset { model, ticket })
+    }
+
+    /// The accounting hook's outcome of the totals reset `ticket`
+    /// (TM10b-2a M2, [`Event::TotalsResetDone`]): `ok` when the books and the
+    /// file were reset. Rides the report channel: never dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn totals_reset_done(&self, ticket: u64, ok: bool) -> Result<(), RouterError> {
+        self.report(Event::TotalsResetDone { ticket, ok })
     }
 
     /// The route stamped a granted request's start (TG1b-2): the report

@@ -1804,3 +1804,100 @@ why = "ENGINE-FACTS P1: the Basalt backend publishes its live engine facts"
 glob = "crates/flowtilla-engine/tests/data/engine_facts_p1/**"
 owner = "TG1"
 why = "ENGINE-FACTS P1: the stub engine script for the live-facts tests"
+
+# 2026-12-12: TM10b-2a (lane A) tests and goldens, and lane F's TM10b-2b-2 goldens
+
+[[own]]
+glob = "crates/flowtilla-router/tests/accounting_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/accounting_tm10b2a_reset.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/actor_totals_reset_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/seed_staged_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/setup_front_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/shown_front_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/vram_idle_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/accounting_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/accounting_tm10b2a_reset/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/r4_router_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/r6_park_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/seed_staged_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/shown_front_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/totals_registry_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: totals registry and reset owner test"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/totals_registry_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generator and plants for the totals tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/totals_reset_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: totals registry and reset owner test"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/totals_reset_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generator and plants for the totals tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/pricing_tm10b2b2/**"
+owner = "TM10"
+why = "TM10b-2b-2: Python-made pricing and totals-reset route goldens"
+
+[[own]]
+glob = "tools/pricing_fixtures.py"
+owner = "TM10"
+why = "TM10b-2b-2: generator of the pricing route goldens"

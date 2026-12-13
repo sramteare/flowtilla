@@ -414,6 +414,25 @@ pub struct Hold {
     pub reason: Option<String>,
     /// Its preload turn, queued like any model's (R2.3).
     pub turn: TurnId,
+    /// Its drain, once it went `draining` (TM10b-2a): when, and the first old it
+    /// ends - what Python's swap block shows for a hold head (basalt @
+    /// 0db0a4faa serve/router.py 1548-1553: the hold's `_swap` sets
+    /// `{"svc": hold, "from": olds[0].model if olds else None, "since": ..}`).
+    /// `None` before the drain began. Read it only while `state` is
+    /// [`HoldState::Draining`]: it is never cleared, so it goes stale once the
+    /// hold moves on.
+    pub drain: Option<HoldDrain>,
+}
+
+/// A hold's drain as it began (TM10b-2a): read by the `/metrics` swap block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldDrain {
+    /// When the hold went `draining` (Python's `swap["since"]`).
+    pub since: Instant,
+    /// The first old the drain ends, in `residents` order (Python's
+    /// `olds[0].model`), captured at the commit: the olds leave `residents` as
+    /// they end. `None` when the hold ended no old.
+    pub from: Option<ModelId>,
 }
 
 /// Which half of a swap is running (S2).
@@ -1018,6 +1037,13 @@ pub struct RequestRecord {
     /// What the route reported when the request ended; `None` when it reported
     /// nothing. The router never reads it.
     pub summary: Option<RequestSummary>,
+    /// Its number once accounted (TM10b-2a): the model's
+    /// [`Model::requests_done`](crate::core::state::Model::requests_done)
+    /// after the `+= 1` taken when its summary was stored - the history row's
+    /// `r_{number:04}`. `None` until then. The store keeps accounted records
+    /// in number order (Python counts and appends in one block, service.py
+    /// 2303-2325).
+    pub number: Option<u64>,
 }
 
 /// The history row `records::rows` reads: implemented here, where the record
@@ -1027,6 +1053,10 @@ pub struct RequestRecord {
 impl crate::records::HistoryRow for RequestRecord {
     fn turn_no(&self) -> u64 {
         self.turn.0
+    }
+
+    fn number(&self) -> Option<u64> {
+        self.number
     }
 
     fn summary(&self) -> Option<&RequestSummary> {
@@ -1063,8 +1093,21 @@ pub struct TelemetryView {
     /// The turns waiting in the queue (`TurnState::Queued`), in queue order;
     /// the `holds` filter (router.py 812) is the reader's.
     pub queue: Vec<QueuedTurn>,
-    /// The swap under way, or `None` (router.py 784-791).
+    /// The swap under way, or `None` (router.py 784-791). A card hold's drain
+    /// shows here too, as Python shows it: the hold head runs through `_swap`
+    /// (router.py 1548-1553), so its swap block is `to` = the hold's model
+    /// `"hold:<holder>"` (router.py 293), `from` = the first old it ends (or
+    /// `None`), phase `unloading` (`loading` when it ends none), `elapsed`
+    /// from [`HoldDrain::since`], `waiting` the queue's length now. The P2 run
+    /// of TM10b-2a builds it from the `draining` hold's [`Hold::drain`] when no
+    /// model swap stands.
     pub swap: Option<SwapView>,
+    /// The model the status routes show (basalt @ 0db0a4faa serve/router.py
+    /// 748-754 `Router.shown`): the swap's target, else the externally held
+    /// model, else the current one - a card hold serves no request - else the
+    /// front ([`crate::core::state::Core::front`]). Its name, as the HTTP layer
+    /// keys the totals books and the routes by name; `None` with no model.
+    pub shown: Option<String>,
 }
 
 /// One model and every replica it has, the primary first (`Model::replicas`;
@@ -1269,8 +1312,10 @@ pub enum Reply {
     /// A model's finished-request history (F3's `requests` row): the records
     /// the core kept for it, newest last, bounded by `HISTORY_LIMIT`.
     History(Vec<RequestRecord>),
-    /// The router's own `/metrics` figures (TM10b-1, G2).
-    Telemetry(TelemetryView),
+    /// The router's own `/metrics` figures (TM10b-1, G2), boxed: the view is
+    /// the largest reply, and an unboxed one would make every `Effect` carry
+    /// its size (clippy `large_enum_variant`).
+    Telemetry(Box<TelemetryView>),
     /// A stop answered (F11).
     Stopped,
     /// A command with no turn of its own was refused: a preload's `GpuBusy`
@@ -1353,11 +1398,51 @@ pub enum SleepResult {
     Failed(String),
 }
 
+/// One settle held behind a pending totals reset ([`crate::core::state::TotalsResetState::held`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldSettle {
+    /// The request's turn: its history record, when the cap kept it, takes the
+    /// number.
+    pub turn: TurnId,
+    /// The replica that served it: the accounted generation is this replica's
+    /// generation when the number is taken.
+    pub replica: ReplicaId,
+    /// The stored summary, which the accounting carries.
+    pub summary: RequestSummary,
+}
+
 /// One thing the actor must do for the core (design.md §4.1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     /// Answer a command's oneshot (T10, R2.5, R2.6, F10, E1, R2.9, R5).
     Reply(Reply),
+    /// A request was accounted (TM10b-2a): its summary stored as the model's
+    /// history row number `number`. The actor hands it to the accounting hook
+    /// ([`crate::actor::backend::AccountingHook`]) in emission order, so the
+    /// totals books see requests in number order. Python: the accounting block
+    /// (basalt @ 0db0a4faa serve/service.py 2303-2309).
+    RequestAccounted {
+        /// The model's name.
+        model: String,
+        /// Its number (`requests_done` after the `+= 1`).
+        number: u64,
+        /// The engine generation it ran on.
+        generation: Option<Generation>,
+        /// What the route reported.
+        summary: Box<RequestSummary>,
+    },
+    /// A model's totals reset begins (TM10b-2a, `/api/totals-reset`): the
+    /// accounting hook resets the books and the file, answers the route's
+    /// `ticket`, and reports the outcome back through
+    /// `RouterHandle::totals_reset_done` ([`Event::TotalsResetDone`]). It rides
+    /// the same order as `RequestAccounted`, so no request numbered before the
+    /// reset lands after it, and none numbered after it lands before it.
+    TotalsReset {
+        /// The model's name.
+        model: String,
+        /// The route's ticket, handed back to the hook.
+        ticket: u64,
+    },
     /// Start an engine operation on a replica (design.md §4.1).
     StartOp {
         /// The op's never-reused id.
@@ -1554,6 +1639,35 @@ pub enum Event {
     },
     /// The server is stopping (F11).
     Stop,
+    /// Reset a model's totals (TM10b-2a, `/api/totals-reset`, basalt @
+    /// 0db0a4faa serve/handler.py 731-744). Python resets the FILE first and
+    /// zeroes `requests_done` only when that did not raise, all under
+    /// `status_lock` (737-742), and a request that settles meanwhile waits on
+    /// that lock (serve/service.py 2284). So the core does not zero here: the
+    /// model's reset becomes pending (or queues behind the pending one, as the
+    /// lock serializes them), `Effect::TotalsReset` carries `ticket` to the
+    /// accounting hook, and summaries stored while it is pending are held,
+    /// unnumbered, until [`Event::TotalsResetDone`] says how the file reset
+    /// went.
+    TotalsReset {
+        /// The model.
+        model: ModelId,
+        /// The route's ticket.
+        ticket: u64,
+    },
+    /// The accounting hook's outcome of the file reset of `ticket`
+    /// (TM10b-2a M2): on `ok` the model's `requests_done` goes to zero, on a
+    /// failure it stays; then the held summaries are numbered and accounted in
+    /// the order they settled, and the next queued reset of the model starts.
+    /// A ticket that is not a model's running reset - a late answer after the
+    /// sweep ended it as failed ([`crate::bounds::TOTALS_RESET_DEADLINE`]) - is
+    /// ignored.
+    TotalsResetDone {
+        /// The route's ticket.
+        ticket: u64,
+        /// The file reset succeeded.
+        ok: bool,
+    },
     /// A read-only view (R2.9, R5).
     Views(Views),
     /// A start-up slot registered its model (rule 12c, `add_service`): the

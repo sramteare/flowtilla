@@ -121,6 +121,7 @@ fn hooks(kill: Arc<Killed>) -> Hooks {
     Hooks {
         kill,
         persist: Hooks::logging().persist,
+        accounting: Hooks::logging().accounting,
     }
 }
 

@@ -101,7 +101,7 @@ pub(crate) fn gate(
         credit_mib,
     };
     core.vram_wait.insert(replica, wait);
-    arm(core, wait.next);
+    arm(core, now, wait.next);
     false
 }
 
@@ -158,7 +158,15 @@ pub(crate) fn on_tick(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) 
         if let Some(wait) = core.vram_wait.get_mut(&replica) {
             wait.next = (now + MIN_FREE_VRAM_POLL_S).min(wait.deadline);
         }
-        arm(core, (now + MIN_FREE_VRAM_POLL_S).min(wait.deadline));
+        arm(core, now, (now + MIN_FREE_VRAM_POLL_S).min(wait.deadline));
+    }
+    // A wait whose poll is not due yet is still owed its Tick. While the queue
+    // holds its turn the queue's beat keeps ticking, but a wait outlives its
+    // turn (see `arm`): with an empty queue a Tick that came for another
+    // reason would otherwise leave the poll unarmed, and the wait's bound would
+    // never run.
+    if let Some(next) = core.vram_wait.values().map(|wait| wait.next).min() {
+        arm(core, now, next);
     }
 }
 
@@ -188,10 +196,25 @@ fn give_up(core: &mut Core, model: ModelId, error: &Outcome, now: Instant, effec
     super::fail::fail_end(core, model, error, now, effects);
 }
 
-/// Keep the earlier of two deadlines (`docs/design.md` §4.1: `next_deadline` is
-/// the actor's promise of the next `Tick`).
-fn arm(core: &mut Core, at: Instant) {
-    core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));
+/// Keep the earlier of two FUTURE deadlines (`docs/design.md` §4.1:
+/// `next_deadline` is the actor's promise of the next `Tick`), and replace one
+/// that has already passed.
+///
+/// A plain `min` is not safe here, as it was not at a totals reset's start
+/// (TM10b-2a H1): a wait outlives its turn. `on_leave` and `on_unsubmitted`
+/// drop a queued turn (its client went away) without touching `vram_wait`, so
+/// the wait can stand with an EMPTY queue. Then the poll's own `Tick` leaves
+/// `next_deadline` at the instant that just fired; a plain `min` with the next
+/// poll keeps that passed instant, `beat` returns at once on the empty queue,
+/// and the actor's park rule (`actor/core_task.rs`) drops a passed deadline
+/// with an empty queue and no overdue op - no `Tick` comes, the poll and the
+/// wait's 15 s bound never run. Replacing a passed deadline keeps the poll
+/// armed.
+fn arm(core: &mut Core, now: Instant, at: Instant) {
+    core.next_deadline = Some(match core.next_deadline {
+        Some(armed) if armed > now => armed.min(at),
+        _ => at,
+    });
 }
 
 /// The next restart try of a replica (rule S1's exception path's neighbour): its

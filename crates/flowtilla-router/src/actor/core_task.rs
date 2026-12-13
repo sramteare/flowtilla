@@ -237,13 +237,24 @@ impl Actor {
                 // there is nothing left to wake for and the park is the honest
                 // one, so keeping the deadline while an op is past due cannot
                 // spin - the sweep is what ends it.
+                //
+                // The same holds for the two other owed Ticks that outlive the
+                // queue (TM10b-2a round 4): a VRAM wait (its poll and its 15 s
+                // bound, `schedule::vram::on_tick`) and a pending totals reset
+                // (its sweep, `schedule::sweep_totals_resets`). This loop's
+                // select is `biased`, so an event already waiting in the inbox
+                // is handled BEFORE a timer that has elapsed, at a `now` past
+                // the deadline; the event's own pass re-arms nothing for them
+                // on an empty queue, and parking here would leave the wait or
+                // the reset with no Tick for good. Each re-arms itself ahead
+                // on the Tick this keeps alive, so it cannot spin.
                 match self.core.next_deadline {
-                    Some(deadline) if deadline <= self.clock.now() && self.core.queue.is_empty() => self
-                        .core
-                        .ops
-                        .values()
-                        .any(|record| record.deadline <= self.clock.now())
-                        .then_some(deadline),
+                    Some(deadline) if deadline <= self.clock.now() && self.core.queue.is_empty() => {
+                        let owed = self.core.ops.values().any(|record| record.deadline <= self.clock.now())
+                            || !self.core.vram_wait.is_empty()
+                            || !self.core.totals_resets.is_empty();
+                        owed.then_some(deadline)
+                    }
                     deadline => deadline,
                 }
             };
@@ -606,6 +617,13 @@ impl Actor {
             Effect::PidProbe { identity, deadline } => self.spawn_pid_probe(identity, deadline, now),
             Effect::ApplyVramReserve { replica, reserve_mib } => self.apply_vram_reserve(replica, reserve_mib),
             Effect::Log { line } => tracing::warn!("router: {line}"),
+            Effect::RequestAccounted {
+                model,
+                number,
+                generation,
+                summary,
+            } => self.hooks.accounting.accounted(&model, number, generation, &summary),
+            Effect::TotalsReset { model, ticket } => self.hooks.accounting.totals_reset(&model, ticket),
         }
     }
 
