@@ -1907,3 +1907,15 @@ why = "TM10b-2b-2: Python-made pricing and totals-reset route goldens"
 glob = "tools/pricing_fixtures.py"
 owner = "TM10"
 why = "TM10b-2b-2: generator of the pricing route goldens"
+
+# 2026-12-13: CN1 canary (lane D)
+
+[[own]]
+glob = "tools/canary/**"
+owner = "CN1"
+why = "CN1: the canary supervisor, restart script, config template and their tests"
+
+[[own]]
+glob = "docs/cutover/canary.md"
+owner = "CN1"
+why = "CN1: the generic canary procedure"
