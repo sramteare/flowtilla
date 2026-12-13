@@ -143,6 +143,7 @@ class FakeRouter:
         self.release_times = {}
         self.calls = []
         self.release_delay = 0.0
+        self.release_status = 200
         self.card_state = {}
         self.reserve_status = None
         self.hide_reserved = False
@@ -208,7 +209,7 @@ class FakeRouter:
                     with outer.lock:
                         outer.reservations.pop(card, None)
                         outer.release_times[card] = time.monotonic()
-                    self.send_response(200)
+                    self.send_response(outer.release_status)
                     self.end_headers()
                     return
                 self.send_response(400)
@@ -545,6 +546,24 @@ class TestRun(CanaryTestBase):
         self.sup.send_signal(signal.SIGTERM)
         self.assertIsNotNone(self.wait_exit(timeout=20), self.read_log())
         self.assertEqual(len(self.router.releases()), 1, self.router.calls)
+
+    def test_sigterm_mid_release_that_fails_exits_nonzero(self):
+        # The release POST in flight when SIGTERM arrives answers 500, so the
+        # supervisor must not report success: it retries (the stub still answers
+        # 500) and exits non-zero with the card unreleased.
+        self.start_supervisor()
+        self.assertTrue(self.wait_ready(), self.read_log())
+        stub = self.find_stub_pid()
+        self.assertIsNotNone(stub)
+        self.router.release_delay = 3.0
+        self.router.release_status = 500
+        os.kill(stub, signal.SIGKILL)
+        self.assertTrue(self.wait_for(lambda: self.router.releases(), timeout=15), self.router.calls)
+        self.sup.send_signal(signal.SIGTERM)
+        code = self.wait_exit(timeout=25)
+        self.assertIsNotNone(code, self.read_log())
+        self.assertNotEqual(code, 0, self.read_log())
+        self.assertIn("failed to release card 2", self.read_log())
 
     def test_sigterm_during_spawn_leaves_no_flowtilla(self):
         self.start_supervisor(env_extra={"CANARY_TEST_SPAWN_DELAY": "3"})

@@ -35,7 +35,7 @@ TESTS_DIR = HERE
 MARKERS = [
     "portcheck", "ramfloor", "pid", "rereserve", "release", "clear", "cachedir",
     "reserved", "residents", "freevram", "rebodycard", "rebodypid", "startwait", "tokenizer",
-    "pending", "releasing", "jobs",
+    "pending", "releasing", "inflight", "jobs",
 ]
 MARKER_OF = {"rebodycard": "rebody", "rebodypid": "rebody"}
 # The test(s) each plant must make fail (a plant may fail more; these must be among them).
@@ -56,6 +56,7 @@ EXPECTED = {
     "tokenizer": ("test_run_reserves_and_renders",),
     "pending": ("test_sigterm_during_reserve_releases",),
     "releasing": ("test_one_release_when_sigterm_arrives_mid_release",),
+    "inflight": ("test_sigterm_mid_release_that_fails_exits_nonzero",),
     "jobs": ("test_sigterm_during_spawn_leaves_no_flowtilla",),
 }
 RAN_RE = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
@@ -145,6 +146,8 @@ def planted_copy(name: str, dest_dir: Path) -> Path:
         if not var.isidentifier():
             raise SystemExit(f"cannot find the assignment target on the PLANT:{name} line")
         lines[i] = f"{indent}{var}=500\n"
+    elif name == "inflight":
+        lines[i] = f"{indent}return 0\n"
     else:
         lines[i] = f"{indent}: planted\n"
     dest = dest_dir / "canary.sh"
