@@ -186,6 +186,37 @@ plant P5-reset-post-gates-removed "$PRICING" \
 plant P6-reset-send-to-core-removed "$PRICING" \
     '/^async fn totals_reset(/,/^}$/ { /^            if let Err(err) = routes\.shared\.handle\.totals_reset(\*model_id, ticket) {$/,/^            }$/d }'
 
+# P7 (TM10b-2b-2 B3a) the post_gates call is dropped from the gated PRICING
+# handler ALONE (the reset handler keeps its own): on the keyed server of the
+# G1-401 goldens the pricing route answers the whole reply where the Python's
+# `_authorized` (`serve/handler.py` 453-462 at 621-622) answers the 401, and
+# this route's own-page check and the content-type check inside `post_gates`
+# go with it - the goldens' G1-401-pricing, G1-403-pricing and
+# G1-415-pricing cases go red in BOTH replays (the reset replay rides the
+# session-A pricing steps as state). The run selects BOTH test binaries: P7b
+# below judges the same run's TM4 side - the route tests stay GREEN under the
+# plant (their cases carry an empty key, no Origin and a JSON Content-Type, so
+# no gate ever fires for them): the TM4 route tests catch NOTHING about
+# gating, the golden replay does.
+RUN=(cargo nextest run --retries 0 -p flowtilla-server --test totals_tm4_route --test pricing_tm10b2b2)
+SELECT=()
+plant P7-pricing-post-gates-removed "$PRICING" \
+    '/^async fn pricing(/,/^}$/ { /^    if let Err(deny) = post_gates(&routes\.shared, "\/api\/pricing", PRICING_WHAT, &parts\.headers) {$/,/^    }$/d }'
+
+# P7b the TM4 side of P7's run: the route tests stayed green under the plant -
+# they catch nothing about gating. A red TM4 run here is a finding (broken),
+# a run with no TM4 tests is a script error.
+P7_LOG="$OUT/P7-pricing-post-gates-removed.txt"
+if grep -qE '^[[:space:]]+FAIL \[.*totals_tm4_route' "$P7_LOG"; then
+    echo "P7b: totals_tm4_route went RED under the plant - it DOES catch the dropped gates"
+    broken=$((broken + 1))
+elif ! grep -qE '^[[:space:]]+PASS \[.*totals_tm4_route' "$P7_LOG"; then
+    echo "SCRIPT ERROR: P7b totals_tm4_route ran no tests"
+    exit 2
+else
+    echo "P7b: totals_tm4_route stayed green under P7 - catches nothing about gating"
+fi
+
 if [ "$(md5sum "$PRICING" | sort)" = "$BASELINE_PRICING" ]; then
     echo "restored: routes/pricing.rs matches its pre-plant md5"
 else

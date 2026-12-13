@@ -1,6 +1,6 @@
 //! `POST /api/pricing` and `POST /api/totals-reset`, not mounted yet.
 //!
-//! Two mounts live here. The gated one - [`gated_router`], TM10b-2b-2 B1 - is
+//! One mount lives here. The gated one - [`gated_router`], TM10b-2b-2 B1 - is
 //! the route the app will merge: the Python's `do_POST` gates in order
 //! (`basalt @ 0db0a4faa serve/handler.py` 618-628 - the `starting_guard`
 //! 142-148, `_authorized` 453-462, the `OWN_PAGE_ROUTES` own-page check 71-86
@@ -23,14 +23,17 @@
 //! directly. The registry keys one [`TotalsHandle`] per model - the single owner
 //! of that model's books and file, never a second one.
 //!
-//! The direct one - [`router`] - is TM4's: the ungated routes over one fixed
-//! [`TotalsHandle`], kept because `tests/totals_tm4_route.rs` mounts it and is
-//! not this round's file to change. It works on the LIVE totals: the handle is
-//! the one owner task that holds the `TotalsState`
-//! (`crate::telemetry::totals`) - the file is read once at start-up
-//! (`TotalsState::load`, basalt @ 0db0a4faa serve/service.py 295-325) and
-//! written by the owner's `save` (326-345), never per request. The body rules
-//! are the shared control-route ones (handler 657-660, the 413/400 of
+//! TM4's route test (`tests/totals_tm4_route.rs`) exercises THESE gated routes
+//! through the rig of `tests/support/pricing_rig.rs` (round B3a): an ungated
+//! direct router over one fixed [`TotalsHandle`] is the K1-class risk of a
+//! `/api/pricing` production could mount, so it is deleted - the test builds
+//! each case's server through the registry, the case's CLI prices riding the
+//! registry's `TotalsSetup`, with an empty key so the gates pass. The routes
+//! work on the LIVE totals: the owner is the one task that holds the
+//! `TotalsState` (`crate::telemetry::totals`) - the file is read once at
+//! start-up (`TotalsState::load`, basalt @ 0db0a4faa serve/service.py 295-325)
+//! and written by the owner's `save` (326-345), never per request. The body
+//! rules are the shared control-route ones (handler 657-660, the 413/400 of
 //! `serve/handler.py` 46, 290-295, served here by
 //! [`super::body::json_control_body`]).
 //!
@@ -63,10 +66,6 @@ const PRICING_WHAT: &str = "pricing can be changed";
 /// route: the 403's "{what} only from the server's own page".
 const RESET_WHAT: &str = "totals can be reset";
 
-/// The state TM4's mount carries: the handle of the one owner task that holds
-/// the live totals - one message per operation, no lock, no per-price atomics.
-pub type PricingState = TotalsHandle;
-
 /// The state the gated mount carries: the app's `Shared` - what the start-up
 /// gate, the key gate and the own-page gate read, built the way
 /// [`super::logs::LogsRoutes::new`] builds its own - and the totals registry
@@ -94,16 +93,6 @@ impl PricingRoutes {
             registry,
         }
     }
-}
-
-/// TM4's routes, for the test that mounts them directly (not merged into the
-/// app; the app merges [`gated_router`]).
-#[must_use = "these routes do nothing unless they are merged into the app"]
-pub fn router(state: PricingState) -> Router {
-    Router::new()
-        .route("/api/pricing", post(pricing_direct))
-        .route("/api/totals-reset", post(totals_reset_direct))
-        .with_state(state)
 }
 
 /// The gated routes of this module, for the app to merge (round B3).
@@ -318,36 +307,5 @@ fn reset_answer(inner: Result<Value, (u16, Value)>) -> Response {
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             &py_json_compact(&body),
         ),
-    }
-}
-
-/// TM4's `serve/handler.py` 705-730 over one fixed handle: the body, then the
-/// owner's `set_prices` - the prices stored, `_save_totals`, and the answer.
-async fn pricing_direct(State(state): State<PricingState>, req: Request) -> Response {
-    let fields = match json_control_body(req).await {
-        Ok(fields) => fields,
-        Err(answer) => return answer,
-    };
-    match state.set_prices(Value::Object(fields)).await {
-        Ok(Ok(reply)) => json_response(StatusCode::OK, &py_json_compact(&reply)),
-        Ok(Err(message)) => value_refusal(&message),
-        Err(_) => owner_gone(),
-    }
-}
-
-/// TM4's `serve/handler.py` 731-744 over one fixed handle: the body, then the
-/// owner's `reset` - the move to `.prev.json`, the zeroed state, the save and
-/// the answer.
-async fn totals_reset_direct(State(state): State<PricingState>, req: Request) -> Response {
-    if let Err(answer) = json_control_body(req).await {
-        return answer;
-    }
-    match state.reset().await {
-        Ok(Ok(reply)) => json_response(StatusCode::OK, &py_json_compact(&reply)),
-        Ok(Err((status, body))) => json_response(
-            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            &py_json_compact(&body),
-        ),
-        Err(_) => owner_gone(),
     }
 }
