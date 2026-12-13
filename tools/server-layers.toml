@@ -78,7 +78,7 @@
 # whose `EngineFacts` closure `ServerConfig` holds (all helper -> helper / leaf).
 # Its handlers are `super`-children that reach it back via the up-navigation
 # rule, not listed here, so it reaches no handler.
-routes = ["security", "model_text", "facts"]
+routes = ["security", "model_text", "facts", "telemetry::live_input"]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
 # retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`

@@ -795,6 +795,9 @@ fn wire_live_routes(
     cfg.live = routes::LiveRoutes {
         logs: Some(routes::logs::LogsState::new(Arc::clone(log_ring), drain_rx.clone())),
         monitor: Some(hub),
+        // The totals registry is wired by the TM10 hub (startup/hooks.rs): until then
+        // /api/pricing and /api/totals-reset are not mounted.
+        totals: None,
     };
     for (_, name) in &cfg.models {
         let skip: logs::Skip = Arc::new(|line: &str| logs::load_progress(line).is_some());
