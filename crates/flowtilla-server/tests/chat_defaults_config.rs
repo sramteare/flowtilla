@@ -145,6 +145,16 @@ fn every_golden_row_matches() {
             ordered(&startup::sampling_params(&map)),
             "{name}: the /props params, in the merged dict's order"
         );
+        if let Some((flag, value)) = rust_differs(row) {
+            let Err(err) = startup::chat_defaults(&settings, Some(&pack)) else {
+                panic!("{name}: Python takes {flag} {value}, the engine's types cannot carry it: the Rust must refuse");
+            };
+            assert!(
+                err.contains(flag) && err.contains(&value),
+                "{name}: the refusal names the flag and the value: {err}"
+            );
+            continue;
+        }
         let defaults = startup::chat_defaults(&settings, Some(&pack)).unwrap_or_else(|err| panic!("{name}: {err}"));
         check_sampling(name, &defaults, &row["sampling_defaults"]);
         let service = &row["service"];
@@ -243,4 +253,28 @@ fn every_refusal_row_matches() {
         };
         assert_eq!(Some(err.as_str()), row["error"].as_str(), "{name}: the refusal text");
     }
+}
+
+/// A row whose Python value the engine's types cannot carry (`rust_differs`): a seed above `i64`, an
+/// answer room, a budget or a loop guard above `u32`. The Rust refuses the start, naming the flag and
+/// the value; `(flag, value)` is what the refusal must name.
+fn rust_differs(row: &Value) -> Option<(&'static str, String)> {
+    let above_u32 = |value: &Value| value.as_u64().filter(|n| u32::try_from(*n).is_err());
+    if let Some(seed) = row["sampling_defaults"]["seed"]
+        .as_u64()
+        .filter(|n| i64::try_from(*n).is_err())
+    {
+        return Some(("seed", seed.to_string()));
+    }
+    let service = &row["service"];
+    for (flag, key) in [
+        ("--answer-room", "answer_room"),
+        ("--reasoning-budget-tokens", "reasoning_budget_tokens"),
+        ("--thinking-loop-tokens", "thinking_loop_tokens"),
+    ] {
+        if let Some(n) = above_u32(&service[key]) {
+            return Some((flag, n.to_string()));
+        }
+    }
+    None
 }

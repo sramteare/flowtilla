@@ -4199,7 +4199,7 @@ mod tests {
     }
 
     #[test]
-    fn booking_a_model_books_its_launch_sampling_in_pythons_order() -> Result<(), String> {
+    fn booking_a_model_with_no_pack_books_its_launch_sampling_in_launch_order() -> Result<(), String> {
         let text = r#"{"models": [{"model": "packs/alpha.basalt", "backend": "basalt", "temperature": 0.7, "seed": 42, "reasoning-effort": "high"}]}"#;
         let (loaded, path) = write_config(text, "lc_h2_booking.json")?;
         let words = ["--config".to_string(), path.display().to_string()];

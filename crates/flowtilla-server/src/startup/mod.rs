@@ -304,8 +304,8 @@ const REASONING_EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", 
 /// and a value outside `SAMPLING_KEYS`' range refuses the start (`serve/config.py:607-628`).
 /// [`ModelSettings::sampling_launch`] goes over that, the launch flag's winning for a key both
 /// gave, and a launch `top_k` of 0 stands (`serve/config.py:416`: every flag the parse gave a
-/// value for). `None` is a pack that names no sampling metadata; `main.rs` passes `None` until
-/// PK2 wires the `PackInfo` the metadata arrives in.
+/// value for). `None` is a pack that names no sampling metadata, or none was read: `main.rs`'s
+/// `pack_sampling_of` passes the `PackInfo.sampling` of a Basalt model's pack.
 ///
 /// # Errors
 ///
@@ -314,32 +314,34 @@ const REASONING_EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", 
 /// [`flowtilla_config::sampling::check_launch_values`] ports. The merge refuses those before a
 /// `ModelSettings` exists, so this is the guard for a settings pair built another way - and the
 /// pack's own bad value, which [`flowtilla_config::sampling::sampling_defaults_from_config`]
-/// answers as the start-up refusal.
+/// answers as the start-up refusal. A value Python takes and the engine's types cannot carry is refused
+/// too, naming the flag and the value (a declared `rust_differs`): an answer room, a budget or a loop
+/// guard above `u32`, a seed above `i64`.
 pub fn chat_defaults(
     model: &ModelSettings,
     pack_sampling: Option<&Map<String, Value>>,
 ) -> Result<ChatDefaults, String> {
     sampling::check_launch_values(&model.argv)?;
+    let merged = sampling_defaults_map(model, pack_sampling)?;
+    // rust_differs: Python takes a seed in -2**63 <= seed < 2**64 (`serve/config.py:540`); the engine's
+    // typed `Sampling.seed` is an `i64`, so a seed above it is refused, never dropped.
+    if let Some(seed) = merged
+        .get("seed")
+        .and_then(Value::as_u64)
+        .filter(|n| i64::try_from(*n).is_err())
+    {
+        return Err(format!(
+            "seed {seed}: a seed above {} cannot be carried (rust_differs: Python takes any seed below 2**64)",
+            i64::MAX
+        ));
+    }
     Ok(ChatDefaults {
-        reasoning_effort: model
-            .get("--reasoning-effort")
-            .map(|word| {
-                let lowered = word.to_lowercase();
-                if REASONING_EFFORTS.contains(&lowered.as_str()) {
-                    Ok(lowered)
-                } else {
-                    Err(format!(
-                        "argument --reasoning-effort: invalid choice: '{lowered}' (choose from {})",
-                        REASONING_EFFORTS.join(", ")
-                    ))
-                }
-            })
-            .transpose()?,
-        reasoning_budget_tokens: budget_tokens(model),
-        sampling: sampling_from_map(&sampling_defaults_map(model, pack_sampling)?),
+        reasoning_effort: effort_of(model)?,
+        reasoning_budget_tokens: budget_tokens(model)?,
+        sampling: sampling_from_map(&merged),
         grammar: grammar_on(model),
-        answer_room: answer_room_of(model.answer_room()),
-        thinking_loop_tokens: thinking_loop_tokens(model),
+        answer_room: answer_room_of(model.answer_room())?,
+        thinking_loop_tokens: thinking_loop_tokens(model)?,
     })
 }
 
@@ -509,6 +511,23 @@ fn json_to_sampling_value(value: &Value) -> SamplingValue {
     }
 }
 
+/// The default reasoning effort: EVERY `--reasoning-effort` word is lower-cased and checked, as argparse checks each
+/// occurrence (`serve/config.py:857`: `type=str.lower, choices=(...)`), and the last one stands.
+fn effort_of(model: &ModelSettings) -> Result<Option<String>, String> {
+    let mut last = None;
+    for word in model.values("--reasoning-effort") {
+        let lowered = word.to_lowercase();
+        if !REASONING_EFFORTS.contains(&lowered.as_str()) {
+            return Err(format!(
+                "argument --reasoning-effort: invalid choice: '{lowered}' (choose from {})",
+                REASONING_EFFORTS.join(", ")
+            ));
+        }
+        last = Some(lowered);
+    }
+    Ok(last)
+}
+
 /// Whether the server's grammar switch is on for a model's merged words: the last `--grammar`
 /// against the last `--no-grammar`, whichever stands later winning, and on when neither word
 /// is there. The reading `main.rs`'s `grammar_on` gives (`argparse`'s `BooleanOptionalAction`
@@ -528,12 +547,17 @@ fn grammar_on(model: &ModelSettings) -> bool {
 /// The answer room the chat defaults carry (`--answer-room`,
 /// `basalt @ 0db0a4faa, serve/config.py:867`, read off the merged settings by
 /// `serve/server.py:510`): `auto` leaves the reserve to the cap, a whole number fixes it. A
-/// number past `u32` clamps to the largest - the merge checked it as a whole number >= 0
-/// (`flowtilla_config::sampling::check_launch_values`).
-fn answer_room_of(room: SettingAnswerRoom) -> AnswerRoom {
+/// number past `u32` is REFUSED, naming the flag and the value (`rust_differs`: Python takes any
+/// whole number >= 0, `serve/config.py:696-704`; the engine's field is a `u32`).
+fn answer_room_of(room: SettingAnswerRoom) -> Result<AnswerRoom, String> {
     match room {
-        SettingAnswerRoom::Auto => AnswerRoom::Auto,
-        SettingAnswerRoom::Tokens(n) => AnswerRoom::Fixed(u32::try_from(n).unwrap_or(u32::MAX)),
+        SettingAnswerRoom::Auto => Ok(AnswerRoom::Auto),
+        SettingAnswerRoom::Tokens(n) => u32::try_from(n).map(AnswerRoom::Fixed).map_err(|_| {
+            format!(
+                "--answer-room {n}: a fixed answer room above {} tokens cannot be carried (rust_differs: Python takes any whole number)",
+                u32::MAX
+            )
+        }),
     }
 }
 
@@ -541,23 +565,36 @@ fn answer_room_of(room: SettingAnswerRoom) -> AnswerRoom {
 /// `basalt @ 0db0a4faa, serve/config.py:864`, carried by `serve/server.py:512`), read the way
 /// `main.rs`'s `kit_settings` reads it - the merged words' last value, the default when the
 /// flag is not there. The merge refused a value that is not a whole number >= 0
-/// (`flowtilla_config::sampling::budget_count`), so a word that does not parse is the default.
-fn thinking_loop_tokens(model: &ModelSettings) -> u32 {
-    model
-        .get("--thinking-loop-tokens")
-        .and_then(|text| text.parse::<u32>().ok())
-        .unwrap_or(DEFAULT_THINKING_LOOP_TOKENS)
+/// (`flowtilla_config::sampling::budget_count`); one above `u32` is REFUSED, naming the flag and
+/// the value (`rust_differs`: Python takes any whole number; the engine's field is a `u32`).
+fn thinking_loop_tokens(model: &ModelSettings) -> Result<u32, String> {
+    let Some(text) = model.get("--thinking-loop-tokens") else {
+        return Ok(DEFAULT_THINKING_LOOP_TOKENS);
+    };
+    let n = sampling::budget_count(text)?;
+    u32::try_from(n).map_err(|_| {
+        format!(
+            "--thinking-loop-tokens {n}: a loop guard above {} tokens cannot be carried (rust_differs: Python takes any whole number)",
+            u32::MAX
+        )
+    })
 }
 
 /// The default thinking budget (`--reasoning-budget-tokens`,
 /// `basalt @ 0db0a4faa, serve/config.py:851`, carried by `serve/server.py:509`:
-/// `a.reasoning_budget_tokens or 0`). 0 is none, so it leaves the default out, as does a
-/// budget past `u32` - [`ChatDefaults`]' field is the engine's `u32`.
-fn budget_tokens(model: &ModelSettings) -> Option<u32> {
-    model
-        .reasoning_budget_tokens()
-        .filter(|n| *n != 0)
-        .and_then(|n| u32::try_from(n).ok())
+/// `a.reasoning_budget_tokens or 0`). 0 is none, so it leaves the default out; a budget past
+/// `u32` is REFUSED, naming the flag and the value (`rust_differs`: [`ChatDefaults`]' field is the
+/// engine's `u32`, Python takes any whole number).
+fn budget_tokens(model: &ModelSettings) -> Result<Option<u32>, String> {
+    match model.reasoning_budget_tokens() {
+        None | Some(0) => Ok(None),
+        Some(n) => u32::try_from(n).map(Some).map_err(|_| {
+            format!(
+                "--reasoning-budget-tokens {n}: a budget above {} tokens cannot be carried (rust_differs: Python takes any whole number)",
+                u32::MAX
+            )
+        }),
+    }
 }
 
 /// The words the registration pass gives up with, verbatim from
