@@ -196,7 +196,12 @@ telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 # the shared `routes::body`/`routes::gates` plus their telemetry part.
 "routes::logs" = ["routes::body", "routes::gates", "telemetry::logs"]
 "routes::monitor" = ["routes::body", "routes::gates", "telemetry::monitor"]
-"routes::pricing" = ["routes::body", "routes::gates", "telemetry::totals"]
+"routes::pricing" = [
+  "routes::body",
+  "routes::gates",
+  "telemetry::live_input",
+  "telemetry::totals",
+]
 
 # TM5b: the monitor page and the files it loads - a handler as above, but it
 # asks no gate (Python checks no key before the page and the file branches,
