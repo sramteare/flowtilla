@@ -72,6 +72,11 @@ pub enum PackError {
     /// The meta section is not valid JSON: `{path}: the meta section is not valid JSON ({err})`.
     /// Python fails with a `json.JSONDecodeError` here (modelfile.py:98).
     BadMeta { path: String, err: String },
+    /// The meta section parses but is not shaped as Python reads it: `{path}: {what}`. The meta is
+    /// not a JSON object, or its `gguf_kv` is a truthy non-object; Python fails with an
+    /// `AttributeError` at `meta.get(...)` (modelfile.py 110-113). A falsy `gguf_kv` (null, false,
+    /// 0, "", []) is not an error: Python's `or {}` reads it as an empty one.
+    MetaShape { path: String, what: String },
     /// An architecture Python has a dialect for but this build has not ported yet:
     /// `architecture '{arch}' is not ported yet`. It refuses that model only, never the start
     /// (condition 3); MF2 ports them.
@@ -136,6 +141,7 @@ impl Display for PackError {
             Self::BadMeta { path, err } => {
                 write!(f, "{path}: the meta section is not valid JSON ({err})")
             }
+            Self::MetaShape { path, what } => write!(f, "{path}: {what}"),
             Self::NotPorted { arch } => write!(f, "architecture '{arch}' is not ported yet"),
             Self::NoDialect { arch } => write!(f, "no dialect for architecture {arch}"),
         }
