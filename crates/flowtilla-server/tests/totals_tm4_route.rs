@@ -6,6 +6,14 @@
 //! included. The routes are driven through a real server (`TcpListener` on
 //! port 0) and a plain HTTP client, so the concurrency and the reset race ride
 //! real connections.
+//!
+//! Since TM10b-2b-2 B3a the routes are the GATED ones of `routes/pricing.rs`
+//! (`PricingRoutes::new` + `gated_router`): TM4's ungated direct router is
+//! deleted from the crate. Each case's server is built through
+//! `tests/support/pricing_rig.rs` - the case's totals file is the registry's,
+//! the case's `cli` prices ride the registry's `TotalsSetup`, and the key is
+//! empty (no auth), so the gates pass and the route answers are the direct
+//! routes' answers.
 
 #![allow(
     clippy::doc_markdown,
@@ -14,15 +22,19 @@
     clippy::unwrap_used
 )]
 
+#[path = "support/pricing_rig.rs"]
+mod rig;
+
 mod totals_tm4 {
 
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use flowtilla_server::routes::pricing::router;
-    use flowtilla_server::telemetry::totals::{CliPrices, RequestAdds, TotalsHandle, TotalsOwner, TotalsState};
+    use flowtilla_server::telemetry::totals::{CliPrices, RequestAdds};
     use serde_json::Value;
+
+    use super::rig;
 
     const NOW: i64 = 1_700_000_000;
 
@@ -123,48 +135,18 @@ mod totals_tm4 {
         (status, body.to_string())
     }
 
-    /// The router on a real server on port 0; dropped at the end of the test.
-    struct Server {
-        port: u16,
-        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-    }
-
-    impl Server {
-        async fn start(app: axum::Router) -> Self {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("a port is free");
-            let port = listener.local_addr().expect("the address is known").port();
-            let (shutdown, stopped) = tokio::sync::oneshot::channel();
-            tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(async move {
-                        let _ = stopped.await;
-                    })
-                    .await
-                    .expect("the server serves");
-            });
-            Self {
-                port,
-                shutdown: Some(shutdown),
-            }
-        }
-
-        async fn post(&self, path: &str, body: Vec<u8>) -> (u16, String) {
-            post_to(self.port, path, body).await
-        }
-    }
-
-    impl Drop for Server {
-        fn drop(&mut self) {
-            if let Some(shutdown) = self.shutdown.take() {
-                let _ = shutdown.send(());
-            }
-        }
-    }
-
-    fn fresh_handle() -> TotalsHandle {
-        TotalsOwner::spawn(TotalsState::load(None, NOW, &CliPrices::default()))
+    /// The rig's served gated router over one case's totals state: the
+    /// registry over the case's totals file (`None`: the case without one) and
+    /// the case's CLI prices and start time - the registry's own start-up read,
+    /// `TotalsSetup` - the router over the registry, and the app with the
+    /// gated pricing routes merged, served on a fresh loopback port. The key
+    /// is empty (no auth): the gates pass and the route answers are the direct
+    /// routes' answers.
+    async fn serve_case(given: Option<&Path>, cli: CliPrices, now: i64) -> u16 {
+        let given = given.map(|path| path.to_str().expect("the totals file path is text"));
+        let registry = rig::session_registry(given, cli, now);
+        let (handle, model) = rig::router_over(&registry);
+        rig::serve_session(&handle, model, "", registry).await
     }
 
     #[test]
@@ -238,14 +220,19 @@ mod totals_tm4 {
                 fs::write(path, text).expect("writable");
             }
             let cli = cli_prices(&case["cli"]);
-            let state = TotalsState::load(path.clone(), case["now"].as_i64().expect("a start time"), &cli);
-            let handle = TotalsOwner::spawn(state);
-            let server = Server::start(router(handle.clone())).await;
+            let now = case["now"].as_i64().expect("a start time");
+            let given = path.as_ref().map(|p| p.to_str().expect("the case path is text"));
+            let registry = rig::session_registry(given, cli, now);
+            let books = registry
+                .handle(rig::MODEL)
+                .expect("the registry holds the model's books");
+            let (handle, model) = rig::router_over(&registry);
+            let port = rig::serve_session(&handle, model, "", registry).await;
             for step in case["steps"].as_array().expect("steps is a list") {
                 match step["op"].as_str().expect("an op name") {
                     "pricing" => {
                         let body = serde_json::to_vec(&step["body"]).expect("the body is JSON");
-                        let (status, answer) = server.post("/api/pricing", body).await;
+                        let (status, answer) = post_to(port, "/api/pricing", body).await;
                         assert_eq!(
                             status,
                             u16::try_from(step["status"].as_u64().expect("a status")).expect("a status fits"),
@@ -274,7 +261,7 @@ mod totals_tm4 {
                             prompt_ms: adds["prompt_ms"].clone(),
                             decode_ms: adds["decode_ms"].clone(),
                         };
-                        handle.account(4, request).await.expect("the owner answers the add");
+                        books.account(4, request).await.expect("the owner answers the add");
                         if let Some(want) = step["file"].as_str() {
                             let got = fs::read(path.as_ref().expect("the case has a file")).expect("written");
                             assert_eq!(
@@ -305,10 +292,10 @@ mod totals_tm4 {
         let g = goldens();
         let cases = g["refusals"].as_array().expect("refusals is a list");
         assert!(cases.len() >= 6, "the refusal goldens are empty: {}", cases.len());
-        let server = Server::start(router(fresh_handle())).await;
+        let port = serve_case(None, CliPrices::default(), NOW).await;
         for case in cases {
             let body = serde_json::to_vec(&case["body"]).expect("the body is JSON");
-            let (status, answer) = server.post("/api/pricing", body).await;
+            let (status, answer) = post_to(port, "/api/pricing", body).await;
             assert_eq!(status, 400, "the refusal is a 400: {answer}");
             let message = case["message"].as_str().expect("the recorded message");
             assert_eq!(
@@ -346,11 +333,11 @@ mod totals_tm4 {
             "the rust_differs body cases are empty: {}",
             cases.len()
         );
-        let server = Server::start(router(fresh_handle())).await;
+        let port = serve_case(None, CliPrices::default(), NOW).await;
         for case in cases {
             let name = case["name"].as_str().expect("a case name");
             let body = case["body"].as_str().expect("the body text").as_bytes().to_vec();
-            let (status, answer) = server.post("/api/pricing", body).await;
+            let (status, answer) = post_to(port, "/api/pricing", body).await;
             assert_eq!(status, 400, "the {name} body keeps the 400: {answer}");
             let payload: Value = serde_json::from_str(&answer).expect("JSON");
             assert_eq!(payload["error"]["type"], "invalid_request_error", "{answer}");
@@ -371,9 +358,7 @@ mod totals_tm4 {
         // pricing write, so every reply shows its own request's prices and the
         // state that stands afterwards is one request's pair, in and out
         // together.
-        let handle = fresh_handle();
-        let server = Server::start(router(handle)).await;
-        let port = server.port;
+        let port = serve_case(None, CliPrices::default(), NOW).await;
         let mut tasks = Vec::new();
         for i in 1u32..=50 {
             let body = serde_json::json!({
@@ -424,9 +409,7 @@ mod totals_tm4 {
             br#"{"since": 1700000000, "requests": 5, "prompt": 1000, "reused": 250, "written": 40, "prompt_ms": 12.5, "decode_ms": 7.25}"#,
         )
         .expect("writable");
-        let handle = TotalsOwner::spawn(TotalsState::load(Some(path.clone()), NOW, &CliPrices::default()));
-        let server = Server::start(router(handle)).await;
-        let port = server.port;
+        let port = serve_case(Some(&path), CliPrices::default(), NOW).await;
         let mut tasks = vec![tokio::spawn(async move {
             post_to(port, "/api/totals-reset", b"{}".to_vec()).await
         })];
@@ -464,10 +447,8 @@ mod totals_tm4 {
 
     #[tokio::test]
     async fn pricing_refuses_a_negative_price_with_the_python_sentence() {
-        let server = Server::start(router(fresh_handle())).await;
-        let (status, body) = server
-            .post("/api/pricing", br#"{"cost_output_per_million": -1}"#.to_vec())
-            .await;
+        let port = serve_case(None, CliPrices::default(), NOW).await;
+        let (status, body) = post_to(port, "/api/pricing", br#"{"cost_output_per_million": -1}"#.to_vec()).await;
         assert_eq!(status, 400);
         assert_eq!(
             body,
@@ -478,14 +459,12 @@ mod totals_tm4 {
 
     #[tokio::test]
     async fn pricing_refuses_bad_json_and_a_non_object() {
-        let server = Server::start(router(fresh_handle())).await;
-        let (status, body) = server
-            .post("/api/pricing", br#"{"cost_input_per_million": "#.to_vec())
-            .await;
+        let port = serve_case(None, CliPrices::default(), NOW).await;
+        let (status, body) = post_to(port, "/api/pricing", br#"{"cost_input_per_million": "#.to_vec()).await;
         assert_eq!(status, 400);
         let payload: Value = serde_json::from_str(&body).expect("JSON");
         assert_eq!(payload["error"]["type"], "invalid_request_error", "{body}");
-        let (status, body) = server.post("/api/pricing", b"[1, 2]".to_vec()).await;
+        let (status, body) = post_to(port, "/api/pricing", b"[1, 2]".to_vec()).await;
         assert_eq!(status, 400);
         assert_eq!(
             body,
@@ -496,9 +475,9 @@ mod totals_tm4 {
     #[tokio::test]
     async fn pricing_refuses_an_oversize_body_like_the_control_routes() {
         // The 413 of `_body(CONTROL_BODY_MAX)` (handler.py 46, 290-292).
-        let server = Server::start(router(fresh_handle())).await;
+        let port = serve_case(None, CliPrices::default(), NOW).await;
         let big = vec![b'a'; (64 << 10) + 1];
-        let (status, body) = server.post("/api/pricing", big).await;
+        let (status, body) = post_to(port, "/api/pricing", big).await;
         assert_eq!(status, 413);
         assert_eq!(
             body,
@@ -509,8 +488,8 @@ mod totals_tm4 {
     #[tokio::test]
     async fn totals_reset_without_a_configured_file_is_the_python_s_400() {
         // handler.py 733-735: the BARE {"error": {"message": ...}} body.
-        let server = Server::start(router(fresh_handle())).await;
-        let (status, body) = server.post("/api/totals-reset", b"{}".to_vec()).await;
+        let port = serve_case(None, CliPrices::default(), NOW).await;
+        let (status, body) = post_to(port, "/api/totals-reset", b"{}".to_vec()).await;
         assert_eq!(status, 400);
         assert_eq!(body, "{\"error\": {\"message\": \"no totals file configured\"}}");
     }
@@ -522,9 +501,8 @@ mod totals_tm4 {
         let dir = tmp_subdir("totals_tm4_route_reset_body");
         let path = dir.join("app.totals.json");
         fs::write(&path, "{\"prompt\": 9}").expect("writable");
-        let handle = TotalsOwner::spawn(TotalsState::load(Some(path.clone()), NOW, &CliPrices::default()));
-        let server = Server::start(router(handle)).await;
-        let (status, _) = server.post("/api/totals-reset", b"{".to_vec()).await;
+        let port = serve_case(Some(&path), CliPrices::default(), NOW).await;
+        let (status, _) = post_to(port, "/api/totals-reset", b"{".to_vec()).await;
         assert_eq!(status, 400, "a broken body is refused before the reset runs");
         assert!(path.is_file(), "and the reset did not run");
     }
@@ -537,13 +515,10 @@ mod totals_tm4 {
         let dir = tmp_subdir("totals_tm4_route_readback");
         let path = dir.join("app.totals.json");
         fs::write(&path, "{\"since\": 1, \"prompt\": 3}").expect("writable");
-        let handle = TotalsOwner::spawn(TotalsState::load(Some(path.clone()), NOW, &CliPrices::default()));
-        let server = Server::start(router(handle)).await;
-        let (status, _) = server
-            .post("/api/pricing", br#"{"cost_input_per_million": 1.5}"#.to_vec())
-            .await;
+        let port = serve_case(Some(&path), CliPrices::default(), NOW).await;
+        let (status, _) = post_to(port, "/api/pricing", br#"{"cost_input_per_million": 1.5}"#.to_vec()).await;
         assert_eq!(status, 200);
-        let (status, _) = server.post("/api/totals-reset", b"{}".to_vec()).await;
+        let (status, _) = post_to(port, "/api/totals-reset", b"{}".to_vec()).await;
         assert_eq!(status, 200);
 
         let golden_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/totals_tm4/rust_readback.json");
