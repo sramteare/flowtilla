@@ -1467,4 +1467,150 @@ mod tests {
             "the route heard an answer before the owner gave it at 60 s after the take"
         );
     }
+
+    // ------------------------------------------------------------------
+    // TM10b-2a round 4 (review MEDIUM 2): the branches of the Take decision,
+    // the dead owner and the hook's no-forwarder path, each over a REAL router
+    // (`Setup::spawn`) with the registry as its accounting hook, so the core's
+    // own state shows whether the outcome was reported.
+    //
+    // Python: adapted - Python's `/api/totals-reset` holds `status_lock` across
+    // the file reset and has no timeout (`basalt @ 0db0a4faa serve/handler.py`
+    // 737-742), so it has no counterpart of a reset that is refused, dead or
+    // unowned; each test pins the Rust-side agreement: the core's reset ends
+    // (the count kept) exactly when the file was not touched.
+    // ------------------------------------------------------------------
+
+    /// A real router over one resident model named `name`, its restart seed
+    /// `seed`, the registry its accounting hook and attached.
+    fn router_with(registry: &TotalsRegistry, name: &str, seed: u64) -> (RouterHandle, ModelId) {
+        let mut setup = flowtilla_router::api::Setup::new(flowtilla_router::api::Config::default());
+        let (model, _replica, _generation) = setup.resident(name, 0, 4242);
+        setup.seed_requests(model, seed);
+        let handle = setup.spawn(
+            std::collections::BTreeMap::new(),
+            None,
+            flowtilla_router::api::Hooks {
+                accounting: Arc::new(registry.clone()),
+                ..flowtilla_router::api::Hooks::logging()
+            },
+        );
+        registry.attach_router(handle.clone());
+        (handle, model)
+    }
+
+    /// Stop the router and check what its core ended with: no reset pending
+    /// (the outcome was reported) and the model's count kept at `seed`.
+    async fn assert_reset_ended_count_kept(handle: RouterHandle, model: ModelId, seed: u64, what: &str) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let core = match handle.stop().await {
+            Ok(core) => core,
+            Err(err) => panic!("{what}: the actor stops and hands the core back: {err}"),
+        };
+        assert!(
+            core.totals_resets.is_empty(),
+            "{what}: the core's reset ended - the outcome was reported, no wait for the sweep"
+        );
+        assert_eq!(
+            core.models.get(&model).map(|entry| entry.requests_done),
+            Some(seed),
+            "{what}: the failed outcome kept the count"
+        );
+    }
+
+    /// A ticket the keeper has handed to a forwarder is never handed out again
+    /// (`Waiting::taken`): the second `Take` for it is refused.
+    #[tokio::test(start_paused = true)]
+    async fn k_a_ticket_is_taken_at_most_once() {
+        let (owner, _ops) = fake_owner();
+        let (registry, _held) = model_registry(owner, Some(PathBuf::from("totals.json")), true);
+        let Some((ticket, _answer)) = registry.expect_reset("m") else {
+            panic!("the registry holds m");
+        };
+        let Some(tickets) = registry.inner.tickets.clone() else {
+            panic!("the registry has a ticket keeper");
+        };
+        let mut takes = Vec::new();
+        for _ in 0..2 {
+            let (reply, permit) = oneshot::channel();
+            if tickets
+                .send(Ticket::Take {
+                    ticket,
+                    owner_deadline: Instant::now() + Duration::from_secs(60),
+                    reply,
+                })
+                .is_err()
+            {
+                panic!("the keeper takes the message");
+            }
+            takes.push(permit.await);
+        }
+        assert_eq!(takes[0], Ok(true), "the first take of a waiting ticket is allowed");
+        assert_eq!(takes[1], Ok(false), "a ticket already taken is refused a second take");
+    }
+
+    /// A refused take is REPORTED to the router: the route's 503 went out at
+    /// the outer cap, the core's reset then starts (a reset queued in the core
+    /// behind another), the forwarder is refused by the keeper, never touches
+    /// the owner, and tells the core the reset failed - so the core does not
+    /// hold the model's numbering until its 120 s sweep.
+    #[tokio::test(start_paused = true)]
+    async fn h_a_refused_take_is_reported_to_the_router() {
+        let (owner, mut ops) = fake_owner();
+        let (registry, _held) = model_registry(owner, Some(PathBuf::from("totals.json")), false);
+        let (handle, model) = router_with(&registry, "m", 5);
+        let Some((ticket, answer)) = registry.expect_reset("m") else {
+            panic!("the registry holds m");
+        };
+        tokio::time::sleep(outer_cap() + Duration::from_secs(1)).await;
+        match answer.await {
+            Ok(Err((503, _))) => {}
+            other => panic!("the route heard its 503 at the outer cap, got {other:?}"),
+        }
+        if let Err(err) = handle.totals_reset(model, ticket) {
+            panic!("the core takes the reset: {err}");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            ops.try_recv().is_err(),
+            "the owner is never asked for a reset whose 503 went out"
+        );
+        assert_reset_ended_count_kept(handle, model, 5, "a refused take").await;
+    }
+
+    /// A dead owner: its channel is gone, `reset_awaited` answers `OwnerGone`,
+    /// the route is answered 503 "not answered" and the outcome reported to the
+    /// router as a failure.
+    #[tokio::test(start_paused = true)]
+    async fn i_a_dead_owner_is_answered_503_and_reported_failed() {
+        let (owner, ops) = fake_owner();
+        drop(ops);
+        let (registry, _held) = model_registry(owner, Some(PathBuf::from("totals.json")), false);
+        let (handle, model) = router_with(&registry, "m", 5);
+        let Some((ticket, answer)) = registry.expect_reset("m") else {
+            panic!("the registry holds m");
+        };
+        if let Err(err) = handle.totals_reset(model, ticket) {
+            panic!("the core takes the reset: {err}");
+        }
+        match tokio::time::timeout(Duration::from_secs(10), answer).await {
+            Ok(Ok(Err((503, _)))) => {}
+            other => panic!("the route heard 503 from the dead owner, got {other:?}"),
+        }
+        assert_reset_ended_count_kept(handle, model, 5, "a dead owner").await;
+    }
+
+    /// A model the core holds but the registry has no forwarder for (refused
+    /// or unknown): the hook answers the route 400 (handler.py 733-735) and
+    /// reports the failure to the router, so the core does not wait.
+    #[tokio::test(start_paused = true)]
+    async fn j_a_core_model_without_a_forwarder_is_reported_failed() {
+        let (owner, _ops) = fake_owner();
+        let (registry, _held) = model_registry(owner, None, false);
+        let (handle, model) = router_with(&registry, "ghost", 5);
+        if let Err(err) = handle.totals_reset(model, 1) {
+            panic!("the core takes the reset: {err}");
+        }
+        assert_reset_ended_count_kept(handle, model, 5, "a model with no forwarder").await;
+    }
 }

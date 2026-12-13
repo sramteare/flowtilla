@@ -284,7 +284,83 @@ plant_run p_take_no_extend
 named_check p_take_no_extend g_a_taken_late_reset_is_answered_with_the_owners_ok
 restore p_take_no_extend "$LIVE"
 
+# --- TM10b-2a round 4 (lane A), review MEDIUM 2: the Take decision's branches ---
+
+# p_taken_twice_true: the `taken: true` arm never matches (a pattern on an epoch
+# no ticket has), so a ticket already taken is taken again -> test k.
+echo "== p_taken_twice_true: a taken ticket can be taken again"
+cp "$LIVE" "$OUT/p_taken_twice_true.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "None | Some(Waiting { taken: true, .. }) => {"
+plant = "None | Some(Waiting { taken: true, epoch: u64::MAX, .. }) => {"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_taken_twice_true
+named_check p_taken_twice_true k_a_ticket_is_taken_at_most_once
+restore p_taken_twice_true "$LIVE"
+
+# p_take_false_not_reported: the forwarder refused by the keeper does not tell
+# the router the reset failed -> test h: the core's reset stays pending.
+echo "== p_take_false_not_reported: the refused take is not reported"
+cp "$LIVE" "$OUT/p_take_false_not_reported.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = (
+    "                if !may_run.await.unwrap_or(false) {\n"
+    "                    if let Some(router) = router.borrow().clone() {\n"
+)
+plant = (
+    "                if !may_run.await.unwrap_or(false) {\n"
+    "                    if let Some(router) = router.borrow().clone().filter(|_| false) {\n"
+)
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_take_false_not_reported
+named_check p_take_false_not_reported h_a_refused_take_is_reported_to_the_router
+restore p_take_false_not_reported "$LIVE"
+
+# p_dead_owner_answered_ok: a dead owner's reset is answered Ok instead of 503
+# -> test i.
+echo "== p_dead_owner_answered_ok: a dead owner answers the route Ok"
+cp "$LIVE" "$OUT/p_dead_owner_answered_ok.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "Err(_) => Err(not_answered()),"
+plant = "Err(_) => Ok(Value::Null),"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_dead_owner_answered_ok
+named_check p_dead_owner_answered_ok i_a_dead_owner_is_answered_503_and_reported_failed
+restore p_dead_owner_answered_ok "$LIVE"
+
+# p_no_forwarder_not_reported: the hook's no-forwarder path does not report the
+# failure to the router -> test j: the core's reset stays pending.
+echo "== p_no_forwarder_not_reported: the no-forwarder path is not reported"
+cp "$LIVE" "$OUT/p_no_forwarder_not_reported.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "        if let Some(router) = self.inner.router.borrow().clone() {\n"
+plant = "        if let Some(router) = self.inner.router.borrow().clone().filter(|_| false) {\n"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_no_forwarder_not_reported
+named_check p_no_forwarder_not_reported j_a_core_model_without_a_forwarder_is_reported_failed
+restore p_no_forwarder_not_reported "$LIVE"
+
 echo "== final md5s"
 md5sum "$LIVE" "$OUT/p_no_report.orig" "$OUT/p_ok_on_error.orig" "$SCHED" "$OUT/p_zero_first.orig"
-md5sum "$TOTALS" "$OUT/p_timer_from_expect_reset.orig" "$OUT/p_reset_give_up.orig" "$OUT/p_no_outer_cap.orig" "$OUT/p_epoch_unchecked.orig" "$OUT/p_owner_no_deadline.orig" "$OUT/p_take_always_true.orig" "$OUT/p_take_no_extend.orig"
+md5sum "$TOTALS" "$OUT/p_timer_from_expect_reset.orig" "$OUT/p_reset_give_up.orig" "$OUT/p_no_outer_cap.orig" "$OUT/p_epoch_unchecked.orig" "$OUT/p_owner_no_deadline.orig" "$OUT/p_take_always_true.orig" "$OUT/p_take_no_extend.orig" "$OUT/p_taken_twice_true.orig" "$OUT/p_take_false_not_reported.orig" "$OUT/p_dead_owner_answered_ok.orig" "$OUT/p_no_forwarder_not_reported.orig"
 exit "$fail"

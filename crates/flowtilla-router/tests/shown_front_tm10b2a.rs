@@ -329,3 +329,66 @@ fn s1_sleep_and_current_show_the_held_model() {
 fn s1_front_is_the_first_registered_model() {
     run_case("S1-front-is-first-registered");
 }
+
+/// The `shown` name read through the telemetry view.
+fn shown_of(driver: &mut Driver) -> Option<String> {
+    let effects = driver.step(Event::Views(Views::Telemetry));
+    match effects.as_slice() {
+        [Effect::Reply(flowtilla_router::core::types::Reply::Telemetry(view))] => view.shown.clone(),
+        other => panic!("the telemetry read answers one Telemetry reply, got {other:?}"),
+    }
+}
+
+/// Python: `serve/router.py` 748-754 (basalt @ 0db0a4faa), `shown()`:
+/// `target = self.swap["svc"] if self.swap else self.external_sleep or
+/// self.current` - a swap beats an externally held model. No golden row
+/// carries a swap beside an external sleep (`S1-swap-and-current` and
+/// `S1-sleep-and-current` pair each with the current model), so the case is
+/// built here from that one expression.
+///
+/// The property: with a swap towards `alpha` and `beta` held by an external
+/// sleep, `shown` is `alpha`.
+#[test]
+fn a_swap_beats_an_external_sleep() {
+    let case = serde_json::json!({
+        "case": "swap-beats-external-sleep",
+        "setup": {
+            "services": ["alpha", "beta"],
+            "swap": {"svc": "alpha"},
+            "external_sleep": "beta",
+            "current": null
+        },
+        "shown": "alpha"
+    });
+    let mut driver = driver_for(&case);
+    assert_eq!(
+        shown_of(&mut driver),
+        Some("alpha".to_string()),
+        "the swap's target wins over the externally held model (router.py 748-754)"
+    );
+}
+
+/// Python: `serve/router.py` 681-685 (the `front` property raises
+/// `ServerStarting` while no service was taken) and 748-754 (`return target or
+/// self.front`). The Core answers `None` where Python raises; the HTTP layer
+/// maps it. A model that stands in the books but was taken through no door
+/// that sets the front (here placed directly) is NOT the front, so `shown` is
+/// `None` - it does not fall back to the lowest id.
+///
+/// The property: one loose model in the books, no front, nothing swapped, held
+/// or current: `shown` is `None`.
+#[test]
+fn a_model_in_the_books_without_a_front_shows_nothing() {
+    let mut driver = Driver::new(Config::default());
+    let model = driver.core().next_model();
+    driver
+        .core_mut()
+        .models
+        .insert(model, Model::new("loose".to_string(), Vec::new(), Vec::new()));
+    assert_eq!(driver.core().front, None, "no door that sets the front was used");
+    assert_eq!(
+        shown_of(&mut driver),
+        None,
+        "with no front, nothing shows (Python's ServerStarting)"
+    );
+}

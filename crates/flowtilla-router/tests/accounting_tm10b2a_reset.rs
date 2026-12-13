@@ -928,3 +928,38 @@ fn a_duplicate_report_for_an_evicted_turn_pushes_no_history_row() {
         HISTORY_LIMIT + 1
     );
 }
+
+/// Python: adapted - the lock serializes the resets (`basalt @ 0db0a4faa
+/// serve/handler.py` 737: `with shown.status_lock`); a queued reset starts when
+/// the one before it ends. The Core arms its sweep deadline when a reset
+/// STARTS, and an old deadline that has already passed must not be kept
+/// (TM10b-2a H1's second site: `end_totals_reset` starting the queued reset).
+///
+/// The property: reset t1 runs, reset t2 queues, the clock stands past a stale
+/// armed deadline; `done(t1, ok)` starts t2 and `next_deadline` is exactly
+/// `TOTALS_RESET_DEADLINE` ahead of now, not the stale instant.
+#[test]
+fn a_queued_reset_that_starts_replaces_a_passed_deadline() {
+    let mut driver = Driver::new(Config::default());
+    let (model, _replica, _generation) = resident(&mut driver);
+    driver.step(Event::TotalsReset { model, ticket: 11 });
+    driver.step(Event::TotalsReset { model, ticket: 22 });
+    driver.advance(std::time::Duration::from_secs(10));
+    let Some(stale) = driver.now().checked_sub(std::time::Duration::from_secs(5)) else {
+        panic!("the clock stands more than five seconds after its base");
+    };
+    driver.core_mut().next_deadline = Some(stale);
+
+    driver.step(Event::TotalsResetDone { ticket: 11, ok: true });
+
+    assert_eq!(
+        driver.core().totals_resets.get(&model).map(|state| state.running.0),
+        Some(22),
+        "t2 runs now"
+    );
+    assert_eq!(
+        driver.core().next_deadline,
+        Some(driver.now() + TOTALS_RESET_DEADLINE),
+        "the queued reset's sweep is armed ahead, the stale instant replaced"
+    );
+}
