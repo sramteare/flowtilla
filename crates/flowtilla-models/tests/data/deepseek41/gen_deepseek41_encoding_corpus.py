@@ -40,7 +40,7 @@ SOURCES = [
     "serve/models/deepseek41.py:34-60",
 ]
 
-GROUPS = ("encode", "images", "helpers", "template")
+GROUPS = ("encode", "images", "helpers", "template", "grid")
 
 
 # ---------------------------------------------------------------- recording
@@ -649,6 +649,325 @@ def build_template(enc, corpus, template_cls, efforts):
                                              reasoning_effort="minimal"))
 
 
+# ---------------------------------------------------------------- group 5: conversation grid
+
+# Conversation SHAPES for the grid group (MF2 round G1b): each a plain function returning
+# a fresh messages list. They exist to drive every branch of render_message,
+# _drop_thinking_messages, merge_tool_messages and sort_tool_results_by_call_order
+# (basalt @ 0db0a4faa serve/models/deepseek41_encoding.py 187-274, 587-774).
+
+
+def _with_tools(messages, fns):
+    """Fold tool definitions into the system message the way DeepseekTemplate.render does
+    (basalt @ 0db0a4faa serve/models/deepseek41.py 45-50): onto the first message when it
+    is a system message, otherwise into a new empty-content system message inserted first.
+    Empty fns leaves the roles untouched (a fresh shallow copy is still returned)."""
+    msgs = [dict(m) for m in messages]
+    if not fns:
+        return msgs
+    wrapped = wrap(fns)
+    if msgs and msgs[0].get("role") == "system":
+        msgs[0]["tools"] = wrapped
+    else:
+        msgs.insert(0, msg("system", "", tools=wrapped))
+    return msgs
+
+
+def _shape_s1():
+    """S1: a single user message."""
+    return [msg("user", "1+1? digits only")]
+
+
+def _shape_s2():
+    """S2: system then user."""
+    return [msg("system", "You are terse."), msg("user", "1+1? digits only")]
+
+
+def _shape_s3():
+    """S3: user, assistant answer, user."""
+    return [msg("user", "q1"), msg("assistant", "A1"), msg("user", "q2")]
+
+
+def _shape_s4():
+    """S4: user, assistant with reasoning_content and answer, user."""
+    return [msg("user", "q1"),
+            msg("assistant", "A1", reasoning_content="hmm let me think"),
+            msg("user", "q2")]
+
+
+def _shape_s5():
+    """S5: user, assistant with tool_calls and no content, one tool result, assistant answer."""
+    return [msg("user", "weather in Paris?"),
+            {"role": "assistant",
+             "tool_calls": [openai_call("c1", "get_weather", '{"city": "Paris"}')]},
+            msg("tool", "17C, sun", tool_call_id="c1"),
+            msg("assistant", "It is 17C in Paris.")]
+
+
+def _shape_s6():
+    """S6: two tool calls answered by two tool messages in CALL order, then user."""
+    return [msg("user", "weather in Paris and Lyon?"),
+            msg("assistant", "", tool_calls=[
+                openai_call("c1", "get_weather", '{"city": "Paris"}'),
+                openai_call("c2", "get_population", '{"city": "Lyon", "year": 2024}')]),
+            msg("tool", "17C, sun", tool_call_id="c1"),
+            msg("tool", "2.1M", tool_call_id="c2"),
+            msg("user", "thanks")]
+
+
+def _shape_s7():
+    """S7: like S6 but the two tool messages arrive in REVERSED order
+    (sort_tool_results_by_call_order puts them back into call order)."""
+    return [msg("user", "weather in Paris and Lyon?"),
+            msg("assistant", "", tool_calls=[
+                openai_call("c1", "get_weather", '{"city": "Paris"}'),
+                openai_call("c2", "get_population", '{"city": "Lyon", "year": 2024}')]),
+            msg("tool", "2.1M", tool_call_id="c2"),
+            msg("tool", "17C, sun", tool_call_id="c1"),
+            msg("user", "thanks")]
+
+
+def _shape_s8():
+    """S8: two consecutive tool messages for ONE call id, then another call id
+    (merge_tool_messages concatenates them into one user message)."""
+    return [msg("user", "weather in Paris and Lyon?"),
+            msg("assistant", "", tool_calls=[
+                openai_call("c1", "get_weather", '{"city": "Paris"}'),
+                openai_call("c2", "get_population", '{"city": "Lyon", "year": 2024}')]),
+            msg("tool", "17C partly", tool_call_id="c1"),
+            msg("tool", "then sun", tool_call_id="c1"),
+            msg("tool", "2.1M", tool_call_id="c2"),
+            msg("user", "thanks")]
+
+
+def _shape_s9():
+    """S9: assistant(reasoning + tool_calls), tool, assistant(reasoning + answer), user."""
+    return [msg("assistant", "", reasoning_content="hmm let me think",
+                tool_calls=[openai_call("c1", "get_weather", '{"city": "Paris"}')]),
+            msg("tool", "17C, sun", tool_call_id="c1"),
+            msg("assistant", "It is 17C in Paris.", reasoning_content="now answer"),
+            msg("user", "thanks")]
+
+
+def _shape_s10():
+    """S10: a role the encoder does not know. render_message raises 'Unknown role';
+    _drop_thinking_messages silently drops it before the last user message."""
+    return [msg("user", "q1"), msg("developer", "You are terse."), msg("user", "q2")]
+
+
+def _shape_s11a():
+    """S11 with reasoning: an assistant message last (a generation prefix)."""
+    return [msg("user", "q"), msg("assistant", "A", reasoning_content="r")]
+
+
+def _shape_s11b():
+    """S11 without reasoning: an assistant message last (a generation prefix)."""
+    return [msg("user", "q"), msg("assistant", "A")]
+
+
+def _shape_s12():
+    """S12: content as a list of text parts in the user, assistant and tool messages
+    (process_image_messages normalises them into content_blocks before rendering)."""
+    return [msg("user", [text_part("Be brief."), text_part(" Then answer.")]),
+            msg("assistant", [text_part("Checking.")],
+                tool_calls=[openai_call("c1", "get_weather", '{"city": "Paris"}')]),
+            msg("tool", [text_part("17C, sun")], tool_call_id="c1"),
+            msg("user", "thanks")]
+
+
+def _shape_s13():
+    """S13: tool results whose content is empty, a JSON string, or an empty list
+    (the empty list takes render_message 648-655 with zero iterations)."""
+    return [msg("user", "weather and population?"),
+            msg("assistant", "", tool_calls=[
+                openai_call("c1", "get_weather", '{"city": "Paris"}'),
+                openai_call("c2", "get_population", '{"city": "Lyon"}'),
+                openai_call("c3", "get_weather", '{"city": "Lyon"}')]),
+            msg("tool", "", tool_call_id="c1"),
+            msg("tool", '{"t": 21}', tool_call_id="c2"),
+            msg("tool", [], tool_call_id="c3"),
+            msg("user", "thanks")]
+
+
+def _shape_s14():
+    """S14: tool_calls whose arguments are a JSON string (c1) and an already-parsed
+    dict (c2) - tool_calls_from_openai_format passes both through untouched."""
+    return [msg("user", "weather in Paris and Lyon?"),
+            msg("assistant", "", tool_calls=[
+                openai_call("c1", "get_weather", '{"city": "Paris"}'),
+                openai_call("c2", "get_population", {"city": "Lyon", "year": 2024})]),
+            msg("tool", "17C, sun", tool_call_id="c1"),
+            msg("tool", "2.1M", tool_call_id="c2"),
+            msg("user", "thanks")]
+
+
+def _shape_s15():
+    """S15: the conversation ends on a tool result - the last user is not the last
+    message (find_last_user_index skips tool-result-only user messages)."""
+    return [msg("user", "weather in Paris?"),
+            msg("assistant", "", tool_calls=[
+                openai_call("c1", "get_weather", '{"city": "Paris"}')]),
+            msg("tool", "17C, sun", tool_call_id="c1")]
+
+
+def _shape_s16():
+    """S16: internal content_blocks inputs - a user message already carrying
+    content_blocks (text, an unsupported block type, and a tool_result whose content
+    list holds an unsupported block) plus a tool message carrying content_blocks and
+    no content key (merge_tool_messages 203/220, render_message 654, 658, basalt @
+    0db0a4faa serve/models/deepseek41_encoding.py). No plain-content message is in
+    the shape, so the content_blocks-present branches are provable per case."""
+    return [{"role": "user", "content_blocks": [
+                text_part("mid text"),
+                {"type": "audio"},
+                {"type": "tool_result", "tool_use_id": "c1",
+                 "content": [text_part("nested"), {"type": "audio"}]}]},
+            {"role": "tool", "tool_call_id": "c9",
+             "content_blocks": [text_part("tool blocks")]}]
+
+
+def _shape_s17():
+    """S17: a system message with a response_format schema
+    (render_message 632-633, basalt @ 0db0a4faa serve/models/deepseek41_encoding.py)."""
+    return [msg("system", "You are terse.",
+                response_format={"type": "object",
+                                 "properties": {"answer": {"type": "string"}},
+                                 "required": ["answer"]}),
+            msg("user", "1+1? digits only")]
+
+
+def _shape_s18():
+    """S18: a latest_reminder message in the middle of the conversation
+    (render_message 663-664, basalt @ 0db0a4faa serve/models/deepseek41_encoding.py)."""
+    return [msg("user", "q1"),
+            msg("latest_reminder", "Remember: be brief."),
+            msg("user", "q2")]
+
+
+def _shape_s19a():
+    """S19 with a non-action task: an assistant message with task="query" last
+    (render_message 721/727-729, basalt @ 0db0a4faa serve/models/deepseek41_encoding.py)."""
+    return [msg("user", "Classify this text."),
+            msg("assistant", "It is a query.", task="query")]
+
+
+def _shape_s19b():
+    """S19 with an action task: an assistant message with task="action" followed by an
+    assistant with reasoning - the previous message's task suppresses the thinking
+    (render_message 693/695, 727-734, basalt @ 0db0a4faa
+    serve/models/deepseek41_encoding.py)."""
+    return [msg("assistant", "", task="action"),
+            msg("assistant", "A1", reasoning_content="hmm let me think"),
+            msg("user", "thanks")]
+
+
+# No invalid-task shape (task="bogus"): the reference's error message embeds
+# list(VALID_TASKS), a set whose iteration order varies per process under hash
+# randomization (verified: three runs give three orderings), so that case cannot
+# be recorded deterministically (basalt @ 0db0a4faa
+# serve/models/deepseek41_encoding.py 724).
+
+
+def _shape_s20():
+    """S20: an assistant message with wo_eos (no trailing eos) last
+    (render_message 701-706, basalt @ 0db0a4faa serve/models/deepseek41_encoding.py)."""
+    return [msg("user", "q"), msg("assistant", "A", wo_eos=True)]
+
+
+def _shape_s21():
+    """S21: tool_calls without ids - sort_tool_results_by_call_order records no order
+    (249 false) and leaves the tool_result blocks unsorted even with several of them
+    (254 false), basalt @ 0db0a4faa serve/models/deepseek41_encoding.py."""
+    return [msg("user", "weather and population?"),
+            msg("assistant", "", tool_calls=[
+                {"type": "function",
+                 "function": {"name": "get_weather", "arguments": "{}"}},
+                {"type": "function",
+                 "function": {"name": "get_population", "arguments": "{}"}}]),
+            msg("tool", "17C, sun", tool_call_id="t1"),
+            msg("tool", "2.1M", tool_call_id="t2"),
+            msg("user", "thanks")]
+
+
+GRID_SHAPES = [
+    ("S1", _shape_s1),
+    ("S2", _shape_s2),
+    ("S3", _shape_s3),
+    ("S4", _shape_s4),
+    ("S5", _shape_s5),
+    ("S6", _shape_s6),
+    ("S7", _shape_s7),
+    ("S8", _shape_s8),
+    ("S9", _shape_s9),
+    ("S10", _shape_s10),
+    ("S11a", _shape_s11a),
+    ("S11b", _shape_s11b),
+    ("S12", _shape_s12),
+    ("S13", _shape_s13),
+    ("S14", _shape_s14),
+    ("S15", _shape_s15),
+    ("S16", _shape_s16),
+    ("S17", _shape_s17),
+    ("S18", _shape_s18),
+    ("S19a", _shape_s19a),
+    ("S19b", _shape_s19b),
+    ("S20", _shape_s20),
+    ("S21", _shape_s21),
+]
+
+GRID_EFFORTS = (None, "high", 30)
+GRID_TOOLS = (("none", None), ("one", [WEATHER_FN]), ("two", [WEATHER_FN, POP_FN]))
+
+
+def grid_cases(enc, corpus, template_cls):
+    """Group 5 (G1b): cross every conversation shape with the encoder's switches.
+
+    thinking_mode (thinking, chat) x drop_thinking (true, false) x reasoning_effort
+    (None, "high", 30) x tools (none, one function, two functions folded into the system
+    message the way DeepseekTemplate.render does). Each combination records
+    encode_messages. DeepseekTemplate.render (add_generation_prompt=True, same messages)
+    is recorded too unless its result equals the encode_messages result: with
+    add_generation_prompt and no tools argument the template is exactly encode_messages
+    with the enable_thinking / EFFORTS mapping applied (basalt @ 0db0a4faa
+    serve/models/deepseek41.py 42-59), so one case stands for both. Error cases are
+    recorded the same way as in the other groups (type + exact message).
+    """
+    for shape_id, shape in GRID_SHAPES:
+        for tools_label, fns in GRID_TOOLS:
+            base = _with_tools(shape(), fns)
+            for mode in ("thinking", "chat"):
+                enable = mode == "thinking"
+                for drop in (True, False):
+                    for effort in GRID_EFFORTS:
+                        name = "%s_%s_drop%d_e%s_t%s" % (
+                            shape_id, mode, drop, effort, tools_label)
+                        entry = corpus.add(
+                            "grid", name + "_encode", "encode_messages",
+                            {"messages": base, "thinking_mode": mode,
+                             "drop_thinking": drop, "reasoning_effort": effort},
+                            lambda m=base, md=mode, dr=drop, ef=effort:
+                            enc.encode_messages(_copy(m), thinking_mode=md,
+                                                drop_thinking=dr, reasoning_effort=ef))
+                        if entry is None or "error" in entry:
+                            # Deduplicated against an earlier case, or an error case:
+                            # render re-runs the same encode_messages, so a second
+                            # recording (of either kind) would add nothing.
+                            continue
+                        rendered = template_cls().render(
+                            _copy(base), add_generation_prompt=True, enable_thinking=enable,
+                            reasoning_effort=effort, drop_thinking=drop)
+                        if rendered != entry["result"]:
+                            corpus.add(
+                                "grid", name + "_render", "DeepseekTemplate.render",
+                                {"messages": base, "add_generation_prompt": True,
+                                 "enable_thinking": enable, "reasoning_effort": effort,
+                                 "drop_thinking": drop},
+                                lambda m=base, e=enable, ef=effort, dr=drop:
+                                template_cls().render(
+                                    _copy(m), add_generation_prompt=True, enable_thinking=e,
+                                    reasoning_effort=ef, drop_thinking=dr))
+
+
 # ---------------------------------------------------------------- assembly
 
 def build(enc, template_cls, efforts):
@@ -663,6 +982,7 @@ def build(enc, template_cls, efforts):
     build_images(enc, corpus)
     build_helpers(enc, corpus)
     build_template(enc, corpus, template_cls, efforts)
+    grid_cases(enc, corpus, template_cls)
     return corpus
 
 
