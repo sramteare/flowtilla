@@ -555,12 +555,12 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
 ///
 /// The props themselves, where the model has engine facts, are the Python's
 /// dict in the Python's key order (`serve/handler.py` 945-980) - see
-/// [`props_body`]. Their `params` are the per-model sampling defaults the
-/// start-up wiring booked (`ServerConfig::sampling_defaults_of`, the merge of
-/// `serve/server.py:440`), because the Python reads the service's merged
-/// `sampling_defaults` (`serve/handler.py` 962-966); a model the wiring booked
-/// no defaults for - a hand-built config, or an engine other than the booked
-/// ones - answers the engine's own facts. Without facts the props are what the
+/// [`props_body`]. Their `params` are [`generation_params`] - the Python's
+/// mapping (`serve/handler.py` 962-966) - over the per-model sampling defaults
+/// the start-up wiring booked (`ServerConfig::sampling_defaults_of`, the merge
+/// of `serve/server.py:440`) where the model has them, and over the engine's
+/// facts where it does not - a hand-built config, or an engine other than the
+/// booked ones - through the same mapping. Without facts the props are what the
 /// router already holds: the model's name and whether its engine is up, both of
 /// which are the core's books.
 pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Response {
@@ -577,10 +577,7 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
             Err(answer) => return answer,
         },
     };
-    let configured = shared
-        .cfg
-        .sampling_defaults_of(name)
-        .map(crate::startup::sampling_params);
+    let configured = shared.cfg.sampling_defaults_of(name);
     let alias = alias_of(&shared, name);
     let sleeping = match wait_for_load(&shared, &alias).await {
         Ok(sleeping) => sleeping,
@@ -599,22 +596,21 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
 /// in the Python's key order (`serve/handler.py` 945-980), `model_path` and
 /// `build_info` appended only where the engine gives them. The `basalt` block
 /// is Basalt's own (engine-agnostic: other engines get none yet - followup).
-/// The `params` row is `configured` - the per-model sampling defaults the
-/// start-up wiring booked, already through `startup::sampling_params` - where
-/// the model has them, and [`generation_params`] over the engine's facts where
-/// it does not.
+/// The `params` row is [`generation_params`] over `configured` - the
+/// per-model sampling defaults the start-up wiring booked - where the model has
+/// them, and over the engine's facts where it does not.
 fn props_body(
     facts: &crate::facts::Facts,
     alias: &str,
     sleeping: bool,
-    configured: Option<Map<String, Value>>,
+    configured: Option<&Map<String, Value>>,
 ) -> String {
     let mut body = Map::from_iter([
         (
             "default_generation_settings".to_string(),
             json!({
                 "n_ctx": facts.n_ctx,
-                "params": configured.map_or_else(|| generation_params(facts), Value::Object)
+                "params": generation_params(configured.unwrap_or(&facts.sampling_defaults))
             }),
         ),
         ("total_slots".to_string(), json!(facts.total_slots)),
@@ -640,13 +636,13 @@ fn props_body(
     serde_json::to_string(&Value::Object(body)).unwrap_or_else(|_| "{}".to_string())
 }
 
-/// The `params` of `default_generation_settings` (Python `serve/handler.py`
-/// 962-966): the engine's sampling defaults in their own order, kept only
-/// under the names the Python keeps - renamed the way it renames - and
-/// `n_predict` last. The fallback [`props_body`] answers with for a model the
-/// start-up wiring booked no configured sampling defaults for (`configured`
-/// `None`); a booked model reads its configured rows instead.
-fn generation_params(facts: &crate::facts::Facts) -> Value {
+/// Maps a sampling-defaults map - the booked one, or the engine's facts for a
+/// model nothing booked - into the `params` of `default_generation_settings`
+/// (Python `serve/handler.py` 962-966): the entries in their own order, kept
+/// only under the names the Python keeps - renamed the way it renames - and
+/// `n_predict` last. [`props_body`] runs the booked map through it where the
+/// model has one, and the engine's facts where it does not.
+fn generation_params(defaults: &Map<String, Value>) -> Value {
     /// The kept names as `(the engine's, the props')`.
     const KEPT: [(&str, &str); 9] = [
         ("temperature", "temperature"),
@@ -660,7 +656,7 @@ fn generation_params(facts: &crate::facts::Facts) -> Value {
         ("penalty_last_n", "repeat_last_n"),
     ];
     let mut params = Map::new();
-    for (name, value) in &facts.sampling_defaults {
+    for (name, value) in defaults {
         if let Some(&(_from, into)) = KEPT.iter().find(|(from, _)| *from == name.as_str()) {
             params.insert(into.to_string(), value.clone());
         }
