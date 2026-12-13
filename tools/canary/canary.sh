@@ -313,12 +313,14 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
   fi
 }
 
+RESERVED=0
 reserve_card() {
   local deadline=$((SECONDS + READY_TIMEOUT)) body code
   body="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}" # PLANT:pid
   while :; do
     code="$(http_code POST "$ROUTER/v1/cards" "$body")"
     if [ "${code:0:1}" = "2" ]; then
+      RESERVED=1
       log "reserved card $CARD"
       return 0
     fi
@@ -353,9 +355,9 @@ holder = os.environ["HOLDER_NAME"]
 min_free = float(os.environ["MIN_FREE_MIB"])
 for c in cards:
     if c.get("card") == want:
-        others = [r for r in (c.get("residents") or []) if r != holder]
+        others = [r for r in (c.get("residents") or []) if r != holder]  # PLANT:residents
         free = c.get("free_mib")
-        ok = isinstance(free, (int, float)) and not isinstance(free, bool) and free >= min_free
+        ok = isinstance(free, (int, float)) and not isinstance(free, bool) and free >= min_free  # PLANT:freevram
         print(len(others), 1 if ok else 0)
         sys.exit(0)
 print("-1 0")
@@ -441,6 +443,7 @@ stop_sampler() {
 
 release_card() {
   local deadline=$((SECONDS + RELEASE_RETRY)) body code
+  [ "$RESERVED" = "1" ] || { log "not releasing card $CARD: this process never reserved it"; return 0; } # PLANT:reserved
   body="{\"release\":[$CARD],\"holder\":\"$HOLDER\"}"
   while :; do
     code="$(http_code POST "$ROUTER/v1/cards" "$body")" # PLANT:release
@@ -533,7 +536,7 @@ for c in cards:
         sys.exit(0 if c.get("reserved_by") == holder else 1)
 sys.exit(1)
 '; then
-      body2="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}"
+      body2="{\"reserve\":[$CARD],\"holder\":\"$HOLDER\",\"pid\":$$}" # PLANT:rebody
       code2="$(http_code POST "$ROUTER/v1/cards" "$body2")" # PLANT:rereserve
       if [ "${code2:0:1}" = "2" ]; then
         log "re-reserved after a router restart"

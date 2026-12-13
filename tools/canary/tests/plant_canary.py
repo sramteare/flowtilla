@@ -32,7 +32,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CANARY_SH = HERE.parent / "canary.sh"
 TESTS_DIR = HERE
-MARKERS = ["portcheck", "ramfloor", "pid", "rereserve", "release", "clear", "cachedir"]
+MARKERS = [
+    "portcheck", "ramfloor", "pid", "rereserve", "release", "clear", "cachedir",
+    "reserved", "residents", "freevram", "rebodycard", "rebodypid", "startwait",
+]
+MARKER_OF = {"rebodycard": "rebody", "rebodypid": "rebody"}
 RAN_RE = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
 FAILED_RE = re.compile(r"^(?:FAIL|ERROR): (\S+)", re.MULTILINE)
 PID_FIELD = r',\"pid\":$$'
@@ -41,6 +45,9 @@ PID_FIELD = r',\"pid\":$$'
 def run_suite(canary_sh: Path) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["CANARY_SH"] = str(canary_sh)
+    start_sh = canary_sh.parent / "start.sh"
+    if start_sh.exists():
+        env["START_SH"] = str(start_sh)
     return subprocess.run(
         [sys.executable, "-m", "unittest", "discover", "-s", str(TESTS_DIR), "-p", "test_*.py"],
         capture_output=True,
@@ -51,6 +58,19 @@ def run_suite(canary_sh: Path) -> subprocess.CompletedProcess:
 
 
 def planted_copy(name: str, dest_dir: Path) -> Path:
+    if name == "startwait":
+        dest = dest_dir / "canary.sh"
+        shutil.copyfile(CANARY_SH, dest)
+        dest.chmod(0o755)
+        shutil.copyfile(CANARY_SH.parent / "canary.json.in", dest_dir / "canary.json.in")
+        start = (CANARY_SH.parent / "start.sh").read_text(encoding="utf-8")
+        old = "systemd-run --user --collect"
+        if start.count(old) != 1:
+            raise SystemExit("the default runner line must carry exactly one systemd-run --user --collect")
+        planted = dest_dir / "start.sh"
+        planted.write_text(start.replace(old, "systemd-run --user --wait --collect"), encoding="utf-8")
+        planted.chmod(0o755)
+        return dest
     if name == "cachedir":
         dest = dest_dir / "canary.sh"
         shutil.copyfile(CANARY_SH, dest)
@@ -63,13 +83,28 @@ def planted_copy(name: str, dest_dir: Path) -> Path:
         return dest
     text = CANARY_SH.read_text(encoding="utf-8")
     lines = text.splitlines(keepends=True)
-    hits = [i for i, ln in enumerate(lines) if f"# PLANT:{name}" in ln]
+    marker = MARKER_OF.get(name, name)
+    hits = [i for i, ln in enumerate(lines) if f"# PLANT:{marker}" in ln]
     if len(hits) != 1:
         raise SystemExit(f"marker PLANT:{name} occurs {len(hits)} times, need exactly 1")
     i = hits[0]
     line = lines[i]
     indent = line[: len(line) - len(line.lstrip())]
-    if name == "pid":
+    if name == "reserved":
+        lines[i] = f"{indent}: planted\n"
+    elif name == "residents":
+        lines[i] = f"{indent}others = []\n"
+    elif name == "freevram":
+        lines[i] = f"{indent}ok = True\n"
+    elif name == "rebodycard":
+        if "[$CARD]" not in line:
+            raise SystemExit("the PLANT:rebody line has no card field")
+        lines[i] = line.replace("[$CARD]", "[$((CARD+1))]", 1)
+    elif name == "rebodypid":
+        if PID_FIELD not in line:
+            raise SystemExit("the PLANT:rebody line has no pid field to drop")
+        lines[i] = line.replace(PID_FIELD, "", 1)
+    elif name == "pid":
         if PID_FIELD not in line:
             raise SystemExit("the PLANT:pid line has no pid field to drop")
         lines[i] = line.replace(PID_FIELD, "", 1)
