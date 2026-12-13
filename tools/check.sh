@@ -536,15 +536,17 @@ step_pytools() {
     # The merge base against the working tree covers the committed and the
     # uncommitted tracked changes; untracked files are not in `git diff` and
     # are listed separately (they only count once the diff sees them).
-    local diff_rc=0
-    changed="$(git diff --name-only --no-renames "$mb" 2>&1)" || diff_rc=$?
-    if [ "$diff_rc" -ne 0 ]; then
-      echo "pytools: git diff failed; running the tests anyway"
+    local diff_rc=0 others_rc=0 others=""
+    changed="$(git -c core.quotePath=false diff --name-only --no-renames "$mb" 2>&1)" || diff_rc=$?  # PLANT:quotediff
+    others="$(git -c core.quotePath=false ls-files --others --exclude-standard 2>&1)" || others_rc=$?  # PLANT:quote
+    if [ "$diff_rc" -ne 0 ] || [ "$others_rc" -ne 0 ]; then
+      echo "pytools: git diff or ls-files failed; running the tests anyway"
       echo "$changed"
+      echo "$others"
     else
       have_diff=1
       changed="$changed
-$(git ls-files --others --exclude-standard 2>&1)"
+$others"
     fi
   elif [ -n "$base" ]; then
     echo "pytools: git merge-base $base HEAD failed; running the tests anyway"
@@ -552,7 +554,9 @@ $(git ls-files --others --exclude-standard 2>&1)"
   else
     echo "pytools: no base ref resolved (tried ${candidates[*]}); running the tests anyway"
   fi
-  if [ "$have_diff" = 1 ] && ! printf '%s\n' "$changed" | grep -q '^tools/'; then
+  local grep_rc=0
+  grep -q '^tools/' <<<"$changed" || grep_rc=$?  # PLANT:pipe
+  if [ "$have_diff" = 1 ] && [ "$grep_rc" -eq 1 ]; then
     SKIP_REASON="pytools: no file under tools/ changed vs $base"
     STEP_SKIPPED=1
     return 0

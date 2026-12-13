@@ -29,7 +29,15 @@ Rows (one method each, the brief's list):
     tools/): the step still runs, PASS, exit 0;
   - a fake `python3` earlier on PATH that prints nothing and exits 0, with
     tools/ changed: FAIL with "ran 0 tests" and a non-zero exit (an empty
-    capture is no exception).
+    capture is no exception);
+  - an untracked tools/café.py: PASS, exit 0 (git quotes non-ASCII paths
+    unless core.quotePath=false, and a quoted path hides the tools/ prefix);
+  - a tools/café.py committed after the base: PASS, exit 0 (same quoting);
+  - a tracked tools/ change plus 1600 untracked files, a changed list over
+    64 KiB with the tools line first: PASS, exit 0 (no pipe into grep -q: a
+    SIGPIPE'd printf plus pipefail would look like "no match" and skip);
+  - a fake `git` whose diff/ls-files fail with a fatal: the tests still run,
+    PASS, exit 0 (a failed diff never hides them).
 
 PYTOOLS_CHECK_SH names the check.sh under test and defaults to this
 repository's own tools/check.sh; tools/tests/plant_pytools_step.py points it at
@@ -253,6 +261,73 @@ class PytoolsStepTest(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0, out)
         self.assertIn("FAIL pytools", out)
         self.assertIn("ran 0 tests", out)
+
+    # (k) an untracked non-ASCII tools/ path runs the tests -----------------
+    def test_non_ascii_untracked_tools_path_runs(self):
+        repo = self.make_repo("non-ascii-untracked", {})
+        self.write(repo, "tools/café.py", "print('café')\n")
+        proc = self.run_step(repo)
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("PASS pytools", out)
+        self.assertNotIn("SKIP pytools", out)
+
+    # (l) a non-ASCII tools/ path committed after the base runs the tests ---
+    def test_non_ascii_committed_tools_path_runs(self):
+        repo = self.make_repo("non-ascii-committed", {})
+        run_git(repo, "checkout", "-b", "work")
+        self.write(repo, "tools/café.py", "print('café')\n")
+        run_git(repo, "add", "-A")
+        run_git(repo, "commit", "-m", "non-ascii tools file")
+        proc = self.run_step(repo)
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("PASS pytools", out)
+        self.assertNotIn("SKIP pytools", out)
+
+    # (m) a huge change list whose tools line comes first runs the tests ----
+    def test_large_change_list_with_early_match_runs(self):
+        repo = self.make_repo(
+            "large-change-list", {"tools/tool.py": "print('a tool')\n"}
+        )
+        self.write(repo, "tools/tool.py", "print('a changed tool')\n")
+        for i in range(1600):
+            self.write(repo, f"zzz/{i:060d}.txt", "x\n")
+        proc = self.run_step(repo)
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("PASS pytools", out)
+        self.assertNotIn("SKIP pytools", out)
+
+    # (n) a failing git diff/ls-files still runs the tests -------------------
+    def test_git_failure_runs_the_tests(self):
+        repo = self.make_repo("git-failure", {})
+        self.write(repo, "tools/foo.py", "print('a tool')\n")
+        real_git = shutil.which("git")
+        self.assertTrue(real_git, "no git on PATH to fake around")
+        bin_dir = repo / "fakebin"
+        bin_dir.mkdir()
+        fake = bin_dir / "git"
+        fake.write_text(
+            "#!/bin/sh\n"
+            "for arg in \"$@\"; do\n"
+            "  case \"$arg\" in\n"
+            "    diff|ls-files) echo \"fatal: fake\" >&2; exit 3 ;;\n"
+            "  esac\n"
+            "done\n"
+            f"exec {real_git} \"$@\"\n"
+        )
+        fake.chmod(0o755)
+        proc = self.run_step(repo, extra_bin=str(bin_dir))
+        out = proc.stdout + proc.stderr
+        # A passing step's own output lives in logs/check/pytools.log (only a
+        # FAIL echoes it), so the "running the tests anyway" line is read from
+        # the log; /logs/ is gitignored and stays out of the changed list.
+        log = (repo / "logs" / "check" / "pytools.log").read_text()
+        self.assertEqual(proc.returncode, 0, out + log)
+        self.assertIn("running the tests anyway", log)
+        self.assertIn("PASS pytools", out)
+        self.assertNotIn("SKIP pytools", out)
 
 
 if __name__ == "__main__":
