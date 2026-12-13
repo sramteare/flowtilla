@@ -536,9 +536,16 @@ step_pytools() {
     # The merge base against the working tree covers the committed and the
     # uncommitted tracked changes; untracked files are not in `git diff` and
     # are listed separately (they only count once the diff sees them).
-    have_diff=1
-    changed="$(git diff --name-only "$mb" 2>&1)
+    local diff_rc=0
+    changed="$(git diff --name-only --no-renames "$mb" 2>&1)" || diff_rc=$?
+    if [ "$diff_rc" -ne 0 ]; then
+      echo "pytools: git diff failed; running the tests anyway"
+      echo "$changed"
+    else
+      have_diff=1
+      changed="$changed
 $(git ls-files --others --exclude-standard 2>&1)"
+    fi
   elif [ -n "$base" ]; then
     echo "pytools: git merge-base $base HEAD failed; running the tests anyway"
     echo "$mb"
@@ -551,8 +558,6 @@ $(git ls-files --others --exclude-standard 2>&1)"
     return 0
   fi
   # tools/tests runs first, then every tools/*/tests directory that exists.
-  # out starts empty: `local out` alone is an unbound variable under `set -u`
-  # the moment a run leaves nothing to read.
   local dirs=(tools/tests) dir rc=0 out="" status="" ran=""
   shopt -s nullglob
   for dir in tools/*/tests; do
@@ -565,14 +570,12 @@ $(git ls-files --others --exclude-standard 2>&1)"
     # of every tools/*/tests directory that follows. Every run is collected into
     # rc (all of them run, like step_test): a non-zero status fails the step,
     # and so does a discovery that found no test - `Ran 0 tests`, or output with
-    # no `Ran` line at all, means a green step would prove nothing. An empty
-    # capture is the one case left alone: nothing ran, so there is no report to
-    # read (and `local out` alone would be unbound under `set -u`).
+    # no `Ran` line at all, means a green step would prove nothing.
     out="$(python3 -m unittest discover -s "$dir" -p 'test_*.py' 2>&1)"  # PLANT:pytools
     status=$?
     printf '%s\n' "$out"
     ran="$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9]*\) test.*/\1/p' | tail -n 1)"
-    if [ -n "$out" ] && { [ -z "$ran" ] || [ "$ran" -eq 0 ]; }; then
+    if [ -z "$ran" ] || [ "$ran" -eq 0 ]; then
       echo "FAIL pytools: $dir ran 0 tests"
       rc=1
     elif [ "$status" -ne 0 ]; then

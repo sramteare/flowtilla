@@ -21,7 +21,15 @@ Rows (one method each, the brief's list):
   - a tools/x/tests directory whose only test file holds no test: FAIL with
     "ran 0 tests" and a non-zero exit (discovery found nothing, so a green step
     would mean nothing);
-  - a change only outside tools/ (docs/a.md): SKIP, exit 0.
+  - a change only outside tools/ (docs/a.md): SKIP, exit 0;
+  - a PYTOOLS_BASE naming a ref that does not resolve: the tests still run,
+    PASS, exit 0 (a missing base never hides them);
+  - a tools/ change committed after the base (clean working tree): PASS, exit 0;
+  - a staged rename `git mv tools/foo.py other/foo.py` (the source is gone from
+    tools/): the step still runs, PASS, exit 0;
+  - a fake `python3` earlier on PATH that prints nothing and exits 0, with
+    tools/ changed: FAIL with "ran 0 tests" and a non-zero exit (an empty
+    capture is no exception).
 
 PYTOOLS_CHECK_SH names the check.sh under test and defaults to this
 repository's own tools/check.sh; tools/tests/plant_pytools_step.py points it at
@@ -113,11 +121,13 @@ class PytoolsStepTest(unittest.TestCase):
         run_git(repo, "commit", "-m", "base")
         return repo
 
-    def run_step(self, repo):
-        env = dict(os.environ)
-        env["PYTOOLS_BASE"] = "main"
+    def run_step(self, repo, base="main", extra_bin=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["PYTOOLS_BASE"] = base
         env.pop("FLOWTILLA_TASK", None)
         env.pop("FLOWTILLA_INTEGRATOR", None)
+        if extra_bin is not None:
+            env["PATH"] = extra_bin + os.pathsep + env.get("PATH", "")
         return subprocess.run(
             [BASH, str(repo / "tools" / "check.sh"), "--only", "pytools"],
             capture_output=True,
@@ -193,6 +203,56 @@ class PytoolsStepTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, out)
         self.assertIn("SKIP pytools", out)
         self.assertIn("no file under tools/ changed", out)
+
+    # (g) a PYTOOLS_BASE that does not resolve runs the tests ---------------
+    def test_missing_base_runs_the_tests(self):
+        repo = self.make_repo("missing-base", {})
+        proc = self.run_step(repo, base="no-such-ref")
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("PASS pytools", out)
+        self.assertNotIn("SKIP pytools", out)
+
+    # (h) a tools/ change committed after the base runs the tests -----------
+    def test_committed_tools_change_passes(self):
+        repo = self.make_repo("committed-tools-change", {})
+        run_git(repo, "checkout", "-b", "work")
+        self.write(repo, "tools/foo.py", "print('a tool')\n")
+        run_git(repo, "add", "tools/foo.py")
+        run_git(repo, "commit", "-m", "tools change")
+        proc = self.run_step(repo)
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("PASS pytools", out)
+        self.assertNotIn("SKIP pytools", out)
+
+    # (i) a rename out of tools/ still runs the step ------------------------
+    def test_rename_out_of_tools_still_runs(self):
+        repo = self.make_repo(
+            "rename-out-of-tools", {"tools/foo.py": "print('a tool')\n"}
+        )
+        (repo / "other").mkdir()
+        run_git(repo, "mv", "tools/foo.py", "other/foo.py")
+        proc = self.run_step(repo)
+        out = proc.stdout + proc.stderr
+        self.assertNotIn("SKIP pytools", out)
+        self.assertIn("PASS pytools", out)
+        self.assertEqual(proc.returncode, 0, out)
+
+    # (j) a python3 that reports no test fails the step ---------------------
+    def test_fake_python3_fails_the_step(self):
+        repo = self.make_repo("fake-python3", {})
+        self.write(repo, "tools/foo.py", "print('a tool')\n")
+        bin_dir = repo / "fakebin"
+        bin_dir.mkdir()
+        fake = bin_dir / "python3"
+        fake.write_text("#!/bin/sh\nexit 0\n")
+        fake.chmod(0o755)
+        proc = self.run_step(repo, extra_bin=str(bin_dir))
+        out = proc.stdout + proc.stderr
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("FAIL pytools", out)
+        self.assertIn("ran 0 tests", out)
 
 
 if __name__ == "__main__":

@@ -3,19 +3,20 @@
 
 One plant (lane D tooling). tools/check.sh is copied to a scratch file under
 logs/, the line marked `# PLANT:pytools` - the discovery line every run of the
-step goes through, tools/tests included - is replaced by `: planted` (the
-indentation is kept and `bash -n` must still pass), and
-tools/tests/test_pytools_step.py is run with PYTOOLS_CHECK_SH pointing at that
-copy. The real tools/check.sh is never touched.
+step goes through, tools/tests included - is replaced by `out="Ran 1 tests"`
+(the indentation is kept and `bash -n` must still pass), so the run becomes a
+pretend pass: one test ran and the exit status is 0. tools/tests/test_pytools_step.py
+is run with PYTOOLS_CHECK_SH pointing at that copy. The real tools/check.sh is
+never touched.
 
 The baseline run (the repository's own check.sh) must exit 0 first, so a
 failure below is the plant's, not the suite's.
 
 The plant is caught when the planted run exits non-zero, the suite still runs
-("Ran N tests" with N > 0) and the tests that fail are exactly the rows that
+("Ran N tests" with N > 0) and the tests that fail include the three rows that
 expect a FAIL: the failing test under tools/tests and the two tools/x/tests
-rows. The three SKIP/PASS rows must keep passing - they are what proves the
-plant removed the test run rather than breaking the step's skip gate.
+rows. The PASS and SKIP rows must keep passing - they are what proves the plant
+removed the test run rather than breaking the step's skip gate.
 
 Run from the repository root:
 
@@ -51,6 +52,9 @@ PASS_CASES = (
     "test_unchanged_tree_skips",
     "test_changed_tools_file_passes",
     "test_change_outside_tools_skips",
+    "test_missing_base_runs_the_tests",
+    "test_committed_tools_change_passes",
+    "test_rename_out_of_tools_still_runs",
 )
 
 # unittest failure lines look like "FAIL: test_name (module.Class.test_name)";
@@ -89,7 +93,7 @@ def plant() -> Path | None:
         return None
     index = hits[0]
     indent = lines[index][: len(lines[index]) - len(lines[index].lstrip())]
-    lines[index] = f"{indent}: planted"
+    lines[index] = indent + 'out="Ran 1 tests"'
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
     SCRATCH_SH.write_text("\n".join(lines), encoding="utf-8")
     return SCRATCH_SH
