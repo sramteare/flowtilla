@@ -55,6 +55,8 @@
     clippy::unwrap_used
 )]
 
+#[path = "support/boot_port.rs"]
+mod boot_port;
 #[path = "support/proc_guard.rs"]
 mod proc_guard;
 
@@ -102,12 +104,6 @@ fn scratch(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("the scratch dir creates under logs/tmp");
     dir
-}
-
-/// A free loopback port, as `tool_gate.rs` 142-145 takes it.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free loopback port");
-    listener.local_addr().expect("the bound address").port()
 }
 
 /// The raw-byte tee of `crates/flowtilla-engine/tests/basalt_la4/tee_engine.py`, which records
@@ -257,34 +253,52 @@ impl Boot {
     /// the written pack at `model`) and engine script, with `XDG_CACHE_HOME` and `RUST_LOG` set and
     /// both streams redirected into files in the scratch dir.
     fn start(dir: &Path, model: &Path) -> Self {
+        Self::start_on(dir, model, boot_port::fresh_ports())
+    }
+
+    /// [`Boot::start`] over the candidate ports of `ports`: the port race of 2026-12-11 (the flake
+    /// this retry exists for) - a free port is taken by binding `127.0.0.1:0`, reading the port
+    /// and DROPPING the listener, and only then the child is spawned on it, so another test's
+    /// process can take the port in between and the binary refuses with
+    /// `port <N> is in use (--port <N>)`; [`boot_port::spawn_on_fresh_port`] retries a candidate
+    /// whose child exits saying its port is taken. `boot_port_race.rs` pins the helper itself.
+    fn start_on(dir: &Path, model: &Path, ports: impl Iterator<Item = u16>) -> Self {
         // Before the spawn: every process the server starts, and every orphan of one, stays in
         // this test's own tree for `Drop`'s `end_tree`.
         become_subreaper();
         let config = write_config(dir, model);
         let bin = engine_bin(dir);
-        let port = free_port();
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
         let out_log = dir.join("flowtilla.out.log");
         let err_log = dir.join("flowtilla.err.log");
-        let out = fs::File::create(&out_log).expect("the stdout log opens");
-        let err = fs::File::create(&err_log).expect("the stderr log opens");
-        let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
-            .arg("--config")
-            .arg(&config)
-            .arg("--engine-bin")
-            .arg(&bin)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .current_dir(dir)
-            .env("XDG_CACHE_HOME", &cache)
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::from(out))
-            .stderr(Stdio::from(err))
-            .spawn()
-            .expect("the flowtilla binary spawns");
+        let (child, port) = boot_port::spawn_on_fresh_port(
+            |port| {
+                let out = fs::File::create(&out_log).expect("the stdout log opens");
+                let err = fs::File::create(&err_log).expect("the stderr log opens");
+                let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
+                    .arg("--config")
+                    .arg(&config)
+                    .arg("--engine-bin")
+                    .arg(&bin)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(port.to_string())
+                    .current_dir(dir)
+                    .env("XDG_CACHE_HOME", &cache)
+                    .env("RUST_LOG", "info")
+                    .stdout(Stdio::from(out))
+                    .stderr(Stdio::from(err))
+                    .spawn()
+                    .expect("the flowtilla binary spawns");
+                boot_port::Spawned {
+                    child,
+                    err_log: err_log.clone(),
+                }
+            },
+            ports,
+        );
         Self {
             child,
             port,
@@ -479,6 +493,35 @@ fn recording(dir: &Path) -> Vec<u8> {
     fs::read(dir.join("stdin.bin")).expect("the tee recorded the engine's stdin")
 }
 
+/// The same read as [`recording`], except that an absent `stdin.bin` is the empty Vec: the tee
+/// wrapper opens its `--record` file only AFTER starting the child
+/// (`crates/flowtilla-engine/tests/basalt_la4/tee_engine.py`), and a refused request never makes
+/// the engine write anything, so the file may never exist. Any OTHER error panics, naming it. Read
+/// this only once the whole process tree has ended ([`Rig::ended`]), or an absent file may mean
+/// "not yet" rather than "never".
+fn recording_if_any(dir: &Path) -> Vec<u8> {
+    match fs::read(dir.join("stdin.bin")) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => panic!("the tee's recording cannot be read: {err}"),
+    }
+}
+
+/// The two assertions every refusal test makes of a recording: it holds no `PROMPT` and no run
+/// line. The messages name the recording (as lossy UTF-8) and the commands it holds.
+fn assert_nothing_sent(name: &str, bytes: &[u8]) {
+    assert!(
+        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
+        "{name}: the recording holds NO PROMPT: {}",
+        String::from_utf8_lossy(bytes)
+    );
+    assert!(
+        runs(bytes).is_empty(),
+        "{name}: NO run line went to the engine: {:?}",
+        commands(bytes)
+    );
+}
+
 /// The byte count of a `PROMPT` header line's second word, when it carries one.
 fn prompt_count(head: &str) -> Option<usize> {
     head.split_whitespace().nth(1)?.parse().ok()
@@ -596,6 +639,17 @@ impl Rig {
     /// The engine's stdin recording.
     fn recording(&self) -> Vec<u8> {
         recording(&self.dir)
+    }
+
+    /// The recording read AFTER the whole process tree has ended ([`Rig::ended`]), for the tests
+    /// that assert nothing was sent. The order matters: the tee wrapper opens its `--record` file
+    /// only after starting the child, and a refused request never makes the engine write anything,
+    /// so reading before the tree ends could miss a `stdin.bin` that appears later - the file's
+    /// absence at reply time would not yet mean the engine never started. After `ended`, an absent
+    /// file really means nothing was ever sent, and a present one is complete.
+    fn finished_recording(&mut self) -> Vec<u8> {
+        self.ended();
+        recording_if_any(&self.dir)
     }
 
     /// The end of one test: our own SIGTERM to the binary, the wait for its exit, and then no
@@ -871,18 +925,8 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
         r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
         "{name}: the refusal body, pinned from one read"
     );
-    let bytes = rig.recording();
-    assert!(
-        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
-        "{name}: the recording holds NO PROMPT: {}",
-        String::from_utf8_lossy(&bytes)
-    );
-    assert!(
-        runs(&bytes).is_empty(),
-        "{name}: NO run line went to the engine: {:?}",
-        commands(&bytes)
-    );
-    rig.ended();
+    let bytes = rig.finished_recording();
+    assert_nothing_sent(&name, &bytes);
 }
 
 /// (c), (d) and (e)'s shared body - the gate (C): ONE binary on pack A, ONE case's `request_wire`
@@ -936,18 +980,8 @@ fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, case: Op
         "{name}: the refusal is a collected answer, not a stream"
     );
     assert_eq!(body, want_body, "{name}: the refusal body, pinned from one read");
-    let bytes = rig.recording();
-    assert!(
-        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
-        "{name}: the recording holds NO PROMPT: {}",
-        String::from_utf8_lossy(&bytes)
-    );
-    assert!(
-        runs(&bytes).is_empty(),
-        "{name}: NO run line went to the engine: {:?}",
-        commands(&bytes)
-    );
-    rig.ended();
+    let bytes = rig.finished_recording();
+    assert_nothing_sent(&name, &bytes);
 }
 
 /// (c) The gate (C): the Anthropic translation does not yet carry everything Python's render reads -
@@ -1009,4 +1043,79 @@ fn an_openai_chat_with_prior_reasoning_stays_refused() {
             r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
         ),
     );
+}
+
+/// The port race of 2026-12-11 (lane B/C's `logs/failed/efstack-p0.log` line 384: the sibling
+/// harness `basalt_s_binary`'s `slots_show_the_settled_cap_from_the_live_context` failed once with
+/// flowtilla exiting 2 and `port 32923 is in use (--port 32923)`): `Boot::start` takes a candidate
+/// by binding `127.0.0.1:0`, reading the port and DROPPING the listener, and only then spawns the
+/// binary on it, so another test's process can take the port in between. This test holds a
+/// `TcpListener` on a port for the whole test and hands [`Boot::start_on`] the taken port as its
+/// FIRST candidate, so the first attempt is refused (`port <taken> is in use`) and the helper must
+/// hand back the second candidate. `boot_port_race.rs` pins the helper itself
+/// (`the_taken_first_port_is_retried_and_the_child_serves_on_the_second` and friends).
+#[test]
+fn a_boot_whose_first_candidate_port_is_taken_retries_on_the_next() {
+    let taken_listener = TcpListener::bind("127.0.0.1:0").expect("a port to take");
+    let taken = taken_listener.local_addr().expect("the bound address").port();
+    let dir = scratch("port_retry");
+    let model = pack_a(&dir);
+    let mut boot = Boot::start_on(&dir, &model, std::iter::once(taken).chain(boot_port::fresh_ports()));
+    wait_health(&mut boot, BOOT_WAIT);
+    assert_ne!(
+        boot.port,
+        taken,
+        "the first candidate {taken} was held by this test's listener until the assert, so the \
+         boot must have retried on the next one: {}",
+        boot.tails()
+    );
+}
+
+/// [`assert_nothing_sent`] over the empty recording: the refusal tests' normal case, where the tee
+/// never even created `stdin.bin` and the recording reads as empty.
+#[test]
+fn nothing_sent_accepts_an_absent_or_empty_recording() {
+    assert_nothing_sent("x", b"");
+}
+
+/// [`assert_nothing_sent`] over a recording holding a `PROMPT`: the assertion that a refused
+/// request sent nothing must FAIL on a prompt that did arrive.
+#[test]
+fn nothing_sent_refuses_a_recorded_prompt() {
+    let bytes = b"PROMPT 5 plain=0:5\nhello".to_vec();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_nothing_sent("x", &bytes);
+    }));
+    assert!(
+        caught.is_err(),
+        "a recording holding a PROMPT must fail assert_nothing_sent"
+    );
+}
+
+/// [`assert_nothing_sent`] over recordings holding run lines (a `GEN` head and a `BGEN` head): the
+/// assertion that a refused request sent nothing must FAIL on a run line that did arrive.
+#[test]
+fn nothing_sent_refuses_a_recorded_run_line() {
+    for bytes in [b"GEN 4 #1\n".to_vec(), b"BGEN 0 4 #1\n".to_vec()] {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_nothing_sent("x", &bytes);
+        }));
+        assert!(
+            caught.is_err(),
+            "a recording holding a run line must fail assert_nothing_sent"
+        );
+    }
+}
+
+/// [`recording_if_any`]: a scratch dir with no `stdin.bin` reads as the empty recording (the tee
+/// never created it), and one holding `abc` reads as `abc`.
+#[test]
+fn recording_if_any_reads_a_missing_file_as_empty_and_a_present_one_as_is() {
+    let dir = scratch("recording_if_any");
+    assert!(
+        recording_if_any(&dir).is_empty(),
+        "an absent stdin.bin is the empty recording"
+    );
+    fs::write(dir.join("stdin.bin"), b"abc").expect("the scratch dir writes its recording");
+    assert_eq!(recording_if_any(&dir), b"abc".to_vec());
 }

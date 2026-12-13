@@ -93,6 +93,10 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// (TM10b-1, G1).
     fn engine_view_op(self: Arc<Self>) -> BoxedFuture<EngineResult<EngineView>>;
 
+    /// [`Backend::live_facts`]: the engine's live facts as a watch (ENGINE-FACTS),
+    /// `None` for an adapter that keeps none. Synchronous: no op, no deadline.
+    fn live_facts(&self) -> Option<tokio::sync::watch::Receiver<flowtilla_engine::backend::LiveFacts>>;
+
     /// [`Backend::answer_now`]: the soft stop of one request (P0a).
     fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>>;
 
@@ -160,6 +164,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn engine_view_op(self: Arc<Self>) -> BoxedFuture<EngineResult<EngineView>> {
         Box::pin(async move { self.engine_view().await })
+    }
+
+    fn live_facts(&self) -> Option<tokio::sync::watch::Receiver<flowtilla_engine::backend::LiveFacts>> {
+        Backend::live_facts(self)
     }
 
     fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>> {

@@ -235,6 +235,20 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// The pid suffix is what keeps two concurrent runs of this file apart, and P39's plant
+/// drops it. The catcher asserts the property directly: the scratch dir's final component
+/// is always `<name>-<pid>`, so a dropped suffix fails here in every process at once -
+/// no 8-copy concurrency race and no luck needed.
+#[test]
+fn scratch_dirs_carry_the_process_id() {
+    let dir = scratch("pidcheck");
+    assert_eq!(
+        dir.file_name().map(|n| n.to_string_lossy().into_owned()),
+        Some(format!("pidcheck-{}", std::process::id())),
+        "the scratch dir carries the process id: `<name>-<pid>`, never the bare name"
+    );
+}
+
 /// The conformance fake (`tests/basalt_la4/engine.sh`), the harness `tests/basalt_*.rs` use.
 fn fake_bin() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))

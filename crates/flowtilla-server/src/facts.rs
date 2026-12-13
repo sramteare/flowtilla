@@ -67,6 +67,93 @@ pub struct Facts {
     pub fit_max_tokens: bool,
 }
 
-/// How the status routes get one model's engine facts: `None` is "no facts",
-/// the answer the Python gives for a model the engine has not answered for.
-pub type EngineFacts = std::sync::Arc<dyn Fn(flowtilla_router::api::ModelId) -> Option<Facts> + Send + Sync>;
+pub use flowtilla_engine::backend::LiveFacts;
+
+/// How the routes get a model's engine facts and a replica's live facts
+/// (ENGINE-FACTS, integrator decision (b)): [`EngineFacts::of_model`] is the
+/// static part `/props` and `/v1/status` read - `None` is "no facts", the answer
+/// the Python gives for a model the engine has not answered for, and the
+/// production table answers `None` until the static fields have real sources
+/// (ENGINE-FACTS P3); [`EngineFacts::live`] is one replica's [`LiveFacts`], a
+/// borrow of the watch its backend publishes on, keyed per replica so a pool's
+/// replicas each keep their own; [`EngineFacts::fit_max_tokens`] is the
+/// model's configured `--fit-max-tokens`. Cheap to clone: every part is shared.
+#[derive(Clone)]
+pub struct EngineFacts {
+    /// The static facts per model.
+    of_model: std::sync::Arc<dyn Fn(flowtilla_router::api::ModelId) -> Option<Facts> + Send + Sync>,
+    /// Each replica's live-facts watch, as its backend handed it out.
+    live: std::sync::Arc<
+        std::collections::BTreeMap<flowtilla_router::api::ReplicaId, tokio::sync::watch::Receiver<LiveFacts>>,
+    >,
+    /// The models whose `--fit-max-tokens` is on.
+    fit_max_tokens: std::sync::Arc<std::collections::BTreeSet<flowtilla_router::api::ModelId>>,
+}
+
+impl EngineFacts {
+    /// No facts at all: every model answers `None`, every replica `None`, and
+    /// no model fits its cap - the server before anything is wired.
+    #[must_use]
+    pub fn none() -> Self {
+        Self::from_fn(|_model| None)
+    }
+
+    /// Static facts from `of_model` and nothing live: the tests' constructor.
+    #[must_use]
+    pub fn from_fn(of_model: impl Fn(flowtilla_router::api::ModelId) -> Option<Facts> + Send + Sync + 'static) -> Self {
+        Self {
+            of_model: std::sync::Arc::new(of_model),
+            live: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            fit_max_tokens: std::sync::Arc::new(std::collections::BTreeSet::new()),
+        }
+    }
+
+    /// Test hook, not API: `self` with `live` as its replicas' live-facts watches, so a test keeps
+    /// [`EngineFacts::from_fn`]'s static facts and adds live ones (production builds with [`EngineFacts::from_table`]).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_live(
+        self,
+        live: std::collections::BTreeMap<flowtilla_router::api::ReplicaId, tokio::sync::watch::Receiver<LiveFacts>>,
+    ) -> Self {
+        Self {
+            live: std::sync::Arc::new(live),
+            ..self
+        }
+    }
+
+    /// The production table: each replica's live-facts watch and the models
+    /// whose `--fit-max-tokens` is on. The static part answers `None` until
+    /// ENGINE-FACTS P3 gives its fields real sources.
+    #[must_use]
+    pub fn from_table(
+        live: std::collections::BTreeMap<flowtilla_router::api::ReplicaId, tokio::sync::watch::Receiver<LiveFacts>>,
+        fit_max_tokens: std::collections::BTreeSet<flowtilla_router::api::ModelId>,
+    ) -> Self {
+        Self {
+            of_model: std::sync::Arc::new(|_model| None),
+            live: std::sync::Arc::new(live),
+            fit_max_tokens: std::sync::Arc::new(fit_max_tokens),
+        }
+    }
+
+    /// The model's static engine facts, `None` where it has none.
+    #[must_use]
+    pub fn of_model(&self, model: flowtilla_router::api::ModelId) -> Option<Facts> {
+        (self.of_model)(model)
+    }
+
+    /// The replica's live facts as its backend last published them, `None` for
+    /// a replica whose backend publishes none.
+    #[must_use]
+    pub fn live(&self, replica: flowtilla_router::api::ReplicaId) -> Option<LiveFacts> {
+        self.live.get(&replica).map(|watch| *watch.borrow())
+    }
+
+    /// Whether the model's `--fit-max-tokens` is on (Python's per-model
+    /// `fit_max_tokens`, basalt @ 0db0a4faa serve/server.py 501).
+    #[must_use]
+    pub fn fit_max_tokens(&self, model: flowtilla_router::api::ModelId) -> bool {
+        self.fit_max_tokens.contains(&model)
+    }
+}

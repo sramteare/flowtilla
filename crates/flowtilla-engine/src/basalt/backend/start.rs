@@ -126,6 +126,15 @@ impl BasaltBackend {
             self.run.send(prior).ok();
             return Err(EngineError::Start(why));
         }
+        // P351 (`start`, right before the spawn): before the new process is
+        // visible the context is never its predecessor's, so `max_context` drops
+        // to 0 here. `known_ctx` and `batch` are left alone - the Python never
+        // resets them (P436 and P447 write them only after a READY with a
+        // context > 0), which is what makes a failed restart keep the last
+        // working engine's figures.
+        self.facts.send_modify(|facts| {
+            facts.max_context = 0;
+        });
         let forked = self
             .fork(
                 only,
@@ -361,6 +370,18 @@ impl BasaltBackend {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(0);
         let slots = u32::try_from(batch).unwrap_or(u32::MAX);
+        // P399, P436, P447: READY names the context - it becomes BOTH
+        // `max_context` and `known_ctx` (the latter survives a failed restart,
+        // nothing else ever resets it) - and `batch` is the slots the engine
+        // reported in `INFO batch_slots`, i.e. the very `slots` figure the
+        // queues are split with below and `EngineView::info` shows. One publish,
+        // in place, for all three (the Python assigns three attributes).
+        let context = u64::from(ok.max_context);
+        self.facts.send_modify(|facts| {
+            facts.max_context = context;
+            facts.known_ctx = context;
+            facts.batch = slots;
+        });
         // (M7, fix run fb2) The queues are born under THIS start's generation - the number the
         // claim stamped at the top of `start_engine` - so the wiring can tell a stale set down.
         let (lines, sinks) = split_lines(

@@ -381,6 +381,29 @@ pub struct SlotTable {
     pub queue_depth: Option<u32>,
 }
 
+/// One engine's live facts (ENGINE-FACTS): the figures Python reads off the
+/// engine object at READY and resets at a (re)start (basalt @ 0db0a4faa
+/// serve/engine/process.py 317, 351, 399, 436, 447), published by the adapter on
+/// a watch so a reader borrows the latest set without a message or a lock.
+/// Only READY-time engine attributes live here: an INFO word Python reads live
+/// on every call (such as `elastic_kv_ceiling`, serve/service.py 1324) is read
+/// from [`EngineView::info`], the one source of the INFO words.
+/// Frozen-interface change approved by the integrator (ENGINE-FACTS H1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LiveFacts {
+    /// The engine's context (`engine.max_context`): the `--max-context` flag
+    /// before any start (P317), 0 from each (re)start until READY (P351), READY's
+    /// own figure after it (P399).
+    pub max_context: u64,
+    /// The last READY's context (`engine.known_ctx`, P436), kept across a
+    /// failed restart; 0 before the first READY.
+    pub known_ctx: u64,
+    /// The engine's batch (`engine.batch`, P447): READY's `INFO batch_slots`,
+    /// taken once per READY from the same INFO words [`EngineView::info`] shows;
+    /// 0 before the first READY and for a solo engine. Readers use `max(1, batch)`.
+    pub batch: u32,
+}
+
 /// What an engine shows of itself beyond its counters: the figures Python's
 /// `/metrics` engine and live blocks and `prom_snapshot` read off the engine
 /// object (basalt @ 0db0a4faa serve/service.py 1222-1235, 1240, 1257-1262).
@@ -660,6 +683,16 @@ pub trait Backend: Send + Sync + 'static {
                 ..EngineView::default()
             })
         }
+    }
+
+    /// The engine's [`LiveFacts`] as a watch the adapter publishes on: `None`
+    /// for an adapter that keeps none (the default; the generic adapter keeps
+    /// it). Taken once, from the same backend the router holds for the replica
+    /// (where the server builds it), so a respawned engine publishes on the
+    /// watch the server reads.
+    /// Frozen-interface change approved by the integrator (ENGINE-FACTS H1).
+    fn live_facts(&self) -> Option<tokio::sync::watch::Receiver<LiveFacts>> {
+        None
     }
 
     /// The text as token ids, for an engine that tokenizes on its own.

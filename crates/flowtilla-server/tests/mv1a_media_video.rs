@@ -126,7 +126,7 @@ fn backend() -> Arc<FakeBackend> {
 /// answers with. Nothing here can fill a `video_pad` or a video state: `Facts`
 /// has no such field, which is what the facts section shows.
 fn facts(vision: bool) -> EngineFacts {
-    Arc::new(move |_| {
+    EngineFacts::from_fn(move |_| {
         Some(Facts {
             vision,
             ..Facts::default()
