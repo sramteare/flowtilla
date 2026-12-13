@@ -1007,3 +1007,37 @@ fn a_pending_reset_never_leaves_a_passed_deadline_after_a_tick() {
         "the reset ended as failed at its bound, not before it"
     );
 }
+
+/// Python: adapted - the lock serializes the resets (`basalt @ 0db0a4faa
+/// serve/handler.py` 737: `with shown.status_lock`); the bound is the Core's
+/// own (`TOTALS_RESET_DEADLINE`), Python has none. The Driver has no park
+/// rule, so this is the test that pins the fold's own output: the actor keeps
+/// a passed deadline while a reset is pending, but the Core's state must not
+/// hold a stale instant after a reset's start.
+///
+/// The property: the Core holds a stale passed deadline when the FIRST reset
+/// starts; the reset runs, and `next_deadline` is exactly
+/// `TOTALS_RESET_DEADLINE` ahead of now, not the stale instant.
+#[test]
+fn a_reset_that_starts_replaces_a_passed_deadline() {
+    let mut driver = Driver::new(Config::default());
+    let (model, _replica, _generation) = resident(&mut driver);
+    driver.advance(std::time::Duration::from_secs(10));
+    let Some(stale) = driver.now().checked_sub(std::time::Duration::from_secs(5)) else {
+        panic!("the clock stands more than five seconds after its base");
+    };
+    driver.core_mut().next_deadline = Some(stale);
+
+    driver.step(Event::TotalsReset { model, ticket: 11 });
+
+    assert_eq!(
+        driver.core().totals_resets.get(&model).map(|state| state.running.0),
+        Some(11),
+        "the reset runs"
+    );
+    assert_eq!(
+        driver.core().next_deadline,
+        Some(driver.now() + TOTALS_RESET_DEADLINE),
+        "the reset's sweep is armed ahead, the stale instant replaced"
+    );
+}
