@@ -963,3 +963,47 @@ fn a_queued_reset_that_starts_replaces_a_passed_deadline() {
         "the queued reset's sweep is armed ahead, the stale instant replaced"
     );
 }
+
+/// The no-spin claim for a pending reset: the actor keeps a passed deadline
+/// while a reset is pending, so the sweep's `Tick` must leave `next_deadline`
+/// ahead of now or nothing owed.
+///
+/// Python: adapted - Python has no timeout on the reset (`serve/handler.py`
+/// 737-742); the bound is the Core's own (`TOTALS_RESET_DEADLINE`).
+///
+/// The property: a reset pending on an idle router, the clock run from Tick to
+/// Tick, with another owner's deadline falling due first: each Tick moves the
+/// clock, the reset ends as failed at its bound, and the Ticks stay few.
+#[test]
+fn a_pending_reset_never_leaves_a_passed_deadline_after_a_tick() {
+    let mut driver = Driver::new(Config::default());
+    let (model, _replica, _generation) = resident(&mut driver);
+    driver.step(Event::TotalsReset { model, ticket: 11 });
+    let started = driver.now();
+    // Another owner's deadline (a hold's read, a park retry) is armed earlier
+    // than the reset's bound and falls due first: that Tick is the one on
+    // which the sweep must re-arm the still-pending reset ahead.
+    driver.core_mut().next_deadline = Some(started + std::time::Duration::from_secs(1));
+    let mut ticks = 0usize;
+    while driver.core().totals_resets.contains_key(&model) {
+        ticks += 1;
+        assert!(
+            ticks <= 10,
+            "the reset never ended after {ticks} Ticks: a spin or a stall"
+        );
+        let before = driver.now();
+        driver.advance_to_next_deadline();
+        assert!(driver.now() > before, "Tick {ticks} did not move the clock");
+        if driver.core().totals_resets.contains_key(&model) {
+            let now = driver.now();
+            match driver.core().next_deadline {
+                Some(at) if at > now => {}
+                other => panic!("a pending reset needs its next Tick ahead, got {other:?} at {now:?}"),
+            }
+        }
+    }
+    assert!(
+        driver.now() - started >= TOTALS_RESET_DEADLINE,
+        "the reset ended as failed at its bound, not before it"
+    );
+}

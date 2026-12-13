@@ -101,3 +101,53 @@ fn assert_armed_ahead(driver: &Driver, when: &str) {
         other => panic!("the next poll must stay armed in the future {when}, got {other:?} at {now:?}"),
     }
 }
+
+/// The no-spin claim of the actor's park rule (TM10b-2a round 5): the actor
+/// keeps a PASSED deadline while a VRAM wait stands, so every `Tick` it then
+/// runs must leave `next_deadline` strictly ahead of now (or nothing owed),
+/// else the actor would `Tick` at once, forever.
+///
+/// Python: adapted - the Python thread sleeps half a second between polls
+/// (`serve/service.py` 485-496); the Core's equivalent is one `Tick` per poll.
+///
+/// The property: with the turn gone and the reading short, run the clock from
+/// Tick to Tick until the wait is gone. Each Tick moves the clock forward and
+/// leaves the next deadline ahead; the wait ends at its 15 s bound (the poll
+/// is half a second, so about 30 polls); the count of Ticks is bounded by the
+/// polls plus the first beat.
+#[test]
+fn a_pending_vram_wait_never_leaves_a_passed_deadline_after_a_tick() {
+    let mut driver = Driver::new(Config {
+        min_free_vram_mib: 8000,
+        ..Config::default()
+    });
+    let model = driver.core_mut().next_model();
+    let replica = cold_replica(driver.core_mut(), model, Some(BTreeSet::from([0u32])));
+    registered_model(driver.core_mut(), "A", model, vec![replica], Vec::new());
+    sample(&mut driver, 2000);
+    let turn = driver.join(model);
+    driver.step(Event::Unsubmitted(turn));
+
+    let mut ticks = 0usize;
+    while driver.core().vram_wait.contains_key(&replica) {
+        ticks += 1;
+        assert!(
+            ticks <= 40,
+            "the wait never ended after {ticks} Ticks: a spin or a stall"
+        );
+        let before = driver.now();
+        driver.advance_to_next_deadline();
+        let now = driver.now();
+        assert!(
+            now > before,
+            "Tick {ticks} did not move the clock: the same deadline came again"
+        );
+        if driver.core().vram_wait.contains_key(&replica) {
+            assert_armed_ahead(&driver, "after a Tick with the wait still pending");
+        }
+    }
+    assert!(
+        ticks >= 30,
+        "the wait ran out its 15 s bound by polling every half second, not early: {ticks} Ticks"
+    );
+}
