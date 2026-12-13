@@ -396,7 +396,15 @@ pub fn sampling_defaults_map(
 fn value_to_json(value: SamplingValue) -> Value {
     match value {
         SamplingValue::Whole(n) => {
-            Value::Number(i64::try_from(n).map_or(serde_json::Number::from(i64::MAX), serde_json::Number::from))
+            if let Ok(i) = i64::try_from(n) {
+                Value::Number(serde_json::Number::from(i))
+            } else if let Ok(u) = u64::try_from(n) {
+                Value::Number(serde_json::Number::from(u))
+            } else {
+                // Unreachable: the config's range check (`serve/config.py:540`) bounds a seed to
+                // -2**63 <= seed < 2**64, so every whole number that got this far fits i64 or u64.
+                Value::Number(serde_json::Number::from(i64::MAX))
+            }
         }
         SamplingValue::Decimal(f) => number(f),
         SamplingValue::Flag(on) => Value::Bool(on),
