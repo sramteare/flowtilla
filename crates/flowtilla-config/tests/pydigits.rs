@@ -145,10 +145,10 @@ fn every_code_point_matches_the_goldens_isdigit_membership() {
     let golden = load_golden();
     let ranges = digit_ranges(&golden);
     let zeros = zero_cps(&golden);
-    // The brief asked for "> 600 ranges+zeros"; the real Python 3.14.4 scan
-    // carries 90 ranges and 76 zeros (166) - reported in the run report. The
-    // > 600 quantity that does exist is the decimal code points: 76 runs of
-    // ten = 760.
+    // The golden carries a minimum count so an empty or truncated one fails:
+    // the real Python 3.14.4 scan has 90 ranges and 76 decimal zero code
+    // points (166 together), and the decimal code points are 76 runs of ten
+    // = 760.
     assert!(
         ranges.len() + zeros.len() > 160,
         "the golden must carry more than 160 ranges+zeros, got {}",

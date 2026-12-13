@@ -67,8 +67,11 @@ pub fn isdigit(s: &str) -> bool {
 /// Python `int(s)` for a string that is `isdigit()`: `Some(value)` when every
 /// character is a Unicode decimal digit, `None` for an empty string or one
 /// with a `Digit`-but-not-`Decimal` character (Python raises `ValueError`
-/// there). A value too big for `u128` saturates to `u128::MAX`: callers compare
-/// it to small bounds, and Python's bigint is above any bound too. No
+/// there). A value too big for `u128` saturates to `u128::MAX`: a caller that
+/// compares the value to a small bound gets the answer Python's arbitrary-size
+/// integer gives. (`CPython` 3.11+ does refuse to convert a string of more than
+/// 4300 digits, raising `ValueError`; this helper has no such limit, so a
+/// caller that must refuse that case checks the length itself.) No
 /// whitespace, sign or underscore handling: the caller passes an `isdigit`
 /// string (a string with any of those is not `isdigit`).
 #[must_use]
