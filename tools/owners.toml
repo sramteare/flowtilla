@@ -1920,6 +1920,22 @@ glob = "crates/flowtilla-server/tests/pk2_pack_boot/**"
 owner = "PK2"
 why = "PK2a: the pack writers of the pack boot tests"
 
+# 2026-12-13: PYDIGITS (lane A)
+
+[[own]]
+glob = "crates/flowtilla-config/src/pydigits.rs"
+owner = "LB1"
+why = "PYDIGITS: Python's str.isdigit and int() on digit strings, from a table generated from the real Python"
+
+[[own]]
+glob = "crates/flowtilla-config/tests/pydigits.rs"
+owner = "LB1"
+why = "PYDIGITS: the helper against the golden over every code point"
+
+[[own]]
+glob = "crates/flowtilla-config/tests/data/pydigits/**"
+owner = "LB1"
+why = "PYDIGITS: the generator, golden, plants and README"
 # 2026-12-13: prep 1 (R1 + R2): per-model chat defaults and the /props params (lane E)
 
 [[own]]
