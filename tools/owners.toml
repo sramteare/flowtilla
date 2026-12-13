@@ -1915,10 +1915,6 @@ glob = "tools/canary/**"
 owner = "CN1"
 why = "CN1: the canary supervisor, restart script, config template and their tests"
 
-[[own]]
-glob = "docs/cutover/canary.md"
-owner = "CN1"
-why = "CN1: the generic canary procedure"
 # 2026-12-13: PK2a (lane A)
 
 [[own]]
