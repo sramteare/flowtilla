@@ -120,3 +120,39 @@ Nothing in this section is wired yet unless it says so. Each line names the plan
   `phase1` until it merges to `main`, plan §7.10); the run prints which base it chose and why.
   Tests: `python3 -m unittest discover -s tools/tests`; the plant script
   `tools/tests/plant_owners_check.py` shows each test failing on a planted bug in the checker.
+
+## Lane pre-check (`tools/precheck.sh`)
+
+A lane's own quick check before it hands a change over; it is not the gate (the gate is
+`tools/check.sh` plus the integrator's trial gate). It runs only the tests a change needs.
+
+    tools/precheck.sh [--base REF] [--plan]
+
+`--base REF` defaults to `origin/phase1`; the diff base is `git merge-base REF HEAD` (so upstream
+drift never over-selects) and the diff includes uncommitted and untracked files. `--plan` prints
+the plan and runs nothing: `precheck: mode=<mode> base=<sha> packages=<list>` and the nextest
+`filter=`.
+
+`tools/precheck_map.py` maps the changed paths to a mode, by these rules (the golden table in
+`tools/tests/test_precheck_map.py` pins each one):
+
+| changed path | mode | tests run |
+| --- | --- | --- |
+| `crates/<c>/tests/<file>.rs` (top of `tests/` only) | `package` | that package, plus any package that `#[path]`-includes the file |
+| anything else under `crates/<c>/tests/` (`data/**`, `support/**`, any subdirectory, non-`.rs` files) | `full` | the whole workspace: these files are read across crates (the server's `basalt_c2_chat_binary` reads the engine's `tests/data/basalt_le4/render_corpus.json` and `tests/basalt_la4/tee_engine.py`) |
+| `crates/<c>/src/**`, `crates/<c>/Cargo.toml`, other files of the crate | `rdeps` | the package and every workspace package that depends on it (`rdeps(<pkg>)`) |
+| anything outside `crates/` (`Cargo.toml`, `Cargo.lock`, `tools/`, `.config/`, `docs/`), an unknown crate directory | `full` | the whole workspace |
+| no change against the base | `none` | nothing, exit 0 |
+
+Four steps run, all of them even after one fails, each logging to `logs/precheck/<name>.log`:
+`cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` (always the
+whole workspace); `cargo nextest run -E '<filter>'` (or `--workspace` in `full`); and
+`cargo test --doc -p <pkg>...` for the selected packages that have a lib. A nextest run that
+executed 0 tests fails the step (`nextest ran 0 tests ... refusing to call that a pass`):
+testing nothing is not a pass. The script prints `precheck: nextest ran N tests (mode <m>)` and
+ends `precheck: PASS (mode <m>)` or `precheck: FAIL (<failed steps>)`, exit 1.
+
+It takes no test slot and never runs `choom` or `systemd` itself: wrap it in `logs/test-slot.sh`
+like any full run. Tests: `python3 -m unittest discover -s tools/tests`; the plant scripts
+`tools/tests/plant_precheck_map.py` and `tools/tests/plant_precheck_sh.py` show each rule failing
+on a planted bug.
