@@ -169,24 +169,25 @@ fn stat_fields(target: u32) -> Option<(char, u32, u32)> {
     Some((state, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
 }
 
-/// The pid of `parent`'s one direct child, read from each process's
-/// `/proc/<pid>/stat` ppid field: the engine leader is the profile's command,
-/// a direct child of the server. `None` when the server has no direct child or
-/// more than one - the caller's test names a single engine.
-fn direct_child_of(parent: u32) -> Option<u32> {
-    let entries = fs::read_dir("/proc").ok()?;
-    let mut found = None;
+/// EVERY pid whose `/proc/<pid>/stat` ppid field is `parent`, read from each
+/// process's stat line: the full scan with no early return, so a caller can
+/// name every child in a failure message.
+fn children_of(parent: u32) -> Vec<u32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut children = Vec::new();
     for entry in entries.flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
         if let Some((_, ppid, _)) = stat_fields(pid) {
-            if ppid == parent && found.replace(pid).is_some() {
-                return None;
+            if ppid == parent {
+                children.push(pid);
             }
         }
     }
-    found
+    children
 }
 
 /// One line naming a pid for a failure message: its pid, ppid and pgid (from
@@ -1389,8 +1390,22 @@ async fn pa_the_engine_command_runs_in_a_process_group_of_its_own() {
     let script = format!("exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n");
     let mut boot = Boot::start(&dir, &script, &[], fake_port, Vec::new());
     wait_health(&mut boot).await;
-    let Some(leader) = direct_child_of(boot.child.id()) else {
-        panic!("the engine leader is flowtilla's one direct child: {}", boot.tails());
+    let children = children_of(boot.child.id());
+    let leader = if let [only] = children.as_slice() {
+        *only
+    } else {
+        let listing = if children.is_empty() {
+            "no direct child at all".to_string()
+        } else {
+            children.iter().map(|pid| describe(*pid)).collect::<Vec<_>>().join("; ")
+        };
+        panic!(
+            "the engine leader is flowtilla's one direct child: {} direct child(ren) - {}: flowtilla itself: {} - tails: {}",
+            children.len(),
+            listing,
+            describe(boot.child.id()),
+            boot.tails()
+        )
     };
     let Some((_, _, leader_pgid)) = stat_fields(leader) else {
         panic!("the engine leader has a stat line");
