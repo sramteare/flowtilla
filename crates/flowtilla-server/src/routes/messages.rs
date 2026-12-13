@@ -53,7 +53,7 @@ use flowtilla_api::anthropic::collect::collect as collect_frames;
 use flowtilla_api::anthropic::events::{self, End as MessageEnd, EventWriter, Frame};
 use flowtilla_api::anthropic::request::{count_tokens_request, messages_request, unknown_model_body};
 use flowtilla_api::errors::py_string;
-use flowtilla_api::openai::request::{truthy, ChatDefaults};
+use flowtilla_api::openai::request::truthy;
 use flowtilla_engine::generate::{Delta, Prompt};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{ModelId, TurnId};
@@ -129,10 +129,11 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
     // `_count_tokens` checks the messages, the tool choice and the stop
     // strings, and nothing else (serve/handler.py 1585-1587): no cap, no
     // format, no grammar, no sampling.
-    let (messages, tools, reasoning) = match count_tokens_request(&fields, &ChatDefaults::default(), THINK_UNASKED) {
-        Ok(counted) => counted,
-        Err(message) => return bad_request(&message),
-    };
+    let (messages, tools, reasoning) =
+        match count_tokens_request(&fields, &shared.cfg.chat_defaults_of(model), THINK_UNASKED) {
+            Ok(counted) => counted,
+            Err(message) => return bad_request(&message),
+        };
     // The template renders nothing for no messages, and raises (its 400,
     // `chat_template.jinja` 43 via the render of 1588) - the same refusal the
     // generation route answers, before the count is ever taken.
@@ -194,7 +195,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     let gen_request = match messages_request(
         &fields,
         session_key,
-        &ChatDefaults::default(),
+        &shared.cfg.chat_defaults_of(model),
         shared.cfg.gbnf_grammar,
         THINK_UNASKED,
     ) {

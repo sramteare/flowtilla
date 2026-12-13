@@ -36,7 +36,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
 use flowtilla_api::openai::request::{
-    chat_request, messages_of, stream_options_include_usage, truthy, unknown_model_body, ChatDefaults,
+    chat_request, messages_of, stream_options_include_usage, truthy, unknown_model_body,
 };
 use flowtilla_api::openai::response::{completion_body, completion_id, openai_finish, usage_json, Collected};
 use flowtilla_api::openai::sse::{chunk, finish_chunk, usage_chunk};
@@ -161,7 +161,12 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
     // (`serve/handler.py` 1037-1055); a refusal is the 400
     // `invalid_request_error` the route answers with, before anything joins or
     // streams (`serve/handler.py` 845-848, 863-867).
-    let gen_request = match chat_request(&fields, session_key, &ChatDefaults::default(), shared.cfg.gbnf_grammar) {
+    let gen_request = match chat_request(
+        &fields,
+        session_key,
+        &shared.cfg.chat_defaults_of(model),
+        shared.cfg.gbnf_grammar,
+    ) {
         Ok(request) => request,
         Err(message) => {
             return Err(json_response(

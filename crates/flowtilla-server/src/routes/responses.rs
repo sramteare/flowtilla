@@ -27,7 +27,7 @@ use serde_json::{Map, Value};
 
 use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
 use flowtilla_api::errors::py_string;
-use flowtilla_api::openai::request::{truthy, unknown_model_body, ChatDefaults};
+use flowtilla_api::openai::request::{truthy, unknown_model_body};
 use flowtilla_api::responses::assembler::{random_ids, Assembler, CallKind, CallName, Event, Start};
 use flowtilla_api::responses::request::{error_body, responses_request, stored_response_not_found, ToolKind};
 use flowtilla_engine::generate::{Delta, FinishReason};
@@ -154,7 +154,7 @@ async fn answer_turn(shared: &Shared, headers: Vec<(String, String)>, fields: Ma
     let ask = match responses_request(
         &fields,
         session.clone(),
-        &ChatDefaults::default(),
+        &shared.cfg.chat_defaults_of(model),
         shared.cfg.gbnf_grammar,
     ) {
         Ok(ask) => ask,

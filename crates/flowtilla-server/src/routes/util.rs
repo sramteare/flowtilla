@@ -233,8 +233,12 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
     let session = session_key.as_ref().map(|key| session_digest(key));
     // The whole translation (`serve/handler.py:1388-1408`); a refusal is the 400
     // `invalid_request_error` of 863-867, before anything joins or streams.
-    let gen_request = match completions_request(&fields, session_key, &ChatDefaults::default(), shared.cfg.gbnf_grammar)
-    {
+    let gen_request = match completions_request(
+        &fields,
+        session_key,
+        &shared.cfg.chat_defaults_of(model),
+        shared.cfg.gbnf_grammar,
+    ) {
         Ok(request) => request,
         Err(message) => {
             return Err(json_response(
