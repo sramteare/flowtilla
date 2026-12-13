@@ -10,6 +10,7 @@
 use flowtilla_server::telemetry::logs::{
     engine_line, server_level, strip_ansi, unstamp, LevelReader, LogRing, CAPACITY, CMD_CHANNEL_CAPACITY, MAX_LINE,
 };
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -563,6 +564,41 @@ async fn logs_tm6_the_stamp_rounding_matches_python_round() {
     }
 }
 
+/// Drop the entries of processes that are GONE, so the per-process fixture
+/// files do not pile up across runs (Integrator LOW #125, #128). An entry is
+/// dropped only when its name is exactly `<prefix><digits><suffix>`, the digits
+/// parse as a pid that is not this process's, and `/proc/<pid>` does not exist.
+/// A name that does not match exactly is never touched, and nothing is dropped
+/// when a run ENDS: a failed run's log stays on disk for diagnosis. A missing
+/// `parent` is fine, and so is every error - pruning is best-effort.
+fn prune_dead(parent: &Path, prefix: &str, suffix: &str) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let own = std::process::id();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(digits) = name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(suffix)) else {
+            continue;
+        };
+        let Ok(pid) = digits.parse::<u32>() else {
+            continue;
+        };
+        if pid == own || Path::new(&format!("/proc/{pid}")).exists() {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Integrator review L3: a 3000-line append lands in the ring WHOLE. One
 /// 1 MiB tail read carries ~30 KB = 3000 lines, but the command channel
 /// holds only [`CMD_CHANNEL_CAPACITY`] until the ring task drains it.
@@ -605,6 +641,7 @@ async fn logs_tm6_a_3000_line_append_enters_the_ring_whole() {
     // Per-process fixture (bb165eb's idiom): the 12-copies concurrency
     // proof runs this binary at once, and copies sharing one file would
     // read each other's lines.
+    prune_dead(&dir, "logs_tm6_f1_big_append-", ".log");
     let path = dir.join(format!("logs_tm6_f1_big_append-{}.log", std::process::id()));
     let _ = std::fs::remove_file(&path);
     // The file starts EMPTY, before the tail exists: the start probe below

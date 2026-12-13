@@ -74,12 +74,48 @@ fn stamp() -> f64 {
         .map_or(0.0, |since| since.as_secs_f64())
 }
 
+/// Drop the entries of processes that are GONE, so the per-process scratch
+/// tree does not pile up across runs (Integrator LOW #125, #128). An entry is
+/// dropped only when its name is exactly `<prefix><digits><suffix>`, the digits
+/// parse as a pid that is not this process's, and `/proc/<pid>` does not exist.
+/// A name that does not match exactly is never touched, and nothing is dropped
+/// when a run ENDS: a failed run's logs stay on disk for diagnosis. A missing
+/// `parent` is fine, and so is every error - pruning is best-effort.
+fn prune_dead(parent: &Path, prefix: &str, suffix: &str) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let own = std::process::id();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(digits) = name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(suffix)) else {
+            continue;
+        };
+        let Ok(pid) = digits.parse::<u32>() else {
+            continue;
+        };
+        if pid == own || Path::new(&format!("/proc/{pid}")).exists() {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// A scratch dir of this test under `logs/tmp/` (the task rule: no `/tmp`).
 /// The dir carries THIS process's id: twelve copies of the test run at once in
 /// one worktree, and a fixed dir would have each `remove_dir_all` the others'
 /// files out from under their tails.
 fn scratch() -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/tm10b2b2b");
+    prune_dead(&root, "in-process-", "");
     let dir = root.join(format!("in-process-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("the scratch dir creates: {err}"));

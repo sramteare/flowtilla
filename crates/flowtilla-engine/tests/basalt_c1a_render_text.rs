@@ -377,18 +377,20 @@ impl Served {
         std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"))
     }
 
+    /// The recording after the whole tree has ended: unload first, then read. The tee wrapper
+    /// opens its `--record` file only after starting the engine, so a refused request never makes
+    /// the engine write and the file may not exist yet; after the unload the fake and the tee are
+    /// gone, so an absent file means nothing was ever sent and a present one is complete.
+    async fn unload_then_recording(self) -> Vec<u8> {
+        let rec = self.rec.clone();
+        self.unload().await;
+        recording_at(&rec)
+    }
+
     /// The engine's stdin lines the recorder holds, in order: the recording split on `\n`, its
     /// trailing empty element dropped (as `tests/basalt_s_text_cap.rs` 199-213).
     fn lines(&self) -> Vec<String> {
-        let bytes = self.raw();
-        let mut lines: Vec<String> = String::from_utf8_lossy(&bytes)
-            .split('\n')
-            .map(str::to_string)
-            .collect();
-        if lines.last().is_some_and(String::is_empty) {
-            lines.pop();
-        }
-        lines
+        lines_of(&self.raw())
     }
 
     /// The run lines (`GEN`/`GENI`/`BGEN`/`BGENI`/`SGEN`/`SGENI` heads), in order.
@@ -407,6 +409,25 @@ impl Served {
     /// The engine was asked to end, and did.
     async fn unload(self) {
         assert!(bounded!(self.backend.unload()).is_ok(), "QUIT ends the fake");
+    }
+}
+
+/// The recording's bytes split on `\n`, its trailing empty element dropped.
+fn lines_of(bytes: &[u8]) -> Vec<String> {
+    let mut lines: Vec<String> = String::from_utf8_lossy(bytes).split('\n').map(str::to_string).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// The recording at `rec`: an absent file is the empty Vec (nothing was ever sent), any other
+/// error panics naming it.
+fn recording_at(rec: &Path) -> Vec<u8> {
+    match std::fs::read(rec) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => panic!("the recording at {} is there: {err}", rec.display()),
     }
 }
 
@@ -630,8 +651,8 @@ async fn without_a_render_a_message_list_is_still_refused() {
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(messages_req("Hello", 0), 1).await;
     let error = refusal_of(&mut stream).await;
-    let lines = engine.lines();
-    engine.unload().await;
+    let raw = engine.unload_then_recording().await;
+    let lines = lines_of(&raw);
     assert!(
         matches!(error, EngineError::Unsupported("generate from a message list")),
         "the refusal is the session's own, as today: {error:?}"
@@ -656,8 +677,7 @@ async fn a_render_error_is_a_400_and_nothing_is_sent() {
     request.tool_choice = ToolChoice::Named("no_such_tool".to_string());
     let mut stream = engine.generate(request, 1).await;
     let error = refusal_of(&mut stream).await;
-    let raw = engine.raw();
-    engine.unload().await;
+    let raw = engine.unload_then_recording().await;
     let EngineError::Failed { status, message, .. } = error else {
         panic!("a render the model refuses is the request's fault: {error:?}");
     };
@@ -781,8 +801,8 @@ async fn a_message_list_with_an_image_is_not_rendered() {
         .generate(GenRequest::new(Prompt::Messages(vec![message]), 0), 1)
         .await;
     let error = refusal_of(&mut stream).await;
-    let lines = engine.lines();
-    engine.unload().await;
+    let raw = engine.unload_then_recording().await;
+    let lines = lines_of(&raw);
     assert!(
         matches!(error, EngineError::Unsupported("generate from a message list")),
         "a list with media keeps today's refusal, as (d): {error:?}"
@@ -831,4 +851,34 @@ async fn the_text_path_sends_a_prompt_the_tokenizer_cannot_encode() {
     );
     assert_eq!(text, "ok, done.", "the fake's reply (fake_batch.py:82)");
     assert_eq!(finish, FinishReason::Stop, "the run ends on the end id");
+}
+
+/// `lines_of` splits on `\n` and drops the trailing empty element, so a recording that ends with a
+/// newline does not yield a phantom last line; an empty recording yields nothing.
+#[test]
+fn lines_of_splits_on_newlines_and_drops_the_trailing_empty() {
+    assert_eq!(
+        lines_of(b"PROMPT 5\nhello\nGEN 4 #1\n"),
+        vec!["PROMPT 5", "hello", "GEN 4 #1"]
+    );
+    assert_eq!(lines_of(b""), Vec::<String>::new(), "an empty recording has no lines");
+    assert_eq!(lines_of(b"a"), vec!["a"], "a line with no newline is one line");
+}
+
+/// `recording_at` reads an absent recording as the empty Vec (nothing was ever sent) and a present
+/// one as its exact bytes; no engine, no tee, just the file.
+#[test]
+fn recording_at_reads_a_missing_file_as_empty_and_a_present_one_as_is() {
+    let dir = scratch("recording_at");
+    let rec = dir.join("stdin.bin");
+    assert!(
+        recording_at(&rec).is_empty(),
+        "no stdin.bin gives the empty Vec, not a panic"
+    );
+    std::fs::write(&rec, b"abc").expect("the recording writes under logs/tmp");
+    assert_eq!(
+        recording_at(&rec),
+        b"abc".to_vec(),
+        "a present recording is read as its exact bytes"
+    );
 }

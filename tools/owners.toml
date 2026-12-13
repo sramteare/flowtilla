@@ -1751,6 +1751,11 @@ glob = "tools/registry_pass_fixtures.py"
 owner = "TM10"
 why = "golden generator over Python's start-up registry"
 
+# 2026-12-12: SCRATCH-PRUNE (lane F)
+[[own]]
+glob = "crates/flowtilla-server/tests/data/scratch_prune/**"
+owner = "TM10"
+why = "the on-disk scratch-prune property and its plants (dead pids pruned, live and non-matching kept)"
 # 2026-12-12: Basalt chat C1a + C2 (lane D): the engine-side chat render, wired for Qwen4 packs
 
 [[own]]
@@ -1787,3 +1792,112 @@ why = "C2: the render only for a Qwen4 pack"
 glob = "tools/c1a_reply_fixtures.py"
 owner = "LE4"
 why = "C1a r3b: reply golden generator over Python's PromptText"
+
+# 2026-12-12: ENGINE-FACTS P1 (lane B/C)
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_engine_facts_p1.rs"
+owner = "TG1"
+why = "ENGINE-FACTS P1: the Basalt backend publishes its live engine facts"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/engine_facts_p1/**"
+owner = "TG1"
+why = "ENGINE-FACTS P1: the stub engine script for the live-facts tests"
+
+# 2026-12-12: TM10b-2a (lane A) tests and goldens, and lane F's TM10b-2b-2 goldens
+
+[[own]]
+glob = "crates/flowtilla-router/tests/accounting_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/accounting_tm10b2a_reset.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/actor_totals_reset_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/seed_staged_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/setup_front_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/shown_front_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/vram_idle_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/accounting_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/accounting_tm10b2a_reset/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/r4_router_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/r6_park_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/seed_staged_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/shown_front_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/totals_registry_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: totals registry and reset owner test"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/totals_registry_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generator and plants for the totals tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/totals_reset_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: totals registry and reset owner test"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/totals_reset_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generator and plants for the totals tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/pricing_tm10b2b2/**"
+owner = "TM10"
+why = "TM10b-2b-2: Python-made pricing and totals-reset route goldens"
+
+[[own]]
+glob = "tools/pricing_fixtures.py"
+owner = "TM10"
+why = "TM10b-2b-2: generator of the pricing route goldens"

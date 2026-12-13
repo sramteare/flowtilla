@@ -78,12 +78,19 @@ pub fn on_registered(core: &mut Core, model: ModelId, name: String, _now: Instan
         let mut entry = staged.entry;
         entry.name.clone_from(&name);
         core.models.insert(model, entry);
-        return Vec::new();
+    } else {
+        core.models
+            .entry(model)
+            .and_modify(|entry| entry.name.clone_from(&name))
+            .or_insert_with(|| Model::new(name, Vec::new(), Vec::new()));
     }
-    core.models
-        .entry(model)
-        .and_modify(|entry| entry.name.clone_from(&name))
-        .or_insert_with(|| Model::new(name, Vec::new(), Vec::new()));
+    // The first model the books take is the front, and never again
+    // (`serve/router.py` 706-708 @ basalt 0db0a4faa: `add_service` sets
+    // `_front` only while it is `None` - not the config's first, not the
+    // lowest id).
+    if core.front.is_none() {
+        core.front = Some(model);
+    }
     Vec::new()
 }
 

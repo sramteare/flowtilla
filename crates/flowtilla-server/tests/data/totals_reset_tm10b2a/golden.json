@@ -1,0 +1,28 @@
+{
+  "after_three": {
+    "requests": 3,
+    "requests_done": 3
+  },
+  "failed_reset": {
+    "status": null,
+    "transport_error": "RemoteDisconnected",
+    "rust_differs": "the reference's do_POST has no generic except (handler.py 852 `except EngineError`): the rename's OSError escapes it and the connection closes without a response; the Rust port answers (500, server_error) from TotalsState::reset's own shape"
+  },
+  "after_failed_reset": {
+    "requests_done": 3,
+    "next_id": "r_0004",
+    "requests": 4
+  },
+  "ok_reset": {
+    "status": 200,
+    "body_keys": [
+      "previous",
+      "status"
+    ]
+  },
+  "after_ok_reset": {
+    "next_id": "r_0001",
+    "requests": 1,
+    "prompt": 246
+  }
+}

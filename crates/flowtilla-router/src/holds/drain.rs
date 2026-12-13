@@ -42,7 +42,9 @@ use std::time::Instant;
 
 use crate::choice;
 use crate::core::state::Core;
-use crate::core::types::{Card, Cards, Effect, HoldId, HoldState, ModelId, Outcome, ReplicaState, TurnState};
+use crate::core::types::{
+    Card, Cards, Effect, HoldDrain, HoldId, HoldState, ModelId, Outcome, ReplicaState, TurnState,
+};
 use crate::holds::booking::replica_cannot_end;
 use crate::holds::state::hold_to;
 
@@ -170,12 +172,26 @@ pub(crate) fn cannot_end(core: &Core, id: HoldId, olds: &[ModelId]) -> Option<Ou
 /// R2.3's commit: a `booked` hold becomes `draining`, its turn taken for the
 /// drain. A hold already draining is left where it is (the pass runs once per
 /// event and the drain may be mid-ending).
-pub(crate) fn begin(core: &mut Core, id: HoldId, effects: &mut Vec<Effect>) {
+///
+/// The commit also records the drain as it began (TM10b-2a): `now` and
+/// `first_old`, the first of the olds in `residents` order - Python's swap dict
+/// for a hold head, `{"from": olds[0].model if olds else None, "since":
+/// time.time()}` (basalt @ 0db0a4faa serve/router.py 1548-1553), which the
+/// `/metrics` swap block reads.
+pub(crate) fn begin(core: &mut Core, id: HoldId, first_old: Option<ModelId>, now: Instant, effects: &mut Vec<Effect>) {
     let booked = core.holds.get(&id).is_some_and(|hold| hold.state == HoldState::Booked);
     if booked {
         // R2.1: `booked -> draining` is the one move the commit makes, and the
         // setter is the single source.
         let _ = hold_to(core, id, HoldState::Draining, None, effects);
+        if let Some(hold) = core.holds.get_mut(&id) {
+            if hold.state == HoldState::Draining {
+                hold.drain = Some(HoldDrain {
+                    since: now,
+                    from: first_old,
+                });
+            }
+        }
     }
 }
 

@@ -407,6 +407,7 @@ async fn an_overrun_on_an_empty_queue_is_still_swept_and_killed() {
         Hooks {
             kill: Arc::clone(&killed) as Arc<dyn KillHook>,
             persist: Hooks::logging().persist,
+            accounting: Hooks::logging().accounting,
         },
     );
 

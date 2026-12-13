@@ -859,12 +859,15 @@ impl<S: Subscriber> Layer<S> for TracingLogLayer {
         let Some(message) = visitor.message else {
             return;
         };
-        let text = match level {
-            tracing::Level::WARN => format!("[server] warning: {message}"),
-            tracing::Level::ERROR => format!("[server] error: {message}"),
-            tracing::Level::INFO => format!("[server] {message}"),
-            tracing::Level::DEBUG | tracing::Level::TRACE => return,
+        // The DEBUG/TRACE early return above already dropped the two levels that
+        // carry no line, so only INFO/WARN/ERROR reach here: resolve the prefix
+        // (`_` is INFO) and there is no unreachable arm to carry.
+        let prefix = match level {
+            tracing::Level::WARN => "[server] warning: ",
+            tracing::Level::ERROR => "[server] error: ",
+            _ => "[server] ",
         };
+        let text = format!("{prefix}{message}");
         (self.sink)(LogLine { src: "srv", text });
     }
 }

@@ -26,6 +26,6 @@ mod channel;
 mod core_task;
 mod handles;
 
-pub use backend::{BoxedFuture, Hooks, KillHook, PersistHook, ReplicaBackend};
+pub use backend::{AccountingHook, BoxedFuture, Hooks, KillHook, PersistHook, ReplicaBackend};
 pub use channel::{ReplyWaiter, RouterError};
 pub use handles::{GrantedEngine, RegistryCtl, Router, RouterHandle};

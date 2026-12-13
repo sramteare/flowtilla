@@ -142,7 +142,7 @@ pub struct LiveRoutes {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        let no_facts: crate::facts::EngineFacts = Arc::new(|_model| None);
+        let no_facts = crate::facts::EngineFacts::none();
         Self {
             models: Vec::new(),
             api_key: String::new(),
