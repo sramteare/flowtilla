@@ -1907,3 +1907,15 @@ why = "TM10b-2b-2: Python-made pricing and totals-reset route goldens"
 glob = "tools/pricing_fixtures.py"
 owner = "TM10"
 why = "TM10b-2b-2: generator of the pricing route goldens"
+
+# 2026-12-13: PK2a (lane A)
+
+[[own]]
+glob = "crates/flowtilla-server/tests/pk2_pack_boot.rs"
+owner = "PK2"
+why = "PK2a: a model's tokenizer, dialect and cache dir come from its pack"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/pk2_pack_boot/**"
+owner = "PK2"
+why = "PK2a: the pack writers of the pack boot tests"

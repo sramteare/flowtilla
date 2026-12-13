@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use flowtilla_engine::basalt::pack::sha256;
 use flowtilla_engine::basalt::session::text_prompt::{overflow_error_text, room_error_text};
 use flowtilla_engine::shaping::CTX_SLACK;
 use proc_guard::{become_subreaper, descendants, end_tree, own_pid, REAP_WAIT};
@@ -111,9 +112,11 @@ fn tee() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../flowtilla-engine/tests/basalt_la4/tee_engine.py")
 }
 
-/// The tiny qwen4 tokenizer dir the kit tests use (`crates/flowtilla-server/tests/data/lc5b_tok`):
-/// a Basalt model needs `--tokenizer DIR` on the command line of its engine
-/// (`crates/flowtilla-server/src/main.rs` 1048-1054).
+/// The tokenizer dir the pack's `tokenizer/*` sections carry: the tiny qwen4
+/// pack `tests/data/lc5b_tok/` (the pattern `lc5b_basalt_kit.rs` uses). PK2
+/// reads the tokenizer off the pack, so the test's model file is a REAL
+/// minimal pack built from these files (`main.rs` 1628-1655: the pack opens
+/// at boot, `--tokenizer` is no longer read for a Basalt model).
 fn tokenizer() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok")
 }
@@ -174,21 +177,146 @@ fn engine_bin_over(dir: &Path, slots: i64, multi: i64) -> String {
     bin.display().to_string()
 }
 
-/// The v2 `--config` of one test: one Basalt model (an entry with no `"backend"` is Basalt), its
-/// model file an empty file of the scratch dir, and `"ready"` the context - neither a server nor
-/// a model option, so it becomes the engine word `--ready`. The tokenizer is a SERVER option
-/// (`schema.rs` 84-148): a model entry that names one is refused, and the server's own words are
-/// merged into every model's (`cli.rs` `model_settings`), where the binary reads `--tokenizer`
-/// off them (`main.rs` 1048-1054).
+/// One section to write: its name, its bytes, and the digest its index entry
+/// stores (`None`: the real sha256 of the bytes). Copied from
+/// `pk2_pack_boot/support.rs` (the module drags in items this test does not
+/// use; the writer itself is what `PK2`'s boot needs).
+struct Sec<'a> {
+    name: &'a str,
+    data: &'a [u8],
+    digest: Option<[u8; 32]>,
+}
+
+/// The header fields a pack writer takes; everything else stays valid.
+/// Copied from `pk2_pack_boot/support.rs`.
+struct Head {
+    magic: [u8; 8],
+    version: u32,
+    /// `None`: the number of sections written.
+    n: Option<u32>,
+    /// `None`: what the sections need.
+    file_bytes: Option<u64>,
+}
+
+impl Default for Head {
+    fn default() -> Self {
+        Self {
+            magic: *b"BASALTMF",
+            version: 2,
+            n: None,
+            file_bytes: None,
+        }
+    }
+}
+
+/// The header window of a pack: the first 64 KiB hold the header and the
+/// section index (basalt @ 0db0a4faa `tools/model_file.py` 27 `HEADER_BYTES`).
+const HEADER_BYTES: usize = 65536;
+
+/// Write the pack at `path`: the header, the index inside the first 64 KiB,
+/// the sections right after - the layout Python's `ModelWriter` writes and
+/// `ModelFile` reads (basalt @ 0db0a4faa `tools/model_file.py` 21-32,
+/// 277-321), copied from `pk2_pack_boot/support.rs`'s `write_pack`.
+fn write_pack(path: &Path, head: &Head, secs: &[Sec]) {
+    let mut entries = Vec::new();
+    let mut offset = HEADER_BYTES as u64;
+    let mut body = Vec::new();
+    for s in secs {
+        let digest = s.digest.unwrap_or_else(|| sha256(s.data));
+        entries.push((s.name, offset, s.data.len() as u64, digest));
+        body.extend_from_slice(s.data);
+        offset += s.data.len() as u64;
+    }
+    let n = head.n.unwrap_or_else(|| {
+        u32::try_from(entries.len()).unwrap_or_else(|why| panic!("the section count fits u32: {why}"))
+    });
+    let file_bytes = head.file_bytes.unwrap_or(offset);
+    let mut out = Vec::new();
+    out.extend_from_slice(&head.magic);
+    out.extend_from_slice(&head.version.to_le_bytes());
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&file_bytes.to_le_bytes());
+    out.extend_from_slice(&[0u8; 40]);
+    for (name, off, size, digest) in &entries {
+        let mut entry = [0u8; 128];
+        entry[..name.len()].copy_from_slice(name.as_bytes());
+        entry[64..72].copy_from_slice(&off.to_le_bytes());
+        entry[72..80].copy_from_slice(&size.to_le_bytes());
+        entry[80..112].copy_from_slice(digest);
+        out.extend_from_slice(&entry);
+    }
+    out.resize(HEADER_BYTES, 0);
+    out.extend_from_slice(&body);
+    fs::write(path, &out).unwrap_or_else(|why| panic!("the pack {} writes: {why}", path.display()));
+}
+
+/// The model file the config names (`packs/fake.basalt`, relative to the
+/// boot's working dir): a real minimal Qwen4 pack - a meta naming the
+/// `qwen4exp` architecture and the `qwen4` chat protocol (`pack_info` reads
+/// both, `basalt @ 0db0a4faa, serve/engine/modelfile.py` 108-110) plus the
+/// tiny qwen4 tokenizer files as the `tokenizer/*` sections (the set
+/// `TOKENIZER_NEEDED` plus the `pre`-naming `tokenizer.json`,
+/// `pk2_pack_boot.rs`'s `write_pack_at`). The fake ENGINE never reads it;
+/// the binary's start-up does.
+fn write_model_pack(dir: &Path) {
+    let meta = serde_json::to_vec(&json!({
+        "name": ALIAS,
+        "gguf_kv": {
+            "general.architecture": "qwen4exp",
+            "tokenizer.chat_protocol": "qwen4",
+        },
+    }))
+    .unwrap_or_else(|err| panic!("the meta is valid JSON: {err}"));
+    let tok_dir = tokenizer();
+    let read = |name: &str| {
+        fs::read(tok_dir.join(name)).unwrap_or_else(|err| panic!("the tokenizer file {name} reads: {err}"))
+    };
+    let secs = [
+        Sec {
+            name: "meta",
+            data: &meta,
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/vocab.json",
+            data: &read("vocab.json"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/merges.txt",
+            data: &read("merges.txt"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/token_type.json",
+            data: &read("token_type.json"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/tokenizer.json",
+            data: &read("tokenizer.json"),
+            digest: None,
+        },
+    ];
+    let packs = dir.join("packs");
+    fs::create_dir_all(&packs).unwrap_or_else(|err| panic!("the packs dir creates: {err}"));
+    write_pack(&packs.join("fake.basalt"), &Head::default(), &secs);
+}
+
+/// The v2 `--config` of one test: one Basalt model (an entry with no `"backend"` is Basalt) over
+/// the real minimal pack `write_model_pack` writes to `packs/fake.basalt` (relative to the boot's
+/// working dir; the fake ENGINE never reads it, the binary's start-up does), and `"ready"` the
+/// context - neither a server nor a model option, so it becomes the engine word `--ready`.
+/// `--tokenizer` is gone: PK2 reads the tokenizer off the pack (`main.rs` 1650: it is no longer
+/// read for a Basalt model).
 fn write_config(dir: &Path) -> PathBuf {
-    let model = dir.join("model.basalt");
-    fs::write(&model, b"").expect("the empty model file writes");
+    write_model_pack(dir);
     let config = json!({
         "version": 2,
-        "server": {"tokenizer": tokenizer().display().to_string()},
+        "server": {},
         "engine": {},
         "models": [{
-            "model": model.display().to_string(),
+            "model": "packs/fake.basalt",
             "alias": ALIAS,
             "ready": CTX,
         }],
@@ -199,19 +327,20 @@ fn write_config(dir: &Path) -> PathBuf {
     path
 }
 
-/// The v2 `--config` of the never-loaded test: the same ONE Basalt model, configured
-/// `--max-context 8192` and with no `"ready"` word, under `"server": {"lazy": true}` - the word
-/// that keeps the eager first load (`main.rs` 360-369) from running. The model is registered and
-/// shown like any other (`/health` answers 200 on it), and no engine is ever spawned for it.
+/// The v2 `--config` of the never-loaded test: the same ONE Basalt model over the real minimal
+/// pack `write_model_pack` writes, configured `--max-context 8192` and with no `"ready"` word,
+/// under `"server": {"lazy": true}` - the word that keeps the eager first load (`main.rs` 360-369)
+/// from running. The model is registered and shown like any other (`/health` answers 200 on it),
+/// and no engine is ever spawned for it. `--tokenizer` is gone: PK2 reads the tokenizer off the
+/// pack (`main.rs` 1650).
 fn write_lazy_config(dir: &Path) -> PathBuf {
-    let model = dir.join("model.basalt");
-    fs::write(&model, b"").expect("the empty model file writes");
+    write_model_pack(dir);
     let config = json!({
         "version": 2,
-        "server": {"tokenizer": tokenizer().display().to_string(), "lazy": true},
+        "server": {"lazy": true},
         "engine": {},
         "models": [{
-            "model": model.display().to_string(),
+            "model": "packs/fake.basalt",
             "alias": ALIAS,
             "max-context": 8192,
         }],
@@ -241,8 +370,9 @@ struct Boot {
 
 impl Boot {
     /// Spawn the built `flowtilla` on a free loopback port over this test's config and engine
-    /// script, with `XDG_CACHE_HOME` and `RUST_LOG` set and both streams redirected into files in
-    /// the scratch dir.
+    /// script, with `HOME` (the pack's cache dir lands under it, never under the real `$HOME`),
+    /// `XDG_CACHE_HOME` and `RUST_LOG` set and both streams redirected into files in the scratch
+    /// dir.
     fn start(dir: &Path) -> Self {
         Self::start_on(dir, boot_port::fresh_ports())
     }
@@ -285,6 +415,10 @@ impl Boot {
         let bin = engine.to_string();
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
+        // PK2 creates the pack's cache dir under `$HOME/.cache/basalt` and never removes it
+        // (`main.rs` 1635-1637), so HOME points at this test's scratch dir, never the real `$HOME`.
+        let home = dir.join("home");
+        fs::create_dir_all(&home).expect("the home dir creates");
         let out_log = dir.join("flowtilla.out.log");
         let err_log = dir.join("flowtilla.err.log");
         let (child, port) = boot_port::spawn_on_fresh_port(
@@ -301,6 +435,7 @@ impl Boot {
                     .arg("--port")
                     .arg(port.to_string())
                     .current_dir(dir)
+                    .env("HOME", &home)
                     .env("XDG_CACHE_HOME", &cache)
                     .env("RUST_LOG", "info")
                     .stdout(Stdio::from(out))
@@ -476,6 +611,33 @@ fn exchange(port: u16, req: &[u8], deadline: Instant) -> Reply {
     }
 }
 
+/// One request on a raw socket the test KEEPS: the same bytes [`wire`] builds, written to a
+/// fresh connect and left open - no answer is read, and the test ends the request itself by
+/// closing the socket (`shutdown(Both)` then drop): the client disconnect that cancels the turn
+/// (`session_run_watch.rs`'s `cancel.set()` then `close()`). Bounded like [`exchange`]: a refused
+/// connect or a deadline already passed is a panic with the rig's own words, never a hang.
+fn raw_request(port: u16, req: &[u8], deadline: Instant) -> TcpStream {
+    let left = || {
+        let bound = deadline.saturating_duration_since(Instant::now()).min(READ_WAIT);
+        (bound >= Duration::from_millis(1)).then_some(bound)
+    };
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Some(bound) = left() else {
+        panic!("the rig's deadline passed before the raw request connected");
+    };
+    let Ok(mut socket) = TcpStream::connect_timeout(&addr, bound) else {
+        panic!("the raw request connects to {addr}: the port says no");
+    };
+    let Some(bound) = left() else {
+        panic!("the rig's deadline passed before the raw request wrote");
+    };
+    socket
+        .set_write_timeout(Some(bound))
+        .expect("the raw socket sets its write bound");
+    socket.write_all(req).expect("the raw request writes");
+    socket
+}
+
 /// `GET /health` until it answers 200: the binary leaves the start-up 503 only once its eager
 /// load has shown the model, and a Basalt model's load is the engine's `READY` handshake
 /// (`main.rs` 294-305). A binary that died is said so with its log tails.
@@ -629,7 +791,11 @@ fn running_row_id(boot: &Boot, deadline: Instant, want: u64) -> u64 {
 /// carrying `other` - a row carries a prompt when its `prompt_tokens` is the engine's count of a
 /// prompt of that many bytes and it `is_processing` - and answer that read's rows with the two
 /// rows' ids. Bounded by `deadline`: a read that never shows both is a failure with the binary's
-/// log tails, never a hang.
+/// log tails, never a hang. A NON-EMPTY read that no longer shows `want` running is a failure at
+/// once, not at the deadline: `want` has ended without `other` ever standing beside it, no later
+/// read can show both, and the setup is lost. An EMPTY read is a failed exchange or a body that is
+/// not an array, not a verdict, and is read again; a timed-out engine-table read is placed by the
+/// no-owner branch and is NON-empty, with `want` seated, busy and carrying its turn.
 fn rows_of_two_runners(boot: &Boot, deadline: Instant, want: u64, other: u64) -> (Vec<Value>, u64, u64) {
     loop {
         let rows = slot_rows(boot, deadline);
@@ -641,6 +807,10 @@ fn rows_of_two_runners(boot: &Boot, deadline: Instant, want: u64, other: u64) ->
         if let (Some(want_id), Some(other_id)) = (carrier(want), carrier(other)) {
             return (rows, want_id, other_id);
         }
+        assert!(
+            rows.is_empty() || carrier(want).is_some(),
+            "setup lost: R1 ended before R2 was seen alongside it (the row carrying {want} is gone): {rows:?}"
+        );
         assert!(
             Instant::now() < deadline,
             "/slots never showed two running rows carrying the engine's counts {want} and {other}: {}",
@@ -1295,18 +1465,33 @@ fn props_keeps_its_no_facts_shape_after_the_live_facts() {
 /// tell the two apart: the oldest IS the only one. This test builds the setup where the two
 /// answers DIFFER, through the real binary:
 ///
-/// - The engine runs THREE slots ([`engine_bin_over`]): R1 (48-byte prompt, cap 3) takes slot 0
-///   and R2 (39-byte prompt, cap unset) slot 1 - the engine's choice for two empty slots
-///   (`board.rs` 253-278's `best`: nothing held, nothing used, the first slot) - and the first
-///   `/slots` read shows them on rows 0 and 1, the engine's table naming each.
-/// - R1 ends while R2 keeps running: R1's cap of 3 ends it after about three 20 ms windows, the
-///   fake answers R1's 3 tokens and releases slot 0 HOLDING R1's conversation (`fake_batch.py`
-///   130: the slot keeps the prompt and every token fed, and the engine's board holds it too,
-///   `batch_slot.rs` 244-252) - leaving R2 nearly its whole ~1.1 s reply, so R3 is seated while
-///   R2 still runs.
-/// - R3 (67-byte prompt, cap unset) arrives: the engine's `best` gives it the slot that holds
-///   NOTHING - slot 2 - not the freed slot 0, whose conversation R3 does not continue (the
-///   fake's PMATCH answers 0 for it, `fake_batch.py` 87-95). The router's own start report gives
+/// - The engine runs THREE slots ([`engine_bin_over`]): R1 takes slot 0 and R2 slot 1 - the
+///   engine's choice for two empty slots (`board.rs` 253-278's `best`: nothing held, nothing
+///   used, the first slot) - and the first `/slots` read shows them on rows 0 and 1, the
+///   engine's table naming each.
+/// - The ends are EVENT-DRIVEN, with the long prompts' prefill as the clock: the fake's prompt
+///   read sleeps 10 ms per 32 prompt bytes INSIDE its single main loop (`fake_batch.py`
+///   197-220), so R1's 3000-byte prompt keeps its row running about a second and R2's
+///   3890-byte prompt about 1.2 - seconds, not the three 20 ms windows a small cap left (the
+///   flake this rewrite fixes: under load R2's row appeared after a capped R1 had ended, and no
+///   read ever showed both). The three prompt lengths stay distinct: the row's `prompt_tokens`
+///   tells the requests apart.
+/// - R1 rides a raw `TcpStream` the test KEEPS ([`raw_request`]): no answer is read, and the test
+///   ends the request itself - `shutdown(Both)` then drop, the client disconnect that cancels the
+///   turn (`session_run_watch.rs`'s `cancel.set()` then `close()`) - ONLY after ONE read shows
+///   R1's and R2's rows running together. Reaching that read is still a timing margin (R2's
+///   request must reach the engine before R1's own reply runs out) and losing it fails loudly with
+///   "setup lost"; it is never decided by a cap and a loaded scheduler. R1's row goes idle when the
+///   engine's slot drops its owner, which can happen BEFORE the router's turn for R1 has ended, so
+///   R3 is sent only once R1's finished request record is in `GET /metrics` (`requests`, the core's
+///   per-model history): the router has then released R1's sticky slot 0, and R3's router slot
+///   (the lowest free index, 0) differs from the engine's (2). Gating on the row alone could let R3
+///   start while R1 still holds slot 0: R3 would get router slot 2 as well, the owner join and the
+///   no-owner fallback would agree, and the test would prove nothing.
+/// - R3 (67-byte prompt, cap unset) gets the slot that holds NOTHING - slot 2 - not the freed
+///   slot 0, whose conversation R3 does not continue (`fake_batch.py` 87-95's PMATCH answers 0
+///   for it; the fake's slot keeps the ended request's conversation, `fake_batch.py` 130, and the
+///   engine's board holds it too, `batch_slot.rs` 244-252). The router's own start report gives
 ///   R3 the LOWEST free index - 0, R2 holding 1 (`schedule.rs` 1249-1281, Python's `_slot_of`).
 /// - The owner join answers R3 on row 2 and R2 on row 1; the no-owner fallback would seat R3 (the
 ///   newer) on its sticky 0 - R1's former row - and keep R2 on 1. The two answers differ on
@@ -1315,16 +1500,20 @@ fn props_keeps_its_no_facts_shape_after_the_live_facts() {
 ///   engine wrote, R2 keeps its own row index, and R1's former row 0 stands idle. With the
 ///   owners ignored the test fails on R3's row.
 ///
-/// The waits are the harness's: each request rides its own thread, the rows are polled off
-/// `GET /slots` within the rig's deadline, and the recording is read only once its three BGEN
-/// lines are all there. ONE read never decides the placement (review L2): a read whose
-/// engine-table read timed out (`status.rs`'s `SLOTS_READ_WAIT`, 2 s) is placed by the no-owner
-/// branch, so the test keeps reading until ONE read shows R2 running on its BGEN slot, R3
-/// running on its BGEN slot and R1's freed row idle, failing only at the deadline with the last
-/// rows printed. The very read that seats R3 must still show R2 processing (review P): were it
-/// not, the setup is lost - R2 ended before R3 was seated - and the test panics at once, never
-/// passing without R2 and R3 both running in one read; the margin from R3's sending to that read
-/// is printed for the stress runs.
+/// The waits are the harness's: the rows are polled off `GET /slots` within the rig's deadline,
+/// and the recording is read only once its three BGEN lines are all there. ONE read never
+/// decides the placement (review L2): a read whose engine-table read timed out (`status.rs`'s
+/// `SLOTS_READ_WAIT`, 2 s) is placed by the no-owner branch, so the test keeps reading until ONE
+/// read shows R2 running on its BGEN slot, R3 running on its BGEN slot and R1's freed row idle,
+/// failing only at the deadline with the last rows printed.
+///
+/// Two preconditions guard the setup, and each panics at once rather than passing without it.
+/// PRECONDITION A: the read that first shows both runners shows BOTH processing - re-checked
+/// right before R1 is cancelled, since [`rows_of_two_runners`] returns only on such a read - and
+/// R2 is still processing in the read where R1's row goes idle ("setup lost: R2 ended before R1
+/// was cancelled"). PRECONDITION B (review P): the read that seats R3 still shows R2 processing
+/// ("setup lost: R2 ended before R3 was seated"). The margins of both joins are printed, one
+/// line each, for the stress runs.
 #[test]
 fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
     let mut rig = Rig::with_fake("slots_owner_join", 3, 1);
@@ -1333,29 +1522,29 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
     // The three prompts: every one a different byte length, so the engine's count - the row's
     // `prompt_tokens` - tells them apart, and the `LONGREPLY` word makes the fake answer them
     // with its long reply (54 tokens and the stop, `fake_batch.py` 78-84) rather than the 9-token
-    // `ok, done.` - R1's cap of 3 ends it mid-reply after about three windows, the other two run
-    // it out.
-    let p1 = format!("LONGREPLY{}", "a".repeat(39));
-    let p2 = format!("LONGREPLY{}", "b".repeat(30));
+    // `ok, done.`. The lengths are the clock: the fake's prompt read sleeps 10 ms per 32 prompt
+    // bytes inside its single main loop (`fake_batch.py` 197-201), so R1's 3000-byte prompt keeps
+    // its row running about a second and R2's 3890-byte prompt about 1.2 - the ends below are
+    // events on that clock, never a cap racing a loaded scheduler.
+    let p1 = format!("LONGREPLY{}", "a".repeat(2991));
+    let p2 = format!("LONGREPLY{}", "b".repeat(3881));
     let p3 = format!("LONGREPLY{}", "c".repeat(58));
     let (n1, n2, n3) = (
         u64::try_from(p1.len()).expect("the byte length fits"),
         u64::try_from(p2.len()).expect("the byte length fits"),
         u64::try_from(p3.len()).expect("the byte length fits"),
     );
-    // R1 goes first and stands until its row shows: the engine's table names it, and the row is
+    // R1 goes first on a raw socket the test KEEPS - no answer is read, the test ends the request
+    // itself below - and stands until its row shows: the engine's table names it, and the row is
     // the slot the engine gave R1.
-    let (tx1, rx1) = std::sync::mpsc::channel();
-    let payload =
-        serde_json::to_vec(&json!({"model": ALIAS, "prompt": p1, "max_tokens": 3})).expect("the body is JSON");
-    std::thread::spawn(move || {
-        let reply = exchange(port, &wire("POST", "/v1/completions", &payload), deadline);
-        let _ = tx1.send(reply.status);
-    });
+    let payload = serde_json::to_vec(&json!({"model": ALIAS, "prompt": p1})).expect("the body is JSON");
+    let stream = raw_request(port, &wire("POST", "/v1/completions", &payload), deadline);
     let row1 = running_row_id(&rig.boot, deadline, n1);
-    // R2 follows while R1 still runs: the second empty slot, and its own row beside R1's.
+    // R2 follows while R1 still runs: the second empty slot, and its own row beside R1's. The
+    // clock of margin (a) starts as the request goes out.
     let (tx2, rx2) = std::sync::mpsc::channel();
     let payload = serde_json::to_vec(&json!({"model": ALIAS, "prompt": p2})).expect("the body is JSON");
+    let r2_sent = Instant::now();
     std::thread::spawn(move || {
         let reply = exchange(port, &wire("POST", "/v1/completions", &payload), deadline);
         let _ = tx2.send(reply.status);
@@ -1367,19 +1556,106 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
         "the engine's batch is three slots, so three rows: {first:?}"
     );
     assert_eq!(row1_first, row1, "R1's row is the one the first read showed: {first:?}");
-    // R1 ends while R2 keeps running: its 200 comes only once the engine released the request and
-    // the turn ended, so R1's slot and sticky slot are both free when R3 is sent.
-    assert_eq!(
-        answered(&rx1, deadline, &rig.boot),
-        200,
-        "R1 answered 200 once its cap of 3 ran out"
+    // PRECONDITION A, first half: `rows_of_two_runners` returns only on a read that shows R1 and R2
+    // both running, and fails at once with "setup lost: R1 ended before R2 was seen alongside it"
+    // the moment a non-empty read no longer shows R1, so there is nothing left to re-check here.
+    eprintln!(
+        "owner-join margin R1/R2: both seen {:?} after R2 was sent (R1 was still running), R1 then \
+         cancelled by the test",
+        r2_sent.elapsed()
+    );
+    // R1 ends BY THE TEST, now that its overlap with R2 holds by construction: the client
+    // disconnect cancels the turn (`shutdown(Both)` then drop; the cancel's release ends the turn
+    // when the engine frees the slot), so R1's slot and sticky slot are both free when R3 is
+    // sent. R1's own answer is never read - it is cancelled.
+    let cancelled = Instant::now();
+    stream
+        .shutdown(std::net::Shutdown::Both)
+        .expect("R1's socket shuts down");
+    drop(stream);
+    // R1's row goes idle when the owner join finds no live turn on it. PRECONDITION A, second
+    // half: the read where the row goes idle must still show R2 processing - were it not, the
+    // setup is lost (R2 ended before R1 was cancelled) and the test says so at once.
+    loop {
+        let read = slot_rows(&rig.boot, deadline);
+        let freed_idle = read
+            .iter()
+            .any(|row| row["id"].as_u64() == Some(row1) && row["is_processing"] == Value::Bool(false));
+        if freed_idle {
+            let r2_runs = read.iter().any(|row| {
+                row["id"].as_u64() == Some(row2)
+                    && row["is_processing"] == Value::Bool(true)
+                    && row["prompt_tokens"].as_u64() == Some(n2)
+            });
+            assert!(r2_runs, "setup lost: R2 ended before R1 was cancelled: {read:?}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "/slots never showed R1's former row {} idle after the test cancelled R1: {}",
+            row1,
+            rig.boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // R3 is sent only once R1's TURN has ended in the router, not merely once its row idled: the
+    // core's history (`GET /metrics`, `requests`: one finished record per ended turn) then holds
+    // R1's record, so R1's sticky slot 0 is free and R3's router slot (the lowest free index) is 0
+    // while the engine's is 2. The record that opens the gate must be R1's, not R2's: the
+    // records carry only turn and replica ids, so a read taken AFTER the record is seen must still
+    // show R2 running (R2's engine row idles before its record exists); see the check below.
+    let metrics_wait = Instant::now();
+    loop {
+        let reply = exchange(rig.boot.port, &wire("GET", "/metrics", &[]), deadline);
+        let finished = serde_json::from_slice::<Value>(&reply.body)
+            .ok()
+            .and_then(|body| body["requests"].as_array().map(Vec::len))
+            .unwrap_or(0);
+        if finished >= 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "/metrics never listed R1's finished request after the test cancelled it: {}",
+            rig.boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Identity of the record: were it R2's (R2 ended first), R1 could still hold its router slot,
+    // R3 would take router slot 2 = the engine's, and the join and the fallback would agree. R2's
+    // row idles before its record exists, so R2 still running in a non-empty read taken now
+    // proves the record is R1's. An empty read is a failed exchange and is read again.
+    let after_gate = loop {
+        let read = slot_rows(&rig.boot, deadline);
+        if !read.is_empty() {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "/slots never answered after R1's record was seen: {}",
+            rig.boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let r2_alive = after_gate.iter().any(|row| {
+        row["id"].as_u64() == Some(row2)
+            && row["is_processing"] == Value::Bool(true)
+            && row["prompt_tokens"].as_u64() == Some(n2)
+    });
+    assert!(
+        r2_alive,
+        "setup lost: R2 ended before the /metrics record was seen, so the record may be R2's and R1 \
+         may still hold its router slot: {after_gate:?}"
+    );
+    eprintln!(
+        "owner-join gate: R1's finished record seen {:?} after the cancel, {:?} after its row idled",
+        cancelled.elapsed(),
+        metrics_wait.elapsed()
     );
     // R3 arrives into the freed engine: the engine gives it the empty slot, the router's start
-    // report gives it the lowest free index. The clock starts as the request goes out: the
-    // margin to the read that seats R3 is the setup's slack, and the stress runs print it.
+    // report gives it the lowest free index.
     let (tx3, rx3) = std::sync::mpsc::channel();
     let payload = serde_json::to_vec(&json!({"model": ALIAS, "prompt": p3})).expect("the body is JSON");
-    let sent = Instant::now();
     std::thread::spawn(move || {
         let reply = exchange(port, &wire("POST", "/v1/completions", &payload), deadline);
         let _ = tx3.send(reply.status);
@@ -1404,9 +1680,11 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
     // Review L2: ONE read never decides - a read whose engine-table read timed out (status.rs's
     // SLOTS_READ_WAIT) is placed by the no-owner branch - so the placement is believed only when
     // one read shows it whole: R3 running on the engine's slot, R2 still running on its own, R1's
-    // freed row idle. Review P: the read that seats R3 must still show R2 processing, or the
-    // setup is lost (R2 ended before R3 was seated) and the test says so at once.
+    // freed row idle. PRECONDITION B: the read that seats R3 must still show R2 processing, or
+    // the setup is lost (R2 ended before R3 was seated) and the test says so at once.
     let second;
+    let seated_at;
+    let seated_margin;
     loop {
         let read = slot_rows(&rig.boot, deadline);
         let seated = read.iter().any(|row| {
@@ -1426,6 +1704,8 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
                 .any(|row| row["id"].as_u64() == Some(slots[0]) && row["is_processing"] == Value::Bool(false));
             if freed_idle {
                 second = read;
+                seated_at = Instant::now();
+                seated_margin = cancelled.elapsed();
                 break;
             }
         }
@@ -1441,10 +1721,6 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    eprintln!(
-        "owner-join margin: R3 seated {:?} after it was sent, R2 still running",
-        sent.elapsed()
-    );
     let carrier = |n: u64| {
         second
             .iter()
@@ -1483,16 +1759,25 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
         json!(0),
         "R1's former row carries no turn: {freed:?}"
     );
-    // Every request answered: the two long replies ran out and the route answered each.
+    // R2 and R3 answered: their long replies ran out and the route answered each. R1's own
+    // answer is never read - it is cancelled. Margin (b): R2's end is its answer's arrival,
+    // measured after the assertions that need the seating read.
     assert_eq!(
         answered(&rx2, deadline, &rig.boot),
         200,
         "R2 answered 200 once its reply ran out"
     );
+    let r2_answered = Instant::now();
     assert_eq!(
         answered(&rx3, deadline, &rig.boot),
         200,
         "R3 answered 200 once its reply ran out"
+    );
+    eprintln!(
+        "owner-join margin R2/R3: R3 seated {:?} after R1 was cancelled; R2 answered {:?} after \
+         R3 was seated",
+        seated_margin,
+        r2_answered - seated_at
     );
     rig.ended();
 }
