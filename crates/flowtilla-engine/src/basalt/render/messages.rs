@@ -13,7 +13,9 @@ use crate::generate::{ChatMessage, ContentPart, Role, ToolCall};
 /// serve/frontend.py 687-712): `role`, `content` as text or parts, `tool_calls`
 /// on the turns that made calls (each checked as `_checked_tool_call` does,
 /// frontend.py 662-673) and `tool_call_id` on tool results - never `name`, which
-/// `openai_to_messages` does not copy (frontend.py 684-711). The
+/// `openai_to_messages` does not copy (frontend.py 684-711), and a non-empty
+/// `reasoning_content` on ANY role's turn (frontend.py 690-695) - `None` and `""`
+/// are the key absent, exactly as Python drops them. The
 /// tool-result runs are then put in the assistant's call order and every call id
 /// dropped, exactly as `_order_chat_tool_results` does before the template
 /// (serve/frontend.py 640-661), so the encoder never sees a call id.
@@ -135,6 +137,11 @@ fn message_json(m: &ChatMessage, join_text: bool) -> Result<Value, String> {
     }
     if let Some(id) = &m.tool_call_id {
         map.insert("tool_call_id".to_string(), json!(id));
+    }
+    if let Some(text) = &m.reasoning_content {
+        if !text.is_empty() {
+            map.insert("reasoning_content".to_string(), json!(text));
+        }
     }
     Ok(Value::Object(map))
 }

@@ -325,6 +325,9 @@ fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> R
             )
         }),
         raw: false,
+        // The Anthropic route never names preserve_reasoning (ReasoningSpec's
+        // own doc): None, the template's default.
+        preserve: None,
     }
 }
 
