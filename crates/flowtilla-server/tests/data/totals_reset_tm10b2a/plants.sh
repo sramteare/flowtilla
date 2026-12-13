@@ -360,7 +360,56 @@ plant_run p_no_forwarder_not_reported
 named_check p_no_forwarder_not_reported j_a_core_model_without_a_forwarder_is_reported_failed
 restore p_no_forwarder_not_reported "$LIVE"
 
+# --- TM10b-2a flake fix (lane A): the held-owner hook test, one plant per assertion ---
+
+# p_hook_blocks: every hook call sleeps 10 ms before its send -> the loop of 1,000
+# calls takes ~10 s, past the test's 5 s bound: the call-loop assertion ("took")
+# is the one that fails, not the order assertion.
+echo "== p_hook_blocks: the hook blocks on every call"
+cp "$LIVE" "$OUT/p_hook_blocks.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "        let message = Forward::Accounted {\n"
+plant = "        std::thread::sleep(Duration::from_millis(10));\n        let message = Forward::Accounted {\n"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_hook_blocks
+named_check p_hook_blocks l_a_held_owner_never_blocks_the_hook_and_nothing_is_dropped
+if grep -q "hook calls took" "$OUT/p_hook_blocks.log"; then
+    echo "  the call-loop assertion is the one that failed"
+else
+    echo "PLANT p_hook_blocks FAILED ON ANOTHER ASSERTION"
+    fail=1
+fi
+restore p_hook_blocks "$LIVE"
+
+# p_hook_drops: the hook drops every second call -> the owner receives 1, 3, 5, ...
+# and the order assertion ("one per call, in order") is the one that fails.
+echo "== p_hook_drops: the hook drops every second call"
+cp "$LIVE" "$OUT/p_hook_drops.orig"
+python3 - "$LIVE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "        let message = Forward::Accounted {\n"
+plant = "        if number % 2 == 0 {\n            return;\n        }\n        let message = Forward::Accounted {\n"
+assert text.count(anchor) == 1, "anchor not unique"
+open(path, "w").write(text.replace(anchor, plant))
+PY
+plant_run p_hook_drops
+named_check p_hook_drops l_a_held_owner_never_blocks_the_hook_and_nothing_is_dropped
+if grep -q "one per call, in order" "$OUT/p_hook_drops.log"; then
+    echo "  the order assertion is the one that failed"
+else
+    echo "PLANT p_hook_drops FAILED ON ANOTHER ASSERTION"
+    fail=1
+fi
+restore p_hook_drops "$LIVE"
+
 echo "== final md5s"
 md5sum "$LIVE" "$OUT/p_no_report.orig" "$OUT/p_ok_on_error.orig" "$SCHED" "$OUT/p_zero_first.orig"
-md5sum "$TOTALS" "$OUT/p_timer_from_expect_reset.orig" "$OUT/p_reset_give_up.orig" "$OUT/p_no_outer_cap.orig" "$OUT/p_epoch_unchecked.orig" "$OUT/p_owner_no_deadline.orig" "$OUT/p_take_always_true.orig" "$OUT/p_take_no_extend.orig" "$OUT/p_taken_twice_true.orig" "$OUT/p_take_false_not_reported.orig" "$OUT/p_dead_owner_answered_ok.orig" "$OUT/p_no_forwarder_not_reported.orig"
+md5sum "$TOTALS" "$OUT/p_timer_from_expect_reset.orig" "$OUT/p_reset_give_up.orig" "$OUT/p_no_outer_cap.orig" "$OUT/p_epoch_unchecked.orig" "$OUT/p_owner_no_deadline.orig" "$OUT/p_take_always_true.orig" "$OUT/p_take_no_extend.orig" "$OUT/p_taken_twice_true.orig" "$OUT/p_take_false_not_reported.orig" "$OUT/p_dead_owner_answered_ok.orig" "$OUT/p_no_forwarder_not_reported.orig" "$OUT/p_hook_blocks.orig" "$OUT/p_hook_drops.orig"
 exit "$fail"

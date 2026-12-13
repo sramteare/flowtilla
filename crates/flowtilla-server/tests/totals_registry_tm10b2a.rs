@@ -37,8 +37,13 @@ const READ_BOUND: Duration = Duration::from_secs(30);
 /// (`TOTALS_RESET_DEADLINE` + `RESET_BOUND` = 155 s, `live_input.rs` `outer_cap`), so the 503 arrives first.
 const UNANSWERED_BOUND: Duration = Duration::from_secs(170);
 
-/// The accounting calls of the never-blocks case.
-const MANY: u64 = 10_000;
+/// The accounting calls of the never-blocks case. Each one is a REAL owner save (a
+/// temp file and a rename on the blocking pool), so the count is the disk work the
+/// settle waits for: 1,000 keeps it far inside `READ_BOUND` even when the disk is
+/// shared with a full workspace run (10,000 timed out at load 25). The never-drops
+/// claim under backpressure is pinned separately, with the owner held, by
+/// `live_input::tests::l_a_held_owner_never_blocks_the_hook_and_nothing_is_dropped`.
+const MANY: u64 = 1_000;
 
 // ------------------------------------------------------------------------------------------------ goldens
 

@@ -1550,10 +1550,11 @@ mod tests {
     }
 
     /// A refused take is REPORTED to the router: the route's 503 went out at
-    /// the outer cap, the core's reset then starts (a reset queued in the core
-    /// behind another), the forwarder is refused by the keeper, never touches
-    /// the owner, and tells the core the reset failed - so the core does not
-    /// hold the model's numbering until its 120 s sweep.
+    /// the outer cap, the core's reset then starts (this test starts it on an
+    /// idle core, so nothing queues; the same refusal stands for a reset the
+    /// core queued behind another and starts late), the forwarder is refused by
+    /// the keeper, never touches the owner, and tells the core the reset failed
+    /// - so the core does not hold the model's numbering until its 120 s sweep.
     #[tokio::test(start_paused = true)]
     async fn h_a_refused_take_is_reported_to_the_router() {
         let (owner, mut ops) = fake_owner();
@@ -1612,5 +1613,46 @@ mod tests {
             panic!("the core takes the reset: {err}");
         }
         assert_reset_ended_count_kept(handle, model, 5, "a model with no forwarder").await;
+    }
+
+    /// The hook calls that pile up behind a held owner.
+    const HELD_CALLS: u64 = 1_000;
+
+    /// The hook never blocks and never drops a call, with the owner HELD.
+    ///
+    /// Python: adapted - Python accounts inline under `status_lock`
+    /// (`basalt @ 0db0a4faa serve/service.py` 2284-2309) and nothing there can
+    /// be dropped; the Rust hook is a send to the model's forwarder, whose
+    /// `account` awaits the owner. The fake owner's channel holds eight ops, so
+    /// with the owner reading nothing the forwarder stops after eight and every
+    /// further call can only queue on the hook's unbounded channel.
+    ///
+    /// The properties, each its own assertion: (1) the loop of `HELD_CALLS`
+    /// hook calls returns promptly - none waits for the owner - and (2) once the
+    /// owner reads again it receives EXACTLY one account per call, numbered
+    /// `1..=HELD_CALLS` in order, and nothing more.
+    #[tokio::test]
+    async fn l_a_held_owner_never_blocks_the_hook_and_nothing_is_dropped() {
+        let (owner, mut ops) = fake_owner();
+        let (registry, _held) = model_registry(owner, Some(PathBuf::from("totals.json")), false);
+        let started = Instant::now();
+        for number in 1..=HELD_CALLS {
+            AccountingHook::accounted(&registry, "m", number, None, &summary(640, Some(0), 320));
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "{HELD_CALLS} hook calls took {elapsed:?} with the owner held"
+        );
+        for expected in 1..=HELD_CALLS {
+            let TotalsOp::Account(number, _adds, reply) = next_op(&mut ops).await else {
+                panic!("the owner's next op is an account");
+            };
+            assert_eq!(number, expected, "the accounts reach the owner one per call, in order");
+            let _ = reply.send(());
+        }
+        // Everything was read; nothing further was queued.
+        tokio::task::yield_now().await;
+        assert!(ops.try_recv().is_err(), "no account beyond the {HELD_CALLS} calls");
     }
 }
