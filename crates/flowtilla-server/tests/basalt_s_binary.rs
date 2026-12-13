@@ -42,6 +42,8 @@
     clippy::unwrap_used
 )]
 
+#[path = "support/boot_port.rs"]
+mod boot_port;
 #[path = "support/proc_guard.rs"]
 mod proc_guard;
 
@@ -101,12 +103,6 @@ fn scratch(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("the scratch dir creates under logs/tmp");
     dir
-}
-
-/// A free loopback port, as `tool_gate.rs` 142-145 takes it.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free loopback port");
-    listener.local_addr().expect("the bound address").port()
 }
 
 /// The raw-byte tee of `crates/flowtilla-engine/tests/basalt_la4/tee_engine.py`, which records
@@ -194,34 +190,52 @@ impl Boot {
     /// script, with `XDG_CACHE_HOME` and `RUST_LOG` set and both streams redirected into files in
     /// the scratch dir.
     fn start(dir: &Path) -> Self {
+        Self::start_on(dir, boot_port::fresh_ports())
+    }
+
+    /// [`Boot::start`] over the candidate ports of `ports`: the port race of 2026-12-11 (the flake
+    /// this retry exists for) - a free port is taken by binding `127.0.0.1:0`, reading the port
+    /// and DROPPING the listener, and only then the child is spawned on it, so another test's
+    /// process can take the port in between and the binary refuses with
+    /// `port <N> is in use (--port <N>)`; [`boot_port::spawn_on_fresh_port`] retries a candidate
+    /// whose child exits saying its port is taken. `boot_port_race.rs` pins the helper itself.
+    fn start_on(dir: &Path, ports: impl Iterator<Item = u16>) -> Self {
         // Before the spawn: every process the server starts, and every orphan of one, stays in
         // this test's own tree for `Drop`'s `end_tree`.
         become_subreaper();
         let config = write_config(dir);
         let bin = engine_bin(dir);
-        let port = free_port();
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
         let out_log = dir.join("flowtilla.out.log");
         let err_log = dir.join("flowtilla.err.log");
-        let out = fs::File::create(&out_log).expect("the stdout log opens");
-        let err = fs::File::create(&err_log).expect("the stderr log opens");
-        let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
-            .arg("--config")
-            .arg(&config)
-            .arg("--engine-bin")
-            .arg(&bin)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .current_dir(dir)
-            .env("XDG_CACHE_HOME", &cache)
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::from(out))
-            .stderr(Stdio::from(err))
-            .spawn()
-            .expect("the flowtilla binary spawns");
+        let (child, port) = boot_port::spawn_on_fresh_port(
+            |port| {
+                let out = fs::File::create(&out_log).expect("the stdout log opens");
+                let err = fs::File::create(&err_log).expect("the stderr log opens");
+                let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
+                    .arg("--config")
+                    .arg(&config)
+                    .arg("--engine-bin")
+                    .arg(&bin)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(port.to_string())
+                    .current_dir(dir)
+                    .env("XDG_CACHE_HOME", &cache)
+                    .env("RUST_LOG", "info")
+                    .stdout(Stdio::from(out))
+                    .stderr(Stdio::from(err))
+                    .spawn()
+                    .expect("the flowtilla binary spawns");
+                boot_port::Spawned {
+                    child,
+                    err_log: err_log.clone(),
+                }
+            },
+            ports,
+        );
         Self {
             child,
             port,
@@ -926,4 +940,29 @@ fn slots_show_the_counts_but_no_cap_the_binary_never_wires() {
     };
     assert_eq!(status, 200, "the request answers 200 once the hold is released");
     rig.ended();
+}
+
+/// The port race of 2026-12-11 (lane B/C's `logs/failed/efstack-p0.log` line 384: this file's
+/// `slots_show_the_settled_cap_from_the_live_context` failed once with flowtilla exiting 2 and
+/// `port 32923 is in use (--port 32923)`): `Boot::start` takes a candidate by binding
+/// `127.0.0.1:0`, reading the port and DROPPING the listener, and only then spawns the binary on
+/// it, so another test's process can take the port in between. This test holds a `TcpListener` on
+/// a port for the whole test and hands [`Boot::start_on`] the taken port as its FIRST candidate,
+/// so the first attempt is refused (`port <taken> is in use`) and the helper must hand back the
+/// second candidate. `boot_port_race.rs` pins the helper itself
+/// (`the_taken_first_port_is_retried_and_the_child_serves_on_the_second` and friends).
+#[test]
+fn a_boot_whose_first_candidate_port_is_taken_retries_on_the_next() {
+    let taken_listener = TcpListener::bind("127.0.0.1:0").expect("a port to take");
+    let taken = taken_listener.local_addr().expect("the bound address").port();
+    let dir = scratch("port_retry");
+    let mut boot = Boot::start_on(&dir, std::iter::once(taken).chain(boot_port::fresh_ports()));
+    wait_health(&mut boot, BOOT_WAIT);
+    assert_ne!(
+        boot.port,
+        taken,
+        "the first candidate {taken} was held by this test's listener until the assert, so the \
+         boot must have retried on the next one: {}",
+        boot.tails()
+    );
 }
