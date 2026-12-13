@@ -133,6 +133,10 @@ SELF_TEST=0
 # --self-test-term-in-s9 (self-test only, for s10): run s9 alone and send the
 # script TERM right after its chmod 000, to prove the trap restores the mode.
 ST_TERM_IN_S9=0
+# --self-test-print-wait (self-test only, for s12): print VRAM_BACK_WAIT as the
+# script sets it at start-up and exit, to prove the caller's environment cannot
+# change how long the real run waits.
+ST_PRINT_WAIT=0
 # A self-test hook only (st_s4): never taken from the caller's environment.
 unset ST_CGROUP_PATH
 # A self-test hook only (st_s8): never taken from the caller's environment.
@@ -162,6 +166,10 @@ while (($# > 0)); do
       ;;
     --self-test-term-in-s9)
       ST_TERM_IN_S9=1
+      shift
+      ;;
+    --self-test-print-wait)
+      ST_PRINT_WAIT=1
       shift
       ;;
     -h | --help)
@@ -471,8 +479,11 @@ PY
 # How long vram_back waits for the driver to hand a card's memory back: the
 # run's scope empties when llama-server exits, and the driver frees its VRAM a
 # moment later (GPU row 26: 57361 MiB still used in the after-snapshot taken as
-# the scope emptied, the card free 16 s on). Overridable for the self-test.
-VRAM_BACK_WAIT=${VRAM_BACK_WAIT:-30}
+# the scope emptied, the card free 16 s on). Set unconditionally: the caller's
+# environment never changes it (a stray VRAM_BACK_WAIT=0 would bring row 26's
+# false FAIL back); the self-test (s11) overrides it by a prefix assignment on
+# its own call of vram_back_wait, never through the environment of a real run.
+VRAM_BACK_WAIT=30
 
 # vram_back_wait <before> <loaded> <after.raw> <after.rows> <cards>: re-read the
 # after snapshot until every raised card is back (vram_back) or VRAM_BACK_WAIT
@@ -954,7 +965,25 @@ SH
   return 0
 }
 
+# s12: the caller's environment cannot shorten the wait of the real run. A copy
+# of the script started with VRAM_BACK_WAIT=0 in its environment prints the wait
+# it set at start-up (--self-test-print-wait): the full bound, 30.
+st_s12() {
+  local got=""
+  got=$(VRAM_BACK_WAIT=0 bash "$0" --self-test --self-test-print-wait 2>>"$SINK") || true
+  if [[ $got == 30 ]]; then
+    st_ok "s12: a VRAM_BACK_WAIT=0 in the caller's environment still leaves the wait at the full 30 s"
+  else
+    st_bad "s12: the caller's VRAM_BACK_WAIT=0 changed the real run's wait (printed '$got', expected 30)"
+  fi
+  return 0
+}
+
 st_main() {
+  if ((ST_PRINT_WAIT == 1)); then
+    printf '%s\n' "$VRAM_BACK_WAIT"
+    return 0
+  fi
   if [[ -z $WORK ]]; then
     WORK="logs/tmp/self-test-$(date +%Y%m%d-%H%M%S)"
   fi
@@ -983,6 +1012,7 @@ st_main() {
   st_s9
   st_s10
   st_s11
+  st_s12
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
