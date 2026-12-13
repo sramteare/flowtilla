@@ -23,8 +23,8 @@ use std::sync::mpsc::Sender;
 use tokio::sync::watch;
 
 use crate::backend::{
-    Backend, EngineView, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow,
-    SlotTable, SpawnReport,
+    Backend, EngineView, Exit, Generation, Health, LaunchSpec, LiveFacts, Metrics, ParkCheck, ParkOutcome, Ready,
+    SlotRow, SlotTable, SpawnReport,
 };
 use crate::basalt::backend::session_task::SessionHandle;
 use crate::basalt::metrics_agg::{new_cell, Tm9Cell};
@@ -87,6 +87,21 @@ pub struct BasaltBackend {
     /// [`Backend::death_note`](crate::backend::Backend::death_note) reads it
     /// first (P629-630). A new start clears it (Python's P328).
     pub(super) silent: watch::Sender<Option<String>>,
+    /// The engine's live figures (ENGINE-FACTS P1): Python's
+    /// `ProcessEngine.max_context`, `known_ctx` and `batch`
+    /// (`LiveFacts`), published on a watch
+    /// [`Backend::live_facts`](crate::backend::Backend::live_facts) hands out.
+    /// Written at the claim (P351, `start`) and once at READY (P399, P436,
+    /// P447, `after_ready`).
+    ///
+    /// `new` seeds it with [`LiveFacts::default`], i.e. `(0, 0, 0)`, because
+    /// `BasaltBackend::new` is handed no argv (the launch argv arrives with each
+    /// [`LaunchSpec`]). Python seeds `max_context` from the `--max-context` flag
+    /// when the engine object is built (basalt @ 0db0a4faa serve/engine/process.py
+    /// P317), so golden G1 reads `(8192, 0, 0)` there: that figure now arrives
+    /// through [`Self::with_configured_context`], the builder the server calls with
+    /// the model's own words, and `new` keeps its constructor's contract.
+    pub(super) facts: watch::Sender<LiveFacts>,
     /// The highest generation [`Backend::exited`] already returned, 0 when
     /// none: a watcher armed before a restart waits for the NEW process.
     last_reported: AtomicU64,
@@ -137,6 +152,10 @@ impl BasaltBackend {
         let (video, keep_video) = watch::channel(None);
         let (session, keep_session) = watch::channel(None);
         let (silent, keep_silent) = watch::channel(None);
+        // The engine's live figures start at the default: P317's `--max-context`
+        // seed has no argv to read here, it arrives through
+        // [`BasaltBackend::with_configured_context`] (see [`BasaltBackend::facts`]).
+        let (facts, _) = watch::channel(LiveFacts::default());
         let (inbox, lines_tx) = lines::inbox_channel();
         (
             Self {
@@ -153,6 +172,7 @@ impl BasaltBackend {
                 video,
                 session,
                 silent,
+                facts,
                 last_reported: AtomicU64::new(0),
                 last_generation: AtomicU64::new(0),
                 lines_tx,
@@ -176,6 +196,20 @@ impl BasaltBackend {
     #[must_use]
     pub fn with_bounds(mut self, bounds: Bounds) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    /// A backend whose live facts already carry the context its engine is
+    /// launched with: `max_context` becomes `max_context`, while `known_ctx` and
+    /// `batch` stay 0 - nothing has run yet. Python reads the `--max-context`
+    /// word when it builds the engine object
+    /// (basalt @ 0db0a4faa serve/engine/process.py P317), so golden G1's lazy
+    /// engine with `--max-context 8192` reads `(8192, 0, 0)`; a start still
+    /// zeroes `max_context` at the claim (P351), so the seed lives only until
+    /// the first spawn.
+    #[must_use]
+    pub fn with_configured_context(self, max_context: u64) -> Self {
+        self.facts.send_modify(|facts| facts.max_context = max_context);
         self
     }
 
@@ -397,6 +431,17 @@ impl Backend for BasaltBackend {
     /// reports no KV share.
     fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
         std::future::ready(Ok(self.tm9.metrics_snapshot()))
+    }
+
+    /// The engine's live figures (ENGINE-FACTS P1): the watch
+    /// [`BasaltBackend::facts`] publishes on - Python's
+    /// `ProcessEngine.max_context` / `known_ctx` / `batch`, reset to 0 at the
+    /// claim (basalt @ 0db0a4faa serve/engine/process.py P351) and set from the
+    /// READY line and `INFO batch_slots` at the end of a successful start
+    /// (P399, P436, P447). Every call answers a NEW receiver of the SAME watch,
+    /// so the router may take it once, at booking, and keep reading it.
+    fn live_facts(&self) -> Option<watch::Receiver<LiveFacts>> {
+        Some(self.facts.subscribe())
     }
 
     /// The engine's static face: always unloadable (the ladder ends any process)

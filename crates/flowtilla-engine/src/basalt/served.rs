@@ -277,6 +277,12 @@ impl Backend for ServedBasalt {
         self.backend.engine_view()
     }
 
+    /// Delegates to [`BasaltBackend`]'s `live_facts` (ENGINE-FACTS H1), for the same
+    /// reason as `engine_info`: a default body here would hide the backend's watch.
+    fn live_facts(&self) -> Option<tokio::sync::watch::Receiver<crate::backend::LiveFacts>> {
+        self.backend.live_facts()
+    }
+
     /// Delegates to the backend's `tokenize` (the trait's `Unsupported` default today).
     fn tokenize(&self, text: &str) -> impl Future<Output = EngineResult<Vec<u32>>> + Send {
         self.backend.tokenize(text)
