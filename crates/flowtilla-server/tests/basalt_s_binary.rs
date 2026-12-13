@@ -1466,7 +1466,9 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
     // R3 is sent only once R1's TURN has ended in the router, not merely once its row idled: the
     // core's history (`GET /metrics`, `requests`: one finished record per ended turn) then holds
     // R1's record, so R1's sticky slot 0 is free and R3's router slot (the lowest free index) is 0
-    // while the engine's is 2. R1 is the only request that can have ended at this point.
+    // while the engine's is 2. The record that opens the gate must be R1's, not R2's: the
+    // records carry only turn and replica ids, so a read taken AFTER the record is seen must still
+    // show R2 running (R2's engine row idles before its record exists); see the check below.
     let metrics_wait = Instant::now();
     loop {
         let reply = exchange(rig.boot.port, &wire("GET", "/metrics", &[]), deadline);
@@ -1484,6 +1486,32 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    // Identity of the record: were it R2's (R2 ended first), R1 could still hold its router slot,
+    // R3 would take router slot 2 = the engine's, and the join and the fallback would agree. R2's
+    // row idles before its record exists, so R2 still running in a non-empty read taken now
+    // proves the record is R1's. An empty read is a failed exchange and is read again.
+    let after_gate = loop {
+        let read = slot_rows(&rig.boot, deadline);
+        if !read.is_empty() {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "/slots never answered after R1's record was seen: {}",
+            rig.boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let r2_alive = after_gate.iter().any(|row| {
+        row["id"].as_u64() == Some(row2)
+            && row["is_processing"] == Value::Bool(true)
+            && row["prompt_tokens"].as_u64() == Some(n2)
+    });
+    assert!(
+        r2_alive,
+        "setup lost: R2 ended before the /metrics record was seen, so the record may be R2's and R1 \
+         may still hold its router slot: {after_gate:?}"
+    );
     eprintln!(
         "owner-join gate: R1's finished record seen {:?} after the cancel, {:?} after its row idled",
         cancelled.elapsed(),
