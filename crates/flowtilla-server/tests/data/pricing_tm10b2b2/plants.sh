@@ -1,0 +1,186 @@
+#!/usr/bin/bash
+# TM10b-2b-2 B1 plants: mutate one gate at a time, prove the tests catch it,
+# restore, verify md5.
+#
+# Two files are planted, one gate each: the start-up gate of the gated pricing
+# handler in src/routes/pricing.rs (P1) and the two gates `post_gates` runs for
+# every control POST in src/routes/gates.rs (P2 the key, P3 the own-page check)
+# - the Python's `do_POST` order (`basalt @ 0db0a4faa serve/handler.py`
+# 618-628): the `starting_guard` first, then `_authorized`, then the
+# `OWN_PAGE_ROUTES` own-page check.
+#
+# Every plant runs the golden-replay test file `pricing_tm10b2b2.rs`: the
+# P1-*, P1B-* and G1-*-pricing cases over the real servers, the session's one
+# reset step, and the start-up gate's own test. P1 is judged by the start-up
+# gate's test - the goldens' servers are all up, so no golden case makes the
+# start-up gate fire, and dropping the gate turns the never-registered rig's
+# start-up 503 (with `Retry-After`) into the owner_gone 503. P2 turns
+# `G1-401-pricing` red (the keyed server answers the route instead of the 401)
+# and P3 turns `G1-403-pricing` red (a foreign origin controls the server).
+#
+# Plain cargo: this script names no runner, no guard and no memory cap - the
+# caller wraps the whole script in one. Scratch copies and the per-plant test
+# output live under target/plants/tm10b2b2b2/, this run's own folder inside the
+# build's own directory (every plant script keeps its own).
+#
+# Judging (integrator rule, 2026-12-11, judge() below): a build error, a run
+# with no tests, a nonzero exit with no named FAIL line, or an anchor that
+# matches nothing is a SCRIPT ERROR (exit 2), never a plant that bit. Tests are
+# selected by BINARY, never by test(): on this nextest test() matches only
+# function names and can select nothing.
+set -u
+cd "$(git rev-parse --show-toplevel)"
+PRICING=crates/flowtilla-server/src/routes/pricing.rs
+GATES=crates/flowtilla-server/src/routes/gates.rs
+OUT=target/plants/tm10b2b2b2
+SELECT=(-E 'binary(/pricing_tm10b2b2/)')
+# The one run of every plant: the golden replay and the start-up gate's test.
+RUN=(cargo nextest run --retries 0 -p flowtilla-server --test pricing_tm10b2b2)
+mkdir -p "$OUT"
+BASELINE_PRICING=$(md5sum "$PRICING" | sort)
+BASELINE_GATES=$(md5sum "$GATES" | sort)
+
+# Snapshots (integrator rule, 2026-12-11): this run copies the source it plants
+# FRESH from the working file and restores only from copies it made itself. A
+# snapshot left over from an earlier run is older than the working file -
+# restoring from it would silently revert newer edits - so the run refuses to
+# start on one; compare it with the source and delete it first.
+BK="$OUT/backup"
+for stale in "$OUT"/*.orig "$BK"; do
+    if [ -e "$stale" ]; then
+        echo "SCRIPT ERROR: stale snapshot $stale; compare it with the source and delete it"
+        exit 2
+    fi
+done
+mkdir -p "$BK"
+cp "$PRICING" "$BK/pricing.rs"
+cp "$GATES" "$BK/gates.rs"
+restore_all() {
+    cp "$BK/pricing.rs" "$PRICING"
+    cp "$BK/gates.rs" "$GATES"
+}
+trap 'restore_all; exit 130' INT
+trap 'restore_all; exit 143' TERM
+trap restore_all EXIT
+
+broken=0
+not_caught=0
+
+# The one judge (integrator rule, 2026-12-11). Sets CAUGHT=1 when a named
+# test failed, CAUGHT=0 when the run passed; SCRIPT ERROR exits 2.
+judge() { # $1 plant name, $2 log file, $3 cargo exit code
+    if grep -qE 'could not compile|^error\[E|^error: could not' "$2"; then
+        echo "SCRIPT ERROR: $1 did not compile"
+        restore_all
+        exit 2
+    fi
+    if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$2" || grep -q 'no tests to run' "$2"; then
+        echo "SCRIPT ERROR: $1 ran no tests"
+        restore_all
+        exit 2
+    fi
+    if [ "$3" -eq 0 ]; then
+        echo "$1 NOT CAUGHT"
+        not_caught=$((not_caught + 1))
+        CAUGHT=0
+        return
+    fi
+    if ! grep -qE '^[[:space:]]+FAIL \[' "$2"; then
+        echo "SCRIPT ERROR: $1 failed with no named test"
+        restore_all
+        exit 2
+    fi
+    echo "$1 caught by:"
+    grep -E '^[[:space:]]+FAIL \[' "$2" | sort -u
+    CAUGHT=1
+}
+
+plant() { # name file sed-expression
+    local name=$1 file=$2 expr=$3
+    local before after rc
+    before=$(md5sum "$file" | cut -d' ' -f1)
+    cp "$file" "$OUT/$name.orig"
+    sed -i "$expr" "$file"
+    if cmp -s "$file" "$OUT/$name.orig"; then
+        echo "SCRIPT ERROR: $name the anchor matched nothing - the sed changed nothing"
+        cp "$OUT/$name.orig" "$file"
+        restore_all
+        exit 2
+    fi
+    "${RUN[@]}" "${SELECT[@]}" > "$OUT/$name.txt" 2>&1
+    rc=$?
+    CAUGHT=1
+    judge "$name" "$OUT/$name.txt" "$rc"
+    cp "$OUT/$name.orig" "$file"
+    after=$(md5sum "$file" | cut -d' ' -f1)
+    if [ "$before" != "$after" ]; then
+        echo "$name: BROKEN md5 $before -> $after"
+        broken=$((broken + 1))
+    elif [ "$CAUGHT" -eq 1 ]; then
+        echo "$name: OK caught, md5 restored $after"
+    else
+        echo "$name: NOT CAUGHT, md5 restored $after"
+    fi
+}
+
+# Baseline (integrator rule): the un-planted tree must run the tests and be
+# green before any plant is judged.
+"${RUN[@]}" "${SELECT[@]}" > "$OUT/baseline.txt" 2>&1
+base_rc=$?
+if grep -qE 'could not compile|^error\[E|^error: could not' "$OUT/baseline.txt"; then
+    echo "SCRIPT ERROR: baseline did not compile"
+    exit 2
+fi
+if ! grep -qE 'Summary .* [1-9][0-9]*(/[0-9]+)? tests? run' "$OUT/baseline.txt" || grep -q 'no tests to run' "$OUT/baseline.txt"; then
+    echo "SCRIPT ERROR: baseline ran no tests"
+    exit 2
+fi
+if [ "$base_rc" -ne 0 ] || grep -qE '^[[:space:]]+FAIL \[' "$OUT/baseline.txt"; then
+    echo "SCRIPT ERROR: baseline is not green"
+    exit 2
+fi
+grep -E 'Summary' "$OUT/baseline.txt"
+echo "baseline: OK"
+
+# P1 the start-up gate is dropped from the gated pricing handler: the
+# never-registered rig's POST /api/pricing reaches the telemetry view, finds no
+# shown model and answers the owner_gone 503 where the start-up 503 (with
+# `Retry-After`, rule R5.1) is owed - the start-up gate's test goes red.
+plant P1-starting-gate-removed "$PRICING" \
+    '/^async fn pricing(/,/^}$/ { /^    if let Some(answer) = starting_gate(&routes\.shared) {$/,/^    }$/d }'
+
+# P2 the key gate is dropped from `post_gates`: on the keyed server of the
+# G1-401 goldens the route answers the whole reply where the Python's
+# `_authorized` (`serve/handler.py` 453-462 at 621-622) answers the 401 -
+# `G1-401-pricing` goes red.
+plant P2-key-gate-removed "$GATES" \
+    '/^pub(crate) fn post_gates/,/^}$/ { /^    if let Some(deny) = check_auth(shared, headers) {$/,/^    }$/d }'
+
+# P3 the own-page check is dropped from `post_gates`: a foreign origin controls
+# the server where the Python's `_own_page` (`serve/handler.py` 1016-1031, over
+# `OWN_PAGE_ROUTES` 71-86 at 627-628) answers the 403 - `G1-403-pricing` goes
+# red.
+plant P3-own-page-removed "$GATES" \
+    '/^pub(crate) fn post_gates/,/^}$/ { /^    if let Some(deny) = own_page(shared, what, headers) {$/,/^    }$/d }'
+
+if [ "$(md5sum "$PRICING" | sort)" = "$BASELINE_PRICING" ]; then
+    echo "restored: routes/pricing.rs matches its pre-plant md5"
+else
+    echo "RESTORE-FAILED: routes/pricing.rs differs from its pre-plant md5"
+    broken=$((broken + 1))
+fi
+if [ "$(md5sum "$GATES" | sort)" = "$BASELINE_GATES" ]; then
+    echo "restored: routes/gates.rs matches its pre-plant md5"
+else
+    echo "RESTORE-FAILED: routes/gates.rs differs from its pre-plant md5"
+    broken=$((broken + 1))
+fi
+echo "plants: not_caught=$not_caught md5-broken=$broken"
+if [ "$not_caught" -gt 0 ] || [ "$broken" -gt 0 ]; then
+    exit 1
+fi
+# Clean run: the snapshots of THIS run are no longer needed - delete them so
+# the next run starts fresh (a stale snapshot is a SCRIPT ERROR).
+trap - EXIT INT TERM
+rm -f "$OUT"/*.orig
+rm -rf "$BK"
