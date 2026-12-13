@@ -211,6 +211,18 @@ def openai_cases():
         ("effort_low", req(ONE_USER, reasoning_effort="low")),
         ("effort_high", req(ONE_USER, reasoning_effort="high")),
         ("effort_int", req(ONE_USER, reasoning_effort=7)),   # a number: Python's int, which Qwen4 refuses (qwen4.py 131-132)
+        # effort_kwargs (serve/frontend.py 115-127): `or` drops a number 0; key = str(value).strip().lower();
+        # a digit run 1..100 is an int (the dialect refuses it, qwen4.py 131-132); any other value not in EFFORT
+        # is effort_kwargs' own refusal with the value's repr
+        ("effort_zero_number", req(ONE_USER, reasoning_effort=0)),
+        ("effort_zero_string", req(ONE_USER, reasoning_effort="0")),
+        ("effort_101_number", req(ONE_USER, reasoning_effort=101)),
+        ("effort_101_string", req(ONE_USER, reasoning_effort="101")),
+        ("effort_100_number", req(ONE_USER, reasoning_effort=100)),
+        ("effort_padded_high", req(ONE_USER, reasoning_effort="  HIGH ")),
+        ("effort_padded_digits", req(ONE_USER, reasoning_effort=" 50 ")),
+        ("effort_leading_zeros", req(ONE_USER, reasoning_effort="007")),
+        ("effort_plus_sign", req(ONE_USER, reasoning_effort="+5")),
         ("max_tokens_64", req(ONE_USER, max_tokens=64)),
         ("stop_list", req(ONE_USER, stop=["END", "gamma"])),
         # a user turn of two text parts: the Qwen4 encoder renders each part as its own segment

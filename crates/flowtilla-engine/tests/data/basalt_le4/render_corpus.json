@@ -31865,6 +31865,262 @@
   },
   {
    "body": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
+   "clip": true,
+   "cuts": [
+    19,
+    51,
+    62,
+    79,
+    95,
+    106,
+    128
+   ],
+   "header_words": " plain=19:51,79:95 cut=19,51,62,79,95,106,128",
+   "ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    16,
+    10,
+    16,
+    30,
+    17955,
+    1132,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "max_new": 262136,
+   "name": "openai-effort_zero_number",
+   "nbytes": 135,
+   "plain": [
+    [
+     19,
+     51
+    ],
+    [
+     79,
+     95
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": "1+1? digits only",
+      "role": "user"
+     }
+    ],
+    "model": "basalt",
+    "reasoning_effort": 0
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": 0}",
+   "route": "openai",
+   "tail": "",
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
+   "thinking": true
+  },
+  {
+   "name": "openai-effort_zero_string",
+   "refused": "unknown reasoning effort '0': use none, low, medium, high or max",
+   "request": {
+    "messages": [
+     {
+      "content": "1+1? digits only",
+      "role": "user"
+     }
+    ],
+    "model": "basalt",
+    "reasoning_effort": "0"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": \"0\"}",
+   "route": "openai"
+  },
+  {
+   "name": "openai-effort_101_number",
+   "refused": "unknown reasoning effort 101: use none, low, medium, high or max",
+   "request": {
+    "messages": [
+     {
+      "content": "1+1? digits only",
+      "role": "user"
+     }
+    ],
+    "model": "basalt",
+    "reasoning_effort": 101
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": 101}",
+   "route": "openai"
+  },
+  {
+   "name": "openai-effort_101_string",
+   "refused": "unknown reasoning effort '101': use none, low, medium, high or max",
+   "request": {
+    "messages": [
+     {
+      "content": "1+1? digits only",
+      "role": "user"
+     }
+    ],
+    "model": "basalt",
+    "reasoning_effort": "101"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": \"101\"}",
+   "route": "openai"
+  },
+  {
+   "name": "openai-effort_100_number",
+   "refused": "unknown reasoning effort 100: use none, low, medium, high or max",
+   "request": {
+    "messages": [
+     {
+      "content": "1+1? digits only",
+      "role": "user"
+     }
+    ],
+    "model": "basalt",
+    "reasoning_effort": 100
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": 100}",
+   "route": "openai"
+  },
+  {
+   "body": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
+   "clip": true,
+   "cuts": [
+    19,
+    51,
+    62,
+    79,
+    95,
+    106,
+    128
+   ],
+   "header_words": " plain=19:51,79:95 cut=19,51,62,79,95,106,128",
+   "ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    16,
+    10,
+    16,
+    30,
+    17955,
+    1132,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "max_new": 262136,
+   "name": "openai-effort_padded_high",
+   "nbytes": 135,
+   "plain": [
+    [
+     19,
+     51
+    ],
+    [
+     79,
+     95
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": "1+1? digits only",
+      "role": "user"
+     }
+    ],
+    "model": "basalt",
+    "reasoning_effort": "  HIGH "
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": \"  HIGH \"}",
+   "route": "openai",
+   "tail": "",
+   "text": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
+   "thinking": true
+  },
+  {
+   "name": "openai-effort_padded_digits",
+   "refused": "unknown reasoning effort 50: use none, low, medium, high or max",
+   "request": {
+    "messages": [
+     {
+      "content": "1+1? digits only",
+      "role": "user"
+     }
+    ],
+    "model": "basalt",
+    "reasoning_effort": " 50 "
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": \" 50 \"}",
+   "route": "openai"
+  },
+  {
+   "name": "openai-effort_leading_zeros",
+   "refused": "unknown reasoning effort 7: use none, low, medium, high or max",
+   "request": {
+    "messages": [
+     {
+      "content": "1+1? digits only",
+      "role": "user"
+     }
+    ],
+    "model": "basalt",
+    "reasoning_effort": "007"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": \"007\"}",
+   "route": "openai"
+  },
+  {
+   "name": "openai-effort_plus_sign",
+   "refused": "unknown reasoning effort '+5': use none, low, medium, high or max",
+   "request": {
+    "messages": [
+     {
+      "content": "1+1? digits only",
+      "role": "user"
+     }
+    ],
+    "model": "basalt",
+    "reasoning_effort": "+5"
+   },
+   "request_wire": "{\"model\": \"basalt\", \"messages\": [{\"role\": \"user\", \"content\": \"1+1? digits only\"}], \"reasoning_effort\": \"+5\"}",
+   "route": "openai"
+  },
+  {
+   "body": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n1+1? digits only<|im_end|>\n<|im_start|>assistant\n<think>",
    "clip": false,
    "cuts": [
     19,

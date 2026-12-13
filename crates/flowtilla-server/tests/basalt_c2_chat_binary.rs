@@ -850,7 +850,7 @@ fn drive_route(route: &str, path: &str, scratch: &str, want: usize) -> Vec<Strin
 /// below pins that refusal.
 #[test]
 fn every_openai_corpus_case_reaches_the_engine_as_pythons_prompt() {
-    let failures = drive_route("openai", "/v1/chat/completions", "corpus_all_cases", 21);
+    let failures = drive_route("openai", "/v1/chat/completions", "corpus_all_cases", 23);
     assert!(
         failures.is_empty(),
         "every openai case reaches the engine as Python's PROMPT, but:\n{}",
@@ -1124,6 +1124,64 @@ fn an_int_reasoning_effort_is_refused_400_with_pythons_words() {
         commands(&bytes)
     );
     rig.ended();
+}
+
+/// The effort values Python's `effort_kwargs` refuses (serve/frontend.py 115-127), every one a **400**
+/// `invalid_request_error` whose `message` is the corpus's own `refused` text - the value's repr for
+/// a value outside the table (`"0"`, `101`, `"101"`, `"+5"`), the dialect's int words for a digit run
+/// of 1 to 100 after `strip()` (`" 50 "`, `"007"`, `100`) - with NO PROMPT and NO run line for the
+/// whole run: one binary, every case in file order. A number 0 and `"  HIGH "` are not refusals:
+/// (a)'s loop proves they render.
+#[test]
+fn every_refused_effort_value_is_a_400_with_pythons_words() {
+    const NAMES: [&str; 7] = [
+        "openai-effort_zero_string",
+        "openai-effort_101_number",
+        "openai-effort_101_string",
+        "openai-effort_100_number",
+        "openai-effort_padded_digits",
+        "openai-effort_leading_zeros",
+        "openai-effort_plus_sign",
+    ];
+    let mut rig = Rig::new("effort_refused_all", pack_a);
+    let mut failures = Vec::new();
+    for name in NAMES {
+        let case = refused_case("openai", name);
+        let refused = case
+            .get("refused")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{name}: the case carries its refused words"))
+            .to_string();
+        let reply = rig.chat(&case_wire(&case));
+        let body: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+        if reply.status != 400
+            || body["error"]["type"] != "invalid_request_error"
+            || body["error"]["message"] != refused
+        {
+            failures.push(format!(
+                "{name}: answered {} with {}, want 400 and {refused:?}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            ));
+        }
+    }
+    let bytes = recording_of(&rig);
+    assert!(
+        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
+        "no refused effort value reaches the engine as a PROMPT: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(
+        runs(&bytes).is_empty(),
+        "NO run line went to the engine: {:?}",
+        commands(&bytes)
+    );
+    rig.ended();
+    assert!(
+        failures.is_empty(),
+        "every refused effort value answers Python's 400:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// (F2)'s gate: a chat whose messages carry a `document` part stays unrendered
