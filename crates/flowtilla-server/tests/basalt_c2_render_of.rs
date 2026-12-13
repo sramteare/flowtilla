@@ -15,6 +15,7 @@
 //! S binary tests use (`tests/data/lc5b_tok`), loaded the way `qwen4_shape_model`
 //! loads it.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -61,11 +62,25 @@ fn kit_settings() -> KitSettings {
     }
 }
 
+/// The tokenizer sections keyed by file name, the shape `PackInfo.tokenizer`
+/// carries (`basalt_kit::qwen4_shape_model` takes `&BTreeMap<String, Vec<u8>>`).
+/// Built from the files of `tokenizer_dir()`.
+fn tokenizer_sections() -> BTreeMap<String, Vec<u8>> {
+    const SECTIONS: [&str; 4] = ["vocab.json", "merges.txt", "token_type.json", "tokenizer.json"];
+    let dir = tokenizer_dir();
+    let mut map = BTreeMap::new();
+    for name in SECTIONS {
+        let bytes = fs::read(dir.join(name)).expect("the tokenizer dir holds the section");
+        map.insert((*name).to_string(), bytes);
+    }
+    map
+}
+
 /// The kit's leaked tokenizer: `qwen4_shape_model` leaks the `Bpe` once by
 /// design, and `qwen4_render_of` takes the same `&'static Bpe` the binary's
 /// `basalt_backend` hands it.
 fn kit_tok() -> &'static Bpe {
-    qwen4_shape_model(&tokenizer_dir(), kit_settings())
+    qwen4_shape_model(&tokenizer_sections(), kit_settings())
         .expect("the tiny qwen4 pack builds a kit")
         .tok
 }

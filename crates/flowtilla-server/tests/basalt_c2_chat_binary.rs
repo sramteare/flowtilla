@@ -45,9 +45,9 @@
 //! signal only ever to this test's own process tree, and no HTTP client crate (`reqwest` is banned
 //! here): the requests are hand-written HTTP/1.1 on a `TcpStream`, as `tool_gate.rs` does. The
 //! engine is the conformance fake under the raw-byte tee (`--record`), at `--max-running 2` so it
-//! advertises `text_prompt=1` (`fake_batch.py:77-80`), over the tiny qwen4 tokenizer dir
-//! `tests/data/lc5b_tok` (`main.rs` 1048-1054 needs `--tokenizer DIR` on the engine's command
-//! line).
+//! advertises `text_prompt=1` (`fake_batch.py:77-80`). Each model's pack carries the tiny qwen4
+//! tokenizer files of `tests/data/lc5b_tok` as its `tokenizer/*` sections, because PK2 reads the
+//! tokenizer off the pack at boot (`main.rs` 1628-1655); `--tokenizer` is no longer used.
 
 #![allow(
     clippy::doc_markdown,
@@ -113,11 +113,34 @@ fn tee() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../flowtilla-engine/tests/basalt_la4/tee_engine.py")
 }
 
-/// The tiny qwen4 tokenizer dir the kit tests use (`crates/flowtilla-server/tests/data/lc5b_tok`):
-/// a Basalt model needs `--tokenizer DIR` on the command line of its engine
-/// (`crates/flowtilla-server/src/main.rs` 1048-1054).
+/// The tokenizer dir the pack's `tokenizer/*` sections carry: the tiny qwen4
+/// pack `tests/data/lc5b_tok/` (the pattern `lc5b_basalt_kit.rs` uses). PK2
+/// reads the tokenizer off the pack, so both packs carry these files as their
+/// `tokenizer/*` sections (`main.rs` 1628-1655: the pack opens at boot,
+/// `--tokenizer` is no longer read for a Basalt model).
 fn tokenizer() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok")
+}
+
+/// One tokenizer file of [`tokenizer`]'s dir as bytes: a pack's `tokenizer/*`
+/// section carries it. PK2's boot builds the kit from the pack's sections and
+/// refuses a pack missing one of the three `TOKENIZER_NEEDED` files with
+/// Python's `tokenizer missing` (`basalt @ 0db0a4faa, serve/server.py
+/// 419-434` `build_model`, the refusal at 427-431).
+fn read_tok(name: &str) -> Vec<u8> {
+    fs::read(tokenizer().join(name)).unwrap_or_else(|err| panic!("the tokenizer file {name} reads: {err}"))
+}
+
+/// The `tokenizer/tokenizer.json` section naming `pre`: [`tokenizer`]'s
+/// `tokenizer.json` read with its `pre` field set to `pre` - the pack's
+/// dialect's (`qwen4` for the Qwen4 pack, `qwen35` for the plain Qwen one).
+/// `tokenizer_of` reads `pre` off this section, defaulting a missing or
+/// non-string `pre` to `"qwen35"` (`basalt @ 0db0a4faa, serve/server.py 365`).
+fn tokenizer_json(pre: &str) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(&read_tok("tokenizer.json"))
+        .unwrap_or_else(|err| panic!("lc5b_tok's tokenizer.json parses: {err}"));
+    value["pre"] = json!(pre);
+    serde_json::to_vec(&value).unwrap_or_else(|err| panic!("the tokenizer.json section serializes: {err}"))
 }
 
 /// The meta section with the `gguf_kv` (the pack writer of `tests/basalt_c2_render_of.rs`, which
@@ -164,24 +187,55 @@ fn write_pack(path: &Path, secs: &[(&str, &[u8])]) {
 /// Pack A, the live MXFP8 shape: arch `qwen4exp`, `tokenizer.chat_protocol` `qwen4`, NO template
 /// section - the bundled template is not a Qwen4 one, so the pack decides exactly as if `template`
 /// were `None` and the protocol alone picks Qwen4 (`serve/server.py` 494-498): the binary attaches
-/// the chat render (`tests/basalt_c2_render_of.rs`'s test (b) shape).
+/// the chat render (`tests/basalt_c2_render_of.rs`'s test (b) shape). The pack carries the WHOLE
+/// tokenizer set (`tests/data/lc5b_tok`: vocab, merges, token_type, and the `tokenizer.json`
+/// naming `pre: qwen4`), because PK2's kit reads the tokenizer off the pack, not a `--tokenizer`
+/// dir.
 fn pack_a(dir: &Path) -> PathBuf {
     let path = dir.join("model.qwen4.basalt");
     let meta = meta_json(json!({
         "general.architecture": "qwen4exp",
         "tokenizer.chat_protocol": "qwen4",
     }));
-    write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
+    let vocab = read_tok("vocab.json");
+    let merges = read_tok("merges.txt");
+    let token_type = read_tok("token_type.json");
+    let tok_json = tokenizer_json("qwen4");
+    write_pack(
+        &path,
+        &[
+            ("meta", &meta),
+            ("tokenizer/vocab.json", &vocab),
+            ("tokenizer/merges.txt", &merges),
+            ("tokenizer/token_type.json", &token_type),
+            ("tokenizer/tokenizer.json", &tok_json),
+        ],
+    );
     path
 }
 
 /// Pack B, the plain Qwen shape: arch `qwen4exp`, no protocol, no template - the Qwen dialect
 /// (`tests/basalt_c2_render_of.rs`'s test (c) shape): no render, so its message lists stay
-/// refused.
+/// refused. The pack carries the WHOLE tokenizer set (`tests/data/lc5b_tok`, as pack A) with the
+/// `tokenizer.json` naming `pre: qwen35` - the plain Qwen pre (`tokenizer_of` would default a
+/// missing `tokenizer.json` to `qwen35` too; naming it keeps the copy explicit).
 fn pack_b(dir: &Path) -> PathBuf {
     let path = dir.join("model.qwen.basalt");
     let meta = meta_json(json!({ "general.architecture": "qwen4exp" }));
-    write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
+    let vocab = read_tok("vocab.json");
+    let merges = read_tok("merges.txt");
+    let token_type = read_tok("token_type.json");
+    let tok_json = tokenizer_json("qwen35");
+    write_pack(
+        &path,
+        &[
+            ("meta", &meta),
+            ("tokenizer/vocab.json", &vocab),
+            ("tokenizer/merges.txt", &merges),
+            ("tokenizer/token_type.json", &token_type),
+            ("tokenizer/tokenizer.json", &tok_json),
+        ],
+    );
     path
 }
 
@@ -211,14 +265,12 @@ fn engine_bin(dir: &Path) -> String {
 
 /// The v2 `--config` of one test: one Basalt model (an entry with no `"backend"` is Basalt), its
 /// model file the written PACK of the test, and `"ready"` the context - neither a server nor a
-/// model option, so it becomes the engine word `--ready`. The tokenizer is a SERVER option
-/// (`schema.rs` 84-148): a model entry that names one is refused, and the server's own words are
-/// merged into every model's (`cli.rs` `model_settings`), where the binary reads `--tokenizer` off
-/// them (`main.rs` 1048-1054).
+/// model option, so it becomes the engine word `--ready`. `--tokenizer` is gone: PK2 reads the
+/// tokenizer off the pack (`main.rs` 1650: it is no longer read for a Basalt model).
 fn write_config(dir: &Path, model: &Path) -> PathBuf {
     let config = json!({
         "version": 2,
-        "server": {"tokenizer": tokenizer().display().to_string()},
+        "server": {},
         "engine": {},
         "models": [{
             "model": model.display().to_string(),
@@ -251,8 +303,9 @@ struct Boot {
 
 impl Boot {
     /// Spawn the built `flowtilla` on a free loopback port over this test's config (its model file
-    /// the written pack at `model`) and engine script, with `XDG_CACHE_HOME` and `RUST_LOG` set and
-    /// both streams redirected into files in the scratch dir.
+    /// the written pack at `model`) and engine script, with `HOME` (the pack's cache dir lands
+    /// under it, never under the real `$HOME`), `XDG_CACHE_HOME` and `RUST_LOG` set and both
+    /// streams redirected into files in the scratch dir.
     fn start(dir: &Path, model: &Path) -> Self {
         Self::start_on(dir, model, boot_port::fresh_ports())
     }
@@ -271,6 +324,10 @@ impl Boot {
         let bin = engine_bin(dir);
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
+        // PK2 creates the pack's cache dir under `$HOME/.cache/basalt` and never removes it
+        // (`main.rs` 1635-1637), so HOME points at this test's scratch dir, never the real `$HOME`.
+        let home = dir.join("home");
+        fs::create_dir_all(&home).expect("the home dir creates");
         let out_log = dir.join("flowtilla.out.log");
         let err_log = dir.join("flowtilla.err.log");
         let (child, port) = boot_port::spawn_on_fresh_port(
@@ -287,6 +344,7 @@ impl Boot {
                     .arg("--port")
                     .arg(port.to_string())
                     .current_dir(dir)
+                    .env("HOME", &home)
                     .env("XDG_CACHE_HOME", &cache)
                     .env("RUST_LOG", "info")
                     .stdout(Stdio::from(out))

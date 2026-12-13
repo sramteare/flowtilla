@@ -12,19 +12,35 @@
 //! `serve/service.py 156-161`) and the settings copy (`serve/service.py
 //! 274-277`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flowtilla_engine::basalt::backend::session_task::SinkFacts;
 use flowtilla_engine::generate::{GenRequest, ReasoningSpec};
 use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
+use flowtilla_models::parse::OutputParser;
 use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
-use flowtilla_server::basalt_kit::{qwen4_shape_model, KitError, KitSettings};
+use flowtilla_server::basalt_kit::{qwen4_shape_model, qwen_shape_model, KitError, KitSettings};
 
 /// One of the tiny-pack dirs under `tests/data/`.
 fn dir(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
+}
+
+/// The dir's tokenizer files as the pack's `tokenizer/*` sections: name ->
+/// bytes, the absent ones skipped (the way `tokenizer_files` skips them,
+/// `basalt @ 0db0a4faa, serve/engine/modelfile.py 66-69`). PK2 builds the
+/// kits off this map, never off a dir.
+fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut map = BTreeMap::new();
+    for name in ["vocab.json", "merges.txt", "token_type.json", "tokenizer.json"] {
+        let path = dir.join(name);
+        if let Ok(bytes) = std::fs::read(&path) {
+            map.insert(name.to_string(), bytes);
+        }
+    }
+    map
 }
 
 /// Unit settings: a loop length and an answer room distinct from the defaults.
@@ -60,7 +76,7 @@ fn expected_marks() -> HashMap<u32, String> {
 /// service.
 #[test]
 fn the_kit_builds_with_the_qwen4_marks_and_stop_ids() {
-    let m = qwen4_shape_model(&dir("lc5b_tok"), settings()).expect("the tiny qwen4 pack builds a kit");
+    let m = qwen4_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the tiny qwen4 pack builds a kit");
     assert_eq!(m.tok.vocab_size(), 262, "the tiny vocabulary");
     assert_eq!(
         m.dialect.stop_ids, STOP_IDS,
@@ -87,7 +103,7 @@ fn the_kit_builds_with_the_qwen4_marks_and_stop_ids() {
 /// the tokenizer's call, not the kit's; more pres are coming).
 #[test]
 fn a_pre_the_tokenizer_refuses_is_unsupported_pre_naming_it() {
-    let err = qwen4_shape_model(&dir("lc5b_tok_pre_nope"), settings())
+    let err = qwen4_shape_model(&files(&dir("lc5b_tok_pre_nope")), settings())
         .err()
         .expect("a nope pack is refused");
     assert!(
@@ -107,14 +123,14 @@ fn a_pre_the_tokenizer_refuses_is_unsupported_pre_naming_it() {
 /// the file (`serve/server.py 352-365`).
 #[test]
 fn an_unwired_dialect_pre_and_a_missing_file_are_refused_by_name() {
-    let err = qwen4_shape_model(&dir("lc5b_tok_pre35"), settings())
+    let err = qwen4_shape_model(&files(&dir("lc5b_tok_pre35")), settings())
         .err()
         .expect("a qwen35 pack is refused");
     assert!(
         matches!(&err, KitError::NoDialect(pre) if pre.as_str() == "qwen35"),
         "the qwen35 pack is refused as NoDialect naming qwen35, not UnsupportedPre: {err:?}"
     );
-    let err = qwen4_shape_model(&dir("lc5b_tok_no_merges"), settings())
+    let err = qwen4_shape_model(&files(&dir("lc5b_tok_no_merges")), settings())
         .err()
         .expect("a pack without merges.txt is refused");
     assert!(
@@ -128,7 +144,7 @@ fn an_unwired_dialect_pre_and_a_missing_file_are_refused_by_name() {
 /// `serve/service.py 136-147`).
 #[test]
 fn a_tag_that_is_not_one_control_token_is_refused() {
-    let err = qwen4_shape_model(&dir("lc5b_tok_two_ids"), settings())
+    let err = qwen4_shape_model(&files(&dir("lc5b_tok_two_ids")), settings())
         .err()
         .expect("a tag that is not one control token is refused");
     assert!(err.to_string().contains("<think>"), "the message names the tag: {err}");
@@ -140,7 +156,7 @@ fn a_tag_that_is_not_one_control_token_is_refused() {
 /// the reasoning (`ReasoningSpec.thinking`, the sink's IR-6 switch).
 #[test]
 fn ir6_the_kit_sink_routes_thinking_by_the_request_switch() {
-    let kit = Arc::new(qwen4_shape_model(&dir("lc5b_tok"), settings()).expect("the kit builds"));
+    let kit = Arc::new(qwen4_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the kit builds"));
     let maker = shaper_sinks(Arc::clone(&kit));
     let facts = SinkFacts {
         max_context: 0,
@@ -207,12 +223,45 @@ fn a_zero_default_reasoning_budget_is_no_budget() {
         reasoning_budget_tokens: Some(0),
         ..settings()
     };
-    let m = qwen4_shape_model(&dir("lc5b_tok"), zero).expect("the kit builds");
+    let m = qwen4_shape_model(&files(&dir("lc5b_tok")), zero).expect("the kit builds");
     assert_eq!(m.reasoning_budget_tokens, None, "0 is none (service.py 274)");
     let real = KitSettings {
         reasoning_budget_tokens: Some(8),
         ..settings()
     };
-    let m = qwen4_shape_model(&dir("lc5b_tok"), real).expect("the kit builds");
+    let m = qwen4_shape_model(&files(&dir("lc5b_tok")), real).expect("the kit builds");
     assert_eq!(m.reasoning_budget_tokens, Some(8), "a real default is copied");
+}
+
+/// PK2: the plain Qwen kit (`qwen_shape_model`) over the same tiny pack -
+/// the dialect `dialect_for` picks for a Qwen pack: the `OutputParser` of
+/// `Qwen.parser` (`basalt @ 0db0a4faa, serve/models/qwen.py 27-28`), the
+/// `(IM_END, "<|endoftext|>")` stop texts encoded `parse_special=True`
+/// (`serve/models/qwen.py 12`, `serve/util/text.py 7`,
+/// `serve/service.py 156-161`), NO marks (the Qwen dialect sets no
+/// `marked_controls`; the base class's empty tuple,
+/// `serve/models/__init__.py 35`, makes `Service.marks` empty,
+/// `serve/service.py 136-147`), and the Qwen close texts
+/// (`DialectTexts::qwen`, `serve/models/qwen.py 13-14`). The pre check is
+/// the dialect's call now (`PK2`): a qwen4 `pre` builds here too.
+#[test]
+fn the_qwen_kit_carries_the_qwen_dialect_s_stop_texts_and_no_marks() {
+    let m = qwen_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the Qwen kit builds");
+    assert_eq!(
+        m.dialect.stop_ids, STOP_IDS,
+        "the Qwen stop ids, qwen.py 12 + service.py 156-161"
+    );
+    assert!(m.marks.is_empty(), "the Qwen dialect marks nothing (__init__.py 35)");
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> OutputParser = OutputParser::new;
+    assert!(
+        std::ptr::fn_addr_eq(m.parser, want),
+        "the parser is OutputParser::new (qwen.py 27-28)"
+    );
+    assert_eq!(
+        m.dialect.texts,
+        flowtilla_engine::shaping::DialectTexts::qwen(),
+        "the Qwen close texts (qwen.py 13-14)"
+    );
+    assert!(m.caps.soft_stops, "soft_stops on");
+    assert!(!m.caps.has_grammar, "has_grammar false");
 }
