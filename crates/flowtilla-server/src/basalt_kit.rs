@@ -20,6 +20,8 @@ use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
 use flowtilla_engine::basalt::render::{RenderModel, RenderTemplate};
 use flowtilla_engine::shaping::{AnswerRoom, DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::{Bpe, BpeError};
+use flowtilla_models::jinja::ChatTemplate;
+use flowtilla_models::literals::control_literals;
 use flowtilla_models::parse::{OutputParser, CALL_START};
 use flowtilla_models::qwen4_dialect::{effort_level, mark, EffortInput, Qwen4Parser};
 use flowtilla_models::qwen4_encoding::EncodeOptions;
@@ -365,6 +367,31 @@ fn qwen4_render_model(tok: &'static Bpe) -> RenderModel {
     }
 }
 
+/// The pack's dialect and template text (`basalt @ 0db0a4faa,
+/// serve/server.py` 494-496): the pack's `tokenizer/chat_template.jinja`
+/// section as UTF-8 when the pack has it - a read or UTF-8 failure refuses
+/// the whole answer - and `dialect_for(arch, template, chat_protocol)` over
+/// the pack's arch and chat protocol.
+///
+/// Only the header and the index are read at [`Pack::open`], the small `meta`
+/// section at [`pack_info`], and the template section when the pack has one -
+/// never the tensors.
+fn pack_dialect(pack: &Path) -> Option<(DialectKind, Option<String>)> {
+    let pack = Pack::open(pack).ok()?;
+    let info = pack_info(&pack, None).ok()?;
+    // The pack's template (`serve/server.py` 494-495): the
+    // `tokenizer/chat_template.jinja` section as UTF-8 when the pack has it;
+    // a read or UTF-8 failure refuses the whole answer.
+    let template = if pack.section("tokenizer/chat_template.jinja").is_some() {
+        Some(String::from_utf8(pack.read("tokenizer/chat_template.jinja").ok()?).ok()?)
+    } else {
+        None
+    };
+    // `serve/server.py` 496-497: the dialect per model from the pack.
+    let dialect = dialect_for(info.arch.as_deref(), template.as_deref(), info.chat_protocol.as_deref()).ok()?;
+    Some((dialect, template))
+}
+
 /// The chat render of a Qwen4 pack, `None` for anything else.
 ///
 /// Python picks the dialect per model from the pack (`basalt @ 0db0a4faa,
@@ -377,25 +404,11 @@ fn qwen4_render_model(tok: &'static Bpe) -> RenderModel {
 /// [`DialectKind::Qwen4`]: any other dialect (`Qwen`, a known-but-unported
 /// architecture, an unknown one) or a pack this cannot read gets no render, so
 /// its message lists stay refused until that dialect is ported.
-///
-/// Only the header and the index are read at [`Pack::open`], the small `meta`
-/// section at [`pack_info`], and the template section when the pack has one -
-/// never the tensors.
 #[must_use]
 pub fn qwen4_render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
-    let pack = Pack::open(pack).ok()?;
-    let info = pack_info(&pack, None).ok()?;
-    // The pack's template (`serve/server.py` 494-495): the
-    // `tokenizer/chat_template.jinja` section as UTF-8 when the pack has it;
-    // a read or UTF-8 failure refuses the whole render.
-    let template = if pack.section("tokenizer/chat_template.jinja").is_some() {
-        Some(String::from_utf8(pack.read("tokenizer/chat_template.jinja").ok()?).ok()?)
-    } else {
-        None
-    };
+    let (dialect, _template) = pack_dialect(pack)?;
     // `serve/server.py` 496-498: the dialect per model from the pack; only
     // Qwen4's answer gets a render here.
-    let dialect = dialect_for(info.arch.as_deref(), template.as_deref(), info.chat_protocol.as_deref()).ok()?;
     if dialect == DialectKind::Qwen4 {
         Some(qwen4_render_model(tok))
     } else {
@@ -464,4 +477,74 @@ pub fn qwen_shape_model(
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,
     })
+}
+
+/// The Qwen dialect's `effort_level` (`basalt @ 0db0a4faa,
+/// serve/models/__init__.py` 53-57, the base class Qwen does not override):
+/// the frontend's level as this model's template takes it, through
+/// `flowtilla_models::qwen_dialect::effort_level` of [`EffortInput::Str`]
+/// (the module path: the name `effort_level` here is Qwen4's); the `Err` is
+/// Python's `ValueError`, which a string level never raises.
+fn qwen_effort(level: &str) -> Result<String, String> {
+    flowtilla_models::qwen_dialect::effort_level(&EffortInput::Str(level.to_string()))
+}
+
+/// One Qwen-dialect model's chat render: the pack's own Jinja chat template
+/// and the Qwen dialect's values (`basalt @ 0db0a4faa, serve/models/qwen.py`
+/// 11-39, `serve/models/__init__.py` 24-38, `serve/service.py` 181) over the
+/// model's own leaked tokenizer. A template that does not compile gets no
+/// render: Python's `Qwen.template(source)` is `frontend.ChatTemplate(source)`
+/// (`serve/models/qwen.py`), and the compile happens the same way here
+/// ([`ChatTemplate::new`]).
+fn qwen_render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderModel> {
+    let template = ChatTemplate::new(template_source).ok()?;
+    // `serve/service.py` 181: `self._literals = dialect.literal_tags(
+    // control_literals(tok))`.
+    let controls = control_literals(tok);
+    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
+    Some(RenderModel {
+        // `Qwen.template(source) = frontend.ChatTemplate(source)`
+        // (`serve/models/qwen.py`): the pack's own Jinja template.
+        template: RenderTemplate::Jinja(template),
+        tok,
+        // `nothink_lead` "" (`serve/models/__init__.py` 26): the Qwen
+        // family's lead, which Qwen does not set.
+        no_think_lead: String::new(),
+        // `forced_opening` (`serve/models/qwen.py` 38-39).
+        forced_opening: flowtilla_models::qwen_dialect::forced_opening,
+        // `fit_max_tokens` false: Python's default; the config cannot set it
+        // yet.
+        fit_max_tokens: false,
+        // `effort_level` (the base class, `serve/models/__init__.py` 53-57).
+        effort_level: qwen_effort,
+        // `minimal_off` true: `minimal_effort = False`
+        // (`serve/models/__init__.py` 38), not overridden by Qwen.
+        minimal_off: true,
+        literal_tags: flowtilla_models::qwen_dialect::literal_tags(&refs),
+    })
+}
+
+/// The chat render of a pack by the pack's dialect, as Python picks it
+/// (`basalt @ 0db0a4faa, serve/server.py` 494-498): the template is the
+/// pack's `chat_template.jinja` when it has one, then
+/// `dialect_for(arch, template, chat_protocol)` answers. Qwen4 keeps the
+/// Qwen4 render ([`qwen4_render_of`]'s); the Qwen dialect gets
+/// [`qwen_render_model`] over the pack's own template; a template-less Qwen
+/// pack or any other answer gets no render, so its message lists stay
+/// refused.
+#[must_use]
+pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
+    let (dialect, template) = pack_dialect(pack)?;
+    match dialect {
+        DialectKind::Qwen4 => Some(qwen4_render_model(tok)),
+        DialectKind::Qwen => match template {
+            Some(template) => qwen_render_model(tok, &template),
+            // rust_differs: Python falls back to the bundled
+            // `serve/chat_template.jinja` for a pack without its own template
+            // (`serve/server.py` 496-497, basalt @ 0db0a4faa); this port has no
+            // copy of it, so such a pack's message lists stay refused until the
+            // plan row that vendors the template lands.
+            None => None,
+        },
+    }
 }
