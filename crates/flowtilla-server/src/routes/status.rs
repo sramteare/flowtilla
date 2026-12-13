@@ -53,7 +53,7 @@ pub(crate) async fn health(State(shared): State<Shared>, _req: Request) -> Respo
         return answer;
     }
     let alias = shown_alias(&shared);
-    let facts = shown_model(&shared).and_then(|model| (shared.cfg.engine_facts)(model));
+    let facts = shown_model(&shared).and_then(|model| shared.cfg.engine_facts.of_model(model));
     // The shown model's row of the core's books: the words `loaded` and
     // `loading` answer L567 and the load's percent L568. The read is bounded
     // by `control_wait` like every other router answer, and one that does not
@@ -189,7 +189,7 @@ pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Respon
             q(name),
             shared.cfg.created,
             q(value_of(name)),
-            (shared.cfg.engine_facts)(model).map_or(0, |facts| facts.n_ctx),
+            shared.cfg.engine_facts.of_model(model).map_or(0, |facts| facts.n_ctx),
         )
     };
     // A slot with no Service yet, as `Registry.placeholder`
@@ -336,10 +336,15 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
             .iter()
             .find(|(id, _)| *id == target.resident)
             .map_or_else(|| format!("model-{}", target.resident.0), |(_, name)| name.clone());
-        // Python: `total = max(1, engine.batch)` (`serve/service.py` 1080,
-        // 1086) - the row count a LOADED service answers whatever its engine
-        // says of its slots; 1 while the model has no engine facts.
-        let count = (shared.cfg.engine_facts)(target.resident).map_or(1, |facts| facts.batch.max(1)) as usize;
+        // Python: `total = int(getattr(self.engine, "batch", 0) or 0)` and
+        // `return {"total": max(1, total), ...}` (`basalt @ 0db0a4faa
+        // serve/service.py` 1080, 1086), and `slot_table` takes that `total` as
+        // its row count (1101): the rows are `max(1, batch)`, off this
+        // replica's LIVE engine facts. The read is ONE per replica, before the
+        // row loop, so the count and every row's `n_ctx` (1148, below) are the
+        // same engine's; 1 for a replica whose backend publishes no facts.
+        let facts = shared.cfg.engine_facts.live(target.replica);
+        let count = facts.map_or(1, |live| live.batch.max(1)) as usize;
         // R5.4 + TG1b-2: the replica's engine rows, read outside the core's
         // snapshot, with the live turns seated over them ([`placed_slots`]); a
         // replica with no engine at all stands out of the answer.
@@ -361,12 +366,12 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
             .filter(|(_, live)| live.as_ref().is_some_and(|live| !decoding(live)))
             .count();
         for (row, live) in slots {
-            // `serve/service.py` 1148: the row's `n_ctx` is the ENGINE's
-            // `max_context`, which the wired engine facts carry - the source
-            // `/props` and `/v1/models` already read (L23, L173). While LC5 has
-            // wired no facts the row falls back to the SLOT's own context: a
-            // known gap until the facts land, not Python's figure.
-            let n_ctx = (shared.cfg.engine_facts)(target.resident).map_or(u64::from(row.n_ctx), |facts| facts.n_ctx);
+            // `serve/service.py` 1148: EVERY row's `n_ctx` is the engine's
+            // `max_context` - the same live facts the row count read above
+            // (1080, 1086, 1101), which is 0 between a restart's spawn and its
+            // READY. Only a replica whose backend publishes no facts at all
+            // leaves its rows on the SLOT's own context.
+            let n_ctx = facts.map_or(u64::from(row.n_ctx), |live| live.max_context);
             // TG1b-2: `live` is the turn [`place_live`] seated on this row, if
             // any - a row carrying one answers the request's own figures
             // (`serve/service.py` 1158-1175): the state, the counts, the rate,
@@ -498,7 +503,7 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
         return json_response(StatusCode::OK, "{\"service\": \"basalt\"}");
     };
     let alias = alias_of(&shared, model);
-    let Some(facts) = (shared.cfg.engine_facts)(model) else {
+    let Some(facts) = shared.cfg.engine_facts.of_model(model) else {
         return json_response(
             StatusCode::OK,
             &format!("{{\"service\": \"basalt\", \"model\": {}}}", q(&alias)),
@@ -572,7 +577,7 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
         Ok(sleeping) => sleeping,
         Err(answer) => return answer,
     };
-    let Some(facts) = (shared.cfg.engine_facts)(name) else {
+    let Some(facts) = shared.cfg.engine_facts.of_model(name) else {
         return json_response(
             StatusCode::OK,
             &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}}}", q(&alias)),

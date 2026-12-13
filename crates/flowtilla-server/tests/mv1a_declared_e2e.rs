@@ -81,7 +81,7 @@ fn backend() -> Arc<FakeBackend> {
 
 /// The config's half of a model with image input on: the facts every model answers with.
 fn facts(vision: bool) -> EngineFacts {
-    Arc::new(move |_| {
+    EngineFacts::from_fn(move |_| {
         Some(Facts {
             vision,
             ..Facts::default()

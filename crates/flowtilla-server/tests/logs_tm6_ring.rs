@@ -10,6 +10,7 @@
 use flowtilla_server::telemetry::logs::{
     engine_line, server_level, strip_ansi, unstamp, LevelReader, LogRing, CAPACITY, CMD_CHANNEL_CAPACITY, MAX_LINE,
 };
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -563,6 +564,41 @@ async fn logs_tm6_the_stamp_rounding_matches_python_round() {
     }
 }
 
+/// Drop the entries of processes that are GONE, so the per-process fixture
+/// files do not pile up across runs (Integrator LOW #125, #128). An entry is
+/// dropped only when its name is exactly `<prefix><digits><suffix>`, the digits
+/// parse as a pid that is not this process's, and `/proc/<pid>` does not exist.
+/// A name that does not match exactly is never touched, and nothing is dropped
+/// when a run ENDS: a failed run's log stays on disk for diagnosis. A missing
+/// `parent` is fine, and so is every error - pruning is best-effort.
+fn prune_dead(parent: &Path, prefix: &str, suffix: &str) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let own = std::process::id();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(digits) = name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(suffix)) else {
+            continue;
+        };
+        let Ok(pid) = digits.parse::<u32>() else {
+            continue;
+        };
+        if pid == own || Path::new(&format!("/proc/{pid}")).exists() {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Integrator review L3: a 3000-line append lands in the ring WHOLE. One
 /// 1 MiB tail read carries ~30 KB = 3000 lines, but the command channel
 /// holds only [`CMD_CHANNEL_CAPACITY`] until the ring task drains it.
@@ -575,17 +611,50 @@ async fn logs_tm6_the_stamp_rounding_matches_python_round() {
 /// newest lines and the test sees it; a waiting one parks the tail's
 /// blocking thread mid-burst and then carries all 3000 (the ring itself
 /// keeps Python's deque semantics: its last [`CAPACITY`] lines, so the
-/// check is "3000 ENTERED", newest ones still present, channel drops 0).
+/// check is "3001 ENTERED" - the marker and all 3000 lines - newest ones
+/// still present, channel drops 0).
+///
+/// Two handshakes order the burst, replacing the fixed sleeps integrator
+/// review #122 flagged. First: the file is created EMPTY before the tail
+/// exists, and one poll by hand runs the tail's start probe (the
+/// synchronous statement before the future's first await, as
+/// `logs_tm6_tail_waits_for_a_missing_file` does), so the start position
+/// is taken on the empty file whatever the machine's speed. The `ready
+/// marker` line is appended, and the test waits until the gated channel
+/// shows it ([`LogRing::queued_commands`] >= 1, every 10 ms, at most 20
+/// s): the marker can only be echoed by a tail that took its position
+/// before the marker - hence before the burst. Second: after the 3000
+/// lines land, the test waits until the channel holds
+/// [`CMD_CHANNEL_CAPACITY`] commands - `add_blocking` has parked the
+/// tail's thread mid-burst and the gated task holds the channel full -
+/// and only then opens the gate, so everything queued, plus what the
+/// parked pass still holds, goes through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logs_tm6_a_3000_line_append_enters_the_ring_whole() {
     use std::fmt::Write as _;
+    use std::future::Future as _;
     use std::io::Write as _;
     use std::path::PathBuf;
     use std::time::Duration;
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     std::fs::create_dir_all(&dir).expect("the tmpdir exists");
-    let path = dir.join("logs_tm6_f1_big_append.log");
+    // Per-process fixture (bb165eb's idiom): the 12-copies concurrency
+    // proof runs this binary at once, and copies sharing one file would
+    // read each other's lines.
+    prune_dead(&dir, "logs_tm6_f1_big_append-", ".log");
+    let path = dir.join(format!("logs_tm6_f1_big_append-{}.log", std::process::id()));
     let _ = std::fs::remove_file(&path);
+    // The file starts EMPTY, before the tail exists: the start probe below
+    // takes its position on the empty file.
+    {
+        let empty = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .expect("the fixture creates the file empty");
+        drop(empty);
+    }
     let (ring, ring_task) = LogRing::new();
     // Gated ring task: nothing drains the command channel before the gate.
     let (gate, ungate) = tokio::sync::oneshot::channel::<()>();
@@ -593,14 +662,42 @@ async fn logs_tm6_a_3000_line_append_enters_the_ring_whole() {
         let _ = ungate.await;
         ring_task.run().await;
     });
-    let tail = tokio::spawn(flowtilla_server::telemetry::logs::tail_file(
+    let mut tail = Box::pin(flowtilla_server::telemetry::logs::tail_file(
         ring.clone(),
         path.clone(),
         "eng".to_string(),
         Duration::from_millis(10),
         None,
     ));
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    // Handshake 1, first half: one poll by hand runs the start probe while
+    // the file is still empty, so the position is taken whatever the
+    // machine's speed (the missing-file test's trick: the probe is the
+    // synchronous statement before the future's first await).
+    std::future::poll_fn(|cx| {
+        let _ = tail.as_mut().poll(cx);
+        std::task::Poll::Ready(())
+    })
+    .await;
+    let tail = tokio::spawn(tail);
+    // Handshake 1, second half: the marker is appended after the probe, so
+    // only a tail that took its position before the marker can echo it
+    // into the gated channel; waiting for the echo proves the tail
+    // preceded the burst.
+    let mut marker = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .expect("the fixture opens");
+    marker.write_all(b"ready marker\n").expect("the marker lands");
+    drop(marker);
+    let started = std::time::Instant::now();
+    while ring.queued_commands() < 1 && started.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        ring.queued_commands() >= 1,
+        "the tail never took its start position: the `ready marker` line did not reach the gated channel within 20 s"
+    );
     let mut blob = String::new();
     for i in 0..3000 {
         let _ = write!(blob, "appended line {i}");
@@ -613,23 +710,32 @@ async fn logs_tm6_a_3000_line_append_enters_the_ring_whole() {
         .expect("the fixture opens");
     file.write_all(blob.as_bytes()).expect("the append lands");
     drop(file);
-    // One read pass meets the full channel and blocks there (or, with the
-    // old dropping `add`, has already dropped what did not fit); then the
-    // gate opens and everything queued - plus what the blocked pass still
-    // holds - goes through.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Handshake 2: the burst (the marker plus 3000 lines) meets the full
+    // channel - `add_blocking` parks the tail's thread mid-burst with the
+    // rest, and the gated task holds the channel full - and only then does
+    // the gate open. (With the old dropping `add` the channel also fills -
+    // plant P26 - and whatever did not fit is dropped and counted.)
+    let started = std::time::Instant::now();
+    while ring.queued_commands() < CMD_CHANNEL_CAPACITY && started.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        ring.queued_commands(),
+        CMD_CHANNEL_CAPACITY,
+        "the burst never met the full command channel within 20 s"
+    );
     gate.send(()).expect("the ring task waits for the gate");
     let started = std::time::Instant::now();
     let mut last = 0;
-    while last < 3000 && started.elapsed() < Duration::from_secs(20) {
+    while last < 3001 && started.elapsed() < Duration::from_secs(20) {
         last = ring.since(0, 1).await.1;
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(last, 3000, "all 3000 lines entered the ring");
+    assert_eq!(last, 3001, "the marker and all 3000 lines entered the ring");
     assert_eq!(ring.dropped(), 0, "the channel lost nothing");
     let (lines, _) = ring.since(0, CAPACITY).await;
     assert_eq!(lines.len(), CAPACITY, "the ring kept Python's last-CAPACITY");
-    assert_eq!(lines[0].id, 1001, "the oldest survivors");
+    assert_eq!(lines[0].id, 1002, "the oldest survivors");
     assert_eq!(lines[lines.len() - 1].msg, "appended line 2999", "the newest line");
     tail.abort();
 }

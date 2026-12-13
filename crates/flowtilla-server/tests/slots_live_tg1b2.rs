@@ -25,14 +25,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use flowtilla_engine::backend::{Generation as EngineGeneration, LaunchSpec, SlotLive, SlotRow, SpawnReport, Spawned};
+use flowtilla_engine::backend::{
+    Generation as EngineGeneration, LaunchSpec, LiveFacts, SlotLive, SlotRow, SpawnReport, Spawned,
+};
 use flowtilla_engine::fake::{FakeBackend, FakeSlots};
 use flowtilla_engine::fake_api::Gate;
 use flowtilla_hw::hardware::{CardReading, Snapshot};
 use flowtilla_router::api::{
-    Config, Hooks, ModelId, ReplicaBackend, Reply, RequestSummary, RouterHandle, Setup, Views,
+    Config, Hooks, ModelId, ReplicaBackend, ReplicaId, Reply, RequestSummary, RouterHandle, Setup, Views,
 };
-use flowtilla_server::facts::Facts;
+use flowtilla_server::facts::{EngineFacts, Facts};
 use flowtilla_server::routes::{app, ServerConfig};
 use flowtilla_server::testing::TestServer;
 use serde_json::{json, Value};
@@ -98,14 +100,23 @@ async fn held_server_with_ctx(
             .reply(reply)
             .build(),
     );
+    // `TestServer::start_with` books the first model's replica as `ReplicaId(1)`
+    // (`Setup::resident` takes the next id and `IdSource` hands out 1 first), and
+    // `/slots` reads a replica's LIVE facts by that id (ENGINE-FACTS P2b).
+    let (_live_tx, live_rx) = tokio::sync::watch::channel(LiveFacts {
+        max_context: n_ctx,
+        known_ctx: n_ctx,
+        batch: count,
+    });
     let server = match TestServer::start_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.engine_facts = Arc::new(move |_| {
+        cfg.engine_facts = EngineFacts::from_fn(move |_| {
             Some(Facts {
                 batch: count,
                 n_ctx,
                 ..Facts::default()
             })
-        });
+        })
+        .with_live(BTreeMap::from([(ReplicaId(1), live_rx)]));
         cfg.queue_beat = beat;
     })
     .await
@@ -447,14 +458,22 @@ async fn owner_rig(
         Ok(_) => {}
         Err(err) => panic!("the engine stands up: {err}"),
     }
+    // The rig's replica publishes the batch the static facts already carry:
+    // `/slots` takes its row count off the replica's LIVE facts
+    // (ENGINE-FACTS P2b), and the rig's table is exactly two rows.
+    let (_live_tx, live_rx) = tokio::sync::watch::channel(LiveFacts {
+        batch: 2,
+        ..LiveFacts::default()
+    });
     let cfg = ServerConfig {
         models: vec![(model, "A".to_string())],
-        engine_facts: Arc::new(|_| {
+        engine_facts: EngineFacts::from_fn(|_| {
             Some(Facts {
                 batch: 2,
                 ..Facts::default()
             })
-        }),
+        })
+        .with_live(BTreeMap::from([(replica, live_rx)])),
         control_wait: Duration::from_secs(5),
         ..ServerConfig::default()
     };

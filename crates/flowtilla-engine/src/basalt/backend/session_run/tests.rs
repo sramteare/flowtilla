@@ -54,6 +54,7 @@ fn task_of_gen(tm9: &Tm9Cell, generation: u64, slots: u32) -> Task {
         figures: conv::new_cell(),
         tm9: tm9.clone(),
         suspend: watch::channel(SuspendState::Awake).1,
+        render: None,
     };
     let ready = Ready {
         slots,

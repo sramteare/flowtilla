@@ -1750,3 +1750,57 @@ why = "the registration pass slot entries from the config"
 glob = "tools/registry_pass_fixtures.py"
 owner = "TM10"
 why = "golden generator over Python's start-up registry"
+
+# 2026-12-12: SCRATCH-PRUNE (lane F)
+[[own]]
+glob = "crates/flowtilla-server/tests/data/scratch_prune/**"
+owner = "TM10"
+why = "the on-disk scratch-prune property and its plants (dead pids pruned, live and non-matching kept)"
+# 2026-12-12: Basalt chat C1a + C2 (lane D): the engine-side chat render, wired for Qwen4 packs
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_c1a_render_text.rs"
+owner = "LE4"
+why = "C1a: rendered chat reaches the engine as Python's PROMPT"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/rendered_ids.rs"
+owner = "LE4"
+why = "C1a r3b: the rendered prompt's ids for the continuation"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/reply_golden.json"
+owner = "LE4"
+why = "C1a r3b: Python's PromptText.ids() reply golden"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/reply_golden.rs"
+owner = "LE4"
+why = "C1a r3b: the reply golden's loader"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/basalt_c2_chat_binary.rs"
+owner = "LE4"
+why = "C2: chat through the real binary against Python's PROMPT"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/basalt_c2_render_of.rs"
+owner = "LE4"
+why = "C2: the render only for a Qwen4 pack"
+
+[[own]]
+glob = "tools/c1a_reply_fixtures.py"
+owner = "LE4"
+why = "C1a r3b: reply golden generator over Python's PromptText"
+
+# 2026-12-12: ENGINE-FACTS P1 (lane B/C)
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_engine_facts_p1.rs"
+owner = "TG1"
+why = "ENGINE-FACTS P1: the Basalt backend publishes its live engine facts"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/engine_facts_p1/**"
+owner = "TG1"
+why = "ENGINE-FACTS P1: the stub engine script for the live-facts tests"
