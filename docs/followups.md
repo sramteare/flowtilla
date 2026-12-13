@@ -490,3 +490,12 @@ Test dependencies
 - Flake candidate basalt_la4_silent::the_fatal_line_is_the_death_note (2026-12-11, load 31): fatal_after_ready.sh prints READY and the fatal ERR at once; the backend ends the engine on the ERR, and when that lands before the test helper's spawn_session_with, the attach is refused ("the task attaches to the running process"). Test-only fix: print the ERR after the first stdin line, or skip the attach in that test. Not the fork-window race.
 - Flake candidate basalt_la4_quit::a_quit_past_its_rung_reaches_the_term_rung (2026-12-11, load 45): the 12 s ladder timing under load; passes alone.
 - ds-la4-fa2b LOW: gen.py takes the before-READY snapshot once the stub's pid file exists, which can precede `ProcessEngine` setting `self.proc` (process.py 356-357); a regeneration on a loaded host could record `proc_set: false`. Poll until `engine.proc` is set instead (`--check` would catch the drift; the committed golden is right).
+
+## PK2 (lane A, LOW)
+
+- `basalt_kit::qwen4_shape_model` refuses any tokenizer `pre` other than `qwen4`; Python picks the Qwen4 dialect by protocol or template (basalt @ 0db0a4faa, serve/server.py 495-498), so a qwen4-protocol pack with another `pre` boots in Python and is refused here.
+- A pack whose `chat_template.jinja` is not UTF-8 boots as Qwen here (the bytes become `None`); Python's `.decode("utf-8")` raises and refuses that model.
+- `tests/pk2_pack_boot/support.rs` `Boot`: the doc promises a guard that ends the child if the test ends first, but `Boot` has no `Drop` (every test calls `wait` straight after `start` today).
+- Effort hook: the LE4d render path arrived with the phase1 merge - `basalt_backend` builds the `RenderModel` through `basalt_kit::qwen4_render_of` and attaches it with `ServedBasalt::with_render`, and the Qwen4 effort level rides on it (`basalt_kit::qwen4_effort` in the render model).
+- `tests/pk2_pack_boot.rs` live-folder test: it checks the refusal line contains `model lf`; matching `for model lf:` would be stricter.
+- main.rs: the boot `tracing::error!` wraps the row failure, so the line reads "the eager start-up load failed (the eager start-up load failed for model lf: ...)".

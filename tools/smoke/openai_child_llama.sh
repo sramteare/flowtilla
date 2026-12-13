@@ -19,7 +19,8 @@
 #   vram_card  no card other than the `--gpu` one rose by more than 1024 MiB on
 #              the load: the engine sits on the reserved card alone.
 #   vram_back  after the unload every one of those cards is back within
-#              512 MiB of its reading before the start.
+#              512 MiB of its reading before the start, read again once a
+#              second for up to VRAM_BACK_WAIT (30 s) while the driver frees it.
 #   stop       SIGTERM ends flowtilla with code 0 within 30 s and takes the
 #              llama-server child with it: the run's scope reads empty.
 # Before them the three preflight steps of their own: `prereq` (the tools and
@@ -132,6 +133,10 @@ SELF_TEST=0
 # --self-test-term-in-s9 (self-test only, for s10): run s9 alone and send the
 # script TERM right after its chmod 000, to prove the trap restores the mode.
 ST_TERM_IN_S9=0
+# --self-test-print-wait (self-test only, for s12): print VRAM_BACK_WAIT as the
+# script sets it at start-up and exit, to prove the caller's environment cannot
+# change how long the real run waits.
+ST_PRINT_WAIT=0
 # A self-test hook only (st_s4): never taken from the caller's environment.
 unset ST_CGROUP_PATH
 # A self-test hook only (st_s8): never taken from the caller's environment.
@@ -161,6 +166,10 @@ while (($# > 0)); do
       ;;
     --self-test-term-in-s9)
       ST_TERM_IN_S9=1
+      shift
+      ;;
+    --self-test-print-wait)
+      ST_PRINT_WAIT=1
       shift
       ;;
     -h | --help)
@@ -425,6 +434,74 @@ tokens = [line for line in frames
           if line != "data: [DONE]" and content_of(line)]
 raise SystemExit(0 if tokens and frames[-1:] == ["data: [DONE]"] else 1)
 PY
+}
+
+# Used MiB per card, one `<index> <mib>` line per card nvidia-smi lists -
+# whatever cards this host has. The raw csv stays beside the rows for the eye.
+vram_snapshot() {
+  local raw=$1 rows=$2
+  nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits \
+    >"$raw" 2>>"$SINK" || return 1
+  tr ',' ' ' <"$raw" | tr -s ' ' >"$rows" 2>>"$SINK" || return 1
+}
+
+# Every raised card back within 512 MiB of its before reading. The FAIL reason
+# names each card with its three readings.
+vram_back() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+
+
+def read(path):
+    used = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 2:
+                used[fields[0]] = int(float(fields[1]))
+    return used
+
+
+before, loaded, after = read(sys.argv[1]), read(sys.argv[2]), read(sys.argv[3])
+cards = [c for c in sys.argv[4].split(",") if c]
+bad = [c for c in cards
+       if c not in after or abs(after[c] - before[c]) > 512]
+if bad:
+    print("; ".join("card %s before %d, loaded %s, after %s MiB (not within 512 MiB of before)"
+                    % (c, before[c], loaded.get(c, "gone"), after.get(c, "gone"))
+                    for c in bad))
+    raise SystemExit(1)
+print("cards " + ",".join(cards) + " back: " +
+      "; ".join("card %s %d -> %s MiB" % (c, before[c], after[c]) for c in cards))
+PY
+}
+
+# How long vram_back waits for the driver to hand a card's memory back: the
+# run's scope empties when llama-server exits, and the driver frees its VRAM a
+# moment later (GPU row 26: 57361 MiB still used in the after-snapshot taken as
+# the scope emptied, the card free 16 s on). Set unconditionally: the caller's
+# environment never changes it (a stray VRAM_BACK_WAIT=0 would bring row 26's
+# false FAIL back); the self-test (s11) overrides it by a prefix assignment on
+# its own call of vram_back_wait, never through the environment of a real run.
+VRAM_BACK_WAIT=30
+
+# vram_back_wait <before> <loaded> <after.raw> <after.rows> <cards>: re-read the
+# after snapshot until every raised card is back (vram_back) or VRAM_BACK_WAIT
+# seconds pass, one reading a second. Prints vram_back's line of the last
+# reading; fails only at the deadline.
+vram_back_wait() {
+  local before=$1 loaded=$2 raw=$3 after=$4 cards=$5 deadline=$((SECONDS + VRAM_BACK_WAIT)) back=""
+  while :; do
+    if vram_snapshot "$raw" "$after" && back=$(vram_back "$before" "$loaded" "$after" "$cards"); then
+      printf '%s\n' "$back"
+      return 0
+    fi
+    if ((SECONDS >= deadline)); then
+      printf '%s\n' "${back:-nvidia-smi did not answer}"
+      return 1
+    fi
+    sleep 1
+  done
 }
 
 # --------------------------------------------------------------------------------
@@ -853,7 +930,60 @@ st_cleanup() {
   ST_SCOPES=()
 }
 
+# s11: vram_back waits for the driver. A fake nvidia-smi reports the load for
+# its first two readings and the card back from the third: vram_back_wait
+# passes. One that never reports the card back fails at the VRAM_BACK_WAIT
+# deadline, naming the card with its readings.
+st_s11() {
+  local bin="$WORK/s11-bin" count="$WORK/s11-count" reason=""
+  mkdir -p "$bin"
+  printf '1 4276\n' >"$WORK/s11-before.rows"
+  printf '1 57233\n' >"$WORK/s11-loaded.rows"
+  cat >"$bin/nvidia-smi" <<'SH'
+#!/bin/bash
+n=$(cat "$ST_S11_COUNT" 2>/dev/null || printf '0')
+printf '%s\n' "$((n + 1))" >"$ST_S11_COUNT"
+if ((n < ST_S11_SLOW)); then printf '1, 57361\n'; else printf '1, 4300\n'; fi
+SH
+  chmod +x "$bin/nvidia-smi"
+  rm -f "$count"
+  if reason=$(PATH="$bin:$PATH" ST_S11_COUNT="$count" ST_S11_SLOW=2 VRAM_BACK_WAIT=10 \
+    vram_back_wait "$WORK/s11-before.rows" "$WORK/s11-loaded.rows" "$WORK/s11-after.raw" "$WORK/s11-after.rows" 1 2>>"$SINK"); then
+    st_ok "s11: a card the driver frees after two readings is back within the wait ($reason)"
+  else
+    st_bad "s11: vram_back_wait failed although the card came back on the third reading: $reason"
+  fi
+  rm -f "$count"
+  if reason=$(PATH="$bin:$PATH" ST_S11_COUNT="$count" ST_S11_SLOW=1000 VRAM_BACK_WAIT=2 \
+    vram_back_wait "$WORK/s11-before.rows" "$WORK/s11-loaded.rows" "$WORK/s11-after.raw" "$WORK/s11-after.rows" 1 2>>"$SINK"); then
+    st_bad "s11: vram_back_wait passed for a card that never came back: $reason"
+  elif [[ $reason == *"card 1 before 4276"* ]]; then
+    st_ok "s11: a card that never comes back fails at the deadline, named: $reason"
+  else
+    st_bad "s11: the deadline failure does not name card 1: $reason"
+  fi
+  return 0
+}
+
+# s12: the caller's environment cannot shorten the wait of the real run. A copy
+# of the script started with VRAM_BACK_WAIT=0 in its environment prints the wait
+# it set at start-up (--self-test-print-wait): the full bound, 30.
+st_s12() {
+  local got=""
+  got=$(VRAM_BACK_WAIT=0 bash "$0" --self-test --self-test-print-wait 2>>"$SINK") || true
+  if [[ $got == 30 ]]; then
+    st_ok "s12: a VRAM_BACK_WAIT=0 in the caller's environment still leaves the wait at the full 30 s"
+  else
+    st_bad "s12: the caller's VRAM_BACK_WAIT=0 changed the real run's wait (printed '$got', expected 30)"
+  fi
+  return 0
+}
+
 st_main() {
+  if ((ST_PRINT_WAIT == 1)); then
+    printf '%s\n' "$VRAM_BACK_WAIT"
+    return 0
+  fi
   if [[ -z $WORK ]]; then
     WORK="logs/tmp/self-test-$(date +%Y%m%d-%H%M%S)"
   fi
@@ -881,6 +1011,8 @@ st_main() {
   st_s8
   st_s9
   st_s10
+  st_s11
+  st_s12
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
@@ -1119,7 +1251,11 @@ config = {
         "name": "llama",
         "argv": [os.environ["LLAMA_BIN"], "--model", "{model_path}",
                  "--port", "{port}", "--host", "127.0.0.1",
-                 "--alias", "{alias}", "-ngl", "999"],
+                 "--alias", "{alias}", "-ngl", "999",
+                 # No thinking: the chat and stream steps read the answer's
+                 # content within 16 / 64 tokens, which a thinking model would
+                 # spend on reasoning_content (llama.cpp: 0 = immediate end).
+                 "--reasoning-budget", "0"],
         "env": [["CUDA_DEVICE_ORDER", "PCI_BUS_ID"],
                 ["CUDA_VISIBLE_DEVICES", "{cards}"]],
         "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
@@ -1207,15 +1343,6 @@ log_tail() {
   tail -c 400 "$WORK/flowtilla.log" 2>>"$SINK" | tr '\n' '|'
 }
 
-# Used MiB per card, one `<index> <mib>` line per card nvidia-smi lists -
-# whatever cards this host has. The raw csv stays beside the rows for the eye.
-vram_snapshot() {
-  local raw=$1 rows=$2
-  nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits \
-    >"$raw" 2>>"$SINK" || return 1
-  tr ',' ' ' <"$raw" | tr -s ' ' >"$rows" 2>>"$SINK" || return 1
-}
-
 # The cards whose used memory rose by more than 1024 MiB between two snapshots:
 # printed as a comma list on success, the readings as the reason on failure.
 vram_raised() {
@@ -1281,37 +1408,6 @@ if foreign:
     raise SystemExit(1)
 print("no card but %s rose by more than 1024 MiB: card %s %s -> %s MiB" %
       (card, card, before.get(card, "gone"), loaded.get(card, "gone")))
-PY
-}
-
-# Every raised card back within 512 MiB of its before reading. The FAIL reason
-# names each card with its three readings.
-vram_back() {
-  python3 - "$1" "$2" "$3" "$4" <<'PY'
-import sys
-
-
-def read(path):
-    used = {}
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            fields = line.split()
-            if len(fields) >= 2:
-                used[fields[0]] = int(float(fields[1]))
-    return used
-
-
-before, loaded, after = read(sys.argv[1]), read(sys.argv[2]), read(sys.argv[3])
-cards = [c for c in sys.argv[4].split(",") if c]
-bad = [c for c in cards
-       if c not in after or abs(after[c] - before[c]) > 512]
-if bad:
-    print("; ".join("card %s before %d, loaded %s, after %s MiB (not within 512 MiB of before)"
-                    % (c, before[c], loaded.get(c, "gone"), after.get(c, "gone"))
-                    for c in bad))
-    raise SystemExit(1)
-print("cards " + ",".join(cards) + " back: " +
-      "; ".join("card %s %d -> %s MiB" % (c, before[c], after[c]) for c in cards))
 PY
 }
 
@@ -1578,7 +1674,7 @@ if ((STARTED == 1)); then
       else
         fail vram_card "$only"
       fi
-      if back=$(vram_back "$VRAM_BEFORE" "$VRAM_LOADED" "$VRAM_AFTER" "$raised" 2>>"$SINK"); then
+      if back=$(vram_back_wait "$VRAM_BEFORE" "$VRAM_LOADED" "$WORK/vram-after.raw" "$VRAM_AFTER" "$raised" 2>>"$SINK"); then
         pass vram_back
       else
         fail vram_back "$back"
