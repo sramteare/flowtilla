@@ -1409,9 +1409,38 @@ fn book_settings(
         let (model, replica) = setup.stage_model(&spec.name, card, Vec::new());
         setup.launch_spec(model, LaunchSpec::from_model_spec(spec));
         cfg.models.push((model, spec.name.clone()));
+        let pack_sampling = pack_sampling_of(spec);
+        if let Some(model_settings) = settings.get(index) {
+            let defaults = startup::chat_defaults(model_settings, pack_sampling.as_ref())
+                .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+            let merged = startup::sampling_defaults_map(model_settings, pack_sampling.as_ref())
+                .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+            cfg.chat_defaults.insert(model, defaults);
+            cfg.sampling_defaults.insert(model, merged);
+        }
         booked.push(Booked { index, model, replica });
     }
     Ok(booked)
+}
+
+/// The pack's `general.sampling.*` metadata - the FIRST side of the per-model
+/// sampling merge (`basalt @ 0db0a4faa, serve/server.py:440`, which merges the
+/// pack's own sampling metadata with the launch words), read off the pack
+/// itself (`serve/engine/modelfile.py:56-59` and `:109`). Only a Basalt pack
+/// carries it. This reads the pack's meta and tokenizer sections a SECOND time
+/// (`basalt_backend` opens the pack for the dialect and the kit); sharing that
+/// one read is a followup (lane A's PK2). An unreadable pack gives `None` HERE
+/// on purpose: the per-model check that builds the backend refuses that model
+/// by name, and a start survives one refused model, which a whole-start error
+/// from the booking would not. No silent wrong default survives that `None`: a
+/// pack that does not open here does not open in `basalt_backend`'s own
+/// `pack_info` call either, and that refuses the model by name.
+fn pack_sampling_of(spec: &ModelSpec) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if !matches!(spec.backend, BackendKind::Basalt) {
+        return None;
+    }
+    let pack = Pack::open(Path::new(&spec.entry.path)).ok()?;
+    Some(pack_info(&pack, None).ok()?.sampling)
 }
 
 /// The start-up registry and its slot reports, H8 (lane E): one
@@ -4166,6 +4195,81 @@ mod tests {
         // One slot short of the books: the mismatch is the whole start's.
         let answer = startup_registry(&mut setup, &booked, &settings[..1]);
         assert!(answer.is_none(), "a count mismatch gives up on the whole start");
+        Ok(())
+    }
+
+    #[test]
+    fn booking_a_model_with_no_pack_books_its_launch_sampling_in_launch_order() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/alpha.basalt", "backend": "basalt", "temperature": 0.7, "seed": 42, "reasoning-effort": "high"}]}"#;
+        let (loaded, path) = write_config(text, "lc_h2_booking.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        let model = booked[0].model;
+        let Some(defaults) = cfg.sampling_defaults_of(model) else {
+            panic!("the model booked its sampling");
+        };
+        let keys: Vec<&str> = defaults.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            ["temperature", "seed"],
+            "the merged sampling keys, in Python's order"
+        );
+        let chat = cfg.chat_defaults_of(model);
+        assert_eq!(chat.sampling.temperature, Some(0.7));
+        assert_eq!(chat.sampling.seed, Some(42));
+        assert_eq!(chat.reasoning_effort.as_deref(), Some("high"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_launch_value_python_refuses_refuses_the_booking_naming_the_model() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/alpha.basalt", "backend": "basalt"}]}"#;
+        let (loaded, path) = write_config(text, "lc_h2_refused.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let mut settings = model_settings(&loaded.file, &cli)?;
+        settings[0].argv.push("--temperature".to_string());
+        settings[0].argv.push("-1".to_string());
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let Err(err) = book_settings(&mut setup, &mut cfg, &loaded, &settings) else {
+            panic!("the launch value Python refuses must refuse the booking");
+        };
+        assert!(
+            err.starts_with("--config: model "),
+            "the refusal is the whole start's: {err}"
+        );
+        assert!(err.contains("alpha"), "the refusal names the model: {err}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_model_without_a_readable_pack_books_its_launch_defaults_and_is_left_to_the_check() -> Result<(), String> {
+        let text =
+            r#"{"models": [{"model": "packs/absent.basalt", "backend": "basalt", "temperature": 0.3, "seed": 7}]}"#;
+        let (loaded, path) = write_config(text, "lc_h2_absent_pack.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        let model = booked[0].model;
+        let Some(defaults) = cfg.sampling_defaults_of(model) else {
+            panic!("the launch defaults are booked");
+        };
+        assert_eq!(
+            defaults.get("temperature").and_then(serde_json::Value::as_f64),
+            Some(0.3)
+        );
+        assert!(
+            cfg.chat_defaults.contains_key(&model),
+            "the model is booked despite the absent pack"
+        );
         Ok(())
     }
 }
