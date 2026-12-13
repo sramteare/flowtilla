@@ -513,6 +513,35 @@ fn recording_of(rig: &Rig) -> Vec<u8> {
     fs::read(&rec).expect("the tee recorded the engine's stdin")
 }
 
+/// The same read as [`recording`], except that an absent `stdin.bin` is the empty Vec: the tee
+/// wrapper opens its `--record` file only AFTER starting the child
+/// (`crates/flowtilla-engine/tests/basalt_la4/tee_engine.py`), and a refused request never makes
+/// the engine write anything, so the file may never exist. Any OTHER error panics, naming it. Read
+/// this only once the whole process tree has ended ([`Rig::ended`]), or an absent file may mean
+/// "not yet" rather than "never".
+fn recording_if_any(dir: &Path) -> Vec<u8> {
+    match fs::read(dir.join("stdin.bin")) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => panic!("the tee's recording cannot be read: {err}"),
+    }
+}
+
+/// The two assertions every refusal test makes of a recording: it holds no `PROMPT` and no run
+/// line. The messages name the recording (as lossy UTF-8) and the commands it holds.
+fn assert_nothing_sent(name: &str, bytes: &[u8]) {
+    assert!(
+        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
+        "{name}: the recording holds NO PROMPT: {}",
+        String::from_utf8_lossy(bytes)
+    );
+    assert!(
+        runs(bytes).is_empty(),
+        "{name}: NO run line went to the engine: {:?}",
+        commands(bytes)
+    );
+}
+
 /// The byte count of a `PROMPT` header line's second word, when it carries one.
 fn prompt_count(head: &str) -> Option<usize> {
     head.split_whitespace().nth(1)?.parse().ok()
@@ -630,6 +659,17 @@ impl Rig {
     /// The engine's stdin recording.
     fn recording(&self) -> Vec<u8> {
         recording(&self.dir)
+    }
+
+    /// The recording read AFTER the whole process tree has ended ([`Rig::ended`]), for the tests
+    /// that assert nothing was sent. The order matters: the tee wrapper opens its `--record` file
+    /// only after starting the child, and a refused request never makes the engine write anything,
+    /// so reading before the tree ends could miss a `stdin.bin` that appears later - the file's
+    /// absence at reply time would not yet mean the engine never started. After `ended`, an absent
+    /// file really means nothing was ever sent, and a present one is complete.
+    fn finished_recording(&mut self) -> Vec<u8> {
+        self.ended();
+        recording_if_any(&self.dir)
     }
 
     /// The end of one test: our own SIGTERM to the binary, the wait for its exit, and then no
@@ -904,18 +944,8 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
         r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
         "{name}: the refusal body, pinned from one read"
     );
-    let bytes = rig.recording();
-    assert!(
-        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
-        "{name}: the recording holds NO PROMPT: {}",
-        String::from_utf8_lossy(&bytes)
-    );
-    assert!(
-        runs(&bytes).is_empty(),
-        "{name}: NO run line went to the engine: {:?}",
-        commands(&bytes)
-    );
-    rig.ended();
+    let bytes = rig.finished_recording();
+    assert_nothing_sent(&name, &bytes);
 }
 
 /// (c) and (d)'s shared body - the gate (C): ONE binary on pack A, ONE case's `request_wire`
@@ -963,18 +993,8 @@ fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, want: (u
         "{name}: the refusal is a collected answer, not a stream"
     );
     assert_eq!(body, want_body, "{name}: the refusal body, pinned from one read");
-    let bytes = rig.recording();
-    assert!(
-        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
-        "{name}: the recording holds NO PROMPT: {}",
-        String::from_utf8_lossy(&bytes)
-    );
-    assert!(
-        runs(&bytes).is_empty(),
-        "{name}: NO run line went to the engine: {:?}",
-        commands(&bytes)
-    );
-    rig.ended();
+    let bytes = rig.finished_recording();
+    assert_nothing_sent(&name, &bytes);
 }
 
 /// (c) The gate (C): the Anthropic translation does not yet carry everything Python's render reads -
@@ -1269,4 +1289,53 @@ fn a_document_part_chat_stays_refused_501_with_no_prompt() {
         commands(&bytes)
     );
     rig.ended();
+}
+
+/// [`assert_nothing_sent`] over the empty recording: the refusal tests' normal case, where the tee
+/// never even created `stdin.bin` and the recording reads as empty.
+#[test]
+fn nothing_sent_accepts_an_absent_or_empty_recording() {
+    assert_nothing_sent("x", b"");
+}
+
+/// [`assert_nothing_sent`] over a recording holding a `PROMPT`: the assertion that a refused
+/// request sent nothing must FAIL on a prompt that did arrive.
+#[test]
+fn nothing_sent_refuses_a_recorded_prompt() {
+    let bytes = b"PROMPT 5 plain=0:5\nhello".to_vec();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_nothing_sent("x", &bytes);
+    }));
+    assert!(
+        caught.is_err(),
+        "a recording holding a PROMPT must fail assert_nothing_sent"
+    );
+}
+
+/// [`assert_nothing_sent`] over recordings holding run lines (a `GEN` head and a `BGEN` head): the
+/// assertion that a refused request sent nothing must FAIL on a run line that did arrive.
+#[test]
+fn nothing_sent_refuses_a_recorded_run_line() {
+    for bytes in [b"GEN 4 #1\n".to_vec(), b"BGEN 0 4 #1\n".to_vec()] {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_nothing_sent("x", &bytes);
+        }));
+        assert!(
+            caught.is_err(),
+            "a recording holding a run line must fail assert_nothing_sent"
+        );
+    }
+}
+
+/// [`recording_if_any`]: a scratch dir with no `stdin.bin` reads as the empty recording (the tee
+/// never created it), and one holding `abc` reads as `abc`.
+#[test]
+fn recording_if_any_reads_a_missing_file_as_empty_and_a_present_one_as_is() {
+    let dir = scratch("recording_if_any");
+    assert!(
+        recording_if_any(&dir).is_empty(),
+        "an absent stdin.bin is the empty recording"
+    );
+    fs::write(dir.join("stdin.bin"), b"abc").expect("the scratch dir writes its recording");
+    assert_eq!(recording_if_any(&dir), b"abc".to_vec());
 }
