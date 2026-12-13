@@ -4,3 +4,7 @@
 
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
+# Run every test even after one fails, so a single run names ALL the failing tests: with the
+# default (fail-fast) one flaky test hides the next flaky test behind it, and a red gate costs one
+# re-run per flake. A hung test is still bounded by slow-timeout above.
+fail-fast = false
