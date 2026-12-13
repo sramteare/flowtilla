@@ -1931,6 +1931,22 @@ glob = "crates/flowtilla-server/tests/pk2_pack_boot/**"
 owner = "PK2"
 why = "PK2a: the pack writers of the pack boot tests"
 
+# 2026-12-13: PYDIGITS (lane A)
+
+[[own]]
+glob = "crates/flowtilla-config/src/pydigits.rs"
+owner = "LB1"
+why = "PYDIGITS: Python's str.isdigit and int() on digit strings, from a table generated from the real Python"
+
+[[own]]
+glob = "crates/flowtilla-config/tests/pydigits.rs"
+owner = "LB1"
+why = "PYDIGITS: the helper against the golden over every code point"
+
+[[own]]
+glob = "crates/flowtilla-config/tests/data/pydigits/**"
+owner = "LB1"
+why = "PYDIGITS: the generator, golden, plants and README"
 # 2026-12-13: prep 1 (R1 + R2): per-model chat defaults and the /props params (lane E)
 
 [[own]]
@@ -1957,3 +1973,10 @@ why = "prep 1: Python-made configs and goldens for the per-model defaults"
 glob = "tools/chat_defaults_fixtures.py"
 owner = "LC2"
 why = "prep 1: generator of the chat-defaults goldens, from the real Python parser"
+
+# 2026-12-13: H3, the routes use the per-model chat defaults (lane D)
+
+[[own]]
+glob = "crates/flowtilla-server/tests/defaults_h3.rs"
+owner = "LC2"
+why = "H3: each route passes the model's own chat defaults to its request"
