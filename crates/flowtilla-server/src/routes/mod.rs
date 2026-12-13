@@ -129,15 +129,27 @@ pub struct ServerConfig {
     /// OFF (TM12's `FLOWTILLA_TELEMETRY` switch) it leaves it at the `None`
     /// default; `None` is for tests and for that OFF boot.
     pub live: LiveRoutes,
+    /// The per-model chat defaults the start-up wiring booked: what every chat
+    /// request of that model starts from. The service's fields are their source
+    /// (basalt @ 0db0a4faa, `serve/server.py:509-512`).
+    pub chat_defaults: std::collections::BTreeMap<ModelId, flowtilla_api::openai::request::ChatDefaults>,
+    /// The per-model ordered merged sampling map: the one source `/props` reads.
+    /// The service's fields merged over the sampling defaults are its source
+    /// (basalt @ 0db0a4faa, `serve/server.py:509-512`, the merge at
+    /// `serve/server.py:440`); the key order is that merged dict's insertion
+    /// order, which `serde_json::Map` keeps in this crate.
+    pub sampling_defaults: std::collections::BTreeMap<ModelId, serde_json::Map<String, serde_json::Value>>,
 }
 
-/// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 adds `totals`.
+/// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`.
 #[derive(Clone, Default)]
 pub struct LiveRoutes {
     /// `/api/logs`, `/api/logs/stream` (`serve/handler.py` 543-548).
     pub logs: Option<logs::LogsState>,
     /// `/api/monitor` (handler.py 505) and `/api/monitor/clear` (629-632).
     pub monitor: Option<Arc<dyn monitor::MonitorHub>>,
+    /// `/api/pricing`, `/api/totals-reset` (basalt @ 0db0a4faa serve/handler.py 705-744); the start-up fills it.
+    pub totals: Option<crate::telemetry::live_input::TotalsRegistry>,
 }
 
 impl Default for ServerConfig {
@@ -162,7 +174,26 @@ impl Default for ServerConfig {
             model_text: std::collections::BTreeMap::new(),
             engine_facts: no_facts,
             live: LiveRoutes::default(),
+            chat_defaults: std::collections::BTreeMap::default(),
+            sampling_defaults: std::collections::BTreeMap::default(),
         }
+    }
+}
+
+impl ServerConfig {
+    /// A model's chat defaults: what every request of that model starts from. A
+    /// model the start-up wiring booked no defaults for gets the neutral ones
+    /// (`ChatDefaults::default()`).
+    #[must_use]
+    pub fn chat_defaults_of(&self, model: ModelId) -> flowtilla_api::openai::request::ChatDefaults {
+        self.chat_defaults.get(&model).cloned().unwrap_or_default()
+    }
+
+    /// A model's ordered sampling defaults, `None` for a model nothing booked
+    /// them for.
+    #[must_use]
+    pub fn sampling_defaults_of(&self, model: ModelId) -> Option<&serde_json::Map<String, serde_json::Value>> {
+        self.sampling_defaults.get(&model)
     }
 }
 
@@ -197,6 +228,11 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .monitor
         .clone()
         .map(|hub| monitor::MonitorState::new(handle.clone(), cfg.clone(), hub));
+    let live_totals = cfg
+        .live
+        .totals
+        .clone()
+        .map(|registry| pricing::PricingRoutes::new(handle.clone(), cfg.clone(), registry));
     let startup = handle.startup();
     let shared = Shared {
         handle,
@@ -247,6 +283,9 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     }
     if let Some(state) = live_monitor {
         app = app.merge(monitor::router(state).with_state(()));
+    }
+    if let Some(routes) = live_totals {
+        app = app.merge(pricing::gated_router(routes).with_state(()));
     }
     app.fallback(fallback)
         .method_not_allowed_fallback(fallback)

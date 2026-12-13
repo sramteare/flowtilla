@@ -24,8 +24,9 @@ One record per pack, every value what basalt @ 0db0a4faa itself answers, so
                      the `tokenizer.chat_protocol` key, else the one `tokenizer.ggml.pre` implies
     dialect          the class name of basalt @ 0db0a4faa `serve/models/__init__.py` 84-118
                      `dialect_for(arch, template, protocol)`; the template is the pack's own
-                     `tokenizer/chat_template.jinja` section when it has one (as
-                     basalt @ 0db0a4faa `serve/server.py` 496-498 does), else None
+                     `tokenizer/chat_template.jinja` section when it has one, else the bundled
+                     `serve/chat_template.jinja` under the reference tree (as
+                     basalt @ 0db0a4faa `serve/server.py` 495-498 does)
     model_name       `spec.alias or meta.get("name") or "basalt"` with the alias None
                      (basalt @ 0db0a4faa `serve/engine/modelfile.py` 95-118)
     sampling         basalt @ 0db0a4faa `serve/engine/modelfile.py` 56-62 `sampling_defaults(meta)`:
@@ -81,7 +82,8 @@ def record(path: Path) -> dict:
     arch = kv.get("general.architecture")
     protocol = chat_protocol(kv)
     template = (mf.read("tokenizer/chat_template.jinja").decode("utf-8")
-                if "tokenizer/chat_template.jinja" in mf.sections else None)
+                if "tokenizer/chat_template.jinja" in mf.sections
+                else (ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8"))
     dialect = type(dialect_for(arch, template, protocol)).__name__
     tokenizer = {name: {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
                  for name, data in tokenizer_files(mf).items()}

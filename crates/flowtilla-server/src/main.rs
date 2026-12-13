@@ -1,11 +1,13 @@
 //! The `flowtilla` binary entry point: parse config, build the router and serve
 //! HTTP (`docs/plan.md` §3).
 //!
-//! Task LC5 (run 4b) + `LC5b` step 2: the generic OpenAI-child adapter and the
-//! Basalt arm (`check_model` builds both). The mock engine lands with LA7, so
-//! `--mock-engine` still refuses at start-up (step `c`), and a run without
-//! `--config` refuses too - the Basalt arm's engine binary, tokenizer and
-//! options are read off the file's models and the command line. The Python's
+//! Task LC5 (run 4b) + `LC5b` step 2 + `PK2`: the generic OpenAI-child
+//! adapter and the Basalt arm (`check_model` builds both). The mock engine
+//! lands with LA7, so `--mock-engine` still refuses at start-up (step `c`),
+//! and a run without `--config` refuses too - the Basalt arm's engine binary
+//! and options are read off the file's models and the command line, and its
+//! tokenizer, dialect and cache dir come off the model's pack (`PK2`). The
+//! Python's
 //! order is kept: telemetry before the runtime, the command line, the machine
 //! reading the config load needs, the config, the router books, the bind (`serve/server.py:660-663
 //! @ basalt 0db0a4faa`: a taken port fails before anything starts), the actor,
@@ -33,8 +35,11 @@ use flowtilla_config::cli::{model_settings, parse_server_cli, AnswerRoom, Cli, M
 use flowtilla_config::profile::BackendKind;
 use flowtilla_config::schema::{load_config_file_with_profiles, LoadedConfig, ModelSpec};
 use flowtilla_engine::backend::LaunchSpec;
-use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
+use flowtilla_engine::basalt::argv::{flag_value, BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
+use flowtilla_engine::basalt::pack::{
+    cache_dir as pack_cache_dir, dialect_for, pack_info, DialectKind, Pack, PackInfo,
+};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom as ShapedAnswerRoom};
@@ -45,13 +50,12 @@ use flowtilla_router::api::{
     Checked, ModelId, ModelValue, Registry, RegistryCtl, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle,
     Setup, StartupView, Views,
 };
-use flowtilla_server::basalt_kit::{qwen4_render_of, qwen4_shape_model, KitSettings};
+use flowtilla_server::basalt_kit::{qwen4_render_of, qwen4_shape_model, qwen_shape_model, KitSettings};
 use flowtilla_server::routes::{self, monitor::MonitorHub, ServerConfig};
 use flowtilla_server::startup;
 use flowtilla_server::telemetry;
 use flowtilla_server::telemetry::logs::{self, LogRing, RingTask, TracingLogLayer};
 use flowtilla_server::telemetry::monitor::{MonitorConfig, MonitorRing};
-use sha2::{Digest, Sha256};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
 /// The refused-start-up exit code (the Python's `SystemExit` texts).
@@ -852,6 +856,9 @@ fn wire_live_routes(
     cfg.live = routes::LiveRoutes {
         logs: Some(routes::logs::LogsState::new(Arc::clone(log_ring), drain_rx.clone())),
         monitor: Some(hub),
+        // The totals registry is wired by the TM10 hub (startup/hooks.rs): until then
+        // /api/pricing and /api/totals-reset are not mounted.
+        totals: None,
     };
     for (_, name) in &cfg.models {
         let skip: logs::Skip = Arc::new(|line: &str| logs::load_progress(line).is_some());
@@ -1462,9 +1469,38 @@ fn book_settings(
         let (model, replica) = setup.stage_model(&spec.name, card, Vec::new());
         setup.launch_spec(model, LaunchSpec::from_model_spec(spec));
         cfg.models.push((model, spec.name.clone()));
+        let pack_sampling = pack_sampling_of(spec);
+        if let Some(model_settings) = settings.get(index) {
+            let defaults = startup::chat_defaults(model_settings, pack_sampling.as_ref())
+                .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+            let merged = startup::sampling_defaults_map(model_settings, pack_sampling.as_ref())
+                .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+            cfg.chat_defaults.insert(model, defaults);
+            cfg.sampling_defaults.insert(model, merged);
+        }
         booked.push(Booked { index, model, replica });
     }
     Ok(booked)
+}
+
+/// The pack's `general.sampling.*` metadata - the FIRST side of the per-model
+/// sampling merge (`basalt @ 0db0a4faa, serve/server.py:440`, which merges the
+/// pack's own sampling metadata with the launch words), read off the pack
+/// itself (`serve/engine/modelfile.py:56-59` and `:109`). Only a Basalt pack
+/// carries it. This reads the pack's meta and tokenizer sections a SECOND time
+/// (`basalt_backend` opens the pack for the dialect and the kit); sharing that
+/// one read is a followup (lane A's PK2). An unreadable pack gives `None` HERE
+/// on purpose: the per-model check that builds the backend refuses that model
+/// by name, and a start survives one refused model, which a whole-start error
+/// from the booking would not. No silent wrong default survives that `None`: a
+/// pack that does not open here does not open in `basalt_backend`'s own
+/// `pack_info` call either, and that refuses the model by name.
+fn pack_sampling_of(spec: &ModelSpec) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if !matches!(spec.backend, BackendKind::Basalt) {
+        return None;
+    }
+    let pack = Pack::open(Path::new(&spec.entry.path)).ok()?;
+    Some(pack_info(&pack, None).ok()?.sampling)
 }
 
 /// The start-up registry and its slot reports, H8 (lane E): one
@@ -1639,17 +1675,13 @@ fn checked_books(
 /// 256 (`basalt @ 0db0a4faa, serve/config.py:864`).
 const DEFAULT_THINKING_LOOP_TOKENS: i64 = 256;
 
-/// The lowercase hex digits a digest is written with, the way
-/// `flowtilla-router`'s `flags_hash` writes its own (`ram_store.rs`).
-const HEX_DIGITS: [char; 16] = [
-    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-];
-
-/// One Basalt model's backend (task `LC5b` step 2): the pieces `build_model`
+/// One Basalt model's backend (task `LC5b` step 2, `PK2`): the pieces `build_model`
 /// assembles for it (`basalt @ 0db0a4faa, serve/server.py:419-500`) - the
-/// engine binary the command line names, the start-up shaping kit, the launch
-/// options, and the [`ServedBasalt`] that attaches every started process to
-/// the model's replica through the kit's sinks. `multi` is the Python's own
+/// engine binary the command line names, the pack's tokenizer, dialect and
+/// cache dir (`PK2`: [`PackInfo`] carries them, replacing `LC5b`'s interim
+/// `--tokenizer` option and Flowtilla-only cache dir), the launch options,
+/// and the [`ServedBasalt`] that attaches every started process to the
+/// model's replica through the kit's sinks. `multi` is the Python's own
 /// (`serve/server.py:607`, `:773`); only the `:607` share is computed today
 /// (see [`config_multi`]), read off the whole config by `run`: it
 /// decides whether lazy loading drops this model's sidecar vision
@@ -1657,8 +1689,9 @@ const HEX_DIGITS: [char; 16] = [
 ///
 /// # Errors
 ///
-/// The refusal line: a missing `--engine-bin`, a missing `--tokenizer` or a
-/// kit the tokenizer dir cannot build, or a cache dir that cannot be made.
+/// The refusal line: a missing `--engine-bin`, a pack that cannot be opened
+/// or read, a dialect the pack's architecture does not have, a kit the
+/// pack's tokenizer cannot build, or a cache dir that cannot be made.
 fn basalt_backend(
     spec: &ModelSpec,
     model: Option<&ModelSettings>,
@@ -1678,19 +1711,54 @@ fn basalt_backend(
             spec.name
         ));
     };
-    // 2. The shaping kit, built ONCE per model here: the tokenizer is read
-    // the way `tokenizer_of` reads it (`basalt @ 0db0a4faa,
-    // serve/server.py:351-366`, from `build_model` 423-433), and the kit
-    // leaks the tokenizer once by design (`basalt_kit::qwen4_shape_model`).
-    let Some(tokenizer) = model.and_then(|m| m.get("--tokenizer")) else {
-        return Err(format!(
-            "--config: model {}: a Basalt model needs --tokenizer DIR (the tokenizer directory)",
-            spec.name
-        ));
+    // 2. The pack, opened ONCE per model (PK2): the tokenizer, the dialect
+    // and the cache dir all come off it - `build_model` reads the pack's
+    // sections (`basalt @ 0db0a4faa, serve/server.py:419-434`) and
+    // `model_config` names the cache dir (`serve/engine/modelfile.py:95-118`).
+    // A pack error refuses that model, naming the model and the error.
+    let pack =
+        Pack::open(Path::new(&spec.entry.path)).map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+    let info = pack_info(&pack, flag_value(&spec.entry.argv, "--alias"))
+        .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+    // 3. The cache dir: Python's rule (`serve/engine/modelfile.py:26-32`):
+    // `$HOME/.cache/basalt` joined with the pack's `cache_dir_name`, created
+    // and NEVER removed. `XDG_CACHE_HOME` is NOT read.
+    let cache_dir = basalt_cache_dir(&|key| std::env::var(key).ok(), &info)
+        .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+    // 4. The dialect (`serve/server.py:495-498`): the pack's
+    // `chat_template.jinja` when it has one (UTF-8), else `None` - the
+    // Python falls back to its bundled template there (`serve/server.py:496-497`),
+    // and `dialect_for` reads only the template's ending - with the pack's
+    // architecture and chat protocol.
+    let template = info
+        .tokenizer
+        .get("chat_template.jinja")
+        .and_then(|bytes| std::str::from_utf8(bytes).ok());
+    let dialect = dialect_for(info.arch.as_deref(), template, info.chat_protocol.as_deref())
+        .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+    // 5. The shaping kit, built ONCE per model here (PK2): the tokenizer is
+    // the pack's `tokenizer/*` sections by file name
+    // (`serve/server.py:419-434`), and the kit leaks the tokenizer once by
+    // design (`basalt_kit::qwen4_shape_model`, `basalt_kit::qwen_shape_model`).
+    // `--tokenizer` is no longer read for a Basalt model.
+    let settings = kit_settings(model);
+    // The kit's tokenizer rides out of the match too: LC5c's chat render
+    // (`qwen4_render_of`) reads the pack's Qwen4 messages with it.
+    let (sinks, kit_tok) = match dialect {
+        DialectKind::Qwen4 => {
+            let kit = qwen4_shape_model(&info.tokenizer, settings)
+                .map_err(|err| format!("--config: model {}: the pack's tokenizer: {err}", spec.name))?;
+            let tok = kit.tok;
+            (shaper_sinks(Arc::new(kit)), tok)
+        }
+        DialectKind::Qwen => {
+            let kit = qwen_shape_model(&info.tokenizer, settings)
+                .map_err(|err| format!("--config: model {}: the pack's tokenizer: {err}", spec.name))?;
+            let tok = kit.tok;
+            (shaper_sinks(Arc::new(kit)), tok)
+        }
     };
-    let kit = qwen4_shape_model(Path::new(tokenizer), kit_settings(model))
-        .map_err(|err| format!("--config: model {}: the tokenizer at {tokenizer}: {err}", spec.name))?;
-    // 3. The launch options. `grammar`, `more_samplers` and `gbnf_grammar`
+    // 6. The launch options. `grammar`, `more_samplers` and `gbnf_grammar`
     // are the server's switches off the merged words (`server.py:457`,
     // `:463`, `:469-471`; Python: `a.grammar` is on by default
     // (`GRAMMAR_DEFAULT`, `serve/config.py:33`), and the merged words carry
@@ -1701,17 +1769,24 @@ fn basalt_backend(
     // merged words carry as the one word. `vision` is the model's `--vision`
     // mode after lazy loading's drop - [`basalt_vision`] decides it. `known`
     // stays `None` until the `--list-flags` probe lands (a later step;
-    // `serve/config.py:36-46` `engine_flags_of`).
+    // `serve/config.py:36-46` `engine_flags_of`). `cache_dir` is the pack's
+    // own (step 3), the folder the engine's conversation cache lands in
+    // (`argv.rs:55-64, 313`).
+    tracing::info!(
+        "model {}: dialect {:?}, cache dir {}",
+        spec.name,
+        dialect,
+        cache_dir.display()
+    );
     let opts = BasaltOptions {
         grammar: grammar_on(model),
         more_samplers: model.is_some_and(|m| m.get("--more-samplers") == Some("on")),
         gbnf_grammar: model.is_some_and(|m| m.get("--gbnf-grammar") == Some("on")),
         debug: model.is_some_and(|m| m.has("--debug")),
         vision: basalt_vision(spec, model, multi),
-        cache_dir: basalt_cache_dir(&|key| std::env::var(key).ok(), &spec.entry.path)
-            .map_err(|err| format!("--config: model {}: {err}", spec.name))?,
+        cache_dir,
     };
-    // 4. The backend and its served wrapper: the log name is the model's, the
+    // 7. The backend and its served wrapper: the log name is the model's, the
     // inbox is the one `BasaltBackend::new` answered beside the backend, and
     // the sink maker is the kit for every request of this model.
     let (backend, inbox) = BasaltBackend::new(engine_bin, log_dir.to_path_buf(), spec.name.clone(), None, opts);
@@ -1719,11 +1794,11 @@ fn basalt_backend(
     // (basalt @ 0db0a4faa serve/server.py 495-498: `dialect_for(arch, template, chat_protocol)`);
     // any other dialect, or a pack this cannot read, gets no render, so its message lists stay
     // refused until that dialect is ported.
-    let render = qwen4_render_of(Path::new(&spec.entry.path), kit.tok);
+    let render = qwen4_render_of(Path::new(&spec.entry.path), kit_tok);
     // P317's seed: the model's own `--max-context`, read off the merged words
     // before any start (a start zeroes it at the claim, P351).
     let backend = backend.with_configured_context(configured_context(model));
-    let served = ServedBasalt::new(backend, inbox, replica, shaper_sinks(Arc::new(kit)));
+    let served = ServedBasalt::new(backend, inbox, replica, sinks);
     let served = match render {
         Some(render) => served.with_render(Arc::new(render)),
         None => served,
@@ -1875,59 +1950,43 @@ fn lazy_vision(vision: Vision, lazy: bool, multi: bool) -> (Vision, bool) {
 }
 
 /// The platform cache dir, read through `var` the way
-/// [`flowtilla_server::startup::ledger_path`] reads the environment:
-/// `XDG_CACHE_HOME` when it is set, non-blank and ABSOLUTE, else `HOME` joined
-/// with `.cache`, else `None`. A relative `XDG_CACHE_HOME` is ignored, as the
-/// XDG base directory spec says ("If an implementation encounters a relative
-/// path in any of these variables it should consider the path invalid and
-/// ignore it"); interim until PK1 (integrator decisions 2026-12-10).
+/// [`flowtilla_server::startup::ledger_path`] reads the environment: `HOME`
+/// joined with `.cache/basalt`, `None` when `HOME` is unset, blank or
+/// relative. `XDG_CACHE_HOME` is NOT read (PK2): Python's `cache_root()` is
+/// `Path.home() / ".cache" / "basalt"` (`basalt @ 0db0a4faa,
+/// serve/engine/modelfile.py:26-27`) - HOME, not XDG - and the conversation
+/// cache carries over at cutover only when both servers name the same folder.
 fn cache_root(var: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let value = |name: &str| {
         var(name)
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     };
-    if let Some(xdg) = value("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-    {
-        return Some(xdg);
-    }
-    // A relative HOME gives no usable root either: the cache dir would land
-    // under whatever the working directory happens to be.
+    // A relative HOME gives no usable root: the cache dir would land under
+    // whatever the working directory happens to be.
     value("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
-        .map(|home| home.join(".cache"))
+        .map(|home| home.join(".cache").join("basalt"))
 }
 
-/// The interim per-model cache dir (integrator decision 2026-12-10, interim
-/// until PK1): `<cache root>/flowtilla/basalt/<the first 16 hex of the sha256
-/// of the absolute model path>`, created and NEVER removed or cleaned. The
-/// Python names its own per-model cache folder the same way -
-/// `cache_root() / sha256[:16]` (`basalt @ 0db0a4faa,
-/// serve/engine/modelfile.py:26-32`, `cache_root()` = `~/.cache/basalt`) -
-/// but hashes the pack's meta section, which this step does not open: until
-/// PK1 the model file's path stands in for it, and the folder is flowtilla's
-/// own so a parallel Python server keeps its `~/.cache/basalt` untouched. The
-/// loader resolves an entry's "model" against the config file's dir
+/// One model's cache dir (PK2): Python's rule - `cache_root()` (`$HOME/.cache/basalt`)
+/// joined with the pack's `cache_dir_name` (the first 16 hex of the meta
+/// section's STORED sha256, `basalt @ 0db0a4faa,
+/// serve/engine/modelfile.py:26-32` `cache_dir`), created with
+/// `create_dir_all` and NEVER removed or cleaned, so a parallel Python
+/// server keeps its own `$HOME/.cache/basalt` and the conversation cache carries
+/// over at cutover. The folder name is [`pack_cache_dir`]'s; the loader
+/// resolves an entry's "model" against the config file's dir
 /// (`flowtilla-config/src/schema.rs`: `here.join(expanduser(&model))`), so
-/// the path is the absolute one.
-fn basalt_cache_dir(var: &impl Fn(&str) -> Option<String>, model_path: &str) -> Result<PathBuf, String> {
+/// the pack path is the absolute one.
+fn basalt_cache_dir(var: &impl Fn(&str) -> Option<String>, info: &PackInfo) -> Result<PathBuf, String> {
     let root = cache_root(var).ok_or_else(|| {
-        "no usable cache home: XDG_CACHE_HOME and HOME are unset, blank or relative \
+        "no usable cache home: HOME is unset, blank or relative \
          (the Basalt models keep their cache under an absolute one)"
             .to_owned()
     })?;
-    let digest = Sha256::digest(model_path.as_bytes());
-    // The first 16 hex of the digest, the way `flowtilla-router`'s
-    // `flags_hash` writes its own (`ram_store.rs`): 8 bytes, two hex chars.
-    let name: String = digest
-        .iter()
-        .take(8)
-        .flat_map(|byte| [HEX_DIGITS[usize::from(byte >> 4)], HEX_DIGITS[usize::from(byte & 0x0f)]])
-        .collect();
-    let dir = root.join("flowtilla").join("basalt").join(name);
+    let dir = pack_cache_dir(&root, info);
     std::fs::create_dir_all(&dir)
         .map_err(|err| format!("the Basalt cache dir {} cannot be created: {err}", dir.display()))?;
     Ok(dir)
@@ -2074,8 +2133,8 @@ fn spawn_eager_load(
                 EagerRow::Served => return,
                 EagerRow::Failed => {
                     return report(match &row.error {
-                        Some(error) => format!("the eager start-up load failed: {error}"),
-                        None => "the eager start-up load failed".to_owned(),
+                        Some(error) => format!("the eager start-up load failed for model {name}: {error}"),
+                        None => format!("the eager start-up load failed for model {name}"),
                     });
                 }
             }
@@ -2115,13 +2174,14 @@ mod tests {
         basalt_cache_dir, basalt_vision, book_settings, cache_root, check_model, checked_books, config_multi,
         configured_context, drain_deadline, eager_may_start, eager_outcome, eager_poll_name, first_card, first_event,
         first_of, grammar_on, guarded, guarded_books, kill_engine_children, lazy_vision, startup_registry,
-        stop_after_first, stop_step, vision_of, Act, Duration, EagerRow, First, Future, Phase, StopEvent, StopState,
-        Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
+        stop_after_first, stop_step, vision_of, Act, Duration, EagerRow, First, Future, PackInfo, Phase, StopEvent,
+        StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
     use flowtilla_router::api::{Config, ModelValue, RouterError, Setup};
     use flowtilla_server::routes::ServerConfig;
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -2357,18 +2417,13 @@ mod tests {
         Ok(())
     }
 
-    /// The XDG base directory spec: a relative `XDG_CACHE_HOME` is ignored and
-    /// `HOME/.cache` stands; an absolute one is used.
+    /// Python's rule (PK2): the cache root is `$HOME/.cache/basalt` and
+    /// `XDG_CACHE_HOME` is NOT read (`basalt @ 0db0a4faa,
+    /// serve/engine/modelfile.py:26-27` `cache_root()` = `Path.home() /
+    /// ".cache" / "basalt"`): an absolute XDG no longer wins over HOME, and
+    /// an unset XDG changes nothing.
     #[test]
-    fn a_relative_xdg_cache_home_falls_back_to_home() {
-        let env = |key: &str| -> Option<String> {
-            match key {
-                "XDG_CACHE_HOME" => Some("relative/cache".to_owned()),
-                "HOME" => Some("/u".to_owned()),
-                _ => None,
-            }
-        };
-        assert_eq!(cache_root(&env), Some(std::path::PathBuf::from("/u/.cache")));
+    fn the_cache_root_is_home_cache_basalt_and_never_reads_xdg() {
         let env = |key: &str| -> Option<String> {
             match key {
                 "XDG_CACHE_HOME" => Some("/var/cache/x".to_owned()),
@@ -2376,7 +2431,17 @@ mod tests {
                 _ => None,
             }
         };
-        assert_eq!(cache_root(&env), Some(std::path::PathBuf::from("/var/cache/x")));
+        assert_eq!(
+            cache_root(&env),
+            Some(PathBuf::from("/u/.cache/basalt")),
+            "XDG is not read"
+        );
+        let env = |key: &str| -> Option<String> { (key == "HOME").then(|| "/u".to_owned()) };
+        assert_eq!(
+            cache_root(&env),
+            Some(PathBuf::from("/u/.cache/basalt")),
+            "XDG unset: the same root"
+        );
     }
 
     /// A relative `HOME`, with `XDG_CACHE_HOME` unset or relative, gives no
@@ -2390,8 +2455,8 @@ mod tests {
                 _ => None,
             }
         };
-        assert_eq!(cache_root(&env), None);
-        let err = match basalt_cache_dir(&env, "/packs/x.basalt") {
+        assert_eq!(cache_root(&env), None, "XDG is not read; the HOME is relative");
+        let err = match basalt_cache_dir(&env, &info("0123456789abcdef")) {
             Ok(dir) => return Err(format!("a relative HOME must give no cache dir, got {}", dir.display())),
             Err(err) => err,
         };
@@ -2399,6 +2464,42 @@ mod tests {
         let env = |key: &str| -> Option<String> { (key == "HOME").then(|| "rel/home".to_owned()) };
         assert_eq!(cache_root(&env), None, "XDG unset, HOME relative");
         Ok(())
+    }
+
+    /// PK2 fix 1: the refusal of an unusable cache home names HOME only -
+    /// `cache_root` reads HOME and never `XDG_CACHE_HOME` (`basalt
+    /// @ 0db0a4faa, serve/engine/modelfile.py:26-27`), so the message must
+    /// not name XDG as one of the reasons.
+    #[test]
+    fn the_cache_home_refusal_names_only_home() -> Result<(), String> {
+        let env = |_key: &str| -> Option<String> { None };
+        let err = match basalt_cache_dir(&env, &info("0123456789abcdef")) {
+            Ok(dir) => {
+                return Err(format!("an unset HOME must give no cache dir, got {}", dir.display()));
+            }
+            Err(err) => err,
+        };
+        assert!(err.contains("no usable cache home"), "the refusal says why: {err}");
+        assert!(err.contains("HOME"), "the refusal names HOME: {err}");
+        assert!(
+            !err.contains("XDG_CACHE_HOME"),
+            "XDG is never read, so the refusal must not name it: {err}"
+        );
+        Ok(())
+    }
+
+    /// A `PackInfo` the cache-dir tests carry: only `cache_dir_name` matters
+    /// to them (the rest of the struct is what [`pack_info`] reads off a pack).
+    fn info(cache_dir_name: &str) -> PackInfo {
+        PackInfo {
+            meta: serde_json::json!({}),
+            arch: None,
+            chat_protocol: None,
+            model_name: "basalt".to_owned(),
+            sampling: serde_json::Map::new(),
+            tokenizer: BTreeMap::new(),
+            cache_dir_name: cache_dir_name.to_owned(),
+        }
     }
 
     #[test]
@@ -2550,21 +2651,17 @@ mod tests {
         Ok(())
     }
 
-    /// A Basalt entry whose tokenizer dir's `pre` has no shaping dialect
-    /// wired in the kit refuses the start naming the model and the pre, with
-    /// the dialect's words: the kit reads the tokenizer the way
-    /// `tokenizer_of` does (`basalt @ 0db0a4faa, serve/server.py 351-366`),
-    /// and `tests/data/lc5b_tok_pre35` is the `{"pre": "qwen35"}` pack the
-    /// Python's own default names (`serve/server.py:365`) - the tokenizer
-    /// builds it, the kit's qwen4-only dialect does not cover it.
+    /// A Basalt entry whose pack cannot be opened refuses the start naming
+    /// the model and the pack error (PK2: the tokenizer, the dialect and the
+    /// cache dir all come off the pack, `basalt @ 0db0a4faa,
+    /// serve/server.py:419-434`; a pack that is not there refuses that model
+    /// alone). The old `LC5b` test named a `--tokenizer` dir with a foreign
+    /// `pre`; PK2 reads no `--tokenizer` for a Basalt model any more, and a
+    /// qwen35 `pre` now boots as Qwen - the boot tests pin it.
     #[test]
-    fn a_basalt_entry_with_a_foreign_pre_tokenizer_is_refused_naming_the_pre() -> Result<(), String> {
-        let tokenizer = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok_pre35");
-        let text = format!(
-            r#"{{"server": {{"tokenizer": "{}"}}, "models": [{{"model": "packs/pre35.basalt", "backend": "basalt"}}]}}"#,
-            tokenizer.display()
-        );
-        let (loaded, path) = write_config(&text, "lc5b2_pre35.json")?;
+    fn a_basalt_entry_whose_pack_cannot_be_opened_is_refused_naming_the_model() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/ghost.basalt", "backend": "basalt"}]}"#;
+        let (loaded, path) = write_config(text, "pk2_ghost.json")?;
         let words = [
             "--config".to_string(),
             path.display().to_string(),
@@ -2578,12 +2675,11 @@ mod tests {
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
         let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir)
             .err()
-            .ok_or("a dialect-less tokenizer must refuse the start")?;
-        assert!(err.contains("pre35"), "the refusal names the model: {err}");
-        assert!(err.contains("qwen35"), "the refusal names the pre: {err}");
+            .ok_or("a missing pack must refuse the start")?;
+        assert!(err.contains("ghost"), "the refusal names the model: {err}");
         assert!(
-            err.contains("no shaping dialect wired yet"),
-            "the refusal carries the dialect's words, not the tokenizer's: {err}"
+            err.contains("No such file or directory"),
+            "the refusal carries the pack error's words: {err}"
         );
         Ok(())
     }
@@ -2657,72 +2753,55 @@ mod tests {
         Ok(())
     }
 
-    /// The interim per-model cache dir (integrator decision 2026-12-10,
-    /// interim until PK1): `<XDG_CACHE_HOME>/flowtilla/basalt/` + the first
-    /// 16 hex of the sha256 of the model path - the same model path keeps the
-    /// same dir, another model path gets another, and the dir is NEVER a
-    /// direct child of the cache root named `basalt`: the folder is
-    /// flowtilla's own, so a parallel Python server keeps its own
-    /// `~/.cache/basalt` (`serve/engine/modelfile.py:26-32` @ basalt
-    /// 0db0a4faa names ITS per-model folder that way).
+    /// The per-model cache dir (PK2): Python's rule - `$HOME/.cache/basalt`
+    /// joined with the pack's `cache_dir_name` (the first 16 hex of the meta
+    /// section's stored sha256, `basalt @ 0db0a4faa,
+    /// serve/engine/modelfile.py:26-32`): the same pack keeps the same dir,
+    /// another pack gets another, the dir is created, and it is a DIRECT
+    /// child of the `basalt` root - the flowtilla-only nesting is gone, so a
+    /// parallel Python server shares the folder and the conversation cache
+    /// carries over at cutover.
     #[test]
-    fn the_basalt_cache_dir_is_named_by_the_model_path_under_the_cache_root() -> Result<(), String> {
+    fn the_basalt_cache_dir_is_the_packs_name_under_home_cache_basalt() -> Result<(), String> {
         let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_cache_home");
-        let xdg = home.join("xdg");
-        let lookup = |key: &str| -> Option<String> { (key == "XDG_CACHE_HOME").then(|| xdg.display().to_string()) };
-        let model_a = home.join("packs/alpha.basalt").display().to_string();
-        let model_b = home.join("packs/beta.basalt").display().to_string();
-        let dir_a = basalt_cache_dir(&lookup, &model_a)?;
-        let dir_a_again = basalt_cache_dir(&lookup, &model_a)?;
-        let dir_b = basalt_cache_dir(&lookup, &model_b)?;
-        assert_eq!(dir_a, dir_a_again, "the same model path keeps the same cache dir");
-        assert_ne!(dir_a, dir_b, "another model path gets another cache dir");
+        let lookup = |key: &str| -> Option<String> { (key == "HOME").then(|| home.display().to_string()) };
+        let dir_a = basalt_cache_dir(&lookup, &info("0123456789abcdef"))?;
+        let dir_a_again = basalt_cache_dir(&lookup, &info("0123456789abcdef"))?;
+        let dir_b = basalt_cache_dir(&lookup, &info("fedcba9876543210"))?;
+        assert_eq!(dir_a, dir_a_again, "the same pack keeps the same cache dir");
+        assert_ne!(dir_a, dir_b, "another pack gets another cache dir");
         assert!(dir_a.is_dir(), "the dir is created: {}", dir_a.display());
-        assert!(
-            !dir_a.starts_with(xdg.join("basalt")),
-            "the dir is never <cache root>/basalt/...: {}",
+        assert_eq!(
+            dir_a,
+            home.join(".cache").join("basalt").join("0123456789abcdef"),
+            "the dir is <HOME>/.cache/basalt/<cache_dir_name>: {}",
             dir_a.display()
         );
-        let rest = dir_a
-            .strip_prefix(&xdg)
-            .map_err(|_| format!("the dir is not under the cache root: {}", dir_a.display()))?
-            .to_string_lossy()
-            .into_owned();
-        let tail: Vec<&str> = rest.split('/').collect();
-        assert_eq!(
-            tail.get(..2),
-            Some(&["flowtilla", "basalt"][..]),
-            "the dir is <cache root>/flowtilla/basalt/<name>: {rest}"
+        assert!(
+            !dir_a.starts_with(home.join(".cache").join("basalt").join("flowtilla")),
+            "the flowtilla-only nesting is gone: {}",
+            dir_a.display()
         );
-        let name = tail.last().ok_or_else(|| format!("the dir has no name: {rest}"))?;
-        assert_eq!(
-            name.len(),
-            16,
-            "the name is the first 16 hex of the sha256 of the model path: {name}"
-        );
-        assert!(name.chars().all(|c| c.is_ascii_hexdigit()), "the name is hex: {name}");
         Ok(())
     }
 
-    /// The cache dir's name is the literal first 16 hex chars of the sha256
-    /// of the model path - an independent check of [`basalt_cache_dir`]: the
-    /// constant below was computed OUTSIDE the code
-    /// (`printf %s /packs/x.basalt | sha256sum | cut -c1-16`), so the test
-    /// pins the hash input and the truncation, never the implementation's
-    /// own hashing.
+    /// The cache dir's name is the pack's `cache_dir_name` verbatim - an
+    /// independent check of [`basalt_cache_dir`]: the constant below was
+    /// computed OUTSIDE the code (a synthetic pack's meta sha256 prefix, the
+    /// red run of `tests/pk2_pack_boot.rs` printed it), so the test pins the
+    /// folder's spelling, never the implementation's own hashing.
     #[test]
-    fn the_basalt_cache_dir_name_is_the_literal_sha256_prefix_of_the_model_path() -> Result<(), String> {
+    fn the_basalt_cache_dir_name_is_the_packs_cache_dir_name_verbatim() -> Result<(), String> {
         let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_cache_home");
-        let xdg = home.join("xdg");
-        let lookup = |key: &str| -> Option<String> { (key == "XDG_CACHE_HOME").then(|| xdg.display().to_string()) };
-        let dir = basalt_cache_dir(&lookup, "/packs/x.basalt")?;
+        let lookup = |key: &str| -> Option<String> { (key == "HOME").then(|| home.display().to_string()) };
+        let dir = basalt_cache_dir(&lookup, &info("668ed3cd6e1e88e2"))?;
         let name = dir
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .ok_or_else(|| format!("the dir has no name: {}", dir.display()))?;
         assert_eq!(
-            name, "48cfb35ac8ea4b26",
-            "the name is the first 16 hex of sha256(\"/packs/x.basalt\"): {name}"
+            name, "668ed3cd6e1e88e2",
+            "the dir carries the pack's name verbatim: {name}"
         );
         Ok(())
     }
@@ -4176,6 +4255,81 @@ mod tests {
         // One slot short of the books: the mismatch is the whole start's.
         let answer = startup_registry(&mut setup, &booked, &settings[..1]);
         assert!(answer.is_none(), "a count mismatch gives up on the whole start");
+        Ok(())
+    }
+
+    #[test]
+    fn booking_a_model_with_no_pack_books_its_launch_sampling_in_launch_order() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/alpha.basalt", "backend": "basalt", "temperature": 0.7, "seed": 42, "reasoning-effort": "high"}]}"#;
+        let (loaded, path) = write_config(text, "lc_h2_booking.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        let model = booked[0].model;
+        let Some(defaults) = cfg.sampling_defaults_of(model) else {
+            panic!("the model booked its sampling");
+        };
+        let keys: Vec<&str> = defaults.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            ["temperature", "seed"],
+            "the merged sampling keys, in Python's order"
+        );
+        let chat = cfg.chat_defaults_of(model);
+        assert_eq!(chat.sampling.temperature, Some(0.7));
+        assert_eq!(chat.sampling.seed, Some(42));
+        assert_eq!(chat.reasoning_effort.as_deref(), Some("high"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_launch_value_python_refuses_refuses_the_booking_naming_the_model() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/alpha.basalt", "backend": "basalt"}]}"#;
+        let (loaded, path) = write_config(text, "lc_h2_refused.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let mut settings = model_settings(&loaded.file, &cli)?;
+        settings[0].argv.push("--temperature".to_string());
+        settings[0].argv.push("-1".to_string());
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let Err(err) = book_settings(&mut setup, &mut cfg, &loaded, &settings) else {
+            panic!("the launch value Python refuses must refuse the booking");
+        };
+        assert!(
+            err.starts_with("--config: model "),
+            "the refusal is the whole start's: {err}"
+        );
+        assert!(err.contains("alpha"), "the refusal names the model: {err}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_model_without_a_readable_pack_books_its_launch_defaults_and_is_left_to_the_check() -> Result<(), String> {
+        let text =
+            r#"{"models": [{"model": "packs/absent.basalt", "backend": "basalt", "temperature": 0.3, "seed": 7}]}"#;
+        let (loaded, path) = write_config(text, "lc_h2_absent_pack.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        let model = booked[0].model;
+        let Some(defaults) = cfg.sampling_defaults_of(model) else {
+            panic!("the launch defaults are booked");
+        };
+        assert_eq!(
+            defaults.get("temperature").and_then(serde_json::Value::as_f64),
+            Some(0.3)
+        );
+        assert!(
+            cfg.chat_defaults.contains_key(&model),
+            "the model is booked despite the absent pack"
+        );
         Ok(())
     }
 }

@@ -17,9 +17,9 @@
 //!   1521-1522); a request with images goes the media path, so the caller
 //!   routes it before `render`. `render` renders an image part as the
 //!   encoder's image item and never refuses it.
-//! - `reasoning_content`: `openai_to_messages` keeps a non-empty one
-//!   (serve/frontend.py 688-693), but `ChatMessage` has no such field, so an
-//!   echoed earlier thinking never reaches the template (a follow-up).
+//! - nothing: `openai_to_messages` keeps a non-empty `reasoning_content` on any
+//!   role's turn (serve/frontend.py 688-695), and [`ChatMessage`] now carries it
+//!   (`messages`), so an echoed earlier thinking reaches the template.
 
 use std::sync::Arc;
 
@@ -262,7 +262,10 @@ pub fn render_text(
                     // above; an on request names no switch.
                     enable_thinking: if thinking { None } else { Some(false) },
                     reasoning_effort: effort.clone(),
-                    preserve_thinking: base.preserve_thinking,
+                    // serve/frontend.py 743 + serve/models/qwen4_encoding.py
+                    // 147-151: the request's preserve_reasoning over the
+                    // template's own default (None = absent).
+                    preserve_thinking: req.reasoning.preserve.or(base.preserve_thinking),
                 },
             )
             .map_err(|e| request_error(e.to_string()))?;
