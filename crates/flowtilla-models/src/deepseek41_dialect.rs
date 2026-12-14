@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 
 use crate::deepseek41_encoding::{encode_messages, EncodeError, EncodeOptions, Mode};
 use crate::deepseek41_tools::to_json;
-use crate::parse::{Event, EventKind, ParserState, ToolCall};
+use crate::parse::{py_json_dumps_ascii, Event, EventKind, ParserState, ToolCall};
 use crate::qwen_dialect::Caps;
 
 // ---------------------------------------------------------------- class attributes
@@ -146,47 +146,6 @@ fn py_truthy(value: &Value) -> bool {
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
     }
-}
-
-/// Python `json.dumps(text)` with its default `ensure_ascii=True`: the text as
-/// a quoted JSON string - the seven short escapes, the other control characters
-/// as lowercase `\u00xx`, and every character above `~` as `\uXXXX` (astral
-/// characters as a surrogate pair). The `finish` path emits a held non-string
-/// value this way; `to_json` (`ensure_ascii=False`) would leave it raw.
-fn py_json_dumps_ascii(text: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c if (c as u32) > 0x7e => {
-                let cp = c as u32;
-                if let Some(astral) = cp.checked_sub(0x1_0000) {
-                    let _ = write!(
-                        out,
-                        "\\u{:04x}\\u{:04x}",
-                        0xd800 + (astral >> 10),
-                        0xdc00 + (astral & 0x3ff)
-                    );
-                } else {
-                    let _ = write!(out, "\\u{cp:04x}");
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// Python `str.lstrip()` with no argument: the leading whitespace Python

@@ -2911,6 +2911,12 @@ fn py_json_string(text: &str, ensure_ascii: bool) -> String {
     out
 }
 
+/// Python `json.dumps(text)` with its default `ensure_ascii=True`: the text as
+/// a quoted JSON string.
+pub(crate) fn py_json_dumps_ascii(text: &str) -> String {
+    py_json_string(text, true)
+}
+
 /// Python `json.dumps(value)` with `ensure_ascii=ensure_ascii` and Python's
 /// default separators (`", "` and `": "`), which `serde_json::to_string`
 /// does not produce.
