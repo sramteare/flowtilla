@@ -1064,21 +1064,24 @@ async fn start_generation_inner(
     // route's answer is one shape either way.
     //
     // The vision flag is the server's own record of Python's `svc.vision is not
-    // None` (`serve/service.py` 1507), which [`crate::facts::Facts::vision`]
-    // carries: the actor's object seam (`flowtilla_router::api::ReplicaBackend`)
+    // None`, which [`crate::facts::EngineFacts::vision`] carries per model: the
+    // per-model vision fact the start-up wiring filled for every Basalt model
+    // (`checked_books`), `Some(false)` for a model without image input - a
+    // `--vision` off, or a sidecar dropped under lazy loading of a single model -
+    // which is Python's `self.vision is None` (basalt @ 0db0a4faa
+    // `serve/service.py` 1507-1508), and `Some(true)` for `dynamic` and a kept
+    // sidecar. `None` is not wired - no fact for the model at all - so the check
+    // skips it. The actor's object seam (`flowtilla_router::api::ReplicaBackend`)
     // hands the handler the engine's *operations* only, never
     // `Backend::capabilities`, so the request path reads the facts the start-up
-    // wiring filled. `None` is a model the server holds no fact for, which is not
-    // a model known to be without vision: nothing fills the facts for every model
-    // yet, so such a model is not refused for vision (see [`media`]; tighten once
-    // LC5b and PK2 fill vision for every model).
+    // wiring filled.
     //
     // The two further fact-gated video faults - `dialect.video_pad` ("this model
     // reads no video") and the encoder's video state (`_video_state_check`,
-    // `serve/service.py` 1446-1464, 1466-1470) - hold `None`: `Facts` carries no field
-    // for either, so they are always unknown and their checks never run (the
-    // followups line of [`media`]).
-    let vision = shared.cfg.engine_facts.of_model(model).map(|facts| facts.vision);
+    // `serve/service.py` 1446-1464, 1466-1470) - still hold `None`: nothing fills
+    // a fact for either, so they are always unknown and their checks never run
+    // (the followups line of [`media`]).
+    let vision = shared.cfg.engine_facts.vision(model);
     if let Err(message) = media::check_media(&gen_request, vision, None, None) {
         let error = EngineError::Failed {
             status: Some(400),

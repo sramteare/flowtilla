@@ -1682,6 +1682,15 @@ fn checked_books(
     // switch (`basalt @ 0db0a4faa serve/config.py:785-786`) the Python carries to
     // `Service.fit_max_tokens` at `serve/server.py:501`.
     let mut fit = std::collections::BTreeSet::new();
+    // ENGINE-FACTS P3a-2a: each Basalt model's vision fact - "vision is not
+    // None" AFTER the lazy single-model sidecar drop (`basalt @ 0db0a4faa
+    // serve/server.py 369-375, 438-453, 441-442; serve/service.py 1507-1508`:
+    // `drop_sidecar_vision` drops a sidecar's vision for a lazy SINGLE model,
+    // `dynamic` staying on, and `_check_images` refuses images when
+    // `self.vision is None`). A model whose checks failed has no backend and
+    // so no entry; other engines (OpenAiChild) get NO entry: their vision
+    // stays "not wired" (None).
+    let mut vision = BTreeMap::new();
     for entry in &booked {
         if settings
             .get(entry.index)
@@ -1701,6 +1710,24 @@ fn checked_books(
                 if let Some(watch) = backend.live_facts() {
                     live.insert(entry.replica, watch);
                 }
+                // ENGINE-FACTS P3a-2a: the Basalt model's vision fact, the
+                // value [`basalt_launch_vision`] answers AFTER the lazy drop
+                // (`basalt @ 0db0a4faa serve/server.py 369-375, 438-453,
+                // 441-442; serve/service.py 1507-1508`); an OpenAiChild model
+                // gets no entry, its vision staying "not wired" (None). The
+                // PURE helper, not [`basalt_vision`]: `check_model` above
+                // already built this model's backend, and `basalt_vision`
+                // inside `basalt_backend` is the ONE place that warns -
+                // Python prints the drop's line once per model
+                // (`serve/server.py:374`, called at 441-442) - so asking the
+                // warning path again here would print it twice.
+                if loaded.models[entry.index].backend == BackendKind::Basalt {
+                    vision.insert(
+                        entry.model,
+                        basalt_launch_vision(&loaded.models[entry.index], settings.get(entry.index), multi).0
+                            != Vision::Off,
+                    );
+                }
                 backends.insert(entry.replica, backend);
                 failures.push(None);
             }
@@ -1708,7 +1735,7 @@ fn checked_books(
         }
     }
     // The table is filled here, before the spawn and before `cfg` is shared.
-    cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, fit);
+    cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, fit).with_vision(vision);
     Ok((booked, backends, failures))
 }
 
@@ -1861,6 +1888,22 @@ fn configured_context(model: Option<&ModelSettings>) -> u64 {
         .unwrap_or(0)
 }
 
+/// The PURE half of [`basalt_vision`]: the vision a Basalt model launches -
+/// the model's `--vision` mode (`build_model` 444-449) after lazy loading's
+/// drop ([`lazy_vision`], `serve/server.py:441-442`) - and whether the drop
+/// took place. NO side effect at all (no logging, no I/O); [`basalt_vision`]
+/// is the ONE place that warns, so a model asked about by both
+/// [`basalt_backend`] and the engine-facts fill in [`checked_books`] still
+/// prints Python's ONE warning line per model (`serve/server.py:374`, called
+/// once per model at 441-442).
+fn basalt_launch_vision(spec: &ModelSpec, model: Option<&ModelSettings>, multi: bool) -> (Vision, bool) {
+    lazy_vision(
+        vision_of(model, spec.launch.vision.as_deref()),
+        model.is_some_and(ModelSettings::lazy),
+        multi,
+    )
+}
+
 /// The vision a Basalt model launches: the model's `--vision` mode
 /// (`build_model` 444-449) after lazy loading's drop ([`lazy_vision`],
 /// `serve/server.py:441-442`). The drop is the ONE warning line the Python
@@ -1873,11 +1916,7 @@ fn configured_context(model: Option<&ModelSettings>) -> u64 {
 /// words (`flowtilla-config/src/cli.rs` `model_settings`/`merge_once`), so
 /// every model's `lazy()` answers the same.
 fn basalt_vision(spec: &ModelSpec, model: Option<&ModelSettings>, multi: bool) -> Vision {
-    let (vision, sidecar_dropped) = lazy_vision(
-        vision_of(model, spec.launch.vision.as_deref()),
-        model.is_some_and(ModelSettings::lazy),
-        multi,
-    );
+    let (vision, sidecar_dropped) = basalt_launch_vision(spec, model, multi);
     if sidecar_dropped {
         tracing::warn!(
             "model {}: lazy loading drops a sidecar image encoder, vision off; --vision dynamic stays on",
@@ -2225,6 +2264,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
     use std::sync::Arc;
     use tokio::signal::unix::{signal, Signal, SignalKind};
 
@@ -2790,6 +2830,277 @@ mod tests {
         assert!(
             !cfg.engine_facts.fit_max_tokens(nofit),
             "a model without the switch is not in the set"
+        );
+        Ok(())
+    }
+
+    /// ENGINE-FACTS P3a-2a's harness: the config `text` written by
+    /// [`write_config`], parsed and checked the way `run` does it, answered
+    /// with the `ServerConfig` whose `engine_facts` table [`checked_books`]
+    /// filled. The checks build the real kit from the tiny qwen4 pack at
+    /// `tests/data/lc5b_tok`, so the table is the production one, not a
+    /// refusal's.
+    fn checked_cfg(text: &str, name: &str, logs: &str) -> Result<ServerConfig, String> {
+        let (loaded, path) = write_config(text, name)?;
+        let mut words = vec!["--config".to_string(), path.display().to_string()];
+        words.push("--engine-bin".to_string());
+        words.push("/nowhere/basalt".to_string());
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../logs/tmp/{logs}"));
+        let (_books, _backends, failures) = checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir)?;
+        if let Some(reason) = failures.into_iter().flatten().next() {
+            return Err(format!("the fixture's own model check refused: {reason}"));
+        }
+        Ok(cfg)
+    }
+
+    /// The PK2 fixture the P3a vision tests need: a REAL minimal Basalt pack at
+    /// `logs/tmp/efp3a_rebase/<name>-<pid>-<n>.basalt` (one file per call, see
+    /// below), answered as the path the config's `model` word names. PK2 made the model path the pack: [`basalt_backend`]
+    /// opens `spec.entry.path` and takes the tokenizer from the pack's
+    /// `tokenizer/*` sections (`basalt @ 0db0a4faa serve/server.py:419-434`), so
+    /// `server.tokenizer` is not read any more and a config naming a pack that
+    /// is not there refuses the model BEFORE the vision fill - the vision fact
+    /// of a refused model stays unwired. The pack carries the `qwen4exp` meta
+    /// with the `qwen4` chat protocol (`dialect_for` answers Qwen4, the dialect
+    /// the tiny qwen4 tokenizer of `tests/data/lc5b_tok` shapes) and the four
+    /// tiny tokenizer sections as its `tokenizer/*` sections; no
+    /// `chat_template.jinja`, so the bundled template's dialect stands. The
+    /// layout is `tests/pk2_pack_boot/support.rs` `write_pack` (basalt @
+    /// 0db0a4faa `tools/model_file.py` 21-32): the header, the section index
+    /// inside the first 64 KiB, the sections right after, `file_bytes` the whole
+    /// file.
+    fn efp3a_pack(name: &str) -> Result<String, String> {
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        const HEADER_BYTES: usize = 65_536;
+        const META: &[u8] =
+            br#"{"name":"efp3a","gguf_kv":{"general.architecture":"qwen4exp","tokenizer.chat_protocol":"qwen4"}}"#;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/efp3a_rebase");
+        std::fs::create_dir_all(&dir).map_err(|err| format!("the pack dir {}: {err}", dir.display()))?;
+        let tok = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok");
+        let wide = |n: usize| -> Result<u64, String> { u64::try_from(n).map_err(|err| err.to_string()) };
+        let mut secs: Vec<(&str, Vec<u8>)> = vec![("meta", META.to_vec())];
+        for (section, file) in [
+            ("tokenizer/vocab.json", "vocab.json"),
+            ("tokenizer/merges.txt", "merges.txt"),
+            ("tokenizer/token_type.json", "token_type.json"),
+            ("tokenizer/tokenizer.json", "tokenizer.json"),
+        ] {
+            let path = tok.join(file);
+            let data = std::fs::read(&path).map_err(|err| format!("the tokenizer file {}: {err}", path.display()))?;
+            secs.push((section, data));
+        }
+        let mut index: Vec<u8> = Vec::new();
+        let mut body: Vec<u8> = Vec::new();
+        let mut offset = wide(HEADER_BYTES)?;
+        for (section, data) in &secs {
+            let mut entry = [0u8; 128];
+            entry[..section.len()].copy_from_slice(section.as_bytes());
+            entry[64..72].copy_from_slice(&offset.to_le_bytes());
+            entry[72..80].copy_from_slice(&wide(data.len())?.to_le_bytes());
+            entry[80..112].copy_from_slice(&flowtilla_engine::basalt::pack::sha256(data));
+            index.extend_from_slice(&entry);
+            body.extend_from_slice(data);
+            offset += wide(data.len())?;
+        }
+        let mut out: Vec<u8> = Vec::new();
+        out.extend_from_slice(b"BASALTMF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        let n = u32::try_from(secs.len()).map_err(|err| err.to_string())?;
+        out.extend_from_slice(&n.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(&[0u8; 40]);
+        out.extend_from_slice(&index);
+        out.resize(HEADER_BYTES, 0);
+        out.extend_from_slice(&body);
+        // One file per CALL: the tests run side by side - `cargo nextest` gives
+        // each test a process of its own, `cargo test` a thread of the one
+        // process - and several of them ask for the same pack, so a shared name
+        // would let one test's write be caught mid-flight by another test's
+        // `Pack::open` (the half-written pack refuses the model and its vision
+        // fact never gets filled). The process id tells the runs apart, the
+        // counter the calls of one run.
+        let tag = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("{name}-{}-{tag}.basalt", std::process::id()));
+        std::fs::write(&path, &out).map_err(|err| format!("the pack {}: {err}", path.display()))?;
+        Ok(path.display().to_string())
+    }
+
+    /// ENGINE-FACTS P3a-2a's V1: each Basalt model's vision fact is "vision is
+    /// not None" AFTER the lazy drop (`basalt @ 0db0a4faa serve/server.py
+    /// 369-375, 438-453, 441-442; serve/service.py 1507-1508`): `dynamic`
+    /// encodes in the engine (Some(true)), no vision word is none (Some(false))
+    /// and a sidecar `cpu` stays on for a server that is not lazy (Some(true)).
+    #[test]
+    fn each_basalt_models_vision_fact_follows_its_launch_vision() -> Result<(), String> {
+        let dynamic_pack = efp3a_pack("dyn")?;
+        let plain = efp3a_pack("plain")?;
+        let sidecar = efp3a_pack("sidecar")?;
+        let text = format!(
+            r#"{{"models": [
+               {{"model": "{dynamic_pack}", "vision": "dynamic"}},
+               {{"model": "{plain}"}},
+               {{"model": "{sidecar}", "vision": "cpu"}}]}}"#
+        );
+        let cfg = checked_cfg(&text, "efp3a2a_v1.json", "efp3a2a_v1_logs")?;
+        assert_eq!(
+            cfg.engine_facts.vision(cfg.models[0].0),
+            Some(true),
+            "dynamic encodes in the engine: vision is not None"
+        );
+        assert_eq!(
+            cfg.engine_facts.vision(cfg.models[1].0),
+            Some(false),
+            "no vision word is none: the fact is Some(false)"
+        );
+        assert_eq!(
+            cfg.engine_facts.vision(cfg.models[2].0),
+            Some(true),
+            "a sidecar stays on: the server is not lazy"
+        );
+        Ok(())
+    }
+
+    /// ENGINE-FACTS P3a-2a's V2: a lazy SINGLE model's sidecar is dropped to no
+    /// vision (`basalt @ 0db0a4faa serve/server.py 441-442`: `if a.lazy and not
+    /// multi: drop_sidecar_vision(cfg)`, 369-375: "lazy loading drops a sidecar
+    /// image encoder, vision off; --vision dynamic stays on"), while `dynamic`
+    /// stays on.
+    #[test]
+    fn a_lazy_single_model_sidecar_is_dropped_to_no_vision() -> Result<(), String> {
+        let sidecar = efp3a_pack("sidecar")?;
+        let lazy = format!(r#"{{"server": {{"lazy": true}}, "models": [{{"model": "{sidecar}", "vision": "cpu"}}]}}"#);
+        let cfg = checked_cfg(&lazy, "efp3a2a_v2_lazy.json", "efp3a2a_v2_logs")?;
+        assert_eq!(
+            cfg.engine_facts.vision(cfg.models[0].0),
+            Some(false),
+            "lazy and not multi drops the sidecar: vision is none"
+        );
+        let dynamic_pack = efp3a_pack("dyn")?;
+        let dynamic = format!(
+            r#"{{"server": {{"lazy": true}}, "models": [{{"model": "{dynamic_pack}", "vision": "dynamic"}}]}}"#
+        );
+        let cfg = checked_cfg(&dynamic, "efp3a2a_v2_dyn.json", "efp3a2a_v2_dyn_logs")?;
+        assert_eq!(
+            cfg.engine_facts.vision(cfg.models[0].0),
+            Some(true),
+            "lazy does not drop dynamic: it encodes inside the engine"
+        );
+        Ok(())
+    }
+
+    /// A `tracing_subscriber::fmt` writer that forwards every slice it is given
+    /// over a sync channel, so a test can install it as its default subscriber's
+    /// writer (`tracing::subscriber::with_default`) and read the captured lines
+    /// back afterwards. The channel is the workspace's answer to the
+    /// shared-memory locks (`clippy.toml`: "use channels or task-local state
+    /// instead"), the way `tests/logs_tm6_layer.rs` captures its layer's lines;
+    /// `Clone` hands the same sender to every writer the subscriber makes, and
+    /// the capacity is one no test fills, so `try_send` always lands.
+    #[derive(Clone)]
+    struct Capture(SyncSender<Vec<u8>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .try_send(buf.to_vec())
+                .map_err(|_| std::io::Error::other("the capture channel is full or closed"))?;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for Capture {
+        type Writer = Capture;
+
+        fn make_writer(&self) -> Capture {
+            self.clone()
+        }
+    }
+
+    /// Every slice the capture sent, in order, as one text.
+    fn captured_text(rx: &Receiver<Vec<u8>>) -> String {
+        let mut bytes = Vec::new();
+        while let Ok(chunk) = rx.try_recv() {
+            bytes.extend_from_slice(&chunk);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The integrator's fix (efp3a2afix1): a lazy single-model sidecar's drop
+    /// prints its warning EXACTLY ONCE through the whole `checked_books` flow -
+    /// `check_model` builds the backend, and `basalt_vision` inside
+    /// `basalt_backend` is the ONE place that warns (Python's ONE print,
+    /// `basalt @ 0db0a4faa serve/server.py:374`, called once per model at
+    /// 441-442), while the engine-facts fill asks the PURE
+    /// [`basalt_launch_vision`], which does not log. The answer is unchanged
+    /// from V2: the sidecar is dropped and the model's vision fact is
+    /// `Some(false)`.
+    #[test]
+    fn a_lazy_single_model_sidecar_warns_once_and_is_dropped_to_no_vision() -> Result<(), String> {
+        let sidecar = efp3a_pack("sidecar")?;
+        let lazy = format!(r#"{{"server": {{"lazy": true}}, "models": [{{"model": "{sidecar}", "vision": "cpu"}}]}}"#);
+        let (tx, rx) = sync_channel::<Vec<u8>>(64);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Capture(tx))
+            .finish();
+        let mut checked: Option<ServerConfig> = None;
+        tracing::subscriber::with_default(subscriber, || -> Result<(), String> {
+            checked = Some(checked_cfg(
+                &lazy,
+                "efp3a2afix1_warns_once.json",
+                "efp3a2afix1_warns_once_logs",
+            )?);
+            Ok(())
+        })?;
+        let cfg = checked.ok_or("the checked config never came back")?;
+        let text = captured_text(&rx);
+        let phrase = "lazy loading drops a sidecar image encoder";
+        let hits = text.matches(phrase).count();
+        assert_eq!(
+            hits, 1,
+            "the drop's line prints exactly once (once per model, from \
+             basalt_vision in basalt_backend), got {hits}:\n{text}"
+        );
+        assert_eq!(
+            cfg.engine_facts.vision(cfg.models[0].0),
+            Some(false),
+            "lazy and not multi drops the sidecar: vision is none"
+        );
+        Ok(())
+    }
+
+    /// ENGINE-FACTS P3a-2a's V3: a lazy SET keeps its sidecars - `multi` is the
+    /// Python's own (more than one configured model, `basalt @ 0db0a4faa
+    /// serve/server.py:607`), and `drop_sidecar_vision` is called only `if a.lazy
+    /// and not multi` (441-442): the first model's `cpu` sidecar stays
+    /// (Some(true)), the second's absence of vision stands none (Some(false)).
+    #[test]
+    fn a_lazy_set_keeps_its_sidecar() -> Result<(), String> {
+        let sidecar = efp3a_pack("sidecar")?;
+        let plain = efp3a_pack("plain")?;
+        let text = format!(
+            r#"{{"server": {{"lazy": true}}, "models": [
+               {{"model": "{sidecar}", "vision": "cpu"}},
+               {{"model": "{plain}"}}]}}"#
+        );
+        let cfg = checked_cfg(&text, "efp3a2a_v3.json", "efp3a2a_v3_logs")?;
+        assert_eq!(
+            cfg.engine_facts.vision(cfg.models[0].0),
+            Some(true),
+            "a multi set keeps the sidecar: vision is not None"
+        );
+        assert_eq!(
+            cfg.engine_facts.vision(cfg.models[1].0),
+            Some(false),
+            "a model with no vision word is none"
         );
         Ok(())
     }

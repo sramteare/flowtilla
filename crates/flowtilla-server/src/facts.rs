@@ -77,7 +77,9 @@ pub use flowtilla_engine::backend::LiveFacts;
 /// (ENGINE-FACTS P3); [`EngineFacts::live`] is one replica's [`LiveFacts`], a
 /// borrow of the watch its backend publishes on, keyed per replica so a pool's
 /// replicas each keep their own; [`EngineFacts::fit_max_tokens`] is the
-/// model's configured `--fit-max-tokens`. Cheap to clone: every part is shared.
+/// model's configured `--fit-max-tokens`; [`EngineFacts::vision`] is the
+/// model's image-input flag, a per-model map the production builder fills.
+/// Cheap to clone: every part is shared.
 #[derive(Clone)]
 pub struct EngineFacts {
     /// The static facts per model.
@@ -88,6 +90,10 @@ pub struct EngineFacts {
     >,
     /// The models whose `--fit-max-tokens` is on.
     fit_max_tokens: std::sync::Arc<std::collections::BTreeSet<flowtilla_router::api::ModelId>>,
+    /// Per-model image input: each Basalt model's `vision is not None`
+    /// (the `vision` the production builder fills per model, see
+    /// [`EngineFacts::vision`]), empty until filled.
+    vision: std::sync::Arc<std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>>,
 }
 
 impl EngineFacts {
@@ -105,6 +111,7 @@ impl EngineFacts {
             of_model: std::sync::Arc::new(of_model),
             live: std::sync::Arc::new(std::collections::BTreeMap::new()),
             fit_max_tokens: std::sync::Arc::new(std::collections::BTreeSet::new()),
+            vision: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -134,6 +141,7 @@ impl EngineFacts {
             of_model: std::sync::Arc::new(|_model| None),
             live: std::sync::Arc::new(live),
             fit_max_tokens: std::sync::Arc::new(fit_max_tokens),
+            vision: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -155,5 +163,123 @@ impl EngineFacts {
     #[must_use]
     pub fn fit_max_tokens(&self, model: flowtilla_router::api::ModelId) -> bool {
         self.fit_max_tokens.contains(&model)
+    }
+
+    /// The production builder's per-model vision map, which main.rs fills with
+    /// each Basalt model's `vision is not None`; keeps the live table, the fit
+    /// set and the static facts as they are.
+    #[must_use]
+    pub fn with_vision(self, vision: std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>) -> Self {
+        Self {
+            vision: std::sync::Arc::new(vision),
+            ..self
+        }
+    }
+
+    /// Whether the model takes image input, as the route's media check reads it:
+    /// the per-model map's entry when the production builder filled one, else the
+    /// static facts' `vision` (`self.of_model(model).map(|facts| facts.vision)`).
+    ///
+    /// - `None`: vision is not wired here - neither the map nor the static facts
+    ///   say anything for this model - so the route's media check skips, as it
+    ///   always has for a model the facts do not cover.
+    /// - `Some(false)`: Python's `self.vision is None` (basalt @ 0db0a4faa
+    ///   serve/service.py 1507): the model's image input is off, so the exact
+    ///   no-vision 400 answers. That includes a sidecar dropped under lazy
+    ///   loading of a single model (serve/server.py 369-375, 441-442).
+    /// - `Some(true)`: Python's `self.vision is not None` - a `Vision` sidecar, or
+    ///   `EngineVision` for "dynamic" (serve/server.py 438-453) - so the check
+    ///   passes.
+    #[must_use]
+    pub fn vision(&self, model: flowtilla_router::api::ModelId) -> Option<bool> {
+        self.vision
+            .get(&model)
+            .copied()
+            .or_else(|| self.of_model(model).map(|facts| facts.vision))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_entry_and_no_static_facts_answers_none() {
+        let m = flowtilla_router::api::ModelId(1);
+        assert_eq!(EngineFacts::none().vision(m), None);
+    }
+
+    #[test]
+    fn an_entry_true_answers_some_true_over_static_false() {
+        let m = flowtilla_router::api::ModelId(1);
+        let static_facts = Facts {
+            vision: false,
+            ..Facts::default()
+        };
+        let engine = EngineFacts::from_fn(move |_model| Some(static_facts.clone()));
+        let vision = std::collections::BTreeMap::from([(m, true)]);
+        let facts = engine.with_vision(vision);
+        assert_eq!(facts.vision(m), Some(true));
+    }
+
+    #[test]
+    fn an_entry_false_answers_some_false_over_static_true() {
+        let m = flowtilla_router::api::ModelId(1);
+        let static_facts = Facts {
+            vision: true,
+            ..Facts::default()
+        };
+        let engine = EngineFacts::from_fn(move |_model| Some(static_facts.clone()));
+        let vision = std::collections::BTreeMap::from([(m, false)]);
+        let facts = engine.with_vision(vision);
+        assert_eq!(facts.vision(m), Some(false));
+    }
+
+    #[test]
+    fn no_entry_falls_back_to_the_static_fact() {
+        let m = flowtilla_router::api::ModelId(1);
+        let bare = flowtilla_router::api::ModelId(2);
+        let other = flowtilla_router::api::ModelId(3);
+        let static_facts = Facts {
+            vision: true,
+            ..Facts::default()
+        };
+        let engine = EngineFacts::from_fn(move |model| if model == m { Some(static_facts.clone()) } else { None });
+        let vision = std::collections::BTreeMap::from([(other, true)]);
+        let facts = engine.with_vision(vision);
+        assert_eq!(facts.vision(m), Some(true));
+        assert_eq!(facts.vision(bare), None);
+    }
+
+    #[test]
+    fn with_vision_keeps_the_live_table_and_the_fit_set() {
+        let (tx, rx) = tokio::sync::watch::channel(LiveFacts {
+            max_context: 8192,
+            known_ctx: 8192,
+            batch: 2,
+        });
+        let replica = flowtilla_router::api::ReplicaId(1);
+        let model = flowtilla_router::api::ModelId(1);
+        let live = std::collections::BTreeMap::from([(replica, rx)]);
+        let mut fit = std::collections::BTreeSet::new();
+        fit.insert(model);
+        let vision = std::collections::BTreeMap::from([(model, true)]);
+        let facts = EngineFacts::from_table(live, fit).with_vision(vision);
+        let published = facts.live(replica);
+        assert!(published.is_some(), "the replica's live facts");
+        assert_eq!(published.map(|l| l.max_context), Some(8192));
+        assert_eq!(published.map(|l| l.known_ctx), Some(8192));
+        assert_eq!(published.map(|l| l.batch), Some(2));
+        assert!(facts.fit_max_tokens(model));
+        assert_eq!(facts.vision(model), Some(true));
+        drop(tx);
+    }
+
+    #[test]
+    fn the_production_table_has_no_vision_until_it_is_filled() {
+        let m = flowtilla_router::api::ModelId(1);
+        let facts = EngineFacts::from_table(std::collections::BTreeMap::new(), std::collections::BTreeSet::new());
+        assert_eq!(facts.vision(m), None);
+        assert_eq!(facts.of_model(m), None);
     }
 }
