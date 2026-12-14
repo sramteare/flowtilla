@@ -10,18 +10,16 @@
 //! error case compares the exact `error.message` against
 //! [`flowtilla_models::deepseek41_encoding::EncodeError`].
 //!
-//! ORDER. The generator stores every entry with `sort_keys=True`
-//! (gen_deepseek41_encoding_corpus.py:1005), which sorts dict keys
-//! alphabetically and loses the insertion order Python saw. For
-//! `render_tools` that order is part of the answer: `to_json` is
-//! `json.dumps` (insertion order) and the golden's schema line shows the
-//! fixture's order (gen_deepseek41_encoding_corpus.py:85-95: `name`,
-//! `description`, `parameters` with `type`, `properties`, `required`). The
-//! two `render_tools` cases therefore restore the fixture's order with
-//! [`restore_tool_order`] before the call; the golden itself is untouched.
-//! The other three functions read their args by key or over arrays (which
-//! keep their order under `sort_keys`), so their stored args reproduce the
-//! Python input as-is.
+//! ORDER. The generator stores every entry with `sort_keys=True` and
+//! computes each golden from the args after a round trip through that same
+//! serialization, so the stored args are exactly the input the reference
+//! saw - and exactly the input a reader of the file sees. For
+//! `render_tools` the key order is part of the answer (`to_json` is
+//! `json.dumps`, insertion order), and the stored order is the sorted one
+//! the golden's schema lines show, so the call renders the parsed args
+//! as-is. The other three functions read their args by key or over arrays
+//! (which keep their order under `sort_keys`), so their stored args
+//! reproduce the Python input as-is.
 
 use flowtilla_models::deepseek41_encoding::{
     encode_arguments_to_dsml, find_last_user_index, render_reasoning_effort, render_tools,
@@ -135,39 +133,6 @@ fn check_string_case(
     }
 }
 
-/// Reorder a tool dict's keys into the generator fixture's insertion order
-/// (gen_deepseek41_encoding_corpus.py:85-95): `name`, `description`,
-/// `parameters` (with `type`, `properties`, `required` inside), then any
-/// further key in its stored order. See the module doc for why.
-fn restore_tool_order(tool: &Value) -> Value {
-    fn ordered(map: &serde_json::Map<String, Value>, first: &[&str]) -> Value {
-        let mut out = serde_json::Map::new();
-        for key in first {
-            if let Some(v) = map.get(*key) {
-                out.insert((*key).to_string(), v.clone());
-            }
-        }
-        for (k, v) in map {
-            if !out.contains_key(k) {
-                out.insert(k.clone(), v.clone());
-            }
-        }
-        Value::Object(out)
-    }
-    let map = tool
-        .as_object()
-        .unwrap_or_else(|| panic!("{}: tool is not an object", tool));
-    let mut restored = ordered(map, &["name", "description", "parameters"]);
-    if let Some(params) = restored.get_mut("parameters") {
-        let pm = params
-            .as_object()
-            .cloned()
-            .unwrap_or_else(|| panic!("parameters is not an object"));
-        *params = ordered(&pm, &["type", "properties", "required"]);
-    }
-    restored
-}
-
 #[test]
 fn render_reasoning_effort_matches_the_golden() {
     let cases = read_cases();
@@ -205,8 +170,7 @@ fn render_tools_matches_the_golden() {
         let tools = args_of(case, "tools")
             .as_array()
             .unwrap_or_else(|| panic!("{}: tools is not an array", id_of(case)));
-        let restored: Vec<Value> = tools.iter().map(restore_tool_order).collect();
-        let got = render_tools(&restored);
+        let got = render_tools(tools);
         check_string_case(case, &Ok(got), &mut fails);
     }
     println!("{TOOLS_FN}: {checked} cases");

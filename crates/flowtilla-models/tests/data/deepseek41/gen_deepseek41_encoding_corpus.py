@@ -19,6 +19,9 @@ neither is provided.)
 
 Output: encoding_corpus.jsonl - a header line (counts per group + the basalt commit) then
 one line per case, {"id", "fn", "args", "result"} or {"id", "fn", "args", "error"}.
+Every expected value is computed from the case's args after a round trip through the same
+serialization the file is written with, so the reference function sees exactly the key
+order a reader of the file sees.
 Deterministic: no clocks, no random ids, sorted dict keys (sort_keys=True,
 ensure_ascii=False), one trailing newline. --check regenerates in memory and compares byte
 for byte with the file on disk, naming the first differing id (exit 1 on any difference).
@@ -45,8 +48,17 @@ GROUPS = ("encode", "images", "helpers", "template", "grid")
 
 # ---------------------------------------------------------------- recording
 
+def canonical(obj):
+    """Round-trip obj through the serialization the corpus file is written with
+    (sort_keys=True, ensure_ascii=False): the structure a reader of the file gets,
+    and the key order the reference function must be invoked with."""
+    return json.loads(json.dumps(obj, sort_keys=True, ensure_ascii=False))
+
+
 class Corpus:
-    """Collects cases, dedupes identical (fn, args), keeps deterministic ids."""
+    """Collects cases, dedupes identical (fn, args), keeps deterministic ids. The
+    reference is invoked on the args round-tripped through the file's own
+    serialization, so every expected value comes from the JSON the corpus writes."""
 
     def __init__(self):
         self.rows = []          # list of (group, entry)
@@ -54,17 +66,23 @@ class Corpus:
         self._seq = 0
 
     def add(self, group, name, fn, args, call):
-        key = (fn, json.dumps(args, sort_keys=True, ensure_ascii=False))
+        # The one place between a call site and the reference: round-trip the args
+        # through the same serialization the file uses, so the expected value is
+        # computed from exactly the input the corpus contains. The invocation gets
+        # its own copy of that structure - sort_tool_results_by_call_order rewrites
+        # message blocks in place, and the recorded args must stay the input.
+        canon = canonical(args)
+        key = (fn, json.dumps(canon, sort_keys=True, ensure_ascii=False))
         if key in self._seen:
             return None
         self._seen.add(key)
         self._seq += 1
         cid = "%s-%03d-%s" % (group, self._seq, name)
         try:
-            result = call()
-            entry = {"id": cid, "fn": fn, "args": args, "result": result}
+            result = call(canonical(canon))
+            entry = {"id": cid, "fn": fn, "args": canon, "result": result}
         except Exception as exc:                       # noqa: BLE001 - recorded, not swallowed
-            entry = {"id": cid, "fn": fn, "args": args,
+            entry = {"id": cid, "fn": fn, "args": canon,
                      "error": {"type": type(exc).__name__, "message": str(exc)}}
         self.rows.append((group, entry))
         return entry
@@ -168,49 +186,44 @@ def build_encode(enc, corpus):
                     "encode_messages",
                     {"messages": plain, "thinking_mode": mode,
                      "drop_thinking": drop, "reasoning_effort": effort},
-                    lambda m=plain, md=mode, dr=drop, ef=effort:
-                    enc.encode_messages(m, thinking_mode=md, drop_thinking=dr,
-                                        reasoning_effort=ef))
+                    lambda a: enc.encode_messages(**a))
 
     # 1b. invalid reasoning efforts (recorded errors)
     for effort in (0, 101, "bogus"):
         corpus.add(
             "encode", "effort_bad_%s" % effort, "encode_messages",
             {"messages": plain, "thinking_mode": "thinking", "reasoning_effort": effort},
-            lambda m=plain, ef=effort: enc.encode_messages(m, thinking_mode="thinking",
-                                                           reasoning_effort=ef))
+            lambda a: enc.encode_messages(**a))
 
     # 1c. with / without a system message
     sysmsg = msg("system", "You are terse.")
     corpus.add("encode", "with_system_thinking", "encode_messages",
                {"messages": [sysmsg, user], "thinking_mode": "thinking"},
-               lambda: enc.encode_messages([dict(sysmsg), dict(user)], thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
     corpus.add("encode", "with_system_chat", "encode_messages",
                {"messages": [sysmsg, user], "thinking_mode": "chat"},
-               lambda: enc.encode_messages([dict(sysmsg), dict(user)], thinking_mode="chat"))
+               lambda a: enc.encode_messages(**a))
     corpus.add("encode", "without_system_thinking", "encode_messages",
                {"messages": plain, "thinking_mode": "thinking"},
-               lambda: enc.encode_messages([dict(user)], thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
 
     # 1d. tools none / one / several (wrapped, in the system message)
     corpus.add("encode", "tools_none", "encode_messages",
                {"messages": [dict(sysmsg), dict(user)], "thinking_mode": "thinking"},
-               lambda: enc.encode_messages([dict(sysmsg), dict(user)], thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
     sys_one = msg("system", "You are terse.", tools=wrap([WEATHER_FN]))
     corpus.add("encode", "tools_one", "encode_messages",
                {"messages": [sys_one, user], "thinking_mode": "thinking"},
-               lambda: enc.encode_messages([dict(sys_one), dict(user)], thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
     sys_several = msg("system", "You are terse.", tools=wrap([WEATHER_FN, POP_FN]))
     corpus.add("encode", "tools_several", "encode_messages",
                {"messages": [sys_several, user], "thinking_mode": "thinking"},
-               lambda: enc.encode_messages([dict(sys_several), dict(user)],
-                                           thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
     # tools without a system message: the template would insert one; encode_messages does not
     corpus.add("encode", "tools_no_system", "encode_messages",
                {"messages": [msg("user", "weather?", tools=wrap([WEATHER_FN]))],
                 "thinking_mode": "thinking"},
-               lambda: enc.encode_messages(
-                   [msg("user", "weather?", tools=wrap([WEATHER_FN]))], thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
 
     # 1e. multi-turn, several tool results deliberately out of call order
     multi = [
@@ -225,10 +238,10 @@ def build_encode(enc, corpus):
     ]
     corpus.add("encode", "multiturn_tool_results_out_of_order", "encode_messages",
                {"messages": multi, "thinking_mode": "thinking"},
-               lambda: enc.encode_messages(_copy(multi), thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
     corpus.add("encode", "multiturn_tool_results_out_of_order_chat", "encode_messages",
                {"messages": multi, "thinking_mode": "chat"},
-               lambda: enc.encode_messages(_copy(multi), thinking_mode="chat"))
+               lambda a: enc.encode_messages(**a))
 
     # 1f. assistant reasoning_content in an earlier turn
     reasoning_turn = [
@@ -240,74 +253,63 @@ def build_encode(enc, corpus):
         corpus.add("encode", "reasoning_content_drop%d" % drop, "encode_messages",
                    {"messages": reasoning_turn, "thinking_mode": "thinking",
                     "drop_thinking": drop},
-                   lambda m=reasoning_turn, dr=drop: enc.encode_messages(
-                       _copy(m), thinking_mode="thinking", drop_thinking=dr))
+                   lambda a: enc.encode_messages(**a))
 
     # 1g. an assistant message last (prefix of a generation)
     assistant_last = [msg("user", "q"), msg("assistant", "A", reasoning_content="r")]
     corpus.add("encode", "assistant_last_thinking", "encode_messages",
                {"messages": assistant_last, "thinking_mode": "thinking"},
-               lambda: enc.encode_messages(_copy(assistant_last), thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
     corpus.add("encode", "assistant_last_chat", "encode_messages",
                {"messages": assistant_last, "thinking_mode": "chat"},
-               lambda: enc.encode_messages(_copy(assistant_last), thinking_mode="chat"))
+               lambda a: enc.encode_messages(**a))
 
     # 1h. content as a list of text parts
     parts = [msg("user", [text_part("Be brief."), text_part(" Then answer.")])]
     corpus.add("encode", "content_text_parts", "encode_messages",
                {"messages": parts, "thinking_mode": "thinking"},
-               lambda: enc.encode_messages(_copy(parts), thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
 
     # 1i. a mid-conversation system message
     mid_system = [msg("system", "S0"), msg("user", "u1"),
                   msg("system", "S1"), msg("user", "u2")]
     corpus.add("encode", "mid_system", "encode_messages",
                {"messages": mid_system, "thinking_mode": "thinking"},
-               lambda: enc.encode_messages(_copy(mid_system), thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
 
     # 1j. context + add_default_bos_token variations
     corpus.add("encode", "with_context", "encode_messages",
                {"messages": [msg("user", "u")], "context": [msg("system", "ctx")],
                 "thinking_mode": "thinking"},
-               lambda: enc.encode_messages([msg("user", "u")], context=[msg("system", "ctx")],
-                                           thinking_mode="thinking"))
+               lambda a: enc.encode_messages(**a))
     corpus.add("encode", "no_default_bos", "encode_messages",
                {"messages": plain, "thinking_mode": "chat", "add_default_bos_token": False},
-               lambda: enc.encode_messages(_copy(plain), thinking_mode="chat",
-                                           add_default_bos_token=False))
+               lambda a: enc.encode_messages(**a))
 
     # 1k. error paths
     corpus.add("encode", "err_unknown_role", "encode_messages",
                {"messages": [msg("wizard", "hi")], "thinking_mode": "chat"},
-               lambda: enc.encode_messages([msg("wizard", "hi")], thinking_mode="chat"))
+               lambda a: enc.encode_messages(**a))
     corpus.add("encode", "err_empty_messages", "encode_messages",
                {"messages": [], "thinking_mode": "chat"},
-               lambda: enc.encode_messages([], thinking_mode="chat"))
+               lambda a: enc.encode_messages(**a))
     corpus.add("encode", "err_toolcall_missing_arguments", "encode_messages",
                {"messages": [msg("user", "q"),
                              msg("assistant", "", tool_calls=[
                                  {"id": "c1", "type": "function",
                                   "function": {"name": "get_weather"}}])],
                 "thinking_mode": "chat"},
-               lambda: enc.encode_messages(
-                   [msg("user", "q"),
-                    msg("assistant", "", tool_calls=[
-                        {"id": "c1", "type": "function",
-                         "function": {"name": "get_weather"}}])], thinking_mode="chat"))
+               lambda a: enc.encode_messages(**a))
     corpus.add("encode", "err_toolcall_missing_name", "encode_messages",
                {"messages": [msg("user", "q"),
                              msg("assistant", "", tool_calls=[
                                  {"id": "c1", "type": "function",
                                   "function": {"arguments": "{}"}}])],
                 "thinking_mode": "chat"},
-               lambda: enc.encode_messages(
-                   [msg("user", "q"),
-                    msg("assistant", "", tool_calls=[
-                        {"id": "c1", "type": "function",
-                         "function": {"arguments": "{}"}}])], thinking_mode="chat"))
+               lambda a: enc.encode_messages(**a))
     corpus.add("encode", "err_bad_thinking_mode", "encode_messages",
                {"messages": plain, "thinking_mode": "yolo"},
-               lambda: enc.encode_messages(_copy(plain), thinking_mode="yolo"))
+               lambda a: enc.encode_messages(**a))
 
 
 def _copy(obj):
@@ -320,48 +322,43 @@ def build_images(enc, corpus):
     one = [msg("user", [text_part("what is this?"),
                         {"type": "image_url", "image_url": {"url": "/a.png"}}])]
     corpus.add("images", "one_image", "process_image_messages", {"messages": one},
-               lambda: enc.process_image_messages(_copy(one)))
+               lambda a: enc.process_image_messages(**a))
 
     several = [msg("user", [{"type": "image_url", "image_url": {"url": "/a.png"}},
                             text_part("and"),
                             {"type": "image_url", "image_url": {"url": "/b.png"}},
                             {"type": "image_url", "image_url": {"url": "/c.png"}}])]
     corpus.add("images", "several_images", "process_image_messages", {"messages": several},
-               lambda: enc.process_image_messages(_copy(several)))
+               lambda a: enc.process_image_messages(**a))
 
     # an image inside a tool result's content list
     tool_img = [msg("user", [{"type": "tool_result", "tool_use_id": "c1", "content": [
         text_part("17C,"), {"type": "image_url", "image_url": {"url": "/sky.png"}}]}])]
     corpus.add("images", "image_in_tool_result", "process_image_messages", {"messages": tool_img},
-               lambda: enc.process_image_messages(_copy(tool_img)))
+               lambda a: enc.process_image_messages(**a))
 
     # a message whose content is a plain string carrying the image placeholder: refused
     corpus.add("images", "err_sp_token_in_content", "process_image_messages",
                {"messages": [msg("user", "look <｜deepseek_image｜> here")]},
-               lambda: enc.process_image_messages(
-                   [msg("user", "look <｜deepseek_image｜> here")]))
+               lambda a: enc.process_image_messages(**a))
     # the placeholder inside reasoning_content: refused
     corpus.add("images", "err_sp_token_in_reasoning", "process_image_messages",
                {"messages": [msg("assistant", "A", reasoning_content="<｜deepseek_image｜>")]},
-               lambda: enc.process_image_messages(
-                   [msg("assistant", "A", reasoning_content="<｜deepseek_image｜>")]))
+               lambda a: enc.process_image_messages(**a))
     # an image block with no usable source: refused
     corpus.add("images", "err_image_no_source", "process_image_messages",
                {"messages": [msg("user", [{"type": "image_url", "image_url": {}}])]},
-               lambda: enc.process_image_messages(
-                   [msg("user", [{"type": "image_url", "image_url": {}}])]))
+               lambda a: enc.process_image_messages(**a))
     # the image placeholder inside a text block: refused
     corpus.add("images", "err_placeholder_in_text_block", "process_image_messages",
                {"messages": [msg("user", [text_part("here <｜deepseek_image｜> there")])]},
-               lambda: enc.process_image_messages(
-                   [msg("user", [text_part("here <｜deepseek_image｜> there")])]))
+               lambda a: enc.process_image_messages(**a))
 
     # encode_messages with return_multi_modal_data still false (text placeholder only)
     corpus.add("images", "encode_one_image_text_only", "encode_messages",
                {"messages": one, "thinking_mode": "thinking",
                 "return_multi_modal_data": False},
-               lambda: enc.encode_messages(_copy(one), thinking_mode="thinking",
-                                           return_multi_modal_data=False))
+               lambda a: enc.encode_messages(**a))
 
 
 # ---------------------------------------------------------------- group 3: helpers
@@ -371,46 +368,39 @@ def build_helpers(enc, corpus):
     for name, value in [("dict", {"a": 1, "b": [1, 2]}), ("string", "héllo"),
                         ("list", [1, "x", None]), ("number", 3.5)]:
         corpus.add("helpers", "to_json_" + name, "to_json", {"value": value},
-                   lambda v=value: enc.to_json(v))
+                   lambda a: enc.to_json(**a))
 
     # tools_from_openai_format
     corpus.add("helpers", "tools_from_one", "tools_from_openai_format",
                {"tools": wrap([WEATHER_FN])},
-               lambda: enc.tools_from_openai_format(wrap([WEATHER_FN])))
+               lambda a: enc.tools_from_openai_format(**a))
     corpus.add("helpers", "tools_from_several", "tools_from_openai_format",
                {"tools": wrap([WEATHER_FN, POP_FN])},
-               lambda: enc.tools_from_openai_format(wrap([WEATHER_FN, POP_FN])))
+               lambda a: enc.tools_from_openai_format(**a))
     corpus.add("helpers", "tools_from_namespaced", "tools_from_openai_format",
                {"tools": [{"type": "function", "function": dict(WEATHER_FN, namespace="home")}]},
-               lambda: enc.tools_from_openai_format(
-                   [{"type": "function", "function": dict(WEATHER_FN, namespace="home")}]))
+               lambda a: enc.tools_from_openai_format(**a))
     corpus.add("helpers", "err_tools_from_bad_name", "tools_from_openai_format",
                {"tools": [{"type": "function", "function": dict(WEATHER_FN, name="a::b::c")}]},
-               lambda: enc.tools_from_openai_format(
-                   [{"type": "function", "function": dict(WEATHER_FN, name="a::b::c")}]))
+               lambda a: enc.tools_from_openai_format(**a))
 
     # tool_calls_from_openai_format / tool_calls_to_openai_format
     one_call = [openai_call("c1", "get_weather", '{"city": "Paris"}')]
     corpus.add("helpers", "tc_from_one", "tool_calls_from_openai_format",
                {"tool_calls": one_call},
-               lambda: enc.tool_calls_from_openai_format(_copy(one_call)))
+               lambda a: enc.tool_calls_from_openai_format(**a))
     corpus.add("helpers", "tc_from_two", "tool_calls_from_openai_format",
                {"tool_calls": [openai_call("c1", "get_weather", '{"city": "Paris"}'),
                                openai_call("c2", "get_population", '{"city": "Lyon"}')]},
-               lambda: enc.tool_calls_from_openai_format(
-                   [openai_call("c1", "get_weather", '{"city": "Paris"}'),
-                    openai_call("c2", "get_population", '{"city": "Lyon"}')]))
+               lambda a: enc.tool_calls_from_openai_format(**a))
     corpus.add("helpers", "tc_to_one", "tool_calls_to_openai_format",
                {"tool_calls": [{"name": "get_weather", "arguments": '{"city": "Paris"}'}]},
-               lambda: enc.tool_calls_to_openai_format(
-                   [{"name": "get_weather", "arguments": '{"city": "Paris"}'}]))
+               lambda a: enc.tool_calls_to_openai_format(**a))
     corpus.add("helpers", "tc_to_two", "tool_calls_to_openai_format",
                {"tool_calls": [{"name": "get_weather", "arguments": "{}"},
                                {"name": "get_population", "arguments": "{}",
                                 "namespace": "home"}]},
-               lambda: enc.tool_calls_to_openai_format(
-                   [{"name": "get_weather", "arguments": "{}"},
-                    {"name": "get_population", "arguments": "{}", "namespace": "home"}]))
+               lambda a: enc.tool_calls_to_openai_format(**a))
 
     # merge_tool_messages / sort_tool_results_by_call_order
     merge_in = [msg("user", "hi"),
@@ -418,7 +408,7 @@ def build_helpers(enc, corpus):
                 msg("tool", "r2", tool_call_id="c2")]
     corpus.add("helpers", "merge_tool_messages", "merge_tool_messages",
                {"messages": merge_in},
-               lambda: enc.merge_tool_messages(_copy(merge_in)))
+               lambda a: enc.merge_tool_messages(**a))
     sort_in = [
         msg("assistant", "", tool_calls=[openai_call("c1", "get_weather", "{}"),
                                          openai_call("c2", "get_population", "{}")]),
@@ -428,129 +418,121 @@ def build_helpers(enc, corpus):
     ]
     corpus.add("helpers", "sort_tool_results_by_call_order", "sort_tool_results_by_call_order",
                {"messages": sort_in},
-               lambda: enc.sort_tool_results_by_call_order(_copy(sort_in)))
+               lambda a: enc.sort_tool_results_by_call_order(**a))
 
     # render_tools
     corpus.add("helpers", "render_tools_one", "render_tools",
                {"tools": [WEATHER_FN]},
-               lambda: enc.render_tools([_copy(WEATHER_FN)]))
+               lambda a: enc.render_tools(**a))
     corpus.add("helpers", "render_tools_several", "render_tools",
                {"tools": [WEATHER_FN, POP_FN]},
-               lambda: enc.render_tools([_copy(WEATHER_FN), _copy(POP_FN)]))
+               lambda a: enc.render_tools(**a))
 
     # render_reasoning_effort: every effort and mode
     for mode in ("thinking", "chat"):
         for effort in (None, "low", "high", "max", 1, 50, 100):
             corpus.add("helpers", "effort_%s_%s" % (mode, effort), "render_reasoning_effort",
                        {"index": 0, "thinking_mode": mode, "effort": effort},
-                       lambda md=mode, ef=effort: enc.render_reasoning_effort(0, md, ef))
+                       lambda a: enc.render_reasoning_effort(**a))
     corpus.add("helpers", "effort_index1_thinking_low", "render_reasoning_effort",
                {"index": 1, "thinking_mode": "thinking", "effort": "low"},
-               lambda: enc.render_reasoning_effort(1, "thinking", "low"))
+               lambda a: enc.render_reasoning_effort(**a))
     for effort in (0, 101, "bogus"):
         corpus.add("helpers", "effort_bad_%s" % effort, "render_reasoning_effort",
                    {"index": 0, "thinking_mode": "thinking", "effort": effort},
-                   lambda ef=effort: enc.render_reasoning_effort(0, "thinking", ef))
+                   lambda a: enc.render_reasoning_effort(**a))
 
     # encode_arguments_to_dsml
     corpus.add("helpers", "encode_args_str_and_num", "encode_arguments_to_dsml",
                {"tool_call": {"name": "get_weather",
                               "arguments": {"city": "Paris", "n": 3, "ok": True}}},
-               lambda: enc.encode_arguments_to_dsml(
-                   {"name": "get_weather", "arguments": {"city": "Paris", "n": 3, "ok": True}}))
+               lambda a: enc.encode_arguments_to_dsml(**a))
     corpus.add("helpers", "encode_args_json_string", "encode_arguments_to_dsml",
                {"tool_call": {"name": "get_weather", "arguments": '{"city": "Paris"}'}},
-               lambda: enc.encode_arguments_to_dsml(
-                   {"name": "get_weather", "arguments": '{"city": "Paris"}'}))
+               lambda a: enc.encode_arguments_to_dsml(**a))
     corpus.add("helpers", "encode_args_not_json", "encode_arguments_to_dsml",
                {"tool_call": {"name": "get_weather", "arguments": "not json {{"}},
-               lambda: enc.encode_arguments_to_dsml(
-                   {"name": "get_weather", "arguments": "not json {{"}))
+               lambda a: enc.encode_arguments_to_dsml(**a))
     corpus.add("helpers", "encode_args_empty", "encode_arguments_to_dsml",
                {"tool_call": {"name": "get_weather", "arguments": {}}},
-               lambda: enc.encode_arguments_to_dsml({"name": "get_weather", "arguments": {}}))
+               lambda a: enc.encode_arguments_to_dsml(**a))
 
     # parse_tool_calls (index, text): valid blocks, several invokes, malformed text
     one = one_call_text()
     corpus.add("helpers", "parse_tool_calls_one", "parse_tool_calls",
                {"index": one.find(">"), "text": one},
-               lambda: enc.parse_tool_calls(one.find(">"), one))
+               lambda a: enc.parse_tool_calls(**a))
     two = two_call_text()
     corpus.add("helpers", "parse_tool_calls_two", "parse_tool_calls",
                {"index": two.find(">"), "text": two},
-               lambda: enc.parse_tool_calls(two.find(">"), two))
+               lambda a: enc.parse_tool_calls(**a))
     corpus.add("helpers", "err_parse_tool_calls_malformed", "parse_tool_calls",
                {"index": 0, "text": "garbage with no tokens"},
-               lambda: enc.parse_tool_calls(0, "garbage with no tokens"))
+               lambda a: enc.parse_tool_calls(**a))
     corpus.add("helpers", "parse_tool_calls_truncated_invoke", "parse_tool_calls",
                {"index": 0, "text": ">\n<｜DSML｜ invoke name=\"f\">\n"},
-               lambda: enc.parse_tool_calls(0, ">\n<｜DSML｜ invoke name=\"f\">\n"))
+               lambda a: enc.parse_tool_calls(**a))
     corpus.add("helpers", "err_parse_tool_calls_missing_stop", "parse_tool_calls",
                {"index": 0, "text": ">\n"},
-               lambda: enc.parse_tool_calls(0, ">\n"))
+               lambda a: enc.parse_tool_calls(**a))
 
     # parse_message_from_completion_text (thinking and chat; reasoning only, answer, calls, truncated)
     eos = enc.eos_token
     calls = one_call_text()
     corpus.add("helpers", "parse_msg_thinking_calls", "parse_message_from_completion_text",
                {"text": "hmm</think>It is 17C.\n\n" + calls + eos, "thinking_mode": "thinking"},
-               lambda: enc.parse_message_from_completion_text(
-                   "hmm</think>It is 17C.\n\n" + calls + eos, "thinking"))
+               lambda a: enc.parse_message_from_completion_text(**a))
     corpus.add("helpers", "parse_msg_thinking_reasoning_only", "parse_message_from_completion_text",
                {"text": "hmm</think>" + eos, "thinking_mode": "thinking"},
-               lambda: enc.parse_message_from_completion_text("hmm</think>" + eos, "thinking"))
+               lambda a: enc.parse_message_from_completion_text(**a))
     corpus.add("helpers", "parse_msg_thinking_answer", "parse_message_from_completion_text",
                {"text": "Sure.</think>" + eos, "thinking_mode": "thinking"},
-               lambda: enc.parse_message_from_completion_text("Sure.</think>" + eos, "thinking"))
+               lambda a: enc.parse_message_from_completion_text(**a))
     corpus.add("helpers", "parse_msg_chat_answer", "parse_message_from_completion_text",
                {"text": "Sure." + eos, "thinking_mode": "chat"},
-               lambda: enc.parse_message_from_completion_text("Sure." + eos, "chat"))
+               lambda a: enc.parse_message_from_completion_text(**a))
     corpus.add("helpers", "parse_msg_chat_calls", "parse_message_from_completion_text",
                {"text": "Sure.\n\n" + calls + eos, "thinking_mode": "chat"},
-               lambda: enc.parse_message_from_completion_text("Sure.\n\n" + calls + eos, "chat"))
+               lambda a: enc.parse_message_from_completion_text(**a))
     corpus.add("helpers", "err_parse_msg_truncated", "parse_message_from_completion_text",
                {"text": "hmm</think>partial", "thinking_mode": "thinking"},
-               lambda: enc.parse_message_from_completion_text("hmm</think>partial", "thinking"))
+               lambda a: enc.parse_message_from_completion_text(**a))
 
     # decode_dsml_to_arguments
     corpus.add("helpers", "decode_dsml_string", "decode_dsml_to_arguments",
                {"tool_name": "get_weather", "tool_args": {"city": ["Paris", "true"]}},
-               lambda: enc.decode_dsml_to_arguments("get_weather", {"city": ["Paris", "true"]}))
+               lambda a: enc.decode_dsml_to_arguments(**a))
     corpus.add("helpers", "decode_dsml_mixed", "decode_dsml_to_arguments",
                {"tool_name": "get_population",
                 "tool_args": {"city": ["Lyon", "true"], "year": ["2024", "false"]}},
-               lambda: enc.decode_dsml_to_arguments(
-                   "get_population", {"city": ["Lyon", "true"], "year": ["2024", "false"]}))
+               lambda a: enc.decode_dsml_to_arguments(**a))
 
     # parse_tagged_text
     corpus.add("helpers", "tagged_text_image", "parse_tagged_text",
                {"text": "look <image>/a.png</image> end"},
-               lambda: enc.parse_tagged_text("look <image>/a.png</image> end"))
+               lambda a: enc.parse_tagged_text(**a))
     corpus.add("helpers", "tagged_text_none", "parse_tagged_text",
                {"text": "no image here"},
-               lambda: enc.parse_tagged_text("no image here"))
+               lambda a: enc.parse_tagged_text(**a))
     corpus.add("helpers", "err_tagged_text_malformed", "parse_tagged_text",
                {"text": "open <image> with no close"},
-               lambda: enc.parse_tagged_text("open <image> with no close"))
+               lambda a: enc.parse_tagged_text(**a))
     corpus.add("helpers", "err_tagged_text_empty_path", "parse_tagged_text",
                {"text": "x <image></image> y"},
-               lambda: enc.parse_tagged_text("x <image></image> y"))
+               lambda a: enc.parse_tagged_text(**a))
 
     # find_last_user_index
     corpus.add("helpers", "find_last_user_basic", "find_last_user_index",
                {"messages": [msg("system", "s"), msg("user", "u")]},
-               lambda: enc.find_last_user_index([msg("system", "s"), msg("user", "u")]))
+               lambda a: enc.find_last_user_index(**a))
     corpus.add("helpers", "find_last_user_mid_system", "find_last_user_index",
                {"messages": [msg("user", "u"), msg("system", "s"), msg("user", "u2")]},
-               lambda: enc.find_last_user_index(
-                   [msg("user", "u"), msg("system", "s"), msg("user", "u2")]))
+               lambda a: enc.find_last_user_index(**a))
     corpus.add("helpers", "find_last_user_tool_only", "find_last_user_index",
                {"messages": [msg("user", "u"),
                              msg("user", [{"type": "tool_result", "tool_use_id": "c1",
                                            "content": "r"}])]},
-               lambda: enc.find_last_user_index(
-                   [msg("user", "u"),
-                    msg("user", [{"type": "tool_result", "tool_use_id": "c1", "content": "r"}])]))
+               lambda a: enc.find_last_user_index(**a))
 
     # render_message (direct): a few representative indices / modes / errors
     rm_msgs = [msg("system", "S"), msg("user", "u"),
@@ -558,21 +540,21 @@ def build_helpers(enc, corpus):
     corpus.add("helpers", "render_message_user", "render_message",
                {"index": 1, "messages": rm_msgs, "thinking_mode": "thinking",
                 "drop_thinking": True, "reasoning_effort": None},
-               lambda: enc.render_message(1, _copy(rm_msgs), "thinking"))
+               lambda a: enc.render_message(**a))
     corpus.add("helpers", "render_message_assistant", "render_message",
                {"index": 2, "messages": rm_msgs, "thinking_mode": "thinking",
                 "drop_thinking": False, "reasoning_effort": None},
-               lambda: enc.render_message(2, _copy(rm_msgs), "thinking", drop_thinking=False))
+               lambda a: enc.render_message(**a))
     corpus.add("helpers", "err_render_message_tool_role", "render_message",
                {"index": 0, "messages": [msg("tool", "r", tool_call_id="c1")],
                 "thinking_mode": "chat"},
-               lambda: enc.render_message(0, [msg("tool", "r", tool_call_id="c1")], "chat"))
+               lambda a: enc.render_message(**a))
     corpus.add("helpers", "err_render_message_index_oob", "render_message",
                {"index": 9, "messages": rm_msgs, "thinking_mode": "chat"},
-               lambda: enc.render_message(9, _copy(rm_msgs), "chat"))
+               lambda a: enc.render_message(**a))
     corpus.add("helpers", "err_render_message_bad_mode", "render_message",
                {"index": 0, "messages": [msg("user", "u")], "thinking_mode": "yolo"},
-               lambda: enc.render_message(0, [msg("user", "u")], "yolo"))
+               lambda a: enc.render_message(**a))
 
 
 # ---------------------------------------------------------------- group 4: DeepseekTemplate.render
@@ -585,33 +567,29 @@ def build_template(enc, corpus, template_cls, efforts):
                {"messages": [msg("system", "You are terse."), user],
                 "tools": [WEATHER_FN], "add_generation_prompt": True,
                 "enable_thinking": True, "reasoning_effort": None, "drop_thinking": True},
-               lambda: template_cls().render([msg("system", "You are terse."), dict(user)],
-                                             tools=[_copy(WEATHER_FN)]))
+               lambda a: template_cls().render(**a))
     # tools with no system message: an empty one is inserted
     corpus.add("template", "tools_insert_system", "DeepseekTemplate.render",
                {"messages": [user], "tools": [WEATHER_FN, POP_FN],
                 "add_generation_prompt": True, "enable_thinking": True,
                 "reasoning_effort": None, "drop_thinking": True},
-               lambda: template_cls().render([dict(user)],
-                                             tools=[_copy(WEATHER_FN), _copy(POP_FN)]))
+               lambda a: template_cls().render(**a))
 
     # enable_thinking None / true / false
     for label, val in [("none", None), ("true", True), ("false", False)]:
         corpus.add("template", "enable_thinking_" + label, "DeepseekTemplate.render",
                    {"messages": [user], "enable_thinking": val},
-                   lambda v=val: template_cls().render([dict(user)], enable_thinking=v))
+                   lambda a: template_cls().render(**a))
 
     # every EFFORTS key and an int
     for key in sorted(efforts):
         corpus.add("template", "effort_" + key, "DeepseekTemplate.render",
                    {"messages": [user], "enable_thinking": True, "reasoning_effort": key},
-                   lambda k=key: template_cls().render([dict(user)], enable_thinking=True,
-                                                       reasoning_effort=k))
+                   lambda a: template_cls().render(**a))
     for val in (50, 0, 101):
         corpus.add("template", "effort_int_%d" % val, "DeepseekTemplate.render",
                    {"messages": [user], "enable_thinking": True, "reasoning_effort": val},
-                   lambda v=val: template_cls().render([dict(user)], enable_thinking=True,
-                                                       reasoning_effort=v))
+                   lambda a: template_cls().render(**a))
 
     # add_generation_prompt true/false with the last role user, tool, system, assistant
     tails = {
@@ -627,9 +605,7 @@ def build_template(enc, corpus, template_cls, efforts):
             corpus.add("template", "addgen_%s_%s" % (role, agp), "DeepseekTemplate.render",
                        {"messages": messages, "add_generation_prompt": agp,
                         "enable_thinking": True},
-                       lambda m=messages, a=agp: template_cls().render(_copy(m),
-                                                                       add_generation_prompt=a,
-                                                                       enable_thinking=True))
+                       lambda a: template_cls().render(**a))
 
     # drop_thinking both ways
     for drop in (True, False):
@@ -638,15 +614,12 @@ def build_template(enc, corpus, template_cls, efforts):
                                  msg("assistant", "A1", reasoning_content="hmm"),
                                  msg("user", "q2")],
                     "enable_thinking": True, "drop_thinking": drop},
-                   lambda m=None, d=drop: template_cls().render(
-                       [msg("user", "q1"), msg("assistant", "A1", reasoning_content="hmm"),
-                        msg("user", "q2")], enable_thinking=True, drop_thinking=d))
+                   lambda a: template_cls().render(**a))
 
     # an effort the encoder refuses reaches the encoder through the template (error case)
     corpus.add("template", "err_effort_minimal", "DeepseekTemplate.render",
                {"messages": [user], "enable_thinking": True, "reasoning_effort": "minimal"},
-               lambda: template_cls().render([dict(user)], enable_thinking=True,
-                                             reasoning_effort="minimal"))
+               lambda a: template_cls().render(**a))
 
 
 # ---------------------------------------------------------------- group 5: conversation grid
@@ -945,27 +918,27 @@ def grid_cases(enc, corpus, template_cls):
                             "grid", name + "_encode", "encode_messages",
                             {"messages": base, "thinking_mode": mode,
                              "drop_thinking": drop, "reasoning_effort": effort},
-                            lambda m=base, md=mode, dr=drop, ef=effort:
-                            enc.encode_messages(_copy(m), thinking_mode=md,
-                                                drop_thinking=dr, reasoning_effort=ef))
+                            lambda a: enc.encode_messages(**a))
                         if entry is None or "error" in entry:
                             # Deduplicated against an earlier case, or an error case:
                             # render re-runs the same encode_messages, so a second
                             # recording (of either kind) would add nothing.
                             continue
+                        # The template must run on the same input the corpus carries:
+                        # the recorded entry's args are the canonical (file-order)
+                        # messages, so the comparison - and any case recorded from it -
+                        # corresponds to the JSON the file contains.
                         rendered = template_cls().render(
-                            _copy(base), add_generation_prompt=True, enable_thinking=enable,
-                            reasoning_effort=effort, drop_thinking=drop)
+                            _copy(entry["args"]["messages"]), add_generation_prompt=True,
+                            enable_thinking=enable, reasoning_effort=effort,
+                            drop_thinking=drop)
                         if rendered != entry["result"]:
                             corpus.add(
                                 "grid", name + "_render", "DeepseekTemplate.render",
                                 {"messages": base, "add_generation_prompt": True,
                                  "enable_thinking": enable, "reasoning_effort": effort,
                                  "drop_thinking": drop},
-                                lambda m=base, e=enable, ef=effort, dr=drop:
-                                template_cls().render(
-                                    _copy(m), add_generation_prompt=True, enable_thinking=e,
-                                    reasoning_effort=ef, drop_thinking=dr))
+                                lambda a: template_cls().render(**a))
 
 
 # ---------------------------------------------------------------- assembly
