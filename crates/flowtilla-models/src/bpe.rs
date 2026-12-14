@@ -903,6 +903,7 @@ mod tests {
             ranks: HashMap::new(),
             ignore_merges: false,
             special_ids: HashMap::new(),
+            special_order: Vec::new(),
             always_re: None,
             all_re: None,
             patterns: compiled,
