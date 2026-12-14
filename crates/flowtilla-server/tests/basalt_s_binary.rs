@@ -1783,7 +1783,8 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
 }
 
 /// The v2 `--config` of one of the ENGINE-FACTS P3a-2b tests: the same ONE
-/// Basalt model as [`write_config`], with the model's own `"vision"` word -
+/// Basalt model as [`write_config`] - the real minimal pack [`write_model_pack`]
+/// writes to `packs/fake.basalt` - with the model's own `"vision"` word -
 /// `schema.rs`'s `option_words` renders it as the entry's `--vision MODE` word,
 /// and `main.rs`'s `vision_of` reads it off the merged settings (`off`: no
 /// vision; `cpu`: a sidecar encoder; `dynamic`: the engine encodes) - and an
@@ -1791,19 +1792,19 @@ fn slots_rows_follow_the_engines_owners_not_the_arrival_order() {
 /// load (`main.rs` 360-369) from running, as [`write_lazy_config`] does.
 /// `vision` `None` leaves the key out: the model's vision stays the default,
 /// off. The model is registered and shown like any other, and - eager - loads
-/// at start-up as [`write_config`]'s does.
+/// at start-up as [`write_config`]'s does. `--tokenizer` is gone: PK2 reads the
+/// tokenizer off the pack (`main.rs` 1650).
 fn write_vision_config(dir: &Path, vision: Option<&str>, lazy: bool) -> PathBuf {
-    let model = dir.join("model.basalt");
-    fs::write(&model, b"").expect("the empty model file writes");
+    write_model_pack(dir);
     let mut entry = json!({
-        "model": model.display().to_string(),
+        "model": "packs/fake.basalt",
         "alias": ALIAS,
         "ready": CTX,
     });
     if let Some(word) = vision {
         entry["vision"] = json!(word);
     }
-    let mut server = json!({"tokenizer": tokenizer().display().to_string()});
+    let mut server = json!({});
     if lazy {
         server["lazy"] = json!(true);
     }
