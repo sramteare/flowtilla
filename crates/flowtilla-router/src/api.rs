@@ -80,7 +80,13 @@ pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, Slot
 /// order the state that stands for them was always drawn in.
 pub struct Setup {
     core: crate::core::state::Core,
-    launch_specs: BTreeMap<ModelId, LaunchSpec>,
+    /// The launch specs the start-up wiring built, keyed by `(model,
+    /// placement)`: `None` is the model-wide spec ([`Setup::launch_spec`]),
+    /// `Some` one placement's own ([`Setup::placement_launch_spec`], `PL1a`).
+    /// [`crate::actor::handles::Router::spawn_inner`] hands the store to the
+    /// actor, and [`crate::actor::core_task`] reads it per replica: the
+    /// placement's spec first, then the model-wide one.
+    launch_specs: BTreeMap<(ModelId, Option<PlacementId>), LaunchSpec>,
 }
 
 impl Setup {
@@ -273,8 +279,28 @@ impl Setup {
     /// own cards (the launch takes the stored spec with `.with_cards(cards)`
     /// for the starting replica); without a stored spec the actor falls back
     /// to the name-only spec it builds today. Call before [`Setup::spawn`].
+    ///
+    /// This is the model-WIDE spec: a model whose placements each carry their
+    /// own words gets one per placement through
+    /// [`Setup::placement_launch_spec`] (`PL1a`), and the actor reads the
+    /// placement's spec first where the replica stands on one.
     pub fn launch_spec(&mut self, model: ModelId, spec: LaunchSpec) {
-        self.launch_specs.insert(model, spec);
+        self.launch_specs.insert((model, None), spec);
+    }
+
+    /// The launch spec of ONE PLACEMENT of `model` (`PL1a`, R1.8): the words and
+    /// the cards a launch on `placement` takes - the variant's engine words,
+    /// gpu-mode, vision and the rest the start-up wiring built per variant
+    /// (Python books one Service per placement, `serve/server.py` 765-776 @
+    /// basalt 0db0a4faa; `PL1b` hands these over as it books them). The store
+    /// keys by `(model, placement)`; [`crate::actor::core_task`] reads the
+    /// placement's spec first for a replica that stands on `placement`, then
+    /// the model-wide [`Setup::launch_spec`], then the name-only fallback.
+    /// A split placement is one engine (the config's shape, `serve/config.py`
+    /// 183-200 @ basalt 0db0a4faa), so one spec per placement is one spec per
+    /// engine - never a pool's. Call before [`Setup::spawn`].
+    pub fn placement_launch_spec(&mut self, model: ModelId, placement: PlacementId, spec: LaunchSpec) {
+        self.launch_specs.insert((model, Some(placement)), spec);
     }
 
     /// The model's accounted requests so far (TM10b-2a): the `requests` its

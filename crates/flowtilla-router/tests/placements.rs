@@ -1724,3 +1724,225 @@ fn a_failed_v1_load_answers_with_the_models_naming_error() {
     );
     driver.assert_invariants();
 }
+
+// ---------------------------------------------------------------------------
+// PL1a: placements reach the launch (the router side of docs/plan.md PL1a)
+// ---------------------------------------------------------------------------
+
+/// PL1a (R1.8): a fresh `/v1/load` takes the placement's cards - `place()`
+/// calls [`placements::use_placement`] after it records its choice, as Python's
+/// `_place` calls `svc.use` (`serve/router.py` L622-640 and `serve/service.py`
+/// L721-739 @ basalt 0db0a4faa), so the load that follows starts on the
+/// placement's cards and not on the cards the model was written with (D is
+/// written with no cards of its own; its first placement is card 0).
+#[test]
+fn a_fresh_load_takes_the_placements_cards() {
+    let (mut driver, t) = table();
+    assert_eq!(driver.core().replicas[&engine(&driver, t.d)].cards, None);
+    let effects = driver.step(Event::Load(Load {
+        turn: driver.core().next_turn(),
+        model: t.d,
+    }));
+    assert_eq!(
+        placed_lines_named(&effects, "D"),
+        vec!["[server] D on cards [0] (placement 1 of 2, free)".to_string()]
+    );
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[0]));
+    // the `use` half of `_place`: the engine's cards joined the placement's,
+    // and the load that follows starts on them.
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, t.d)].cards,
+        Some(BTreeSet::from([0]))
+    );
+    assert_eq!(started_kinds(&effects), vec![OpKind::Load]);
+    driver.assert_invariants();
+}
+
+/// PL1a done-when: `use_placement` then a reload gives the other - the model
+/// the router moved to a placement reloads THERE, on the placement's cards,
+/// and says no placement line again (it stands where the `use` put it, so
+/// `_placement_of` answers `(active, None)` and `place` moves nothing).
+#[test]
+fn use_placement_then_a_reload_starts_on_the_other_placement() {
+    let (mut driver, t) = table();
+    // D resident on its first placement, its engine up (a chat's end state).
+    chat_spawned(&mut driver, t.d, &[MAIN_PID]);
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[0]));
+    // the router moves D to its second placement: the engine it leaves is
+    // ended (R1.8's `use`), and the engine's cards join the new placement's.
+    let effects = placements::use_placement(driver.core_mut(), t.d, t.d_placements[1]);
+    assert_eq!(effects, vec![Effect::Kill { pid: MAIN_PID }]);
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, t.d)].cards,
+        Some(BTreeSet::from([1]))
+    );
+    // the engine's exit is observed: the replica goes Cold, the model stands.
+    let generation = resident_generation(&driver, t.d);
+    driver.step(Event::ProcessExited {
+        pid: MAIN_PID,
+        generation,
+    });
+    // the reload: no placement line (D stands where the `use` put it), and the
+    // load starts on the other placement's cards.
+    let effects = driver.step(Event::Load(Load {
+        turn: driver.core().next_turn(),
+        model: t.d,
+    }));
+    assert_eq!(placed_lines_named(&effects, "D"), Vec::<String>::new());
+    assert_eq!(started_kinds(&effects), vec![OpKind::Load]);
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, t.d)].cards,
+        Some(BTreeSet::from([1]))
+    );
+    driver.assert_invariants();
+}
+
+/// PL1a done-when: a resident replica is not moved - the place of a reload
+/// while its engine serves moves nothing: no Kill (the engine AND its encoder,
+/// the sidecar of the tree, stand), and no card change (the reading of `_cards`
+/// keeps the placement's). The `use` of `_place` runs only where the choice
+/// moved the model; a resident stands where it stands (R1.7 step 3).
+#[test]
+fn a_resident_replica_is_not_moved_by_a_place() {
+    let (mut driver, t) = table();
+    // D resident on card 1 beside A, its engine up with its encoder (the
+    // sidecar is a pid of the tree, R1.2).
+    chat(&mut driver, t.a);
+    chat_spawned(&mut driver, t.d, &[MAIN_PID, SIDECAR_PID]);
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
+    let replica = engine(&driver, t.d);
+    let cards = driver.core().replicas[&replica].cards.clone();
+    let effects = driver.step(Event::Load(Load {
+        turn: driver.core().next_turn(),
+        model: t.d,
+    }));
+    // nothing is ended: the engine and the encoder that stand are not moved...
+    assert!(kills(&effects).is_empty(), "{effects:?}");
+    assert_eq!(placed_lines_named(&effects, "D"), Vec::<String>::new());
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
+    assert_eq!(driver.core().replicas[&replica].cards, cards);
+    // ...and the tree stands: the encoder is still the router's own.
+    assert_eq!(
+        driver.core().pids.get(&replica).map(Vec::as_slice),
+        Some(&[MAIN_PID, SIDECAR_PID][..])
+    );
+    // the reload waits on the engine that serves: no second start.
+    assert!(started_kinds(&effects).is_empty(), "{effects:?}");
+    driver.assert_invariants();
+}
+
+/// PL1a done-when: split then any on the live DeepSeek shape - the live
+/// config's shape as the config's own expansion reads it (`serve/config.py`
+/// L183-200 @ basalt 0db0a4faa: `"gpu": "all"` with `"gpu-mode": "split"` is
+/// ONE placement over every card, `"gpu": "any"` is one placement per card,
+/// each keeping the group it came from). The split is ONE engine over all its
+/// cards - not a pool - and it is the placement the load takes first; when a
+/// card of the split is held, the load falls to an `"any"` placement beside
+/// it. The placements are parsed with the config crate's own `parse_placements`
+/// over the shape the live entry writes.
+#[test]
+fn split_then_any_on_the_live_deepseek_shape() {
+    use flowtilla_config::placements::{parse_placements, GpuMode};
+    let shape = serde_json::json!([
+        { "gpu": "all", "gpu-mode": "split" },
+        { "gpu": "any" }
+    ]);
+    let stood = parse_placements("models.deepseek41", &shape, 4).expect("the live shape parses");
+    // the expansion: the split over all four cards (group 0), then one
+    // placement per card (group 1) - five placements, one engine each.
+    assert_eq!(stood.len(), 5, "{stood:?}");
+    assert_eq!(stood[0].cards, vec![0, 1, 2, 3]);
+    assert_eq!(stood[0].gpu_mode, Some(GpuMode::Split));
+    assert!(stood[0].from_shape && stood[1].from_shape);
+    assert_eq!(
+        stood[1..].iter().map(|one| one.cards.as_slice()).collect::<Vec<_>>(),
+        vec![&[0u32][..], &[1][..], &[2][..], &[3][..]]
+    );
+
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let (ds, placements) = add(
+        &mut driver,
+        "DS",
+        None,
+        &[&[0, 1, 2, 3], &[0], &[1], &[2], &[3]],
+        Some(&[0, 1, 1, 1, 1]),
+    );
+    // the split's gpu-mode, as the config parsed it.
+    driver
+        .core_mut()
+        .placements
+        .get_mut(&placements[0])
+        .expect("the split")
+        .gpu_mode = Some(GpuMode::Split);
+    assert_eq!(
+        placements
+            .iter()
+            .map(|p| driver.core().placements[p].group)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 1, 1, 1]
+    );
+
+    // the load takes the split - the first group's one candidate - as ONE
+    // engine over all its cards.
+    let effects = driver.step(Event::Load(Load {
+        turn: driver.core().next_turn(),
+        model: ds,
+    }));
+    assert_eq!(
+        placed_lines_named(&effects, "DS"),
+        vec!["[server] DS on cards [0, 1, 2, 3] (placement 1 of 5, free)".to_string()]
+    );
+    assert_eq!(driver.core().models[&ds].active, Some(placements[0]));
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, ds)].cards,
+        Some(BTreeSet::from([0, 1, 2, 3]))
+    );
+    // one engine, not a pool: the model's one replica carries the split's
+    // cards, and the split's one start is the only load.
+    assert!(!driver.core().models[&ds].pool, "a split placement is not a pool");
+    assert_eq!(driver.core().models[&ds].replicas.len(), 1);
+    assert_eq!(started_kinds(&effects), vec![OpKind::Load]);
+    answer_open(&mut driver);
+    assert!(driver.core().residents.contains(&ds));
+
+    // ... and when a card of the split is held by a process the router did not
+    // start, the next load falls to an `"any"` placement beside it: card 1,
+    // the first free one (the round-robin's pointer is past the split's group,
+    // which holds one placement).
+    unload(&mut driver, ds);
+    let taken_at = driver.now();
+    let readings = vec![CardReading {
+        cuda_index: Some(0),
+        free_mib: Some(70 * GIB),
+        nvml_index: 0,
+        processes: Some(vec![GpuProcess {
+            pid: OUTSIDE_PID,
+            used_mib: Some(10 * GIB),
+        }]),
+        total_mib: Some(TOTAL_MIB),
+    }];
+    driver.step(Event::Hw(Snapshot {
+        available_ram_mib: Some(64 * 1024),
+        cards: readings,
+        taken_at,
+    }));
+    let effects = driver.step(Event::Load(Load {
+        turn: driver.core().next_turn(),
+        model: ds,
+    }));
+    assert_eq!(
+        placed_lines_named(&effects, "DS"),
+        vec!["[server] DS on cards [1] (placement 3 of 5, free)".to_string()]
+    );
+    assert_eq!(driver.core().models[&ds].active, Some(placements[2]));
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, ds)].cards,
+        Some(BTreeSet::from([1]))
+    );
+    driver.assert_invariants();
+}
