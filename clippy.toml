@@ -11,4 +11,4 @@ disallowed-types = [
 
 # The DeepSeek-V4.1 encoder's mandated MIT licence line names these; backticking
 # them is not possible in the licence text clippy reads.
-doc-valid-idents = ["DeepSeek", "serve/models/deepseek41_encoding.py"]
+doc-valid-idents = ["DeepSeek", "serve/models/deepseek41_encoding.py", ".."]
