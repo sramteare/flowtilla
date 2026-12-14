@@ -1,13 +1,13 @@
 //! The DeepSeek-V4.1 dialect of BASALT: the `DeepSeek41` class of
 //! `serve/models/deepseek41.py` (basalt @ 0db0a4faa) - the DSML call
-//! constants, the class attributes, the pure functions and the output
-//! parser of the dialect. The encoder template (37-60, which needs
-//! `encode_messages`) is a later round.
+//! constants, the class attributes, the pure functions, the encoder
+//! template ([`DeepseekTemplate`]) and the output parser of the dialect.
 //!
 //! Every citation is to basalt @ 0db0a4faa.
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
+use crate::deepseek41_encoding::{encode_messages, EncodeError, EncodeOptions, Mode};
 use crate::deepseek41_tools::to_json;
 use crate::parse::{Event, EventKind, ParserState, ToolCall};
 use crate::qwen_dialect::Caps;
@@ -695,5 +695,117 @@ impl DeepseekParser {
             self.emit_args(out, &json_str_inner(&text));
         }
         false
+    }
+}
+
+// ---------------------------------------------------------------- encoder template
+
+/// Python `EFFORTS` of `DeepseekTemplate.render` (basalt @ 0db0a4faa
+/// `serve/models/deepseek41.py:34,53`): `EFFORTS.get(reasoning_effort,
+/// reasoning_effort)` - the four frontend levels map through [`EFFORTS`]
+/// (`medium` becomes the encoder's default), every other value (`None`, an
+/// int, an unknown string) goes on unchanged.
+fn mapped_effort(reasoning_effort: Option<&Value>) -> Option<Value> {
+    match reasoning_effort {
+        None => None,
+        Some(value @ Value::String(name)) => match EFFORTS.iter().find(|(level, _)| *level == name.as_str()) {
+            Some((_, mapped)) => mapped.map(|level| Value::String((*level).to_owned())),
+            None => Some(value.clone()),
+        },
+        Some(value) => Some(value.clone()),
+    }
+}
+
+/// Python `DeepseekTemplate` (basalt @ 0db0a4faa `serve/models/deepseek41.py:37-60`):
+/// renders messages with the V4.1 encoder, taking the same keyword arguments
+/// as the Jinja template. The struct carries no state; it names the Python
+/// class.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DeepseekTemplate;
+
+impl DeepseekTemplate {
+    /// Python `DeepseekTemplate.render` (basalt @ 0db0a4faa
+    /// `serve/models/deepseek41.py:39-60`): the encoder's
+    /// [`encode_messages`] behind the template's keywords.
+    ///
+    /// `messages` is the conversation as the encoder names it (a JSON array
+    /// of message objects); each message is copied, as Python does. `tools`
+    /// is the list of function tools, folded as
+    /// `{"type": "function", "function": t}` into the first message when it
+    /// is a system, else a new empty system message in front of the rest;
+    /// `None` and the empty list fold nothing. `enable_thinking` is
+    /// Python's three-valued flag: only `false` selects the chat mode,
+    /// `None` and `true` the thinking mode. `reasoning_effort` is the
+    /// frontend's level, mapped through [`EFFORTS`] ([`mapped_effort`]) or
+    /// passed on unchanged. `drop_thinking` is the encoder's own flag.
+    /// `add_generation_prompt` guards the cut alone: when false and the
+    /// conversation ends in a `user`, `tool` or `system` turn, a trailing
+    /// assistant start followed by `<think>` or `</think>` is removed from
+    /// the rendered text.
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeError`] of [`encode_messages`], carried through unchanged;
+    /// a `messages` that is not a JSON array is refused by the encoder as
+    /// well (Python raises while copying the messages).
+    pub fn render(
+        &self,
+        messages: &Value,
+        tools: Option<&Value>,
+        add_generation_prompt: bool,
+        enable_thinking: Option<bool>,
+        reasoning_effort: Option<&Value>,
+        drop_thinking: bool,
+    ) -> Result<String, EncodeError> {
+        let options = || EncodeOptions {
+            thinking_mode: if enable_thinking == Some(false) {
+                Mode::Chat
+            } else {
+                Mode::Thinking
+            },
+            reasoning_effort: mapped_effort(reasoning_effort),
+            drop_thinking,
+            add_default_bos_token: true,
+        };
+        let Value::Array(list) = messages else {
+            return encode_messages(messages, &options());
+        };
+        let mut msgs = list.clone();
+        // `if tools:` - Python truthiness; the empty list folds nothing.
+        if let Some(Value::Array(tools)) =
+            tools.filter(|tools| matches!(tools, Value::Array(tools) if !tools.is_empty()))
+        {
+            let wrapped: Vec<Value> = tools
+                .iter()
+                .map(|tool| json!({ "type": "function", "function": tool }))
+                .collect();
+            let into_system =
+                msgs.first().and_then(|first| first.get("role")).and_then(Value::as_str) == Some("system");
+            if into_system {
+                if let Some(first) = msgs.first_mut().and_then(Value::as_object_mut) {
+                    first.insert("tools".to_owned(), Value::Array(wrapped));
+                }
+            } else {
+                msgs.insert(0, json!({ "role": "system", "content": "", "tools": wrapped }));
+            }
+        }
+        let mut text = encode_messages(&Value::Array(msgs.clone()), &options())?;
+        if !add_generation_prompt {
+            let ends_open = msgs
+                .last()
+                .and_then(|last| last.get("role"))
+                .and_then(Value::as_str)
+                .is_some_and(|role| matches!(role, "user" | "tool" | "system"));
+            if ends_open {
+                let head = crate::deepseek41_encoding::ASSISTANT_SP_TOKEN;
+                if let Some(cut) = text.rfind(head) {
+                    let rest = &text[cut + head.len()..];
+                    if rest == crate::deepseek41_encoding::THINKING_START_TOKEN || rest == THINK_END {
+                        text = text[..cut].to_owned();
+                    }
+                }
+            }
+        }
+        Ok(text)
     }
 }
