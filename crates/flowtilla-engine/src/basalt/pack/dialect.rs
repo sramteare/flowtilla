@@ -1,5 +1,5 @@
 //! The dialect a pack's architecture and chat template pick (basalt @ 0db0a4faa
-//! `serve/models/__init__.py` 84-118 `dialect_for`): the two ported dialects, the known-but-
+//! `serve/models/__init__.py` 84-118 `dialect_for`): the three ported dialects, the known-but-
 //! unported architectures that refuse that model only, and Python's refusal for an
 //! architecture nothing knows.
 
@@ -17,13 +17,14 @@ pub enum DialectKind {
     Qwen,
     /// Qwen4's dialect (basalt @ 0db0a4faa `serve/models/qwen4.py` `Qwen4`).
     Qwen4,
+    /// DeepSeek-V4.1's dialect (basalt @ 0db0a4faa `serve/models/deepseek41.py` `DeepSeek41`).
+    DeepSeek41,
 }
 
 /// The architectures Python has a dialect for but this build has not ported yet
 /// (basalt @ 0db0a4faa `serve/models/__init__.py` 89-107): one of them refuses that model
 /// only, never the start (condition 3) - MF2 ports them.
-const NOT_PORTED: [&str; 8] = [
-    "deepseek41",
+const NOT_PORTED: [&str; 7] = [
     "gemma4",
     "ernie55",
     "glm5next",
@@ -43,7 +44,9 @@ const QWEN_ARCHS: [&str; 3] = ["qwen4exp", "qwen35", "qwen35moe"];
 const QWEN4_PROTOCOL: &str = "qwen4";
 
 /// The dialect of a model file's architecture (basalt @ 0db0a4faa `serve/models/__init__.py`
-/// 84-118 `dialect_for`, the ported dialects): Qwen4 when the pack's `protocol` is `qwen4` or
+/// 84-118 `dialect_for`, the ported dialects): `DeepSeek41` for the architecture `deepseek41`,
+/// whichever the `template` and the `protocol` are (Python's branch reads neither); Qwen4 when
+/// the pack's `protocol` is `qwen4` or
 /// its `template` renders `[{"role": "user", "content": "x"}]` with `enable_thinking` false
 /// ending with `<think></think>` (basalt @ 0db0a4faa `serve/models/qwen4.py` 136-142
 /// `is_qwen4_template`); the Qwen architectures (`qwen4exp`, `qwen35`, `qwen35moe`, and `None`,
@@ -64,6 +67,9 @@ pub fn dialect_for(
     if let Some(arch) = arch {
         if NOT_PORTED.contains(&arch) {
             return Err(PackError::NotPorted { arch: arch.to_string() });
+        }
+        if arch == "deepseek41" {
+            return Ok(DialectKind::DeepSeek41);
         }
         if !QWEN_ARCHS.contains(&arch) {
             return Err(PackError::NoDialect { arch: py_repr(arch) });

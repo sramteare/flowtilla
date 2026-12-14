@@ -546,5 +546,8 @@ pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
             // plan row that vendors the template lands.
             None => None,
         },
+        // The DeepSeek41 chat render is PK3b: until then a DeepSeek41 model
+        // is refused in `main.rs` and gets no render here.
+        DialectKind::DeepSeek41 => None,
     }
 }
