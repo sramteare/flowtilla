@@ -26,7 +26,14 @@ use std::collections::{BinaryHeap, HashMap};
 /// The `qwen35` pre-tokenizer, verbatim from `tools/tokenizer.py:36-45
 /// (QWEN35_PATTERN)` — the split both ported pres use
 /// (`tools/tokenizer.py:123` falls back to it for `"qwen35"` and `"qwen4"`).
-const QWEN35_PATTERN: &str = concat!(
+///
+/// Public for the coverage test in `tests/qwen_tokenizer.rs`: the one-pattern
+/// path of [`Bpe::split`] keeps the gaps and the tail, so it equals Python's
+/// `findall` (`tools/tokenizer.py:238-239`, which DROPS the text between
+/// matches) only while this pattern's matches cover every byte of the text;
+/// that test compiles this exact text and pins the coverage on every corpus
+/// text.
+pub const QWEN35_PATTERN: &str = concat!(
     "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])",
     "|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+",
     "|\\p{N}",
@@ -638,7 +645,8 @@ impl Bpe {
     /// splitting only the pieces the previous left - per piece, the text a
     /// match does not cover before it (the GAP) and after its last match (the
     /// TAIL) stays a piece for the next regex, and an EMPTY match is skipped
-    /// (`m.end() > m.start()`), so it never adds an empty piece.
+    /// (`m.end() > m.start()`), so it never adds an empty piece. The method is
+    /// public so the corpus tests can compare pieces.
     ///
     /// # Errors
     ///

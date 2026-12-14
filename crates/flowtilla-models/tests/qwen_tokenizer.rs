@@ -428,3 +428,66 @@ fn corpus_dfl_cases_encode_differently_under_qwen4() {
     assert_eq!(dfl, 327, "the corpus's dfl cases");
     report_and_fail(&fails);
 }
+
+/// The one-pattern path of `Bpe::split` keeps the gaps and the tail, so it
+/// equals Python's `findall` (tools/tokenizer.py 238-239, which DROPS the text
+/// between matches) only while `QWEN35_PATTERN`'s matches cover every byte of
+/// the text. This always-run test pins that assumption on the corpus: it runs
+/// `find_iter` with the pattern over every `"text"` field of
+/// `tests/data/qwen/*.jsonl` and `tests/data/qwen4/*.jsonl` (the texts the
+/// existing corpus tests read, through the same `read_cases` loader) and
+/// asserts the matches are contiguous from 0 to the end - no gap, no tail. No
+/// pack env var gates it: the pattern text and the corpora are both in the
+/// repo, so it runs wherever the crate's tests run.
+#[test]
+fn qwen35_pattern_matches_tile_every_corpus_text() {
+    let rx = fancy_regex::Regex::new(flowtilla_models::bpe::QWEN35_PATTERN)
+        .unwrap_or_else(|e| panic!("QWEN35_PATTERN does not compile: {e}"));
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in ["tests/data/qwen", "tests/data/qwen4"] {
+        let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir {dir}: {e}"));
+        for entry in entries {
+            let path = entry.unwrap_or_else(|e| panic!("read_dir {dir}: {e}")).path();
+            if path.extension().is_some_and(|ext| ext == "jsonl") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut texts = 0usize;
+    for path in &files {
+        let corpus = path.display().to_string();
+        for (idx, case) in read_cases(&corpus).into_iter().enumerate() {
+            let Some(text) = case["text"].as_str() else {
+                continue;
+            };
+            texts += 1;
+            let name = case["name"].as_str().unwrap_or("<unnamed>");
+            let mut pos = 0usize;
+            let mut first_gap: Option<usize> = None;
+            for m in rx.find_iter(text) {
+                let m = m.unwrap_or_else(|e| panic!("match attempt on {corpus} case {name:?} failed: {e}"));
+                if m.start() > pos {
+                    first_gap = Some(pos);
+                    break;
+                }
+                pos = m.end();
+            }
+            if first_gap.is_none() && pos < text.len() {
+                first_gap = Some(pos);
+            }
+            if let Some(off) = first_gap {
+                panic!(
+                    "{corpus} case {name:?} (case {idx}): QWEN35_PATTERN does not tile the text: \
+                     first uncovered byte at offset {off} of {} (a gap between matches, or a tail \
+                     after the last match)",
+                    text.len()
+                );
+            }
+        }
+    }
+    assert!(
+        texts > 0,
+        "no \"text\" field found in tests/data/qwen/*.jsonl or tests/data/qwen4/*.jsonl"
+    );
+}
