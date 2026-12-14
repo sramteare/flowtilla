@@ -129,6 +129,23 @@ impl DialectTexts {
             thinks_in_blocks: false,
         }
     }
+
+    /// The DeepSeek-V4.1 values (`BASALT/serve/models/deepseek41.py`
+    /// L237-262) over the base class: the close `"\n</think>"` (L257,
+    /// `flowtilla_models::deepseek41_dialect::REASONING_CLOSE`), and the
+    /// base class's own for the rest - no wrap-up (L21), no answer lead
+    /// (L22), two call newlines (L26) and no thinking blocks (L35);
+    /// DeepSeek sets none of them.
+    #[must_use]
+    pub fn deepseek41() -> Self {
+        Self {
+            reasoning_close: flowtilla_models::deepseek41_dialect::REASONING_CLOSE.to_string(),
+            reasoning_wrap_up: String::new(),
+            answer_lead: String::new(),
+            call_newlines: 2,
+            thinks_in_blocks: false,
+        }
+    }
 }
 
 /// Which branch of S2161-2222 the pass ended in (the flags of S2140-2156 and

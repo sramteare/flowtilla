@@ -50,7 +50,9 @@ use flowtilla_router::api::{
     Checked, ModelId, ModelValue, Registry, RegistryCtl, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle,
     Setup, StartupView, Views,
 };
-use flowtilla_server::basalt_kit::{qwen4_shape_model, qwen_shape_model, render_of, KitSettings};
+use flowtilla_server::basalt_kit::{
+    deepseek41_shape_model, qwen4_shape_model, qwen_shape_model, render_of, KitSettings,
+};
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
 use flowtilla_server::telemetry;
@@ -1825,11 +1827,15 @@ fn basalt_backend(
             let tok = kit.tok;
             (shaper_sinks(Arc::new(kit)), tok)
         }
+        // PK3b: the DeepSeek41 kit over MF2's `DeepseekParser` (the one
+        // `basalt_kit::deepseek41_shape_model` builds); the chat render
+        // stays lane E's (`render_of` answers `None` for this dialect until
+        // then, so its message lists stay refused).
         DialectKind::DeepSeek41 => {
-            return Err(format!(
-                "--config: model {}: the deepseek41 shaping kit is not ported yet (PK3b)",
-                spec.name
-            ));
+            let kit = deepseek41_shape_model(&info.tokenizer, settings)
+                .map_err(|err| format!("--config: model {}: the pack's tokenizer: {err}", spec.name))?;
+            let tok = kit.tok;
+            (shaper_sinks(Arc::new(kit)), tok)
         }
     };
     // 6. The launch options. `grammar`, `more_samplers` and `gbnf_grammar`

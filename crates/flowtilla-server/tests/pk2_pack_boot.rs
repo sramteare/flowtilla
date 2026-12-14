@@ -327,24 +327,29 @@ fn a_pack_of_an_unported_architecture_is_refused_naming_the_model() {
     );
 }
 
-/// A `DeepSeek41` pack is refused, not half-booted: `PK3a`'s plan row
-/// (`docs/plan.md`) says it "is refused with that text", and the
-/// `DialectKind::DeepSeek41` arm of `main.rs`'s shaping-kit match carries the
-/// arm's exact words until `PK3b` ports the kit.
+/// A synthetic `deepseek41` pack boots as `DeepSeek41` (`PK3b`, plan row):
+/// the start-up log names the `DeepSeek41` dialect for the model, and the
+/// model's cache folder exists - the shaping kit builds off the pack's
+/// tokenizer sections, so nothing is half-booted and `PK3a`'s refusal is
+/// gone.
 #[test]
-fn a_deepseek41_pack_is_refused_with_the_pk3b_text() {
-    let dir = support::scratch("ds41");
+fn a_deepseek41_pack_boots_as_deepseek41() {
+    let dir = support::scratch("ds41-boot");
     let spec = PackSpec {
         arch: Some("deepseek41"),
+        pre: Some("joyai-llm"),
         ..PackSpec::default()
     };
-    let (pack, _meta) = write_pack_at(&dir, "ds41.basalt", &spec);
-    let (_home, code, err) = boot("ds41", &pack, "ds41", json!({}));
-    assert_eq!(code, Some(2), "the refusal is a refusal, not a half-boot: {err}");
-    assert!(err.contains("model ds41"), "the refusal names the model: {err}");
+    let (pack, meta) = write_pack_at(&dir, "ds41.basalt", &spec);
+    let (home, _code, err) = boot("ds41-boot", &pack, "ds41", json!({}));
     assert!(
-        err.contains("the deepseek41 shaping kit is not ported yet (PK3b)"),
-        "the refusal carries the main.rs arm's exact words: {err}"
+        err.contains("model ds41: dialect DeepSeek41,"),
+        "the start-up log names the DeepSeek41 dialect for the model: {err}"
+    );
+    assert!(
+        cache_folder(&home, &meta).is_dir(),
+        "the model's cache folder {} exists after boot",
+        cache_folder(&home, &meta).display()
     );
 }
 
@@ -375,6 +380,26 @@ fn the_qwen38_pack_env_boot_matches_the_packs_json() {
     let golden = packs_json_entry(&base_name(&pack));
     assert_eq!(golden["dialect"].as_str(), Some("Qwen"), "the golden names Qwen");
     boot_real_pack("q38-env", &pack, "q38e", &golden);
+}
+
+/// With `FLOWTILLA_DEEPSEEK41_PACK` set to a real DeepSeek-V4.1 pack, that
+/// pack boots as `DeepSeek41` (`PK3b`'s done-when) with the dialect and the
+/// cache folder name `packs.json` names for its base name; without the
+/// variable the test returns early printing why (the real packs are never
+/// committed).
+#[test]
+fn the_deepseek41_pack_env_boot_matches_the_packs_json() {
+    let Some(pack) = env_pack("FLOWTILLA_DEEPSEEK41_PACK") else {
+        eprintln!("pk2: FLOWTILLA_DEEPSEEK41_PACK is not set: the real DeepSeek41 pack boot skips");
+        return;
+    };
+    let golden = packs_json_entry(&base_name(&pack));
+    assert_eq!(
+        golden["dialect"].as_str(),
+        Some("DeepSeek41"),
+        "the golden names DeepSeek41"
+    );
+    boot_real_pack("ds41-env", &pack, "ds41e", &golden);
 }
 
 /// The shared body of the two env-gated boots: the dialect line names the

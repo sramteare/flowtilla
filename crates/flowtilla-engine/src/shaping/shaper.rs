@@ -49,6 +49,28 @@ pub struct ShapeDialect {
     pub no_think_lead: String,
 }
 
+impl ShapeDialect {
+    /// The DeepSeek-V4.1 dialect's values (`BASALT/serve/models/deepseek41.py`
+    /// L237-262) over the base class, built from MF2's constants:
+    /// `reasoning_ban` stays the base class's empty (L24: DeepSeek sets
+    /// none), `forced_call_ends_reply` is `FORCED_CALL_ENDS_REPLY` (L258) and
+    /// `no_think_lead` is `NOTHINK_LEAD` (L259, the `CALLS_GAP` `"\n\n"`).
+    /// The `stop_ids` are the caller's: the dialect's one stop text
+    /// (`STOP_TEXTS = (EOS,)`, L256) encoded `parse_special=True` by the
+    /// `stop_ids` property (`serve/service.py` 156-161) needs the model's
+    /// tokenizer, which only the kit's caller holds.
+    #[must_use]
+    pub fn deepseek41(stop_ids: Vec<u32>) -> Self {
+        Self {
+            texts: DialectTexts::deepseek41(),
+            stop_ids,
+            reasoning_ban: String::new(),
+            forced_call_ends_reply: flowtilla_models::deepseek41_dialect::FORCED_CALL_ENDS_REPLY,
+            no_think_lead: flowtilla_models::deepseek41_dialect::NOTHINK_LEAD.to_string(),
+        }
+    }
+}
+
 /// Everything the Shaper needs from the request and the service, as data.
 #[derive(Clone, Debug)]
 pub struct ShapeConfig {
