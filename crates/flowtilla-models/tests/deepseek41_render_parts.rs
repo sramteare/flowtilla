@@ -113,7 +113,7 @@ fn check_string_case(
         match got {
             Ok(text) => fails.push(format!("{id}: expected error {want:?}, got Ok({text:?})")),
             Err(e) => {
-                if &e.0 != want {
+                if e.0 != want {
                     fails.push(format!("{id}: message {:?}, want {want:?}", e.0));
                 }
             }
@@ -219,7 +219,7 @@ fn find_last_user_index_matches_the_golden() {
             .unwrap_or_else(|| panic!("{id}: messages is not an array"));
         let got = find_last_user_index(messages);
         let want = &case["result"];
-        if Value::from(got) != *want {
+        if got != *want {
             fails.push(format!("{id}: got {got}, want {want}"));
         }
     }

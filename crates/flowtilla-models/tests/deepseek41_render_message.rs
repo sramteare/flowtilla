@@ -122,7 +122,7 @@ fn check_string_case(case: &Value, got: &Result<String, EncodeError>, fails: &mu
         match got {
             Ok(text) => fails.push(format!("{id}: expected error {want:?}, got Ok({text:?})")),
             Err(e) => {
-                if &e.0 != want {
+                if e.0 != want {
                     fails.push(format!("{id}: message {:?}, want {want:?}", e.0));
                 }
             }
@@ -194,12 +194,9 @@ fn render_message_matches_single_user_grid_slices() {
         let result = case["result"]
             .as_str()
             .unwrap_or_else(|| panic!("{id}: result is not a string"));
-        let slice = match result.strip_prefix(BOS_TOKEN) {
-            Some(slice) => slice,
-            None => {
-                fails.push(format!("{id}: result does not start with the BOS token"));
-                continue;
-            }
+        let Some(slice) = result.strip_prefix(BOS_TOKEN) else {
+            fails.push(format!("{id}: result does not start with the BOS token"));
+            continue;
         };
         match got {
             Ok(text) => {

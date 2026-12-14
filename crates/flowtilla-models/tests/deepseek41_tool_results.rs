@@ -8,7 +8,7 @@
 //! `encode_messages` cases (ids starting `grid-` and the `encode-` ones) reach
 //! the same code through the whole encoder and are checked in the encoder
 //! round. The corpus stores dict keys sorted (`sort_keys=True`); the crate's
-//! serde_json (preserve_order) compares maps key-order-independently, so the
+//! `serde_json` (`preserve_order`) compares maps key-order-independently, so the
 //! Rust output need not reproduce Python's insertion order.
 
 use flowtilla_models::deepseek41_tools::{merge_tool_messages, parse_tagged_text, sort_tool_results_by_call_order};
@@ -108,19 +108,16 @@ fn parse_tagged_text_matches_the_goldens() {
         let id = field_str(case, "id", "case");
         let args = case.get("args").unwrap_or_else(|| panic!("{id}: missing 'args'"));
         let text = field_str(args, "text", id);
-        match case.get("error") {
-            Some(error) => {
-                let want = field_str(error, "message", id);
-                match parse_tagged_text(text) {
-                    Ok(value) => panic!("{id}: expected the ValueError {want:?}, got {value}"),
-                    Err(err) => assert_eq!(err.0, want, "{id}: error message differs"),
-                }
+        if let Some(error) = case.get("error") {
+            let want = field_str(error, "message", id);
+            match parse_tagged_text(text) {
+                Ok(value) => panic!("{id}: expected the ValueError {want:?}, got {value}"),
+                Err(err) => assert_eq!(err.0, want, "{id}: error message differs"),
             }
-            None => {
-                let want = case.get("result").unwrap_or_else(|| panic!("{id}: missing 'result'"));
-                let got = parse_tagged_text(text).unwrap_or_else(|err| panic!("{id}: unexpected error {}", err.0));
-                assert_eq!(&got, want, "{id}: parse_tagged_text differs from the golden");
-            }
+        } else {
+            let want = case.get("result").unwrap_or_else(|| panic!("{id}: missing 'result'"));
+            let got = parse_tagged_text(text).unwrap_or_else(|err| panic!("{id}: unexpected error {}", err.0));
+            assert_eq!(&got, want, "{id}: parse_tagged_text differs from the golden");
         }
     }
 }

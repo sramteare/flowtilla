@@ -98,7 +98,7 @@ fn to_json_matches_the_corpus() {
             .as_str()
             .unwrap_or_else(|| panic!("{id}: result is not a string"));
         let got = to_json(&case["args"]["value"]);
-        if &got != want {
+        if got != want {
             fails.push(format!("{id}: got {got:?}, expected {want:?}"));
         }
     }

@@ -19,6 +19,8 @@ use flowtilla_models::deepseek41_images::{find_image_tags, process_image_message
 use serde_json::Value;
 use std::fs;
 
+type ImageTag<'a> = (usize, usize, &'a str);
+
 fn data_path(rel: &str) -> String {
     format!("{}/tests/data/deepseek41/{}", env!("CARGO_MANIFEST_DIR"), rel)
 }
@@ -119,7 +121,7 @@ fn find_image_tags_matches_the_python_pattern() {
     // non-greedy `<image>...</image>` matches Python's
     // `IMAGE_TAG_PATTERN.finditer` would yield (byte offsets into the text;
     // `re.DOTALL` makes a newline inside a tag's content match too).
-    let table: Vec<(&str, Vec<(usize, usize, &str)>)> = vec![
+    let table: Vec<(&str, Vec<ImageTag<'_>>)> = vec![
         ("plain text", vec![]),
         ("a<image>b</image>c", vec![(1, 17, "b")]),
         ("<image></image>", vec![(0, 15, "")]),
