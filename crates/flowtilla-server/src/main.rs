@@ -1825,6 +1825,12 @@ fn basalt_backend(
             let tok = kit.tok;
             (shaper_sinks(Arc::new(kit)), tok)
         }
+        DialectKind::DeepSeek41 => {
+            return Err(format!(
+                "--config: model {}: the deepseek41 shaping kit is not ported yet (PK3b)",
+                spec.name
+            ));
+        }
     };
     // 6. The launch options. `grammar`, `more_samplers` and `gbnf_grammar`
     // are the server's switches off the merged words (`server.py:457`,

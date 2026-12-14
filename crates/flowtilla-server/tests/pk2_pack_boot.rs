@@ -327,6 +327,27 @@ fn a_pack_of_an_unported_architecture_is_refused_naming_the_model() {
     );
 }
 
+/// A `DeepSeek41` pack is refused, not half-booted: `PK3a`'s plan row
+/// (`docs/plan.md`) says it "is refused with that text", and the
+/// `DialectKind::DeepSeek41` arm of `main.rs`'s shaping-kit match carries the
+/// arm's exact words until `PK3b` ports the kit.
+#[test]
+fn a_deepseek41_pack_is_refused_with_the_pk3b_text() {
+    let dir = support::scratch("ds41");
+    let spec = PackSpec {
+        arch: Some("deepseek41"),
+        ..PackSpec::default()
+    };
+    let (pack, _meta) = write_pack_at(&dir, "ds41.basalt", &spec);
+    let (_home, code, err) = boot("ds41", &pack, "ds41", json!({}));
+    assert_eq!(code, Some(2), "the refusal is a refusal, not a half-boot: {err}");
+    assert!(err.contains("model ds41"), "the refusal names the model: {err}");
+    assert!(
+        err.contains("the deepseek41 shaping kit is not ported yet (PK3b)"),
+        "the refusal carries the main.rs arm's exact words: {err}"
+    );
+}
+
 /// With `FLOWTILLA_QWEN4_PACK` set to a real Qwen4 pack, that pack boots with
 /// the dialect and the cache folder name `packs.json` names for its base name;
 /// without the variable the test returns early printing why (the real packs
