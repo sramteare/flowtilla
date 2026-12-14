@@ -339,3 +339,67 @@ async fn telemetry_off_keeps_the_zero_prom_on_metrics() {
         "OFF keeps the zero prom: the ttft histogram stands at count 0: {text}"
     );
 }
+
+/// (f) The hub's Prometheus `e2e` duration is the arrival-based, UNROUNDED
+/// figure - `ended - arrived`, Python's `now_done - arrived` (basalt @
+/// 0db0a4faa `serve/service.py` 2319) - and NOT the record's `duration_s`,
+/// which is `round(ended - started, 1)` measured from the prompt's start to the
+/// engine (2327). A fake cannot delay a request's start (its `generate` hands
+/// back its stream at once, and the router grants a busy single-slot model
+/// rather than queueing it), so there is no queued case that would widen the
+/// arrival-to-start gap; instead this reads the hub's e2e figure and the
+/// record's `duration_s` for the same request and proves the hub carries a
+/// different, unrounded number. The record's `duration_s` is a whole tenth of a
+/// second - rounding it to a tenth is a fixed point - while the hub's is not;
+/// and the two differ, the hub's reading the arrival (which precedes the
+/// start) and the record's reading only the start. The plant that fell the
+/// hub's `duration_s` back to `summary.duration_s` makes the hub's figure the
+/// record's own rounded, started-based one, and fails both assertions here.
+#[tokio::test]
+async fn the_hub_e2e_duration_is_the_unrounded_arrival_based_figure() {
+    let (hub, thread) = Telemetry::start(16);
+    let server = raised_with_hub(&["model-a"], vec![fake_backend("model-a")], hub.clone()).await;
+    let (status, body) = server.post("/v1/chat/completions", chat("model-a")).await;
+    assert_eq!(status, 200, "{body}");
+
+    wait_for_finish(&hub, "model-a").await;
+    let snapshot = hub.snapshot();
+    assert_eq!(snapshot.models.len(), 1, "the hub holds one model");
+    let e2e_sum = snapshot.models[0].stats.e2e.sum;
+    assert!(
+        snapshot.models[0].stats.e2e.count >= 1,
+        "the e2e histogram took the request (count {})",
+        snapshot.models[0].stats.e2e.count
+    );
+
+    // The record's own `duration_s`: `round(ended - started, 1)` from the
+    // prompt's start to the engine - the figure the hub must not carry.
+    let metrics = wait_for_requests(&server, 1).await;
+    let record_duration = metrics["requests"][0]["duration_s"]
+        .as_f64()
+        .expect("the row carries the record's duration_s");
+
+    // The hub's figure is unrounded: rounding it to the record's whole tenth of
+    // a second does not reproduce it. The record's is such a rounded figure -
+    // rounding it again is a fixed point - so this is what the arrival-based
+    // feed buys. (`to_bits` compares the figure's exact value without a
+    // floating `!=`, which the pedantic lint refuses.)
+    let rounded: f64 = format!("{e2e_sum:.1}")
+        .parse()
+        .expect("the figure rounds to a tenth of a second");
+    assert_ne!(
+        e2e_sum.to_bits(),
+        rounded.to_bits(),
+        "the hub's e2e duration is unrounded, not the record's whole tenth: {e2e_sum}"
+    );
+    // ... and it is a different figure from the record's started-based one: the
+    // arrival reads before the prompt's start, so the hub's duration carries the
+    // wait the record's figure leaves out.
+    assert_ne!(
+        e2e_sum.to_bits(),
+        record_duration.to_bits(),
+        "the hub's e2e duration is the arrival-based figure, not the record's rounded started-based {record_duration}: {e2e_sum}"
+    );
+
+    assert!(thread.shutdown(), "the hub thread joins within the bound");
+}
