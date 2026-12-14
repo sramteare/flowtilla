@@ -443,3 +443,270 @@ pub fn find_last_user_index(messages: &[serde_json::Value]) -> i64 {
     }
     last_user_index
 }
+
+// ---- R2b ----
+
+// TEMP until R2a: the rendering round owns `render_message`; until it lands
+// this stand-in keeps the encoder entry points compiling. Every corpus case
+// that reaches it panics - the expected red run of this round. The panic
+// message carries the marker the parity test counts on.
+fn render_message(
+    index: i64,
+    messages: &[serde_json::Value],
+    thinking_mode: &str,
+    drop_thinking: bool,
+    reasoning_effort: Option<&serde_json::Value>,
+) -> Result<String, EncodeError> {
+    let _ = (index, messages, thinking_mode, drop_thinking, reasoning_effort);
+    panic!("render_message: TEMP until R2a")
+}
+
+/// Reject image placeholder tokens in the textual fields of one message, the
+/// check Python runs before merging can discard them (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 358-370, 830-831).
+fn reject_image_sp_tokens(msg: &serde_json::Value) -> Result<(), EncodeError> {
+    for (field, message) in [
+        (
+            "content",
+            format!(
+                "Message content contains image special token '{IMAGE_PLACEHOLDER}'. \
+                 Images should be provided as image content blocks."
+            ),
+        ),
+        (
+            "reasoning_content",
+            format!("reasoning_content contains image special token '{IMAGE_PLACEHOLDER}'"),
+        ),
+    ] {
+        if msg
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| text.contains(IMAGE_PLACEHOLDER))
+        {
+            return Err(EncodeError(message));
+        }
+    }
+    Ok(())
+}
+
+/// Python truthiness, for the `tools` check of the drop override (the R1b
+/// helper of `deepseek41_tools.rs` is private to that module).
+#[must_use]
+fn py_truthy_r2b(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(flag) => *flag,
+        serde_json::Value::Number(number) => number.as_f64().is_some_and(|f| f != 0.0),
+        serde_json::Value::String(text) => !text.is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        serde_json::Value::Object(map) => !map.is_empty(),
+    }
+}
+
+#[must_use]
+fn mode_str(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Thinking => "thinking",
+        Mode::Chat => "chat",
+    }
+}
+
+/// Drop `reasoning_content` and the non-essential messages before the last
+/// user message (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py`
+/// 754-772).
+#[must_use]
+fn drop_thinking_messages(messages: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let last_user_index = find_last_user_index(messages);
+    let mut result: Vec<serde_json::Value> = Vec::new();
+    for (pos, msg) in messages.iter().enumerate() {
+        let index = i64::try_from(pos).unwrap_or(i64::MAX);
+        let role = msg.get("role").and_then(serde_json::Value::as_str).unwrap_or("");
+        let keeps = matches!(
+            role,
+            "user" | "system" | "tool" | "latest_reminder" | "direct_search_results"
+        ) || index >= last_user_index;
+        if keeps {
+            result.push(msg.clone());
+        } else if role == "assistant" {
+            // Python shallow-copies the assistant message and pops the key.
+            let mut msg = msg.clone();
+            if let Some(map) = msg.as_object_mut() {
+                map.remove("reasoning_content");
+            }
+            result.push(msg);
+        }
+    }
+    result
+}
+
+/// Encode preprocessed text-only messages into the V4.1 prompt format
+/// (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 775-812).
+fn encode_messages_text(
+    messages: &[serde_json::Value],
+    thinking_mode: &str,
+    context: Option<&[serde_json::Value]>,
+    drop_thinking: bool,
+    add_default_bos_token: bool,
+    reasoning_effort: Option<&serde_json::Value>,
+) -> Result<String, EncodeError> {
+    let context: &[serde_json::Value] = context.unwrap_or(&[]);
+    let full_messages: Vec<serde_json::Value> = context.iter().chain(messages.iter()).cloned().collect();
+    let mut prompt = String::new();
+    if add_default_bos_token && context.is_empty() {
+        prompt.push_str(BOS_TOKEN);
+    }
+    // Any message carrying tools turns the drop off for the whole prompt.
+    let mut effective_drop_thinking = drop_thinking;
+    if full_messages
+        .iter()
+        .any(|msg| msg.get("tools").is_some_and(py_truthy_r2b))
+    {
+        effective_drop_thinking = false;
+    }
+    let drops = thinking_mode == "thinking" && effective_drop_thinking;
+    let dropped_full = if drops {
+        drop_thinking_messages(&full_messages)
+    } else {
+        Vec::new()
+    };
+    let (render_list, num_to_render, context_len): (&[serde_json::Value], i64, i64) = if drops {
+        let dropped_context = drop_thinking_messages(context);
+        let full_len = i64::try_from(dropped_full.len()).unwrap_or(i64::MAX);
+        let num_to_render = full_len - i64::try_from(dropped_context.len()).unwrap_or(i64::MAX);
+        (dropped_full.as_slice(), num_to_render, full_len - num_to_render)
+    } else {
+        (
+            full_messages.as_slice(),
+            i64::try_from(messages.len()).unwrap_or(i64::MAX),
+            i64::try_from(context.len()).unwrap_or(i64::MAX),
+        )
+    };
+    for idx in 0..num_to_render {
+        prompt.push_str(&render_message(
+            idx + context_len,
+            render_list,
+            thinking_mode,
+            effective_drop_thinking,
+            reasoning_effort,
+        )?);
+    }
+    Ok(prompt)
+}
+
+/// The body of the `encode_messages` entry points (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 815-849).
+fn encode_core(
+    messages: &serde_json::Value,
+    context: Option<&serde_json::Value>,
+    opts: &EncodeOptions,
+) -> Result<(String, Vec<serde_json::Value>), EncodeError> {
+    let Some(message_list) = messages.as_array() else {
+        return Err(EncodeError(
+            "encode_messages: `messages` must be a JSON array".to_owned(),
+        ));
+    };
+    let context_list: Vec<serde_json::Value> = match context {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(list)) => list.clone(),
+        Some(_) => {
+            return Err(EncodeError(
+                "encode_messages: `context` must be a JSON array".to_owned(),
+            ))
+        }
+    };
+    // Python validates before merging, which can discard message-level fields.
+    for msg in context_list.iter().chain(message_list.iter()) {
+        reject_image_sp_tokens(msg)?;
+    }
+    let merged_context = crate::deepseek41_tools::merge_tool_messages(&serde_json::Value::Array(context_list));
+    let merged_messages = crate::deepseek41_tools::merge_tool_messages(messages);
+    let context_len = merged_context.as_array().map_or(0, Vec::len);
+    let mut combined: Vec<serde_json::Value> = Vec::new();
+    if let Some(list) = merged_context.as_array() {
+        combined.extend(list.iter().cloned());
+    }
+    if let Some(list) = merged_messages.as_array() {
+        combined.extend(list.iter().cloned());
+    }
+    let sorted = crate::deepseek41_tools::sort_tool_results_by_call_order(&serde_json::Value::Array(combined));
+    let sorted_list: &[serde_json::Value] = sorted.as_array().map_or(&[], Vec::as_slice);
+    let message_tail = &sorted_list[context_len.min(sorted_list.len())..];
+    // Python processes the merged context only when it is non-empty.
+    let processed_context: Vec<serde_json::Value> = if context_len == 0 {
+        Vec::new()
+    } else {
+        crate::deepseek41_images::process_image_messages(&merged_context)?.0
+    };
+    let (processed_messages, images) =
+        crate::deepseek41_images::process_image_messages(&serde_json::Value::Array(message_tail.to_vec()))?;
+    let prompt = encode_messages_text(
+        &processed_messages,
+        mode_str(opts.thinking_mode),
+        if processed_context.is_empty() {
+            None
+        } else {
+            Some(processed_context.as_slice())
+        },
+        opts.drop_thinking,
+        opts.add_default_bos_token,
+        opts.reasoning_effort.as_ref(),
+    )?;
+    Ok((prompt, images))
+}
+
+/// Encode `messages` into the V4.1 prompt string, with no `context`
+/// (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 815-849).
+///
+/// # Errors
+///
+/// [`EncodeError`] carrying the Python message for every refusal the Python
+/// raises (`ValueError`, `KeyError`), plus the deliberate refusal of a
+/// `messages` that is not a JSON array (Python: an uncaught `TypeError`).
+pub fn encode_messages(messages: &serde_json::Value, opts: &EncodeOptions) -> Result<String, EncodeError> {
+    encode_messages_with_context(messages, None, opts)
+}
+
+/// [`encode_messages`] with the Python `context` argument (basalt @
+/// 0db0a4faa `serve/models/deepseek41_encoding.py` 815-849).
+///
+/// # Errors
+///
+/// As [`encode_messages`], plus the deliberate refusal of a `context` that
+/// is neither `None` nor a JSON array.
+pub fn encode_messages_with_context(
+    messages: &serde_json::Value,
+    context: Option<&serde_json::Value>,
+    opts: &EncodeOptions,
+) -> Result<String, EncodeError> {
+    let (prompt, _) = encode_core(messages, context, opts)?;
+    Ok(prompt)
+}
+
+/// [`encode_messages`] returning the prompt with the collected image records
+/// (Python's `return_multi_modal_data` branch, basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 815-849).
+///
+/// # Errors
+///
+/// As [`encode_messages`].
+pub fn encode_messages_with_images(
+    messages: &serde_json::Value,
+    opts: &EncodeOptions,
+) -> Result<(String, serde_json::Value), EncodeError> {
+    encode_messages_with_images_and_context(messages, None, opts)
+}
+
+/// [`encode_messages_with_images`] with the Python `context` argument
+/// (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 815-849).
+///
+/// # Errors
+///
+/// As [`encode_messages`].
+pub fn encode_messages_with_images_and_context(
+    messages: &serde_json::Value,
+    context: Option<&serde_json::Value>,
+    opts: &EncodeOptions,
+) -> Result<(String, serde_json::Value), EncodeError> {
+    let (prompt, images) = encode_core(messages, context, opts)?;
+    Ok((prompt, serde_json::json!({ "images": images })))
+}
