@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use flowtilla_config::pydigits;
 use flowtilla_models::pyfmt;
 
 use crate::backend::LaunchSpec;
@@ -45,10 +46,16 @@ pub fn flag_value<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
     words.get(i + 1).map(String::as_str)
 }
 
-/// `budget.isdigit() and int(budget) > 0` of modelfile.py:39: digits only and
-/// not all zeroes (so no parse and no overflow; `""` is falsy in the Python).
+/// modelfile.py:39 — `if budget and budget.isdigit() and int(budget) > 0 and not
+/// flag_value(words, "--conversation-cache-dir"):` — the budget's two terms,
+/// through [`pydigits`](flowtilla_config::pydigits): Python's `str.isdigit` reads
+/// every Unicode digit, not just ASCII, and `decimal_value` is Python's `int()`
+/// on the result (`""` is false in both). A Digit-not-Decimal word (`"²"`:
+/// Python's `isdigit` is true but `int()` raises `ValueError`) answers "not above
+/// zero" here — the helper's `None` — rather than panicking: a declared
+/// difference, not a crash.
 fn budget_above_zero(budget: &str) -> bool {
-    !budget.is_empty() && budget.bytes().all(|byte| byte.is_ascii_digit()) && budget.bytes().any(|byte| byte != b'0')
+    pydigits::isdigit(budget) && pydigits::decimal_value(budget).is_some_and(|value| value > 0)
 }
 
 /// modelfile.py:35-41 `with_conversation_dir`: `words` plus the default

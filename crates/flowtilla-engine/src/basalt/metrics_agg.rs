@@ -29,6 +29,8 @@ use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch};
 
+use flowtilla_config::pydigits;
+
 use crate::backend::Metrics;
 use crate::basalt::backend::lines::RoutedLine;
 
@@ -503,23 +505,32 @@ fn info_facts(line: &str) -> Vec<(String, serde_json::Value)> {
     facts
 }
 
-/// Python's `int(v) if v.lstrip("-").isdigit() else v` (P114): the dashes stripped, the
-/// rest all digits, and at most one dash - `int()` takes one sign, so `--5` raises there
-/// and stays a string here (a `rust_differs` case, `gen.py`). Documented divergences, as
-/// `conv.rs`'s `ConvValue`: a word beyond `i64` stays a string (Python's int is
-/// unbounded), and non-ASCII digits stay strings (Python's `int()` reads them; the
-/// engine's words are ASCII).
+/// Python's `int(v) if v.lstrip("-").isdigit() else v` (process.py:114
+/// `info_facts`, and :859 the VRAM answer's parse - the same rule, P857-859 =
+/// P114), through [`pydigits`](flowtilla_config::pydigits): the leading dashes
+/// stripped as Python's `lstrip` does, the rest `isdigit` - every Unicode digit,
+/// not just ASCII - and the magnitude `decimal_value`, Python's `int()` on it
+/// (mixed scripts included: `int("１２3") == 123`), the sign applied and the
+/// result fitted to `i64`. Documented divergences, as `conv.rs`'s `ConvValue`:
+/// at most one dash - `int()` takes one sign, so `--5` raises `ValueError` there
+/// and stays a string here (a `rust_differs` case, `gen.py`); likewise a
+/// Digit-not-Decimal word (`"²"`: `isdigit` passes, `int()` raises) stays a
+/// string - the helper's `None` in place of the raise; and a word beyond `i64`
+/// stays a string (Python's int is unbounded).
 fn int_or_string(value: &str) -> serde_json::Value {
     let stripped = value.trim_start_matches('-');
-    if stripped.is_empty() || !stripped.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !pydigits::isdigit(stripped) || value.len() - stripped.len() > 1 {
         return serde_json::Value::String(value.to_string());
     }
-    if value.len() - stripped.len() > 1 {
-        return serde_json::Value::String(value.to_string());
-    }
-    match value.parse::<i64>() {
-        Ok(number) => serde_json::Value::Number(number.into()),
-        Err(_) => serde_json::Value::String(value.to_string()),
+    let magnitude = pydigits::decimal_value(stripped).and_then(|value| i128::try_from(value).ok());
+    let signed = match magnitude {
+        Some(magnitude) if value.starts_with('-') => magnitude.checked_neg(),
+        Some(magnitude) => Some(magnitude),
+        None => None,
+    };
+    match signed.and_then(|magnitude| i64::try_from(magnitude).ok()) {
+        Some(number) => serde_json::Value::Number(number.into()),
+        None => serde_json::Value::String(value.to_string()),
     }
 }
 

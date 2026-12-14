@@ -115,6 +115,9 @@ def cases():
         ("engine_int", ["INFO engine=123"]),
         # `int("007")` is 7: leading zeros are still an integer.
         ("leading_zeros", ["INFO x=007"]),
+        # Unicode decimal digits are digits to `int()`, mixed scripts included:
+        # `int("１２") == 12`, `int("１２3") == 123` (the `pydigits` golden).
+        ("unicode_digits", ["INFO generated=１２ mixed=１２3"]),
         # A word with no `=` is a key with an empty value (`partition` gives `""`).
         ("no_equals", ["INFO plain b=1"]),
         # An `INFO` line with no word merges nothing.

@@ -77,6 +77,13 @@
   "golden": "leading_zeros.json"
  },
  {
+  "name": "unicode_digits",
+  "lines": [
+   "INFO generated=１２ mixed=１２3"
+  ],
+  "golden": "unicode_digits.json"
+ },
+ {
   "name": "no_equals",
   "lines": [
    "INFO plain b=1"
