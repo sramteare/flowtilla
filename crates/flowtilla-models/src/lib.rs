@@ -5,6 +5,11 @@
 
 pub mod bpe;
 pub mod byte_tok;
+pub mod deepseek41_completion;
+pub mod deepseek41_dialect;
+pub mod deepseek41_encoding;
+pub mod deepseek41_images;
+pub mod deepseek41_tools;
 pub mod jinja;
 pub mod literals;
 pub mod parse;
