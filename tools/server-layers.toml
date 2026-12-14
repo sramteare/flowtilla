@@ -169,8 +169,13 @@ routes = ["security", "model_text", "facts", "telemetry"]
 # text (both helper -> helper), and the `routes` root up-navigationally for the
 # `Shared` handle its helpers take. It reaches no handler and no gates: a route
 # gates its own request before it hands the turn over. Its one reach into
-# `media` is the image check `start_generation_inner` runs at the call.
-"routes::turn" = ["routes::body", "routes::media", "security"]
+# `media` is the image check `start_generation_inner` runs at the call. Its
+# reach into `telemetry` is TM10b-2's finished-request feed: the turn guard
+# carries the hub's `TelemetryHandle` (the `routes` root's `LiveRoutes.telemetry`
+# field, `None` with telemetry OFF) and the model's alias, and sends
+# `TelemetryMsg::RequestFinished` where the request ends - helper -> telemetry,
+# the table's direction, and the same edge the `routes` root already carries.
+"routes::turn" = ["routes::body", "routes::media", "security", "telemetry"]
 
 # `model_text` is the per-model tokenizer/chat-template port the three text
 # routes read: a leaf like `security` - the port trait, reaching no other module.
