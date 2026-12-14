@@ -1264,6 +1264,16 @@ owner = "TM10"
 why = "/metrics golden tests"
 
 [[own]]
+glob = "crates/flowtilla-server/tests/telemetry_feed_tm10b2*"
+owner = "TM10"
+why = "TM10b-2: the hub's RequestFinished feed tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/telemetry_feed_tm10b2/**"
+owner = "TM10"
+why = "TM10b-2: the feed plants"
+
+[[own]]
 glob = "crates/flowtilla-server/src/telemetry/spans.rs"
 owner = "TM11"
 why = "OTel span definitions"

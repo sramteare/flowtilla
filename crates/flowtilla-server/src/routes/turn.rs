@@ -41,6 +41,7 @@ use super::media;
 use super::ServerConfig;
 use super::Shared;
 use crate::security;
+use crate::telemetry::{TelemetryHandle, TelemetryMsg};
 
 /// The per-format half of a generation answer: the writer one answer's frames
 /// are made by, and the error body a refusal is answered with. The turn itself
@@ -989,6 +990,15 @@ async fn start_generation(
     let mut gen_request = gen_request;
     gen_request.tag = Some(turn.0);
     let mut guard = TurnGuard::new(&shared.handle, turn, replica, arrived, format.path());
+    // TM10b-2: the hub's feed rides the guard - the sender (`None` with
+    // telemetry OFF, TM12's switch) and the served name the hub's registry keys
+    // the finished request by. Every generating route builds its guard here -
+    // chat, completions, messages and responses all drive `generate` - so this
+    // one threading covers them all. An empty served name keys no request: the
+    // guard carries no alias and the feed is skipped, rather than the hub
+    // keying a finished request by "".
+    guard.telemetry = shared.cfg.live.telemetry.clone();
+    guard.alias = (!served.is_empty()).then(|| Arc::clone(&served));
     // TG1b-2: the cap the `Counted` event settles the live figure from - the
     // request's own where it set one, `ctx - CTX_SLACK` where it left the cap
     // unset (`max_new == 0`, the clip case, `basalt @ 0db0a4faa serve/service.py`
@@ -1570,6 +1580,16 @@ pub(super) struct TurnGuard {
     /// The request's live figures, shared with the router's live entry so a
     /// `/slots` read sees them (TG1b-2 run (ii)); updated as the events arrive.
     figures: Arc<TurnFigures>,
+    /// The telemetry hub's sender (TM10b-2): `Some` while the server runs the
+    /// hub - `shared.cfg.live.telemetry` - and `None` with telemetry OFF (TM12's
+    /// `FLOWTILLA_TELEMETRY` switch) and in tests without a hub. A finished
+    /// request's figures ride this to the hub's registry when the turn ends
+    /// (`end_now` and the `Drop`), and nothing is sent while it stays `None`.
+    telemetry: Option<TelemetryHandle>,
+    /// The model's alias as the config names it (TM10b-2): the served name the
+    /// route answers with - the name `/metrics` and llm-stats key by, never the
+    /// model's file name. The hub's registry keys a finished request by it.
+    alias: Option<Arc<str>>,
 }
 
 impl TurnGuard {
@@ -1595,6 +1615,8 @@ impl TurnGuard {
             clip: false,
             n_ctx: None,
             figures: Arc::default(),
+            telemetry: None,
+            alias: None,
         }
     }
 
@@ -1671,7 +1693,11 @@ impl TurnGuard {
             if let Some(sub) = self.submitted.as_ref() {
                 released = sub.stream.wait_ended(RELEASE_WAIT).await;
             }
-            let mut summary = self.record_summary(no_end);
+            // The request's end instant - Python's `now_done` (`basalt @
+            // 0db0a4faa serve/service.py` 2315) - taken once, so the record's
+            // `duration_s` and the hub's arrival-based figure read the same one.
+            let ended = Instant::now();
+            let mut summary = self.record_summary(no_end, ended);
             if self.end.is_none() && released && matches!(no_end, NoEnd::Disconnect) {
                 if let Some(sub) = self.submitted.as_mut() {
                     if let Some(end) = read_trailing_done(&mut sub.stream, TRAIL_READ).await {
@@ -1679,6 +1705,10 @@ impl TurnGuard {
                     }
                 }
             }
+            // TM10b-2: the finished request's figures to the hub, from the
+            // summary as it stands complete (after the trailing `Done` where
+            // one ran); nothing while the hub does not run.
+            self.feed_telemetry(&summary, ended);
             if let Some(sub) = self.submitted.as_ref() {
                 let _ = self
                     .handle
@@ -1698,7 +1728,7 @@ impl TurnGuard {
     /// reading, and the router writes it from the turn's live entry when the
     /// request ends (TG1b-2; Python's `_slot_of`, `basalt @ 0db0a4faa
     /// serve/service.py` 1659-1667, 2326).
-    fn record_summary(&self, no_end: NoEnd) -> RequestSummary {
+    fn record_summary(&self, no_end: NoEnd, ended: Instant) -> RequestSummary {
         let finish = match &self.end {
             Some(end) => history_finish(end.finish_reason).to_string(),
             None => match no_end {
@@ -1758,11 +1788,48 @@ impl TurnGuard {
                 started: self.started.unwrap_or(self.arrived),
                 arrived: self.arrived,
                 first_token: self.first_token,
-                ended: Instant::now(),
+                ended,
             },
             &finish,
             &figures,
         )
+    }
+
+    /// The route's Prometheus `ttft_s` (TM10b-2): the first token's figure
+    /// measured from the arrival, Python's `ft - arrived` (`basalt @ 0db0a4faa
+    /// serve/service.py` 2318: `ttft_s=(ft - arrived) if ft else None`) - not
+    /// the record's `ttft_s`, which `summary_of` measures from the prompt's
+    /// start to the engine (2314, 2335) and the Prometheus histogram does not
+    /// read. `None` where no token arrived.
+    fn prom_ttft_s(&self) -> Option<f64> {
+        self.first_token.map(|first| (first - self.arrived).as_secs_f64())
+    }
+
+    /// The route's Prometheus `e2e` duration (TM10b-2): the request's end to
+    /// its arrival, unrounded - Python's `now_done - arrived` (`basalt @
+    /// 0db0a4faa serve/service.py` 2319: `duration_s=now_done - arrived`) - not
+    /// the record's `duration_s`, which `summary_of` rounds to `round(ended -
+    /// started, 1)` from the prompt's start to the engine (2327) and the e2e
+    /// histogram does not read. A request that queued before its start carries
+    /// the wait here, which the record's figure leaves out.
+    fn prom_duration_s(&self, ended: Instant) -> f64 {
+        (ended - self.arrived).as_secs_f64()
+    }
+
+    /// The finished request's figures to the hub (TM10b-2): the
+    /// `TelemetryMsg::RequestFinished` the summary's figures build, sent when
+    /// the server runs the hub (`shared.cfg.live.telemetry` is `Some`) and
+    /// nothing while it does not (TM12's OFF switch). The summary stands as it
+    /// is when the request ended - after `with_trailing_done` where one ran -
+    /// so the hub counts the same figures the record stores; its `duration_s`
+    /// is the arrival-based, unrounded [`TurnGuard::prom_duration_s`], not the
+    /// record's started-based figure.
+    fn feed_telemetry(&self, summary: &RequestSummary, ended: Instant) {
+        let (Some(handle), Some(alias)) = (self.telemetry.as_ref(), self.alias.as_deref()) else {
+            return;
+        };
+        let duration_s = self.prom_duration_s(ended);
+        handle.send(finished_msg(alias, summary, self.prom_ttft_s(), duration_s));
     }
 }
 
@@ -1832,6 +1899,33 @@ fn with_trailing_done(mut summary: RequestSummary, end: &End) -> RequestSummary 
     summary
 }
 
+/// The hub's message for one finished request (TM10b-2): the summary's figures
+/// keyed by the model's alias, with the route's own first-token-to-arrival
+/// figure as the Prometheus `ttft_s` (`basalt @ 0db0a4faa serve/service.py`
+/// 2318 - Python's `ttft_s=(ft - arrived) if ft else None`; the record's
+/// `ttft_s` is measured from the prompt's start to the engine, 2314 and 2335,
+/// and the Prometheus histogram does not read it). `duration_s` is the
+/// arrival-based, unrounded `ended - arrived` the caller computes
+/// ([`TurnGuard::prom_duration_s`]; Python's `now_done - arrived`, 2319) - not
+/// the record's `duration_s`, which is `round(ended - started, 1)` from the
+/// prompt's start to the engine (2327) and the e2e histogram does not read.
+/// The two draft counters ride the summary's own `None`s: the engine reports no
+/// drafts today (`summary_of` hardcodes them), so the hub's counters stay 0
+/// until IR-12/TM9 wires the `Done`'s drafts - a documented gap, not values
+/// invented here.
+fn finished_msg(alias: &str, summary: &RequestSummary, ttft_s: Option<f64>, duration_s: f64) -> TelemetryMsg {
+    TelemetryMsg::RequestFinished {
+        model: alias.to_string(),
+        finish: summary.finish.clone(),
+        ttft_s,
+        duration_s: Some(duration_s),
+        decode_ms: summary.decode_ms,
+        output_tokens: summary.output_tokens,
+        drafts_offered: summary.drafts_offered,
+        drafts_accepted: summary.drafts_accepted,
+    }
+}
+
 /// How a request that never reached the engine's `Done` ended, for the
 /// record's `finish` word: Python's own words for the endings that carry no
 /// `DONE` line - the engine's failure or its death (`"error"`,
@@ -1878,7 +1972,23 @@ impl Drop for TurnGuard {
                     // `"disconnect"` (`basalt @ 0db0a4faa serve/service.py`
                     // 2280, 2531), unless the engine answered before it went.
                     let had_end = self.end.is_some();
-                    let summary = self.record_summary(NoEnd::Disconnect);
+                    // The request's end instant - the drop, Python's `now_done`
+                    // (`basalt @ 0db0a4faa serve/service.py` 2315) - taken once,
+                    // so the record's `duration_s` and the hub's arrival-based
+                    // figure read the same one.
+                    let ended = Instant::now();
+                    let summary = self.record_summary(NoEnd::Disconnect, ended);
+                    // TM10b-2: the hub's feed rides the end - the sender, the
+                    // alias, the first-token figure and the arrival-based
+                    // duration (the drop is the end, so it is read here, not in
+                    // the task, whose `wait_ended` would stretch it), so the
+                    // task can send the finished request's figures once the
+                    // summary stands complete (the trailing `Done` below may
+                    // still complete it).
+                    let telemetry = self.telemetry.clone();
+                    let alias = self.alias.clone();
+                    let ttft_s = self.prom_ttft_s();
+                    let duration_s = self.prom_duration_s(ended);
                     runtime.spawn(async move {
                         let released = sub.stream.wait_ended(RELEASE_WAIT).await;
                         // The same trailing `Done` the `end_now` paths read:
@@ -1889,6 +1999,9 @@ impl Drop for TurnGuard {
                             if let Some(end) = read_trailing_done(&mut sub.stream, TRAIL_READ).await {
                                 summary = with_trailing_done(summary, &end);
                             }
+                        }
+                        if let (Some(feed), Some(alias)) = (telemetry.as_ref(), alias.as_deref()) {
+                            feed.send(finished_msg(alias, &summary, ttft_s, duration_s));
                         }
                         let _ = handle.request_ended(turn, replica, sub.generation, Some(summary));
                     });
