@@ -33,7 +33,7 @@ use flowtilla_engine::backend::{
 use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::generate::{
-    channel, Delta, FinishReason, GenRequest, GenStream, Lease as EngineLease, Timings, Usage,
+    channel, Delta, FinishReason, GenRequest, GenStream, Lease as EngineLease, Timings, ToolCallDelta, Usage,
 };
 use flowtilla_engine::outcome::EngineResult;
 use flowtilla_router::api::ReplicaBackend;
@@ -46,14 +46,29 @@ const MODEL: &str = "basalt";
 
 // The scripted engine.
 
-/// One scripted answer: the thinking and the content the engine decoded, and
-/// what its `DONE` line cost. The backend replays `reasoning` then `content` a
-/// character at a time - the granularity the streamed goldens carry - and ends
-/// on `finish` with `usage`.
+/// One scripted tool-call fragment: the engine's `ToolCallDelta` in the
+/// script's terms - the call's index in the reply's `tool_calls` array, its id
+/// and name (the engine sets both on the call's first fragment only, and
+/// strips the repeats after it, `openai_child/stream.rs` `keep_firsts_only`),
+/// and the argument text this fragment carries.
+#[derive(Clone, Copy)]
+struct ToolFragment {
+    index: u32,
+    id: Option<&'static str>,
+    name: Option<&'static str>,
+    arguments: &'static str,
+}
+
+/// One scripted answer: the thinking and the content the engine decoded, the
+/// tool-call fragments it streamed, and what its `DONE` line cost. The backend
+/// replays `reasoning` then `content` a character at a time - the granularity
+/// the streamed goldens carry - then the tool fragments one delta each, in the
+/// script's order, and ends on `finish` with `usage`.
 #[derive(Clone)]
 struct Script {
     reasoning: &'static str,
     content: &'static str,
+    tools: &'static [ToolFragment],
     usage: Usage,
     finish: FinishReason,
 }
@@ -63,6 +78,7 @@ struct Script {
 const DEFAULT_SCRIPT: Script = Script {
     reasoning: "Thinking about it.",
     content: "Hello from the mock engine.",
+    tools: &[],
     usage: Usage {
         prompt_tokens: 246,
         completion_tokens: 56,
@@ -163,6 +179,25 @@ impl Backend for GoldenBackend {
                 for ch in script.content.chars() {
                     let delta = Delta {
                         content: ch.to_string(),
+                        ..Delta::default()
+                    };
+                    if producer.delta(&delta).is_err() {
+                        break;
+                    }
+                }
+                // The tool-call fragments, one delta each, in the script's
+                // order: the engine's parser delivers them the way the child's
+                // stream does (`openai_child/stream.rs` 396-411) - the call's
+                // first fragment carries its index, id and name, the
+                // continuations carry argument pieces.
+                for frag in script.tools {
+                    let delta = Delta {
+                        tool_calls: vec![ToolCallDelta {
+                            index: frag.index,
+                            id: frag.id.map(str::to_string),
+                            name: frag.name.map(str::to_string),
+                            arguments: frag.arguments.to_string(),
+                        }],
                         ..Delta::default()
                     };
                     if producer.delta(&delta).is_err() {
@@ -514,6 +549,7 @@ async fn golden_013_chat_max_tokens() {
     let backend = GoldenBackend::new(vec![Script {
         reasoning: "Think",
         content: "",
+        tools: &[],
         usage: Usage {
             prompt_tokens: 246,
             completion_tokens: 5,
@@ -541,6 +577,7 @@ async fn golden_014_chat_script() {
         Script {
             reasoning: "First answer.\n",
             content: "Second answer.",
+            tools: &[],
             usage: Usage {
                 prompt_tokens: 249,
                 completion_tokens: 39,
@@ -551,6 +588,7 @@ async fn golden_014_chat_script() {
         Script {
             reasoning: "Second answer.\n",
             content: "Second answer.",
+            tools: &[],
             usage: Usage {
                 prompt_tokens: 250,
                 completion_tokens: 40,
@@ -599,4 +637,541 @@ async fn golden_015_chat_unknown_model() {
         false,
     )
     .await;
+}
+
+// The tool-call scenarios (the LC1 gap the canary found: the OpenAI answer
+// dropped the engine's `tool_calls` fragments and collected none).
+
+/// The request the tool-call scenarios drive: the one model, a user message
+/// asking for the read, the `read` tool offered - the canary's request's shape.
+fn tool_request(stream: bool) -> Value {
+    json!({
+        "model": MODEL,
+        "stream": stream,
+        "messages": [{"role": "user", "content": "Read /etc/hostname using the read tool."}],
+        "tools": [{"type": "function", "function": {"name": "read", "description": "Read a file",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}],
+        "tool_choice": "auto",
+    })
+}
+
+/// The answer's frames, each `data: …` without its trailing blank line.
+fn frames_of(text: &str) -> Vec<&str> {
+    text.split("\n\n").filter(|frame| !frame.is_empty()).collect()
+}
+
+/// The `id` and `created` the answer names itself with, read off its opening
+/// chunk: the two figures of a frame that vary run to run.
+fn answer_id_and_created(frames: &[&str]) -> (String, u64) {
+    let opening: Value = serde_json::from_str(frames[0].strip_prefix("data: ").expect("a data frame"))
+        .expect("the opening chunk parses");
+    (
+        opening["id"].as_str().expect("the answer carries an id").to_string(),
+        opening["created"].as_u64().expect("the answer carries a created"),
+    )
+}
+
+/// The exact `data: ` frame the answer's own `id` and `created` carry with this
+/// delta: the chunk writer's key order, key for key (`serve/api/openai.py`
+/// 70-78), `finish_reason` null.
+fn delta_frame(id: &str, created: u64, delta: &str) -> String {
+    format!(
+        "data: {{\"id\": \"{id}\", \"object\": \"chat.completion.chunk\", \"created\": {created}, \"model\": \"{MODEL}\", \"choices\": [{{\"index\": 0, \"delta\": {delta}, \"finish_reason\": null}}]}}"
+    )
+}
+
+/// The exact finish frame: the empty delta, the finish word and the counts on
+/// the chunk itself (`serve/api/openai.py` 151-155).
+fn finish_frame(id: &str, created: u64, finish: &str, usage: &Usage) -> String {
+    let total = u64::from(usage.prompt_tokens) + u64::from(usage.completion_tokens);
+    format!(
+        "data: {{\"id\": \"{id}\", \"object\": \"chat.completion.chunk\", \"created\": {created}, \"model\": \"{MODEL}\", \"choices\": [{{\"index\": 0, \"delta\": {{}}, \"finish_reason\": \"{finish}\"}}], \"usage\": {{\"prompt_tokens\": {}, \"completion_tokens\": {}, \"total_tokens\": {total}, \"prompt_tokens_details\": {{\"cached_tokens\": {}}}}}}}",
+        usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens,
+    )
+}
+
+/// The canary's finding, fixed: one tool call streamed piece by piece. The
+/// frames carry the call's index, id, `type` and name on its first fragment,
+/// then index-and-arguments fragments, the finish chunk says `tool_calls`, and
+/// the same script collected answers the merged call with arguments that parse
+/// and a null content. Catches the plant "`delta()` ignores `tool_calls`" (no
+/// tool frame rides the stream at all) and the plant "the first frame omits
+/// `id`/`name`" (the first frame's exact string).
+#[tokio::test]
+async fn a_streamed_tool_call_rides_its_frames_and_collects_whole() {
+    let usage = Usage {
+        prompt_tokens: 246,
+        completion_tokens: 12,
+        ..Usage::default()
+    };
+    let script = Script {
+        reasoning: "",
+        content: "",
+        tools: &[
+            ToolFragment {
+                index: 0,
+                id: Some("call_read_1"),
+                name: Some("read"),
+                arguments: "",
+            },
+            ToolFragment {
+                index: 0,
+                id: None,
+                name: None,
+                arguments: "{\"path\": ",
+            },
+            ToolFragment {
+                index: 0,
+                id: None,
+                name: None,
+                arguments: "\"/etc/hostname\"}",
+            },
+        ],
+        usage,
+        finish: FinishReason::ToolCalls,
+    };
+    let backend = GoldenBackend::new(vec![script]);
+    let server = raised(backend).await;
+
+    // The streamed answer: the opening chunk, one frame per fragment, the
+    // finish chunk, `[DONE]`.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(true)).await;
+    assert_eq!(status, 200, "{body}");
+    let Value::String(text) = body else {
+        panic!("an SSE answer is not JSON: {body:?}");
+    };
+    let frames = frames_of(&text);
+    let (id, created) = answer_id_and_created(&frames);
+    assert_eq!(
+        frames[0],
+        format!(
+            "data: {{\"id\": \"{id}\", \"object\": \"chat.completion.chunk\", \"created\": {created}, \"model\": \"{MODEL}\", \"choices\": [{{\"index\": 0, \"delta\": {{\"role\": \"assistant\", \"content\": \"\"}}, \"finish_reason\": null}}]}}"
+        ),
+        "the opening chunk: {text}"
+    );
+    assert_eq!(
+        frames[1],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": ""}}]}"#
+        ),
+        "the call's first fragment carries its index, id, type and name: {text}"
+    );
+    assert_eq!(
+        frames[2],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\": "}}]}"#
+        ),
+        "the first argument piece rides its own frame: {text}"
+    );
+    assert_eq!(
+        frames[3],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "function": {"arguments": "\"/etc/hostname\"}"}}]}"#
+        ),
+        "the second argument piece rides its own frame: {text}"
+    );
+    assert_eq!(
+        frames[4],
+        finish_frame(&id, created, "tool_calls", &usage),
+        "the finish chunk names the tool calls: {text}"
+    );
+    assert_eq!(frames[5], "data: [DONE]", "the stream ends with [DONE]: {text}");
+    assert_eq!(frames.len(), 6, "no frame more than the six: {text}");
+
+    // The same script collected: the merged call, its arguments parse, and the
+    // null content.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
+    assert_eq!(status, 200, "{body}");
+    let message = &body["choices"][0]["message"];
+    assert_eq!(message["content"], Value::Null, "{body}");
+    assert!(
+        message.get("reasoning_content").is_none(),
+        "no thinking was decoded: {body}"
+    );
+    assert_eq!(
+        message["tool_calls"],
+        json!([{"id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/etc/hostname\"}"}}]),
+        "{body}"
+    );
+    let arguments = message["tool_calls"][0]["function"]["arguments"]
+        .as_str()
+        .expect("the arguments are text");
+    assert!(
+        serde_json::from_str::<Value>(arguments).is_ok(),
+        "the merged arguments parse: {arguments}"
+    );
+    assert_eq!(body["choices"][0]["finish_reason"], "tool_calls", "{body}");
+}
+
+/// Two calls in one answer: the frames ride in the engine's order - each call's
+/// first fragment whole, then its argument pieces - and the collected array in
+/// index order (`serve/api/openai.py` 201: `sorted(by_index)`).
+#[tokio::test]
+async fn two_tool_calls_stream_in_order_and_collect_in_index_order() {
+    let usage = Usage {
+        prompt_tokens: 246,
+        completion_tokens: 20,
+        ..Usage::default()
+    };
+    let script = Script {
+        reasoning: "",
+        content: "",
+        tools: &[
+            ToolFragment {
+                index: 0,
+                id: Some("call_read_1"),
+                name: Some("read"),
+                arguments: "",
+            },
+            ToolFragment {
+                index: 0,
+                id: None,
+                name: None,
+                arguments: "{\"path\": \"/etc/hostname\"}",
+            },
+            ToolFragment {
+                index: 1,
+                id: Some("call_write_2"),
+                name: Some("write"),
+                arguments: "",
+            },
+            ToolFragment {
+                index: 1,
+                id: None,
+                name: None,
+                arguments: "{\"path\": \"/tmp/out.txt\", \"text\": \"hi\"}",
+            },
+        ],
+        usage,
+        finish: FinishReason::ToolCalls,
+    };
+    let backend = GoldenBackend::new(vec![script]);
+    let server = raised(backend).await;
+
+    let (status, body) = server.post("/v1/chat/completions", tool_request(true)).await;
+    assert_eq!(status, 200, "{body}");
+    let Value::String(text) = body else {
+        panic!("an SSE answer is not JSON: {body:?}");
+    };
+    let frames = frames_of(&text);
+    let (id, created) = answer_id_and_created(&frames);
+    assert_eq!(
+        frames[1],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": ""}}]}"#
+        ),
+        "the first call's first fragment: {text}"
+    );
+    assert_eq!(
+        frames[2],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\": \"/etc/hostname\"}"}}]}"#
+        ),
+        "the first call's argument piece: {text}"
+    );
+    assert_eq!(
+        frames[3],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 1, "id": "call_write_2", "type": "function", "function": {"name": "write", "arguments": ""}}]}"#
+        ),
+        "the second call's first fragment: {text}"
+    );
+    assert_eq!(
+        frames[4],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 1, "function": {"arguments": "{\"path\": \"/tmp/out.txt\", \"text\": \"hi\"}"}}]}"#
+        ),
+        "the second call's argument piece: {text}"
+    );
+    assert_eq!(
+        frames[5],
+        finish_frame(&id, created, "tool_calls", &usage),
+        "the finish chunk names the tool calls: {text}"
+    );
+    assert_eq!(frames[6], "data: [DONE]", "the stream ends with [DONE]: {text}");
+
+    // The collected array: index 0 first, index 1 after, whatever order the
+    // fragments arrived in.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
+    assert_eq!(status, 200, "{body}");
+    let message = &body["choices"][0]["message"];
+    assert_eq!(message["content"], Value::Null, "{body}");
+    assert_eq!(
+        message["tool_calls"],
+        json!([
+            {"id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/etc/hostname\"}"}},
+            {"id": "call_write_2", "type": "function", "function": {"name": "write", "arguments": "{\"path\": \"/tmp/out.txt\", \"text\": \"hi\"}"}}
+        ]),
+        "{body}"
+    );
+    assert_eq!(body["choices"][0]["finish_reason"], "tool_calls", "{body}");
+}
+
+/// The call the output ended inside: the fragments never form JSON and the
+/// finish is `stop`, so the stream still carries the fragments it got, but the
+/// collected message drops the call - no `tool_calls` key at all - as Python's
+/// collect does (`serve/api/openai.py` 202-203: a finish other than
+/// `tool_calls` keeps only the calls whose arguments parse). Catches the plant
+/// "the ended-inside call is kept".
+#[tokio::test]
+async fn a_call_the_output_ended_inside_stays_streamed_but_leaves_the_collected() {
+    let usage = Usage {
+        prompt_tokens: 246,
+        completion_tokens: 8,
+        ..Usage::default()
+    };
+    let script = Script {
+        reasoning: "",
+        content: "",
+        tools: &[
+            ToolFragment {
+                index: 0,
+                id: Some("call_read_1"),
+                name: Some("read"),
+                arguments: "",
+            },
+            ToolFragment {
+                index: 0,
+                id: None,
+                name: None,
+                arguments: "{\"path\": \"/etc/host",
+            },
+        ],
+        usage,
+        finish: FinishReason::Stop,
+    };
+    let backend = GoldenBackend::new(vec![script]);
+    let server = raised(backend).await;
+
+    // The stream: what the engine got out is what the client sees.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(true)).await;
+    assert_eq!(status, 200, "{body}");
+    let Value::String(text) = body else {
+        panic!("an SSE answer is not JSON: {body:?}");
+    };
+    let frames = frames_of(&text);
+    let (id, created) = answer_id_and_created(&frames);
+    assert_eq!(
+        frames[1],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": ""}}]}"#
+        ),
+        "the call's first fragment: {text}"
+    );
+    assert_eq!(
+        frames[2],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\": \"/etc/host"}}]}"#
+        ),
+        "the fragment the output ended inside: {text}"
+    );
+    assert_eq!(
+        frames[3],
+        finish_frame(&id, created, "stop", &usage),
+        "the finish chunk says stop: {text}"
+    );
+    assert_eq!(frames[4], "data: [DONE]", "the stream ends with [DONE]: {text}");
+
+    // The collected message: the call is gone, the answer carries no
+    // `tool_calls` at all.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
+    assert_eq!(status, 200, "{body}");
+    let message = &body["choices"][0]["message"];
+    assert_eq!(message["content"], Value::Null, "{body}");
+    assert!(
+        message.get("tool_calls").is_none(),
+        "the call the output ended inside is dropped: {body}"
+    );
+    assert_eq!(body["choices"][0]["finish_reason"], "stop", "{body}");
+}
+
+/// The finish upgrade (`serve/api/openai.py` 149-150): the engine's `DONE`
+/// says `stop`, but the reply holds one whole call - its merged arguments
+/// parse as JSON - so the finish chunk and the collected body both answer
+/// `tool_calls`. Catches the plant "remove the finish upgrade" (the finish
+/// chunk would say `stop`).
+#[tokio::test]
+async fn a_whole_call_upgrades_a_stop_finish_to_tool_calls() {
+    let usage = Usage {
+        prompt_tokens: 246,
+        completion_tokens: 10,
+        ..Usage::default()
+    };
+    let script = Script {
+        reasoning: "",
+        content: "",
+        tools: &[
+            ToolFragment {
+                index: 0,
+                id: Some("call_read_1"),
+                name: Some("read"),
+                arguments: "",
+            },
+            ToolFragment {
+                index: 0,
+                id: None,
+                name: None,
+                arguments: "{\"path\": \"/etc/hostname\"}",
+            },
+        ],
+        usage,
+        finish: FinishReason::Stop,
+    };
+    let backend = GoldenBackend::new(vec![script]);
+    let server = raised(backend).await;
+
+    // Streamed: the finish chunk says tool_calls though the engine said stop.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(true)).await;
+    assert_eq!(status, 200, "{body}");
+    let Value::String(text) = body else {
+        panic!("an SSE answer is not JSON: {body:?}");
+    };
+    let frames = frames_of(&text);
+    let (id, created) = answer_id_and_created(&frames);
+    assert_eq!(
+        frames[1],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": ""}}]}"#
+        ),
+        "the call's first fragment: {text}"
+    );
+    assert_eq!(
+        frames[2],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\": \"/etc/hostname\"}"}}]}"#
+        ),
+        "the call's argument piece: {text}"
+    );
+    assert_eq!(
+        frames[3],
+        finish_frame(&id, created, "tool_calls", &usage),
+        "the upgraded finish chunk answers tool_calls: {text}"
+    );
+    assert_eq!(frames[4], "data: [DONE]", "the stream ends with [DONE]: {text}");
+    assert_eq!(frames.len(), 5, "no frame more than the five: {text}");
+
+    // Collected: the call rides, with the effective finish.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
+    assert_eq!(status, 200, "{body}");
+    let message = &body["choices"][0]["message"];
+    assert_eq!(message["content"], Value::Null, "{body}");
+    assert_eq!(
+        message["tool_calls"],
+        json!([{"id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/etc/hostname\"}"}}]),
+        "{body}"
+    );
+    assert_eq!(body["choices"][0]["finish_reason"], "tool_calls", "{body}");
+}
+
+/// The swallow arm (`serve/api/openai.py` 138-139): a whole-call fragment
+/// carrying the id of a call that already streamed is that call's duplicate
+/// completion - no second header frame, no doubled arguments, and the collected
+/// call is the fragment merge alone. Catches the plant "remove the swallow" (a
+/// second header frame would ride and the arguments would double).
+#[tokio::test]
+async fn a_duplicate_whole_call_is_swallowed_not_merged_twice() {
+    let usage = Usage {
+        prompt_tokens: 246,
+        completion_tokens: 10,
+        ..Usage::default()
+    };
+    let script = Script {
+        reasoning: "",
+        content: "",
+        tools: &[
+            // The call streams: its header, then its arguments.
+            ToolFragment {
+                index: 0,
+                id: Some("call_read_1"),
+                name: Some("read"),
+                arguments: "",
+            },
+            ToolFragment {
+                index: 0,
+                id: None,
+                name: None,
+                arguments: "{\"path\": \"/etc/hostname\"}",
+            },
+            // The engine's whole-call completion for the same id: swallowed.
+            ToolFragment {
+                index: 0,
+                id: Some("call_read_1"),
+                name: Some("read"),
+                arguments: "{\"path\": \"/etc/hostname\"}",
+            },
+        ],
+        usage,
+        finish: FinishReason::Stop,
+    };
+    let backend = GoldenBackend::new(vec![script]);
+    let server = raised(backend).await;
+
+    // Streamed: only the fragments' frames ride; the duplicate writes nothing.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(true)).await;
+    assert_eq!(status, 200, "{body}");
+    let Value::String(text) = body else {
+        panic!("an SSE answer is not JSON: {body:?}");
+    };
+    let frames = frames_of(&text);
+    let (id, created) = answer_id_and_created(&frames);
+    assert_eq!(
+        frames[1],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": ""}}]}"#
+        ),
+        "the call's first fragment: {text}"
+    );
+    assert_eq!(
+        frames[2],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\": \"/etc/hostname\"}"}}]}"#
+        ),
+        "the call's argument piece: {text}"
+    );
+    assert_eq!(
+        frames[3],
+        finish_frame(&id, created, "tool_calls", &usage),
+        "the duplicate wrote no header frame - the finish chunk follows the fragments: {text}"
+    );
+    assert_eq!(frames[4], "data: [DONE]", "the stream ends with [DONE]: {text}");
+    assert_eq!(frames.len(), 5, "the duplicate wrote no frame: {text}");
+
+    // Collected: the call is the fragment merge - arguments and name not
+    // doubled by the swallowed duplicate.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
+    assert_eq!(status, 200, "{body}");
+    let message = &body["choices"][0]["message"];
+    assert_eq!(message["content"], Value::Null, "{body}");
+    assert_eq!(
+        message["tool_calls"],
+        json!([{"id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/etc/hostname\"}"}}]),
+        "the swallowed duplicate did not merge: {body}"
+    );
+    assert_eq!(body["choices"][0]["finish_reason"], "tool_calls", "{body}");
 }

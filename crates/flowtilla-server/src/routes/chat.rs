@@ -29,6 +29,7 @@
 //! route hands it a [`ChatFormat`]. The bodies still built here are
 //! hand-built, as [`super::body`]'s are, so the key order is the Python's.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -231,6 +232,8 @@ impl Format for ChatFormat {
             meta,
             content: String::new(),
             reasoning: String::new(),
+            calls: BTreeMap::new(),
+            finished: BTreeSet::new(),
             end: super::turn::End {
                 finish_reason: FinishReason::Stop,
                 usage: Usage::default(),
@@ -272,8 +275,8 @@ impl Format for ChatFormat {
 /// One `OpenAI` chat answer's writer: the `chat.completion.chunk` frames of a
 /// streamed answer (`serve/api/openai.py` 70-158) and the `chat.completion`
 /// body of a collected one (`serve/api/openai.py` 173-219), with the state a
-/// single answer keeps - the text and the thinking it decoded, and the engine's
-/// word on how it ended.
+/// single answer keeps - the text and the thinking it decoded, the tool calls
+/// it made, and the engine's word on how it ended.
 ///
 /// Its frames are complete: each carries its `data: ` prefix and its blank
 /// line, and both the finish and a failure end with `[DONE]`
@@ -292,10 +295,44 @@ struct ChatAnswer {
     content: String,
     /// The thinking text, the reasoning deltas joined.
     reasoning: String,
+    /// The answer's tool calls, keyed by their index in the reply's
+    /// `tool_calls` array: the fragments of each call merged by index, as
+    /// Python's collect does (`serve/api/openai.py` 193-197). A `BTreeMap` so
+    /// the collected array goes out in index order
+    /// (`serve/api/openai.py` 201: `sorted(by_index)`).
+    calls: BTreeMap<u32, OpenCall>,
+    /// The indexes of the calls that have already had their whole-call
+    /// completion fragment - Python's `finished` set
+    /// (`serve/api/openai.py` 138-139). A fragment carrying one of these ids
+    /// is that call's duplicate completion: swallowed, never merged twice.
+    finished: BTreeSet<u32>,
     /// The engine's word on how the reply ended and what it cost, set by
     /// [`super::turn::AnswerWriter::finish`] - which a collect calls before it
     /// asks for [`super::turn::AnswerWriter::collected`].
     end: super::turn::End,
+}
+
+/// One tool call as the answer keeps it: what the fragments so far said.
+///
+/// Python: the `by_index` entry of `openai_collect` (`serve/api/openai.py`
+/// 193-197) - `id` is `None` until the call's first fragment says it (the
+/// engine sets it there), and `name` and `arguments` are the fragments'
+/// joined.
+#[derive(Debug, Default)]
+struct OpenCall {
+    /// The call's id, set on the call's first fragment.
+    id: Option<String>,
+    /// The function's name, the fragments' joined.
+    name: String,
+    /// The argument text, the fragments' joined.
+    arguments: String,
+}
+
+/// Python's `_is_json` (`serve/api/openai.py` 162-167): whether the text parses
+/// as JSON - the test a collected answer runs over each call when the reply did
+/// not end on whole ones, the call the output ended inside failing it.
+fn is_json(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok()
 }
 
 impl super::turn::AnswerWriter for ChatAnswer {
@@ -317,7 +354,11 @@ impl super::turn::AnswerWriter for ChatAnswer {
     /// The thinking rides its own frame, then the answer's
     /// (`serve/api/openai.py` 120-127), and either is a chunk of its own. The
     /// two are kept as they come: a collect answers with the joined text and a
-    /// stream never reads them back.
+    /// stream never reads them back. The tool-call fragments ride after the
+    /// delta's text frames, one frame per fragment in the delta's order
+    /// (`serve/api/openai.py` 130-145): the call's first fragment carries its
+    /// index, id, `type` and name, the continuations carry index and argument
+    /// pieces. Every fragment is merged into the call's state either way.
     fn delta(&mut self, delta: &Delta) -> Vec<String> {
         let mut frames = Vec::new();
         if !delta.reasoning.is_empty() {
@@ -346,6 +387,61 @@ impl super::turn::AnswerWriter for ChatAnswer {
                 )
             ));
         }
+        for frag in &delta.tool_calls {
+            // Python's swallow arm (`serve/api/openai.py` 138-139): a whole
+            // call that arrives after that call already streamed is swallowed -
+            // no frame, no merge. The engine strips repeated id/name, so a
+            // fragment carrying an id that is already open is exactly this
+            // duplicate completion; merging it would double-append arguments
+            // and re-emit the call's header.
+            if let Some(id) = &frag.id {
+                if let Some(index) = self
+                    .calls
+                    .iter()
+                    .find(|(_, call)| call.id.as_deref() == Some(id.as_str()))
+                    .map(|(index, _)| *index)
+                {
+                    self.finished.insert(index);
+                    continue;
+                }
+            }
+            let call = self.calls.entry(frag.index).or_default();
+            if let Some(id) = &frag.id {
+                call.id = Some(id.clone());
+            }
+            if let Some(name) = &frag.name {
+                call.name.push_str(name);
+            }
+            call.arguments.push_str(&frag.arguments);
+            // The call's first fragment - the one carrying its id or name -
+            // goes out whole; a continuation carries only its argument piece
+            // (`serve/api/openai.py` 132-145: `tool_start` and `tool_args`).
+            let fragment = if frag.id.is_some() || frag.name.is_some() {
+                let id = match frag.id.as_deref() {
+                    Some(id) => q(id),
+                    None => "null".to_string(),
+                };
+                let name = match frag.name.as_deref() {
+                    Some(name) => q(name),
+                    None => "\"\"".to_string(),
+                };
+                format!(
+                    "{{\"tool_calls\": [{{\"index\": {}, \"id\": {id}, \"type\": \"function\", \"function\": {{\"name\": {name}, \"arguments\": {}}}}}]}}",
+                    frag.index,
+                    q(&frag.arguments),
+                )
+            } else {
+                format!(
+                    "{{\"tool_calls\": [{{\"index\": {}, \"function\": {{\"arguments\": {}}}}}]}}",
+                    frag.index,
+                    q(&frag.arguments),
+                )
+            };
+            frames.push(format!(
+                "data: {}\n\n",
+                chunk(&self.meta.id, &self.meta.model, self.meta.created, &fragment, "null")
+            ));
+        }
         frames
     }
 
@@ -354,6 +450,19 @@ impl super::turn::AnswerWriter for ChatAnswer {
     /// (`serve/api/openai.py` 151-158), and `[DONE]` ends the stream
     /// (`serve/handler.py` 1074).
     fn finish(&mut self, end: &super::turn::End) -> Vec<String> {
+        // Python's finish upgrade (`serve/api/openai.py` 149-150): a reply the
+        // engine ended on `stop` that holds whole tool calls answers
+        // `tool_calls`. With the engine's OpenAI-child fragments the observable
+        // equivalent of "every call finished" is "every call's merged arguments
+        // parse as JSON" - a cut-off call does not. A reply with no calls is
+        // never upgraded.
+        let mut end = end.clone();
+        if end.finish_reason == FinishReason::Stop
+            && !self.calls.is_empty()
+            && self.calls.values().all(|call| is_json(&call.arguments))
+        {
+            end.finish_reason = FinishReason::ToolCalls;
+        }
         let finish_usage = if self.include_usage {
             "null".to_string()
         } else {
@@ -381,7 +490,7 @@ impl super::turn::AnswerWriter for ChatAnswer {
             ));
         }
         frames.push(super::turn::openai_done());
-        self.end = end.clone();
+        self.end = end;
         frames
     }
 
@@ -412,9 +521,12 @@ impl super::turn::AnswerWriter for ChatAnswer {
 
     /// The reply whole: the tokens joined, the finish word of the whole reply
     /// and the counts (`serve/api/openai.py` 173-219). An empty content is a
-    /// null, an empty reasoning is left out and no tool call is carried, each
-    /// as Python does.
+    /// null, an empty reasoning is left out and no tool calls are left out
+    /// once made, each as Python does: the calls merged by index go out in
+    /// index order, and a reply that did not end on whole calls drops every
+    /// call the output ended inside (`serve/api/openai.py` 201-203).
     fn collected(&mut self) -> String {
+        let tool_calls = self.tool_calls_json();
         completion_body(
             &self.meta.id,
             &self.meta.model,
@@ -422,12 +534,47 @@ impl super::turn::AnswerWriter for ChatAnswer {
             &Collected {
                 content: &self.content,
                 reasoning: &self.reasoning,
-                tool_calls: "",
+                tool_calls: &tool_calls,
                 finish: openai_finish(self.end.finish_reason),
                 usage: self.end.usage,
                 timings: self.end.timings,
             },
         )
+    }
+}
+
+impl ChatAnswer {
+    /// The `tool_calls` array of the collected body, or empty for none - the
+    /// body then omits the key (`serve/api/openai.py` 198-199: `if calls:`).
+    ///
+    /// Python: the `by_index` merge of `openai_collect` (`serve/api/openai.py`
+    /// 193-203): the calls in index order, each `{"id": …, "type": "function",
+    /// "function": {"name": …, "arguments": …}}` with the state's id and name
+    /// and the arguments joined verbatim; a finish other than `tool_calls`
+    /// keeps only the calls whose merged arguments parse (`_is_json`, 162-167)
+    /// - the call the output ended inside.
+    fn tool_calls_json(&self) -> String {
+        let whole = self.end.finish_reason == FinishReason::ToolCalls;
+        let calls: Vec<String> = self
+            .calls
+            .iter()
+            .filter(|(_, call)| whole || is_json(&call.arguments))
+            .map(|(_, call)| {
+                let id = match call.id.as_deref() {
+                    Some(id) => q(id),
+                    None => "null".to_string(),
+                };
+                format!(
+                    "{{\"id\": {id}, \"type\": \"function\", \"function\": {{\"name\": {}, \"arguments\": {}}}}}",
+                    q(&call.name),
+                    q(&call.arguments),
+                )
+            })
+            .collect();
+        if calls.is_empty() {
+            return String::new();
+        }
+        format!("[{}]", calls.join(", "))
     }
 }
 
