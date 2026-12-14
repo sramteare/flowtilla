@@ -2874,6 +2874,7 @@ mod tests {
     /// inside the first 64 KiB, the sections right after, `file_bytes` the whole
     /// file.
     fn efp3a_pack(name: &str) -> Result<String, String> {
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         const HEADER_BYTES: usize = 65_536;
         const META: &[u8] =
             br#"{"name":"efp3a","gguf_kv":{"general.architecture":"qwen4exp","tokenizer.chat_protocol":"qwen4"}}"#;
@@ -2922,7 +2923,6 @@ mod tests {
         // `Pack::open` (the half-written pack refuses the model and its vision
         // fact never gets filled). The process id tells the runs apart, the
         // counter the calls of one run.
-        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let tag = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("{name}-{}-{tag}.basalt", std::process::id()));
         std::fs::write(&path, &out).map_err(|err| format!("the pack {}: {err}", path.display()))?;
