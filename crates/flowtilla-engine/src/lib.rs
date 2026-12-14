@@ -15,3 +15,8 @@ pub mod openai_child;
 pub mod outcome;
 pub mod process;
 pub mod shaping;
+
+/// Python's `str.isdigit`/`int()` semantics; the API's request parsers share it.
+/// `flowtilla-api` depends on this crate, and `deps-allowed` keeps it off
+/// `flowtilla-config` directly, so the helper is re-exported here.
+pub use flowtilla_config::pydigits;
