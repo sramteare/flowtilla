@@ -1993,3 +1993,161 @@ fn a_vision_dynamic_model_does_not_answer_the_no_vision_400() {
     );
     rig.ended();
 }
+
+/// The DeepSeek41 pack of [`a_deepseek41_pack_boots_and_generates_through_the_fake`]
+/// (`PK3b`): the meta names the `deepseek41` architecture and NO chat
+/// protocol (`dialect_for` reads the architecture first,
+/// `crates/flowtilla-engine/src/basalt/pack/dialect.rs` 71-72), and the
+/// `tokenizer/*` sections are the tiny qwen4 files of `tests/data/lc5b_tok/`
+/// with a `tokenizer.json` naming the DeepSeek `pre` (`"joyai-llm"`, the pre
+/// the real DeepSeek-V4.1 pack carries; `tools/tokenizer.py` 47-53,
+/// `Bpe::from_parts` covers it since MF2b).
+///
+/// The vocab and token type carry ONE addition the tiny set does not: the
+/// DeepSeek `EOS` text (`<｜end▁of▁sentence｜>`, MF2's `STOP_TEXTS`) as a
+/// type-3 control at id 262, exactly as the real pack carries it as the
+/// encoder's control token. Without it the dialect's stop text would encode
+/// byte-wise through the tiny vocab's byte alphabet - ids 60, 101, 111... -
+/// and those single bytes would stop any reply carrying an `o` or an `e`,
+/// a collision the real pack's one-id control never has. The fake ENGINE
+/// never reads the pack; the binary's start-up does (`main.rs`'s Basalt arm
+/// builds the `deepseek41_shape_model` kit off it).
+fn write_deepseek_pack(dir: &Path) {
+    const EOS_ID: usize = 262;
+    let meta = serde_json::to_vec(&json!({
+        "name": ALIAS,
+        "gguf_kv": {
+            "general.architecture": "deepseek41",
+        },
+    }))
+    .unwrap_or_else(|err| panic!("the meta is valid JSON: {err}"));
+    let tok_dir = tokenizer();
+    let read = |name: &str| {
+        fs::read(tok_dir.join(name)).unwrap_or_else(|err| panic!("the tokenizer file {name} reads: {err}"))
+    };
+    let eos = flowtilla_models::deepseek41_dialect::STOP_TEXTS[0];
+    let mut vocab: Value = serde_json::from_slice(&read("vocab.json")).expect("the vocab.json is JSON");
+    vocab
+        .as_object_mut()
+        .expect("the vocab is a JSON object")
+        .insert(eos.to_string(), json!(EOS_ID));
+    let vocab = serde_json::to_vec(&vocab).expect("the extended vocab is JSON");
+    let mut types: Vec<i64> = serde_json::from_slice(&read("token_type.json")).expect("the token_type.json is JSON");
+    assert_eq!(types.len(), EOS_ID, "the tiny vocab ends where the EOS control starts");
+    types.push(3);
+    let token_type = serde_json::to_vec(&types).expect("the extended token types are JSON");
+    let tokenizer_json = serde_json::to_vec(&json!({"pre": "joyai-llm"})).expect("the DeepSeek tokenizer.json is JSON");
+    let secs = [
+        Sec {
+            name: "meta",
+            data: &meta,
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/vocab.json",
+            data: &vocab,
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/merges.txt",
+            data: &read("merges.txt"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/token_type.json",
+            data: &token_type,
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/tokenizer.json",
+            data: &tokenizer_json,
+            digest: None,
+        },
+    ];
+    let packs = dir.join("packs");
+    fs::create_dir_all(&packs).expect("the packs dir creates");
+    write_pack(&packs.join("ds41.basalt"), &Head::default(), &secs);
+}
+
+/// The v2 `--config` of the DeepSeek41 generate test: one Basalt model over
+/// [`write_deepseek_pack`]'s pack, `"ready"` the context exactly as
+/// [`write_config`]'s is (an engine word, neither a server nor a model
+/// option).
+fn write_deepseek_config(dir: &Path) -> PathBuf {
+    write_deepseek_pack(dir);
+    let config = json!({
+        "version": 2,
+        "server": {},
+        "engine": {},
+        "models": [{
+            "model": "packs/ds41.basalt",
+            "alias": ALIAS,
+            "ready": CTX,
+        }],
+    });
+    let path = dir.join("config.json");
+    let text = serde_json::to_string_pretty(&config).expect("the config is valid JSON");
+    fs::write(&path, text).expect("the config file writes");
+    path
+}
+
+/// (PK3b) A `deepseek41` pack boots as DeepSeek41 AND generates through the
+/// fake - the plan row's done-when. The start-up log names the DeepSeek41
+/// dialect for the model (the kit built, no refusal and no half-boot); a
+/// `/v1/completions` text prompt reaches the engine as its `PROMPT` body and
+/// comes back 200 through the DeepSeek kit's shaping - the `DeepseekParser`
+/// reading the fake's reply, the dialect's `EOS` stop ids its only stops -
+/// and the engine's stdin recording carries the prompt's bytes and a
+/// generate run. The rig is [`Rig::new`]'s with [`write_deepseek_config`]'s
+/// pack in place of the qwen4 one.
+#[test]
+fn a_deepseek41_pack_boots_and_generates_through_the_fake() {
+    let dir = scratch("ds41_gen");
+    let config = write_deepseek_config(&dir);
+    let mut boot = Boot::over(&dir, &config);
+    wait_health(&mut boot, BOOT_WAIT);
+    let deadline = Instant::now() + TEST_BUDGET;
+    let prompt = prompt_a();
+    let reply = exchange(
+        boot.port,
+        &wire(
+            "POST",
+            "/v1/completions",
+            serde_json::to_vec(&json!({"model": ALIAS, "prompt": prompt.clone()}))
+                .expect("the body is JSON")
+                .as_slice(),
+        ),
+        deadline,
+    );
+    assert_eq!(
+        reply.status,
+        200,
+        "the completion answers 200: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let body: Value = serde_json::from_slice(&reply.body).expect("the completion is JSON");
+    let text = body["choices"][0]["text"].as_str().unwrap_or_default().to_string();
+    assert!(
+        text.contains("ok"),
+        "the fake's reply comes back through the DeepSeek kit: {body}"
+    );
+    let tails = boot.tails();
+    assert!(
+        tails.contains("model fake: dialect DeepSeek41,"),
+        "the start-up log names the DeepSeek41 dialect for the model: {tails}"
+    );
+    let bytes = recording(&dir);
+    let held = prompt_bodies(&bytes);
+    assert_eq!(held.len(), 1, "ONE held prompt went to the engine: {held:?}");
+    assert_eq!(held[0].0, prompt.len(), "the PROMPT head names the body's byte length");
+    assert_eq!(
+        held[0].1,
+        prompt.as_bytes(),
+        "the PROMPT body is the prompt's bytes, encoded by the pack's tokenizer"
+    );
+    let runs = runs(&bytes);
+    assert!(
+        runs.iter().any(|line| line.starts_with("GEN")),
+        "a generate run went to the engine: {runs:?}"
+    );
+}

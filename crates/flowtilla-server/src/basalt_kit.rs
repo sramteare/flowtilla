@@ -8,9 +8,10 @@
 //! `PackInfo::tokenizer`: `vocab.json`, `merges.txt`, `token_type.json`
 //! (`TOKENIZER_NEEDED`, `serve/server.py 351`) and the `pre` field of
 //! `tokenizer.json` (`serve/server.py 365`, defaulting to `"qwen35"` there).
-//! Two kits, one per dialect - `dialect_for` picks it from the pack
+//! Two kits over `Bpe` - `dialect_for` picks one from the pack
 //! (`serve/server.py 495-498`): [`qwen4_shape_model`] over `Qwen4Parser`
-//! and [`qwen_shape_model`] over `OutputParser`.
+//! and [`qwen_shape_model`] over `OutputParser`; [`deepseek41_shape_model`]
+//! (`PK3b`) is the `DeepSeek41` kit over `DeepseekParser`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -20,6 +21,7 @@ use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
 use flowtilla_engine::basalt::render::{RenderModel, RenderTemplate};
 use flowtilla_engine::shaping::{AnswerRoom, DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::{Bpe, BpeError};
+use flowtilla_models::deepseek41_dialect::DeepseekParser;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
 use flowtilla_models::parse::{OutputParser, CALL_START};
@@ -39,12 +41,18 @@ const TOKENIZER_NEEDED: [&str; 3] = ["vocab.json", "merges.txt", "token_type.jso
 /// (`serve/service.py 136-147`).
 const MARKED_TAGS: [&str; 4] = ["<think>", "</think>", "<tool_call>", "</tool_call>"];
 
-/// The dialect's stop texts both ported dialects spell: `stop_texts =
+/// The dialect's stop texts both ported Qwen dialects spell: `stop_texts =
 /// (IM_END, "<|endoftext|>")` (`basalt @ 0db0a4faa, serve/models/qwen4.py
 /// 12` and `serve/models/qwen.py 12`, `IM_END = "<|im_end|>"` being
 /// `serve/util/text.py 7`), encoded `parse_special=True` into ids by the
 /// `stop_ids` property (`serve/service.py 156-161`).
 const STOP_TEXTS: [&str; 2] = ["<|im_end|>", "<|endoftext|>"];
+
+/// The `DeepSeek41` dialect's stop texts (`basalt @ 0db0a4faa,
+/// serve/models/deepseek41.py` 256: `stop_texts = (EOS,)`, the encoder's
+/// `<｜end▁of▁sentence｜>`; MF2's `deepseek41_dialect::STOP_TEXTS`), encoded
+/// `parse_special=True` into ids the same way.
+const DEEPSEEK41_STOP_TEXTS: [&str; 1] = [flowtilla_models::deepseek41_dialect::EOS];
 
 /// The service-side settings the kit copies into every request's shaping.
 #[derive(Debug, Clone, Copy)]
@@ -212,11 +220,12 @@ fn tokenizer_of(tokenizer: &BTreeMap<String, Vec<u8>>) -> Result<(&'static Bpe, 
 }
 
 /// The dialect's stop texts encoded `parse_special=True` into ids (the
-/// `stop_ids` property, `basalt @ 0db0a4faa, serve/service.py 156-161`),
-/// [`STOP_TEXTS`] the way both ported dialects spell them.
-fn stop_ids_of(tok: &Bpe) -> Result<Vec<u32>, KitError> {
-    let mut stop_ids: Vec<u32> = Vec::with_capacity(STOP_TEXTS.len());
-    for text in STOP_TEXTS {
+/// `stop_ids` property, `basalt @ 0db0a4faa, serve/service.py 156-161`):
+/// [`STOP_TEXTS`] the way both ported Qwen dialects spell them, and
+/// [`DEEPSEEK41_STOP_TEXTS`] for `DeepSeek41`'s one `EOS`.
+fn stop_ids_of(tok: &Bpe, texts: &[&str]) -> Result<Vec<u32>, KitError> {
+    let mut stop_ids: Vec<u32> = Vec::with_capacity(texts.len());
+    for text in texts {
         stop_ids.extend(tok.encode(text, true, &[], &[]).map_err(KitError::Tokenizer)?);
     }
     Ok(stop_ids)
@@ -255,7 +264,7 @@ pub fn qwen4_shape_model(
     if pre != "qwen4" {
         return Err(KitError::NoDialect(pre));
     }
-    let stop_ids = stop_ids_of(tok)?;
+    let stop_ids = stop_ids_of(tok, &STOP_TEXTS)?;
 
     // Service.marks (serve/service.py 136-147): every marked tag must be
     // exactly one id AND differ from its parse_special=False encoding (the
@@ -438,7 +447,7 @@ pub fn qwen_shape_model(
     settings: KitSettings,
 ) -> Result<ShapeModel<Bpe, OutputParser>, KitError> {
     let (tok, _pre) = tokenizer_of(tokenizer)?;
-    let stop_ids = stop_ids_of(tok)?;
+    let stop_ids = stop_ids_of(tok, &STOP_TEXTS)?;
 
     Ok(ShapeModel {
         tok,
@@ -487,6 +496,65 @@ pub fn qwen_shape_model(
 /// Python's `ValueError`, which a string level never raises.
 fn qwen_effort(level: &str) -> Result<String, String> {
     flowtilla_models::qwen_dialect::effort_level(&EffortInput::Str(level.to_string()))
+}
+
+/// Build the DeepSeek-V4.1 shaping kit of one configured model from its
+/// pack's tokenizer sections: the `ShapeModel<Bpe, DeepseekParser>` the
+/// `DeepSeek41` dialect shapes with (`basalt @ 0db0a4faa,
+/// serve/models/deepseek41.py` 237-268: the `DeepseekParser` of its
+/// `parser` (264-265), its `(EOS,)` `stop_texts` (256), its
+/// `forced_call_ends_reply` (258) and `nothink_lead` (259), and NO
+/// `marked_controls` of its own - the base class's empty tuple
+/// (`serve/models/__init__.py` 35) - so `Service.marks`
+/// (`serve/service.py` 136-147) is empty for every `DeepSeek41` model).
+///
+/// The one leak is the same as [`qwen4_shape_model`]'s: ONE per configured
+/// model at start-up, reused for every request and reload.
+///
+/// # Errors
+///
+/// The refusals of [`qwen_shape_model`]: the Qwen kit's, minus its own
+/// dialect's words - the `DeepSeek41` dialect reads no marked tag either, and
+/// the pre check is the dialect's call (`dialect_for`, `PK3a`: the arch
+/// `deepseek41` decides), not this kit's - every pre the tokenizer builds is
+/// a `DeepSeek41` pre here, exactly as every pre is a Qwen pre there.
+pub fn deepseek41_shape_model(
+    tokenizer: &BTreeMap<String, Vec<u8>>,
+    settings: KitSettings,
+) -> Result<ShapeModel<Bpe, DeepseekParser>, KitError> {
+    let (tok, _pre) = tokenizer_of(tokenizer)?;
+    let stop_ids = stop_ids_of(tok, &DEEPSEEK41_STOP_TEXTS)?;
+
+    Ok(ShapeModel {
+        tok,
+        // The DeepSeek41 dialect's values (`ShapeDialect::deepseek41`: the
+        // MF2 constants over the base class) with these stop ids.
+        dialect: ShapeDialect::deepseek41(stop_ids),
+        // The DeepSeek41 dialect marks nothing: `marked_controls` is the
+        // base class's empty tuple (serve/models/__init__.py 35), so
+        // `Service.marks` (serve/service.py 136-147) is empty.
+        marks: HashMap::new(),
+        // The model's parser factory, `DeepSeek41.parser`
+        // (serve/models/deepseek41.py 264-265): the `DeepseekParser`.
+        parser: DeepseekParser::new,
+        caps: ShapeCaps {
+            // The Basalt wire engine takes `stop_soon` (S1897); the
+            // per-request grammar flag is overwritten by the sink mapping
+            // (S1767).
+            soft_stops: true,
+            // `ban_allowed` is irrelevant here too: the DeepSeek41
+            // dialect's `reasoning_ban` is empty (the base class,
+            // serve/models/__init__.py 24), so the S2241-2245 ban never
+            // asks the engine for a bias.
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        // The service settings copied in (serve/service.py 274-277), as in
+        // [`qwen4_shape_model`].
+        thinking_loop_tokens: settings.thinking_loop_tokens,
+        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
+        answer_room: settings.answer_room,
+    })
 }
 
 /// One Qwen-dialect model's chat render: the pack's own Jinja chat template

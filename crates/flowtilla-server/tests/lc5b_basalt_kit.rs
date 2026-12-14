@@ -21,7 +21,9 @@ use flowtilla_engine::generate::{GenRequest, ReasoningSpec};
 use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
 use flowtilla_models::parse::OutputParser;
 use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
-use flowtilla_server::basalt_kit::{qwen4_shape_model, qwen_shape_model, KitError, KitSettings};
+use flowtilla_server::basalt_kit::{
+    deepseek41_shape_model, qwen4_shape_model, qwen_shape_model, KitError, KitSettings,
+};
 
 /// One of the tiny-pack dirs under `tests/data/`.
 fn dir(name: &str) -> PathBuf {
@@ -264,4 +266,64 @@ fn the_qwen_kit_carries_the_qwen_dialect_s_stop_texts_and_no_marks() {
     );
     assert!(m.caps.soft_stops, "soft_stops on");
     assert!(!m.caps.has_grammar, "has_grammar false");
+}
+
+/// `PK3b`: the DeepSeek-V4.1 kit (`basalt_kit::deepseek41_shape_model`) over
+/// the same tiny sections with the DeepSeek `pre` (`tokenizer.json` naming
+/// `"joyai-llm"`, the pre the real DeepSeek pack carries): the stop ids are
+/// the dialect's one stop text (`stop_texts = (EOS,)`,
+/// `serve/models/deepseek41.py 256`; MF2's `STOP_TEXTS`) encoded
+/// `parse_special=True` (`serve/service.py 156-161`) - the tiny vocab's byte
+/// alphabet at ids 0..255 makes that encoding the text's UTF-8 bytes - the
+/// dialect carries MF2's `FORCED_CALL_ENDS_REPLY` (deepseek41.py 258) and
+/// `NOTHINK_LEAD` (259, `CALLS_GAP`), no reasoning ban (the base class,
+/// `serve/models/__init__.py 24`), NO marks (the base class's empty
+/// `marked_controls`, `__init__.py 35`), the parser is `DeepseekParser::new`
+/// (`deepseek41.py 264-265`) and the close texts are DeepSeek's
+/// (`DialectTexts::deepseek41`, `deepseek41.py 257`). The pre check is the
+/// dialect's call (`PK3a`: the arch decides): a `qwen4` `pre` would build
+/// here too, as it does in the Qwen kit.
+#[test]
+fn the_deepseek41_kit_carries_the_deepseek_dialect() {
+    let mut sections = files(&dir("lc5b_tok"));
+    sections.insert(
+        "tokenizer.json".to_string(),
+        serde_json::to_vec(&serde_json::json!({"pre": "joyai-llm"})).expect("the tokenizer.json is JSON"),
+    );
+    let m = deepseek41_shape_model(&sections, settings()).expect("the tiny deepseek41 pack builds a kit");
+    let eos = flowtilla_models::deepseek41_dialect::STOP_TEXTS[0];
+    let want: Vec<u32> = eos.bytes().map(u32::from).collect();
+    assert_eq!(
+        m.dialect.stop_ids, want,
+        "the stop ids are STOP_TEXTS' encoding (deepseek41.py 256 + service.py 156-161)"
+    );
+    assert!(
+        m.dialect.forced_call_ends_reply,
+        "forced_call_ends_reply (deepseek41.py 258)"
+    );
+    assert_eq!(
+        m.dialect.no_think_lead, "\n\n",
+        "nothink_lead is CALLS_GAP (deepseek41.py 259, 49)"
+    );
+    assert!(m.dialect.reasoning_ban.is_empty(), "no reasoning ban (__init__.py 24)");
+    assert!(
+        m.marks.is_empty(),
+        "the DeepSeek41 dialect marks nothing (__init__.py 35)"
+    );
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_models::deepseek41_dialect::DeepseekParser =
+        flowtilla_models::deepseek41_dialect::DeepseekParser::new;
+    assert!(
+        std::ptr::fn_addr_eq(m.parser, want),
+        "the parser is DeepseekParser::new (deepseek41.py 264-265)"
+    );
+    assert_eq!(
+        m.dialect.texts,
+        flowtilla_engine::shaping::DialectTexts::deepseek41(),
+        "the DeepSeek close texts (deepseek41.py 257)"
+    );
+    assert!(m.caps.soft_stops, "soft_stops on");
+    assert!(!m.caps.has_grammar, "has_grammar false");
+    assert_eq!(m.thinking_loop_tokens, 64, "the setting copied (service.py 277)");
+    assert_eq!(m.answer_room, AnswerRoom::Auto, "the setting copied (service.py 275)");
+    assert_eq!(m.reasoning_budget_tokens, None, "no default budget (service.py 274)");
 }
