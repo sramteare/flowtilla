@@ -87,10 +87,48 @@ fn conversation_dir_gets_its_default() {
     );
 }
 
-/// modelfile.py:39: a zero budget adds nothing (`int("0") > 0` is false).
+/// modelfile.py:39: a zero budget adds nothing (`int("0") > 0` is false, and so
+/// is `int("0000")` - digits, but all zeroes).
 #[test]
 fn conversation_dir_stays_absent_for_a_zero_budget() {
-    let w = words(&["--conversation-cache-disk-mib", "0"]);
+    for budget in ["0", "0000"] {
+        let w = words(&["--conversation-cache-disk-mib", budget]);
+        assert_eq!(
+            argv::with_conversation_dir(&w, Path::new("/cache/x")),
+            w,
+            "budget {budget:?}"
+        );
+    }
+}
+
+/// modelfile.py:39: a budget of non-ASCII digits is above zero - Python's
+/// `isdigit` and `int()` read them (`int("１００") == 100`, and mixed scripts
+/// too: `int("１00") == 100`), so the default directory is added. The expected
+/// answers are the `pydigits` golden's (Python 3.14.4).
+#[test]
+fn conversation_dir_gets_its_default_for_a_non_ascii_digit_budget() {
+    for budget in ["１００", "１０", "１00"] {
+        let w = words(&["--conversation-cache-disk-mib", budget]);
+        assert_eq!(
+            argv::with_conversation_dir(&w, Path::new("/cache/x")),
+            words(&[
+                "--conversation-cache-disk-mib",
+                budget,
+                "--conversation-cache-dir",
+                "/cache/x/conversations"
+            ]),
+            "budget {budget:?}"
+        );
+    }
+}
+
+/// modelfile.py:39: `"²"` is a Unicode digit but not a decimal one - Python's
+/// `int("²")` raises `ValueError`, so the word never reaches the comparison. Here
+/// the helper's `None` answers "not above zero" instead of the panic: a declared
+/// difference, not a crash (the `pydigits` docs).
+#[test]
+fn conversation_dir_stays_absent_for_a_superscript_budget() {
+    let w = words(&["--conversation-cache-disk-mib", "²"]);
     assert_eq!(argv::with_conversation_dir(&w, Path::new("/cache/x")), w);
 }
 
