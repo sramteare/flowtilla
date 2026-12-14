@@ -125,84 +125,6 @@ impl Default for EncodeOptions {
 
 // ---- R1d ----
 
-// TEMP until R1a: the real `to_json` lives in `deepseek41_tools.rs`
-// (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 78-83,
-// `json.dumps(value, ensure_ascii=False)` with an `ensure_ascii=True`
-// retry) and the integration step swaps this stand-in for it. It is NOT
-// built on `crate::jinja::py_json_dumps` as first planned: that function
-// takes a `minijinja::Value`, the crate's order-preserving converter for it
-// is private, minijinja's own serde conversion sorts keys (`BTreeMap`), and
-// copying the private machinery would trip the jscpd gate. This stand-in is
-// self-contained: `", "`/`": "` separators, insertion order, ints exact,
-// floats via [`crate::pyfmt::repr`], Python-style string escapes.
-fn to_json(v: &serde_json::Value) -> String {
-    let mut out = String::new();
-    dump_json(v, &mut out);
-    out
-}
-
-const JSON_ESCAPES: [(char, &str); 7] = [
-    ('"', "\\\""),
-    ('\\', "\\\\"),
-    ('\n', "\\n"),
-    ('\r', "\\r"),
-    ('\t', "\\t"),
-    ('\u{8}', "\\b"),
-    ('\u{c}', "\\f"),
-];
-
-fn dump_json(v: &serde_json::Value, out: &mut String) {
-    use std::fmt::Write as _;
-    match v {
-        serde_json::Value::Null => out.push_str("null"),
-        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                out.push_str(&i.to_string());
-            } else if let Some(u) = n.as_u64() {
-                out.push_str(&u.to_string());
-            } else if let Some(f) = n.as_f64() {
-                out.push_str(&crate::pyfmt::repr(f));
-            }
-        }
-        serde_json::Value::String(s) => {
-            out.push('"');
-            for c in s.chars() {
-                match JSON_ESCAPES.iter().find(|(ch, _)| *ch == c) {
-                    Some((_, esc)) => out.push_str(esc),
-                    None if u32::from(c) < 0x20 => {
-                        let _ = write!(out, "\\u{:04x}", u32::from(c));
-                    }
-                    None => out.push(c),
-                }
-            }
-            out.push('"');
-        }
-        serde_json::Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                dump_json(item, out);
-            }
-            out.push(']');
-        }
-        serde_json::Value::Object(map) => {
-            out.push('{');
-            for (i, (key, item)) in map.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                dump_json(&serde_json::Value::String(key.clone()), out);
-                out.push_str(": ");
-                dump_json(item, out);
-            }
-            out.push('}');
-        }
-    }
-}
-
 /// The DSML tag names, each with its leading space (basalt @ 0db0a4faa
 /// `serve/models/deepseek41_encoding.py` 431-433).
 pub const TOOL_CALLS_BLOCK_NAME: &str = " calls";
@@ -275,7 +197,7 @@ fn py_str(v: &serde_json::Value) -> String {
             }
         }
         serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => to_json(v),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => crate::deepseek41_tools::to_json(v),
     }
 }
 
@@ -349,7 +271,7 @@ pub fn render_reasoning_effort(
 /// `serve/models/deepseek41_encoding.py` 511-523).
 #[must_use]
 pub fn render_tools(tools: &[serde_json::Value]) -> String {
-    let schemas: Vec<String> = tools.iter().map(to_json).collect();
+    let schemas: Vec<String> = tools.iter().map(crate::deepseek41_tools::to_json).collect();
     TOOLS_TEMPLATE
         .replace("{dsml_token}", DSML_TOKEN)
         .replace("{tc_block_name}", TOOL_CALLS_BLOCK_NAME)
@@ -402,7 +324,7 @@ pub fn encode_arguments_to_dsml(tool_call: &serde_json::Value) -> Result<String,
             let rendered = if is_str {
                 value.as_str().map_or_else(String::new, ToString::to_string)
             } else {
-                to_json(value)
+                crate::deepseek41_tools::to_json(value)
             };
             parts.push(format!(
                 "<{DSML_TOKEN}{TOOL_PARAMETER_TAG_NAME} name=\"{key}\" string=\"{is_str}\">{rendered}</{DSML_TOKEN}{TOOL_PARAMETER_TAG_NAME}>"

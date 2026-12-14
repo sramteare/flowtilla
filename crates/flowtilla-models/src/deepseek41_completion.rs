@@ -5,14 +5,12 @@
 //! The parser reads a completion text that carries a DSML tool-call block and
 //! rebuilds the assistant message: reasoning, summary and tool calls. The two
 //! helpers it delegates to (`decode_dsml_to_arguments`,
-//! `tool_calls_to_openai_format`) belong to the tools round; until then this
-//! module carries private stand-ins marked `TEMP until R1a`.
+//! `tool_calls_to_openai_format`) live in `crate::deepseek41_tools`.
 
 use crate::deepseek41_encoding::{
     EncodeError, BOS_TOKEN, DSML_TOKEN, EOS_TOKEN, THINKING_END_TOKEN, THINKING_START_TOKEN,
 };
 use serde_json::{json, Value};
-use std::fmt::Write as _;
 
 // The DSML block and tag tokens of the parser. The Python builds them from
 // `dsml_token` plus the three tag names (" calls", " invoke", " parameter";
@@ -160,107 +158,6 @@ fn scan_param(content: &[char]) -> Option<(String, String, String)> {
     None
 }
 
-/// Python's `to_json` for the string values `decode_dsml_to_arguments`
-/// re-quotes (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py`
-/// 78-84, called with `ensure_ascii=False`): a JSON string with `"` and `\`
-/// escaped, the five short control escapes and `\u00xx` for the other C0
-/// controls; every other code point passes through verbatim.
-fn py_json_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{0c}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// Python's `_split_tool_name` as `decode_dsml_to_arguments` calls it, with no
-/// explicit namespace (basalt @ 0db0a4faa
-/// `serve/models/deepseek41_encoding.py` 103-116): a `::` prefix becomes the
-/// namespace, and a `::` left in the bare name is an error. The "Conflicting
-/// tool namespaces" and "Tool namespace must not contain '::'" raises need an
-/// explicit namespace argument, which this call site never passes.
-fn split_tool_name(name: &str) -> Result<(Option<String>, String), EncodeError> {
-    match name.split_once("::") {
-        Some((prefix, bare)) => {
-            if bare.contains("::") {
-                return Err(EncodeError(format!("Tool name must not contain '::': {bare}")));
-            }
-            Ok((Some(prefix.to_string()), bare.to_string()))
-        }
-        None => Ok((None, name.to_string())),
-    }
-}
-
-// TEMP until R1a: the real helpers land in deepseek41_tools (basalt @
-// 0db0a4faa `serve/models/deepseek41_encoding.py` 142-180); the integration
-// step swaps these stand-ins for the real ones.
-
-/// Stand-in for Python's `decode_dsml_to_arguments` (basalt @ 0db0a4faa
-/// `serve/models/deepseek41_encoding.py` 159-180): the tool-call dict with
-/// `name`, `arguments` (a JSON string) and, when the name carried a `::`
-/// namespace, `namespace`. `tool_args` holds the (param name, value, string
-/// flag) triples in insertion order; a `true` flag re-quotes the value with
-/// `py_json_string`, a `false` flag splices the raw text in.
-fn decode_dsml_to_arguments(tool_name: &str, tool_args: &[(String, String, String)]) -> Result<Value, EncodeError> {
-    let mut parts: Vec<String> = Vec::with_capacity(tool_args.len());
-    for (key, value, string) in tool_args {
-        let rendered = if string == "true" {
-            py_json_string(value)
-        } else {
-            value.clone()
-        };
-        parts.push(format!("{}: {rendered}", py_json_string(key)));
-    }
-    let arguments = format!("{{{}}}", parts.join(", "));
-    let (namespace, name) = split_tool_name(tool_name)?;
-    let mut tool_call = json!({ "name": name, "arguments": arguments });
-    if let Some(namespace) = namespace {
-        tool_call["namespace"] = json!(namespace);
-    }
-    Ok(tool_call)
-}
-
-/// `tool_call[key]` in Python: the value, or the `KeyError` message (the
-/// quoted key) as an `EncodeError`.
-fn required_field<'a>(tool_call: &'a Value, key: &str) -> Result<&'a Value, EncodeError> {
-    tool_call.get(key).ok_or_else(|| EncodeError(format!("'{key}'")))
-}
-
-/// Stand-in for Python's `tool_calls_to_openai_format` (basalt @ 0db0a4faa
-/// `serve/models/deepseek41_encoding.py` 142-156): each internal tool-call
-/// dict becomes `{"type": "function", "function": {"name": ..., "arguments":
-/// ...}}`, plus `namespace` when the internal call carries one.
-fn tool_calls_to_openai_format(tool_calls: &[Value]) -> Result<Vec<Value>, EncodeError> {
-    let mut calls = Vec::with_capacity(tool_calls.len());
-    for tool_call in tool_calls {
-        let name = required_field(tool_call, "name")?;
-        let arguments = required_field(tool_call, "arguments")?;
-        let mut call = json!({
-            "type": "function",
-            "function": { "name": name, "arguments": arguments },
-        });
-        if let Some(namespace) = tool_call.get("namespace").filter(|v| !v.is_null()) {
-            call["namespace"] = namespace.clone();
-        }
-        calls.push(call);
-    }
-    Ok(calls)
-}
-
 /// Parse the V4.1 DSML tool calls from `text` starting at the code-point
 /// index `index` (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py`
 /// 856-909): the index just past what was read, the last stop token seen
@@ -330,7 +227,14 @@ pub fn parse_tool_calls(index: usize, text: &str) -> Result<(usize, Option<&'sta
             }
         }
 
-        tool_calls.push(decode_dsml_to_arguments(&tool_name, &tool_args)?);
+        let mut args = serde_json::Map::new();
+        for (name, value, string) in &tool_args {
+            args.insert(name.clone(), json!([value, string]));
+        }
+        tool_calls.push(crate::deepseek41_tools::decode_dsml_to_arguments(
+            &tool_name,
+            &Value::Object(args),
+        )?);
     }
 
     Ok((index, stop_token, tool_calls))
@@ -413,7 +317,7 @@ pub fn parse_message_from_completion_text(text: &str, thinking_mode: &str) -> Re
         }
     }
 
-    let openai_tool_calls = tool_calls_to_openai_format(&tool_calls)?;
+    let openai_tool_calls = crate::deepseek41_tools::tool_calls_to_openai_format(&Value::Array(tool_calls))?;
     Ok(json!({
         "role": "assistant",
         "content": summary_content,
