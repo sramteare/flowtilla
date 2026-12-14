@@ -208,7 +208,12 @@ telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 # field is required, and the hub feeds no finished request yet, so the snapshot
 # stands at the registry's zero state). The registry is a leaf: the edge keeps
 # the graph acyclic.
-"telemetry::live_input" = ["facts", "telemetry::hw", "telemetry::registry", "telemetry::totals"]
+"telemetry::live_input" = [
+  "facts",
+  "telemetry::hw",
+  "telemetry::registry",
+  "telemetry::totals",
+]
 "telemetry::logs" = []
 "telemetry::monitor" = []
 "telemetry::prom" = []

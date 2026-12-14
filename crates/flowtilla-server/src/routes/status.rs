@@ -295,22 +295,8 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
         Ok(reply) => reply,
         Err(answer) => return answer,
     };
-    let targets = match reply {
-        Reply::Slots(targets) => targets,
-        Reply::Granted { .. }
-        | Reply::Failed { .. }
-        | Reply::Turn { .. }
-        | Reply::Preloaded { .. }
-        | Reply::Unloaded { .. }
-        | Reply::Reserved { .. }
-        | Reply::Released { .. }
-        | Reply::Slept { .. }
-        | Reply::Cards(_)
-        | Reply::Metrics(_)
-        | Reply::History(_)
-        | Reply::Telemetry(_)
-        | Reply::Stopped
-        | Reply::Error { .. } => return confused_reply("slots read", &reply),
+    let Reply::Slots(targets) = reply else {
+        return confused_reply("slots read", &reply);
     };
     // R5.2: the shown model's rows as they were - untagged. Every other
     // branch tags (R5.4).
@@ -408,11 +394,14 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
 /// does - answers `assemble_metrics`' `to_text()`, Python's `json.dumps(...,
 /// ensure_ascii=False)`; the Prometheus branch - when the Accept headers or
 /// `?format=` ask for the exposition (`wants_prometheus`, prometheus.py
-/// 79-104) - answers `render_metrics_prometheus` over the picked services (the
-/// named one, or every one with no `?model=`) at the 0.0.4 content type.
-/// `?model=` for a name nothing answers to is the caller's 404, and the route
-/// only answers before the core is reached when the start-up has shown no model
-/// yet (rule R5.1: the start-up 503 with `Retry-After`).
+/// 79-104) - answers `render_metrics_prometheus` over the services the server
+/// serves (the named one, or - no `?model=` - the registered ones, Python's
+/// `router.services`) at the 0.0.4 content type. `?model=` resolves against
+/// the configured models at once - `router.service_for(name)` (handler.py
+/// 539-541) - and a name nothing answers to is the caller's 404: the read
+/// never waits on the start-up for a name. Only the no-`?model=` form stands
+/// on the shown model, and it is the start-up 503 (rule R5.1: `Retry-After`)
+/// while the registration runs and nothing is shown yet.
 ///
 /// Python: `serve/handler.py` 514-543 (`/metrics`), `serve/router.py` 793-817
 /// (`Router.metrics`), `serve/prometheus.py` 79-104 (`wants_prometheus`).
@@ -420,19 +409,25 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
     }
-    if let Some(answer) = starting_gate(&shared) {
-        return answer;
-    }
-    // `?model=` narrows the read to one model - `router.metrics(shown)` of
-    // that one Service (`serve/handler.py` 539-541) - and a name nothing
-    // answers to is the caller's 404.
+    // `?model=` names one service, as `router.service_for(name)` resolves it
+    // at once (`serve/handler.py` 539-541): the configured models answer by
+    // their alias, a name nothing answers to is the caller's 404, and the
+    // read never waits on the start-up for a name.
     let named = match query_model(&req) {
         None => None,
-        Some(given) => match await_name(&shared, &given).await {
-            Ok(id) => Some(id),
-            Err(answer) => return answer,
+        Some(given) => match shared.cfg.models.iter().find(|(_id, name)| name == given.as_str()) {
+            Some((id, _)) => Some(*id),
+            None => return model_not_found(),
         },
     };
+    // Only the no-`?model=` form stands on the shown model: the start-up 503
+    // while the registration runs and nothing is registered (rule R5.1,
+    // `shown()` first).
+    if named.is_none() {
+        if let Some(answer) = starting_gate(&shared) {
+            return answer;
+        }
+    }
     let wanted = named.map(|id| alias_of(&shared, id));
     // The live input, built once per request: the router's views, each model's
     // engine, the totals registry and the start-up registry, shaped as the
@@ -470,7 +465,17 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
         req.headers().get(header::ACCEPT).and_then(|v| v.to_str().ok()),
         format_of_query(&req).as_deref(),
     ) {
-        return match render_metrics_prometheus(&input, wanted.as_deref()) {
+        // The services the exposition covers: the named one with `?model=`,
+        // and - none given - the services the server actually serves,
+        // Python's `router.services` (`serve/handler.py` 528-530): the
+        // registered models, never a configured model that is not registered
+        // yet.
+        let served: Vec<String> = match wanted.as_deref() {
+            Some(name) => vec![name.to_string()],
+            None => served_aliases(&shared),
+        };
+        let served: Vec<&str> = served.iter().map(String::as_str).collect();
+        return match render_metrics_prometheus(&input, Some(&served)) {
             Ok(text) => (StatusCode::OK, [(header::CONTENT_TYPE, CONTENT_TYPE)], text).into_response(),
             Err(MetricsError::UnknownModel(_)) => model_not_found(),
             Err(MetricsError::Prom(e)) => json_response(
@@ -493,6 +498,27 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
             StatusCode::INTERNAL_SERVER_ERROR,
             &err_body("server_error", e.message()),
         ),
+    }
+}
+
+/// The services the Prometheus all-services read covers: Python's
+/// `router.services` (`serve/router.py` 332, grown by `add_service` as the
+/// start-up registers each slot; `serve/handler.py` 528-530 reads them for
+/// the exposition) - the models the start-up has registered, in the config's
+/// order, by their configured alias (the name the input's services carry).
+/// With no start-up registry the router was built with every configured
+/// model, so every one of them is served.
+fn served_aliases(shared: &Shared) -> Vec<String> {
+    match &shared.startup {
+        Some(startup) => {
+            let view = startup.borrow();
+            view.slots
+                .iter()
+                .filter(|slot| slot.state == SlotState::Ready)
+                .map(|slot| alias_of(shared, slot.model))
+                .collect()
+        }
+        None => shared.cfg.models.iter().map(|(_id, name)| name.clone()).collect(),
     }
 }
 
@@ -804,50 +830,19 @@ async fn view_reply(shared: &Shared, views: Views) -> Result<Reply, Response> {
     await_reply(shared, waiter).await
 }
 
-/// The rows of the reads that ask for rows, or [`ViewRows::Other`] for a reply
-/// no read asked for: the reads match on this instead of each spelling out the
-/// core's whole `Reply` variant list (which is [`view_rows`]' job, once).
-enum ViewRows {
-    /// The status rows `/models`, `/health` and `/props` read; the `/metrics`
-    /// input's own read carries its rows past this table (the live read of
-    /// `telemetry::assemble` asks the core itself).
-    Metrics(Vec<ModelStatus>),
-    /// A reply no row read asked for: the confused answer names it. A history
-    /// reply stands here too - no read of this file asks for one any more.
-    Other,
-}
-
-/// The [`ViewRows`] of one reply. The rows come out by copy: the reply owns
-/// them, and a read answers a handful of models.
-fn view_rows(reply: &Reply) -> ViewRows {
-    match reply {
-        Reply::Metrics(statuses) => ViewRows::Metrics(statuses.clone()),
-        Reply::Granted { .. }
-        | Reply::Failed { .. }
-        | Reply::Turn { .. }
-        | Reply::Preloaded { .. }
-        | Reply::Unloaded { .. }
-        | Reply::Reserved { .. }
-        | Reply::Released { .. }
-        | Reply::Slept { .. }
-        | Reply::Cards(_)
-        | Reply::Slots(_)
-        | Reply::History(_)
-        | Reply::Telemetry(_)
-        | Reply::Stopped
-        | Reply::Error { .. } => ViewRows::Other,
-    }
-}
-
 /// One read of the core's status rows: [`view_reply`]'s command and await, and
 /// the answer a reply no read asked for owes. `/health`, `/models` and
 /// `/props`' load wait read them - the `/metrics` input's own read asks the
-/// core itself - so the read is one function and not two.
+/// core itself - so the read is one function and not two. The rows come out of
+/// the reply by move (a read answers a handful of models), and a reply no row
+/// read asked for owes the confused answer, which names it: the read takes its
+/// one variant and never spells out the core's whole `Reply` variant list.
 async fn metrics_rows(shared: &Shared, route: &str) -> Result<Vec<ModelStatus>, Response> {
     let reply = view_reply(shared, Views::Metrics).await?;
-    match view_rows(&reply) {
-        ViewRows::Metrics(statuses) => Ok(statuses),
-        ViewRows::Other => Err(confused_reply(route, &reply)),
+    if let Reply::Metrics(statuses) = reply {
+        Ok(statuses)
+    } else {
+        Err(confused_reply(route, &reply))
     }
 }
 

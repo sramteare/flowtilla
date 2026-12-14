@@ -290,22 +290,25 @@ pub fn assemble_metrics(input: &MetricsInput, model: &str, query: MetricsQuery) 
 /// The `/metrics` Prometheus branch (basalt @ 0db0a4faa `serve/handler.py`
 /// 514-542): `render_prometheus` over the `(Router.metrics(r, s,
 /// model_queue=True), Router.prom_snapshot(r, s))` pairs of the picked
-/// services - every service (`None`) or that one (`Some`).
+/// services - every service (`None`) or the named ones (`Some`), in the order
+/// named: the route picks the services the server actually serves, Python's
+/// `router.services` (`serve/handler.py` 528-530), and names the one `?model=`
+/// asked for.
 ///
 /// # Errors
 ///
-/// [`MetricsError::UnknownModel`] when `model` is `Some` and no service has
-/// that name; [`MetricsError::Prom`] where Python's coercion would raise
+/// [`MetricsError::UnknownModel`] when a named service has no such name;
+/// [`MetricsError::Prom`] where Python's coercion would raise
 /// (a snapshot [`prom::PromStatsInput::from_json`] rejects,
 /// [`prom::render_prometheus`] fails, or a merged counter overflows i64 -
 /// the message names the field).
-pub fn render_metrics_prometheus(input: &MetricsInput, model: Option<&str>) -> Result<String, MetricsError> {
-    let picked: Vec<usize> = match model {
+pub fn render_metrics_prometheus(input: &MetricsInput, models: Option<&[&str]>) -> Result<String, MetricsError> {
+    let picked: Vec<usize> = match models {
         None => (0..input.services.len()).collect(),
-        Some(name) => {
-            let index = service_index(input, name).ok_or_else(|| MetricsError::UnknownModel(name.to_string()))?;
-            vec![index]
-        }
+        Some(names) => names
+            .iter()
+            .map(|name| service_index(input, name).ok_or_else(|| MetricsError::UnknownModel(name.to_string())))
+            .collect::<Result<Vec<_>, MetricsError>>()?,
     };
     let mut entries: Vec<(Value, prom::PromStatsInput)> = Vec::new();
     for index in picked {

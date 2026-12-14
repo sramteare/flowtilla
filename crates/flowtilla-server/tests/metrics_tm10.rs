@@ -142,7 +142,7 @@ fn unknown_model_is_an_error_in_every_form() {
             Ok(_) => panic!("unknown model ({what}): expected Err(UnknownModel), got Ok"),
         }
     }
-    match render_metrics_prometheus(&input, Some("no-such-model")) {
+    match render_metrics_prometheus(&input, Some(&["no-such-model"])) {
         Err(MetricsError::UnknownModel(name)) => assert_eq!(name, "no-such-model"),
         Err(e) => panic!("unknown model (prometheus): expected Err(UnknownModel), got {e:?}"),
         Ok(_) => panic!("unknown model (prometheus): expected Err(UnknownModel), got Ok"),
@@ -652,7 +652,7 @@ fn the_pooled_sums_keep_the_int_addends_a_float_promotes() {
             Ok(parsed) => parsed,
             Err(e) => panic!("the pooled input does not parse: {e}"),
         };
-        match render_metrics_prometheus(&parsed, Some("model-a")) {
+        match render_metrics_prometheus(&parsed, Some(&["model-a"])) {
             Ok(text) => text,
             Err(e) => panic!("the prometheus branch failed: {e:?}"),
         }
@@ -710,7 +710,7 @@ fn an_overflowing_sum_is_an_error_naming_the_field() {
     let mut replica = pooled_service("model-a-r1", 1, &status(), &json!(0.0), &json!(null));
     replica["prom"]["expert_lookups"] = json!({"vram": 1});
     let parsed = parse(&pooled_input(&lead, &replica));
-    match render_metrics_prometheus(&parsed, Some("model-a")) {
+    match render_metrics_prometheus(&parsed, Some(&["model-a"])) {
         Err(MetricsError::Prom(pe)) => assert!(
             pe.message().contains("expert_lookups/vram"),
             "the error names the tier: {}",
@@ -725,7 +725,7 @@ fn an_overflowing_sum_is_an_error_naming_the_field() {
     let mut replica = pooled_service("model-a-r1", 1, &status(), &json!(0.0), &json!(null));
     replica["prom"]["accept_pos"] = json!([[1, 0]]);
     let parsed = parse(&pooled_input(&lead, &replica));
-    match render_metrics_prometheus(&parsed, Some("model-a")) {
+    match render_metrics_prometheus(&parsed, Some(&["model-a"])) {
         Err(MetricsError::Prom(pe)) => assert!(
             pe.message().contains("accept_pos/0"),
             "the error names the position: {}",

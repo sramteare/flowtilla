@@ -205,32 +205,39 @@ pub fn metrics_input_json(snapshot: &LiveSnapshot) -> (Value, Vec<(String, f64)>
     (snapshot.input.clone(), snapshot.floats.clone())
 }
 
+/// One view read's answer as the figures this read shapes: the payload of the
+/// variant the read asked for (`take` picks it out of the reply, `None` for
+/// any other shape), or - the read ran out, the core is gone, was refused, or
+/// answered another read's shape - the read's empty value, the type's default,
+/// said on the log, never a hang and never a failure. `what` names the read
+/// and `noun` its figures in the log's sentence. The core's whole `Reply`
+/// variant list is spelled at no read: each read's `take` names the one
+/// variant it asked for, and any other shape is the read's empty value.
+fn view_figures<T: Default>(what: &str, noun: &str, reply: Option<Reply>, take: impl FnOnce(Reply) -> Option<T>) -> T {
+    let Some(reply) = reply else {
+        return T::default();
+    };
+    if let Some(value) = take(reply) {
+        value
+    } else {
+        tracing::warn!("the /metrics {what} read answered another read's shape; its {noun} stand empty");
+        T::default()
+    }
+}
+
 /// The status read's answer as the core's status rows: the rows, or the empty
 /// rows when the read ran out, the core is gone, was refused, or answered
 /// another read's shape - said on the log, never a hang and never a failure.
 fn status_rows(reply: Option<Reply>) -> Vec<ModelStatus> {
-    match reply {
-        Some(Reply::Metrics(statuses)) => statuses,
-        Some(
-            Reply::Granted { .. }
-            | Reply::Failed { .. }
-            | Reply::Turn { .. }
-            | Reply::Preloaded { .. }
-            | Reply::Unloaded { .. }
-            | Reply::Reserved { .. }
-            | Reply::Released { .. }
-            | Reply::Slept { .. }
-            | Reply::Cards(_)
-            | Reply::Slots(_)
-            | Reply::History(_)
-            | Reply::Telemetry(_)
-            | Reply::Stopped
-            | Reply::Error { .. },
-        ) => {
-            tracing::warn!("the /metrics status read answered another read's shape; its rows stand empty");
-            Vec::new()
-        }
-        None => Vec::new(),
+    view_figures("status", "rows", reply, metrics_payload)
+}
+
+/// The `Metrics` reply's rows, `None` for any other shape.
+fn metrics_payload(reply: Reply) -> Option<Vec<ModelStatus>> {
+    if let Reply::Metrics(statuses) = reply {
+        Some(statuses)
+    } else {
+        None
     }
 }
 
@@ -238,28 +245,15 @@ fn status_rows(reply: Option<Reply>) -> Vec<ModelStatus> {
 /// view, or the empty view on any failure (the empty view is Python's router
 /// with no model, no queue and no swap).
 fn telemetry_view(reply: Option<Reply>) -> TelemetryView {
-    match reply {
-        Some(Reply::Telemetry(view)) => *view,
-        Some(
-            Reply::Granted { .. }
-            | Reply::Failed { .. }
-            | Reply::Turn { .. }
-            | Reply::Preloaded { .. }
-            | Reply::Unloaded { .. }
-            | Reply::Reserved { .. }
-            | Reply::Released { .. }
-            | Reply::Slept { .. }
-            | Reply::Cards(_)
-            | Reply::Slots(_)
-            | Reply::History(_)
-            | Reply::Metrics(_)
-            | Reply::Stopped
-            | Reply::Error { .. },
-        ) => {
-            tracing::warn!("the /metrics telemetry read answered another read's shape; its figures stand empty");
-            TelemetryView::default()
-        }
-        None => TelemetryView::default(),
+    view_figures("telemetry", "figures", reply, telemetry_payload)
+}
+
+/// The `Telemetry` reply's view, `None` for any other shape.
+fn telemetry_payload(reply: Reply) -> Option<TelemetryView> {
+    if let Reply::Telemetry(view) = reply {
+        Some(*view)
+    } else {
+        None
     }
 }
 
@@ -268,64 +262,39 @@ fn telemetry_view(reply: Option<Reply>) -> TelemetryView {
 /// list on any failure: every model's in-flight count and started requests
 /// stand empty.
 fn slot_reads(reply: Option<Reply>) -> Vec<(ModelId, u64, Vec<LiveTurn>)> {
-    let targets = match reply {
-        Some(Reply::Slots(targets)) => targets,
-        Some(
-            Reply::Granted { .. }
-            | Reply::Failed { .. }
-            | Reply::Turn { .. }
-            | Reply::Preloaded { .. }
-            | Reply::Unloaded { .. }
-            | Reply::Reserved { .. }
-            | Reply::Released { .. }
-            | Reply::Slept { .. }
-            | Reply::Cards(_)
-            | Reply::Metrics(_)
-            | Reply::History(_)
-            | Reply::Telemetry(_)
-            | Reply::Stopped
-            | Reply::Error { .. },
-        ) => {
-            tracing::warn!("the /metrics slots read answered another read's shape; its figures stand empty");
-            Vec::new()
+    view_figures("slots", "figures", reply, slots_payload)
+}
+
+/// The `Slots` reply's figures - the first slot target per resident, in the
+/// snapshot's order - `None` for any other shape. The read's own transform:
+/// the model's first loaded replica's figures are all the input carries.
+fn slots_payload(reply: Reply) -> Option<Vec<(ModelId, u64, Vec<LiveTurn>)>> {
+    if let Reply::Slots(targets) = reply {
+        let mut reads: Vec<(ModelId, u64, Vec<LiveTurn>)> = Vec::new();
+        for target in &targets {
+            if !reads.iter().any(|(resident, _, _)| resident == &target.resident) {
+                reads.push((target.resident, target.in_flight, target.live.clone()));
+            }
         }
-        None => Vec::new(),
-    };
-    let mut reads: Vec<(ModelId, u64, Vec<LiveTurn>)> = Vec::new();
-    for target in &targets {
-        if !reads.iter().any(|(resident, _, _)| resident == &target.resident) {
-            reads.push((target.resident, target.in_flight, target.live.clone()));
-        }
+        Some(reads)
+    } else {
+        None
     }
-    reads
 }
 
 /// One history read's answer as the model's finished requests, the core's
 /// order (oldest first): the records, or the empty records on any failure -
 /// `what` names the read in the log's sentence.
 fn history_rows(what: &str, reply: Option<Reply>) -> Vec<RequestRecord> {
-    match reply {
-        Some(Reply::History(history)) => history,
-        Some(
-            Reply::Granted { .. }
-            | Reply::Failed { .. }
-            | Reply::Turn { .. }
-            | Reply::Preloaded { .. }
-            | Reply::Unloaded { .. }
-            | Reply::Reserved { .. }
-            | Reply::Released { .. }
-            | Reply::Slept { .. }
-            | Reply::Cards(_)
-            | Reply::Slots(_)
-            | Reply::Metrics(_)
-            | Reply::Telemetry(_)
-            | Reply::Stopped
-            | Reply::Error { .. },
-        ) => {
-            tracing::warn!("the /metrics {what} read answered another read's shape; its rows stand empty");
-            Vec::new()
-        }
-        None => Vec::new(),
+    view_figures(what, "rows", reply, history_payload)
+}
+
+/// The `History` reply's records, `None` for any other shape.
+fn history_payload(reply: Reply) -> Option<Vec<RequestRecord>> {
+    if let Reply::History(history) = reply {
+        Some(history)
+    } else {
+        None
     }
 }
 

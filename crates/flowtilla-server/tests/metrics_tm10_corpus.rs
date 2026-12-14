@@ -550,7 +550,7 @@ fn prometheus_matches_every_case() {
             let Some(want) = want.as_str() else {
                 panic!("{stem}: expected.prometheus[{model:?}] is not a string");
             };
-            match render_metrics_prometheus(&input, Some(model)) {
+            match render_metrics_prometheus(&input, Some(&[model.as_str()])) {
                 Ok(text) if text == want => {}
                 Ok(text) => failures.push(format!(
                     "{stem}: prometheus[{model:?}]: {}",
@@ -643,7 +643,7 @@ fn an_unknown_model_is_an_error() {
                     )),
                 }
             }
-            match render_metrics_prometheus(&input, Some("no-such-model")) {
+            match render_metrics_prometheus(&input, Some(&["no-such-model"])) {
                 Err(MetricsError::UnknownModel(_)) => {}
                 Err(e) => failures.push(format!(
                     "{stem}: unknown model (prometheus): got Err({e:?}), expected Err(UnknownModel)"
