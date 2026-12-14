@@ -50,7 +50,7 @@ use flowtilla_router::api::{
     Checked, ModelId, ModelValue, Registry, RegistryCtl, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle,
     Setup, StartupView, Views,
 };
-use flowtilla_server::basalt_kit::{qwen4_render_of, qwen4_shape_model, qwen_shape_model, KitSettings};
+use flowtilla_server::basalt_kit::{qwen4_shape_model, qwen_shape_model, render_of, KitSettings};
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
 use flowtilla_server::telemetry;
@@ -1784,7 +1784,7 @@ fn basalt_backend(
     // `--tokenizer` is no longer read for a Basalt model.
     let settings = kit_settings(model);
     // The kit's tokenizer rides out of the match too: LC5c's chat render
-    // (`qwen4_render_of`) reads the pack's Qwen4 messages with it.
+    // (`render_of`) reads the pack's messages with it.
     let (sinks, kit_tok) = match dialect {
         DialectKind::Qwen4 => {
             let kit = qwen4_shape_model(&info.tokenizer, settings)
@@ -1831,11 +1831,11 @@ fn basalt_backend(
     // inbox is the one `BasaltBackend::new` answered beside the backend, and
     // the sink maker is the kit for every request of this model.
     let (backend, inbox) = BasaltBackend::new(engine_bin, log_dir.to_path_buf(), spec.name.clone(), None, opts);
-    // The chat render, for a Qwen4 pack only. Python picks the dialect per model from the pack
+    // The chat render, by the pack's dialect. Python picks the dialect per model from the pack
     // (basalt @ 0db0a4faa serve/server.py 495-498: `dialect_for(arch, template, chat_protocol)`);
     // any other dialect, or a pack this cannot read, gets no render, so its message lists stay
     // refused until that dialect is ported.
-    let render = qwen4_render_of(Path::new(&spec.entry.path), kit_tok);
+    let render = render_of(Path::new(&spec.entry.path), kit_tok);
     // P317's seed: the model's own `--max-context`, read off the merged words
     // before any start (a start zeroes it at the claim, P351).
     let backend = backend.with_configured_context(configured_context(model));
