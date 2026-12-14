@@ -76,6 +76,15 @@ pub struct RenderModel {
     /// effort (basalt @ 0db0a4faa, serve/service.py 1391-1395,
     /// `not self.dialect.minimal_effort`, serve/models/__init__.py 38).
     pub minimal_off: bool,
+    /// The dialect's literal tags over the tokenizer's control literals (basalt
+    /// @ 0db0a4faa, serve/service.py 181: `self.dialect.literal_tags(
+    /// control_literals(self.tok))`, i.e.
+    /// `flowtilla_models::qwen_dialect::literal_tags(&
+    /// flowtilla_models::literals::control_literals(tok))` for the Qwen
+    /// dialect). The Jinja render marks these literals before the template and
+    /// restores them after. Empty for the Qwen4 template, which never reads it
+    /// (its own encoder marks nothing).
+    pub literal_tags: Vec<(String, char)>,
 }
 
 /// The model's chat template, as [`RenderModel::template`] carries it.
@@ -279,8 +288,33 @@ pub fn render_text(
             if let Some(eff) = &effort {
                 kwargs.insert("reasoning_effort".to_string(), json!(eff));
             }
+            // `preserve_reasoning: false`, the word the Qwen4 arm above carries
+            // through EncodeOptions.preserve_thinking: the template reads the
+            // same word as its own `preserve_thinking` kwarg and renders an
+            // assistant turn before the last query WITHOUT its think block when
+            // it is false (a turn after the last query keeps its thinking - the
+            // template's own rule; the reasoning stays in the messages the
+            // template reads). Jinja has no base default, so only an explicit
+            // false is passed; None and Some(true) keep, as the absent case
+            // already matches Python.
+            if req.reasoning.preserve == Some(false) {
+                kwargs.insert("preserve_thinking".to_string(), json!(false));
+            }
+            // Qwen3.8 step 1c: the Jinja render marks the literal tags before
+            // the template and restores them after (basalt @ 0db0a4faa,
+            // serve/service.py 1373-1381); the Qwen4 arm above never marks.
+            let (render_messages, render_tools, changed) = match &messages {
+                Value::Array(msgs) => {
+                    let (marked, marked_tools, changed) =
+                        flowtilla_models::literals::mark_think_literals(msgs, tools.as_ref(), &model.literal_tags);
+                    (Value::Array(marked), marked_tools, changed)
+                }
+                other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => {
+                    (other.clone(), tools.clone(), false)
+                }
+            };
             let text = template
-                .render(&messages, tools.as_ref(), true, &kwargs)
+                .render(&render_messages, render_tools.as_ref(), true, &kwargs)
                 .map_err(|e| match e {
                     TemplateError::Request(message) => request_error(message),
                     TemplateError::Template(message) => EngineError::Failed {
@@ -289,7 +323,12 @@ pub fn render_text(
                         message,
                     },
                 })?;
-            (text, Vec::new(), Vec::new())
+            let (body, plain) = if changed {
+                flowtilla_models::literals::unmark_think_literals(&text, &model.literal_tags)
+            } else {
+                (text, Vec::new())
+            };
+            (body, plain, Vec::new())
         }
     };
 

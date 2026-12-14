@@ -260,6 +260,11 @@ pub struct Bpe {
     ignore_merges: bool,
     /// token -> id of the type 3/4 literals (`self.special_tokens`).
     special_ids: HashMap<String, u32>,
+    /// The special literals in the Python dict's order, `Tokenizer.__init__`
+    /// (`tools/tokenizer.py` 142-146): the dict is filled in id order and a
+    /// repeated key keeps its FIRST place (its value becomes the last id), so
+    /// this list pushes a literal only the first time it is seen.
+    special_order: Vec<String>,
     /// the type 4 literals and the type 3 + 4 literals, longest first.
     always_re: Option<fancy_regex::Regex>,
     all_re: Option<fancy_regex::Regex>,
@@ -369,6 +374,7 @@ impl Bpe {
         let mut always_entries: Vec<SpecialLiteral> = Vec::new();
         let mut all_entries: Vec<SpecialLiteral> = Vec::new();
         let mut special_ids: HashMap<String, u32> = HashMap::new();
+        let mut special_order: Vec<String> = Vec::new();
         for (i, ty) in types.iter().enumerate() {
             if *ty != 3 && *ty != 4 {
                 continue;
@@ -380,7 +386,13 @@ impl Bpe {
             let Ok(id) = u32::try_from(i) else {
                 return Err(BpeError::IdOverflow(i));
             };
-            // The Python's dict insert in id order: the last entry wins.
+            // The Python's dict insert in id order: the last entry wins. The
+            // order list keeps the dict's first-insertion place, so a literal
+            // is pushed only the first time it is seen (`tools/tokenizer.py`
+            // 142-146: a repeated key keeps its first place).
+            if !special_ids.contains_key(token) {
+                special_order.push(token.clone());
+            }
             special_ids.insert(token.clone(), id);
             if *ty == 4 {
                 always_entries.push(SpecialLiteral { text: token.clone() });
@@ -394,6 +406,7 @@ impl Bpe {
             ranks,
             ignore_merges,
             special_ids,
+            special_order,
             always_re: alt(&always_entries)?,
             all_re: alt(&all_entries)?,
             pattern,
@@ -405,6 +418,16 @@ impl Bpe {
     #[must_use]
     pub fn vocab_size(&self) -> usize {
         self.encoder.len()
+    }
+
+    /// The type 3/4 special literals in the Python dict's order
+    /// (`self.special_tokens`, `Tokenizer.__init__` `tools/tokenizer.py`
+    /// 142-146): id order, with a repeated literal keeping the place of its
+    /// FIRST appearance. `serve/util/text.py` 43-49 `control_literals` reads
+    /// them off in this order.
+    #[must_use]
+    pub fn special_literals(&self) -> &[String] {
+        &self.special_order
     }
 
     /// `Tokenizer.encode` (`tools/tokenizer.py:347-360`): emit literal
