@@ -145,12 +145,7 @@ fn pack_tokenizer(pack_path: &Path) -> BTreeMap<String, Vec<u8>> {
         String::from_utf8(pack.read(name).unwrap()).unwrap_or_else(|e| panic!("section {name} is not UTF-8: {e}"))
     };
     let mut map = BTreeMap::new();
-    for name in [
-        "vocab.json",
-        "merges.txt",
-        "token_type.json",
-        "tokenizer.json",
-    ] {
+    for name in ["vocab.json", "merges.txt", "token_type.json", "tokenizer.json"] {
         map.insert(name.to_string(), section(&format!("tokenizer/{name}")).into_bytes());
     }
     map
@@ -321,7 +316,9 @@ fn the_real_qwen38_pack_gets_the_jinja_render_with_pythons_tags() {
         println!("skipped: FLOWTILLA_QWEN38_PACK unset");
         return;
     };
-    let tok = qwen_shape_model(&pack_tokenizer(&pack_path), kit_settings()).unwrap().tok;
+    let tok = qwen_shape_model(&pack_tokenizer(&pack_path), kit_settings())
+        .unwrap()
+        .tok;
     let render = render_of(Path::new(&pack_path), tok).expect("the real pack gets a render");
     assert!(
         matches!(render.template, RenderTemplate::Jinja(_)),

@@ -39,13 +39,14 @@
 //!
 //! The gate (C), lane D: the Basalt chat render runs for any `Prompt::Messages`, but a route's
 //! translation must carry everything Python's render reads before its message list may be rendered.
-//! Only `openai` does - and even it only while no assistant turn carries a `reasoning_content` this
-//! port checks and then drops (`serve/frontend.py` 686-695), which is why (a) skips that one case and
-//! (e) owns it. The `anthropic` and `responses` translations do not yet (prior reasoning, joined text
-//! blocks, the role mapping), so (c) and (d) hold their FIRST rendered case of each route to the
-//! refusal it gave before the render existed - `spec_of`'s `Unsupported`, worded by each route's own
-//! error table - with no PROMPT. Lane D's LD-R item opens the routes one by one;
-//! `GenRequest::render_ok` is the switch each test below reads.
+//! Only `openai` does - and since LD-R slice a its translation carries a non-empty `reasoning_content`
+//! of ANY role down to the render (`serve/frontend.py` 690-695), so (a) drives every rendered
+//! `openai` case but the two KNOWN_GAPS below, and (e) drives the reasoning witness itself. The
+//! `anthropic` and `responses` translations do not yet (prior reasoning, joined text blocks, the role
+//! mapping), so (c) and (d) hold their FIRST rendered case of each route to the refusal it gave
+//! before the render existed - `spec_of`'s `Unsupported`, worded by each route's own error table -
+//! with no PROMPT. Lane D's LD-R item opens the routes one by one; `GenRequest::render_ok` is the
+//! switch each test below reads.
 //!
 //! The `openai` route's cases name `"model": "basalt"`; the Anthropic ones carry no `model` key at all
 //! and most Responses ones carry none either (three do, and it is `basalt`), so every case goes out
@@ -56,8 +57,9 @@
 //! signal only ever to this test's own process tree, and no HTTP client crate (`reqwest` is banned
 //! here): the requests are hand-written HTTP/1.1 on a `TcpStream`, as `tool_gate.rs` does. The
 //! engine is the conformance fake under the raw-byte tee (`--record`), at `--max-running 2` so it
-//! advertises `text_prompt=1` (`fake_batch.py:77-80`), over the REAL Qwen3.8 tokenizer sections written
-//! into each test's own scratch dir (`main.rs` needs `--tokenizer DIR` on the engine's command line).
+//! advertises `text_prompt=1` (`fake_batch.py:77-80`), over the REAL Qwen3.8 tokenizer sections the
+//! packs themselves carry: PK2a builds the kit off the pack's own `tokenizer/*` sections, so
+//! `main.rs` no longer reads `--tokenizer` for a Basalt model.
 
 #![allow(
     clippy::doc_markdown,
@@ -127,26 +129,23 @@ fn tee() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../flowtilla-engine/tests/basalt_la4/tee_engine.py")
 }
 
-/// The tokenizer dir of one test: a Basalt model needs `--tokenizer DIR` on the command line of its
-/// engine (`crates/flowtilla-server/src/main.rs`).
-fn tokenizer(dir: &Path) -> PathBuf {
-    // The REAL tokenizer of the Qwen3.8 pack: the Qwen render marks the tokenizer's control literals,
-    // so the tiny test tokenizer would give other marks. The four sections the kit reads, written
-    // into the test's OWN scratch dir (`serve/server.py` 351-366): nextest runs the tests as
-    // concurrent processes, so a directory shared by all of them is rewritten under a booting binary.
+/// The REAL Qwen3.8 pack's four `tokenizer/*` sections, read from the pack named by
+/// `FLOWTILLA_QWEN38_PACK`: the Qwen render marks the tokenizer's control literals, so the tiny test
+/// tokenizer would give other marks, and PK2a builds the kit off the pack's OWN `tokenizer/*`
+/// sections (`main.rs` no longer reads `--tokenizer` for a Basalt model), so every pack this file
+/// writes carries them. The four sections the kit reads (`serve/server.py` 351-366), in the order
+/// `pack_info` reads them.
+fn real_tokenizer_sections() -> Vec<(&'static str, Vec<u8>)> {
     let pack = pack::Pack::open(&qwen38_pack().expect("the pack path is set")).unwrap();
-    let out = dir.join("tok");
-    let _ = fs::remove_dir_all(&out);
-    fs::create_dir_all(&out).unwrap();
-    for (file, section) in [
-        ("vocab.json", "tokenizer/vocab.json"),
-        ("merges.txt", "tokenizer/merges.txt"),
-        ("token_type.json", "tokenizer/token_type.json"),
-        ("tokenizer.json", "tokenizer/tokenizer.json"),
-    ] {
-        fs::write(out.join(file), pack.read(section).unwrap()).unwrap();
-    }
-    out
+    [
+        "tokenizer/vocab.json",
+        "tokenizer/merges.txt",
+        "tokenizer/token_type.json",
+        "tokenizer/tokenizer.json",
+    ]
+    .iter()
+    .map(|section| (*section, pack.read(section).unwrap()))
+    .collect()
 }
 
 /// The Qwen3.8 pack the run reads (`FLOWTILLA_QWEN38_PACK`), `None` when the variable is unset.
@@ -154,21 +153,22 @@ fn qwen38_pack() -> Option<PathBuf> {
     std::env::var_os("FLOWTILLA_QWEN38_PACK").map(PathBuf::from)
 }
 
-/// Four rendered `openai` cases are KNOWN GAPS, each held by another item and named here, so a case
-/// that starts to pass or fail for another reason is seen:
-/// - the three `reasoning_preserve_*` cases carry an assistant turn with `reasoning_content`, which the
-///   render gate (C) refuses today (lane D's LD-R step 4 stores the reasoning); the test
-///   `a_reasoning_preserve_chat_stays_refused` pins the refusal;
-/// - `default-low-no-effort` is the plain request rendered by a service whose DEFAULT reasoning effort
-///   is `low` (`serve/service.py`, the `--reasoning-effort` server setting); this port's render takes the
-///   effort from the request only, so it renders the plain request with the model's own default. The
-///   other five `default-*` cases are byte-identical, request and prompt, to cases driven below.
-const KNOWN_GAPS: [&str; 4] = [
-    "openai-reasoning_preserve_true",
-    "openai-reasoning_preserve_false",
-    "openai-reasoning_preserve_absent",
-    "openai-default-low-no-effort",
-];
+/// Two rendered `openai` cases are NOT driven by (a)'s loop, each held by another item and named
+/// here, so a case that starts to pass or fail for another reason is seen:
+/// - `openai-reasoning_preserve_false`: LD-R slice a's translation carries the prior
+///   `reasoning_content` down to the render (`serve/frontend.py` 690-695), and the family's
+///   true/absent renders match Python's ((a) drives `true`, (e) witnesses `absent`), but the Jinja
+///   arm does not apply the request's `preserve_reasoning: false` yet - the Qwen4 arm does
+///   (`EncodeOptions.preserve_thinking`, `serve/frontend.py` 743 +
+///   `serve/models/qwen4_encoding.py` 147-151): Python drops the prior reasoning from the assistant
+///   turn (the 382-byte golden) while this port renders it (425 bytes). Held for the Jinja arm's
+///   preserve seam.
+/// - `openai-default-low-no-effort` is the plain request rendered by a service whose DEFAULT reasoning
+///   effort is `low` (`serve/service.py`, the `--reasoning-effort` server setting); this rig's config
+///   names no default effort, so the plain request renders with none and its prompt differs from the
+///   golden. The other five `default-*` cases are byte-identical, request and prompt, to cases driven
+///   below.
+const KNOWN_GAPS: [&str; 2] = ["openai-reasoning_preserve_false", "openai-default-low-no-effort"];
 
 /// The meta section with the `gguf_kv` (the pack writer of `tests/basalt_c2_render_of.rs`, which
 /// copies `basalt_pk1_pack/support.rs`'s `meta_json`).
@@ -211,9 +211,10 @@ fn write_pack(path: &Path, secs: &[(&str, &[u8])]) {
     fs::write(path, &out).unwrap();
 }
 
-/// The Qwen3.8 pack: arch `qwen4exp`, NO chat protocol, and the REAL `tokenizer/chat_template.jinja`
-/// section of the pack named by `FLOWTILLA_QWEN38_PACK` - the Qwen dialect with its own template
-/// (`serve/server.py` 494-498), so the binary builds the Qwen kit and attaches the Jinja render.
+/// The Qwen3.8 pack: arch `qwen4exp`, NO chat protocol, the REAL four `tokenizer/*` sections and the
+/// REAL `tokenizer/chat_template.jinja` section of the pack named by `FLOWTILLA_QWEN38_PACK` - the
+/// Qwen dialect with its own template (`serve/server.py` 494-498), so the binary builds the Qwen kit
+/// off the pack's tokenizer and attaches the Jinja render.
 fn pack_qwen38(dir: &Path) -> PathBuf {
     let path = dir.join("model.qwen38.basalt");
     let meta = meta_json(json!({ "general.architecture": "qwen4exp" }));
@@ -221,24 +222,28 @@ fn pack_qwen38(dir: &Path) -> PathBuf {
         .unwrap()
         .read("tokenizer/chat_template.jinja")
         .unwrap();
-    write_pack(
-        &path,
-        &[
-            ("meta", &meta),
-            ("tokenizer/vocab.json", b"{}"),
-            ("tokenizer/chat_template.jinja", template.as_slice()),
-        ],
-    );
+    let tokenizer = real_tokenizer_sections();
+    let mut secs: Vec<(&str, &[u8])> = Vec::with_capacity(6);
+    secs.push(("meta", &meta));
+    secs.extend(tokenizer.iter().map(|(name, bytes)| (*name, bytes.as_slice())));
+    secs.push(("tokenizer/chat_template.jinja", template.as_slice()));
+    write_pack(&path, &secs);
     path
 }
 
-/// Pack B, the plain Qwen shape: arch `qwen4exp`, no protocol, no template - the Qwen dialect
+/// Pack B, the plain Qwen shape: arch `qwen4exp`, no protocol, NO template - the Qwen dialect
 /// (`tests/basalt_c2_render_of.rs`'s test (c) shape): no render, so its message lists stay
-/// refused.
+/// refused. The four REAL tokenizer sections ride along - PK2a builds the kit off the pack's own
+/// `tokenizer/*` sections, and without them the start-up would refuse the pack for its tokenizer
+/// instead of the model reaching the refusal this test is about.
 fn pack_b(dir: &Path) -> PathBuf {
     let path = dir.join("model.qwen.basalt");
     let meta = meta_json(json!({ "general.architecture": "qwen4exp" }));
-    write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
+    let tokenizer = real_tokenizer_sections();
+    let mut secs: Vec<(&str, &[u8])> = Vec::with_capacity(5);
+    secs.push(("meta", &meta));
+    secs.extend(tokenizer.iter().map(|(name, bytes)| (*name, bytes.as_slice())));
+    write_pack(&path, &secs);
     path
 }
 
@@ -268,14 +273,13 @@ fn engine_bin(dir: &Path) -> String {
 
 /// The v2 `--config` of one test: one Basalt model (an entry with no `"backend"` is Basalt), its
 /// model file the written PACK of the test, and `"ready"` the context - neither a server nor a
-/// model option, so it becomes the engine word `--ready`. The tokenizer is a SERVER option
-/// (`schema.rs` 84-148): a model entry that names one is refused, and the server's own words are
-/// merged into every model's (`cli.rs` `model_settings`), where the binary reads `--tokenizer` off
-/// them (`main.rs` 1048-1054).
+/// model option, so it becomes the engine word `--ready`. `--tokenizer` is gone: PK2a reads the
+/// tokenizer off the pack, so the packs carry the four real sections and no server option names a
+/// dir any more.
 fn write_config(dir: &Path, model: &Path) -> PathBuf {
     let config = json!({
         "version": 2,
-        "server": {"tokenizer": tokenizer(dir).display().to_string()},
+        "server": {},
         "engine": {},
         "models": [{
             "model": model.display().to_string(),
@@ -784,9 +788,10 @@ fn case_wire(case: &Value) -> Vec<u8> {
 /// next goes out; and only then the recording is read ONCE, so the i-th PROMPT is the i-th case's:
 /// its header line `PROMPT <nbytes><header_words>` (serve/engine/process.py 1889-1891) and its `text`
 /// (= `body + tail`) as UTF-8 bytes, both the REAL Python's goldens. A case that answers non-2xx, or
-/// sends no PROMPT, is a failure named with the case and its response body; none is skipped. `skip` is
-/// the one case name another test drives on its own - (a) and (e) between them cover every rendered
-/// `openai` case, and none is driven twice. Returns every failure line in case order - empty is a pass.
+/// sends no PROMPT, is a failure named with the case and its response body; none is skipped. `skip`
+/// names the cases another test drives on its own or holds - (a) and (e) between them drive every
+/// rendered `openai` case but `default-low-no-effort`, and none is driven twice. Returns every
+/// failure line in case order - empty is a pass.
 fn drive_route(route: &str, path: &str, scratch: &str, skip: &[&str], want: usize) -> Vec<String> {
     let mut rig = Rig::new(scratch, pack_qwen38);
     let cases: Vec<Value> = route_cases(route)
@@ -875,7 +880,8 @@ fn drive_route(route: &str, path: &str, scratch: &str, skip: &[&str], want: usiz
 /// never parsed and never re-serialized, its `"model"` the rig's alias already, and the i-th PROMPT of
 /// the recording - read ONCE, after every case went out - is the i-th case's own. A case that answers
 /// non-200 or sends no PROMPT fails with its name and the response body. The skipped cases are the
-/// KNOWN_GAPS above; (e) pins the refusal of the three that carry prior reasoning.
+/// KNOWN_GAPS above; (e) drives the reasoning witness itself, and `default-low-no-effort` waits for
+/// a rig that names a default effort.
 #[test]
 fn every_openai_corpus_case_reaches_the_engine_as_pythons_prompt() {
     if qwen38_pack().is_none() {
@@ -971,7 +977,7 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
 /// message - the one thing all three share - is pinned everywhere.
 ///
 /// `case` is `None` for the corpus's FIRST rendered case of `route` - the one (c)
-/// and (d) post - or the name of the one case (e) owns.
+/// and (d) post - or the name of the one case they hold.
 fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, case: Option<&str>, want: (u16, &str)) {
     let mut rig = Rig::new(scratch, pack_qwen38);
     let cases = route_cases(route);
@@ -1061,27 +1067,54 @@ fn responses_message_lists_stay_refused_on_basalt() {
     );
 }
 
-/// (e) The gate (C) on the route that IS otherwise open: this port's `OpenAI` translation checks an
-/// assistant turn's `reasoning_content` and then DROPS it, while Python's render reads it, so a
-/// request carrying one would render differently from Python's. `openai-reasoning_preserve_absent`
-/// goes out BYTE FOR BYTE as the body of `POST /v1/chat/completions` and the answer is the chat route's
-/// **501** with the pinned body - the same refusal (b) reads off a pack with no render - with NO PROMPT
-/// in the recording. LD-R step 4 stores the reasoning and the three `reasoning_preserve_*` cases then
-/// join (a).
+/// (e) The route that IS otherwise open, after LD-R slice a: the port's `OpenAI` translation now
+/// carries a non-empty `reasoning_content` of ANY role down to the render (`serve/frontend.py`
+/// 690-695) - the prior-reasoning refusal this test pinned before the rebase is gone - so
+/// `openai-reasoning_preserve_absent`, the assistant turn's prior reasoning Python's render reads,
+/// goes out BYTE FOR BYTE as the body of `POST /v1/chat/completions` and reaches the engine as
+/// PYTHON'S OWN PROMPT: a 2xx, and the recording's one PROMPT is the corpus's own head and `text`
+/// body. (a) drives the family's `reasoning_preserve_true`, which reaches the engine as Python's
+/// PROMPT like this witness; `reasoning_preserve_false` waits for the Jinja arm's preserve seam
+/// (KNOWN_GAPS).
 #[test]
-fn a_reasoning_preserve_chat_stays_refused() {
+fn a_reasoning_preserve_chat_reaches_the_engine_as_pythons_prompt() {
     if qwen38_pack().is_none() {
         println!("skipped: FLOWTILLA_QWEN38_PACK unset");
         return;
     }
-    a_message_list_stays_refused(
-        "openai",
-        "/v1/chat/completions",
-        "gate_openai_reasoning",
-        Some("openai-reasoning_preserve_absent"),
-        (
-            501,
-            r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
-        ),
+    let mut rig = Rig::new("gate_openai_reasoning", pack_qwen38);
+    let case = route_cases("openai")
+        .into_iter()
+        .find(|case| case_name(case) == "openai-reasoning_preserve_absent")
+        .expect("the corpus carries the rendered openai-reasoning_preserve_absent");
+    let name = case_name(&case);
+    let reply = rig.chat(&case_wire(&case));
+    assert!(
+        (200..300).contains(&reply.status),
+        "{name}: the case answers 2xx, body {}",
+        String::from_utf8_lossy(&reply.body)
     );
+    let prompts = prompt_bodies(&rig.recording());
+    assert_eq!(prompts.len(), 1, "{name}: exactly one PROMPT reached the engine");
+    let (head, body) = &prompts[0];
+    let nbytes = case
+        .get("nbytes")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| panic!("{name}: the case carries its nbytes"));
+    let words = case
+        .get("header_words")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{name}: the case carries its header_words"));
+    let want_head = format!("PROMPT {nbytes}{words}");
+    assert_eq!(head, &want_head, "{name}: the PROMPT's header line is Python's own");
+    let want_body = case
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{name}: the case carries its text"));
+    assert_eq!(
+        body.as_slice(),
+        want_body.as_bytes(),
+        "{name}: the PROMPT's body bytes are Python's own"
+    );
+    rig.ended();
 }
