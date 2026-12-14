@@ -37,12 +37,12 @@ use tokio::time::Instant;
 
 use crate::facts::{EngineFacts, Facts};
 use crate::telemetry::hw::Extra;
-use crate::telemetry::registry::{E2E_BUCKETS, TPOT_BUCKETS, TTFT_BUCKETS};
+use crate::telemetry::registry::{HistogramSnapshot, PromSnapshot, E2E_BUCKETS, TPOT_BUCKETS, TTFT_BUCKETS};
 use crate::telemetry::totals::{
     totals_path_for_model, totals_path_of, totals_reset_file, CliPrices, RequestAdds, TotalsHandle, TotalsOwner,
     TotalsState, OWNER_BOUND,
 };
-use crate::telemetry::TelemetryHandle;
+use crate::telemetry::{TelemetryHandle, TelemetrySnapshot};
 
 /// What [`live_snapshot`] and [`telemetry_extra`] read, borrowed from the
 /// server's shared state for one read. The figures of the running requests
@@ -130,13 +130,16 @@ pub async fn live_snapshot(handles: &LiveHandles<'_>) -> LiveSnapshot {
         records.push(history_rows(&what, view_read(&what, read).await));
     }
 
-    // The telemetry hub's latest hardware snapshot, read once for the whole
-    // build: every service carries the same global `Telemetry`'s snapshot, as
-    // Python's `Service.metrics` reads it (serve/service.py 1245-1246). `None`
-    // - no hub on the shared state, or no sample yet - is the no-attribute
-    // state, and the assembly answers its empty fallback (the corpus's
-    // `telemetry: null`).
-    let hardware: Value = match handles.telemetry.and_then(|hub| hub.snapshot().hardware.clone()) {
+    // The telemetry hub's latest snapshot, read once for the whole build: every
+    // service carries the same global `Telemetry`'s snapshot, as Python's
+    // `Service.metrics` reads it (serve/service.py 1245-1246), and each
+    // service's `prom` reads the hub's per-model `PromStats` of its own alias
+    // off the same read (basalt @ 0db0a4faa `serve/router.py` `prom_snapshot`,
+    // `serve/handler.py` 514-542). `None` - no hub on the shared state (the
+    // telemetry OFF switch, TM12) - is the no-attribute state: the hardware
+    // answers the corpus's `telemetry: null` and the `prom` the zero snapshot.
+    let hub = handles.telemetry.map(TelemetryHandle::snapshot);
+    let hardware: Value = match hub.as_ref().and_then(|snapshot| snapshot.hardware.clone()) {
         Some(view) => Value::Object(view.as_object().cloned().unwrap_or_default()),
         None => Value::Null,
     };
@@ -180,6 +183,7 @@ pub async fn live_snapshot(handles: &LiveHandles<'_>) -> LiveSnapshot {
             best: totals_best_of(handles, name, generation_of_replicas(replicas_of(&telemetry, name))).await,
             now_ns,
             telemetry: hardware.clone(),
+            prom: service_prom(hub.as_deref(), name),
         };
         services.push(state.service_json());
     }
@@ -466,6 +470,11 @@ struct ModelState<'a> {
     /// attribute: the global snapshot every service carries, `Null` with no
     /// hub or no sample yet (the no-attribute state).
     telemetry: Value,
+    /// The service's `prom`: the hub's per-model `PromStats` of the model's
+    /// alias when the hub records it, the zero snapshot ([`empty_prom`]) with
+    /// no hub (the telemetry OFF switch) or no finished request fed under the
+    /// alias yet.
+    prom: Value,
 }
 
 impl ModelState<'_> {
@@ -497,7 +506,7 @@ impl ModelState<'_> {
         service.insert("tok_s".to_string(), Value::from(tok_s));
         service.insert("engine".to_string(), self.engine_json());
         service.insert("telemetry".to_string(), self.telemetry.clone());
-        service.insert("prom".to_string(), empty_prom());
+        service.insert("prom".to_string(), self.prom.clone());
         service.insert("gpu_index".to_string(), Value::from(self.gpu_index()));
         if let Some(best) = &self.best {
             service.insert("best".to_string(), best.clone());
@@ -826,11 +835,58 @@ fn swap_json(swap: &SwapView) -> Value {
     Value::Object(row)
 }
 
+/// The service's `prom` (basalt @ 0db0a4faa `serve/router.py` `prom_snapshot`
+/// over the model's `PromStats`, `serve/handler.py` 514-542): the hub's
+/// per-model snapshot when the hub records the model's alias - the name the
+/// feed keys by, never the engine's file name - and the zero snapshot
+/// ([`empty_prom`], Python's fresh `PromStats`) with no hub on the shared
+/// state (the telemetry OFF switch, TM12) or no finished request fed under the
+/// alias yet. Python's absent-attribute behaviour: the figure stands at the
+/// zero state, never an invented one.
+fn service_prom(hub: Option<&TelemetrySnapshot>, name: &str) -> Value {
+    match hub.and_then(|snapshot| snapshot.prom_of(name)) {
+        Some(stats) => prom_json(stats),
+        None => empty_prom(),
+    }
+}
+
+/// The hub's [`PromSnapshot`] as the corpus `prom` object - the shape
+/// [`PromStatsInput::from_json`](crate::telemetry::prom::PromStatsInput::from_json)
+/// parses and [`empty_prom`] stands for at zero: the three histograms as
+/// `(buckets, counts, sum, count)` arrays, `finished` as the reason -> count
+/// object in first-seen order (the renderer sorts it, as Python sorts
+/// `finished.items()`), the two draft counters. Basalt:
+/// `serve/prometheus.py` 68-76 (`PromStats.snapshot`).
+fn prom_json(stats: &PromSnapshot) -> Value {
+    let histogram = |snapshot: &HistogramSnapshot| {
+        Value::Array(vec![
+            Value::Array(snapshot.buckets.iter().map(|bound| Value::from(*bound)).collect()),
+            Value::Array(snapshot.counts.iter().map(|count| Value::from(*count)).collect()),
+            Value::from(snapshot.sum),
+            Value::from(snapshot.count),
+        ])
+    };
+    let mut finished = Map::new();
+    for (reason, count) in &stats.finished {
+        finished.insert(reason.clone(), Value::from(*count));
+    }
+    let mut prom = Map::new();
+    prom.insert("ttft".to_string(), histogram(&stats.ttft));
+    prom.insert("e2e".to_string(), histogram(&stats.e2e));
+    prom.insert("tpot".to_string(), histogram(&stats.tpot));
+    prom.insert("finished".to_string(), Value::Object(finished));
+    prom.insert("drafts_offered".to_string(), Value::from(stats.drafts_offered));
+    prom.insert("drafts_accepted".to_string(), Value::from(stats.drafts_accepted));
+    Value::Object(prom)
+}
+
 /// The Prometheus snapshot of a service the hub has not recorded: the three
 /// histograms at their reference bounds with every count 0 - Python's fresh
-/// `PromStats`. The hub carries the live one per model, but nothing feeds it a
-/// finished request yet (the feed is a later `TM10b` round), so the zero snapshot
-/// stands - the state the hub would answer today, never an invented figure.
+/// `PromStats`. It stands with no hub on the shared state (the telemetry OFF
+/// switch, TM12) and with a hub that holds no record of the model yet (no
+/// finished request fed under its alias): Python's absent-attribute behaviour,
+/// the state the hub would answer today, never an invented figure. Once the
+/// hub records the model, [`prom_json`] carries its snapshot instead.
 fn empty_prom() -> Value {
     let histogram = |buckets: &[f64]| {
         let counts = vec![Value::from(0u64); buckets.len() + 1];

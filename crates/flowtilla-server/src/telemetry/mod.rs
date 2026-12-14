@@ -23,7 +23,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::telemetry::monitor::{Model, MonitorHub, MonitorRing};
-use crate::telemetry::registry::{CounterSnapshot, Drafts, GaugeSnapshot, ModelSnapshot, Registry};
+use crate::telemetry::registry::{CounterSnapshot, Drafts, GaugeSnapshot, ModelSnapshot, PromSnapshot, Registry};
 
 /// The bound [`TelemetryThread::shutdown`] waits for the thread to join.
 pub const SHUTDOWN_JOIN_BOUND: Duration = Duration::from_secs(10);
@@ -128,6 +128,19 @@ pub struct TelemetrySnapshot {
 }
 
 impl TelemetrySnapshot {
+    /// The Prometheus snapshot of one model's stats, `None` when the hub holds
+    /// no record of the model - no finished request fed under that name yet.
+    /// The `/metrics` read maps a service's `prom` by the model's alias this
+    /// way (basalt @ 0db0a4faa `serve/router.py` `prom_snapshot` over the
+    /// model's `PromStats`, `serve/handler.py` 514-542).
+    #[must_use]
+    pub fn prom_of(&self, model: &str) -> Option<&PromSnapshot> {
+        self.models
+            .iter()
+            .find(|entry| entry.model == model)
+            .map(|entry| &entry.stats)
+    }
+
     /// The snapshot before any message was handled.
     fn initial() -> Self {
         Self {

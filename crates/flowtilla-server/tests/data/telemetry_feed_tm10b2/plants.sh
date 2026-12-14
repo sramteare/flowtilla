@@ -1,17 +1,26 @@
 #!/usr/bin/env bash
-# TM10b-2 (lane E): the plant for the finished request's hub feed.
+# TM10b-2 (lane E): the plants for the finished request's hub feed and its
+# read-back.
 #
-# Product-side plant in crates/flowtilla-server/src/routes/turn.rs, caught by
-# `a_finished_request_feeds_the_hub` (the two-model case catches it too: both
-# drive the collect path through `TurnGuard::end_now`):
+# Product-side plants, each caught by a named test of
+# telemetry_feed_tm10b2:
 #
 #   P1 the feed's send removed   `TurnGuard::feed_telemetry` builds the
 #                                message and drops it instead of sending it,
 #                                so the hub's registry never records the
-#                                finished request.
+#                                finished request (routes/turn.rs; caught by
+#                                `a_finished_request_feeds_the_hub`, and the
+#                                two-model case catches it too: both drive the
+#                                collect path through `TurnGuard::end_now`).
+#   P2 the per-model prom read   `live_snapshot` answers every service's
+#      dropped                     `prom` with the zero snapshot
+#      (live_input.rs)               (`empty_prom`) instead of the hub's
+#                                per-model `PromStats`, so `/metrics` never
+#                                reads the feed back (caught by
+#                                `a_finished_request_moves_the_models_metrics_prom`).
 #
-# One script, one command: copy the planted file to target/plants/*.orig
-# first, plant, run the tests, restore with cp, and check the md5 at the end.
+# One script, one command: copy the planted files to target/plants/*.orig
+# first, plant, run the tests, restore with cp, and check the md5s at the end.
 # No git.
 #
 # Judging (integrator rule 2026-12-11). The plant run is judged ONLY by
@@ -25,9 +34,9 @@
 #    no FAIL line is a SCRIPT ERROR (exit 2).
 # An anchor that changes nothing (the file's md5 is unchanged after the python
 # sub block) is a SCRIPT ERROR too, never a catch. A baseline run (no plant)
-# goes first and must exit 0 with N > 0 tests run. At the end the file is
-# restored, its md5 checked against the starting value, and the script exits 1
-# if the plant was NOT CAUGHT, 0 if it was caught.
+# goes first and must exit 0 with N > 0 tests run. At the end the files are
+# restored, their md5s checked against the starting values, and the script
+# exits 1 if a plant was NOT CAUGHT, 0 if all were caught.
 #
 # `set -e` is deliberately off: the plant makes the test run exit nonzero by
 # design and that exit code is handed to `judge`, which is the only thing that
@@ -39,26 +48,42 @@ set -uo pipefail
 cd "$(dirname "$0")/../../../../.."
 
 SRC=crates/flowtilla-server/src/routes/turn.rs
+SRC2=crates/flowtilla-server/src/telemetry/live_input.rs
 DIR=target/plants/tm10b2_feed
 SNAP=$DIR/turn.rs.orig
+SNAP2=$DIR/live_input.rs.orig
 mkdir -p "$DIR" || exit 2
 if [ ! -f "$SRC" ]; then
     echo "SCRIPT ERROR: $SRC not found"
+    exit 2
+fi
+if [ ! -f "$SRC2" ]; then
+    echo "SCRIPT ERROR: $SRC2 not found"
     exit 2
 fi
 if [ -e "$SNAP" ]; then
     echo "SCRIPT ERROR: stale snapshot $SNAP; compare it with the source and delete it"
     exit 2
 fi
+if [ -e "$SNAP2" ]; then
+    echo "SCRIPT ERROR: stale snapshot $SNAP2; compare it with the source and delete it"
+    exit 2
+fi
 cp "$SRC" "$SNAP" || { echo "SCRIPT ERROR: cannot seed $SNAP"; exit 2; }
+cp "$SRC2" "$SNAP2" || { echo "SCRIPT ERROR: cannot seed $SNAP2"; exit 2; }
 ORIG_MD5=$(md5sum "$SRC" | cut -d' ' -f1)
+ORIG_MD5_2=$(md5sum "$SRC2" | cut -d' ' -f1)
 
 restore() {
-    # The trap may run after the script has restored and deleted the snapshot
+    # The trap may run after the script has restored and deleted the snapshots
     # itself: a missing snapshot is the restored state, never an error.
     if [ -f "$SNAP" ]; then
         cp "$SNAP" "$SRC"
         touch "$SRC"
+    fi
+    if [ -f "$SNAP2" ]; then
+        cp "$SNAP2" "$SRC2"
+        touch "$SRC2"
     fi
 }
 trap restore EXIT
@@ -163,18 +188,60 @@ P1_RC=$?
 judge "p1-send-removed" "$DIR/p1-send-removed.log" "$P1_RC" \
     "a_finished_request_feeds_the_hub" "the_two_model_case_keys_the_hub_by_the_right_alias"
 
-# The end: restore the file, check its md5 against the starting value, and
-# delete the snapshot of this run.
+# The P1 plant comes out before the next plant goes in: each run is judged
+# with its own plant alone, so the next run's failures name its own catcher.
+restore
+
+echo "== P2: the per-model prom read dropped =="
+BEFORE=$(md5sum "$SRC2" | cut -d' ' -f1)
+python3 - "$SRC2" <<'EOF'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+
+old = "            prom: service_prom(hub.as_deref(), name),\n"
+new = "            prom: empty_prom(),\n"
+count = text.count(old)
+if count != 1:
+    sys.exit(f"anchor not found exactly once ({count} matches)")
+with open(path, "w") as handle:
+    handle.write(text.replace(old, new, 1))
+EOF
+if [ $? -ne 0 ]; then
+    echo "SCRIPT ERROR: P2 anchor not found exactly once"
+    restore
+    exit 2
+fi
+AFTER=$(md5sum "$SRC2" | cut -d' ' -f1)
+if [ "$BEFORE" = "$AFTER" ]; then
+    echo "SCRIPT ERROR: P2 anchor changed nothing"
+    restore
+    exit 2
+fi
+
+run_tests "$DIR/p2-prom-read-dropped.log"
+P2_RC=$?
+judge "p2-prom-read-dropped" "$DIR/p2-prom-read-dropped.log" "$P2_RC" \
+    "a_finished_request_moves_the_models_metrics_prom"
+
+# The end: restore the files, check their md5s against the starting values,
+# and delete the snapshots of this run.
 restore
 NOW=$(md5sum "$SRC" | cut -d' ' -f1)
 if [ "$NOW" != "$ORIG_MD5" ]; then
     echo "SCRIPT ERROR: the source does not match its starting md5"
     exit 2
 fi
-rm -f "$SNAP"
+NOW2=$(md5sum "$SRC2" | cut -d' ' -f1)
+if [ "$NOW2" != "$ORIG_MD5_2" ]; then
+    echo "SCRIPT ERROR: $SRC2 does not match its starting md5"
+    exit 2
+fi
+rm -f "$SNAP" "$SNAP2"
 if [ -n "$NOT_CAUGHT" ]; then
     echo "plants NOT CAUGHT:$NOT_CAUGHT"
     exit 1
 fi
-echo "all plants caught; snapshot deleted; source md5 $ORIG_MD5 verified"
+echo "all plants caught; snapshots deleted; source md5s $ORIG_MD5 and $ORIG_MD5_2 verified"
 exit 0

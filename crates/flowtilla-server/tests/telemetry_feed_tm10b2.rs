@@ -14,7 +14,11 @@
 //! - the two-model case keys each request by its own alias - never the engine's
 //!   name, never the other model;
 //! - OFF (`cfg.live.telemetry` `None`, TM12's switch) sends nothing and
-//!   answers exactly as the wired server does.
+//!   answers exactly as the wired server does;
+//! - the feed is READ back: the model's `/metrics` input `prom` moves with a
+//!   finished request - the Prometheus branch's figures leave the zero state -
+//!   and with telemetry OFF the input still carries the zero snapshot
+//!   (`empty_prom`) and the route is unchanged.
 //!
 //! The hub handles messages on its own thread and the request's end rides the
 //! router's report channel, so every hub and `/metrics` read polls with the
@@ -25,6 +29,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{header, Method, StatusCode};
 use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::telemetry::{Telemetry, TelemetryHandle};
 use flowtilla_server::testing::{fake_backend, TestServer};
@@ -84,6 +91,24 @@ async fn wait_for_requests(server: &TestServer, count: usize) -> Value {
         tokio::time::sleep(STEP).await;
     }
     panic!("the /metrics never carries {count} request row(s)");
+}
+
+/// The raw text of a GET: the Prometheus branch of `/metrics` answers a text
+/// body, which the rig's JSON-reading helpers do not carry.
+async fn scrape_text(server: &TestServer, path: &str) -> String {
+    let host = server.url().trim_start_matches("http://").to_string();
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{}{}", server.url(), path))
+        .header(header::HOST, host)
+        .body(Body::empty())
+        .expect("the request builds");
+    let response = server.response(request).await;
+    assert_eq!(response.status(), StatusCode::OK, "the scrape is 200");
+    let bytes = axum::body::to_bytes(response.into_body(), 8 << 20)
+        .await
+        .expect("the body reads");
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// (a) A fake-engine request that finishes updates the hub: after it, the hub
@@ -240,4 +265,77 @@ async fn telemetry_off_sends_nothing_and_answers_as_before() {
 
     assert!(off_thread.shutdown(), "the OFF hub thread joins within the bound");
     assert!(on_thread.shutdown(), "the ON hub thread joins within the bound");
+}
+
+/// (d) The feed is read back: the model's `/metrics` input `prom` moves with a
+/// finished request. The Prometheus branch - the hub's per-model `PromStats`
+/// read by the model's alias (basalt @ 0db0a4faa `serve/router.py`
+/// `prom_snapshot`, `serve/handler.py` 514-542) - answers the request's
+/// figures: the `stop` finished counter and the ttft/e2e histograms' count
+/// leave the zero state. Before the request the same scrape answers the zero
+/// state: no finished family at all and the histograms at count 0 - the state
+/// `empty_prom` stands for.
+#[tokio::test]
+async fn a_finished_request_moves_the_models_metrics_prom() {
+    let (hub, thread) = Telemetry::start(16);
+    let server = raised_with_hub(&["model-a"], vec![fake_backend("model-a")], hub.clone()).await;
+
+    let before = scrape_text(&server, "/metrics?format=prometheus").await;
+    assert!(
+        !before.contains("basalt_requests_finished_total"),
+        "before the request the prom stands at the zero state: {before}"
+    );
+    assert!(
+        before.contains("basalt_time_to_first_token_seconds_count{model_name=\"model-a\"} 0"),
+        "before the request the ttft histogram stands at count 0: {before}"
+    );
+
+    let (status, body) = server.post("/v1/chat/completions", chat("model-a")).await;
+    assert_eq!(status, 200, "{body}");
+    wait_for_finish(&hub, "model-a").await;
+
+    let after = scrape_text(&server, "/metrics?format=prometheus").await;
+    assert!(
+        after.contains("basalt_requests_finished_total{model_name=\"model-a\",finished_reason=\"stop\"} 1"),
+        "the finished counter carries the request: {after}"
+    );
+    assert!(
+        after.contains("basalt_time_to_first_token_seconds_count{model_name=\"model-a\"} 1"),
+        "the ttft histogram took the request: {after}"
+    );
+    assert!(
+        after.contains("basalt_request_duration_seconds_count{model_name=\"model-a\"} 1"),
+        "the e2e histogram took the request: {after}"
+    );
+
+    assert!(thread.shutdown(), "the hub thread joins within the bound");
+}
+
+/// (e) OFF: with `cfg.live.telemetry` `None` - TM12's switch's OFF boot - the
+/// `/metrics` input still carries the zero prom snapshot: the route answers
+/// the no-feed exposition even after a finished request, the wire unchanged by
+/// the feed's round (`empty_prom` stands for the no-hub state, Python's
+/// absent-attribute behaviour).
+#[tokio::test]
+async fn telemetry_off_keeps_the_zero_prom_on_metrics() {
+    let off = TestServer::start_with(&["model-a"], vec![fake_backend("model-a")], |_| {})
+        .await
+        .expect("the server boots");
+    off.raise().await.expect("the engines start");
+
+    let (status, body) = off.post("/v1/chat/completions", chat("model-a")).await;
+    assert_eq!(status, 200, "{body}");
+    // The request's end rides the report channel: its row lands from the
+    // actor's own task after the answer is out, and so has had its time.
+    wait_for_requests(&off, 1).await;
+
+    let text = scrape_text(&off, "/metrics?format=prometheus").await;
+    assert!(
+        !text.contains("basalt_requests_finished_total"),
+        "OFF keeps the zero prom: the finished family is absent: {text}"
+    );
+    assert!(
+        text.contains("basalt_time_to_first_token_seconds_count{model_name=\"model-a\"} 0"),
+        "OFF keeps the zero prom: the ttft histogram stands at count 0: {text}"
+    );
 }
