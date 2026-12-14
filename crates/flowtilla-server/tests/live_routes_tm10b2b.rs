@@ -563,6 +563,7 @@ impl Replay {
                 logs: Some(LogsState::new(Arc::clone(&self.ring), self.stop.clone())),
                 monitor: Some(Arc::clone(&self.hub)),
                 totals: None,
+                telemetry: None,
             },
             ..ServerConfig::default()
         };

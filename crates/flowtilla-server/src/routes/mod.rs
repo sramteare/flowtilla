@@ -141,7 +141,8 @@ pub struct ServerConfig {
     pub sampling_defaults: std::collections::BTreeMap<ModelId, serde_json::Map<String, serde_json::Value>>,
 }
 
-/// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`.
+/// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`;
+/// TM10's `/metrics` wiring added `telemetry`.
 #[derive(Clone, Default)]
 pub struct LiveRoutes {
     /// `/api/logs`, `/api/logs/stream` (`serve/handler.py` 543-548).
@@ -150,6 +151,12 @@ pub struct LiveRoutes {
     pub monitor: Option<Arc<dyn monitor::MonitorHub>>,
     /// `/api/pricing`, `/api/totals-reset` (basalt @ 0db0a4faa serve/handler.py 705-744); the start-up fills it.
     pub totals: Option<crate::telemetry::live_input::TotalsRegistry>,
+    /// The telemetry hub's handle (TM10): the `/metrics` read's source of the
+    /// hardware attribute - the hub's latest snapshot, whose hardware the
+    /// sampler reads once per scrape. `None` with telemetry OFF (TM12's
+    /// `FLOWTILLA_TELEMETRY` switch) and in tests: the `/metrics` input then
+    /// carries the corpus's no-telemetry-attribute value.
+    pub telemetry: Option<crate::telemetry::TelemetryHandle>,
 }
 
 impl Default for ServerConfig {

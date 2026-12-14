@@ -51,11 +51,13 @@ use flowtilla_router::api::{
     Setup, StartupView, Views,
 };
 use flowtilla_server::basalt_kit::{qwen4_render_of, qwen4_shape_model, qwen_shape_model, KitSettings};
-use flowtilla_server::routes::{self, monitor::MonitorHub, ServerConfig};
+use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
 use flowtilla_server::telemetry;
+use flowtilla_server::telemetry::live_input::{TotalsRegistry, TotalsSetup};
 use flowtilla_server::telemetry::logs::{self, LogRing, RingTask, TracingLogLayer};
 use flowtilla_server::telemetry::monitor::{MonitorConfig, MonitorRing};
+use flowtilla_server::telemetry::totals::CliPrices;
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
 /// The refused-start-up exit code (the Python's `SystemExit` texts).
@@ -319,6 +321,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // basalt 0db0a4faa`), unioned first seen first (`serve/router.py:1382 @
     // basalt 0db0a4faa`). Read from the model SETTINGS, not the books.
     let watched = startup::watched_cards(&settings);
+    let totals = totals_start_up(&cfg, config_path);
     // i. the actor, and one machine reading pushed before the first request
     // (the second `Arc` of the same reader stands behind `hardware`). The
     // start-up registry rides with it (rule 12c): the routes read the state the
@@ -327,7 +330,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
         registry,
         backends,
         Some(Arc::clone(&hardware)),
-        startup::production_hooks(ledger),
+        startup::production_hooks(ledger, Arc::new(totals.clone())),
     );
     if let Err(err) = handle.hw(first_snapshot(&hardware, Instant::now())) {
         tracing::warn!("the first machine reading did not reach the actor ({err})");
@@ -351,11 +354,16 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // `serve/router.py:1377-1385`), every 1.0 s (`serve/util/telemetry.py:371 @
     // basalt 0db0a4faa`). After every start-up refusal above, so no `return
     // REFUSED` leaves a thread running, and every card reported is sampled.
-    // TM10b-2 wires `telemetry` into `app()`; this item only boots it. The
-    // TM12 measurement switch lives in [`boot_step_m`], which reads
-    // [`telemetry_switch_off`] once here, at boot: OFF changes nothing except
-    // telemetry.
+    // [`boot_step_m`] boots it and, ON, wires the hub's handle into `cfg.live`
+    // (`wire_live_routes`), where TM10's `/metrics` read takes it; the TM12
+    // measurement switch lives there too, which reads [`telemetry_switch_off`]
+    // once here, at boot: OFF changes nothing except telemetry.
     let (telemetry, drain_tx, drain_rx) = boot_step_m(&mut cfg, hardware, watched, &log_ring, ring_task, &log_dir);
+    // The totals registry is the books, not telemetry (TM12's switch leaves the
+    // telemetry paths out): every boot carries it - the ON boot's wiring above
+    // and the OFF boot alike - so /api/pricing, /api/totals-reset and the
+    // /metrics read of the books are exactly the ON server's.
+    cfg.live.totals = Some(totals);
     let api_key = cfg.api_key.clone();
     let app = routes::app(handle.clone(), cfg);
     ready_line(&host, port, &api_key);
@@ -772,6 +780,35 @@ fn telemetry_switch_off() -> bool {
     std::env::var("FLOWTILLA_TELEMETRY").is_ok_and(|value| value == "off")
 }
 
+/// The totals registry of the start-up (TM10b-2a, `serve/server.py:781-801 @
+/// basalt 0db0a4faa`): the router's accounting hook (the actor's `Hooks`) and
+/// the routes' source of the per-model books (`cfg.live.totals`). The command
+/// line gives no `--totals-file` and no `--totals-reset` yet (no flag in
+/// `ServerArgs`), so the start reads the config file's derived totals path with
+/// the default prices and no reset. A refusal - a model whose totals file
+/// cannot be read or would share one - is said here and the model serves
+/// without books; refusing the model at start-up as Python's `refuse(i, why)`
+/// does is the plan item that lands those flags.
+fn totals_start_up(cfg: &ServerConfig, config_path: &Path) -> TotalsRegistry {
+    let model_names: Vec<String> = cfg.models.iter().map(|(_, name)| name.clone()).collect();
+    let totals_start = TotalsRegistry::spawn(&TotalsSetup {
+        given: None,
+        config: config_path.to_str(),
+        models: &model_names,
+        multi: cfg.models.len() > 1,
+        reset: false,
+        prices: CliPrices::default(),
+        now: i64::try_from(cfg.created).unwrap_or(i64::MAX),
+    });
+    for (index, why) in &totals_start.refusals {
+        tracing::warn!("totals: the model at index {index} is refused ({why}); it serves without books");
+    }
+    for note in &totals_start.notes {
+        tracing::info!("totals: {note}");
+    }
+    totals_start.registry
+}
+
 /// Step `m` under TM12's measurement switch: [`telemetry_switch_off`] is read
 /// once, at boot. With telemetry OFF nothing telemetry boots - no sampler, no
 /// hub, no monitor rings, no engine-log tails - `cfg.live` keeps its Default
@@ -809,7 +846,7 @@ fn boot_step_m(
         (None, drain_tx, drain_rx)
     } else {
         let telemetry = boot_telemetry(cfg, hardware, watched);
-        let (drain_tx, drain_rx) = wire_live_routes(cfg, log_ring, ring_task, telemetry.handle.monitor_hub(), log_dir);
+        let (drain_tx, drain_rx) = wire_live_routes(cfg, log_ring, ring_task, &telemetry, log_dir);
         (Some(telemetry), drain_tx, drain_rx)
     }
 }
@@ -848,17 +885,21 @@ fn wire_live_routes(
     cfg: &mut ServerConfig,
     log_ring: &Arc<LogRing>,
     ring_task: RingTask,
-    hub: Arc<dyn MonitorHub>,
+    telemetry: &telemetry::TelemetryBoot,
     log_dir: &Path,
 ) -> (tokio::sync::watch::Sender<bool>, tokio::sync::watch::Receiver<bool>) {
     tokio::spawn(ring_task.run());
     let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
     cfg.live = routes::LiveRoutes {
         logs: Some(routes::logs::LogsState::new(Arc::clone(log_ring), drain_rx.clone())),
-        monitor: Some(hub),
-        // The totals registry is wired by the TM10 hub (startup/hooks.rs): until then
-        // /api/pricing and /api/totals-reset are not mounted.
+        monitor: Some(telemetry.handle.monitor_hub()),
+        // The totals registry is the books, not telemetry (TM12's switch leaves
+        // the telemetry paths out): `run` sets it for every boot, this wiring
+        // and the OFF one alike.
         totals: None,
+        // The hub's handle (TM10): the `/metrics` read's source of the hardware
+        // attribute. The OFF boot leaves it at the `None` default.
+        telemetry: Some(telemetry.handle.clone()),
     };
     for (_, name) in &cfg.models {
         let skip: logs::Skip = Arc::new(|line: &str| logs::load_progress(line).is_some());
