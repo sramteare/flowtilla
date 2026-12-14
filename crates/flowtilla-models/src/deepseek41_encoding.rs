@@ -365,3 +365,372 @@ pub fn find_last_user_index(messages: &[serde_json::Value]) -> i64 {
     }
     last_user_index
 }
+
+// ---- R2a ----
+
+use crate::deepseek41_tools::{tool_calls_from_openai_format, tools_from_openai_format};
+
+/// The system special token (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 429).
+pub const SYSTEM_SP_TOKEN: &str = "<｜System｜>";
+
+/// One tool call's DSML block with its placeholders kept verbatim (basalt @
+/// 0db0a4faa `serve/models/deepseek41_encoding.py` 435-437).
+pub const TOOL_CALL_TEMPLATE: &str =
+    "<{dsml_token}{tool_call_tag_name} name=\"{name}\">\n{arguments}\n</{dsml_token}{tool_call_tag_name}>";
+
+/// The tool calls block with its placeholders kept verbatim (basalt @
+/// 0db0a4faa `serve/models/deepseek41_encoding.py` 438-440).
+pub const TOOL_CALLS_TEMPLATE: &str = "<{dsml_token}{tc_block_name}>\n{tool_calls}\n</{dsml_token}{tc_block_name}>";
+
+/// Python truthiness of a JSON value: null and false are falsy, the empty
+/// string, array and object are falsy, and the number 0 is falsy. Suffixed to
+/// stay distinct from the helpers the other rounds add to their modules.
+fn py_truthy_r2a(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => false,
+        serde_json::Value::Bool(true) => true,
+        serde_json::Value::String(text) => !text.is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        serde_json::Value::Object(map) => !map.is_empty(),
+        serde_json::Value::Number(number) => number.as_f64().is_none_or(|f| f != 0.0),
+    }
+}
+
+/// Python's `value or ""` for the message text: a truthy string is itself,
+/// everything falsy is the empty string. A truthy non-string would make
+/// Python's `+=` raise a `TypeError`; the corpus never carries one.
+fn text_or_empty(value: Option<&serde_json::Value>) -> &str {
+    match value {
+        Some(v) if py_truthy_r2a(v) => v.as_str().unwrap_or_default(),
+        _ => "",
+    }
+}
+
+/// Python's `str()` of an optional field: absent is `None`.
+fn py_str_opt(value: Option<&serde_json::Value>) -> String {
+    match value {
+        Some(v) => py_str(v),
+        None => "None".to_string(),
+    }
+}
+
+/// The name a tool call carries in its DSML block: the call's `name`, with
+/// the `namespace` prefixed as `ns::name` when present (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 119-125). The calls rendered here
+/// come from [`tool_calls_from_openai_format`], whose names are bare and
+/// whose namespace is a `::`-free string or absent; the dict unwrap and the
+/// `::` refusal mirror `_split_tool_name` for hand-built calls.
+fn tool_call_dsml_name(tool_call: &serde_json::Value) -> Result<String, EncodeError> {
+    let namespace = match tool_call.get("namespace") {
+        Some(serde_json::Value::Object(ns)) => Some(ns.get("name").ok_or_else(|| EncodeError("'name'".to_string()))?),
+        Some(serde_json::Value::Null) | None => None,
+        Some(other) => Some(other),
+    };
+    let name = tool_call.get("name").ok_or_else(|| EncodeError("'name'".to_string()))?;
+    let Some(name) = name.as_str() else {
+        return Err(EncodeError(format!("Tool name must be a string, not {}", py_str(name))));
+    };
+    match namespace {
+        None => Ok(name.to_string()),
+        Some(ns) => {
+            if ns.as_str().is_some_and(|s| s.contains("::")) {
+                return Err(EncodeError(format!(
+                    "Tool namespace must not contain '::': {}",
+                    py_str(ns)
+                )));
+            }
+            Ok(format!("{}::{name}", py_str(ns)))
+        }
+    }
+}
+
+/// Python's `list(VALID_TASKS)` as the invalid-task error shows it. Python's
+/// `set` order is hash-randomised; this prints the [`DS_TASK_SP_TOKENS`]
+/// order, the only deterministic one (no corpus case reaches the error).
+fn task_names_repr_r2a() -> String {
+    use std::fmt::Write as _;
+    let mut repr = String::from("[");
+    for (position, (task, _)) in DS_TASK_SP_TOKENS.iter().enumerate() {
+        if position > 0 {
+            repr.push_str(", ");
+        }
+        let _ = write!(repr, "'{task}'");
+    }
+    repr.push(']');
+    repr
+}
+
+/// The system message's prompt part: the mid-conversation system token, the
+/// content template, the tools section and the response format (basalt @
+/// 0db0a4faa `serve/models/deepseek41_encoding.py` 625-633).
+fn render_system_msg(msg: &serde_json::Value, index: i64, tools: Option<&Vec<serde_json::Value>>) -> String {
+    let mut part = String::new();
+    if index > 0 {
+        part.push_str(SYSTEM_SP_TOKEN);
+    }
+    part.push_str(&SYSTEM_MSG_TEMPLATE.replace("{content}", text_or_empty(msg.get("content"))));
+    if let Some(tools) = tools {
+        part.push_str("\n\n");
+        part.push_str(&render_tools(tools));
+    }
+    if let Some(schema) = msg.get("response_format").filter(|v| py_truthy_r2a(v)) {
+        part.push_str("\n\n");
+        part.push_str(&RESPONSE_FORMAT_TEMPLATE.replace("{schema}", &to_json(schema)));
+    }
+    part
+}
+
+/// The user message's `content_blocks` rendering: text parts and tool
+/// results joined with blank lines, unsupported block types marked in place
+/// (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 640-659).
+fn render_content_blocks(blocks: &[serde_json::Value]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for block in blocks {
+        let block_type = block.get("type").and_then(serde_json::Value::as_str);
+        if block_type == Some("text") {
+            parts.push(text_or_empty(block.get("text")).to_string());
+        } else if block_type == Some("tool_result") {
+            let empty = serde_json::Value::String(String::new());
+            let tool_content = block.get("content").unwrap_or(&empty);
+            let rendered = match tool_content.as_array() {
+                Some(items) => {
+                    let mut text_parts: Vec<String> = Vec::new();
+                    for b in items {
+                        if b.get("type").and_then(serde_json::Value::as_str) == Some("text") {
+                            text_parts.push(text_or_empty(b.get("text")).to_string());
+                        } else {
+                            text_parts.push(format!("[Unsupported {}]", py_str_opt(b.get("type"))));
+                        }
+                    }
+                    text_parts.join("\n\n")
+                }
+                None => py_str(tool_content),
+            };
+            parts.push(TOOL_OUTPUT_TEMPLATE.replace("{content}", &rendered));
+        } else {
+            parts.push(format!("[Unsupported {}]", py_str_opt(block.get("type"))));
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// The assistant message's prompt part: the tool calls block, the thinking
+/// part and the assistant template (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 669-711).
+fn render_assistant_msg(
+    msg: &serde_json::Value,
+    index: i64,
+    messages: &[serde_json::Value],
+    mode_str: &str,
+    drop_thinking: bool,
+    last_user_idx: i64,
+    tool_calls: Option<&Vec<serde_json::Value>>,
+) -> Result<String, EncodeError> {
+    let mut thinking_part = String::new();
+    let mut tc_content = String::new();
+    if let Some(calls) = tool_calls {
+        let mut tc_list: Vec<String> = Vec::new();
+        for tc in calls {
+            let name = tool_call_dsml_name(tc)?;
+            let arguments = encode_arguments_to_dsml(tc)?;
+            tc_list.push(
+                TOOL_CALL_TEMPLATE
+                    .replace("{dsml_token}", DSML_TOKEN)
+                    .replace("{tool_call_tag_name}", TOOL_CALL_TAG_NAME)
+                    .replace("{name}", &name)
+                    .replace("{arguments}", &arguments),
+            );
+        }
+        tc_content.push_str("\n\n");
+        tc_content.push_str(
+            &TOOL_CALLS_TEMPLATE
+                .replace("{dsml_token}", DSML_TOKEN)
+                .replace("{tc_block_name}", TOOL_CALLS_BLOCK_NAME)
+                .replace("{tool_calls}", &tc_list.join("\n")),
+        );
+    }
+    let summary_content = text_or_empty(msg.get("content"));
+    let rc = text_or_empty(msg.get("reasoning_content"));
+    let prev_has_task = if index > 0 {
+        usize::try_from(index - 1)
+            .ok()
+            .and_then(|i| messages.get(i))
+            .is_some_and(|m| m.get("task").is_some_and(|v| !v.is_null()))
+    } else {
+        false
+    };
+    if mode_str == "thinking" && !prev_has_task && (!drop_thinking || index > last_user_idx) {
+        thinking_part = THINKING_TEMPLATE.replace("{reasoning_content}", rc);
+        thinking_part.push_str(THINKING_END_TOKEN);
+    }
+    let wo_eos = msg.get("wo_eos").is_some_and(py_truthy_r2a);
+    if wo_eos {
+        Ok(ASSISTANT_MSG_WO_EOS_TEMPLATE
+            .replace("{reasoning}", &thinking_part)
+            .replace("{content}", summary_content)
+            .replace("{tool_calls}", &tc_content))
+    } else {
+        Ok(ASSISTANT_MSG_TEMPLATE
+            .replace("{reasoning}", &thinking_part)
+            .replace("{content}", summary_content)
+            .replace("{tool_calls}", &tc_content))
+    }
+}
+
+/// The tokens appended after the message body: the task special token, or
+/// the assistant header with the thinking token for the normal generation
+/// (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 720-745).
+fn append_generation_tail(
+    prompt: &mut String,
+    msg: &serde_json::Value,
+    role_name: Option<&str>,
+    index: i64,
+    mode_str: &str,
+    drop_thinking: bool,
+    last_user_idx: i64,
+) -> Result<(), EncodeError> {
+    if let Some(task_value) = msg.get("task").filter(|v| !v.is_null()) {
+        let Some(name) = task_value.as_str() else {
+            return Err(EncodeError(format!(
+                "Invalid task: '{}'. Valid tasks are: {}",
+                py_str(task_value),
+                task_names_repr_r2a()
+            )));
+        };
+        if !is_valid_task(name) {
+            return Err(EncodeError(format!(
+                "Invalid task: '{name}'. Valid tasks are: {}",
+                task_names_repr_r2a()
+            )));
+        }
+        let token = task_token(name).ok_or_else(|| EncodeError(format!("Invalid task: '{name}'")))?;
+        if name == "action" {
+            prompt.push_str(ASSISTANT_SP_TOKEN);
+            prompt.push_str(if mode_str == "thinking" {
+                THINKING_START_TOKEN
+            } else {
+                THINKING_END_TOKEN
+            });
+            prompt.push_str(token);
+        } else {
+            prompt.push_str(token);
+        }
+    } else if role_name == Some("user") || (role_name == Some("system") && index > 0) {
+        prompt.push_str(ASSISTANT_SP_TOKEN);
+        if mode_str == "thinking" && (!drop_thinking || index >= last_user_idx) {
+            prompt.push_str(THINKING_START_TOKEN);
+        } else {
+            prompt.push_str(THINKING_END_TOKEN);
+        }
+    }
+    Ok(())
+}
+
+/// Render the message at `index` of `messages` into its V4.1 encoded string
+/// form (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 587-747).
+///
+/// `index` is Python's signed `int`: the range check and its message cover a
+/// negative index, [`find_last_user_index`] returns `i64`, and
+/// [`render_reasoning_effort`] takes `i64`. `thinking_mode` is [`Mode`]; the
+/// invalid-mode `ValueError` (Python 599-600) is raised by [`Mode::parse`]
+/// before this call. `drop_thinking` is Python's `drop_thinking=True`
+/// default; `reasoning_effort` is its `Union[str, int, None]` (JSON null is
+/// `None`).
+///
+/// # Errors
+///
+/// - `index` outside `[0, messages.len())`: `Message index out of range:
+///   {index}`.
+/// - a `tool` message: the merge-tool-messages hint (Python 663-664).
+/// - an unknown `role`: `Unknown role: {role}` (Python 712-713).
+/// - a `task` outside the six names: `Invalid task: ...` (Python 722-724).
+/// - malformed `tools`/`tool_calls` (the converters), an invalid
+///   `reasoning_effort` ([`render_reasoning_effort`]), or a tool call without
+///   `arguments` ([`encode_arguments_to_dsml`]).
+pub fn render_message(
+    index: i64,
+    messages: &[serde_json::Value],
+    thinking_mode: Mode,
+    drop_thinking: bool,
+    reasoning_effort: Option<&serde_json::Value>,
+) -> Result<String, EncodeError> {
+    let Some(msg) = usize::try_from(index).ok().and_then(|i| messages.get(i)) else {
+        return Err(EncodeError(format!("Message index out of range: {index}")));
+    };
+    let mode_str = match thinking_mode {
+        Mode::Thinking => "thinking",
+        Mode::Chat => "chat",
+    };
+    let last_user_idx = find_last_user_index(messages);
+
+    let role_name = msg.get("role").and_then(serde_json::Value::as_str);
+
+    let converted_tools = match msg.get("tools") {
+        Some(v) if py_truthy_r2a(v) => Some(tools_from_openai_format(v)?),
+        _ => None,
+    };
+    let converted_tool_calls = match msg.get("tool_calls") {
+        Some(v) if py_truthy_r2a(v) => Some(tool_calls_from_openai_format(v)?),
+        _ => None,
+    };
+
+    let reasoning_effort_prompt = render_reasoning_effort(index, mode_str, reasoning_effort)?;
+    let mut prompt = String::new();
+    if index == 0 && (!reasoning_effort_prompt.is_empty() || role_name == Some("system")) {
+        prompt.push_str(SYSTEM_SP_TOKEN);
+    }
+    prompt.push_str(&reasoning_effort_prompt);
+
+    if role_name == Some("system") {
+        prompt.push_str(&render_system_msg(msg, index, converted_tools.as_ref()));
+    } else if role_name == Some("user") {
+        prompt.push_str(USER_SP_TOKEN);
+        match msg
+            .get("content_blocks")
+            .filter(|v| py_truthy_r2a(v))
+            .and_then(serde_json::Value::as_array)
+        {
+            Some(blocks) => prompt.push_str(&render_content_blocks(blocks)),
+            None => prompt.push_str(text_or_empty(msg.get("content"))),
+        }
+    } else if role_name == Some("latest_reminder") {
+        prompt.push_str(LATEST_REMINDER_SP_TOKEN);
+        prompt.push_str(&LATEST_REMINDER_MSG_TEMPLATE.replace("{content}", &py_str_opt(msg.get("content"))));
+    } else if role_name == Some("tool") {
+        return Err(EncodeError(
+            "deepseek_v41 merges tool messages into user; please preprocess with merge_tool_messages()".to_string(),
+        ));
+    } else if role_name == Some("assistant") {
+        prompt.push_str(&render_assistant_msg(
+            msg,
+            index,
+            messages,
+            mode_str,
+            drop_thinking,
+            last_user_idx,
+            converted_tool_calls.as_ref(),
+        )?);
+    } else {
+        return Err(EncodeError(format!("Unknown role: {}", py_str_opt(msg.get("role")))));
+    }
+
+    if let Some(next) = usize::try_from(index + 1).ok().and_then(|i| messages.get(i)) {
+        let next_role = next.get("role").and_then(serde_json::Value::as_str);
+        if next_role != Some("assistant") && next_role != Some("latest_reminder") {
+            return Ok(prompt);
+        }
+    }
+
+    append_generation_tail(
+        &mut prompt,
+        msg,
+        role_name,
+        index,
+        mode_str,
+        drop_thinking,
+        last_user_idx,
+    )?;
+
+    Ok(prompt)
+}
