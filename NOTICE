@@ -49,3 +49,47 @@ Derived code: crates/flowtilla-models/src/qwen4_encoding.rs ports Basalt's serve
 which Basalt vendors from the Qwen team's encoding_qwen4.py in the Qwen/Qwen4-35B-A3B model repository (the
 tokenizer-dependent parts pruned), licensed under the Apache License 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). The port is a derivative work of that file.
+
+-------------------------------------------------------------------------------
+
+    ================================================================================
+    DeepSeek-V4.1 chat encoding (https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017), in
+    serve/models/deepseek41_encoding.py
+    ================================================================================
+    
+    MIT License
+    
+    Copyright (c) 2023 DeepSeek
+    
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+    
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+    
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+    
+    ================================================================================
+    Qwen4 chat encoding (https://huggingface.co/Qwen/Qwen4-35B-A3B), Apache License 2.0
+    By the Qwen team.
+    ================================================================================
+    
+    The chat encoder in serve/models/qwen4_encoding.py is vendored from the model repository's encoding_qwen4.py (the
+    tokenizer-dependent parts pruned). Licensed under the Apache License, Version 2.0, reproduced above.
+    
+    ================================================================================
+    FFmpeg (https://ffmpeg.org), declarations in include/basalt/vision/ffmpeg_abi.hpp
+    ================================================================================
+    
+    Basalt neither ships nor links FFmpeg. When video input is used, it loads the
+    FFmpeg shared libraries installed on the machine at run time. The declarations
