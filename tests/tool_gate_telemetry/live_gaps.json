@@ -1,0 +1,237 @@
+{
+ "note": "TM13 layer 2: the (state, family, field) differences the LIVE Python reference and the LIVE Flowtilla cannot share, each with the item that closes it. The gate compares the five families llm-stats parses over a /metrics block - counters, records, load, live, engine (drive_pairs.py's registry) - so a difference in one of those fields is named here; a diff the gate reports that is NOT named here fails, and a named one is printed, never a silent pass.",
+ "scope": "The hardware (card numbers and the live GPU/CPU readings), the conversation and the console families (best, experts_map, gaps) are NOT among the five families llm-stats parses over a /metrics block, so the gate does not compare them. They are host- and sampler-dependent: on this host Flowtilla's hardware sampler had taken a sample while the reference's had not, and the two servers' conversation and console figures are both empty in the pinned state. They are named here so their absence from the comparison is on the record, not a silent pass.",
+ "gaps": [
+  {
+   "state": "idle",
+   "family": "engine",
+   "field": "max_context",
+   "closes": "LC5 / engine facts",
+   "note": "LC5 / engine facts - the engine's own facts reaching /metrics; the reference's fake engine reports INFO engine=0.0.1 and READY 4096, the tool-gate config's openai_child profile serves no /slots and no INFO, so Flowtilla's engine facts stand at 0 / absent until they land"
+  },
+  {
+   "state": "idle",
+   "family": "engine",
+   "field": "version",
+   "closes": "LC5 / engine facts",
+   "note": "LC5 / engine facts - the engine's own facts reaching /metrics; the reference's fake engine reports INFO engine=0.0.1 and READY 4096, the tool-gate config's openai_child profile serves no /slots and no INFO, so Flowtilla's engine facts stand at 0 / absent until they land"
+  },
+  {
+   "state": "idle",
+   "family": "engine",
+   "field": "engine",
+   "closes": "LC5 / engine facts",
+   "note": "LC5 / engine facts - the engine's own facts reaching /metrics; the reference's fake engine reports INFO engine=0.0.1 and READY 4096, the tool-gate config's openai_child profile serves no /slots and no INFO, so Flowtilla's engine facts stand at 0 / absent until they land"
+  },
+  {
+   "state": "after_requests",
+   "family": "counters",
+   "field": "prompt_seconds_total",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "counters",
+   "field": "prompt_tokens_total",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "counters",
+   "field": "tokens_predicted_seconds_total",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "counters",
+   "field": "tokens_predicted_total",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.decode_tok_s",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.drafts_accepted",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.drafts_offered",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.duration_s",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.finish",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.output_tokens",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.prompt_ms",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.prompt_tokens",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.time",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.ttft_s",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.decode_tok_s",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.drafts_accepted",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.drafts_offered",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.duration_s",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.finish",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.output_tokens",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.prompt_ms",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.prompt_tokens",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.time",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.ttft_s",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "0.slot_last",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "records",
+   "field": "1.slot_last",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine"
+  },
+  {
+   "state": "after_requests",
+   "family": "engine",
+   "field": "engine",
+   "closes": "LC5 / engine facts",
+   "note": "LC5 / engine facts - the engine's own facts reaching /metrics; the reference's fake engine reports INFO engine=0.0.1 and READY 4096, the tool-gate config's openai_child profile serves no /slots and no INFO, so Flowtilla's engine facts stand at 0 / absent until they land"
+  },
+  {
+   "state": "after_requests",
+   "family": "engine",
+   "field": "max_context",
+   "closes": "LC5 / engine facts",
+   "note": "LC5 / engine facts - the engine's own facts reaching /metrics; the reference's fake engine reports INFO engine=0.0.1 and READY 4096, the tool-gate config's openai_child profile serves no /slots and no INFO, so Flowtilla's engine facts stand at 0 / absent until they land"
+  },
+  {
+   "state": "after_requests",
+   "family": "engine",
+   "field": "version",
+   "closes": "LC5 / engine facts",
+   "note": "LC5 / engine facts - the engine's own facts reaching /metrics; the reference's fake engine reports INFO engine=0.0.1 and READY 4096, the tool-gate config's openai_child profile serves no /slots and no INFO, so Flowtilla's engine facts stand at 0 / absent until they land"
+  },
+  {
+   "state": "after_requests",
+   "family": "engine",
+   "field": "maya_figures",
+   "closes": "harness: the two fake engines' per-request figures",
+   "note": "harness, not product: the two servers run different fake engines - the reference's conformance/fake-engine/fake_batch.py (Basalt protocol) against Flowtilla's OpenAI scripted fake - so the per-request figures each side reports differ by construction and converge only if both sides run the same engine; the tool's Maya figures over the block move with those per-request figures"
+  }
+ ]
+}
