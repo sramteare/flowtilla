@@ -539,3 +539,73 @@ fn malformed_invoke_closes_the_json_without_tool_call() {
     assert_eq!(parser.state(), ParserState::Content);
     assert!(parser.finish().is_empty(), "the malformed text left nothing held");
 }
+
+/// A call cut off inside a non-string parameter's value: the `finish` closes
+/// the streamed JSON with the held value as Python's `json.dumps(pvalue)`
+/// escapes it - `ensure_ascii=True`, so `é` becomes `\u00e9` - and announces no
+/// `tool_call`. The corpus's `unfinished_call_finishes_without_tool_call` is a
+/// string parameter with ASCII text, so it never reaches this escaping.
+#[test]
+fn unfinished_nonstring_value_finishes_escaped() {
+    let text = concat!(
+        "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n",
+        "<｜DSML｜ parameter name=\"s\" string=\"false\">{\"k\":\"é\"}"
+    );
+    let mut parser = DeepseekParser::new(false, None, true);
+    let events = parser.feed(text);
+    let pieces: Vec<(EventKind, String)> = events.iter().map(|e| (e.kind, e.text.clone())).collect();
+    assert_eq!(
+        pieces,
+        vec![
+            (EventKind::ToolStart, String::new()),
+            (EventKind::ToolArgs, "{".to_string()),
+            (EventKind::ToolArgs, "\"s\":".to_string()),
+        ],
+        "the feed streams the head and the key, holding the non-string value"
+    );
+    assert_eq!(parser.state(), ParserState::Call);
+    let events = parser.finish();
+    let pieces: Vec<(EventKind, String)> = events.iter().map(|e| (e.kind, e.text.clone())).collect();
+    assert_eq!(
+        pieces,
+        vec![
+            (EventKind::ToolArgs, r#""{\"k\":\"\u00e9\"}""#.to_string()),
+            (EventKind::ToolArgs, "}".to_string()),
+        ],
+        "the finish emits the held value as Python's ensure_ascii json.dumps"
+    );
+    assert!(
+        !events.iter().any(|e| e.kind == EventKind::ToolCall),
+        "a cut-off call is never announced"
+    );
+}
+
+/// Python's `lstrip` consumes a U+001C separator before the invoke head, so a
+/// call block whose opener is followed by the separator still parses into a
+/// call; Rust's `trim_start` would leave the separator and treat the block as
+/// content.
+#[test]
+fn invoke_head_after_u001c_separator_is_scanned() {
+    let text = concat!(
+        "<｜DSML｜ calls>\u{1c}<｜DSML｜ invoke name=\"f\">\n",
+        "<｜DSML｜ parameter name=\"s\" string=\"true\">v</｜DSML｜ parameter>\n",
+        "</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+    );
+    let call = ToolCall {
+        name: "f".to_string(),
+        arguments: json!({"s": "v"}),
+        id: String::new(),
+    };
+    let mut parser = DeepseekParser::new(false, None, false);
+    let events = parser.feed(text);
+    assert_eq!(
+        events,
+        vec![Event {
+            kind: EventKind::ToolCall,
+            text: String::new(),
+            call: Some(call),
+        }],
+        "Python's lstrip consumes U+001C before the invoke head"
+    );
+    assert_eq!(parser.state(), ParserState::Content);
+}

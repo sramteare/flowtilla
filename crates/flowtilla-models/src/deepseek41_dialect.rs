@@ -135,17 +135,66 @@ pub fn effort_level(level: &EffortInput) -> EffortInput {
 
 /// Python's truthiness of a JSON value, for the `not` of `template_kwargs`:
 /// `None`, `False`, `0`, `""`, `[]` and `{}` are false, everything else true.
-/// A number is false only when it is zero; an integral float counts as its
-/// integer (`serde_json`'s `as_i64` accepts integral floats).
+/// A number is false only when it is zero - Python's `not 0.0` is true, so a
+/// float counts by its value, `0.0` being false like `0`.
 fn py_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_i64() != Some(0),
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
     }
+}
+
+/// Python `json.dumps(text)` with its default `ensure_ascii=True`: the text as
+/// a quoted JSON string - the seven short escapes, the other control characters
+/// as lowercase `\u00xx`, and every character above `~` as `\uXXXX` (astral
+/// characters as a surrogate pair). The `finish` path emits a held non-string
+/// value this way; `to_json` (`ensure_ascii=False`) would leave it raw.
+fn py_json_dumps_ascii(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c if (c as u32) > 0x7e => {
+                let cp = c as u32;
+                if let Some(astral) = cp.checked_sub(0x1_0000) {
+                    let _ = write!(
+                        out,
+                        "\\u{:04x}\\u{:04x}",
+                        0xd800 + (astral >> 10),
+                        0xdc00 + (astral & 0x3ff)
+                    );
+                } else {
+                    let _ = write!(out, "\\u{cp:04x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Python `str.lstrip()` with no argument: the leading whitespace Python
+/// strips. Python counts the separators U+001C..U+001F as whitespace; Rust's
+/// `char::is_whitespace` (the Unicode `White_Space` property) does not, so they
+/// are added here.
+fn py_lstrip(text: &str) -> &str {
+    text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
 }
 
 /// Python `DeepSeek41.template_kwargs` (basalt @ 0db0a4faa
@@ -374,7 +423,7 @@ impl DeepseekParser {
                         if self.pstring {
                             self.emit_args(&mut out, &(json_str_inner(&self.buf) + "\""));
                         } else {
-                            self.emit_args(&mut out, &to_json(&Value::String(self.pvalue.clone())));
+                            self.emit_args(&mut out, &py_json_dumps_ascii(&self.pvalue));
                         }
                     }
                     self.emit_args(&mut out, "}");
@@ -562,7 +611,7 @@ impl DeepseekParser {
     /// serve/models/deepseek41.py 133-157): the call block's close, the next
     /// invoke head, or text that is not a call block at all.
     fn between(&mut self, out: &mut Vec<Event>) -> bool {
-        let s = self.buf.trim_start().to_string();
+        let s = py_lstrip(&self.buf).to_string();
         if let Some(rest) = s.strip_prefix(CALLS_END) {
             self.buf = rest.to_string();
             self.state = ParserState::Content;
@@ -616,7 +665,7 @@ impl DeepseekParser {
     /// serve/models/deepseek41.py 158-186): the invoke's close, the next
     /// parameter head, a tag still arriving, or malformed text.
     fn invoke(&mut self, out: &mut Vec<Event>) -> bool {
-        let s = self.buf.trim_start().to_string();
+        let s = py_lstrip(&self.buf).to_string();
         if let Some(rest) = s.strip_prefix(INVOKE_END) {
             self.buf = rest.to_string();
             self.sub = Sub::Between;

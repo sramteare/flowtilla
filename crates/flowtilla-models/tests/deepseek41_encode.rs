@@ -7,18 +7,11 @@
 //! `serve/models/deepseek41_encoding.py`): every case is called with its
 //! `args` and its `result` compared as a `serde_json::Value` (strings
 //! byte-equal) or its `error` compared as the exact message.
-//!
-//! Expected state this round: `render_message` is the temporary stand-in of
-//! the R2a round (`TEMP until R2a`), so every case that reaches rendering
-//! panics and `encode_messages_matches_the_corpus` is red by design; the two
-//! tests whose outcomes are fixed before rendering are green. The integration
-//! step swaps the stand-in for the real renderer and this suite must go green.
 
 use flowtilla_models::deepseek41_encoding::{
     encode_messages_with_context, encode_messages_with_images_and_context, EncodeOptions, Mode,
 };
 use serde_json::{json, Value};
-use std::cell::Cell;
 use std::fs;
 
 /// The number of `encode_messages` cases in the golden corpus.
@@ -86,9 +79,7 @@ fn options_for(args: &Value) -> Result<EncodeOptions, String> {
 }
 
 /// Call the encoder with the corpus `args` and compare with the golden:
-/// `Ok(())` when the outcome matches, `Err` describing a mismatch. A case
-/// that panics is reported by the caller (the `render_message` stand-in
-/// panics for every case that reaches it).
+/// `Ok(())` when the outcome matches, `Err` describing a mismatch.
 fn check_case(case: &Value) -> Result<(), String> {
     let id = case.get("id").and_then(Value::as_str).unwrap_or("<unnamed>").to_owned();
     let Some(args) = case.get("args") else {
@@ -131,23 +122,6 @@ fn check_case(case: &Value) -> Result<(), String> {
     }
 }
 
-/// The text of a panic payload, for the quiet hook of the parity test.
-fn panic_text(info: &std::panic::PanicHookInfo<'_>) -> String {
-    if let Some(text) = info.payload().downcast_ref::<&str>() {
-        (*text).to_string()
-    } else if let Some(text) = info.payload().downcast_ref::<String>() {
-        text.clone()
-    } else {
-        "<non-string panic payload>".to_owned()
-    }
-}
-
-// Set only while the parity loop runs, on its own thread: the quiet hook
-// counts stand-in panics there and lets panics of other threads through.
-thread_local! {
-    static QUIET: Cell<bool> = const { Cell::new(false) };
-}
-
 #[test]
 fn encode_messages_corpus_count() {
     let all = read_cases();
@@ -174,15 +148,11 @@ fn encode_messages_pre_render_outcomes() {
         let result = check_case(case_by_id(&cases, id));
         assert!(result.is_ok(), "{id}: must match before rendering, got {result:?}");
     }
-    // One excluded input of each class the filter must leave out: a case that
-    // reaches rendering. At this stage it panics in the stand-in; once R2a
-    // lands it must match. Either way it must not mismatch.
+    // One excluded input of each class the filter must leave out: cases that
+    // reach rendering. The renderer is real, so each one matches the golden.
     for id in ["encode-001-grid_thinking_None_drop1", "encode-048-err_unknown_role"] {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_case(case_by_id(&cases, id))));
-        match outcome {
-            Ok(Ok(())) | Err(_) => {}
-            Ok(Err(reason)) => panic!("{id}: {reason}"),
-        }
+        let result = check_case(case_by_id(&cases, id));
+        assert!(result.is_ok(), "{id}: must match, got {result:?}");
     }
 }
 
@@ -191,52 +161,22 @@ fn encode_messages_matches_the_corpus() {
     let cases = encode_messages_cases();
     assert!(!cases.is_empty(), "the corpus must cover encode_messages");
     assert_eq!(cases.len(), EXPECTED_ENCODE_CASES, "encode_messages cases");
-    let standin = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let other = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let standin_counter = std::sync::Arc::clone(&standin);
-    let other_counter = std::sync::Arc::clone(&other);
-    QUIET.with(|quiet| quiet.set(true));
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if !QUIET.with(Cell::get) {
-            eprintln!("panic outside the parity loop: {}", panic_text(info));
-            return;
-        }
-        let text = panic_text(info);
-        if text.contains("TEMP until R2a") {
-            standin_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        } else {
-            eprintln!("unexpected panic inside the parity loop: {text}");
-            other_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    }));
     let mut matched = 0usize;
     let mut fails: Vec<String> = Vec::new();
     for case in &cases {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_case(case)));
-        match outcome {
-            Ok(Ok(())) => matched += 1,
-            Ok(Err(reason)) => fails.push(reason),
-            Err(_) => {}
+        match check_case(case) {
+            Ok(()) => matched += 1,
+            Err(reason) => fails.push(reason),
         }
     }
-    std::panic::set_hook(previous);
-    QUIET.with(|quiet| quiet.set(false));
-    let standin_panics = standin.load(std::sync::atomic::Ordering::Relaxed);
-    let other_panics = other.load(std::sync::atomic::Ordering::Relaxed);
     println!(
-        "encode_messages corpus: {} cases, {} matched, {} mismatched, {} panicked ({} at the render_message stand-in, {} elsewhere)",
+        "encode_messages corpus: {} cases, {} matched, {} mismatched",
         cases.len(),
         matched,
-        fails.len(),
-        standin_panics + other_panics,
-        standin_panics,
-        other_panics
+        fails.len()
     );
     for fail in fails.iter().take(20) {
         println!("mismatch: {fail}");
     }
     assert!(fails.is_empty(), "{} mismatches", fails.len());
-    assert_eq!(other_panics, 0, "panics outside the render_message stand-in");
-    assert_eq!(standin_panics, 0, "cases reaching the unported render_message stand-in");
 }

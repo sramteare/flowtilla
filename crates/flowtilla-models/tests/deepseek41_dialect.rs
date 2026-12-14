@@ -303,6 +303,26 @@ fn template_kwargs_matches_dialect_json() {
     );
 }
 
+/// `template_kwargs` negates `preserve_reasoning` with Python's truthiness: a
+/// float zero is false (`not 0.0`), so it drops thinking. The number counts by
+/// its value, not by `serde_json`'s `as_i64`. The corpus's four records never
+/// carry a float, so this pins the corner the corpus cannot reach.
+#[test]
+fn template_kwargs_float_zero_is_falsy() {
+    let with_preserve = |value: Value| {
+        let mut map: serde_json::Map<String, Value> = serde_json::Map::new();
+        map.insert("preserve_reasoning".to_string(), value);
+        map
+    };
+    let got = template_kwargs(&with_preserve(serde_json::json!(0.0)));
+    assert_eq!(got.get("drop_thinking"), Some(&Value::Bool(true)), "0.0 is falsy");
+    assert!(!got.contains_key("preserve_reasoning"));
+    let got = template_kwargs(&with_preserve(serde_json::json!(1.5)));
+    assert_eq!(got.get("drop_thinking"), Some(&Value::Bool(false)), "1.5 is truthy");
+    let got = template_kwargs(&with_preserve(serde_json::json!(0)));
+    assert_eq!(got.get("drop_thinking"), Some(&Value::Bool(true)), "int 0 is falsy");
+}
+
 #[test]
 fn forced_opening_matches_dialect_json() {
     let cases = read_dialect()["forced_opening"]
