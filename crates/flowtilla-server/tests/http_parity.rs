@@ -55,14 +55,17 @@ async fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
     false
 }
 
-/// Wait, bounded, for one model's `/metrics` row to say `wanted`.
+/// Wait, bounded, for one model's `/metrics` row to say `wanted`. The row is
+/// the Python's `/v1/models` entry the assembly carries (`Service.model_entry`,
+/// serve/service.py 114-124): `models[].id` names the model, `models[].status.
+/// value` its word.
 async fn wait_for_value(server: &TestServer, name: &str, wanted: &str) -> bool {
     for _ in 0..600 {
         let (status, body) = server.get_json("/metrics").await;
         let says = status == 200
             && body["models"].as_array().is_some_and(|rows| {
                 rows.iter()
-                    .any(|row| row["name"] == json!(name) && row["value"] == json!(wanted))
+                    .any(|row| row["id"] == json!(name) && row["status"]["value"] == json!(wanted))
             });
         if says {
             return true;
@@ -106,12 +109,21 @@ async fn status_routes_answer_for_the_loaded_model() {
         assert_eq!(status, 200, "{path}: {body}");
         assert_eq!(body["model"], "A", "{path}: the read names the model shown: {body}");
     }
-    // `?model=` narrows `/metrics` to one model and `/props` names it.
+    // `?model=` names `/metrics`' document - the Python answers
+    // `router.metrics(service_for(name))` (serve/handler.py 539-543), so the
+    // document IS the named model's - and `/props` names it. The document's
+    // `models` array is NOT narrowed by `?model=`: it is `Router.models()`,
+    // "every configured model, loaded or not" (serve/router.py 756-761).
     let (status, body) = server.get_json("/metrics?model=B").await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["engine"]["model"], "B",
+        "the document is the named model's: {body}"
+    );
     let rows = body["models"].as_array().expect("the rows");
-    assert_eq!(rows.len(), 1, "the read is narrowed to the named model: {body}");
-    assert_eq!(rows[0]["name"], "B", "{body}");
+    assert_eq!(rows.len(), 2, "the models array lists every configured model: {body}");
+    assert_eq!(rows[0]["id"], "A", "{body}");
+    assert_eq!(rows[1]["id"], "B", "{body}");
     let (status, body) = server.get_json("/props?model=B").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["model_alias"], "B", "{body}");

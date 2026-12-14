@@ -13,6 +13,7 @@ use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::qwen4_encoding::EncodeOptions;
+use serde_json::Value;
 
 #[path = "data/basalt_le4/render_models.rs"]
 mod render_models;
@@ -33,6 +34,7 @@ fn qwen4_model() -> RenderModel {
         fit_max_tokens: false,
         effort_level: qwen4_effort,
         minimal_off: false,
+        literal_tags: Vec::new(),
     }
 }
 
@@ -46,6 +48,7 @@ fn jinja_model(source: &str) -> RenderModel {
         fit_max_tokens: false,
         effort_level: base_effort,
         minimal_off: false,
+        literal_tags: Vec::new(),
     }
 }
 
@@ -184,5 +187,86 @@ fn a_video_part_is_the_route_video_item() {
     assert_eq!(
         prompt.body, "video|clip.mp4|2|-",
         "the video item as the route builds it"
+    );
+}
+
+/// The render corpus (`tools/le4_fixtures.py` writes it: Python's own words for
+/// every request shape pinned here), relative to this crate's directory - the
+/// tests run with the package root as the working directory, as
+/// `data/basalt_le4/render_helpers.rs` says.
+const CORPUS: &str = "tests/data/basalt_le4/render_corpus.json";
+
+/// A corpus case's assistant turn as `(content, reasoning_content, text)`: the two
+/// words Python's `openai_to_messages` keeps on the message dict
+/// (serve/frontend.py 690-695) and the prompt Python rendered from them. Read at
+/// run time, never typed into a test.
+fn corpus_assistant_turn(name: &str) -> (String, String, String) {
+    let read = std::fs::read_to_string(CORPUS).unwrap_or_else(|e| panic!("read {CORPUS}: {e}"));
+    let file: Value = serde_json::from_str(&read).unwrap_or_else(|e| panic!("{CORPUS}: {e}"));
+    let case = file
+        .get("cases")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{CORPUS} carries a cases array"))
+        .iter()
+        .find(|candidate| candidate.get("name").and_then(Value::as_str) == Some(name))
+        .unwrap_or_else(|| panic!("{CORPUS} carries {name}"));
+    let messages = case
+        .get("request")
+        .and_then(|request| request.get("messages"))
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{name}: the case carries its request's messages"));
+    let turn = messages
+        .iter()
+        .find(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
+        .unwrap_or_else(|| panic!("{name}: the case carries an assistant turn"));
+    let word = |key: &str| {
+        turn.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{name}: its assistant turn carries {key}"))
+            .to_string()
+    };
+    let text = case
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{name}: the case carries its text"))
+        .to_string();
+    (word("content"), word("reasoning_content"), text)
+}
+
+/// A prior turn's echoed thinking reaches the template, and `Some("")` is the key
+/// absent: both words are the corpus cases' own, read at run time
+/// (serve/frontend.py 690-695).
+#[test]
+fn an_echoed_reasoning_content_reaches_the_template_and_an_empty_one_does_not() {
+    let (content, thought, golden) = corpus_assistant_turn("openai-assistant_reasoning_content");
+    let (_, empty, _) = corpus_assistant_turn("openai-assistant_reasoning_content_empty");
+    let model = qwen4_model();
+    let request = |message: ChatMessage| GenRequest::new(Prompt::Messages(vec![message]), 64);
+    let mut echoed = text(Role::Assistant, &content);
+    echoed.reasoning_content = Some(thought.clone());
+    let mut blank = text(Role::Assistant, &content);
+    blank.reasoning_content = Some(empty);
+    let bare = text(Role::Assistant, &content);
+    let (echoed_prompt, _) = render(&model, &request(echoed), 4096).expect("the echoed turn renders");
+    let (blank_prompt, _) = render(&model, &request(blank), 4096).expect("the empty turn renders");
+    let (bare_prompt, _) = render(&model, &request(bare), 4096).expect("the bare turn renders");
+    assert_eq!(
+        blank_prompt.body, bare_prompt.body,
+        "a `Some(\"\")` reasoning_content renders exactly like a `None` one"
+    );
+    let think = format!("<think>{thought}</think>");
+    assert!(
+        echoed_prompt.body.contains(&think),
+        "the echoed reasoning reaches the template, got {}",
+        echoed_prompt.body
+    );
+    assert!(
+        golden.contains(&think),
+        "Python's own prompt carries the same span, got {golden}"
+    );
+    assert!(
+        !bare_prompt.body.contains(&think),
+        "with no reasoning there is no such span, got {}",
+        bare_prompt.body
     );
 }

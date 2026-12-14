@@ -54,6 +54,7 @@ fn render_model(tok: &'static Bpe, no_think_lead: &str, fit_max_tokens: bool) ->
         fit_max_tokens,
         effort_level: qwen4_effort,
         minimal_off: false,
+        literal_tags: Vec::new(),
     }
 }
 
@@ -252,6 +253,7 @@ fn ids_are_the_body_encoding_followed_by_the_tail_encoding() {
         fit_max_tokens: false,
         effort_level: qwen4_effort,
         minimal_off: false,
+        literal_tags: Vec::new(),
     };
     let (prompt, _) = render(&boundary, &forced_req(false), 4096).expect("render");
     assert_eq!(prompt.body, "a");
@@ -285,6 +287,7 @@ fn ids_encode_body_and_tail_separately_without_the_pack() {
         fit_max_tokens: false,
         effort_level: qwen4_effort,
         minimal_off: false,
+        literal_tags: Vec::new(),
     };
     let (prompt, _) = render(&model, &forced_req(false), 4096).expect("render");
     assert_eq!(prompt.body, "a");
@@ -407,6 +410,7 @@ fn jinja_receives_several_text_parts_as_one_joined_string() {
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
         effort_level: qwen4_effort,
+        literal_tags: Vec::new(),
         minimal_off: false,
     };
     let message = ChatMessage::new(
@@ -443,6 +447,7 @@ fn the_effort_reaches_the_template_through_the_dialect_level() {
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
         effort_level: base_effort,
+        literal_tags: Vec::new(),
         minimal_off,
     };
     let req = |effort: Option<&str>, thinking: bool| {

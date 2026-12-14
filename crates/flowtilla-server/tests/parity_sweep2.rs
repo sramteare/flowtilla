@@ -45,16 +45,19 @@ use serde_json::json;
 
 /// The `model` row of `/metrics` for the one configured model (rule R5.6: the
 /// core's status words - `loaded`, `unloaded`, ... - which is what the
-/// Python's `/health` `loaded` figure reads as).
+/// Python's `/health` `loaded` figure reads as). The row is the Python's
+/// `/v1/models` entry the assembly carries (`Service.model_entry`,
+/// serve/service.py 114-124): `models[].id` names the model, `models[].status.
+/// value` its word.
 async fn model_value(server: &TestServer, name: &str) -> String {
     let (status, body) = server.get_json("/metrics").await;
     assert_eq!(status, 200, "{body}");
     let rows = body["models"].as_array().expect("the model rows");
     let row = rows
         .iter()
-        .find(|row| row["name"] == json!(name))
+        .find(|row| row["id"] == json!(name))
         .unwrap_or_else(|| panic!("no row for {name}: {body}"));
-    row["value"].as_str().unwrap_or_default().to_string()
+    row["status"]["value"].as_str().unwrap_or_default().to_string()
 }
 
 /// Python: tests/test_server.py::SharingTheGpu::test_unload_then_the_next_request_loads

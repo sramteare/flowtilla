@@ -19,9 +19,19 @@ in the header before using it.
   `serve.models.qwen4_encoding.Qwen4ChatEncoder.encode`.
 - `tokenizer_meta.json` — tokenizer facts the Rust side needs: section sizes,
   `vocab_size`, `n_merges`, `pre`, `special_ids`, the pre-tokenizer pattern,
-  and every special literal with its id and token type, split into the ones
+  every special literal with its id and token type, split into the ones
   matched only with `parse_special` (CONTROL, type 3) and the ones always
-  matched (USER_DEFINED, type 4).
+  matched (USER_DEFINED, type 4), and `counts`: the number of cases of each
+  corpus jsonl, so the tests need no hard-coded case count.
+- `mxfp8/` — the same four files for the MXFP8 pack
+  (Qwen4-35B-A3B-MXFP8.basalt), generated with `--pack` that pack and
+  `--out` this directory. That pack differs: 500,709 merges, the
+  `<|reserved_token_N|>` range is CONTROL (type 3, 276 parse-special
+  literals), and it carries no `tokenizer/chat_template.jinja` section (the
+  generator treats the template as optional). The Rust tests pick the set by
+  the pack: `FLOWTILLA_QWEN4_PACK` names a pack, and the set whose
+  `tokenizer_sha256."vocab.json"` equals the pack's section sha256 is the
+  one they read; no match is an error, never a silent skip.
 - `tokenizer_corpus.jsonl` — `encode`/`decode` cases: text in, ids out, and
   whether `decode(ids) == text`. Each text with `parse_special` false and
   true. Covers the reference round-trip corpus, every special literal
@@ -105,13 +115,23 @@ stops the generator). Nothing in it is hand-written.
 
 ## Regenerate / verify
 
-    BASALT/.venv/bin/python -I \
-        crates/flowtilla-models/tests/data/qwen4/gen_qwen4_corpora.py \
-        --basalt BASALT --pack PACK
+The generator takes the reference tree ONLY from the `BASALT_REF` environment
+variable (a basalt-live checkout, no default path; it exits with a message
+when the variable is unset) and runs on that checkout's own Python:
 
     BASALT/.venv/bin/python -I \
         crates/flowtilla-models/tests/data/qwen4/gen_qwen4_corpora.py \
-        --basalt BASALT --pack PACK --check
+        --pack PACK
+
+`--out DIR` writes the four files into DIR (default: this directory);
+`--check` compares the files in `--out` byte for byte instead of writing.
+The MXFP8 set regenerates with `--pack` that pack and
+`--out crates/flowtilla-models/tests/data/qwen4/mxfp8`; `--check` takes the
+same two arguments:
+
+    BASALT/.venv/bin/python -I \
+        crates/flowtilla-models/tests/data/qwen4/gen_qwen4_corpora.py \
+        --pack PACK --out crates/flowtilla-models/tests/data/qwen4/mxfp8 --check
 
     BASALT/.venv/bin/python -I \
         crates/flowtilla-models/tests/data/qwen4/gen_parser_corpus.py \
@@ -119,6 +139,9 @@ stops the generator). Nothing in it is hand-written.
 
 `--check` regenerates in memory and compares byte for byte with the files on
 disk; it prints each differing file and exits 1. Generation is deterministic:
-same BASALT commit, same pack, same files, and a fixed RNG seed.
+same BASALT commit, same pack, same files, and a fixed RNG seed. Each
+generated file's header `command` field is a frozen record of the original
+invocation (the committed goldens carry it byte for byte); this section is
+the current one.
 
 Never hand-edit: regenerate.

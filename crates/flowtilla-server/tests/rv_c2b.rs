@@ -13,7 +13,7 @@
 //! The engines these tests drive are scripted backends of their own (the
 //! lifecycle riding [`FakeBackend`] behind them, as `tests/openai_lc1.rs`'s
 //! `GoldenBackend` and `tests/chat.rs`'s `PromptSpy` do): the shapes below are
-//! ones the fake engine cannot produce - a tool-call fragment, a reply that never
+//! ones the fake engine cannot produce - a logprobs-only delta, a reply that never
 //! comes, and an engine call that is still running long after the body was built
 //! - and the route's behaviour on them is what is measured.
 //!
@@ -39,7 +39,7 @@ use flowtilla_engine::backend::{
 use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::generate::{
-    channel, Delta, FinishReason, GenRequest, GenStream, Lease as EngineLease, Producer, Timings, ToolCallDelta, Usage,
+    channel, Delta, FinishReason, GenRequest, GenStream, Lease as EngineLease, Producer, Timings, TokenLogprob, Usage,
 };
 use flowtilla_engine::outcome::EngineResult;
 use flowtilla_router::api::ReplicaBackend;
@@ -127,9 +127,10 @@ async fn free(server: &TestServer, model: &str) -> bool {
 /// to cope with and the fake engine cannot produce.
 #[derive(Clone, Copy)]
 enum Script {
-    /// Tool-call fragments `gap` apart, then the end: events that write no
-    /// frame, because the route does not write streamed tool calls or logprobs
-    /// yet (S1, a listed LC1 gap).
+    /// Logprobs-only deltas `gap` apart, then the end: events that write no
+    /// frame, because the route does not write logprobs yet - the still
+    /// -unwritten half of the S1 LC1 gap (the streamed tool-call half now rides
+    /// its frames, `serve/api/openai.py` 136-137).
     Fragments { gap: Duration, steps: usize },
     /// Nothing at all until the route cancels it: a reply held open, as a long
     /// prefill or a wedged engine is from the route's side.
@@ -223,16 +224,12 @@ impl Backend for ScriptedBackend {
                 Script::Fragments { gap, steps } => tokio::spawn(async move {
                     for _ in 0..steps {
                         tokio::time::sleep(gap).await;
-                        // A fragment of one tool call: content and reasoning
-                        // stay empty, which is the shape the driver writes no
-                        // frame for.
+                        // A logprobs-only delta: content, reasoning and tool
+                        // calls all stay empty, and the route writes no frame
+                        // for logprobs yet - the still-unwritten half of the
+                        // LC1 gap - so this is the event that writes nothing.
                         let delta = Delta {
-                            tool_calls: vec![ToolCallDelta {
-                                index: 0,
-                                id: None,
-                                name: None,
-                                arguments: "{\"q\":".to_string(),
-                            }],
+                            logprobs: vec![TokenLogprob { token: 1, logprob: 0.0 }],
                             ..Delta::default()
                         };
                         if producer.delta(&delta).is_err() {
@@ -275,13 +272,15 @@ impl Backend for ScriptedBackend {
 // S3: the keep-alive timer's restart rule.
 
 /// The 10 s timer restarts on a frame the route **wrote**, not on an event the
-/// engine sent. A stream of tool-call fragments writes nothing at all (the route
-/// does not write them yet - S1), so under the old rule the driver restarted its
-/// timer with every one of them and the client heard nothing for the whole
-/// reply: a proxy's idle timeout would cut a stream that was perfectly alive.
+/// engine sent. A stream of logprobs-only deltas writes nothing at all (the
+/// route does not write logprobs yet - the still-unwritten half of the S1 LC1
+/// gap; the streamed tool-call half now rides its frames, `openai.py` 136-137),
+/// so under the old rule the driver restarted its timer with every one of them
+/// and the client heard nothing for the whole reply: a proxy's idle timeout
+/// would cut a stream that was perfectly alive.
 ///
-/// 45 fragments a second apart are 45 s of an engine talking and a client
-/// hearing nothing; the comment must go out every `KEEPALIVE_S` of it.
+/// 45 deltas a second apart are 45 s of an engine talking and a client hearing
+/// nothing; the comment must go out every `KEEPALIVE_S` of it.
 #[tokio::test(start_paused = true)]
 async fn events_that_write_no_frame_still_get_the_keep_alive() {
     use futures_util::StreamExt;

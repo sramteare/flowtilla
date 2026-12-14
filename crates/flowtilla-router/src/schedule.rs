@@ -1673,11 +1673,13 @@ pub fn on_totals_reset(core: &mut Core, model: ModelId, ticket: u64, now: Instan
     );
     // The sweep's clock: the reset's bound REPLACES a deadline that has already
     // passed and joins an earlier future one as the sooner of the two, exactly
-    // as [`sweep_totals_resets`] folds it back in on every `Tick`. A plain min
-    // would keep a past deadline - after a request the field holds the last
-    // queue beat - and the actor's park rule drops it with the queue empty, so
-    // no `Tick` would ever come for the sweep and the reset would stay pending
-    // for good (H1).
+    // as [`sweep_totals_resets`] folds it back in on every `Tick`. After a
+    // request the field holds the last queue beat, soon in the past: the
+    // actor's park rule now keeps a passed deadline while a reset is pending
+    // (TM10b-2a round 5), so a plain min would still get its `Tick`, but the
+    // Core's own state would hold a stale instant after the start, and the
+    // Driver (which has no park rule) would see it. The reset's start leaves
+    // `next_deadline` ahead (H1; `a_reset_that_starts_replaces_a_passed_deadline`).
     core.next_deadline = Some(match core.next_deadline {
         Some(now_at) if now_at > now => now_at.min(at),
         _ => at,
@@ -1721,11 +1723,12 @@ pub fn on_totals_reset_done(core: &mut Core, ticket: u64, ok: bool, now: Instant
 /// reset's deadline back in, both the same way: an earlier deadline is kept
 /// only while it is strictly future, and one that has already passed is
 /// replaced - a passed deadline will never come ([`beat`]'s reading of it,
-/// `docs/design.md` §4.1, M9), exactly as [`beat`] re-arms. A plain min fold at
-/// either end would keep a past deadline - after a request, the last queue
-/// beat - which the actor's park rule drops with the queue empty, and the
-/// reset would stay pending for good: no `Tick` would ever come for the sweep
-/// (H1).
+/// `docs/design.md` §4.1, M9), exactly as [`beat`] re-arms. The actor's park
+/// rule keeps a passed deadline while a reset is pending (TM10b-2a round 5), so
+/// the Tick that runs this sweep always comes; the replacing fold is what makes
+/// that Tick leave `next_deadline` strictly AHEAD of now, so the actor does not
+/// run it again at once (the no-spin test,
+/// `a_pending_reset_never_leaves_a_passed_deadline_after_a_tick`).
 pub fn sweep_totals_resets(core: &mut Core, now: Instant) -> Vec<Effect> {
     let due: Vec<(ModelId, u64)> = core
         .totals_resets

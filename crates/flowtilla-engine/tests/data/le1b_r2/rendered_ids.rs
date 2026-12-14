@@ -98,6 +98,7 @@ pub fn rendered_model(tok: &'static Bpe) -> RenderModel {
         fit_max_tokens: false,
         effort_level: qwen4_effort,
         minimal_off: false,
+        literal_tags: Vec::new(),
     }
 }
 

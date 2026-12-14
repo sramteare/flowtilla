@@ -58,6 +58,7 @@ use crate::openai::request::{
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
 };
+use flowtilla_engine::pydigits;
 use serde_json::{json, Map, Value};
 
 /// `BILLING_HEADER` (basalt @ 0db0a4faa serve/frontend.py 747): the Claude Code
@@ -390,17 +391,23 @@ fn python_int(value: &Value) -> Option<i64> {
 }
 
 /// A decimal string as Python's `int` reads it: spaces around it, an optional
-/// sign and a run of digits, and nothing else.
+/// sign and a run of Unicode decimal digits, and nothing else.
 fn decimal(text: &str) -> Option<i64> {
     let trimmed = text.trim();
     let (negative, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
     };
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let whole: i64 = digits.parse().ok()?;
+    // Python's `int(text)` reads every Unicode Decimal digit (`int("１００") ==
+    // 100`, `int("-１２") == -12`, `int(" １２ ") == 12`). Declared differences:
+    // a Digit-not-Decimal (`"²"`) is `isdigit` true but `int()` raises
+    // (`ValueError`) - `decimal_value` is `None` here, so the field is invalid
+    // (the helper's documented contract, the lane-A precedent in
+    // `basalt/argv.rs`), not a panic. Over i64 (Python is unbounded) and past
+    // 4300 digits (where Python's `int()` also raises): `decimal_value` is a
+    // `u128`, `i64::try_from` fails and the field is invalid.
+    let whole = pydigits::decimal_value(digits)?;
+    let whole = i64::try_from(whole).ok()?;
     if negative {
         whole.checked_neg()
     } else {
@@ -430,6 +437,7 @@ fn translate(fields: &Map<String, Value>, think_unasked: bool) -> Result<Transla
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
+                reasoning_content: None,
             }),
             other => {
                 let mut results = Vec::new();
@@ -453,6 +461,7 @@ fn translate(fields: &Map<String, Value>, think_unasked: bool) -> Result<Transla
                     tool_calls: calls,
                     tool_call_id: None,
                     name: None,
+                    reasoning_content: None,
                 });
             }
         }
@@ -574,6 +583,7 @@ fn system_message(system: &Value) -> Result<ChatMessage, String> {
         tool_calls: Vec::new(),
         tool_call_id: None,
         name: None,
+        reasoning_content: None,
     })
 }
 
@@ -711,6 +721,7 @@ fn tool_message(block: &Value) -> Result<ChatMessage, String> {
         tool_calls: Vec::new(),
         tool_call_id: block.get("tool_use_id").and_then(Value::as_str).map(String::from),
         name: None,
+        reasoning_content: None,
     })
 }
 
@@ -1254,5 +1265,24 @@ mod tests {
         let got = reasoning(body, &defaults);
         assert!(!got.thinking);
         assert_eq!(got.effort, None);
+    }
+
+    #[test]
+    fn decimal_unicode_decimal_digits() {
+        assert_eq!(decimal("１００"), Some(100));
+        assert_eq!(decimal("-１２"), Some(-12));
+        assert_eq!(decimal(" １２ "), Some(12));
+        assert_eq!(decimal("１２3"), Some(123));
+    }
+
+    #[test]
+    fn decimal_digit_not_decimal_and_non_digits() {
+        assert_eq!(decimal("²"), None);
+        assert_eq!(decimal("0x10"), None);
+    }
+
+    #[test]
+    fn decimal_ascii_unchanged() {
+        assert_eq!(decimal("-7"), Some(-7));
     }
 }

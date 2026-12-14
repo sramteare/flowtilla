@@ -124,6 +124,7 @@ fn render_model(tok: &'static Bpe, no_think_lead: &str, fit_max_tokens: bool) ->
         fit_max_tokens,
         effort_level: qwen4_effort,
         minimal_off: false,
+        literal_tags: Vec::new(),
     }
 }
 

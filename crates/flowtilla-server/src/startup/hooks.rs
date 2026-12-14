@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flowtilla_router::api::{serialize_ledger, Hooks, KillHook, PersistHook, RamNeeds, Setup};
+use flowtilla_router::api::{serialize_ledger, AccountingHook, Hooks, KillHook, PersistHook, RamNeeds, Setup};
 
 /// The bound [`KillTree::kill_counted`] gives the engine registry to answer
 /// (LC5-F1, rule 6): the registry's owner thread signals and answers in
@@ -306,9 +306,12 @@ pub fn read_ledger(setup: &mut Setup, path: &Path) -> Vec<String> {
 /// `Effect::Kill`, and `Effect::PersistRamNeeds` to a [`LedgerFile`] when a
 /// ledger path is given (from [`ledger_path`]) - without one the persist half
 /// is the logging stand-in of [`Hooks::logging`] (it warns and writes
-/// nothing), whose kill half is dropped here because the real one stands.
+/// nothing), whose kill half is dropped here because the real one stands. The
+/// accounting half is the caller's (TM10b-2a: the start-up wires the totals
+/// registry, `telemetry::live_input::TotalsRegistry`, as the router's
+/// `AccountingHook`).
 #[must_use]
-pub fn production_hooks(ledger: Option<PathBuf>) -> Hooks {
+pub fn production_hooks(ledger: Option<PathBuf>, accounting: Arc<dyn AccountingHook>) -> Hooks {
     let persist: Arc<dyn PersistHook> = match ledger {
         Some(path) => Arc::new(LedgerFile::new(path)),
         None => Hooks::logging().persist,
@@ -316,8 +319,7 @@ pub fn production_hooks(ledger: Option<PathBuf>) -> Hooks {
     Hooks {
         kill: Arc::new(KillTree),
         persist,
-        // TM10b-2a: lane E wires the totals registry here.
-        accounting: Hooks::logging().accounting,
+        accounting,
     }
 }
 
@@ -434,7 +436,11 @@ mod tests {
             read_ledger(&mut setup, &input).is_empty(),
             "a good file answers no warning"
         );
-        let handle = setup.spawn(BTreeMap::new(), None, production_hooks(None));
+        let handle = setup.spawn(
+            BTreeMap::new(),
+            None,
+            production_hooks(None, Hooks::logging().accounting),
+        );
         let core = handle.stop().await.expect("the actor hands the core back");
         let out = dir.join("out.json");
         LedgerFile::new(out.clone())

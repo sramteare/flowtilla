@@ -1,5 +1,54 @@
 {
  "packs": {
+  "DeepSeek-V4.1-Flash-1017-UD-Q2_K_XL.basalt": {
+   "arch": "deepseek41",
+   "cache_dir_name": "2aae2c277799d33f",
+   "chat_protocol": null,
+   "dialect": "DeepSeek41",
+   "model_name": "DeepSeek-V4.1-Flash-1017 UD-Q2_K_XL",
+   "sampling": {
+    "temperature": 1.0,
+    "top_k": 0,
+    "top_p": 1.0
+   },
+   "sections": [
+    "tokenizer/chat_template.jinja",
+    "tokenizer/merges.txt",
+    "tokenizer/token_type.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/vocab.json",
+    "dense",
+    "dense.index",
+    "experts",
+    "experts.layout",
+    "gguf",
+    "engram",
+    "dspark/gguf",
+    "meta"
+   ],
+   "tokenizer": {
+    "chat_template.jinja": {
+     "sha256": "06cada875e3a04665f9cf47deae9ef32e16ede2c6511205a4031c8b48140d01b",
+     "size": 17672
+    },
+    "merges.txt": {
+     "sha256": "547bace837acea98652eef5669c9b01cee1c73ad1d2a44d6fdce9e6a81c22147",
+     "size": 1504833
+    },
+    "token_type.json": {
+     "sha256": "0a61021438e5ce6041133495f18fc360a6587aea748b17d953f552d2119ba51e",
+     "size": 387840
+    },
+    "tokenizer.json": {
+     "sha256": "f2dd2564efc932af1c394e9d5cc3fc384e4fe7432baedc478db1baa0e4b72990",
+     "size": 582
+    },
+    "vocab.json": {
+     "sha256": "2f0bf5b31f4aa191d5d0d78291927a4f28c9ceb498a5e345b97e926c4cb99c1a",
+     "size": 2730577
+    }
+   }
+  },
   "Qwen3.8-FN-UD-Q4_K_XL.self-converted.basalt": {
    "arch": "qwen4exp",
    "cache_dir_name": "ddfee9f3749c30fc",
@@ -48,6 +97,57 @@
     "vocab.json": {
      "sha256": "4ba64f0332abcfb0b600b7df1537d1e836e68009d5fb7cdb77339738dc6365c4",
      "size": 5737005
+    }
+   }
+  },
+  "Qwen4-35B-A3B-MXFP8.basalt": {
+   "arch": "qwen4exp",
+   "cache_dir_name": "503ab92065a67a82",
+   "chat_protocol": "qwen4",
+   "dialect": "Qwen4",
+   "model_name": "ckpt",
+   "sampling": {
+    "temperature": 1.0,
+    "top_k": 20,
+    "top_p": 0.95
+   },
+   "sections": [
+    "tokenizer/merges.txt",
+    "tokenizer/token_type.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/vocab.json",
+    "dense",
+    "dense.index",
+    "experts",
+    "experts.layout",
+    "gguf",
+    "mtp/dense",
+    "mtp/dense.index",
+    "mtp/experts",
+    "mtp/draft_vocab",
+    "vision/mmproj",
+    "vision/text_vocab",
+    "hc8",
+    "head_i8",
+    "dflash2",
+    "meta"
+   ],
+   "tokenizer": {
+    "merges.txt": {
+     "sha256": "e663719cc189ead201db78ccfe0cdc7da8a13abb93483dc281a8021306a5387c",
+     "size": 6749772
+    },
+    "token_type.json": {
+     "sha256": "d735e8826140a2525cf23bd7e2ea7788a709530a9f2a30c1557c0b2b369121ad",
+     "size": 744960
+    },
+    "tokenizer.json": {
+     "sha256": "8cd6c52a22aa6bd9756e89f8fb0bba2a6cd664a1303513b24ce1d6881082af61",
+     "size": 530
+    },
+    "vocab.json": {
+     "sha256": "3b55d58d96265be9c2aa771957fd1006901a0efa1f72caa2b6f281a2db1122f9",
+     "size": 5740407
     }
    }
   },

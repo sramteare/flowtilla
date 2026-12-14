@@ -11,6 +11,7 @@ pub mod deepseek41_encoding;
 pub mod deepseek41_images;
 pub mod deepseek41_tools;
 pub mod jinja;
+pub mod literals;
 pub mod parse;
 pub mod pyfmt;
 pub mod qwen4_dialect;

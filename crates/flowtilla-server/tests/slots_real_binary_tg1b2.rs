@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use flowtilla_engine::basalt::pack::sha256;
 use serde_json::{json, Value};
 
 #[path = "support/boot_port.rs"]
@@ -101,18 +102,150 @@ fn engine_bin() -> PathBuf {
     bin
 }
 
-/// The tokenizer dir the shaping kit is built from: the tiny qwen4 pack
-/// `tests/data/lc5b_tok/` (the pattern `lc5b_basalt_kit.rs` uses).
+/// The tokenizer dir the pack's `tokenizer/*` sections carry: the tiny qwen4
+/// pack `tests/data/lc5b_tok/` (the pattern `lc5b_basalt_kit.rs` uses). PK2
+/// reads the tokenizer off the pack, so the test's model file is a REAL
+/// minimal pack built from these files (`main.rs` 1628-1655: the pack opens
+/// at boot, `--tokenizer` is no longer read for a Basalt model).
 fn tokenizer_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok")
 }
 
+/// One section to write: its name, its bytes, and the digest its index entry
+/// stores (`None`: the real sha256 of the bytes). Copied from
+/// `pk2_pack_boot/support.rs` (the module drags in items this test does not
+/// use; the writer itself is what `PK2`'s boot needs).
+struct Sec<'a> {
+    name: &'a str,
+    data: &'a [u8],
+    digest: Option<[u8; 32]>,
+}
+
+/// The header fields a pack writer takes; everything else stays valid.
+/// Copied from `pk2_pack_boot/support.rs`.
+struct Head {
+    magic: [u8; 8],
+    version: u32,
+    /// `None`: the number of sections written.
+    n: Option<u32>,
+    /// `None`: what the sections need.
+    file_bytes: Option<u64>,
+}
+
+impl Default for Head {
+    fn default() -> Self {
+        Self {
+            magic: *b"BASALTMF",
+            version: 2,
+            n: None,
+            file_bytes: None,
+        }
+    }
+}
+
+/// The header window of a pack: the first 64 KiB hold the header and the
+/// section index (basalt @ 0db0a4faa `tools/model_file.py` 27 `HEADER_BYTES`).
+const HEADER_BYTES: usize = 65536;
+
+/// Write the pack at `path`: the header, the index inside the first 64 KiB,
+/// the sections right after - the layout Python's `ModelWriter` writes and
+/// `ModelFile` reads (basalt @ 0db0a4faa `tools/model_file.py` 21-32,
+/// 277-321), copied from `pk2_pack_boot/support.rs`'s `write_pack`.
+fn write_pack(path: &Path, head: &Head, secs: &[Sec]) {
+    let mut entries = Vec::new();
+    let mut offset = HEADER_BYTES as u64;
+    let mut body = Vec::new();
+    for s in secs {
+        let digest = s.digest.unwrap_or_else(|| sha256(s.data));
+        entries.push((s.name, offset, s.data.len() as u64, digest));
+        body.extend_from_slice(s.data);
+        offset += s.data.len() as u64;
+    }
+    let n = head.n.unwrap_or_else(|| {
+        u32::try_from(entries.len()).unwrap_or_else(|why| panic!("the section count fits u32: {why}"))
+    });
+    let file_bytes = head.file_bytes.unwrap_or(offset);
+    let mut out = Vec::new();
+    out.extend_from_slice(&head.magic);
+    out.extend_from_slice(&head.version.to_le_bytes());
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&file_bytes.to_le_bytes());
+    out.extend_from_slice(&[0u8; 40]);
+    for (name, off, size, digest) in &entries {
+        let mut entry = [0u8; 128];
+        entry[..name.len()].copy_from_slice(name.as_bytes());
+        entry[64..72].copy_from_slice(&off.to_le_bytes());
+        entry[72..80].copy_from_slice(&size.to_le_bytes());
+        entry[80..112].copy_from_slice(digest);
+        out.extend_from_slice(&entry);
+    }
+    out.resize(HEADER_BYTES, 0);
+    out.extend_from_slice(&body);
+    fs::write(path, &out).unwrap_or_else(|why| panic!("the pack {} writes: {why}", path.display()));
+}
+
+/// The model file the config names (`packs/fake.basalt`, relative to the
+/// boot's working dir): a real minimal Qwen4 pack - a meta naming the
+/// `qwen4exp` architecture and the `qwen4` chat protocol (`pack_info` reads
+/// both, `basalt @ 0db0a4faa, serve/engine/modelfile.py` 108-110) plus the
+/// tiny qwen4 tokenizer files as the `tokenizer/*` sections (the set
+/// `TOKENIZER_NEEDED` plus the `pre`-naming `tokenizer.json`,
+/// `pk2_pack_boot.rs`'s `write_pack_at`). The fake ENGINE never reads it;
+/// the binary's start-up does.
+fn write_model_pack(dir: &Path) {
+    let meta = serde_json::to_vec(&json!({
+        "name": MODEL,
+        "gguf_kv": {
+            "general.architecture": "qwen4exp",
+            "tokenizer.chat_protocol": "qwen4",
+        },
+    }))
+    .unwrap_or_else(|err| panic!("the meta is valid JSON: {err}"));
+    let tok_dir = tokenizer_dir();
+    let read = |name: &str| {
+        fs::read(tok_dir.join(name)).unwrap_or_else(|err| panic!("the tokenizer file {name} reads: {err}"))
+    };
+    let secs = [
+        Sec {
+            name: "meta",
+            data: &meta,
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/vocab.json",
+            data: &read("vocab.json"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/merges.txt",
+            data: &read("merges.txt"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/token_type.json",
+            data: &read("token_type.json"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/tokenizer.json",
+            data: &read("tokenizer.json"),
+            digest: None,
+        },
+    ];
+    let packs = dir.join("packs");
+    fs::create_dir_all(&packs).unwrap_or_else(|err| panic!("the packs dir creates: {err}"));
+    write_pack(&packs.join("fake.basalt"), &Head::default(), &secs);
+}
+
 /// The one-model, one-replica `--config` the binary boots on: a Basalt model
-/// (no `"backend"` is Basalt, `flowtilla-config`'s `BACKEND_KINDS`) over a pack
-/// path the fake never reads, with the engine's own words. `--engine-bin` and
-/// `--tokenizer` are NOT here: the config file refuses `server.engine-bin`
-/// (`flowtilla-config/src/schema.rs` 638), so both come from the command line
-/// and the merge puts them in every model's words (`main.rs` 1035-1046).
+/// (no `"backend"` is Basalt, `flowtilla-config`'s `BACKEND_KINDS`) over the
+/// real minimal pack `write_model_pack` writes to `packs/fake.basalt` (the
+/// fake ENGINE never reads it; the binary's start-up does), with the engine's
+/// own words. `--engine-bin` is NOT here: the config file refuses
+/// `server.engine-bin` (`flowtilla-config/src/schema.rs` 638), so it comes
+/// from the command line and the merge puts it in every model's words
+/// (`main.rs` 1035-1046). `--tokenizer` is gone: PK2 reads the tokenizer off
+/// the pack (`main.rs` 1650: it is no longer read for a Basalt model).
 fn write_config(dir: &Path) -> PathBuf {
     let config = json!({
         "version": 2,
@@ -190,16 +323,20 @@ struct Boot {
 
 impl Boot {
     /// Spawn the built `flowtilla` on a fresh loopback port over this test's
-    /// config, with `XDG_CACHE_HOME` and `RUST_LOG` set and both streams
-    /// redirected into files in the scratch dir. The port is taken and retried
-    /// by `boot_port::spawn_on_fresh_port`, which watches the child for its
+    /// config and the real minimal pack `write_model_pack` writes, with `HOME`
+    /// (the pack's cache dir lands under it, never under the real `$HOME`),
+    /// `XDG_CACHE_HOME` and `RUST_LOG` set and both streams redirected into
+    /// files in the scratch dir. The port is taken and retried by
+    /// `boot_port::spawn_on_fresh_port`, which watches the child for its
     /// ready line so a healthy one costs no part of the bound.
     fn start(dir: &Path) -> Self {
         let config = write_config(dir);
+        write_model_pack(dir);
         let bin = engine_bin();
-        let tokenizer = tokenizer_dir();
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).unwrap_or_else(|err| panic!("the cache dir creates: {err}"));
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap_or_else(|err| panic!("the home dir creates: {err}"));
         let mut out_log = dir.join("flowtilla.out.log");
         let mut err_log = dir.join("flowtilla.err.log");
         let (child, port) = spawn_on_fresh_port(
@@ -217,9 +354,8 @@ impl Boot {
                     .arg(port.to_string())
                     .arg("--engine-bin")
                     .arg(&bin)
-                    .arg("--tokenizer")
-                    .arg(&tokenizer)
                     .current_dir(dir)
+                    .env("HOME", &home)
                     .env("XDG_CACHE_HOME", &cache)
                     .env("RUST_LOG", "info")
                     .stdout(Stdio::from(out))
@@ -370,9 +506,13 @@ async fn wait_loaded(boot: &mut Boot) {
         let answer = raw(boot.port, request("GET", "/metrics", None)).await;
         if status_of(&answer) == Some(200) {
             let body: Value = serde_json::from_slice(&payload_of(&answer)).unwrap_or(Value::Null);
+            // The row is the Python's `/v1/models` entry the assembly carries
+            // (`Service.model_entry`, serve/service.py 114-124): `models[].id`
+            // names the model, `models[].status.value` its word.
             let loaded = body.get("models").and_then(Value::as_array).is_some_and(|models| {
                 models.iter().any(|model| {
-                    model.get("name") == Some(&json!(MODEL)) && model.get("value") == Some(&json!("loaded"))
+                    model.get("id") == Some(&json!(MODEL))
+                        && model.get("status").and_then(|status| status.get("value")) == Some(&json!("loaded"))
                 })
             });
             if loaded {

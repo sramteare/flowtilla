@@ -45,8 +45,6 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 use fake::{sse_steps, start, Fake, Resp, Route, Step};
@@ -683,43 +681,6 @@ fn spawn_child(dir: &Path, config: &Path, port: u16) -> Child {
         .expect("the flowtilla binary spawns")
 }
 
-/// The H7 all-refused test's probe thread: the child's listener lives only the
-/// few milliseconds between its bind and the give-up's stop opening the drain,
-/// and [`boot_port`]'s ready-line watch hands the child back AFTER the ready
-/// line - a probe started only once the child is back would miss the whole
-/// window. The thread probes its candidate port from the spawn on, until the
-/// stop flag stands, and records the FIRST answer it reads under this port's
-/// own flag: an answer of a FOREIGN listener on an abandoned candidate can
-/// never stand for the final child's port. A refused connect, a read timeout
-/// or a reset on the way out (the child ending mid-request) are all no answer,
-/// never a panic: the thread races the child's own exit.
-fn spawn_probe_thread(port: u16, answered: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
-        let req = request("GET", "/health", None);
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
-            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-            let Ok(mut socket) = TcpStream::connect_timeout(&addr, Duration::from_millis(50)) else {
-                continue;
-            };
-            let _ = socket.set_read_timeout(Some(Duration::from_millis(50)));
-            let _ = socket.set_write_timeout(Some(Duration::from_millis(50)));
-            let _ = socket.write_all(&req);
-            let mut data: Vec<u8> = Vec::new();
-            let mut buf = [0_u8; 4096];
-            while let Ok(n) = socket.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                data.extend_from_slice(&buf[..n]);
-            }
-            if status_of(&data).is_some() {
-                answered.store(true, Ordering::Relaxed);
-            }
-        }
-    });
-}
-
 /// The H7 refused-FIRST test's wait: the SECOND model's chat answers 200
 /// within [`BOOT_WAIT`] - its on-demand load rides the first chat, no eager
 /// load standing on the refused slot 0 - and a child that ended first is said
@@ -966,33 +927,23 @@ async fn a_refused_first_model_leaves_the_second_serving() {
 
 /// H7 (lane E), HIGH 2: every model refused gives rc 2, not rc 1. A config
 /// `[bad1, bad2]` without `--lazy` - both Basalt entries with no engine binary
-/// - ends the whole start with the registration's give-up: the process exits
-/// with code 2 within a bounded wait, stderr carries the give-up line, and the
-/// port answered at least once before the exit. The probe threads stand on the
-/// port from the spawn on - the listener lives only the few milliseconds
-/// between the bind and the give-up's stop, and the ready-line watch hands the
-/// child back after the ready line - and the fatal arm must be checked BEFORE
-/// the eager-failed arm in `first_of`, or the refused models' eager failure
-/// would win the tie and decide rc 1.
+/// - ends the whole start with the registration's give-up. The contract is the
+/// text and the exit: the process exits with code 2 within a bounded wait, and
+/// stderr carries the ready line, the refuse line of each configured alias and
+/// the give-up line. The port is NOT required to answer: the server gives up
+/// within milliseconds of the ready line, so the listener is gone before any
+/// probe could win the race, and waiting for an answer would fail on a quiet
+/// machine while passing only under load.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_model_refused_exits_2() {
     let started = std::time::Instant::now();
     let dir = scratch("every_model_refused_exits_2");
     let config = write_config(&dir, None, &all_refused_models());
     let err_log = dir.join("flowtilla.err.log");
-    let stop = Arc::new(AtomicBool::new(false));
-    // One answered flag per candidate port: an answer of a FOREIGN listener on
-    // an abandoned candidate can never stand for the final child's port.
-    let mut probed: Vec<(u16, Arc<AtomicBool>)> = Vec::new();
-    let (mut child, port) = boot_port::spawn_on_fresh_port(
-        |port| {
-            let answered = Arc::new(AtomicBool::new(false));
-            spawn_probe_thread(port, Arc::clone(&answered), Arc::clone(&stop));
-            probed.push((port, answered));
-            boot_port::Spawned {
-                child: spawn_child(&dir, &config, port),
-                err_log: err_log.clone(),
-            }
+    let (mut child, _port) = boot_port::spawn_on_fresh_port(
+        |port| boot_port::Spawned {
+            child: spawn_child(&dir, &config, port),
+            err_log: err_log.clone(),
         },
         boot_port::fresh_ports(),
     );
@@ -1018,23 +969,22 @@ async fn every_model_refused_exits_2() {
         tail(&err_log)
     );
 
-    // The port answered at least once before the exit: the final child's own
-    // flag, read after the end - the thread probed the whole life.
-    let (_, answered) = probed
-        .iter()
-        .find(|(probed_port, _)| *probed_port == port)
-        .expect("every candidate port has its probe");
-    assert!(
-        answered.load(Ordering::Relaxed),
-        "the port never answered before the exit: {}",
-        tail(&err_log)
-    );
-    stop.store(true, Ordering::Relaxed);
-
     let stderr = wait_stderr(&err_log, "[server] error: no model passed its checks").await;
     assert!(
         stderr.contains("[server] error: no model passed its checks"),
         "stderr carries no give-up line: {stderr}"
+    );
+    assert!(
+        stderr.contains("ready http://127.0.0.1:"),
+        "stderr carries no ready line: {stderr}"
+    );
+    assert!(
+        stderr.contains("[server] error: model 'bad1': "),
+        "stderr carries no refuse line for 'bad1': {stderr}"
+    );
+    assert!(
+        stderr.contains("[server] error: model 'bad2': "),
+        "stderr carries no refuse line for 'bad2': {stderr}"
     );
     eprintln!("every_model_refused_exits_2 finished in {:?}", started.elapsed());
 }

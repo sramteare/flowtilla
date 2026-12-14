@@ -117,7 +117,70 @@ all plants were caught, exit 1 when any was NOT CAUGHT, exit 2 on a SCRIPT
 ERROR. Run it as a whole through the operator's token; its own cargo calls
 stay plain.
 
-## Later layers
+## Layer 2: the live capture
 
-Layer 1 is the corpus: fixtures Python already produced. Layer 2 - a live
-run, a real Python capture against a running server - comes later.
+Layer 1 is the corpus: fixtures Python already produced. Layer 2 is a live
+run - a real Python capture against a running server - and it reuses every
+piece of layer 1 rather than copying any of it.
+
+`crates/flowtilla-server/tests/tool_gate_telemetry_live.rs` is the gate. It
+boots the real `flowtilla` binary the way `../tool_gate/tool_gate.rs` does -
+the scripted fake behind a `socat` forwarder, one eager model, alias `m`, no
+requests - and runs `tests/tool_gate_telemetry/drive_live.py` against its port.
+The driver starts the real Python reference the way `../../tools/live_routes_fixtures.py`
+starts one - a `ProcessEngine` over `../../conformance/fake-engine/fake_batch.py`
+behind a patched `subprocess.Popen`, a real `Service` (model alias `m`),
+`serve(svc, port=0)` - reads both servers' `/metrics` over real HTTP, and
+captures two states: the idle state (one loaded model, no requests, the state
+the corpus and the tool gate pin) and, after a few finished requests put through
+both servers, the after-requests state (counters and records non-zero on both
+sides). Each body is parsed by `llm-stats`' own functions over the five families
+and diffed with the type-aware `eq` **imported** from `drive_pairs.py` (and the
+tool loaded through the sibling gate's `load_tool`, **imported** from
+`../tool_gate/drive.py`); the driver writes one JSON verdict and the test fails
+on any diff `live_gaps.json` does not name.
+
+The gate is opt-in like layer 1, and needs BOTH operator paths: `$BASALT_REF`
+(the basalt @ 0db0a4faa checkout with `.venv/bin/python`) and
+`$FLOWTILLA_TOOLS_DIR` (the directory holding `llm-stats`). Either unset, the
+test prints its standard skip line and passes; it never runs by default. Set,
+the reference's own interpreter (`$BASALT_REF/.venv/bin/python`) runs the driver,
+the tool is read from the tools dir at run time only, and no bytecode is written
+beside it.
+
+```sh
+BASALT_REF=/path/to/basalt-live-main \
+FLOWTILLA_TOOLS_DIR=/path/to/llm-tools/bin \
+  cargo nextest run -p flowtilla-server --test tool_gate_telemetry_live
+```
+
+### The named host gaps
+
+`live_gaps.json` names the `(state, family, field)` differences the two live
+servers cannot share, each with the item that closes it - the way the tool
+gate's golden `known_gaps` does, so nothing passes silently. They are of two
+kinds:
+
+- the engine facts (`engine.max_context`, `engine.version`, `engine.engine`):
+  the reference's fake engine reports `INFO engine=0.0.1` and `READY 4096`,
+  while the tool-gate config's `openai_child` profile serves no `/slots` and no
+  INFO, so Flowtilla's engine facts stand at 0 / absent until they land (the
+  same gap the tool gate's golden pins for `info.ctx`);
+- the per-request figures of the after-requests state (the `counters`,
+  `records` and `engine.maya_figures` fields): the two servers run different
+  fake engines - the reference's `fake_batch.py` (Basalt protocol) against
+  Flowtilla's OpenAI scripted fake - so the token counts, the `finish` reason
+  and the wall-clock timings each side reports differ by construction.
+
+The hardware block (card numbers, the live GPU/CPU readings), the conversation
+and the console families (`best`, `experts_map`, `gaps`) are NOT among the five
+families `llm-stats` parses over a `/metrics` block, so the gate does not compare
+them; `live_gaps.json`'s `scope` note puts their absence from the comparison on
+the record.
+
+### The plant
+
+Layer 2's proof is a change on the Flowtilla side that the diff must name and
+fail: the same `assemble.rs` plants `plants.sh` drives for layer 1 (e.g.
+`live.queued + 1`) surface here as an unnamed `live.queued` diff in the idle
+state, which fails the gate naming the field. Restore the file by its md5 after.

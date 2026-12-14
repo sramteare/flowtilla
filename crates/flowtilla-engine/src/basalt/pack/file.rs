@@ -171,6 +171,30 @@ pub struct PackInfo {
     pub cache_dir_name: String,
 }
 
+/// The JSON kind of a value, as the shape refusals name it.
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "JSON null",
+        Value::Bool(_) => "a JSON boolean",
+        Value::Number(_) => "a JSON number",
+        Value::String(_) => "a JSON string",
+        Value::Array(_) => "a JSON array",
+        Value::Object(_) => "a JSON object",
+    }
+}
+
+/// Python's truth of a decoded JSON value, for `meta.get("gguf_kv") or {}`.
+fn python_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
 /// Read what a pack implies (basalt @ 0db0a4faa `serve/engine/modelfile.py` 95-118): the meta
 /// section, the arch and protocol it names, the model name (`alias` wins, else the meta's
 /// `name`, else `"basalt"` - an empty one falls through, as Python's `or` does), the sampling
@@ -180,18 +204,33 @@ pub struct PackInfo {
 /// # Errors
 ///
 /// Whatever [`Pack::read`] answers for `meta` or a tokenizer section, plus
-/// [`PackError::BadMeta`] when the meta section is not valid JSON and [`PackError::NoTokenizer`]
-/// when the pack has no `tokenizer/vocab.json`.
+/// [`PackError::BadMeta`] when the meta section is not valid JSON, [`PackError::MetaShape`] when
+/// it parses but is not a JSON object or its `gguf_kv` is a truthy non-object (Python raises
+/// there), and [`PackError::NoTokenizer`] when the pack has no `tokenizer/vocab.json`.
 pub fn pack_info(pack: &Pack, alias: Option<&str>) -> Result<PackInfo, PackError> {
     let meta: Value = serde_json::from_slice(&read_capped(pack, "meta")?).map_err(|err| PackError::BadMeta {
         path: pack.path.display().to_string(),
         err: err.to_string(),
     })?;
-    let kv = meta
-        .get("gguf_kv")
-        .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or_else(|| Value::Object(Map::new()));
+    // `meta.get(...)` raises for a meta that is not a JSON object, and `(meta.get("gguf_kv") or {})`
+    // raises at its first `.get` for a TRUTHY non-object; a falsy one reads as `{}`
+    // (modelfile.py 110-113).
+    let Some(meta_map) = meta.as_object() else {
+        return Err(PackError::MetaShape {
+            path: pack.path.display().to_string(),
+            what: format!("the meta section is {}, not an object", json_kind(&meta)),
+        });
+    };
+    let kv = match meta_map.get("gguf_kv") {
+        Some(Value::Object(map)) => Value::Object(map.clone()),
+        Some(other) if python_truthy(other) => {
+            return Err(PackError::MetaShape {
+                path: pack.path.display().to_string(),
+                what: format!("the meta's gguf_kv is {}, not an object", json_kind(other)),
+            });
+        }
+        _ => Value::Object(Map::new()),
+    };
 
     let arch = kv
         .get("general.architecture")

@@ -74,11 +74,15 @@
 # The `routes` root owns the `Shared` handle, `ServerConfig`, the `app` router
 # builder and the model-name helpers every handler reads. Its table edges are to
 # `security`, where `ServerConfig::default` computes the start-up Host names, to
-# `model_text`, whose port trait `ServerConfig` holds per model, and to `facts`,
-# whose `EngineFacts` closure `ServerConfig` holds (all helper -> helper / leaf).
-# Its handlers are `super`-children that reach it back via the up-navigation
-# rule, not listed here, so it reaches no handler.
-routes = ["security", "model_text", "facts"]
+# `model_text`, whose port trait `ServerConfig` holds per model, to `facts`,
+# whose `EngineFacts` closure `ServerConfig` holds (all helper -> helper / leaf),
+# and to `telemetry`, whose `LiveRoutes` fields carry the start-up's
+# `telemetry::live_input::TotalsRegistry` and the hub's root `TelemetryHandle`
+# (TM10's `/metrics` wiring; the entry covers the root and its parts - the
+# acyclicity gate sees the concrete `routes` -> `telemetry` edge). Its handlers
+# are `super`-children that reach it back via the up-navigation rule, not
+# listed here, so it reaches no handler.
+routes = ["security", "model_text", "facts", "telemetry"]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
 # retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`
@@ -126,7 +130,21 @@ routes = ["security", "model_text", "facts"]
   "routes::turn",
 ]
 "routes::pyjson" = []
-"routes::status" = ["routes::body", "routes::gates", "facts"]
+# The `/metrics` route (TM10): the handler reaches the pure assembly it answers
+# through (`telemetry::assemble`), the live-input seam that shapes the request's
+# corpus `input` from the server state (`telemetry::live_input`) and the Accept
+# matrix's `wants_prometheus` + 0.0.4 content type (`telemetry::prom`). All
+# three are telemetry parts the handler reads - handler -> helper, the table's
+# direction; `telemetry::assemble` stays pure (it gains no `facts` edge: the
+# live read carries the facts in the input it shapes).
+"routes::status" = [
+  "routes::body",
+  "routes::gates",
+  "facts",
+  "telemetry::assemble",
+  "telemetry::live_input",
+  "telemetry::prom",
+]
 "routes::util" = [
   "routes::body",
   "routes::error_map",
@@ -151,8 +169,13 @@ routes = ["security", "model_text", "facts"]
 # text (both helper -> helper), and the `routes` root up-navigationally for the
 # `Shared` handle its helpers take. It reaches no handler and no gates: a route
 # gates its own request before it hands the turn over. Its one reach into
-# `media` is the image check `start_generation_inner` runs at the call.
-"routes::turn" = ["routes::body", "routes::media", "security"]
+# `media` is the image check `start_generation_inner` runs at the call. Its
+# reach into `telemetry` is TM10b-2's finished-request feed: the turn guard
+# carries the hub's `TelemetryHandle` (the `routes` root's `LiveRoutes.telemetry`
+# field, `None` with telemetry OFF) and the model's alias, and sends
+# `TelemetryMsg::RequestFinished` where the request ends - helper -> telemetry,
+# the table's direction, and the same edge the `routes` root already carries.
+"routes::turn" = ["routes::body", "routes::media", "security", "telemetry"]
 
 # `model_text` is the per-model tokenizer/chat-template port the three text
 # routes read: a leaf like `security` - the port trait, reaching no other module.
@@ -184,7 +207,18 @@ telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 # `live_input` turns the live state into the `/metrics` input (TM10b, lane A):
 # it reads the engine facts and keeps the per-model totals over `totals`'s file
 # functions; it takes the handles it reads as arguments and reaches no handler.
-"telemetry::live_input" = ["facts", "telemetry::hw", "telemetry::totals"]
+# `telemetry::registry` is the zero-state Prometheus snapshot's bucket bounds -
+# the reference's own bounds (`serve/prometheus.py` 12-14), owned by the
+# registry's histograms alone (TM10's `/metrics` wiring: the input's `prom`
+# field is required, and the hub feeds no finished request yet, so the snapshot
+# stands at the registry's zero state). The registry is a leaf: the edge keeps
+# the graph acyclic.
+"telemetry::live_input" = [
+  "facts",
+  "telemetry::hw",
+  "telemetry::registry",
+  "telemetry::totals",
+]
 "telemetry::logs" = []
 "telemetry::monitor" = []
 "telemetry::prom" = []
@@ -196,7 +230,12 @@ telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 # the shared `routes::body`/`routes::gates` plus their telemetry part.
 "routes::logs" = ["routes::body", "routes::gates", "telemetry::logs"]
 "routes::monitor" = ["routes::body", "routes::gates", "telemetry::monitor"]
-"routes::pricing" = ["routes::body", "routes::gates", "telemetry::totals"]
+"routes::pricing" = [
+  "routes::body",
+  "routes::gates",
+  "telemetry::live_input",
+  "telemetry::totals",
+]
 
 # TM5b: the monitor page and the files it loads - a handler as above, but it
 # asks no gate (Python checks no key before the page and the file branches,
