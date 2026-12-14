@@ -41,7 +41,7 @@
 //! translation must carry everything Python's render reads before its message list may be rendered.
 //! Only `openai` does - and since LD-R slice a its translation carries a non-empty `reasoning_content`
 //! of ANY role down to the render (`serve/frontend.py` 690-695), so (a) drives every rendered
-//! `openai` case but the two KNOWN_GAPS below, and (e) drives the reasoning witness itself. The
+//! `openai` case but the one KNOWN_GAP below, and (e) drives the reasoning witness itself. The
 //! `anthropic` and `responses` translations do not yet (prior reasoning, joined text blocks, the role
 //! mapping), so (c) and (d) hold their FIRST rendered case of each route to the refusal it gave
 //! before the render existed - `spec_of`'s `Unsupported`, worded by each route's own error table -
@@ -153,22 +153,14 @@ fn qwen38_pack() -> Option<PathBuf> {
     std::env::var_os("FLOWTILLA_QWEN38_PACK").map(PathBuf::from)
 }
 
-/// Two rendered `openai` cases are NOT driven by (a)'s loop, each held by another item and named
-/// here, so a case that starts to pass or fail for another reason is seen:
-/// - `openai-reasoning_preserve_false`: LD-R slice a's translation carries the prior
-///   `reasoning_content` down to the render (`serve/frontend.py` 690-695), and the family's
-///   true/absent renders match Python's ((a) drives `true`, (e) witnesses `absent`), but the Jinja
-///   arm does not apply the request's `preserve_reasoning: false` yet - the Qwen4 arm does
-///   (`EncodeOptions.preserve_thinking`, `serve/frontend.py` 743 +
-///   `serve/models/qwen4_encoding.py` 147-151): Python drops the prior reasoning from the assistant
-///   turn (the 382-byte golden) while this port renders it (425 bytes). Held for the Jinja arm's
-///   preserve seam.
+/// One rendered `openai` case is NOT driven by (a)'s loop, held by another item and named here,
+/// so a case that starts to pass or fail for another reason is seen:
 /// - `openai-default-low-no-effort` is the plain request rendered by a service whose DEFAULT reasoning
 ///   effort is `low` (`serve/service.py`, the `--reasoning-effort` server setting); this rig's config
 ///   names no default effort, so the plain request renders with none and its prompt differs from the
 ///   golden. The other five `default-*` cases are byte-identical, request and prompt, to cases driven
 ///   below.
-const KNOWN_GAPS: [&str; 2] = ["openai-reasoning_preserve_false", "openai-default-low-no-effort"];
+const KNOWN_GAPS: [&str; 1] = ["openai-default-low-no-effort"];
 
 /// The meta section with the `gguf_kv` (the pack writer of `tests/basalt_c2_render_of.rs`, which
 /// copies `basalt_pk1_pack/support.rs`'s `meta_json`).
@@ -1073,9 +1065,10 @@ fn responses_message_lists_stay_refused_on_basalt() {
 /// `openai-reasoning_preserve_absent`, the assistant turn's prior reasoning Python's render reads,
 /// goes out BYTE FOR BYTE as the body of `POST /v1/chat/completions` and reaches the engine as
 /// PYTHON'S OWN PROMPT: a 2xx, and the recording's one PROMPT is the corpus's own head and `text`
-/// body. (a) drives the family's `reasoning_preserve_true`, which reaches the engine as Python's
-/// PROMPT like this witness; `reasoning_preserve_false` waits for the Jinja arm's preserve seam
-/// (KNOWN_GAPS).
+/// body. (a) drives the family's `reasoning_preserve_true` and `reasoning_preserve_false` - for
+/// the latter the Jinja arm passes `preserve_thinking: false` to the template, which then renders
+/// an assistant turn before the last query WITHOUT its think block - and both reach the engine as
+/// Python's PROMPT like this witness.
 #[test]
 fn a_reasoning_preserve_chat_reaches_the_engine_as_pythons_prompt() {
     if qwen38_pack().is_none() {

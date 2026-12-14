@@ -288,6 +288,18 @@ pub fn render_text(
             if let Some(eff) = &effort {
                 kwargs.insert("reasoning_effort".to_string(), json!(eff));
             }
+            // `preserve_reasoning: false`, the word the Qwen4 arm above carries
+            // through EncodeOptions.preserve_thinking: the template reads the
+            // same word as its own `preserve_thinking` kwarg and renders an
+            // assistant turn before the last query WITHOUT its think block when
+            // it is false (a turn after the last query keeps its thinking - the
+            // template's own rule; the reasoning stays in the messages the
+            // template reads). Jinja has no base default, so only an explicit
+            // false is passed; None and Some(true) keep, as the absent case
+            // already matches Python.
+            if req.reasoning.preserve == Some(false) {
+                kwargs.insert("preserve_thinking".to_string(), json!(false));
+            }
             // Qwen3.8 step 1c: the Jinja render marks the literal tags before
             // the template and restores them after (basalt @ 0db0a4faa,
             // serve/service.py 1373-1381); the Qwen4 arm above never marks.
