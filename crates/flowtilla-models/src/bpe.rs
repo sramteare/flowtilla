@@ -1,21 +1,24 @@
-//! Byte-level BPE tokenizer for the Qwen4-35B-A3B and Qwen3.8 packs.
+//! Byte-level BPE tokenizer for the Qwen4-35B-A3B, Qwen3.8 and DeepSeek-V4.1
+//! packs.
 //!
-//! Rust port of the `Tokenizer` class in BASALT `tools/tokenizer.py`, limited
-//! to the two pre-tokenizers these models use, both the `QWEN35_PATTERN`
-//! split: `"qwen4"` with `ignore_merges` on and `"qwen35"` with
-//! `ignore_merges` off (`tools/tokenizer.py:82-84,124`). The `SentencePiece`
-//! and multi-regex paths of the Python are out of scope.
+//! Rust port of the `Tokenizer` class in BASALT `tools/tokenizer.py`: the two
+//! `QWEN35_PATTERN` pres (`"qwen4"` with `ignore_merges` on and `"qwen35"`
+//! with `ignore_merges` off, `tools/tokenizer.py:82-84,124`) and the
+//! `"joyai-llm"` pre of the three `JOYAI_PATTERNS` regexes applied IN TURN
+//! (`tools/tokenizer.py:47-53,79`, `ignore_merges` off - `"joyai-llm"` is not
+//! in `IGNORE_MERGES`). The `SentencePiece` path of the Python is out of
+//! scope.
 //!
-//! Function map (Python lines of `tools/tokenizer.py`):
+//! Function map (Python lines of `tools/tokenizer.py`, basalt @ 0db0a4faa):
 //! * [`bytes_to_unicode`] — `bytes_to_unicode` (17-28).
 //! * [`Bpe::from_parts`] — `Tokenizer.__init__` (103-158) plus `tokenizer_of`
 //!   in `serve/server.py:351-366`.
-//! * [`Bpe::encode`] — `encode` and `_encode_matching` (305-360).
-//! * `Bpe::encode_run` — `_encode_run` (294-303); `Bpe::encode_plain` —
-//!   `_encode_plain` (263-282); `Bpe::split` — `_split` (244-262).
-//! * `Bpe::bpe_short` — `_bpe` (180-197); `Bpe::bpe_heap` — `_bpe_heap` (199-242).
-//! * [`Bpe::token_bytes`] — `token_bytes` (351-369); [`Bpe::decode`] —
-//!   `decode` (371-372).
+//! * [`Bpe::encode`] — `encode` and `_encode_matching` (303-341).
+//! * `Bpe::encode_run` — `_encode_run` (294-301); `Bpe::encode_plain` —
+//!   `_encode_plain` (256-281); `Bpe::split` — `_split` (237-254).
+//! * `Bpe::bpe_short` — `_bpe` (180-197); `Bpe::bpe_heap` — `_bpe_heap` (199-233).
+//! * [`Bpe::token_bytes`] — `token_bytes` (343-363); [`Bpe::decode`] —
+//!   `decode` (365-366).
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -32,6 +35,21 @@ const QWEN35_PATTERN: &str = concat!(
     "|\\s+(?!\\S)",
     "|\\s+"
 );
+
+/// The `joyai-llm` pre-tokenizer, verbatim from `tools/tokenizer.py:49-53
+/// (JOYAI_PATTERNS)` - the comment at 47-48 states the semantics: the regexes
+/// apply in turn, each one splitting the pieces the previous left; text a
+/// regex does not match stays a piece for the next. Digit runs of up to three,
+/// then CJK Unified Ideographs / Hiragana / Katakana runs, then the
+/// letter/punctuation/whitespace regex. The second pattern's escapes are
+/// Rust `\u{...}` escapes of the compiler, resolved to the very characters
+/// the Python's non-raw string holds (the third pattern is a raw string in
+/// both languages; `r##"..."##` because it contains `"#`).
+const JOYAI_PATTERNS: [&str; 3] = [
+    r"\p{N}{1,3}",
+    "[\u{4e00}-\u{9fa5}\u{3040}-\u{309f}\u{30a0}-\u{30ff}]+",
+    r##"[!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"##,
+];
 
 /// `_bpe`'s `HEAP_MIN = 64` (`tools/tokenizer.py:199`): longer words merge through the heap.
 const HEAP_MIN: usize = 64;
@@ -76,9 +94,10 @@ pub enum BpeError {
     /// misused this way, so the port refuses instead.
     BadOffset(usize),
     /// The `pre` of [`Bpe::from_parts`] names a pre-tokenizer this port does
-    /// not cover: only `"qwen4"` and `"qwen35"` are ported (the same split,
-    /// the first with `ignore_merges` on and the second off); every other
-    /// pre is refused, not encoded as if it were one of the two.
+    /// not cover: `"qwen4"` and `"qwen35"` (the same `QWEN35_PATTERN` split,
+    /// the first with `ignore_merges` on and the second off) and `"joyai-llm"`
+    /// (the three `JOYAI_PATTERNS` regexes applied in turn) are ported; every
+    /// other pre is refused, not encoded as if it were one of them.
     UnsupportedPre(String),
 }
 
@@ -242,8 +261,8 @@ fn heap_key(rank: u32, pos: usize, left: usize, right: usize) -> Reverse<(u32, u
     Reverse((rank, pos, left, right))
 }
 
-/// Byte-level BPE tokenizer, the `QWEN35_PATTERN` split, `ignore_merges` as
-/// [`Bpe::from_parts`] sets it from the `pre`.
+/// Byte-level BPE tokenizer, the `QWEN35_PATTERN` or the `JOYAI_PATTERNS`
+/// split, `ignore_merges` as [`Bpe::from_parts`] sets it from the `pre`.
 pub struct Bpe {
     /// token string -> id, the Python `self.ids`.
     encoder: HashMap<String, u32>,
@@ -268,8 +287,10 @@ pub struct Bpe {
     /// the type 4 literals and the type 3 + 4 literals, longest first.
     always_re: Option<fancy_regex::Regex>,
     all_re: Option<fancy_regex::Regex>,
-    /// the `QWEN35_PATTERN` split (`self._res`, the single-pattern case).
-    pattern: fancy_regex::Regex,
+    /// `self._res` (`tools/tokenizer.py:123`): the compiled pre-tokenizer
+    /// patterns. A list, because Python's `_split` (237-254) applies several
+    /// regexes IN TURN - each one splitting only the pieces the previous left.
+    patterns: Vec<fancy_regex::Regex>,
 }
 
 impl std::fmt::Debug for Bpe {
@@ -291,14 +312,16 @@ impl Bpe {
     /// of ints). `pre` is the `pre` field of the pack's
     /// `tokenizer/tokenizer.json`; `tokenizer_of` defaults it to `"qwen35"`
     /// when that file is absent. This port covers `"qwen4"` (the split with
-    /// `ignore_merges` on) and `"qwen35"` (the same split with
-    /// `ignore_merges` off) and no other pre.
+    /// `ignore_merges` on), `"qwen35"` (the same split with `ignore_merges`
+    /// off) and `"joyai-llm"` (the three `JOYAI_PATTERNS` regexes applied in
+    /// turn, `ignore_merges` off), and no other pre.
     ///
     /// # Errors
     ///
     /// [`BpeError::UnsupportedPre`] when `pre` names a pre-tokenizer other
-    /// than `"qwen4"` or `"qwen35"`; [`BpeError::BadJson`] when a file is not
-    /// the JSON shape or the vocab ids do not cover `0..len` once each;
+    /// than `"qwen4"`, `"qwen35"` or `"joyai-llm"`; [`BpeError::BadJson`] when
+    /// a file is not the JSON shape or the vocab ids do not cover `0..len`
+    /// once each;
     /// [`BpeError::DuplicateToken`] for a repeated token;
     /// [`BpeError::MergeNotPair`] and [`BpeError::MergeUnknownToken`] for a
     /// bad merge line; [`BpeError::TypesBeyondTokens`] when `token_type.json`
@@ -306,19 +329,35 @@ impl Bpe {
     /// when a token index does not fit a `u32` id; [`BpeError::BadPattern`]
     /// when the pre-tokenizer or a special alternation does not compile.
     pub fn from_parts(vocab_json: &str, merges_txt: &str, token_type_json: &str, pre: &str) -> Result<Bpe, BpeError> {
-        // Only the qwen35 split is ported, in both of the two ways the Python
-        // runs it: "qwen4" with ignore_merges on and "qwen35" with
-        // ignore_merges off (tools/tokenizer.py:82-84,124). The SentencePiece
-        // and multi-regex paths are out of scope, so any other pre is refused
+        // The ported pres: the qwen35 split both ways the Python runs it -
+        // "qwen4" with ignore_merges on and "qwen35" with ignore_merges off
+        // (tools/tokenizer.py:82-84,124) - and "joyai-llm" with its three
+        // JOYAI_PATTERNS regexes applied IN TURN (tools/tokenizer.py:47-53,79).
+        // The SentencePiece path is out of scope, so any other pre is refused
         // instead of silently encoding the wrong way.
-        if pre != "qwen4" && pre != "qwen35" {
+        if pre != "qwen4" && pre != "qwen35" && pre != "joyai-llm" {
             return Err(BpeError::UnsupportedPre(pre.to_string()));
         }
         // `self.ignore_merges = pre in IGNORE_MERGES` (tools/tokenizer.py:124)
         // with IGNORE_MERGES = {"inkling2", "glm4", "glm5", "qwen4"}
-        // (tools/tokenizer.py:82-84): of the two ported pres only qwen4 is in.
+        // (tools/tokenizer.py:82-84): of the ported pres only qwen4 is in -
+        // "joyai-llm" is NOT, so a piece that is a vocabulary entry still goes
+        // through the ranked merges.
         let ignore_merges = pre == "qwen4";
-        let pattern = fancy_regex::Regex::new(QWEN35_PATTERN).map_err(|e| BpeError::BadPattern(e.to_string()))?;
+        // `self._res = [regex.compile(p) for p in PRE_PATTERNS.get(pre,
+        // [QWEN35_PATTERN])]` (tools/tokenizer.py:123): the qwen35 split is
+        // the one-pattern fallback; "joyai-llm" is the three-pattern
+        // JOYAI_PATTERNS list (tools/tokenizer.py:49-53,79).
+        let source: &[&str] = if pre == "joyai-llm" {
+            &JOYAI_PATTERNS
+        } else {
+            &[QWEN35_PATTERN]
+        };
+        let patterns = source
+            .iter()
+            .map(|p| fancy_regex::Regex::new(p))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| BpeError::BadPattern(e.to_string()))?;
 
         let value: serde_json::Value =
             serde_json::from_str(vocab_json).map_err(|e| BpeError::BadJson(e.to_string()))?;
@@ -409,7 +448,7 @@ impl Bpe {
             special_order,
             always_re: alt(&always_entries)?,
             all_re: alt(&all_entries)?,
-            pattern,
+            patterns,
         };
         Ok(bpe)
     }
@@ -591,23 +630,59 @@ impl Bpe {
         Ok(out)
     }
 
-    /// `_split` (`tools/tokenizer.py:244-262`), the single-pattern case:
-    /// `findall` = every non-overlapping match in order; the pattern cannot
-    /// match empty, so no empty piece ever appears.
-    fn split<'a>(&self, text: &'a str) -> Result<Vec<&'a str>, BpeError> {
-        let mut pieces: Vec<&str> = Vec::new();
-        let mut pos = 0usize;
-        for m in self.pattern.find_iter(text) {
-            // A failed match attempt raises in the Python.
-            let m = m.map_err(|e| BpeError::RegexMatch(e.to_string()))?;
-            if m.start() > pos {
-                pieces.push(&text[pos..m.start()]);
+    /// `_split` (`tools/tokenizer.py:237-254`). One pattern: `findall` — every
+    /// non-overlapping match in order, exactly as the single-pattern case ran
+    /// before the pattern list existed (the `QWEN35_PATTERN` the ported pres
+    /// hold tiles the text, so no gap or tail ever appears there and this is
+    /// `findall` byte for byte). Several patterns: applied IN TURN, each one
+    /// splitting only the pieces the previous left - per piece, the text a
+    /// match does not cover before it (the GAP) and after its last match (the
+    /// TAIL) stays a piece for the next regex, and an EMPTY match is skipped
+    /// (`m.end() > m.start()`), so it never adds an empty piece.
+    ///
+    /// # Errors
+    ///
+    /// [`BpeError::RegexMatch`] when a match attempt of any pattern fails;
+    /// the Python raises out of the iterator there, so no silent stop.
+    pub fn split<'a>(&self, text: &'a str) -> Result<Vec<&'a str>, BpeError> {
+        if self.patterns.len() == 1 {
+            let mut pieces: Vec<&str> = Vec::new();
+            let mut pos = 0usize;
+            for m in self.patterns[0].find_iter(text) {
+                // A failed match attempt raises in the Python.
+                let m = m.map_err(|e| BpeError::RegexMatch(e.to_string()))?;
+                if m.start() > pos {
+                    pieces.push(&text[pos..m.start()]);
+                }
+                pieces.push(&text[m.start()..m.end()]);
+                pos = m.end();
             }
-            pieces.push(&text[m.start()..m.end()]);
-            pos = m.end();
+            if pos < text.len() {
+                pieces.push(&text[pos..]);
+            }
+            return Ok(pieces);
         }
-        if pos < text.len() {
-            pieces.push(&text[pos..]);
+        let mut pieces: Vec<&str> = vec![text];
+        for rx in &self.patterns {
+            let mut next: Vec<&str> = Vec::new();
+            for p in &pieces {
+                let mut pos = 0usize;
+                for m in rx.find_iter(p) {
+                    // A failed match attempt raises in the Python.
+                    let m = m.map_err(|e| BpeError::RegexMatch(e.to_string()))?;
+                    if m.start() > pos {
+                        next.push(&p[pos..m.start()]);
+                    }
+                    if m.end() > m.start() {
+                        next.push(&p[m.start()..m.end()]);
+                    }
+                    pos = m.end();
+                }
+                if pos < p.len() {
+                    next.push(&p[pos..]);
+                }
+            }
+            pieces = next;
         }
         Ok(pieces)
     }
@@ -772,4 +847,150 @@ fn token_bytes_of(i: usize, token: &str, special_ids: &HashMap<String, u32>) -> 
         }
     }
     Ok(raw)
+}
+
+/// The split-semantics tests of [`Bpe::split`]: synthetic pattern lists
+/// pinning what Python's `_split` does with SEVERAL regexes (basalt @
+/// 0db0a4faa tools/tokenizer.py:237-254) - each one splitting only the pieces
+/// the previous left, gaps and tails kept, empty matches skipped. The real
+/// `JOYAI_PATTERNS` list is pinned against the derived texts in
+/// `tests/joyai_split.rs`, and against the pack corpus in
+/// `tests/deepseek41_tokenizer.rs`.
+///
+/// Every expected piece list below came from running Python's own `_split`
+/// on these pattern lists and texts (the generator command; the pieces were
+/// never hand-written):
+///
+/// ```text
+/// $BASALT/.venv/bin/python - "$BASALT" <<'PY'
+/// import sys
+/// sys.path.insert(0, sys.argv[1] + "/tools")
+/// import regex, tokenizer
+/// CASES = {
+///     "in_turn":        ([r"\p{N}{1,3}", "[一-龥]+", "[A-Za-z]+"], "ab123cd漢"),
+///     "empty_skip":     ([r"\p{N}{1,3}", "z*"], "ab"),
+///     "empty_mixed":    ([r"\p{N}{1,3}", r"\p{L}*"], "a1b"),
+///     "tail":           ([r"[A-Za-z]+", r"\p{P}+"], "ab12"),
+///     "gaps":           ([r"[0-9]+", r"[A-Za-z]+"], "ab12cd"),
+///     "empty_text":     ([r"\p{N}{1,3}", "[A-Za-z]+"], ""),
+///     "no_regex2":      ([r"\p{N}{1,3}", "[一-龥]+", "[A-Za-z]+"], "ab123"),
+///     "no_regex1":      ([r"\p{N}{1,3}", "[一-龥]+", "[A-Za-z]+"], "漢字"),
+///     "single_pattern": ([r"\S+|\s+"], "ab cd"),
+/// }
+/// for name, (pats, text) in CASES.items():
+///     tok = tokenizer.Tokenizer(["a"], [], pre="joyai-llm")
+///     tok._res = [regex.compile(p) for p in pats]   # tools/tokenizer.py:123
+///     print(name, tok._split(text))                 # tools/tokenizer.py:237-254
+/// PY
+/// ```
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `Bpe` holding nothing but the given patterns: [`Bpe::split`] reads
+    /// no other field, and these tests pin the split, not a vocabulary.
+    fn bpe_with_patterns(patterns: &[&str]) -> Bpe {
+        let compiled = patterns
+            .iter()
+            .map(|p| match fancy_regex::Regex::new(p) {
+                Ok(rx) => rx,
+                Err(e) => panic!("pattern {p:?} does not compile: {e}"),
+            })
+            .collect();
+        Bpe {
+            encoder: HashMap::new(),
+            token_bytes_table: Vec::new(),
+            ranks: HashMap::new(),
+            ignore_merges: false,
+            special_ids: HashMap::new(),
+            always_re: None,
+            all_re: None,
+            patterns: compiled,
+        }
+    }
+
+    /// The split's pieces as owned strings (the error arm panics: no case
+    /// below fails a match attempt).
+    fn pieces(bpe: &Bpe, text: &str) -> Vec<String> {
+        match bpe.split(text) {
+            Ok(ps) => ps.into_iter().map(String::from).collect(),
+            Err(e) => panic!("split of {text:?} failed: {e}"),
+        }
+    }
+
+    /// The synthetic three-pattern list the mechanism cases share: it mirrors
+    /// `JOYAI_PATTERNS`' shape - digit runs, CJK runs, letters - so each case
+    /// below exercises one behaviour of the IN-TURN loop.
+    const SYNTH: [&str; 3] = [r"\p{N}{1,3}", "[一-龥]+", "[A-Za-z]+"];
+
+    #[test]
+    fn split_applies_each_pattern_only_to_the_pieces_the_previous_left() {
+        // "ab123cd漢": regex 1 pulls "123" out and leaves the gaps "ab" and
+        // "cd漢"; regex 2 pulls "漢" out of the piece "cd漢" it was left;
+        // regex 3 keeps "ab" and "cd" whole. Python: ['ab', '123', 'cd', '漢'].
+        let bpe = bpe_with_patterns(&SYNTH);
+        assert_eq!(pieces(&bpe, "ab123cd漢"), ["ab", "123", "cd", "漢"]);
+    }
+
+    #[test]
+    fn split_keeps_a_text_the_first_pattern_does_not_match() {
+        // "漢字" has no digit, so \p{N}{1,3} matches nothing and regex 2 gets
+        // the whole text as its one piece (and matches it); regex 3 leaves it
+        // as the tail. Python: ['漢字'].
+        let bpe = bpe_with_patterns(&SYNTH);
+        assert_eq!(pieces(&bpe, "漢字"), ["漢字"]);
+    }
+
+    #[test]
+    fn split_keeps_a_text_the_second_pattern_does_not_match() {
+        // "ab123" has no CJK, so regex 2 leaves both pieces of regex 1 alone
+        // and regex 3 matches only "ab", leaving "123" as the tail.
+        // Python: ['ab', '123'].
+        let bpe = bpe_with_patterns(&SYNTH);
+        assert_eq!(pieces(&bpe, "ab123"), ["ab", "123"]);
+    }
+
+    #[test]
+    fn split_keeps_the_gaps_and_the_tail_of_every_pass() {
+        // "ab12cd" under [0-9]+ then [A-Za-z]+: the gap "ab" before "12" and
+        // the tail "cd" after it stay pieces of regex 2, which matches only
+        // "ab" and "cd". Python: ['ab', '12', 'cd']. The same with the tail
+        // alone: "ab12" under [A-Za-z]+ then \p{P}+ - regex 1 leaves the
+        // digit tail "12" and regex 2 does not match it. Python: ['ab', '12'].
+        let bpe = bpe_with_patterns(&[r"[0-9]+", r"[A-Za-z]+"]);
+        assert_eq!(pieces(&bpe, "ab12cd"), ["ab", "12", "cd"]);
+        let bpe = bpe_with_patterns(&[r"[A-Za-z]+", r"\p{P}+"]);
+        assert_eq!(pieces(&bpe, "ab12"), ["ab", "12"]);
+    }
+
+    #[test]
+    fn split_skips_empty_matches() {
+        // "z*" matches empty at every position; Python skips those matches
+        // (`m.end() > m.start()`), so the gaps between them are the pieces.
+        // Python: ['a', 'b'] - keeping the empties would answer ['', 'a',
+        // '', 'b', ''].
+        let bpe = bpe_with_patterns(&[r"\p{N}{1,3}", "z*"]);
+        assert_eq!(pieces(&bpe, "ab"), ["a", "b"]);
+        // The same with a pattern that also matches: \p{L}* on "a1b" matches
+        // "a" and "b" and empty between and around them; the empties drop and
+        // the digit stays a one-character gap. Python: ['a', '1', 'b'].
+        let bpe = bpe_with_patterns(&[r"\p{N}{1,3}", r"\p{L}*"]);
+        assert_eq!(pieces(&bpe, "a1b"), ["a", "1", "b"]);
+    }
+
+    #[test]
+    fn split_of_empty_text_is_no_pieces() {
+        // pieces = [text] = [""], and no regex matches nor tails an empty
+        // piece, so the list empties. Python: [].
+        let bpe = bpe_with_patterns(&SYNTH);
+        assert_eq!(pieces(&bpe, ""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn split_of_a_one_pattern_list_is_the_findall_path() {
+        // A single pattern keeps today's path: \S+|\s+ tiles "ab cd", so
+        // findall, gaps and tail, answer ['ab', ' ', 'cd'] either way.
+        let bpe = bpe_with_patterns(&[r"\S+|\s+"]);
+        assert_eq!(pieces(&bpe, "ab cd"), ["ab", " ", "cd"]);
+    }
 }

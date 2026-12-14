@@ -1,0 +1,25 @@
+{
+ "generated_by": "crates/flowtilla-models/tests/data/deepseek41/gen_deepseek41_tokenizer_corpus.py",
+ "command": "BASALT/.venv/bin/python -I crates/flowtilla-models/tests/data/deepseek41/gen_deepseek41_tokenizer_corpus.py --basalt BASALT --pack PACK",
+ "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+ "pack": "DeepSeek-V4.1-Flash-1017-UD-Q2_K_XL.basalt",
+ "tokenizer_sha256": {
+  "vocab.json": "2f0bf5b31f4aa191d5d0d78291927a4f28c9ceb498a5e345b97e926c4cb99c1a",
+  "merges.txt": "547bace837acea98652eef5669c9b01cee1c73ad1d2a44d6fdce9e6a81c22147",
+  "token_type.json": "0a61021438e5ce6041133495f18fc360a6587aea748b17d953f552d2119ba51e",
+  "tokenizer.json": "f2dd2564efc932af1c394e9d5cc3fc384e4fe7432baedc478db1baa0e4b72990"
+ },
+ "sources": [
+  "tools/model_file.py:277-320",
+  "serve/server.py:351-366",
+  "tools/tokenizer.py:47-53",
+  "tools/tokenizer.py:79",
+  "tools/tokenizer.py:82-84,124",
+  "tools/tokenizer.py:237-254",
+  "tools/tokenizer.py:256-281",
+  "tools/tokenizer.py:294-341",
+  "tools/tokenizer.py:365-366",
+  "serve/prompt.py:30-96"
+ ],
+ "pre": "joyai-llm"
+}
