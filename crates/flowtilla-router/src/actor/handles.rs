@@ -23,8 +23,8 @@ use crate::actor::core_task::{Actor, Clock, ReplyRouter};
 use crate::bounds::{STOP_WAIT, WORK_QUEUE_CAPACITY};
 use crate::core::state::Core;
 use crate::core::types::{
-    Card, Event, Generation, IdSource, Join, Load, ModelId, Preload, Release, ReplicaId, Reserve, SleepControl, TurnId,
-    TurnStart, Unload, Views,
+    Card, Event, Generation, IdSource, Join, Load, ModelId, PlacementId, Preload, Release, ReplicaId, Reserve,
+    SleepControl, TurnId, TurnStart, Unload, Views,
 };
 use crate::records::RequestSummary;
 use crate::registry::{Checked, Registry, StartupView};
@@ -73,15 +73,19 @@ impl Router {
         Self::spawn_inner(core, registry, BTreeMap::new(), backends, hardware, hooks)
     }
 
-    /// The spawn behind the two public ones: `launch_specs` is the per-model
-    /// store the start-up wiring fills through [`crate::api::Setup::launch_spec`]
-    /// (task 12c) and that [`Actor::launch_spec`] reads when it builds a
-    /// replica's launch spec; [`Router::spawn`] and [`Router::spawn_with_registry`]
-    /// keep their signatures and pass the empty store.
+    /// The spawn behind the two public ones: `launch_specs` is the launch-spec
+    /// store keyed by `(model, placement)` - the model-wide specs the start-up
+    /// wiring fills through [`crate::api::Setup::launch_spec`] (task 12c) and
+    /// the per-placement ones through
+    /// [`crate::api::Setup::placement_launch_spec`] (`PL1a`) - and that
+    /// [`Actor::launch_spec`] reads when it builds a replica's launch spec
+    /// (the placement's first, then the model-wide one); [`Router::spawn`] and
+    /// [`Router::spawn_with_registry`] keep their signatures and pass the empty
+    /// store.
     pub(crate) fn spawn_inner(
         core: Core,
         registry: Option<Registry>,
-        launch_specs: BTreeMap<ModelId, LaunchSpec>,
+        launch_specs: BTreeMap<(ModelId, Option<PlacementId>), LaunchSpec>,
         backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
         hardware: Option<Arc<dyn Hardware>>,
         hooks: Hooks,

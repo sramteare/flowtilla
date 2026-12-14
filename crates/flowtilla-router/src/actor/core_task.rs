@@ -36,9 +36,10 @@ use crate::actor::backend::{
 use crate::actor::channel::{Msg, RegCmd, ReplyOwner};
 use crate::bounds::{HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT, PID_PROBE_WAIT};
 use crate::core::state::Core;
-use crate::core::transitions::replica_generation;
+use crate::core::transitions::{carried_placement, replica_generation};
 use crate::core::types::{
-    Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, TurnId,
+    Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState, Reply,
+    TurnId,
 };
 use crate::registry::{Await, Registry, StartupView};
 
@@ -173,13 +174,16 @@ pub(crate) struct Actor {
     /// registers and answered with its 503 when the wait runs out (rule 12c,
     /// the handler thread blocked in `Registry.wait`).
     pub reg_waiting: BTreeMap<TurnId, Msg>,
-    /// The full launch spec per model (task 12c's start-up wiring): what the
-    /// wiring built from the config (`LaunchSpec::from_model_spec`), handed in
-    /// through [`crate::api::Setup::launch_spec`] before the spawn. A replica's
-    /// start applies the replica's own cards on top of it
-    /// ([`Actor::launch_spec`]); a model with no stored spec keeps the
-    /// name-only spec, exactly as before the wiring.
-    pub launch_specs: BTreeMap<ModelId, LaunchSpec>,
+    /// The full launch specs the start-up wiring built (task 12c's), keyed by
+    /// `(model, placement)`: what the wiring built from the config
+    /// (`LaunchSpec::from_model_spec`), handed in through
+    /// [`crate::api::Setup::launch_spec`] (the model-wide spec, `None`) and
+    /// [`crate::api::Setup::placement_launch_spec`] (one placement's own, `PL1a`)
+    /// before the spawn. A replica's start applies the replica's own cards on
+    /// top of it ([`Actor::launch_spec`]), which reads the placement's spec
+    /// first where the replica stands on one; a model with no stored spec keeps
+    /// the name-only spec, exactly as before the wiring.
+    pub launch_specs: BTreeMap<(ModelId, Option<PlacementId>), LaunchSpec>,
     /// When the holder-pid beat next reads (rules R2.3, R2.7): armed while any
     /// hold carries a pid, `None` where no hold does. The actor's own deadline
     /// beside the core's and the registry's, because the beat is a reading of
@@ -956,6 +960,18 @@ impl Actor {
     /// wiring stored for the replica's model (task 12c, `Setup::launch_spec`)
     /// with the replica's own cards applied, or - where the wiring stored
     /// none - the model's name and its replica's cards, as before the wiring.
+    ///
+    /// `PL1a` (R1.8): a placement carries its own spec - the variant's words
+    /// and cards the start-up wiring booked per placement
+    /// (`Setup::placement_launch_spec`) - and the placement's spec is read
+    /// FIRST, then the model-wide one. The replica's placement is the one its
+    /// state carries (the load's, the resident's), or - where the state
+    /// carries none, a fresh load's `Loading` off a `Cold` replica - the one
+    /// the model's books place it on (`Model::active`, which
+    /// `placements::place` and `use_placement` moved). The replica's own cards
+    /// still ride on top: `use_placement` joined them to the placement's at
+    /// the place (R1.8's `use`), so a fresh load launches on the placement's
+    /// cards.
     fn launch_spec(&self, replica: ReplicaId) -> LaunchSpec {
         let entry = self.core.replicas.get(&replica);
         let name = entry
@@ -964,10 +980,14 @@ impl Actor {
         let cards = entry
             .and_then(|replica| replica.cards.clone())
             .map_or_else(Vec::new, |cards| cards.into_iter().collect());
-        let spec = match entry.and_then(|replica| self.launch_specs.get(&replica.model)) {
-            Some(stored) => stored.clone(),
-            None => LaunchSpec::new(name.clone(), name),
-        };
+        let placement = entry
+            .and_then(|one| carried_placement(&one.state))
+            .or_else(|| entry.and_then(|one| self.core.models.get(&one.model)?.active));
+        let stored = placement
+            .and_then(|placement| entry.map(|one| (one.model, placement)))
+            .and_then(|(model, placement)| self.launch_specs.get(&(model, Some(placement))))
+            .or_else(|| entry.and_then(|one| self.launch_specs.get(&(one.model, None))));
+        let spec = stored.cloned().unwrap_or_else(|| LaunchSpec::new(name.clone(), name));
         spec.with_cards(cards)
     }
 
