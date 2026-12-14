@@ -12,6 +12,7 @@
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, Sampling, ToolCall, ToolChoice, ToolSpec,
 };
+use flowtilla_engine::pydigits;
 use serde_json::{Map, Value};
 
 /// Python's `bool(value)` on a JSON value (`serve/handler.py` 1053, 1061
@@ -2221,9 +2222,19 @@ pub(crate) fn effort_kind(value: Option<&Value>) -> Result<Option<(Option<String
             value.to_string().trim().to_lowercase()
         }
     };
-    // A number 1..100 is the dialect's own level.
-    if !key.is_empty() && key.chars().all(|c| c.is_ascii_digit()) {
-        if let Ok(n) = key.parse::<i64>() {
+    // A number 1..100 is the dialect's own level (`serve/frontend.py` 122:
+    // `key.isdigit() and 1 <= int(key) <= 100`). Python's `int()` is unbounded,
+    // so a value outside i64 simply is not in 1..=100 and falls through, as today.
+    //
+    // Declared differences from the Python: a Digit-not-Decimal (`"²"`) is
+    // `isdigit` true but `int()` raises (`ValueError`, a 500 in the frontend);
+    // `decimal_value` is `None` here, so the effort falls through to the
+    // `unknown reasoning effort` 400 - the helper's documented contract (the
+    // lane-A precedent in `basalt/argv.rs`), not a panic. A value past 4300
+    // digits: Python's `int()` raises and `decimal_value` saturates past every
+    // bound, so both refuse and the effort falls through.
+    if pydigits::isdigit(&key) {
+        if let Some(n) = pydigits::decimal_value(&key) {
             if (1..=100).contains(&n) {
                 return Ok(Some((Some(n.to_string()), false)));
             }
@@ -2769,5 +2780,39 @@ mod tests {
             Err(message) => panic!("the body must translate, refused with: {message}"),
         };
         assert!(got, "a completion keeps stream_tools on (no tool parser reads it)");
+    }
+
+    #[test]
+    fn effort_kind_unicode_decimal_digits() {
+        // `int("１２") == 12` and `int("１００") == 100`; the scripts mix as
+        // Python's `int()` reads them: `int("１٣") == 13`.
+        for (text, want) in [("１２", "12"), ("１００", "100"), ("１٣", "13")] {
+            let value = Value::from(text);
+            assert_eq!(
+                effort_kind(Some(&value)),
+                Ok(Some((Some(want.to_owned()), false))),
+                "effort {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn effort_kind_unicode_digits_out_of_range_and_digit_not_decimal() {
+        // `int("１０１") == 101` and `int("１２3") == 123` parse but sit outside
+        // 1..=100, so both fall through to the unknown-effort 400; `"²"` is
+        // `isdigit` but `int()` raises there, and `decimal_value` is `None`.
+        for text in ["１０１", "１２3", "²"] {
+            let value = Value::from(text);
+            match effort_kind(Some(&value)) {
+                Err(err) => assert!(err.contains("unknown reasoning effort"), "effort {text:?}: {err}"),
+                Ok(got) => panic!("the effort {text:?} must be refused, got: {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn effort_kind_level_words_unchanged() {
+        let value = Value::from("high");
+        assert_eq!(effort_kind(Some(&value)), Ok(Some((Some("high".to_owned()), false))));
     }
 }
