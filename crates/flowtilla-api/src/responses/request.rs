@@ -1214,8 +1214,9 @@ fn image_url_of(image: Option<&Value>) -> String {
 /// thinking of a reasoning item - its `reasoning_text`/`text` content joined as
 /// the Python joins it, else our own `basalt.r1:` encrypted replay decoded.
 ///
-/// The text drives the turn grouping and is not stored (IR-3); a foreign
-/// `encrypted_content` is ignored, and a damaged replay of our own is refused.
+/// The text drives the turn grouping and rides the assistant turn it belongs to
+/// as `reasoning_content` (TR1); a foreign `encrypted_content` is ignored, and a
+/// damaged replay of our own is refused.
 ///
 /// # Errors
 ///

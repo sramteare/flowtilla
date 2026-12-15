@@ -1025,14 +1025,14 @@ fn differs<T: PartialEq + core::fmt::Debug>(
 
 /// One corpus case's conversation against the Python's `input_messages`.
 ///
-/// Two fields have no Rust counterpart and are reported rather than compared.
-/// `reasoning_content` (basalt @ 0db0a4faa `serve/api/responses.py` 182) is the
-/// thinking of the turn it belongs to, and [`ChatMessage`] has no field for it
-/// (engine interface IR-3, `docs/followups.md`), so a case that carries one is
-/// marked. `name` is the tool's name on a tool turn, and `input_messages` never
-/// sets one - the fixture's messages carry `role`, `content`, `tool_calls`,
-/// `reasoning_content` and the private `_call_id`, and no `name` - so a name here
-/// would be one the Rust invented.
+/// One field has no Rust counterpart and is reported rather than compared.
+/// `name` is the tool's name on a tool turn, and `input_messages` never sets
+/// one - the fixture's messages carry `role`, `content`, `tool_calls`,
+/// `reasoning_content` and the private `_call_id`, and no `name` - so a name
+/// here would be one the Rust invented. `reasoning_content` (basalt @ 0db0a4faa
+/// `serve/api/responses.py` 182), the thinking of the turn it belongs to, is
+/// compared against [`ChatMessage::reasoning_content`] as it stands: the key
+/// absent is `None`, and TR1 carries the joined reasoning item texts on it.
 fn check_messages(name: &str, expected: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     let expected = expected
         .as_array()
@@ -1075,20 +1075,19 @@ fn check_messages(name: &str, expected: &Value, ask: &ResponsesAsk, out: &mut Ve
             &got.name,
             &expected.get("name").and_then(Value::as_str).map(String::from),
         );
-        // This Diff is structural, not a comparison: `ChatMessage` has no field for
-        // the reasoning, so there is nothing on the Rust side to set against the
-        // Python's and the mark covers the absence. When the engine grows one, this
-        // must compare the two - the Python's `reasoning_content` against that field -
-        // and not go on reporting a difference that can now be checked.
-        if let Some(reasoning) = expected.get("reasoning_content").and_then(Value::as_str) {
-            out.push(Diff {
-                field: "messages.reasoning_content",
-                detail: format!(
-                    "{at}: the Python carries reasoning_content {reasoning:?}; the engine has no field \
-                             for it (IR-3)",
-                ),
-            });
-        }
+        // TR1: the thinking the Python sets on the turn is the reasoning the
+        // translation stored on it, compared as it stands - the key absent is
+        // `None`, the key present its text.
+        differs(
+            out,
+            "messages.reasoning_content",
+            &format!("{at}: the reasoning_content"),
+            &got.reasoning_content,
+            &expected
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .map(String::from),
+        );
         let calls = expected["tool_calls"].as_array();
         differs(
             out,
@@ -1368,8 +1367,10 @@ fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec
 /// The reasons the generator marks a case `rust_differs`: a difference the Rust
 /// cannot match by design, recorded as it is rather than mapped away. (The IR-6
 /// "thinking off" mark is gone: LD-IR6 records `thinking` and the translation sets
-/// `ReasoningSpec.thinking` from it, so an effort that means off compares normally.)
-const DIFFERS_IR3: &str = "IR-3 reasoning_content not carried";
+/// `ReasoningSpec.thinking` from it, so an effort that means off compares normally.
+/// The IR-3 `"reasoning_content not carried"` mark is gone too - TR1 gave
+/// [`ChatMessage`] the field and the translation carries it, so the cases that
+/// bore it compare normally and carry no mark.)
 const DIFFERS_PART: &str = "deliberate refusal: the engine has no file part";
 const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
 
@@ -1384,9 +1385,6 @@ const REFUSAL_FILE: &str = "input_file content parts are not supported yet";
 /// them is a bug the mark must not hide.
 fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
     match mark {
-        // The Python puts the thinking of a turn on the message; the engine has no
-        // field for it.
-        DIFFERS_IR3 => diff.field == "messages.reasoning_content",
         // The Rust refuses a request the Python answers. The refusal stands in for
         // the first error only where the Python recorded none: `input_messages`
         // accepts a well-formed document part (basalt @ 0db0a4faa
@@ -1964,17 +1962,10 @@ fn the_corpus_translates_as_python_does() {
 #[test]
 fn the_rust_differs_marks_are_pinned() {
     const PINNED: &[(&str, &str)] = &[
-        ("reasoning-text-joined", DIFFERS_IR3),
-        ("reasoning-encrypted-content-basalt-r1", DIFFERS_IR3),
-        ("reasoning-starts-new-turn-after-content", DIFFERS_IR3),
-        ("function-call-after-reasoning-new-turn", DIFFERS_IR3),
         ("content-input-file-with-data", DIFFERS_PART),
         ("content-input-file-with-data-in-tool-output", DIFFERS_PART),
         ("more-samplers-xtc-probability", DIFFERS_SAMPLERS),
         ("more-samplers-tfs", DIFFERS_SAMPLERS),
-        ("codex-shaped", DIFFERS_IR3),
-        ("codex-shaped-with-namespace-and-custom", DIFFERS_IR3),
-        ("everything-at-once", DIFFERS_IR3),
     ];
     let cases = corpus();
     let marked: Vec<(&str, &str)> = cases

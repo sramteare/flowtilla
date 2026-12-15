@@ -211,13 +211,13 @@ fn roles_keep_their_order_and_a_late_system_becomes_user() {
     assert_eq!(roles, vec![Role::User, Role::User]);
 }
 
-/// Python: `openai_to_messages` (serve/frontend.py 686-691) - `reasoning_content`
-/// is a string or a 400; null and absent are nothing to check. The check stores
-/// nothing (`ChatMessage` carries no reasoning field), so a turn that passes keeps
-/// its role and its content parts as sent.
+/// Python: `openai_to_messages` (serve/frontend.py 686-695) - `reasoning_content`
+/// is a string or a 400; null and absent are nothing to check. A non-empty string
+/// is stored on the turn (`if rc:`, TR1), a null stores nothing, and a turn that
+/// passes keeps its role and its content parts as sent.
 #[test]
 fn reasoning_content_must_be_a_string_or_nothing() {
-    for reasoning in [json!("x"), Value::Null] {
+    for (reasoning, stored) in [(json!("x"), Some("x".to_string())), (Value::Null, None)] {
         let req = chat(json!({"messages": [
             {"role": "user", "content": "hi", "reasoning_content": reasoning}
         ]}));
@@ -229,6 +229,7 @@ fn reasoning_content_must_be_a_string_or_nothing() {
             vec![ContentPart::Text("hi".to_string())],
             "{reasoning}"
         );
+        assert_eq!(messages[0].reasoning_content, stored, "{reasoning}");
     }
     assert_eq!(
         refusal(json!({"messages": [{"role": "user", "content": "hi", "reasoning_content": 5}]})),

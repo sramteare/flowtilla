@@ -276,10 +276,12 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   `stop_sequence` (serve/api/anthropic.py 96-98) and for the OpenAI `stop_reason` LC2 leaves null. Wanted before cutover.
 - IR-2: `Usage.reasoning_tokens`: Responses `usage.output_tokens_details.reasoning_tokens`
   (serve/api/responses.py 622-625). DONE: #48 (the field), #53 (the Responses route).
-- IR-3: `ChatMessage.reasoning: Option<String>`: Anthropic `thinking` blocks and Responses `reasoning` items go back
+- IR-3: `ChatMessage.reasoning_content: Option<String>`: Anthropic `thinking` blocks and Responses `reasoning` items go back
   into the template as `reasoning_content` (serve/frontend.py 803-817, serve/api/responses.py 178-183). Without it the
-  re-rendered prompt differs from the Python's and the conversation cache misses on Claude Code and Codex turns. LC1
-  checks and drops `reasoning_content` today for the same reason. Wanted before cutover.
+  re-rendered prompt differs from the Python's and the conversation cache misses on Claude Code and Codex turns.
+  DONE in the tree: the field and hook (cf0b71c), the three translators (OpenAI: e6f10c5 and 00a75af; Anthropic and
+  Responses: f2d483d, TR1) and the render emitting it (00a75af); what remains is LE4c's golden TR1 group un-excluded
+  (plan TR1's done-when).
 - IR-4: an early prompt-count event (`GenEvent::Counted(u32)` or a count before the first delta): Anthropic
   `message_start` carries `usage.input_tokens` and the Python delays it until the prompt is counted
   (serve/api/anthropic.py 22-26). Until then lane D counts with the model's `ModelText` port where there is one, and
@@ -342,7 +344,8 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
 - `stable_tool_order` (cross-request state in Python) is left out of this pure translation; route-level later. It only
   affects prompt-cache prefixes.
 - Inherited from LC1: `truncate_json` spacing and `\uXXXX` escapes; `require_more_samplers` not enforced.
-- Reasoning text is decoded for turn grouping but not carried (IR-3: `ChatMessage` has no reasoning field).
+- Reasoning text is decoded for turn grouping but not carried (IR-3: `ChatMessage` has no reasoning field). Superseded
+  by TR1: the field exists and the translation carries the joined text as `reasoning_content`.
 - Tests: `check_text_format` skips any request with a `tools` key. (The generator's `_order_spy` now runs the real
   `_order_tool_results` and only restores the ids around it, so the old copy's drift risk is gone.)
 

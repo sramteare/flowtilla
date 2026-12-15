@@ -4817,7 +4817,8 @@
       ],
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": []
+      "tool_calls": [],
+      "reasoning_content": "let me think"
      }
     ],
     "thinking": false,
@@ -4835,7 +4836,8 @@
       ],
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": []
+      "tool_calls": [],
+      "reasoning_content": "let me think"
      }
     ],
     "thinking": true,
@@ -4910,7 +4912,8 @@
       ],
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": []
+      "tool_calls": [],
+      "reasoning_content": ""
      }
     ],
     "thinking": false,
@@ -4928,7 +4931,8 @@
       ],
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": []
+      "tool_calls": [],
+      "reasoning_content": ""
      }
     ],
     "thinking": true,
@@ -5002,7 +5006,8 @@
       ],
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": []
+      "tool_calls": [],
+      "reasoning_content": ""
      }
     ],
     "thinking": false,
@@ -5020,7 +5025,8 @@
       ],
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": []
+      "tool_calls": [],
+      "reasoning_content": ""
      }
     ],
     "thinking": true,
@@ -5148,7 +5154,8 @@
       ],
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": []
+      "tool_calls": [],
+      "reasoning_content": "hmm"
      }
     ],
     "thinking": false,
@@ -5166,7 +5173,8 @@
       ],
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": []
+      "tool_calls": [],
+      "reasoning_content": "hmm"
      }
     ],
     "thinking": true,
