@@ -61,6 +61,38 @@ pub const RESPONSE_FORMAT_TEMPLATE: &str =
     "## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n{schema}";
 pub const TOOL_OUTPUT_TEMPLATE: &str = "<tool_result>{content}</tool_result>";
 
+/// Fill `template` in one pass: scan the template once, substituting each
+/// `{name}` listed in `values` with its value verbatim, so a value carrying
+/// template placeholders is never re-expanded (basalt @ 0db0a4faa
+/// `serve/models/deepseek41_encoding.py` 629, 656, 664, 675-683, 697-711
+/// fill the same templates with Python's single-pass `str.format`). A
+/// `{...}` segment whose name is not listed stays verbatim, matching the
+/// chained `str::replace` this replaces (which ignored unknown placeholders);
+/// none of the templates above carries one.
+fn fill_template(template: &str, values: &[(&str, &str)]) -> String {
+    let mut filled = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        filled.push_str(&rest[..open]);
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('}') else {
+            filled.push('{');
+            continue;
+        };
+        let name = &rest[..close];
+        rest = &rest[close + 1..];
+        if let Some((_, value)) = values.iter().find(|(placeholder, _)| *placeholder == name) {
+            filled.push_str(value);
+        } else {
+            filled.push('{');
+            filled.push_str(name);
+            filled.push('}');
+        }
+    }
+    filled.push_str(rest);
+    filled
+}
+
 /// Carries the exact message of the Python exception; `Display` prints it.
 #[derive(Debug)]
 pub struct EncodeError(pub String);
@@ -259,7 +291,10 @@ pub fn render_reasoning_effort(
         )));
     };
     if index == 0 && thinking_mode == "thinking" {
-        Ok(REASONING_EFFORT_TEMPLATE.replace("{budget}", &budget.to_string()))
+        Ok(fill_template(
+            REASONING_EFFORT_TEMPLATE,
+            &[("budget", &budget.to_string())],
+        ))
     } else {
         Ok(String::new())
     }
@@ -270,14 +305,18 @@ pub fn render_reasoning_effort(
 #[must_use]
 pub fn render_tools(tools: &[serde_json::Value]) -> String {
     let schemas: Vec<String> = tools.iter().map(crate::deepseek41_tools::to_json).collect();
-    TOOLS_TEMPLATE
-        .replace("{dsml_token}", DSML_TOKEN)
-        .replace("{tc_block_name}", TOOL_CALLS_BLOCK_NAME)
-        .replace("{tool_call_tag_name}", TOOL_CALL_TAG_NAME)
-        .replace("{tool_parameter_tag_name}", TOOL_PARAMETER_TAG_NAME)
-        .replace("{thinking_start_token}", THINKING_START_TOKEN)
-        .replace("{thinking_end_token}", THINKING_END_TOKEN)
-        .replace("{tool_schemas}", &schemas.join("\n"))
+    fill_template(
+        TOOLS_TEMPLATE,
+        &[
+            ("dsml_token", DSML_TOKEN),
+            ("tc_block_name", TOOL_CALLS_BLOCK_NAME),
+            ("tool_call_tag_name", TOOL_CALL_TAG_NAME),
+            ("tool_parameter_tag_name", TOOL_PARAMETER_TAG_NAME),
+            ("thinking_start_token", THINKING_START_TOKEN),
+            ("thinking_end_token", THINKING_END_TOKEN),
+            ("tool_schemas", &schemas.join("\n")),
+        ],
+    )
 }
 
 /// Encode tool call arguments into V4.1 DSML parameter format (basalt @
@@ -464,14 +503,18 @@ fn render_system_msg(msg: &serde_json::Value, index: i64, tools: Option<&Vec<ser
     if index > 0 {
         part.push_str(SYSTEM_SP_TOKEN);
     }
-    part.push_str(&SYSTEM_MSG_TEMPLATE.replace("{content}", text_or_empty(msg.get("content"))));
+    part.push_str(&fill_template(
+        SYSTEM_MSG_TEMPLATE,
+        &[("content", text_or_empty(msg.get("content")))],
+    ));
     if let Some(tools) = tools {
         part.push_str("\n\n");
         part.push_str(&render_tools(tools));
     }
     if let Some(schema) = msg.get("response_format").filter(|v| py_truthy_r2a(v)) {
         part.push_str("\n\n");
-        part.push_str(&RESPONSE_FORMAT_TEMPLATE.replace("{schema}", &crate::deepseek41_tools::to_json(schema)));
+        let schema_json = crate::deepseek41_tools::to_json(schema);
+        part.push_str(&fill_template(RESPONSE_FORMAT_TEMPLATE, &[("schema", &schema_json)]));
     }
     part
 }
@@ -502,7 +545,7 @@ fn render_content_blocks(blocks: &[serde_json::Value]) -> String {
                 }
                 None => py_str(tool_content),
             };
-            parts.push(TOOL_OUTPUT_TEMPLATE.replace("{content}", &rendered));
+            parts.push(fill_template(TOOL_OUTPUT_TEMPLATE, &[("content", &rendered)]));
         } else {
             parts.push(format!("[Unsupported {}]", py_str_opt(block.get("type"))));
         }
@@ -529,21 +572,25 @@ fn render_assistant_msg(
         for tc in calls {
             let name = tool_call_dsml_name(tc)?;
             let arguments = encode_arguments_to_dsml(tc)?;
-            tc_list.push(
-                TOOL_CALL_TEMPLATE
-                    .replace("{dsml_token}", DSML_TOKEN)
-                    .replace("{tool_call_tag_name}", TOOL_CALL_TAG_NAME)
-                    .replace("{name}", &name)
-                    .replace("{arguments}", &arguments),
-            );
+            tc_list.push(fill_template(
+                TOOL_CALL_TEMPLATE,
+                &[
+                    ("dsml_token", DSML_TOKEN),
+                    ("tool_call_tag_name", TOOL_CALL_TAG_NAME),
+                    ("name", &name),
+                    ("arguments", &arguments),
+                ],
+            ));
         }
         tc_content.push_str("\n\n");
-        tc_content.push_str(
-            &TOOL_CALLS_TEMPLATE
-                .replace("{dsml_token}", DSML_TOKEN)
-                .replace("{tc_block_name}", TOOL_CALLS_BLOCK_NAME)
-                .replace("{tool_calls}", &tc_list.join("\n")),
-        );
+        tc_content.push_str(&fill_template(
+            TOOL_CALLS_TEMPLATE,
+            &[
+                ("dsml_token", DSML_TOKEN),
+                ("tc_block_name", TOOL_CALLS_BLOCK_NAME),
+                ("tool_calls", &tc_list.join("\n")),
+            ],
+        ));
     }
     let summary_content = text_or_empty(msg.get("content"));
     let rc = text_or_empty(msg.get("reasoning_content"));
@@ -556,20 +603,28 @@ fn render_assistant_msg(
         false
     };
     if mode_str == "thinking" && !prev_has_task && (!drop_thinking || index > last_user_idx) {
-        thinking_part = THINKING_TEMPLATE.replace("{reasoning_content}", rc);
+        thinking_part = fill_template(THINKING_TEMPLATE, &[("reasoning_content", rc)]);
         thinking_part.push_str(THINKING_END_TOKEN);
     }
     let wo_eos = msg.get("wo_eos").is_some_and(py_truthy_r2a);
     if wo_eos {
-        Ok(ASSISTANT_MSG_WO_EOS_TEMPLATE
-            .replace("{reasoning}", &thinking_part)
-            .replace("{content}", summary_content)
-            .replace("{tool_calls}", &tc_content))
+        Ok(fill_template(
+            ASSISTANT_MSG_WO_EOS_TEMPLATE,
+            &[
+                ("reasoning", &thinking_part),
+                ("content", summary_content),
+                ("tool_calls", &tc_content),
+            ],
+        ))
     } else {
-        Ok(ASSISTANT_MSG_TEMPLATE
-            .replace("{reasoning}", &thinking_part)
-            .replace("{content}", summary_content)
-            .replace("{tool_calls}", &tc_content))
+        Ok(fill_template(
+            ASSISTANT_MSG_TEMPLATE,
+            &[
+                ("reasoning", &thinking_part),
+                ("content", summary_content),
+                ("tool_calls", &tc_content),
+            ],
+        ))
     }
 }
 
@@ -719,7 +774,10 @@ pub fn render_message(
         }
     } else if role_name == Some("latest_reminder") {
         prompt.push_str(LATEST_REMINDER_SP_TOKEN);
-        prompt.push_str(&LATEST_REMINDER_MSG_TEMPLATE.replace("{content}", &py_str_opt(msg.get("content"))));
+        prompt.push_str(&fill_template(
+            LATEST_REMINDER_MSG_TEMPLATE,
+            &[("content", &py_str_opt(msg.get("content")))],
+        ));
     } else if role_name == Some("tool") {
         return Err(EncodeError(
             "deepseek_v41 merges tool messages into user; please preprocess with merge_tool_messages()".to_string(),

@@ -22,7 +22,7 @@
 //! encoder and belong to the next round.
 
 use flowtilla_models::deepseek41_encoding::{render_message, EncodeError, Mode, BOS_TOKEN};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 
 const CORPUS_REL: &str = "encoding_corpus.jsonl";
@@ -211,5 +211,69 @@ fn render_message_matches_single_user_grid_slices() {
     println!("render_message single-user grid slices: {checked} cases (raw scan: {scanned})");
     assert!(checked > 0, "no single-user grid cases dispatched");
     assert_eq!(checked, scanned, "dispatch and raw scan disagree");
+    assert!(fails.is_empty(), "{} mismatch(es):\n{}", fails.len(), fails.join("\n"));
+}
+
+/// One-pass template fill: a value carrying template placeholders is
+/// inserted verbatim and never re-expanded, as Python's single-pass
+/// `str.format` does (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py`
+/// 629, 656, 664, 675-683, 697-711). Each `want` below was produced by
+/// calling the reference's own `render_message` - the function the corpus
+/// goldens record - on exactly these inputs with the basalt venv; a chained
+/// `str::replace` fill fails the first two cases (it re-expands the literal
+/// `{tool_calls}` inside the assistant content and the `{arguments}` inside
+/// the tool name, and re-expands `{content}` inside the reasoning), while
+/// the third pins an ordinary message as unchanged.
+#[test]
+fn render_message_inserts_values_verbatim() {
+    let cases: [(&str, Vec<Value>, &str, &str); 3] = [
+        (
+            "toolcall_brace_name",
+            vec![json!({
+                "role": "assistant",
+                "content": "literal {tool_calls} here",
+                "tool_calls": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "weird{arguments}tool",
+                            "arguments": {"city": "Paris"},
+                        },
+                    }
+                ],
+            })],
+            "chat",
+            "literal {tool_calls} here\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"weird{arguments}tool\">\n<｜DSML｜ parameter name=\"city\" string=\"true\">Paris</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜>",
+        ),
+        (
+            "reasoning_brace_content",
+            vec![json!({
+                "role": "assistant",
+                "content": "answer",
+                "reasoning_content": "plan {content} {tool_calls}",
+            })],
+            "thinking",
+            "<｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nplan {content} {tool_calls}</think>answer<｜end▁of▁sentence｜>",
+        ),
+        (
+            "plain_user",
+            vec![json!({"role": "user", "content": "hi"})],
+            "thinking",
+            "<｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>hi<｜Assistant｜><think>",
+        ),
+    ];
+    let mut fails = Vec::new();
+    for (id, messages, thinking_mode, want) in &cases {
+        let mode = Mode::parse(thinking_mode).unwrap_or_else(|e| panic!("{id}: {e}"));
+        match render_message(0, messages, mode, true, None) {
+            Ok(got) => {
+                if got != *want {
+                    fails.push(format!("{id}: mismatch\n  got:  {got:?}\n  want: {want:?}"));
+                }
+            }
+            Err(e) => fails.push(format!("{id}: unexpected error {:?}", e.0)),
+        }
+    }
+    println!("render_message verbatim-insert cases: {} cases", cases.len());
     assert!(fails.is_empty(), "{} mismatch(es):\n{}", fails.len(), fails.join("\n"));
 }
