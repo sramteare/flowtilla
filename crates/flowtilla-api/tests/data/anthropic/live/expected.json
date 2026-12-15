@@ -518,7 +518,15 @@
       "content": [
        {
         "type": "text",
-        "text": "s7s8s9"
+        "text": "s7"
+       },
+       {
+        "type": "text",
+        "text": "s8"
+       },
+       {
+        "type": "text",
+        "text": "s9"
        }
       ],
       "tool_calls": [],
@@ -529,7 +537,19 @@
       "content": [
        {
         "type": "text",
-        "text": "s1s2s3s4"
+        "text": "s1"
+       },
+       {
+        "type": "text",
+        "text": "s2"
+       },
+       {
+        "type": "text",
+        "text": "s3"
+       },
+       {
+        "type": "text",
+        "text": "s4"
        }
       ],
       "tool_calls": [],
@@ -981,7 +1001,15 @@
       "content": [
        {
         "type": "text",
-        "text": "s7s8s9"
+        "text": "s7"
+       },
+       {
+        "type": "text",
+        "text": "s8"
+       },
+       {
+        "type": "text",
+        "text": "s9"
        }
       ],
       "tool_calls": [],
@@ -992,7 +1020,19 @@
       "content": [
        {
         "type": "text",
-        "text": "s1s2s3s4"
+        "text": "s1"
+       },
+       {
+        "type": "text",
+        "text": "s2"
+       },
+       {
+        "type": "text",
+        "text": "s3"
+       },
+       {
+        "type": "text",
+        "text": "s4"
        }
       ],
       "tool_calls": [],
@@ -3332,7 +3372,15 @@
        "content": [
         {
          "type": "text",
-         "text": "s7s8s9"
+         "text": "s7"
+        },
+        {
+         "type": "text",
+         "text": "s8"
+        },
+        {
+         "type": "text",
+         "text": "s9"
         }
        ],
        "tool_calls": [],
@@ -3343,7 +3391,19 @@
        "content": [
         {
          "type": "text",
-         "text": "s1s2s3s4"
+         "text": "s1"
+        },
+        {
+         "type": "text",
+         "text": "s2"
+        },
+        {
+         "type": "text",
+         "text": "s3"
+        },
+        {
+         "type": "text",
+         "text": "s4"
         }
        ],
        "tool_calls": [],
@@ -3795,7 +3855,15 @@
        "content": [
         {
          "type": "text",
-         "text": "s7s8s9"
+         "text": "s7"
+        },
+        {
+         "type": "text",
+         "text": "s8"
+        },
+        {
+         "type": "text",
+         "text": "s9"
         }
        ],
        "tool_calls": [],
@@ -3806,7 +3874,19 @@
        "content": [
         {
          "type": "text",
-         "text": "s1s2s3s4"
+         "text": "s1"
+        },
+        {
+         "type": "text",
+         "text": "s2"
+        },
+        {
+         "type": "text",
+         "text": "s3"
+        },
+        {
+         "type": "text",
+         "text": "s4"
         }
        ],
        "tool_calls": [],
@@ -5225,7 +5305,11 @@
       "content": [
        {
         "type": "text",
-        "text": "s2s3"
+        "text": "s2"
+       },
+       {
+        "type": "text",
+        "text": "s3"
        }
       ],
       "tool_calls": [],
@@ -5254,7 +5338,11 @@
       "content": [
        {
         "type": "text",
-        "text": "s2s3"
+        "text": "s2"
+       },
+       {
+        "type": "text",
+        "text": "s3"
        }
       ],
       "tool_calls": [],
@@ -5358,7 +5446,11 @@
        "content": [
         {
          "type": "text",
-         "text": "s2s3"
+         "text": "s2"
+        },
+        {
+         "type": "text",
+         "text": "s3"
         }
        ],
        "tool_calls": [],
@@ -5387,7 +5479,11 @@
        "content": [
         {
          "type": "text",
-         "text": "s2s3"
+         "text": "s2"
+        },
+        {
+         "type": "text",
+         "text": "s3"
         }
        ],
        "tool_calls": [],

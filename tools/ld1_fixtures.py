@@ -45,11 +45,13 @@ the template message carries (TR1: a thinking block's joined thinking, recorded 
 
 A case may carry `"rust_differs": "<the followup that names it>"`: the Python answers something
 Flowtilla answers differently on purpose, the corpus test skips that case and prints its name, and
-`the_corpus_marks_the_divergences_it_keeps` pins the marked list. Today that is the `file`/
-`input_file` block and a late `developer` role only. A video part is NOT marked: the engine carries
-it as a `ContentPart::Video` (basalt @ 0db0a4faa `serve/frontend.py` 216-241 `_video_item`; IR-13),
-so the video cases are compared like any other - their source and the `fps`/`max_frames` the part
-asks for, exactly as `_video_item` built them. The tool result order is NOT marked:
+`the_corpus_marks_the_divergences_it_keeps` pins the marked list. Today that list is EMPTY - every
+case is compared: the `file`/`input_file` blocks are dropped as Python drops them (`serve/frontend.py`
+801 names only `document`), a late `developer` role keeps its own word as the translation now carries
+[`Role::Developer`], and a video part is no more than an item the engine carries as a
+`ContentPart::Video` (basalt @ 0db0a4faa `serve/frontend.py` 216-241 `_video_item`; IR-13), so the
+video cases are compared like any other - their source and the `fps`/`max_frames` the part asks for,
+exactly as `_video_item` built them. The tool result order is NOT marked:
 `_order_chat_tool_results` (640-661, called at 836) is ported, so the corpus compares it.
 
 The request's own `grammar`/`grammar_schema` fields are not in the corpus: `_explicit_grammar`
@@ -130,10 +132,19 @@ def norm_content(content):
     and a list with its items. A text item becomes the frozen text part and an image item the
     frozen image part; a video item is recorded exactly as `_video_item` (216-241) builds it - its
     source and the `fps`/`max_frames` the part asks for - because that is what the engine's
-    `ContentPart::Video` carries (IR-13), so the case compares rather than being marked."""
+    `ContentPart::Video` carries (IR-13), so the case compares rather than being marked.
+
+    A media-free content whose text came from more than one text block is a `TextParts`
+    (78-83): a `str` that still carries the parts in `.parts`, which `serve/models/qwen4.py`
+    40-42 reads one by one. It is recorded one text item per part, in order, so the corpus sees
+    the parts and not their join; a plain string - one part, or none - stays the one item it is,
+    the empty string included."""
     if content is None:
         return []
     if isinstance(content, str):
+        parts = getattr(content, "parts", ())
+        if parts:
+            return [{"type": "text", "text": part} for part in parts]
         return [{"type": "text", "text": content}]
     parts = []
     for item in content:
@@ -367,15 +378,6 @@ TOOL = {
 }
 ONE_MESSAGE = [{"role": "user", "content": "u"}]
 
-# The `rust_differs` mark of a `file`/`input_file` block in a message: Python's
-# `serve/frontend.py` 801 collects only `document`, so those two spellings are dropped in
-# silence, and Flowtilla refuses them instead (`DOCUMENT_PARTS`, serve/api/documents.py 25).
-# A video part is no longer marked: the engine carries it as a `ContentPart::Video` (IR-13),
-# so the video cases are compared rather than a deliberate divergence.
-DOCUMENT_DIFFERS = (
-    "file/input_file refused (deliberate; Python drops the block in a message)"
-)
-
 
 def corpus():
     cases = []
@@ -588,8 +590,8 @@ def corpus():
     )
     # `file` and `input_file` are the Chat Completions and Responses spellings of a document
     # block. basalt @ 0db0a4faa `serve/frontend.py` 801 collects only `document`, so these two
-    # fall through the chain of `if`s and are dropped in silence; Flowtilla refuses them
-    # (`DOCUMENT_PARTS`, serve/api/documents.py 25) rather than dropping a block the client sent.
+    # fall through the chain of `if`s and are dropped in silence, and the translation drops them
+    # too (the message keeps its text part; a message with nothing left is not appended).
     add(
         "content_file_block_python_drops",
         {
@@ -603,7 +605,6 @@ def corpus():
                 }
             ]
         },
-        rust_differs=DOCUMENT_DIFFERS,
     )
     add(
         "content_input_file_block_python_drops",
@@ -618,7 +619,6 @@ def corpus():
                 }
             ]
         },
-        rust_differs=DOCUMENT_DIFFERS,
     )
     add(
         "content_text_that_is_not_a_string",
@@ -750,8 +750,9 @@ def corpus():
     add("role_empty", {"messages": [{"role": "", "content": "hi"}]})
     add("role_a_number", {"messages": [{"role": 5, "content": "hi"}]})
     # `_late_system_to_user` (serve/frontend.py 557-560) maps only `system`; a `developer` role
-    # later in the conversation keeps its own word. Flowtilla's `Role` is closed and reads
-    # `developer` as `system`, so the late one becomes a user turn there instead.
+    # later in the conversation keeps its own word. The translation carries that word as
+    # `Role::Developer`, which the Qwen4 encoder renders as a system turn at any position
+    # (serve/models/qwen4_encoding.py 156-158), so the case compares.
     add(
         "developer_message_after_the_first",
         {
@@ -760,7 +761,6 @@ def corpus():
                 {"role": "developer", "content": "b"},
             ]
         },
-        rust_differs="late developer role (pre-existing; followup)",
     )
     add("messages_a_number", {"messages": 5})
     add("messages_item_not_an_object", {"messages": ["hi"]})

@@ -342,7 +342,11 @@
      {
       "content": [
        {
-        "text": "Be brief. Then answer.",
+        "text": "Be brief.",
+        "type": "text"
+       },
+       {
+        "text": " Then answer.",
         "type": "text"
        }
       ],
@@ -371,7 +375,11 @@
      {
       "content": [
        {
-        "text": "Be brief. Then answer.",
+        "text": "Be brief.",
+        "type": "text"
+       },
+       {
+        "text": " Then answer.",
         "type": "text"
        }
       ],
@@ -2878,7 +2886,11 @@
      {
       "content": [
        {
-        "text": "ab",
+        "text": "a",
+        "type": "text"
+       },
+       {
+        "text": "b",
         "type": "text"
        }
       ],
@@ -2896,7 +2908,11 @@
      {
       "content": [
        {
-        "text": "ab",
+        "text": "a",
+        "type": "text"
+       },
+       {
+        "text": "b",
         "type": "text"
        }
       ],
@@ -3288,7 +3304,6 @@
      }
     ]
    },
-   "rust_differs": "file/input_file refused (deliberate; Python drops the block in a message)",
    "sampling": {
     "value": null
    },
@@ -3382,7 +3397,6 @@
      }
     ]
    },
-   "rust_differs": "file/input_file refused (deliberate; Python drops the block in a message)",
    "sampling": {
     "value": null
    },
@@ -4495,7 +4509,6 @@
      }
     ]
    },
-   "rust_differs": "late developer role (pre-existing; followup)",
    "sampling": {
     "value": null
    },

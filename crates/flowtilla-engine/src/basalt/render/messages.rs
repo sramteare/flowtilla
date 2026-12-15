@@ -147,11 +147,15 @@ fn message_json(m: &ChatMessage, join_text: bool) -> Result<Value, String> {
 }
 
 /// The role word `openai_to_messages` writes (basalt @ 0db0a4faa,
-/// serve/frontend.py 687; the `developer` word is the route's `system` already,
-/// S685-686).
+/// serve/frontend.py 687). The Anthropic route keeps the `developer` word as
+/// sent (781-783), so a [`Role::Developer`] turn reaches the template with
+/// that word: the Qwen4 encoder renders it as a system turn
+/// (`serve/models/qwen4_encoding.py` 156-158) and the `DeepSeek41` encoder
+/// refuses it (`Unknown role: developer`, `deepseek41_encoding.py` 712-713).
 fn role_word(role: Role) -> &'static str {
     match role {
         Role::System => "system",
+        Role::Developer => "developer",
         Role::User => "user",
         Role::Assistant => "assistant",
         Role::Tool => "tool",

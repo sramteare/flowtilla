@@ -91,8 +91,11 @@ pub fn request_from_case(case: &Value) -> Option<GenRequest> {
 /// Responses object) makes a case uncarryable. An echoed `reasoning_content` -
 /// TR1's field - rides through (`None` and absent stay `None`, `""` stays
 /// `Some("")`, which the render drops as Python's `if rc:` does). The
-/// `developer` role is the route's `system` (basalt @ 0db0a4faa,
-/// serve/frontend.py 685-686), which `Role` has no word for either.
+/// `developer` role is the Anthropic route's own word, kept as sent
+/// (basalt @ 0db0a4faa, serve/frontend.py 781-783), so it carries
+/// [`Role::Developer`]; the Qwen4 encoder renders that as a system turn
+/// (`serve/models/qwen4_encoding.py` 156-158), so the corpus prompt is
+/// unchanged - `g03_developer` renders the same prompt it always did.
 fn chat_message(m: &Value) -> Option<ChatMessage> {
     let obj = m.as_object()?;
     if obj.keys().any(|k| {
@@ -104,7 +107,8 @@ fn chat_message(m: &Value) -> Option<ChatMessage> {
         return None;
     }
     let role = match obj.get("role")?.as_str()? {
-        "system" | "developer" => Role::System,
+        "system" => Role::System,
+        "developer" => Role::Developer,
         "user" => Role::User,
         "assistant" => Role::Assistant,
         "tool" => Role::Tool,
