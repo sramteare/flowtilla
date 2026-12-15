@@ -35,11 +35,12 @@ pub fn corpus_cases() -> Vec<Value> {
 }
 
 /// A corpus case as a `GenRequest`, or None when a `GenRequest` cannot carry
-/// it whole: a refused case (no `prompt`), an assistant turn with
-/// `reasoning_content` (`ChatMessage` has no such field), a non-default
-/// `add_generation_prompt` or `preserve_thinking` (the request carries neither),
-/// a content part this crate's `ContentPart` has no variant for (video), or a
-/// tool the `OpenAI`-dict conversion cannot rebuild.
+/// it whole: a refused case (no `prompt`), a non-default `add_generation_prompt`
+/// or `preserve_thinking` (the request carries neither), a content part this
+/// crate's `ContentPart` has no variant for (video), or a tool the `OpenAI`-dict
+/// conversion cannot rebuild. An assistant turn's `reasoning_content` IS
+/// carried (TR1: `ChatMessage` now has the field), so the echoed-reasoning cases
+/// of the corpus replay through `render` like any other.
 pub fn request_from_case(case: &Value) -> Option<GenRequest> {
     let messages = case.get("messages")?.as_array()?;
     if case.get("error").is_some() || case.get("prompt").is_none() {
@@ -83,16 +84,20 @@ pub fn request_from_case(case: &Value) -> Option<GenRequest> {
 }
 
 /// One corpus message as a `ChatMessage`. The corpus passes messages the
-/// encoder reads whole; the fields outside `ChatMessage`'s (`reasoning_content`,
-/// `reasoning`) make a case uncarryable. The `developer` role is the route's
-/// `system` (basalt @ 0db0a4faa, serve/frontend.py 685-686), which `Role` has
-/// no word for either.
+/// encoder reads whole; the field outside `ChatMessage`'s (`reasoning`, a
+/// Responses object) makes a case uncarryable. An echoed `reasoning_content` -
+/// TR1's field - rides through (`None` and absent stay `None`, `""` stays
+/// `Some("")`, which the render drops as Python's `if rc:` does). The
+/// `developer` role is the route's `system` (basalt @ 0db0a4faa,
+/// serve/frontend.py 685-686), which `Role` has no word for either.
 fn chat_message(m: &Value) -> Option<ChatMessage> {
     let obj = m.as_object()?;
-    if obj
-        .keys()
-        .any(|k| !matches!(k.as_str(), "role" | "content" | "tool_calls" | "tool_call_id" | "name"))
-    {
+    if obj.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "role" | "content" | "tool_calls" | "tool_call_id" | "name" | "reasoning_content"
+        )
+    }) {
         return None;
     }
     let role = match obj.get("role")?.as_str()? {
@@ -118,6 +123,7 @@ fn chat_message(m: &Value) -> Option<ChatMessage> {
     }
     msg.tool_call_id = obj.get("tool_call_id").and_then(Value::as_str).map(str::to_string);
     msg.name = obj.get("name").and_then(Value::as_str).map(str::to_string);
+    msg.reasoning_content = obj.get("reasoning_content").and_then(Value::as_str).map(str::to_string);
     Some(msg)
 }
 
