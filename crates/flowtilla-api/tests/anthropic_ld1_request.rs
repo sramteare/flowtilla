@@ -134,23 +134,46 @@ fn role_word(role: Role) -> &'static str {
 }
 
 /// The conversation as the corpus records it.
+///
+/// `reasoning_content` is recorded the way Python's `anthropic_to_messages`
+/// sets it (basalt @ 0db0a4faa serve/frontend.py 816-817): the key present
+/// exactly when the message carries thinking blocks - a wordless one joins to
+/// the empty string, and no block leaves the key absent - so it is compared
+/// only where the corpus recorded it, as the Python's own output has it.
 fn messages_json(messages: &[ChatMessage]) -> Value {
     Value::Array(
         messages
             .iter()
             .map(|message| {
-                json!({
-                    "role": role_word(message.role),
-                    "content": Value::Array(message.content.iter().map(part_json).collect::<Vec<_>>()),
-                    "tool_calls": Value::Array(message.tool_calls.iter().map(|call| json!({
-                        "name": call.name,
-                        // The corpus records the arguments as a mapping; the engine
-                        // carries them as the JSON text of the same mapping.
-                        "arguments": parsed(&call.arguments),
-                        "id": call.id,
-                    })).collect::<Vec<_>>()),
-                    "tool_call_id": message.tool_call_id,
-                })
+                let mut entry = Map::new();
+                entry.insert("role".to_string(), json!(role_word(message.role)));
+                entry.insert(
+                    "content".to_string(),
+                    Value::Array(message.content.iter().map(part_json).collect::<Vec<_>>()),
+                );
+                entry.insert(
+                    "tool_calls".to_string(),
+                    Value::Array(
+                        message
+                            .tool_calls
+                            .iter()
+                            .map(|call| {
+                                json!({
+                                    "name": call.name,
+                                    // The corpus records the arguments as a mapping; the engine
+                                    // carries them as the JSON text of the same mapping.
+                                    "arguments": parsed(&call.arguments),
+                                    "id": call.id,
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                );
+                entry.insert("tool_call_id".to_string(), json!(message.tool_call_id));
+                if let Some(reasoning) = &message.reasoning_content {
+                    entry.insert("reasoning_content".to_string(), json!(reasoning));
+                }
+                Value::Object(entry)
             })
             .collect(),
     )
@@ -925,12 +948,15 @@ fn the_content_block_kinds() {
     );
 }
 
-/// `basalt @ 0db0a4faa serve/frontend.py` 803-807: a `thinking` block is checked and not stored - P0a's
-/// [`ChatMessage`] carries no reasoning field (engine-interface request IR-3,
-/// `docs/followups.md` 146-149), so the words the template would read as
-/// `reasoning_content` are dropped here as LC1 drops `reasoning_content`.
+/// `basalt @ 0db0a4faa serve/frontend.py` 803-807 with 815-817: a `thinking`
+/// block is checked and its text collected, and the message's blocks' texts are
+/// joined onto the message as `reasoning_content` (`if reasoning:
+/// out["reasoning_content"] = "".join(reasoning)`) - TR1, the echoed thinking
+/// reaching the prompt. The key is set on ANY role, and a block with no words
+/// still sets it to the empty string, which the render drops as Python's
+/// `if rc:` (frontend.py 694) drops it.
 #[test]
-fn a_thinking_block_is_checked_and_not_stored() {
+fn a_thinking_block_is_checked_and_stored_as_reasoning_content() {
     let request = translates(json!({"messages": [
         {"role": "assistant", "content": [{"type": "thinking", "thinking": "let me think"},
                                           {"type": "text", "text": "4"}]}]}));
@@ -938,8 +964,19 @@ fn a_thinking_block_is_checked_and_not_stored() {
         messages_of(&request)[0].content,
         vec![ContentPart::Text("4".to_string())]
     );
-    // A block with no `thinking` field, an empty one and a null one are all fine, and
-    // each keeps the message (`if parts or calls or reasoning`).
+    assert_eq!(
+        messages_of(&request)[0].reasoning_content.as_deref(),
+        Some("let me think")
+    );
+    // Two thinking blocks join in order (817: `"".join(reasoning)`).
+    let request = translates(json!({"messages": [
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "one"},
+                                          {"type": "text", "text": "t"},
+                                          {"type": "thinking", "thinking": "two"}]}]}));
+    assert_eq!(messages_of(&request)[0].reasoning_content.as_deref(), Some("onetwo"));
+    // A block with no `thinking` field, an empty one and a null one are all fine,
+    // and each keeps the message (`if parts or calls or reasoning`, 815) with the
+    // reasoning list non-empty, so the key is set to the empty string.
     for content in [
         json!([{"type": "thinking"}]),
         json!([{"type": "thinking", "thinking": ""}]),
@@ -952,7 +989,21 @@ fn a_thinking_block_is_checked_and_not_stored() {
             "the block must keep the message: {content}"
         );
         assert_eq!(messages_of(&request)[0].content, vec![ContentPart::Text(String::new())]);
+        assert_eq!(
+            messages_of(&request)[0].reasoning_content.as_deref(),
+            Some(""),
+            "a wordless block still sets the key: {content}"
+        );
     }
+    // No thinking block at all leaves the key absent.
+    let request = translates(json!({"messages": [
+        {"role": "assistant", "content": [{"type": "text", "text": "4"}]}]}));
+    assert_eq!(messages_of(&request)[0].reasoning_content, None);
+    // The key rides a USER turn too: the read is per message, whatever the role.
+    let request = translates(json!({"messages": [
+        {"role": "user", "content": [{"type": "thinking", "thinking": "mine"}]}]}));
+    assert_eq!(messages_of(&request)[0].role, Role::User);
+    assert_eq!(messages_of(&request)[0].reasoning_content.as_deref(), Some("mine"));
     // A `thinking` that is not a string is the 400.
     for thought in [json!(5), json!(["hmm"]), json!(true)] {
         assert_eq!(

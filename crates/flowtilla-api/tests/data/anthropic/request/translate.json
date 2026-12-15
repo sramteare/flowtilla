@@ -4815,6 +4815,7 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "let me think",
       "role": "assistant",
       "tool_call_id": null,
       "tool_calls": []
@@ -4833,6 +4834,7 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "let me think",
       "role": "assistant",
       "tool_call_id": null,
       "tool_calls": []
@@ -4908,6 +4910,7 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "",
       "role": "assistant",
       "tool_call_id": null,
       "tool_calls": []
@@ -4926,6 +4929,7 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "",
       "role": "assistant",
       "tool_call_id": null,
       "tool_calls": []
@@ -5000,6 +5004,7 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "",
       "role": "assistant",
       "tool_call_id": null,
       "tool_calls": []
@@ -5018,6 +5023,7 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "",
       "role": "assistant",
       "tool_call_id": null,
       "tool_calls": []
@@ -5146,6 +5152,7 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "hmm",
       "role": "assistant",
       "tool_call_id": null,
       "tool_calls": []
@@ -5164,6 +5171,7 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "hmm",
       "role": "assistant",
       "tool_call_id": null,
       "tool_calls": []

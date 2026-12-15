@@ -665,7 +665,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "IR-3 reasoning_content not carried"
+   "rust_differs": null
   },
   {
    "name": "reasoning-encrypted-content-basalt-r1",
@@ -720,7 +720,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "IR-3 reasoning_content not carried"
+   "rust_differs": null
   },
   {
    "name": "reasoning-foreign-encrypted-ignored",
@@ -1030,7 +1030,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "IR-3 reasoning_content not carried"
+   "rust_differs": null
   },
   {
    "name": "function-call-joins-open-turn",
@@ -1167,7 +1167,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "IR-3 reasoning_content not carried"
+   "rust_differs": null
   },
   {
    "name": "function-call-namespaced",
@@ -7328,7 +7328,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "IR-3 reasoning_content not carried"
+   "rust_differs": null
   },
   {
    "name": "codex-shaped-with-namespace-and-custom",
@@ -7570,7 +7570,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "IR-3 reasoning_content not carried"
+   "rust_differs": null
   },
   {
    "name": "everything-at-once",
@@ -7755,7 +7755,7 @@
    "logprobs": 3,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "IR-3 reasoning_content not carried"
+   "rust_differs": null
   }
  ]
 }

@@ -95,6 +95,15 @@ fn roles_and_texts(ask: &ResponsesAsk) -> Vec<(Role, String)> {
     messages(ask).iter().map(role_text).collect()
 }
 
+/// The `reasoning_content` of a translation's messages, in order (TR1: what a
+/// reasoning item leaves on the assistant turn it belongs to).
+fn reasonings(ask: &ResponsesAsk) -> Vec<Option<String>> {
+    messages(ask)
+        .iter()
+        .map(|message| message.reasoning_content.clone())
+        .collect()
+}
+
 /// One tool call as `(name, parsed arguments)`: the engine carries the arguments
 /// as JSON text, the Python's template as the mapping itself.
 fn call_of(call: &ToolCall) -> (String, Value) {
@@ -243,17 +252,27 @@ fn codex_history_becomes_one_assistant_turn_per_answer() {
             },
         ]
     );
+    // TR1: each reasoning item's text rides the assistant turn it belongs to -
+    // `rs_1` on the "Looking." answer, `rs_2` on the empty-content turn the
+    // second call opens (`turn()` joins the pending, responses.py 175-183).
+    assert_eq!(
+        reasonings(&ask),
+        vec![
+            None,
+            Some("look first".to_string()),
+            None,
+            None,
+            Some("now write".to_string()),
+            None,
+        ]
+    );
 }
 
 /// Python: `test_reasoning_comes_back_from_our_encrypted_content_and_foreign_tokens_are_ignored`
 /// (basalt @ 0db0a4faa `serve/tests/test_responses.py` 74-89): our own
-/// `basalt.r1:` replay decodes, a foreign `encrypted_content` is ignored, and a
+/// `basalt.r1:` replay decodes and its text comes back as the assistant turn's
+/// `reasoning_content` (TR1), a foreign `encrypted_content` is ignored, and a
 /// damaged one is refused with the Python's param and code.
-///
-/// [`ChatMessage`] carries no reasoning field (engine-interface request IR-3,
-/// `docs/followups.md`), so the decoded text is not stored: what the test can
-/// see is that the item is checked, that the two encodings are told apart by the
-/// turn grouping they drive, and that the damaged one is refused.
 #[test]
 fn reasoning_comes_back_from_our_encrypted_content_and_foreign_tokens_are_ignored() {
     let ours = translates(json!({"input": [
@@ -265,6 +284,12 @@ fn reasoning_comes_back_from_our_encrypted_content_and_foreign_tokens_are_ignore
         roles_and_texts(&ours),
         vec![(Role::User, "q".to_string()), (Role::Assistant, "a".to_string())]
     );
+    // The decoded text rides the assistant turn it belongs to.
+    assert_eq!(
+        reasonings(&ours),
+        vec![None, Some("hidden".to_string())],
+        "our replay's text comes back on the turn"
+    );
     let foreign = translates(json!({"input": [
         {"role": "user", "content": "q"},
         {"type": "reasoning", "encrypted_content": "gAAAAAB-someone-elses", "summary": []},
@@ -274,16 +299,27 @@ fn reasoning_comes_back_from_our_encrypted_content_and_foreign_tokens_are_ignore
         roles_and_texts(&foreign),
         vec![(Role::User, "q".to_string()), (Role::Assistant, "a".to_string())]
     );
+    assert_eq!(
+        reasonings(&foreign),
+        vec![None, None],
+        "a foreign token carries nothing"
+    );
     // The two are told apart where it shows. An empty-content assistant turn
     // before the reasoning is one a non-empty text closes and an empty one does
     // not, so our replay splits the turn (the call lands in a second assistant
-    // message) and a foreign token lets the call join the first.
+    // message, and the reasoning rides it) and a foreign token lets the call
+    // join the first.
     let split = translates(json!({"input": [
         {"role": "assistant", "content": ""},
         {"type": "reasoning", "encrypted_content": replay_of("hidden"), "summary": []},
         {"type": "function_call", "call_id": "c", "name": "f", "arguments": "{}"},
     ]}));
     assert_eq!(messages(&split).len(), 2, "our replay splits the turn");
+    assert_eq!(
+        reasonings(&split),
+        vec![None, Some("hidden".to_string())],
+        "the split turn's reasoning rides the turn the call opens"
+    );
     let joins = translates(json!({"input": [
         {"role": "assistant", "content": ""},
         {"type": "reasoning", "encrypted_content": "gAAAAAB-someone-elses", "summary": []},
@@ -297,6 +333,32 @@ fn reasoning_comes_back_from_our_encrypted_content_and_foreign_tokens_are_ignore
     assert_eq!(error.code.as_deref(), Some("invalid_encrypted_content"));
     assert_eq!(error.status, 400);
     assert_eq!(error.kind, "invalid_request_error");
+}
+
+/// TR1: the pending reasoning joins onto the assistant turn it belongs to, and
+/// only that turn carries it - a non-assistant message clears it
+/// (responses.py 197-198), and an empty reasoning item's text is nothing to
+/// ride (`if text:`, responses.py 194).
+#[test]
+fn pending_reasoning_rides_an_assistant_turn_and_a_user_message_clears_it() {
+    let joined = translates(json!({"input": [
+        {"role": "user", "content": "q"},
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "one"}]},
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "two"}]},
+        {"role": "assistant", "content": "a"},
+    ]}));
+    assert_eq!(reasonings(&joined), vec![None, Some("onetwo".to_string())]);
+    let cleared = translates(json!({"input": [
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "one"}]},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+    ]}));
+    assert_eq!(reasonings(&cleared), vec![None, None]);
+    let empty = translates(json!({"input": [
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": ""}]},
+        {"role": "assistant", "content": "a"},
+    ]}));
+    assert_eq!(reasonings(&empty), vec![None]);
 }
 
 /// Python: `test_bad_arguments_from_a_cut_off_call_do_not_refuse_the_conversation`
@@ -963,14 +1025,14 @@ fn differs<T: PartialEq + core::fmt::Debug>(
 
 /// One corpus case's conversation against the Python's `input_messages`.
 ///
-/// Two fields have no Rust counterpart and are reported rather than compared.
-/// `reasoning_content` (basalt @ 0db0a4faa `serve/api/responses.py` 182) is the
-/// thinking of the turn it belongs to, and [`ChatMessage`] has no field for it
-/// (engine interface IR-3, `docs/followups.md`), so a case that carries one is
-/// marked. `name` is the tool's name on a tool turn, and `input_messages` never
-/// sets one - the fixture's messages carry `role`, `content`, `tool_calls`,
-/// `reasoning_content` and the private `_call_id`, and no `name` - so a name here
-/// would be one the Rust invented.
+/// One field has no Rust counterpart and is reported rather than compared.
+/// `name` is the tool's name on a tool turn, and `input_messages` never sets
+/// one - the fixture's messages carry `role`, `content`, `tool_calls`,
+/// `reasoning_content` and the private `_call_id`, and no `name` - so a name
+/// here would be one the Rust invented. `reasoning_content` (basalt @ 0db0a4faa
+/// `serve/api/responses.py` 182), the thinking of the turn it belongs to, is
+/// compared against [`ChatMessage::reasoning_content`] as it stands: the key
+/// absent is `None`, and TR1 carries the joined reasoning item texts on it.
 fn check_messages(name: &str, expected: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     let expected = expected
         .as_array()
@@ -1013,20 +1075,19 @@ fn check_messages(name: &str, expected: &Value, ask: &ResponsesAsk, out: &mut Ve
             &got.name,
             &expected.get("name").and_then(Value::as_str).map(String::from),
         );
-        // This Diff is structural, not a comparison: `ChatMessage` has no field for
-        // the reasoning, so there is nothing on the Rust side to set against the
-        // Python's and the mark covers the absence. When the engine grows one, this
-        // must compare the two - the Python's `reasoning_content` against that field -
-        // and not go on reporting a difference that can now be checked.
-        if let Some(reasoning) = expected.get("reasoning_content").and_then(Value::as_str) {
-            out.push(Diff {
-                field: "messages.reasoning_content",
-                detail: format!(
-                    "{at}: the Python carries reasoning_content {reasoning:?}; the engine has no field \
-                             for it (IR-3)",
-                ),
-            });
-        }
+        // TR1: the thinking the Python sets on the turn is the reasoning the
+        // translation stored on it, compared as it stands - the key absent is
+        // `None`, the key present its text.
+        differs(
+            out,
+            "messages.reasoning_content",
+            &format!("{at}: the reasoning_content"),
+            &got.reasoning_content,
+            &expected
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .map(String::from),
+        );
         let calls = expected["tool_calls"].as_array();
         differs(
             out,
@@ -1306,8 +1367,10 @@ fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec
 /// The reasons the generator marks a case `rust_differs`: a difference the Rust
 /// cannot match by design, recorded as it is rather than mapped away. (The IR-6
 /// "thinking off" mark is gone: LD-IR6 records `thinking` and the translation sets
-/// `ReasoningSpec.thinking` from it, so an effort that means off compares normally.)
-const DIFFERS_IR3: &str = "IR-3 reasoning_content not carried";
+/// `ReasoningSpec.thinking` from it, so an effort that means off compares normally.
+/// The IR-3 `"reasoning_content not carried"` mark is gone too - TR1 gave
+/// [`ChatMessage`] the field and the translation carries it, so the cases that
+/// bore it compare normally and carry no mark.)
 const DIFFERS_PART: &str = "deliberate refusal: the engine has no file part";
 const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
 
@@ -1322,9 +1385,6 @@ const REFUSAL_FILE: &str = "input_file content parts are not supported yet";
 /// them is a bug the mark must not hide.
 fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
     match mark {
-        // The Python puts the thinking of a turn on the message; the engine has no
-        // field for it.
-        DIFFERS_IR3 => diff.field == "messages.reasoning_content",
         // The Rust refuses a request the Python answers. The refusal stands in for
         // the first error only where the Python recorded none: `input_messages`
         // accepts a well-formed document part (basalt @ 0db0a4faa
@@ -1902,17 +1962,10 @@ fn the_corpus_translates_as_python_does() {
 #[test]
 fn the_rust_differs_marks_are_pinned() {
     const PINNED: &[(&str, &str)] = &[
-        ("reasoning-text-joined", DIFFERS_IR3),
-        ("reasoning-encrypted-content-basalt-r1", DIFFERS_IR3),
-        ("reasoning-starts-new-turn-after-content", DIFFERS_IR3),
-        ("function-call-after-reasoning-new-turn", DIFFERS_IR3),
         ("content-input-file-with-data", DIFFERS_PART),
         ("content-input-file-with-data-in-tool-output", DIFFERS_PART),
         ("more-samplers-xtc-probability", DIFFERS_SAMPLERS),
         ("more-samplers-tfs", DIFFERS_SAMPLERS),
-        ("codex-shaped", DIFFERS_IR3),
-        ("codex-shaped-with-namespace-and-custom", DIFFERS_IR3),
-        ("everything-at-once", DIFFERS_IR3),
     ];
     let cases = corpus();
     let marked: Vec<(&str, &str)> = cases

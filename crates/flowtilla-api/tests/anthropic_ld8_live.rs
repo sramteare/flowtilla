@@ -147,23 +147,46 @@ fn role_word(role: Role) -> &'static str {
 }
 
 /// The conversation as the expectations record it.
+///
+/// `reasoning_content` is recorded the way Python's `anthropic_to_messages`
+/// sets it (basalt @ 0db0a4faa serve/frontend.py 816-817), as LD1's copy does:
+/// the key present exactly when the message carries thinking blocks - a
+/// wordless one joins to the empty string, and no block leaves the key absent -
+/// so it is compared only where the expectations recorded it.
 fn messages_json(messages: &[ChatMessage]) -> Value {
     Value::Array(
         messages
             .iter()
             .map(|message| {
-                json!({
-                    "role": role_word(message.role),
-                    "content": Value::Array(message.content.iter().map(part_json).collect::<Vec<_>>()),
-                    "tool_calls": Value::Array(message.tool_calls.iter().map(|call| json!({
-                        "name": call.name,
-                        // The expectations record the arguments as a mapping; the
-                        // engine carries them as the JSON text of the same mapping.
-                        "arguments": parsed(&call.arguments),
-                        "id": call.id,
-                    })).collect::<Vec<_>>()),
-                    "tool_call_id": message.tool_call_id,
-                })
+                let mut entry = Map::new();
+                entry.insert("role".to_string(), json!(role_word(message.role)));
+                entry.insert(
+                    "content".to_string(),
+                    Value::Array(message.content.iter().map(part_json).collect::<Vec<_>>()),
+                );
+                entry.insert(
+                    "tool_calls".to_string(),
+                    Value::Array(
+                        message
+                            .tool_calls
+                            .iter()
+                            .map(|call| {
+                                json!({
+                                    "name": call.name,
+                                    // The expectations record the arguments as a mapping; the
+                                    // engine carries them as the JSON text of the same mapping.
+                                    "arguments": parsed(&call.arguments),
+                                    "id": call.id,
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                );
+                entry.insert("tool_call_id".to_string(), json!(message.tool_call_id));
+                if let Some(reasoning) = &message.reasoning_content {
+                    entry.insert("reasoning_content".to_string(), json!(reasoning));
+                }
+                Value::Object(entry)
             })
             .collect(),
     )

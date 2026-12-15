@@ -441,27 +441,41 @@ fn translate(fields: &Map<String, Value>, think_unasked: bool) -> Result<Transla
             }),
             other => {
                 let mut results = Vec::new();
-                let (accepted, uses, thought) = blocks_of(other, &mut results)?;
+                let blocks = blocks_of(other, &mut results)?;
                 // A tool result is appended BEFORE the message that carried it, as
                 // the Python's loop does (812-814); the carrier itself is appended
                 // only when it has parts, calls or thinking (815).
                 messages.append(&mut results);
-                if accepted.is_empty() && uses.is_empty() && !thought {
+                if blocks.accepted.is_empty() && blocks.uses.is_empty() && blocks.reasoning.is_empty() {
                     continue;
                 }
                 // 816-819: `_parts_of(parts)` runs before `_checked_tool_call`, so
                 // inside one message a content part's refusal is the message's and
                 // not the call's - a nameless `tool_use` beside a bad block answers
                 // the bad block.
-                let content = content_parts(Some(&Value::Array(accepted)))?;
-                let calls = uses.iter().map(tool_call_of).collect::<Result<Vec<_>, String>>()?;
+                let content = content_parts(Some(&Value::Array(blocks.accepted)))?;
+                let calls = blocks
+                    .uses
+                    .iter()
+                    .map(tool_call_of)
+                    .collect::<Result<Vec<_>, String>>()?;
+                // 816-817: `if reasoning: out["reasoning_content"] = "".join(reasoning)` -
+                // the thinking blocks' texts joined, on ANY role. The list non-empty is
+                // the key set even when the join is empty (a block with no thinking
+                // field), and the render drops the empty string as Python's `if rc:`
+                // drops it (frontend.py 694), so the IR keeps `Some("")` here.
+                let reasoning_content = if blocks.reasoning.is_empty() {
+                    None
+                } else {
+                    Some(blocks.reasoning.join(""))
+                };
                 messages.push(ChatMessage {
                     role: late(role, messages.len()),
                     content,
                     tool_calls: calls,
                     tool_call_id: None,
                     name: None,
-                    reasoning_content: None,
+                    reasoning_content,
                 });
             }
         }
@@ -588,9 +602,10 @@ fn system_message(system: &Value) -> Result<ChatMessage, String> {
 }
 
 /// One message's content blocks (basalt @ 0db0a4faa serve/frontend.py 790-814): the shapes the
-/// message takes, then each block sorted into the content parts, the thinking, the
-/// tool uses and the tool results. `results` receives the tool messages, which
-/// the Python's loop appends where it meets them.
+/// message takes, then each block sorted into the content parts, the thinking
+/// texts (one entry per `thinking` block, empty when the block has no words),
+/// the tool uses and the tool results. `results` receives the tool messages,
+/// which the Python's loop appends where it meets them.
 ///
 /// The `tool_use` blocks come back as they were sent, not as calls: the Python's
 /// loop only collects them (808-810) and runs `_checked_tool_call` after it (819),
@@ -602,10 +617,7 @@ fn system_message(system: &Value) -> Result<ChatMessage, String> {
 /// `message content blocks must be objects`, `thinking block must have a string
 /// thinking field` and `content must be a string, list, or object`, the Python's
 /// own.
-fn blocks_of(
-    content: Option<&Value>,
-    results: &mut Vec<ChatMessage>,
-) -> Result<(Vec<Value>, Vec<Value>, bool), String> {
+fn blocks_of(content: Option<&Value>, results: &mut Vec<ChatMessage>) -> Result<Blocks, String> {
     let blocks: Vec<Value> = match content {
         // 795-799: null is no blocks, one object is one block, a list is its
         // blocks and anything else is the refusal.
@@ -618,25 +630,27 @@ fn blocks_of(
     };
     let mut accepted: Vec<Value> = Vec::new();
     let mut uses: Vec<Value> = Vec::new();
-    let mut thought = false;
+    let mut reasoning: Vec<String> = Vec::new();
     for block in &blocks {
         // 792-793: a block that is not an object is the refusal.
         if block.as_object().is_none() {
             return Err("message content blocks must be objects".to_string());
         }
         match block.get("type").and_then(Value::as_str) {
-            // 803-807: a thinking block is checked and not stored - P0a's
-            // [`ChatMessage`] carries no reasoning field (engine-interface
-            // request IR-3, docs/followups.md 146-149), so the words the template
-            // would read as `reasoning_content` are dropped here as LC1 drops
-            // `reasoning_content`.
+            // 803-807: a thinking block's `thinking` is checked (a non-string that
+            // is not null is the refusal) and collected, a missing, null or empty
+            // one as the empty string - `reasoning.append(thought or "")` - one
+            // entry per block, whether or not it has words.
             Some("thinking") => {
-                if let Some(thought_text) = block.get("thinking").filter(|value| !value.is_null()) {
-                    if !thought_text.is_string() {
-                        return Err("thinking block must have a string thinking field".to_string());
+                let thought = block.get("thinking").filter(|value| !value.is_null());
+                let text = match thought {
+                    Some(text) if !text.is_string() => {
+                        return Err("thinking block must have a string thinking field".to_string())
                     }
-                }
-                thought = true;
+                    Some(text) => text.as_str().unwrap_or("").to_string(),
+                    None => String::new(),
+                };
+                reasoning.push(text);
             }
             // 808-810: a tool use is collected as it stands; `_checked_tool_call`
             // runs after the loop, on the content parts done (819).
@@ -660,7 +674,24 @@ fn blocks_of(
             }
         }
     }
-    Ok((accepted, uses, thought))
+    Ok(Blocks {
+        accepted,
+        uses,
+        reasoning,
+    })
+}
+
+/// One message's blocks sorted the way the Python's loop sorts them
+/// (basalt @ 0db0a4faa serve/frontend.py 790-814): the content parts, the tool
+/// uses and the thinking texts.
+struct Blocks {
+    /// The blocks the first `if` (801-802) takes as content parts.
+    accepted: Vec<Value>,
+    /// The `tool_use` blocks (808-810) as they were sent.
+    uses: Vec<Value>,
+    /// The `thinking` blocks' texts (803-807), one entry per block, empty when
+    /// the block has no words - `reasoning.append(thought or "")`.
+    reasoning: Vec<String>,
 }
 
 /// A block the Python's first `if` (basalt @ 0db0a4faa serve/frontend.py 801) takes as a content
