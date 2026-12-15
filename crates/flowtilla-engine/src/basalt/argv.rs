@@ -335,8 +335,10 @@ pub fn launch(
         .map_or_else(|_| spec.model_path.clone(), |path| path.display().to_string());
     // `PL1b`: the spec's vision mode is the launch's own - a placement's mode
     // reaches the argv the model-wide options alone cannot - and the options'
-    // kind stands where the spec carries none (the lazy drop answers `None`
-    // server-side, `serve/server.py:369-375 @ basalt 0db0a4faa`).
+    // kind stands where the spec carries no mode at all (a lazy drop and a
+    // placement that writes none both answer an explicit `"off"` server-side,
+    // `serve/server.py:369-375, 443 @ basalt 0db0a4faa`, so neither falls
+    // back to the model-wide kind).
     let vision = spec.vision.as_deref().map_or(opts.vision, vision_of_mode);
     let margs = model_args(&model_path, &words, vision);
     let mode_text = spec.gpu_mode.as_deref().unwrap_or("").trim().to_string();

@@ -275,10 +275,11 @@ impl Setup {
     /// The full launch spec of `model`'s engine as the start-up wiring built
     /// it from the config (`LaunchSpec::from_model_spec`, task 12c's start-up
     /// wiring): the pack path, the engine words and the rest, which the actor
-    /// cannot know from the core's books. The actor still applies the replica's
-    /// own cards (the launch takes the stored spec with `.with_cards(cards)`
-    /// for the starting replica); without a stored spec the actor falls back
-    /// to the name-only spec it builds today. Call before [`Setup::spawn`].
+    /// cannot know from the core's books. The actor applies the replica's own
+    /// cards where the stored spec names none (`PL1b`: a placement's spec
+    /// carries the engine's cards alone, the replica's books carrying the
+    /// encoder card folded in); without a stored spec the actor falls back to
+    /// the name-only spec it builds today. Call before [`Setup::spawn`].
     ///
     /// This is the model-WIDE spec: a model whose placements each carry their
     /// own words gets one per placement through

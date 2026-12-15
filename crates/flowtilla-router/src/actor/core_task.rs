@@ -179,10 +179,11 @@ pub(crate) struct Actor {
     /// (`LaunchSpec::from_model_spec`), handed in through
     /// [`crate::api::Setup::launch_spec`] (the model-wide spec, `None`) and
     /// [`crate::api::Setup::placement_launch_spec`] (one placement's own, `PL1a`)
-    /// before the spawn. A replica's start applies the replica's own cards on
-    /// top of it ([`Actor::launch_spec`]), which reads the placement's spec
-    /// first where the replica stands on one; a model with no stored spec keeps
-    /// the name-only spec, exactly as before the wiring.
+    /// before the spawn. A replica's start reads the placement's spec first
+    /// where the replica stands on one ([`Actor::launch_spec`]), applying the
+    /// replica's own cards only where the stored spec names none (`PL1b`); a
+    /// model with no stored spec keeps the name-only spec, exactly as before
+    /// the wiring.
     pub launch_specs: BTreeMap<(ModelId, Option<PlacementId>), LaunchSpec>,
     /// When the holder-pid beat next reads (rules R2.3, R2.7): armed while any
     /// hold carries a pid, `None` where no hold does. The actor's own deadline
@@ -957,9 +958,10 @@ impl Actor {
     }
 
     /// The launch spec the core's books allow: the full spec the start-up
-    /// wiring stored for the replica's model (task 12c, `Setup::launch_spec`)
-    /// with the replica's own cards applied, or - where the wiring stored
-    /// none - the model's name and its replica's cards, as before the wiring.
+    /// wiring stored for the replica's model (task 12c, `Setup::launch_spec`),
+    /// the replica's own cards applied where it names none (`PL1b`), or -
+    /// where the wiring stored none - the model's name and its replica's
+    /// cards, as before the wiring.
     ///
     /// `PL1a` (R1.8): a placement carries its own spec - the variant's words
     /// and cards the start-up wiring booked per placement

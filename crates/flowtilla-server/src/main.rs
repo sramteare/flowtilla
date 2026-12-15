@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use flowtilla_config::cli::{model_settings, parse_server_cli, AnswerRoom, Cli, ModelSettings};
-use flowtilla_config::placements::{GpuMode, Placement, Vision as PlacementVision};
+use flowtilla_config::placements::{GpuMode, Placement};
 use flowtilla_config::profile::BackendKind;
 use flowtilla_config::schema::{load_config_file_with_profiles, LoadedConfig, ModelSpec};
 use flowtilla_engine::backend::LaunchSpec;
@@ -1498,10 +1498,11 @@ fn book_settings(
     for (index, spec) in loaded.models.iter().enumerate() {
         // `PL1b`: one router placement per variant of the entry - the config's
         // own expansion (an `any`/`all` shape one placement per card it stands
-        // for, `from_shape` kept, a gpu-mode split one placement over several)
-        // - and the model booked with those placement ids, each with the
-        // variant's own launch spec (Python books one Service per placement,
-        // `basalt @ 0db0a4faa, serve/server.py:765-776`).
+        // for, a gpu-mode split one placement over several; the booked state
+        // does not carry `from_shape` - a followup) - and the model booked with
+        // those placement ids, each with the variant's own launch spec (Python
+        // books one Service per placement, `basalt @ 0db0a4faa,
+        // serve/server.py:765-776`).
         let model_settings = settings.get(index);
         let placement_ids = book_placements(setup, model_settings);
         let card = booked_card(model_settings);
@@ -1540,8 +1541,10 @@ fn book_settings(
 
 /// `PL1b`: register one router placement per variant of the entry, as the
 /// config's own expansion left them, and answer their ids in the entry's
-/// order of preference. A placement is BOOKED on its own cards with its
-/// encoder card folded in ([`placement_books_cards`]); one that names no card
+/// order of preference. A placement is BOOKED on
+/// [`startup::placement_folded_cards`]'s cards - its own with the encoder card
+/// its variant's merged `--vision` names folded in (the entry's or the command
+/// line's standing where the placement writes none); one that names no card
 /// gives `None` - unknown, so conflicting with everything, encoder card or
 /// not, the way the books read a cardless placement.
 fn book_placements(setup: &mut Setup, model: Option<&ModelSettings>) -> Vec<PlacementId> {
@@ -1551,8 +1554,9 @@ fn book_placements(setup: &mut Setup, model: Option<&ModelSettings>) -> Vec<Plac
     model
         .placements
         .iter()
-        .map(|one| {
-            let cards = placement_books_cards(one);
+        .zip(&model.variants)
+        .map(|(one, variant)| {
+            let cards = startup::placement_folded_cards(one, variant);
             let cards = if cards.is_empty() {
                 None
             } else {
@@ -1561,27 +1565,6 @@ fn book_placements(setup: &mut Setup, model: Option<&ModelSettings>) -> Vec<Plac
             setup.placement(one.group, cards, one.gpu_mode)
         })
         .collect()
-}
-
-/// The cards a placement is BOOKED on: its own with its encoder card folded
-/// in - Python `_placement_cards` (`serve/router.py:87-97 @ basalt 0db0a4faa`,
-/// `vision_gpu` joins `gpu_indices` as ONE set for conflicts and watching, and
-/// the router's books read them folded, `views.rs`'s `watched_cards`). A
-/// placement that names no card stays empty - unknown, encoder card or not.
-/// The ENGINE's cards stay separate: the placement's launch spec carries
-/// [`Placement::cards`] alone, and the actor reads the stored spec's cards
-/// where it names some (`core_task.rs`'s `launch_spec`).
-fn placement_books_cards(one: &Placement) -> Vec<u32> {
-    if one.cards.is_empty() {
-        return Vec::new();
-    }
-    let mut cards = one.cards.clone();
-    if let Some(PlacementVision::Card(card)) = one.vision {
-        if !cards.contains(&card) {
-            cards.push(card);
-        }
-    }
-    cards
 }
 
 /// The staged model's main card: the first placement's main card where the
@@ -1625,14 +1608,18 @@ fn book_placement_specs(
 /// shares off its own checked settings, and the vision its merged words end
 /// with - the entry's own `--vision` standing where the placement writes
 /// none, the last word winning as the engine reads them (`basalt @ 0db0a4faa,
-/// serve/server.py:444-449`), and `None` where the lazy single-model drop
-/// took it - plus the rest of the entry's spec: the pack, the engine words,
+/// serve/server.py:444-449`) - as an EXPLICIT mode, `"off"` where the lazy
+/// single-model drop took it or no mode was written at all (Python builds the
+/// variant with the default off, `serve/server.py:443`, so a placement never
+/// inherits the model-wide or front placement's vision through the engine's
+/// fallback) - plus the rest of the entry's spec: the pack, the engine words,
 /// the router's flags.
 fn placement_launch(spec: &ModelSpec, one: &Placement, variant: &ModelSettings, multi: bool) -> LaunchSpec {
     let mut launch = LaunchSpec::from_model_spec(spec).with_cards(one.cards.clone());
     launch.gpu_mode = one.gpu_mode.map(gpu_mode_word);
     launch.shares = one.gpu_share.clone().unwrap_or_default();
-    launch.vision = launched_vision(variant.get("--vision"), variant.lazy(), multi);
+    launch.vision =
+        Some(launched_vision(variant.get("--vision"), variant.lazy(), multi).unwrap_or_else(|| "off".to_string()));
     launch
 }
 
@@ -2447,10 +2434,10 @@ mod tests {
     use super::{
         basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model, checked_books,
         config_multi, configured_context, drain_deadline, eager_may_start, eager_outcome, eager_poll_name, first_card,
-        first_event, first_of, grammar_on, guarded, guarded_books, kill_engine_children, lazy_vision,
-        placement_books_cards, placement_launch, report_slots, startup_registry, stop_after_first, stop_step,
-        vision_of, Act, BasaltOptions, Duration, EagerRow, First, Future, PackInfo, Phase, StopEvent, StopState,
-        Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
+        first_event, first_of, grammar_on, guarded, guarded_books, kill_engine_children, lazy_vision, placement_launch,
+        report_slots, startup_registry, stop_after_first, stop_step, vision_of, Act, BasaltOptions, Duration, EagerRow,
+        First, Future, PackInfo, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
+        REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -2639,12 +2626,20 @@ mod tests {
     /// The model count's share runs through
     /// `two_lazy_models_keep_their_sidecar_vision` below.
     #[test]
-    fn a_lazy_model_with_two_placements_keeps_its_sidecar_vision() {
-        assert_eq!(
-            lazy_vision(Vision::Sidecar, true, true),
-            (Vision::Sidecar, false),
-            "two placements of one lazy model are multi, so its sidecar stays"
+    fn a_lazy_model_with_two_placements_keeps_its_sidecar_vision() -> Result<(), String> {
+        let text = r#"{"server": {"co-resident": true},
+                       "models": [{"model": "packs/lazy2p.basalt", "backend": "basalt", "vision": "1",
+                       "placements": [{"gpu": 0}, {"gpu": 1}]}]}"#;
+        let (loaded, settings) = merged_with(text, "pl1b_lazy_2p.json", 4, &["--lazy"])?;
+        let multi = config_multi(&settings);
+        assert!(multi, "two placements of one model are multi");
+        let model = settings.first().ok_or("the entry merges into settings")?;
+        let (vision, dropped) = basalt_launch_vision(&loaded.models[0], Some(model), multi);
+        assert!(
+            matches!(vision, Vision::Sidecar) && !dropped,
+            "two placements of one lazy model are multi, so its sidecar stays: {vision:?}, dropped {dropped}"
         );
+        Ok(())
     }
 
     /// The OTHER share of `multi`, through [`config_multi`] - the function
@@ -3075,12 +3070,12 @@ mod tests {
         let (loaded, settings) = merged(text, "pl1b_fold.json", 4)?;
         let model = settings.first().ok_or("the entry merges into settings")?;
         assert_eq!(
-            placement_books_cards(&model.placements[0]),
+            flowtilla_server::startup::placement_folded_cards(&model.placements[0], &model.variants[0]),
             vec![0, 1],
             "the encoder card folds into the booked cards"
         );
         assert_eq!(
-            placement_books_cards(&model.placements[1]),
+            flowtilla_server::startup::placement_folded_cards(&model.placements[1], &model.variants[1]),
             vec![2],
             "a placement without an encoder card books its own"
         );
@@ -3094,6 +3089,106 @@ mod tests {
             launch.cards,
             vec![0],
             "the launch carries the engine's cards, never the encoder's"
+        );
+        Ok(())
+    }
+
+    /// `PL1b` re-review (MEDIUM): the encoder card folds from the VARIANT's
+    /// merged `--vision` - Python builds each variant from the entry's words,
+    /// the placement's and the command line's - so the entry's `vision: "1"`
+    /// or the command line's `--vision 2` gives the encoder card to every
+    /// placement that writes none, in the booked cards and the watched ones
+    /// alike, while the launch spec keeps the engine's cards alone.
+    #[test]
+    fn the_entry_or_cli_vision_card_folds_into_every_unoverridden_placement() -> Result<(), String> {
+        let text = r#"{"server": {"co-resident": true},
+                       "models": [{"model": "packs/inherit.basalt", "backend": "basalt", "vision": "1",
+                       "placements": [{"gpu": 0}, {"gpu": 2}]}]}"#;
+        let (loaded, settings) = merged(text, "pl1b_inherit.json", 4)?;
+        let model = settings.first().ok_or("the entry merges into settings")?;
+        assert_eq!(
+            flowtilla_server::startup::placement_folded_cards(&model.placements[0], &model.variants[0]),
+            vec![0, 1],
+            "the entry's encoder card folds where the placement writes none"
+        );
+        assert_eq!(
+            flowtilla_server::startup::placement_folded_cards(&model.placements[1], &model.variants[1]),
+            vec![2, 1],
+            "the same for the second placement"
+        );
+        let launch = placement_launch(
+            &loaded.models[0],
+            &model.placements[0],
+            &model.variants[0],
+            config_multi(&settings),
+        );
+        assert_eq!(
+            launch.vision.as_deref(),
+            Some("1"),
+            "the launch inherits the entry's mode"
+        );
+        assert_eq!(launch.cards, vec![0], "the launch carries the engine's cards alone");
+        assert_eq!(
+            flowtilla_server::startup::watched_cards(&settings),
+            vec![0, 1, 2],
+            "the sampler watches the folded cards, first seen first"
+        );
+
+        // The command line's --vision stands over the file's for every variant.
+        let text = r#"{"server": {"co-resident": true},
+                       "models": [{"model": "packs/cli.basalt", "backend": "basalt",
+                       "placements": [{"gpu": "any"}]}]}"#;
+        let (_loaded, settings) = merged_with(text, "pl1b_cli.json", 4, &["--vision", "2"])?;
+        let model = settings.first().ok_or("the entry merges into settings")?;
+        assert_eq!(
+            flowtilla_server::startup::placement_folded_cards(&model.placements[0], &model.variants[0]),
+            vec![0, 2],
+            "the command line's encoder card folds too"
+        );
+        Ok(())
+    }
+
+    /// `PL1b` re-review (MEDIUM): a per-placement launch spec with no vision
+    /// of its own does not fall back to the model-wide/front placement vision -
+    /// Python builds the variant with the default off (`serve/server.py:443`) -
+    /// so the second placement of `{"gpu":0,"vision":"1"}` + `{"gpu":1}` is
+    /// explicitly off and launches with NO vision word even under the
+    /// model-wide sidecar options.
+    #[test]
+    fn a_placement_without_vision_launches_without_one() -> Result<(), String> {
+        let text = r#"{"server": {"co-resident": true},
+                       "models": [{"model": "packs/novision.basalt", "backend": "basalt",
+                       "placements": [{"gpu": 0, "vision": "1"}, {"gpu": 1}]}]}"#;
+        let (loaded, settings) = merged(text, "pl1b_novision.json", 4)?;
+        let model = settings.first().ok_or("the entry merges into settings")?;
+        let multi = config_multi(&settings);
+        let spec = &loaded.models[0];
+        let front = placement_launch(spec, &model.placements[0], &model.variants[0], multi);
+        assert_eq!(
+            front.vision.as_deref(),
+            Some("1"),
+            "the front placement keeps its sidecar mode"
+        );
+        let second = placement_launch(spec, &model.placements[1], &model.variants[1], multi);
+        assert_eq!(
+            second.vision.as_deref(),
+            Some("off"),
+            "a placement that writes no vision is explicitly off, never the front's"
+        );
+        let opts = BasaltOptions {
+            grammar: false,
+            more_samplers: false,
+            gbnf_grammar: false,
+            debug: false,
+            vision: Vision::Sidecar,
+            cache_dir: PathBuf::from("/cache/pl1b"),
+        };
+        let argv = launch_argv(&second, &opts)?.argv;
+        assert!(
+            !argv
+                .iter()
+                .any(|word| word == "--vision-external" || word == "--vision"),
+            "no vision word reaches the engine: {argv:?}"
         );
         Ok(())
     }
@@ -3241,15 +3336,29 @@ mod tests {
         }
     }
 
-    /// The engine argv one recorded launch spec renders - the same renderer
-    /// the backend's start runs (`flowtilla_engine::basalt::argv::launch`).
-    fn launch_argv(spec: &LaunchSpec, opts: &BasaltOptions) -> Result<Vec<String>, String> {
-        let launches = flowtilla_engine::basalt::argv::launch(spec, "/usr/bin/basalt", None, opts);
-        launches
-            .into_iter()
-            .next()
-            .map(|one| one.argv)
-            .ok_or_else(|| "the launch rendered no engine".to_string())
+    /// The engine launch one recorded launch spec renders - the same renderer
+    /// the backend's start runs (`flowtilla_engine::basalt::argv::launch`),
+    /// argv and environment together.
+    fn launch_argv(
+        spec: &LaunchSpec,
+        opts: &BasaltOptions,
+    ) -> Result<flowtilla_engine::basalt::argv::BasaltLaunch, String> {
+        let mut launches = flowtilla_engine::basalt::argv::launch(spec, "/usr/bin/basalt", None, opts);
+        if launches.len() == 1 {
+            Ok(launches.remove(0))
+        } else {
+            Err("the launch rendered no engine".to_string())
+        }
+    }
+
+    /// The `CUDA_VISIBLE_DEVICES` a launch's environment pins, as nvidia-smi
+    /// numbers the engine's cards.
+    fn env_card(launch: &flowtilla_engine::basalt::argv::BasaltLaunch) -> Option<&str> {
+        launch
+            .env
+            .iter()
+            .find(|(key, _)| key == "CUDA_VISIBLE_DEVICES")
+            .map(|(_, value)| value.as_str())
     }
 
     /// True when `flag` and `value` stand side by side in the argv.
@@ -3293,8 +3402,9 @@ mod tests {
     /// (the split's cards no more free, rule R1.5 step 1 passing the group),
     /// the next load launches on the single card with the dynamic `--vision`:
     /// the argv each start renders carries THAT placement's vision and cards,
-    /// the model-wide options (off here) standing in for nothing the placements
-    /// say.
+    /// and the engine's environment pins them - rendered under the model-wide
+    /// options the backend really builds (the FRONT placement's sidecar), which
+    /// the second launch beats with its own dynamic mode.
     #[tokio::test]
     async fn the_two_placements_launch_with_their_own_vision_and_cards() -> Result<(), String> {
         let text = r#"{"server": {"co-resident": true},
@@ -3345,21 +3455,29 @@ mod tests {
         answered(waiter).await?;
         let second = await_spec(&mut rx).await?;
 
+        // The model-wide options the backend really builds: the FRONT
+        // placement's vision (`PL1b`), not a test-only Off - the second launch
+        // must beat the model-wide kind with its own.
+        let multi = config_multi(&settings);
+        let placed = settings.get(1).ok_or("the placed model's settings")?;
         let opts = BasaltOptions {
             grammar: false,
             more_samplers: false,
             gbnf_grammar: false,
             debug: false,
-            vision: Vision::Off,
+            vision: basalt_vision(&loaded.models[1], Some(placed), multi),
             cache_dir: PathBuf::from("/cache/pl1b"),
         };
-        let argv1 = launch_argv(&first, &opts)?;
+        assert_eq!(first.cards, vec![0, 1], "the split's engine cards reach the launch");
+        assert_eq!(second.cards, vec![2], "the single card reaches the launch");
+        let first_launch = launch_argv(&first, &opts)?;
+        let argv1 = &first_launch.argv;
         assert!(
-            has_pair(&argv1, "--gpu", "0,1"),
+            has_pair(argv1, "--gpu", "0,1"),
             "the split's cards, renumbered as the plan's: {argv1:?}"
         );
         assert!(
-            has_pair(&argv1, "--gpu-mode", "split"),
+            has_pair(argv1, "--gpu-mode", "split"),
             "the split's gpu-mode: {argv1:?}"
         );
         assert!(
@@ -3370,8 +3488,19 @@ mod tests {
             !argv1.iter().any(|word| word == "--vision"),
             "the sidecar is not the in-engine word: {argv1:?}"
         );
-        let argv2 = launch_argv(&second, &opts)?;
-        assert!(has_pair(&argv2, "--gpu", "0"), "the single card, renumbered: {argv2:?}");
+        assert_eq!(
+            env_card(&first_launch),
+            Some("0,1"),
+            "the split's cards pinned in the engine's environment"
+        );
+        let second_launch = launch_argv(&second, &opts)?;
+        let argv2 = &second_launch.argv;
+        assert_eq!(
+            env_card(&second_launch),
+            Some("2"),
+            "the single card pinned in its environment"
+        );
+        assert!(has_pair(argv2, "--gpu", "0"), "the single card, renumbered: {argv2:?}");
         assert!(
             !argv2.windows(2).any(|pair| pair[0] == "--gpu-mode"),
             "one card stands alone with no gpu-mode: {argv2:?}"

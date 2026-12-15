@@ -6,9 +6,11 @@
 //! over) - and the actor's `launch_spec` reads the placement's spec FIRST for
 //! a replica that stands on a placement, then the model-wide
 //! [`Setup::launch_spec`](flowtilla_router::api::Setup::launch_spec), then the
-//! name-only fallback. The replica's own cards ride on top: `place()` calls
-//! `use_placement` after it records its choice (R1.8's `use`), so a fresh load
-//! launches on the placement's cards.
+//! name-only fallback. The replica's own cards ride on top where the stored
+//! spec names none (`PL1b`: `place()` calls `use_placement` after it records
+//! its choice, R1.8's `use`, and a placement's spec carries the engine's cards
+//! alone, the replica's books carrying the encoder card folded in), so a fresh
+//! load launches on the placement's engine cards.
 //!
 //! The door is `flowtilla_router::api` and the engine's words ride a recording
 //! `flowtilla_engine::backend::Backend` of this file, the same rig

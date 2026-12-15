@@ -33,7 +33,7 @@ use std::path::Path;
 
 use flowtilla_api::openai::request::{AnswerRoom, ChatDefaults};
 use flowtilla_config::cli::{AnswerRoom as SettingAnswerRoom, Cli, ModelSettings};
-use flowtilla_config::placements::Vision as PlacementVision;
+use flowtilla_config::placements::Placement;
 use flowtilla_config::sampling::{self, ModelDefault, SamplingValue};
 use flowtilla_engine::generate::Sampling;
 use serde_json::{Map, Value};
@@ -252,32 +252,63 @@ pub fn watched_cards(settings: &[ModelSettings]) -> Vec<u32> {
 /// One model's watched cards (`_watched_cards`, `serve/router.py:119-129 @
 /// basalt 0db0a4faa`): a model with placements, every placement's - the router
 /// picks between them and the engine's cards follow only the one loaded - each
-/// placement's own cards with its encoder card folded in (`_placement_cards`,
-/// `serve/router.py:87-97`: `vision_gpu` joins `gpu_indices` as one set),
-/// sorted, and card 0 where a placement names no cards; a plain model's is
-/// [`model_cards`].
+/// placement's watched on [`placement_folded_cards`]'s cards, sorted, and card
+/// 0 where a placement names no cards; a plain model's is [`model_cards`].
 fn model_watched_cards(model: &ModelSettings) -> Vec<u32> {
     if model.placements.is_empty() {
         return model_cards(model);
     }
     let mut out: Vec<u32> = Vec::new();
-    for one in &model.placements {
+    for (one, variant) in model.placements.iter().zip(&model.variants) {
         if one.cards.is_empty() {
             // `_placement_cards` is None for a placement with no `gpu_indices`
             // - encoder card or not - and `_watched_cards` watches card 0.
             out.push(0);
             continue;
         }
-        let mut cards = one.cards.clone();
-        if let Some(PlacementVision::Card(card)) = one.vision {
-            if !cards.contains(&card) {
-                cards.push(card);
-            }
-        }
+        let mut cards = placement_folded_cards(one, variant);
         cards.sort_unstable();
         out.extend(cards);
     }
     out
+}
+
+/// The cards a placement is BOOKED and watched on: its own with its encoder
+/// card folded in - Python `_placement_cards` (`serve/router.py:87-97 @ basalt
+/// 0db0a4faa`, `vision_gpu` joins `gpu_indices` as ONE set for conflicts and
+/// watching). The encoder card is the one the VARIANT's merged `--vision`
+/// words name: Python builds each variant from the entry's words, the
+/// placement's and the command line's, last word winning (`serve/config.py`
+/// `model_settings` @ basalt 0db0a4faa), so the entry's or the command line's
+/// encoder card reaches every placement that writes none. Only a card number
+/// is an encoder card: `"dynamic"`, `"cpu"` and `"off"` name none. A placement
+/// that names no cards stays empty - unknown, encoder card or not, conflicting
+/// with everything. The ENGINE's cards stay separate: the placement's launch
+/// spec carries [`Placement::cards`] alone.
+#[must_use]
+pub fn placement_folded_cards(one: &Placement, variant: &ModelSettings) -> Vec<u32> {
+    if one.cards.is_empty() {
+        return Vec::new();
+    }
+    let mut cards = one.cards.clone();
+    if let Some(card) = vision_card_of(variant.get("--vision")) {
+        if !cards.contains(&card) {
+            cards.push(card);
+        }
+    }
+    cards
+}
+
+/// The encoder card a `--vision` mode text names: a card number as nvidia-smi
+/// numbers them, ASCII digits only (the config's own rule,
+/// `flowtilla_config::placements::card_number`); None for the modes that name
+/// no card and for a text that is not a card.
+fn vision_card_of(mode: Option<&str>) -> Option<u32> {
+    let text = mode?.trim();
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// A PLAIN model's cards: `gpus_in_play` of its `--gpu` word (`serve/engine/

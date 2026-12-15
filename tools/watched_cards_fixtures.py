@@ -12,10 +12,12 @@ The sampler watches every card the configured models name, in the configured ord
 sight of a card winning. Python builds that list at server start from the model SETTINGS
 (`serve/server.py:514 @ basalt 0db0a4faa`: a plain model's engine cards are
 `gpus_in_play(cfg, ...)`, "the cards /metrics reads"), not from the router books, because a
-plain model's replica in this build is booked on its FIRST `--gpu` card alone (placements are
-refused), so the books cannot give `--gpu 1,0`'s card 0. The Rust port
+plain model's replica in this build is booked on its FIRST `--gpu` card alone, and at telemetry
+start the books hold every model STAGED (the registration installs them at READY, after the
+sampler has its list), so the books would give neither a placed model's every placement nor
+`--gpu 1,0`'s card 0. The Rust port
 (`flowtilla_server::startup::watched_cards`) runs against the server file; the router's
-`views::watched_union` (the books' union, for when placements book) runs against the router
+`views::watched_union` (the books' union over the registered models) runs against the router
 file. Nothing here is Rust.
 
 What runs (the REAL functions, imported from the reference tree, never copied):
