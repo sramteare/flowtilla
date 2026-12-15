@@ -639,8 +639,10 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
 /// of `serve/server.py:440`) where the model has them, and over the engine's
 /// facts where it does not - a hand-built config, or an engine other than the
 /// booked ones - through the same mapping. Without facts the props are what the
-/// router already holds: the model's name and whether its engine is up, both of
-/// which are the core's books.
+/// router already holds: the model's name, whether its engine is up, and - where
+/// the production table carries the served render's caps (lane E's hook) - the
+/// `chat_template_caps` the dialect answers: the core's books and the render's,
+/// not the engine's.
 pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
@@ -662,9 +664,20 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
         Err(answer) => return answer,
     };
     let Some(facts) = shared.cfg.engine_facts.of_model(name) else {
+        // No static engine facts (ENGINE-FACTS P3): the minimal body, plus the
+        // served render's caps where the table carries them - Python answers
+        // `chat_template_caps` from the dialect, which exists before any engine
+        // fact does (lane E's hook, the review's scoped read).
+        let caps = match shared.cfg.engine_facts.chat_template_caps(name) {
+            Some(caps) => format!(
+                ", \"chat_template_caps\": {}",
+                serde_json::to_string(&Value::Object(caps)).unwrap_or_else(|_| "{}".to_string())
+            ),
+            None => String::new(),
+        };
         return json_response(
             StatusCode::OK,
-            &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}}}", q(&alias)),
+            &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}{caps}}}", q(&alias)),
         );
     };
     json_response(StatusCode::OK, &props_body(&facts, &alias, sleeping, configured))

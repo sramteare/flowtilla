@@ -1595,6 +1595,10 @@ struct Booked {
     replica: ReplicaId,
 }
 
+/// One checked model's backend and the `/props` caps its render carries
+/// (lane E's DeepSeek hook; empty where the dialect's caps are not ported).
+type CheckedBackend = (Arc<dyn ReplicaBackend>, serde_json::Map<String, serde_json::Value>);
+
 /// Step g, second half: ONE model's check - the build of its backend, and the
 /// errors that build can carry. The Python's own per-model step inside
 /// `register`'s loop (`serve/server.py:765-790 @ basalt 0db0a4faa`): a
@@ -1611,8 +1615,8 @@ fn check_model(
     log_dir: &Path,
     replica: ReplicaId,
     multi: bool,
-) -> Result<Arc<dyn ReplicaBackend>, String> {
-    let backend = match spec.backend {
+) -> Result<CheckedBackend, String> {
+    let (backend, caps) = match spec.backend {
         BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi)?,
         BackendKind::OpenAiChild => {
             // `load_config_file_with_profiles` refuses an `openai_child`
@@ -1626,10 +1630,10 @@ fn check_model(
             };
             let backend = OpenAiChildBackend::new(profile, log_dir.to_path_buf(), spec.name.clone())
                 .with_bounds(LifeBounds::production());
-            Arc::new(backend) as Arc<dyn ReplicaBackend>
+            (Arc::new(backend) as Arc<dyn ReplicaBackend>, serde_json::Map::new())
         }
     };
-    Ok(backend)
+    Ok((backend, caps))
 }
 
 /// What [`checked_books`] answers with: every booked model in the config's
@@ -1693,6 +1697,7 @@ fn checked_books(
     // so no entry; other engines (OpenAiChild) get NO entry: their vision
     // stays "not wired" (None).
     let mut vision = BTreeMap::new();
+    let mut render_caps = BTreeMap::new();
     for entry in &booked {
         if settings
             .get(entry.index)
@@ -1708,7 +1713,10 @@ fn checked_books(
             multi,
         );
         match outcome {
-            Ok(backend) => {
+            Ok((backend, caps)) => {
+                if !caps.is_empty() {
+                    render_caps.insert(entry.model, caps);
+                }
                 if let Some(watch) = backend.live_facts() {
                     live.insert(entry.replica, watch);
                 }
@@ -1737,7 +1745,9 @@ fn checked_books(
         }
     }
     // The table is filled here, before the spawn and before `cfg` is shared.
-    cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, fit).with_vision(vision);
+    cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, fit)
+        .with_vision(vision)
+        .with_render_caps(render_caps);
     Ok((booked, backends, failures))
 }
 
@@ -1768,7 +1778,7 @@ fn basalt_backend(
     log_dir: &Path,
     replica: u64,
     multi: bool,
-) -> Result<Arc<dyn ReplicaBackend>, String> {
+) -> Result<CheckedBackend, String> {
     // 1. The engine binary. The config file refuses `server.engine-bin`
     // (`flowtilla-config/src/schema.rs`: "engine-bin is set by basalt serve";
     // `serve/config.py:737` hides `--engine-bin` for the same reason), so it
@@ -1828,9 +1838,9 @@ fn basalt_backend(
             (shaper_sinks(Arc::new(kit)), tok)
         }
         // PK3b: the DeepSeek41 kit over MF2's `DeepseekParser` (the one
-        // `basalt_kit::deepseek41_shape_model` builds); the chat render
-        // stays lane E's (`render_of` answers `None` for this dialect until
-        // then, so its message lists stay refused).
+        // `basalt_kit::deepseek41_shape_model` builds); the chat render is
+        // lane E's now: `render_of` answers the `DeepseekTemplate` render
+        // for this dialect.
         DialectKind::DeepSeek41 => {
             let kit = deepseek41_shape_model(&info.tokenizer, settings)
                 .map_err(|err| format!("--config: model {}: the pack's tokenizer: {err}", spec.name))?;
@@ -1879,11 +1889,17 @@ fn basalt_backend(
     // before any start (a start zeroes it at the claim, P351).
     let backend = backend.with_configured_context(configured_context(model));
     let served = ServedBasalt::new(backend, inbox, replica, sinks);
+    // lane E's caps: the served model's RenderModel caps for /props'
+    // chat_template_caps, which the facts table carries until ENGINE-FACTS
+    // P3 gives the rest of Facts real sources.
+    let caps = render
+        .as_ref()
+        .map_or_else(serde_json::Map::new, |render| render.caps.clone());
     let served = match render {
         Some(render) => served.with_render(Arc::new(render)),
         None => served,
     };
-    Ok(Arc::new(served) as Arc<dyn ReplicaBackend>)
+    Ok((Arc::new(served) as Arc<dyn ReplicaBackend>, caps))
 }
 
 /// The context the model's engine is configured with, 0 when it names none:

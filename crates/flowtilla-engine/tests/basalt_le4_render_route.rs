@@ -27,6 +27,7 @@ fn tok() -> &'static Bpe {
 /// The Qwen4 encoder on the byte-per-char stand-in tokenizer.
 fn qwen4_model() -> RenderModel {
     RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Qwen4(EncodeOptions::default()),
         tok: tok(),
         no_think_lead: String::new(),
@@ -41,6 +42,7 @@ fn qwen4_model() -> RenderModel {
 /// A Jinja model whose template is `source`.
 fn jinja_model(source: &str) -> RenderModel {
     RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Jinja(ChatTemplate::new(source).expect("the template compiles")),
         tok: tok(),
         no_think_lead: String::new(),

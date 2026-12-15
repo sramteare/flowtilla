@@ -47,6 +47,7 @@ const NO_THINK_LEAD: &str = "NO_THINK_LEAD";
 /// A model on the Qwen4 template with the given tokenizer and words.
 fn render_model(tok: &'static Bpe, no_think_lead: &str, fit_max_tokens: bool) -> RenderModel {
     RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Qwen4(EncodeOptions::default()),
         tok,
         no_think_lead: no_think_lead.to_string(),
@@ -246,6 +247,7 @@ fn ids_are_the_body_encoding_followed_by_the_tail_encoding() {
     // completes it. The Qwen4 body always ends on a special literal, so only
     // here does the junction tell the two encodings apart.
     let boundary = RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Jinja(ChatTemplate::new("a").expect("a constant template compiles")),
         tok,
         no_think_lead: String::new(),
@@ -280,6 +282,7 @@ fn ids_are_the_body_encoding_followed_by_the_tail_encoding() {
 fn ids_encode_body_and_tail_separately_without_the_pack() {
     let tok: &'static Bpe = Box::leak(Box::new(junction_bpe()));
     let model = RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Jinja(ChatTemplate::new("a").expect("a constant template compiles")),
         tok,
         no_think_lead: String::new(),
@@ -404,6 +407,7 @@ fn an_incomplete_tool_result_run_keeps_its_order() {
 #[test]
 fn jinja_receives_several_text_parts_as_one_joined_string() {
     let model = RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Jinja(ChatTemplate::new("{{ messages[0].content }}").expect("the template compiles")),
         tok: Box::leak(Box::new(fake_bpe())),
         no_think_lead: String::new(),
@@ -438,6 +442,7 @@ fn jinja_receives_several_text_parts_as_one_joined_string() {
 #[test]
 fn the_effort_reaches_the_template_through_the_dialect_level() {
     let model = |minimal_off: bool| RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Jinja(
             ChatTemplate::new("{% if enable_thinking is defined %}TH{% else %}--{% endif %}|{{ reasoning_effort }}")
                 .expect("the template compiles"),
