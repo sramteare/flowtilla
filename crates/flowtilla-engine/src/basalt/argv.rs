@@ -104,9 +104,13 @@ impl Vision {
 /// :130-133): `"dynamic"` encodes in the engine, `"cpu"` or a card number is
 /// a sidecar, and `"off"` is none. The launch spec carries the mode as text
 /// (`LaunchSpec::vision`) - the placement's own mode the argv takes (`PL1b`).
+/// The match is CASE-INSENSITIVE, as the config's own reading of a mode is
+/// (`flowtilla_config::placements::vision_mode` lowercases before matching)
+/// and the placement's words keep the raw word: `"OFF"` is off and
+/// `"Dynamic"` the in-engine encoder, never a sidecar.
 #[must_use]
 pub fn vision_of_mode(mode: &str) -> Vision {
-    match mode.trim() {
+    match mode.trim().to_lowercase().as_str() {
         "dynamic" => Vision::InEngine,
         "off" | "" => Vision::Off,
         _ => Vision::Sidecar,

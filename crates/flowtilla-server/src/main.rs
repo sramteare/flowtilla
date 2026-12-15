@@ -1508,8 +1508,8 @@ fn book_settings(
         let card = booked_card(model_settings);
         let (model, replica) = setup.stage_model(&spec.name, card, placement_ids.clone());
         // The model-wide spec carries the vision the launch ends with: the
-        // merged words' mode, `None` where the lazy drop took it (`PL1b` -
-        // the engine reads the spec's mode first, `basalt/argv.rs`'s
+        // merged words' mode, an explicit `"off"` where the lazy drop took it
+        // (`PL1b` - the engine reads the spec's mode first, `basalt/argv.rs`'s
         // `launch`, so a dropped sidecar never reaches a command line).
         let mut wide = LaunchSpec::from_model_spec(spec);
         wide.vision = launched_vision(
@@ -3096,11 +3096,11 @@ mod tests {
     /// `PL1b` re-review (MEDIUM): the encoder card folds from the VARIANT's
     /// merged `--vision` - Python builds each variant from the entry's words,
     /// the placement's and the command line's - so the entry's `vision: "1"`
-    /// or the command line's `--vision 2` gives the encoder card to every
-    /// placement that writes none, in the booked cards and the watched ones
-    /// alike, while the launch spec keeps the engine's cards alone.
+    /// gives the encoder card to every placement that writes none, in the
+    /// booked cards and the watched ones alike, while the launch spec keeps
+    /// the engine's cards alone.
     #[test]
-    fn the_entry_or_cli_vision_card_folds_into_every_unoverridden_placement() -> Result<(), String> {
+    fn the_entry_vision_card_folds_into_every_unoverridden_placement() -> Result<(), String> {
         let text = r#"{"server": {"co-resident": true},
                        "models": [{"model": "packs/inherit.basalt", "backend": "basalt", "vision": "1",
                        "placements": [{"gpu": 0}, {"gpu": 2}]}]}"#;
@@ -3133,7 +3133,15 @@ mod tests {
             vec![0, 1, 2],
             "the sampler watches the folded cards, first seen first"
         );
+        Ok(())
+    }
 
+    /// `PL1b` r3 review (LOW): the command line's `--vision` stands over the
+    /// file's for every variant - the fold runs through the booked AND the
+    /// watched cards - and a placement's own vision replaces the entry's
+    /// encoder card.
+    #[test]
+    fn the_cli_vision_card_folds_and_a_placement_replaces_the_entry_s() -> Result<(), String> {
         // The command line's --vision stands over the file's for every variant.
         let text = r#"{"server": {"co-resident": true},
                        "models": [{"model": "packs/cli.basalt", "backend": "basalt",
@@ -3144,6 +3152,28 @@ mod tests {
             flowtilla_server::startup::placement_folded_cards(&model.placements[0], &model.variants[0]),
             vec![0, 2],
             "the command line's encoder card folds too"
+        );
+        assert_eq!(
+            flowtilla_server::startup::watched_cards(&settings),
+            vec![0, 2, 1, 3],
+            "the CLI's encoder card folds into the watched cards too"
+        );
+
+        // A placement's own vision replaces the entry's encoder card.
+        let text = r#"{"server": {"co-resident": true},
+                       "models": [{"model": "packs/suppress.basalt", "backend": "basalt", "vision": "1",
+                       "placements": [{"gpu": 0, "vision": "2"}, {"gpu": 3}]}]}"#;
+        let (_loaded, settings) = merged(text, "pl1b_suppress.json", 4)?;
+        let model = settings.first().ok_or("the entry merges into settings")?;
+        assert_eq!(
+            flowtilla_server::startup::placement_folded_cards(&model.placements[0], &model.variants[0]),
+            vec![0, 2],
+            "the placement's own vision replaces the entry's encoder card"
+        );
+        assert_eq!(
+            flowtilla_server::startup::placement_folded_cards(&model.placements[1], &model.variants[1]),
+            vec![3, 1],
+            "the placement that writes none still inherits the entry's"
         );
         Ok(())
     }
@@ -3189,6 +3219,45 @@ mod tests {
                 .iter()
                 .any(|word| word == "--vision-external" || word == "--vision"),
             "no vision word reaches the engine: {argv:?}"
+        );
+        Ok(())
+    }
+
+    /// `PL1b` r3 review (MEDIUM): the config reads a `--vision` mode
+    /// case-insensitively and keeps the raw word in the placement's words, and
+    /// the engine's reading normalizes case too - a placement `"OFF"` launches
+    /// with NO vision word even under the model-wide sidecar options, and
+    /// `"Dynamic"` launches the in-engine word over a sidecar option.
+    #[test]
+    fn mixed_case_placement_vision_launches_as_the_config_reads_it() -> Result<(), String> {
+        let text = r#"{"server": {"co-resident": true},
+                       "models": [{"model": "packs/case.basalt", "backend": "basalt",
+                       "placements": [{"gpu": 0, "vision": "OFF"}, {"gpu": 1, "vision": "Dynamic"}]}]}"#;
+        let (loaded, settings) = merged(text, "pl1b_case.json", 4)?;
+        let model = settings.first().ok_or("the entry merges into settings")?;
+        let multi = config_multi(&settings);
+        let spec = &loaded.models[0];
+        let opts = BasaltOptions {
+            grammar: false,
+            more_samplers: false,
+            gbnf_grammar: false,
+            debug: false,
+            vision: Vision::Sidecar,
+            cache_dir: PathBuf::from("/cache/pl1b"),
+        };
+        let off = placement_launch(spec, &model.placements[0], &model.variants[0], multi);
+        let argv = launch_argv(&off, &opts)?.argv;
+        assert!(
+            !argv
+                .iter()
+                .any(|word| word == "--vision-external" || word == "--vision"),
+            "the OFF placement launches with no vision word: {argv:?}"
+        );
+        let dynamic = placement_launch(spec, &model.placements[1], &model.variants[1], multi);
+        let argv = launch_argv(&dynamic, &opts)?.argv;
+        assert!(
+            argv.iter().any(|word| word == "--vision"),
+            "the Dynamic placement launches the in-engine word over a sidecar option: {argv:?}"
         );
         Ok(())
     }
@@ -3468,9 +3537,26 @@ mod tests {
             vision: basalt_vision(&loaded.models[1], Some(placed), multi),
             cache_dir: PathBuf::from("/cache/pl1b"),
         };
+        assert_eq!(
+            opts.vision,
+            Vision::Sidecar,
+            "the model-wide options really are the front placement's sidecar - the second launch beats them with its own mode"
+        );
+        assert_the_two_launches(&first, &second, &opts)?;
+
+        handle.stop().await.map_err(|err| format!("{err:?}"))?;
+        Ok(())
+    }
+
+    /// Renders the two recorded launches under the model-wide options the
+    /// backend really builds and pins what each carries: the split's cards
+    /// renumbered as the plan's, its gpu-mode and the sidecar's word; the
+    /// single card with the dynamic word beating the model-wide kind; and
+    /// each engine's environment holding its own cards.
+    fn assert_the_two_launches(first: &LaunchSpec, second: &LaunchSpec, opts: &BasaltOptions) -> Result<(), String> {
         assert_eq!(first.cards, vec![0, 1], "the split's engine cards reach the launch");
         assert_eq!(second.cards, vec![2], "the single card reaches the launch");
-        let first_launch = launch_argv(&first, &opts)?;
+        let first_launch = launch_argv(first, opts)?;
         let argv1 = &first_launch.argv;
         assert!(
             has_pair(argv1, "--gpu", "0,1"),
@@ -3493,7 +3579,7 @@ mod tests {
             Some("0,1"),
             "the split's cards pinned in the engine's environment"
         );
-        let second_launch = launch_argv(&second, &opts)?;
+        let second_launch = launch_argv(second, opts)?;
         let argv2 = &second_launch.argv;
         assert_eq!(
             env_card(&second_launch),
@@ -3514,7 +3600,6 @@ mod tests {
             "the dynamic vision is not a sidecar: {argv2:?}"
         );
 
-        handle.stop().await.map_err(|err| format!("{err:?}"))?;
         Ok(())
     }
 
