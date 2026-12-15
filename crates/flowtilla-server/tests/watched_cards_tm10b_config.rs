@@ -8,9 +8,11 @@
 //! cards /metrics reads"), and `Router.start_telemetry` unions them
 //! `list(dict.fromkeys(i for svc in self.engines for i in _watched_cards(svc)))`
 //! (`serve/router.py:1382 @ basalt 0db0a4faa`), first seen first, never sorted.
-//! The books cannot be the source in this build: a plain model's replica is
-//! booked on its FIRST `--gpu` card only (`first_card` in `main.rs`, placements
-//! are refused), so the books cannot give `--gpu 1,0`'s card 0.
+//! The books cannot be the source in this build: at telemetry start they hold
+//! every model STAGED (the registration installs them at READY, after the
+//! sampler has its list), and a plain model's replica is booked on its FIRST
+//! `--gpu` card only (`first_card` in `main.rs`), so the books would give
+//! neither a placed model's every placement nor `--gpu 1,0`'s card 0.
 //!
 //! The goldens are `tests/data/watched_cards_tm10b/goldens.json`, written by
 //! `tools/watched_cards_fixtures.py` from the real Python reference - basalt @

@@ -100,6 +100,23 @@ impl Vision {
     }
 }
 
+/// The engine's vision kind from a `--vision` MODE text (modelfile.py:118,
+/// :130-133): `"dynamic"` encodes in the engine, `"cpu"` or a card number is
+/// a sidecar, and `"off"` is none. The launch spec carries the mode as text
+/// (`LaunchSpec::vision`) - the placement's own mode the argv takes (`PL1b`).
+/// The match is CASE-INSENSITIVE, as the config's own reading of a mode is
+/// (`flowtilla_config::placements::vision_mode` lowercases before matching)
+/// and the placement's words keep the raw word: `"OFF"` is off and
+/// `"Dynamic"` the in-engine encoder, never a sidecar.
+#[must_use]
+pub fn vision_of_mode(mode: &str) -> Vision {
+    match mode.trim().to_lowercase().as_str() {
+        "dynamic" => Vision::InEngine,
+        "off" | "" => Vision::Off,
+        _ => Vision::Sidecar,
+    }
+}
+
 /// modelfile.py:105-106 `model_config`'s `args`: `["--model", model_path]`
 /// then `words`, then the vision word of :130-133 unless `args` already
 /// carries it.
@@ -320,7 +337,14 @@ pub fn launch(
     let words = with_conversation_dir(&spec.engine_words, &opts.cache_dir);
     let model_path = std::path::absolute(&spec.model_path)
         .map_or_else(|_| spec.model_path.clone(), |path| path.display().to_string());
-    let margs = model_args(&model_path, &words, opts.vision);
+    // `PL1b`: the spec's vision mode is the launch's own - a placement's mode
+    // reaches the argv the model-wide options alone cannot - and the options'
+    // kind stands where the spec carries no mode at all (a lazy drop and a
+    // placement that writes none both answer an explicit `"off"` server-side,
+    // `serve/server.py:369-375, 443 @ basalt 0db0a4faa`, so neither falls
+    // back to the model-wide kind).
+    let vision = spec.vision.as_deref().map_or(opts.vision, vision_of_mode);
+    let margs = model_args(&model_path, &words, vision);
     let mode_text = spec.gpu_mode.as_deref().unwrap_or("").trim().to_string();
     let gpu_share = spec
         .shares

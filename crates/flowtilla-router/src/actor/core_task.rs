@@ -179,10 +179,11 @@ pub(crate) struct Actor {
     /// (`LaunchSpec::from_model_spec`), handed in through
     /// [`crate::api::Setup::launch_spec`] (the model-wide spec, `None`) and
     /// [`crate::api::Setup::placement_launch_spec`] (one placement's own, `PL1a`)
-    /// before the spawn. A replica's start applies the replica's own cards on
-    /// top of it ([`Actor::launch_spec`]), which reads the placement's spec
-    /// first where the replica stands on one; a model with no stored spec keeps
-    /// the name-only spec, exactly as before the wiring.
+    /// before the spawn. A replica's start reads the placement's spec first
+    /// where the replica stands on one ([`Actor::launch_spec`]), applying the
+    /// replica's own cards only where the stored spec names none (`PL1b`); a
+    /// model with no stored spec keeps the name-only spec, exactly as before
+    /// the wiring.
     pub launch_specs: BTreeMap<(ModelId, Option<PlacementId>), LaunchSpec>,
     /// When the holder-pid beat next reads (rules R2.3, R2.7): armed while any
     /// hold carries a pid, `None` where no hold does. The actor's own deadline
@@ -957,9 +958,10 @@ impl Actor {
     }
 
     /// The launch spec the core's books allow: the full spec the start-up
-    /// wiring stored for the replica's model (task 12c, `Setup::launch_spec`)
-    /// with the replica's own cards applied, or - where the wiring stored
-    /// none - the model's name and its replica's cards, as before the wiring.
+    /// wiring stored for the replica's model (task 12c, `Setup::launch_spec`),
+    /// the replica's own cards applied where it names none (`PL1b`), or -
+    /// where the wiring stored none - the model's name and its replica's
+    /// cards, as before the wiring.
     ///
     /// `PL1a` (R1.8): a placement carries its own spec - the variant's words
     /// and cards the start-up wiring booked per placement
@@ -969,9 +971,10 @@ impl Actor {
     /// carries none, a fresh load's `Loading` off a `Cold` replica - the one
     /// the model's books place it on (`Model::active`, which
     /// `placements::place` and `use_placement` moved). The replica's own cards
-    /// still ride on top: `use_placement` joined them to the placement's at
-    /// the place (R1.8's `use`), so a fresh load launches on the placement's
-    /// cards.
+    /// ride on top where the stored spec names none (`PL1b`: a placement's
+    /// spec carries the engine's cards alone, the replica's books carrying the
+    /// encoder card folded in), so a fresh load launches on the placement's
+    /// engine cards.
     fn launch_spec(&self, replica: ReplicaId) -> LaunchSpec {
         let entry = self.core.replicas.get(&replica);
         let name = entry
@@ -987,8 +990,20 @@ impl Actor {
             .and_then(|placement| entry.map(|one| (one.model, placement)))
             .and_then(|(model, placement)| self.launch_specs.get(&(model, Some(placement))))
             .or_else(|| entry.and_then(|one| self.launch_specs.get(&(one.model, None))));
-        let spec = stored.cloned().unwrap_or_else(|| LaunchSpec::new(name.clone(), name));
-        spec.with_cards(cards)
+        let stored = stored.cloned().unwrap_or_else(|| LaunchSpec::new(name.clone(), name));
+        // `PL1b`: the stored spec's cards stand where it names some - a
+        // placement's spec carries the ENGINE's cards, while the replica's
+        // books carry the placement's cards with the encoder card folded in
+        // (the fold serves conflicts and watching, `_placement_cards`,
+        // `serve/router.py:87-97 @ basalt 0db0a4faa`, and `use_placement`
+        // moves it onto the replica). The replica's cards ride on top only
+        // where the stored spec names none (a plain model, or a spec built
+        // without cards), as before.
+        if stored.cards.is_empty() {
+            stored.with_cards(cards)
+        } else {
+            stored
+        }
     }
 
     /// The machine figures the mid-park RAM check answers with: the last

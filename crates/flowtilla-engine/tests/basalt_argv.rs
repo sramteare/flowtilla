@@ -627,6 +627,91 @@ fn launch_of_two_cards_renumbers_them_and_pins_its_environment() {
     );
 }
 
+/// `PL1b`: the launch spec's vision mode is the launch's own - the mode text
+/// the config wrote for THIS placement, read the way `build_model` reads it
+/// (`serve/server.py:444-449 @ basalt 0db0a4faa`: `"dynamic"` is the in-engine
+/// encoder, a mode of `"cpu"` or a card number a sidecar's): the spec's mode
+/// wins over the model-wide kind in the options, and the options' kind stands
+/// where the spec carries no mode (the lazy drop and a placement that writes
+/// none both answer an explicit `"off"` server-side, `serve/server.py:369-375,
+/// 443`).
+#[test]
+fn the_specs_vision_mode_wins_over_the_options_kind() {
+    let opts = |vision: Vision| BasaltOptions {
+        grammar: false,
+        more_samplers: false,
+        gbnf_grammar: false,
+        debug: false,
+        vision,
+        cache_dir: PathBuf::from("/cache/x"),
+    };
+    let dynamic = LaunchSpec::new("A", "/packs/A.basalt").with_vision(Some("dynamic".to_string()));
+    let mut got = argv::launch(&dynamic, "/usr/bin/basalt", None, &opts(Vision::Off));
+    assert_eq!(
+        got.remove(0).argv,
+        words(&["/usr/bin/basalt", "--serve", "--model", "/packs/A.basalt", "--vision"]),
+        "the spec's dynamic is the in-engine word over an off option"
+    );
+    let sidecar = LaunchSpec::new("A", "/packs/A.basalt").with_vision(Some("1".to_string()));
+    let mut got = argv::launch(&sidecar, "/usr/bin/basalt", None, &opts(Vision::Off));
+    assert_eq!(
+        got.remove(0).argv,
+        words(&[
+            "/usr/bin/basalt",
+            "--serve",
+            "--model",
+            "/packs/A.basalt",
+            "--vision-external"
+        ]),
+        "the spec's card number is a sidecar over an off option"
+    );
+    let off = LaunchSpec::new("A", "/packs/A.basalt").with_vision(Some("off".to_string()));
+    let mut got = argv::launch(&off, "/usr/bin/basalt", None, &opts(Vision::Sidecar));
+    assert_eq!(
+        got.remove(0).argv,
+        words(&["/usr/bin/basalt", "--serve", "--model", "/packs/A.basalt"]),
+        "the spec's off stands over a sidecar option"
+    );
+    let none = LaunchSpec::new("A", "/packs/A.basalt");
+    let mut got = argv::launch(&none, "/usr/bin/basalt", None, &opts(Vision::InEngine));
+    assert_eq!(
+        got.remove(0).argv,
+        words(&["/usr/bin/basalt", "--serve", "--model", "/packs/A.basalt", "--vision"]),
+        "the model-wide kind stands where the spec carries no mode"
+    );
+}
+
+/// `PL1b` r3 review (MEDIUM): the config reads a `--vision` mode
+/// case-insensitively and keeps the raw word in the placement's words, so the
+/// engine's own reading normalizes case too: `"OFF"` is off (no vision word,
+/// over a sidecar option) and `"Dynamic"` is the in-engine encoder (over an
+/// off option).
+#[test]
+fn mixed_case_modes_read_as_their_lowercase_selves() {
+    let opts = |vision: Vision| BasaltOptions {
+        grammar: false,
+        more_samplers: false,
+        gbnf_grammar: false,
+        debug: false,
+        vision,
+        cache_dir: PathBuf::from("/cache/x"),
+    };
+    let upper = LaunchSpec::new("A", "/packs/A.basalt").with_vision(Some("OFF".to_string()));
+    let mut got = argv::launch(&upper, "/usr/bin/basalt", None, &opts(Vision::Sidecar));
+    assert_eq!(
+        got.remove(0).argv,
+        words(&["/usr/bin/basalt", "--serve", "--model", "/packs/A.basalt"]),
+        "the spec's OFF is off over a sidecar option"
+    );
+    let mixed = LaunchSpec::new("A", "/packs/A.basalt").with_vision(Some("Dynamic".to_string()));
+    let mut got = argv::launch(&mixed, "/usr/bin/basalt", None, &opts(Vision::Off));
+    assert_eq!(
+        got.remove(0).argv,
+        words(&["/usr/bin/basalt", "--serve", "--model", "/packs/A.basalt", "--vision"]),
+        "the spec's Dynamic is the in-engine word over an off option"
+    );
+}
+
 /// No cards: no `--gpu` word (server.py:301 with an empty plan names nothing
 /// the engine should renumber) and no environment additions at all
 /// (vision.py:813).
