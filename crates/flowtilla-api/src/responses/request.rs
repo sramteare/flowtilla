@@ -582,10 +582,9 @@ fn reasoning_effort(
 /// already has content or calls starts a new turn; outputs and user/system
 /// messages close the open turn. Namespaced names become `ns.name`.
 ///
-/// A reasoning item's text would ride the next assistant turn as
-/// `reasoning_content`; [`ChatMessage`] has no reasoning field (engine-interface
-/// request IR-3, `docs/followups.md`), so the text is checked and drives the
-/// turn grouping below, and is not stored.
+/// A reasoning item's text rides the next assistant turn as `reasoning_content`,
+/// joined exactly as Python's `turn` joins it (basalt @ 0db0a4faa
+/// `serve/api/responses.py` 175-183): the pending texts of one turn, in order.
 ///
 /// # Errors
 ///
@@ -713,11 +712,13 @@ impl Conversation {
         };
         let content = responses_content(item.get("content"), &format!("{param}.content"), &mut self.unfreezable)?;
         if role == Role::Assistant {
-            // turn(content): the reasoning pending rides this turn (and is dropped,
-            // IR-3), and the turn is the one the next call joins.
-            self.thinking.clear();
+            // turn(content): the reasoning pending rides this turn, and the turn
+            // is the one the next call joins.
+            let reasoning_content = self.take_thinking();
             self.open_turn = Some(self.messages.len());
-            self.messages.push(assistant_message(Role::Assistant, content));
+            let mut message = assistant_message(Role::Assistant, content);
+            message.reasoning_content = reasoning_content;
+            self.messages.push(message);
         } else {
             self.open_turn = None;
             self.thinking.clear();
@@ -726,8 +727,9 @@ impl Conversation {
         Ok(())
     }
 
-    /// A `reasoning` item: its text waits for the assistant turn it belongs to,
-    /// and starts a new turn when the open one already has an answer or a call.
+    /// A `reasoning` item: its text waits for the assistant turn it belongs to
+    /// (or the empty-content turn a call opens next), and starts a new turn when
+    /// the open one already has an answer or a call.
     ///
     /// # Errors
     ///
@@ -748,6 +750,17 @@ impl Conversation {
         Ok(())
     }
 
+    /// The reasoning pending as `turn()` sets it (basalt @ 0db0a4faa
+    /// `serve/api/responses.py` 175-183): `None` when nothing waits, else the
+    /// texts joined in order - never empty, since only a non-empty text is ever
+    /// pushed ([`add_reasoning`]), and the pending is cleared either way.
+    fn take_thinking(&mut self) -> Option<String> {
+        if self.thinking.is_empty() {
+            return None;
+        }
+        Some(std::mem::take(&mut self.thinking).join(""))
+    }
+
     /// A `function_call` or `custom_tool_call` item: it joins the open assistant
     /// turn unless thinking is pending, and otherwise opens a new one.
     ///
@@ -760,9 +773,13 @@ impl Conversation {
         let target = match self.open_turn {
             Some(index) if self.thinking.is_empty() => index,
             _ => {
-                self.thinking.clear();
+                // `turn()`: a new empty-content assistant turn, with the reasoning
+                // pending riding it as `reasoning_content`.
+                let reasoning_content = self.take_thinking();
                 self.open_turn = Some(self.messages.len());
-                self.messages.push(assistant_message(Role::Assistant, Vec::new()));
+                let mut message = assistant_message(Role::Assistant, Vec::new());
+                message.reasoning_content = reasoning_content;
+                self.messages.push(message);
                 self.messages.len() - 1
             }
         };
