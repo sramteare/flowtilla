@@ -344,8 +344,9 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
 - `stable_tool_order` (cross-request state in Python) is left out of this pure translation; route-level later. It only
   affects prompt-cache prefixes.
 - Inherited from LC1: `truncate_json` spacing and `\uXXXX` escapes; `require_more_samplers` not enforced.
-- Reasoning text is decoded for turn grouping but not carried (IR-3: `ChatMessage` has no reasoning field). Superseded
-  by TR1: the field exists and the translation carries the joined text as `reasoning_content`.
+- Reasoning text was decoded for turn grouping but not carried when this section was written (IR-3: `ChatMessage` had
+  no reasoning field). Superseded by TR1: the field exists and the translation carries the joined text as
+  `reasoning_content`.
 - Tests: `check_text_format` skips any request with a `tools` key. (The generator's `_order_spy` now runs the real
   `_order_tool_results` and only restores the ids around it, so the old copy's drift risk is gone.)
 
@@ -461,8 +462,10 @@ Test dependencies
   render too for other GenRequest producers.
 - Tests: label `checked == 42` as a regression pin; pin the Qwen4 effort text literally; add an object case to the
   Qwen4 arguments table.
-- reasoning_content and the request's preserve_reasoning are not carried to the template (ChatMessage/GenRequest
-  have no field; serve/frontend.py 688-693, 155-161).
+- reasoning_content and the request's preserve_reasoning were not carried to the template when this was written
+  (ChatMessage/GenRequest had no field; serve/frontend.py 688-693, 155-161). Superseded: TR1 gave `ChatMessage`
+  `reasoning_content` and the three translators carry it; `preserve_reasoning` reaches the engine as
+  `ReasoningSpec.preserve` (e6f10c5).
 
 ## PK1a pack reader (lane A, review LOWs, 2026-12-10)
 - A non-string `general.architecture`, a non-object meta or `gguf_kv` read as absent/empty where Python raises

@@ -4815,10 +4815,10 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "let me think",
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": [],
-      "reasoning_content": "let me think"
+      "tool_calls": []
      }
     ],
     "thinking": false,
@@ -4834,10 +4834,10 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "let me think",
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": [],
-      "reasoning_content": "let me think"
+      "tool_calls": []
      }
     ],
     "thinking": true,
@@ -4910,10 +4910,10 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "",
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": [],
-      "reasoning_content": ""
+      "tool_calls": []
      }
     ],
     "thinking": false,
@@ -4929,10 +4929,10 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "",
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": [],
-      "reasoning_content": ""
+      "tool_calls": []
      }
     ],
     "thinking": true,
@@ -5004,10 +5004,10 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "",
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": [],
-      "reasoning_content": ""
+      "tool_calls": []
      }
     ],
     "thinking": false,
@@ -5023,10 +5023,10 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "",
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": [],
-      "reasoning_content": ""
+      "tool_calls": []
      }
     ],
     "thinking": true,
@@ -5152,10 +5152,10 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "hmm",
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": [],
-      "reasoning_content": "hmm"
+      "tool_calls": []
      }
     ],
     "thinking": false,
@@ -5171,10 +5171,10 @@
         "type": "text"
        }
       ],
+      "reasoning_content": "hmm",
       "role": "assistant",
       "tool_call_id": null,
-      "tool_calls": [],
-      "reasoning_content": "hmm"
+      "tool_calls": []
      }
     ],
     "thinking": true,

@@ -664,7 +664,8 @@
    "text_format_error": null,
    "logprobs": null,
    "logprobs_error": null,
-   "first_error": null
+   "first_error": null,
+   "rust_differs": null
   },
   {
    "name": "reasoning-encrypted-content-basalt-r1",
@@ -718,7 +719,8 @@
    "text_format_error": null,
    "logprobs": null,
    "logprobs_error": null,
-   "first_error": null
+   "first_error": null,
+   "rust_differs": null
   },
   {
    "name": "reasoning-foreign-encrypted-ignored",
@@ -1027,7 +1029,8 @@
    "text_format_error": null,
    "logprobs": null,
    "logprobs_error": null,
-   "first_error": null
+   "first_error": null,
+   "rust_differs": null
   },
   {
    "name": "function-call-joins-open-turn",
@@ -1163,7 +1166,8 @@
    "text_format_error": null,
    "logprobs": null,
    "logprobs_error": null,
-   "first_error": null
+   "first_error": null,
+   "rust_differs": null
   },
   {
    "name": "function-call-namespaced",
@@ -7323,7 +7327,8 @@
    "text_format_error": null,
    "logprobs": null,
    "logprobs_error": null,
-   "first_error": null
+   "first_error": null,
+   "rust_differs": null
   },
   {
    "name": "codex-shaped-with-namespace-and-custom",
@@ -7564,7 +7569,8 @@
    "text_format_error": null,
    "logprobs": null,
    "logprobs_error": null,
-   "first_error": null
+   "first_error": null,
+   "rust_differs": null
   },
   {
    "name": "everything-at-once",
@@ -7748,7 +7754,8 @@
    "text_format_error": null,
    "logprobs": 3,
    "logprobs_error": null,
-   "first_error": null
+   "first_error": null,
+   "rust_differs": null
   }
  ]
 }
