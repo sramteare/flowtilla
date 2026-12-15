@@ -114,14 +114,37 @@ fn ds41_pack(dir: &Path) -> PathBuf {
         )
         .unwrap_or_else(|why| panic!("the tokenizer file {name} reads: {why}"))
     };
-    let (vocab, merges, token_type) = (tok("vocab.json"), tok("merges.txt"), tok("token_type.json"));
+    let merges = tok("merges.txt");
+    // The EOS control token the tiny set lacks - the trap
+    // `basalt_s_binary.rs`'s `write_deepseek_pack` documents: without the
+    // DeepSeek EOS (`<｜end▁of▁sentence｜>`, MF2's `STOP_TEXTS`) as a type-3
+    // control at id 262, the dialect's stop text encodes byte-wise through the
+    // byte alphabet - ids 60, 100, 101, 110, 111... - and those single bytes
+    // stop any reply carrying an `o`, an `e` or a `d`: the fake's `ok, done.`
+    // dies at its first token and the parser never sees it. The real pack
+    // carries the encoder's EOS as this one control token.
+    let mut vocab: Value = serde_json::from_slice(&tok("vocab.json")).expect("the vocab is JSON");
+    vocab.as_object_mut().expect("the vocab is an object").insert(
+        flowtilla_models::deepseek41_dialect::STOP_TEXTS[0].to_string(),
+        json!(262),
+    );
+    let vocab = serde_json::to_vec(&vocab).expect("the extended vocab is JSON");
+    let mut types: Vec<i64> = serde_json::from_slice(&tok("token_type.json")).expect("the token types are JSON");
+    assert_eq!(types.len(), 262, "the tiny vocab ends where the EOS control starts");
+    types.push(3);
+    let token_type = serde_json::to_vec(&types).expect("the extended token types are JSON");
     let tokenizer_json = serde_json::to_vec(&json!({ "pre": "joyai-llm" })).unwrap();
+    // A Jinja section that would render nonsense if the render read it: the
+    // DeepSeek render ignores the pack's template (serve/models/deepseek41.py
+    // 260-261), and the GENT text assertion below proves it.
+    let template = b"{% for m in messages %}PACK_TEMPLATE_IGNORED:{{ m.role }}{% endfor %}".to_vec();
     let secs: Vec<(&str, &[u8])> = vec![
         ("meta", &meta),
         ("tokenizer/vocab.json", &vocab),
         ("tokenizer/merges.txt", &merges),
         ("tokenizer/token_type.json", &token_type),
         ("tokenizer/tokenizer.json", &tokenizer_json),
+        ("tokenizer/chat_template.jinja", &template),
     ];
     write_pack(&path, &secs);
     path
@@ -385,38 +408,6 @@ fn first_prompt(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
     Some((head, bytes[start..start + nbytes].to_vec()))
 }
 
-/// The texts of one SSE answer, in order: every `data:` line's text the
-/// Anthropic route streams (a content delta's text or a thinking delta's
-/// thinking).
-fn sse_texts(body: &[u8]) -> String {
-    let mut text = String::new();
-    for line in String::from_utf8_lossy(body).lines() {
-        let Some(json_line) = line.strip_prefix("data: ") else {
-            continue;
-        };
-        let Ok(value) = serde_json::from_str::<Value>(json_line) else {
-            continue;
-        };
-        for pointer in [
-            "/delta/text",
-            "/delta/content",
-            "/delta/reasoning_content",
-            "/delta/thinking",
-            "/delta/partial_json",
-            "/thinking_delta/thinking",
-            "/content_block_delta/delta/text",
-            "/content_block_delta/delta/thinking",
-            "/choices/0/delta/content",
-            "/choices/0/delta/reasoning_content",
-        ] {
-            if let Some(part) = value.pointer(pointer).and_then(Value::as_str) {
-                text.push_str(part);
-            }
-        }
-    }
-    text
-}
-
 /// The done-when, end to end: the synthetic `DeepSeek41` pack boots, `/props`
 /// answers the served DeepSeek render's caps (Python's `caps`,
 /// deepseek41.py 241-242), and the corpus's first simple `openai` case - its
@@ -475,6 +466,10 @@ fn a_deepseek41_chat_reaches_the_engine_as_pythons_prompt_and_props_answers_the_
                 && case["request"].get("tool_choice").is_none()
                 && case["request"].get("reasoning_effort").is_none()
                 && case["request"].get("chat_template_kwargs").is_none()
+                && case["request"].get("enable_thinking").is_none()
+                && case["request"].get("thinking").is_none()
+                && case["request"].get("thinking_budget_tokens").is_none()
+                && case["request"].get("reasoning_budget_tokens").is_none()
         })
         .expect("the corpus carries a simple openai case");
     let mut body: Value =
@@ -498,23 +493,46 @@ fn a_deepseek41_chat_reaches_the_engine_as_pythons_prompt_and_props_answers_the_
         "the DeepSeek chat request is not refused (the body: {})",
         String::from_utf8_lossy(&reply.body)
     );
-    // The collected answer (not chunked on this rig): the parser's output is
-    // the reply's text - a thinking request's reasoning_content, an answer's
-    // content. The fake's reply words themselves do not survive the pack's
-    // tokenizer (the fake answers byte ids the stand-in vocab reads its own
-    // way), so the assertion is the parser's surface, not its words: the reply
-    // completed, and the parser put text in one of the two fields.
-    let answer: Value = serde_json::from_slice(&reply.body).expect("the answer is the collected chat.completion");
-    let message = &answer["choices"][0]["message"];
     assert_eq!(
-        answer["choices"][0]["finish_reason"].as_str(),
-        Some("stop"),
-        "the answer completes: {}",
+        reply.content_type,
+        "application/json",
+        "the answer is the collected JSON: {}",
         String::from_utf8_lossy(&reply.body)
     );
     assert!(
-        message["content"].is_string() || message["reasoning_content"].is_string(),
-        "PK3b's parser put the answer's text in the reply: {}",
+        !reply.chunked,
+        "the answer is collected, not a stream: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let answer: Value = serde_json::from_slice(&reply.body).expect("the answer is the collected chat.completion");
+    let message = &answer["choices"][0]["message"];
+    // The parser's ACTUAL output, pinned: the fake's reply is `ok, done.` +
+    // the id-257 control (`fake_batch.py` 79-83), which this pack's vocab
+    // reads as `<|endoftext|>`; with the EOS control in the pack the shaper
+    // consumes no stop before the reply's end, so `DeepseekParser` (PK3b's
+    // kit, thinking on: the Reasoning state) sees the whole reply and the
+    // route answers it as the thinking text. The presence check this replaces
+    // passed on a shaped "\n" while the stop-id collision kept the parser
+    // from ever seeing the reply.
+    assert_eq!(
+        message["reasoning_content"].as_str(),
+        Some("ok, done.<|endoftext|>"),
+        "the parser's actual output: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(
+        message["content"].is_null(),
+        "a thinking request's answer stays in the reasoning: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    // finish_reason: the fake ends every generation with id 257, which is NOT
+    // DeepSeek's EOS stop (262), so the shaper consumes no stop id and the
+    // route answers "length" though max_new was nowhere near reached - a
+    // fixture artifact the real pack's model (which emits EOS) never has.
+    assert_eq!(
+        answer["choices"][0]["finish_reason"].as_str(),
+        Some("length"),
+        "the fixture's finish_reason: {}",
         String::from_utf8_lossy(&reply.body)
     );
 
@@ -527,10 +545,13 @@ fn a_deepseek41_chat_reaches_the_engine_as_pythons_prompt_and_props_answers_the_
         case["header_words"].as_str().expect("the case carries header_words")
     );
     assert_eq!(head, want_head, "the PROMPT header of the DeepSeek chat");
+    // The engine gets `text = body + tail` (serve/engine/process.py
+    // 1889-1891): assert the whole text - the body alone would pass a
+    // tail-carrying case by happenstance.
     assert_eq!(
         prompt,
-        case["body"].as_str().expect("the case carries body").as_bytes(),
-        "the GENT body is Python's render, byte for byte"
+        case["text"].as_str().expect("the case carries text").as_bytes(),
+        "the GENT text (body + tail) is Python's render, byte for byte"
     );
     assert!(
         String::from_utf8_lossy(&bytes)

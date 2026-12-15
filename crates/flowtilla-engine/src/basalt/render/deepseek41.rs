@@ -27,6 +27,12 @@ type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
 /// the render's `DeepSeek41` arm turns it back into the encoder's `int`
 /// ([`effort_value`]).
 ///
+/// A digit string with leading zeros is the one text the hook does not return
+/// byte-identically (`"007"` -> `"7"`): Python's frontend makes the same
+/// number of it (`int("007")` is 7, `effort_kwargs`), so the rendered effort
+/// matches, and the API's `effort_kind` normalizes before this seam, so
+/// production never sees one.
+///
 /// # Errors
 ///
 /// Never: the identity refuses nothing (Python's `effort_level` is

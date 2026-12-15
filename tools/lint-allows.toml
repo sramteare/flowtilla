@@ -329,4 +329,4 @@ reason = "the corpus replay's converter carries the route shapes and the gap cla
 [[allow]]
 path = "crates/flowtilla-server/tests/basalt_ds41_chat_binary.rs"
 lints = ["dead_code", "clippy::too_many_lines"]
-reason = "the rig copies basalt_qwen_chat_binary.rs's helpers whole (sse_texts stays for the streaming routes), and the witness is one done-when test"
+reason = "the rig copies basalt_qwen_chat_binary.rs's helpers whole (proc_guard::descendants belongs to the qwen rig's ended()), and the witness is one done-when test"
