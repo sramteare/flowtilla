@@ -316,17 +316,20 @@ pub fn render_text(
             if let Some(eff) = &effort {
                 kwargs.insert("reasoning_effort".to_string(), json!(eff));
             }
-            // `preserve_reasoning: false`, the word the Qwen4 arm above carries
-            // through EncodeOptions.preserve_thinking: the template reads the
-            // same word as its own `preserve_thinking` kwarg and renders an
-            // assistant turn before the last query WITHOUT its think block when
-            // it is false (a turn after the last query keeps its thinking - the
-            // template's own rule; the reasoning stays in the messages the
-            // template reads). Jinja has no base default, so only an explicit
-            // false is passed; None and Some(true) keep, as the absent case
-            // already matches Python.
-            if req.reasoning.preserve == Some(false) {
-                kwargs.insert("preserve_thinking".to_string(), json!(false));
+            // `preserve_reasoning` as the template's own `preserve_thinking`
+            // kwarg: Python's `preserve_kwargs` (serve/frontend.py 156-163)
+            // answers {} for None but `{"preserve_reasoning": value}` for ANY
+            // bool, and `template_kwargs` (serve/models/__init__.py 44-50)
+            // renames the PRESENT key to `preserve_thinking`, keeping the value
+            // (frontend.py 743 updates the kwargs with it). So a request that
+            // names the ask - true OR false - reaches the template with the
+            // same bool; only None keeps the kwarg absent. The template reads
+            // the word as its own switch: false renders an assistant turn
+            // before the last query WITHOUT its think block (a turn after the
+            // last query keeps its thinking - the template's own rule; the
+            // reasoning stays in the messages the template reads).
+            if let Some(preserve) = req.reasoning.preserve {
+                kwargs.insert("preserve_thinking".to_string(), json!(preserve));
             }
             // Qwen3.8 step 1c: the Jinja render marks the literal tags before
             // the template and restores them after (basalt @ 0db0a4faa,

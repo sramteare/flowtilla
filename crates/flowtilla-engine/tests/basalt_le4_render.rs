@@ -504,3 +504,45 @@ fn qwen4_takes_the_frontend_levels_through_its_effort_level() {
         assert_eq!(got.body, want.body, "{frontend} renders as {encoder}");
     }
 }
+
+/// The Jinja render's `preserve_thinking`: a request that names
+/// `preserve_reasoning` - true OR false - reaches the template with the same
+/// bool, and only None keeps the kwarg absent (basalt @ 0db0a4faa,
+/// serve/frontend.py 156-163 `preserve_kwargs` and 743, serve/models/__init__.py
+/// 44-50 `template_kwargs`: the PRESENT key is renamed, the value kept). The
+/// template below tells the three apart, so a dropped `Some(true)` renders the
+/// undefined path instead of true; the Qwen3.8 pack's `is undefined or is true`
+/// masks that drop, this template does not.
+#[test]
+fn the_jinja_render_passes_an_explicit_preserve_reasoning_as_preserve_thinking() {
+    let model = RenderModel {
+        caps: serde_json::Map::new(),
+        template: RenderTemplate::Jinja(
+            ChatTemplate::new(
+                "{% if preserve_thinking is undefined %}UNDEF{% elif preserve_thinking %}TRUE{% else %}FALSE{% endif %}",
+            )
+            .expect("the template compiles"),
+        ),
+        tok: Box::leak(Box::new(fake_bpe())),
+        no_think_lead: String::new(),
+        forced_opening: qwen_forced_opening,
+        fit_max_tokens: false,
+        effort_level: base_effort,
+        literal_tags: Vec::new(),
+        minimal_off: false,
+    };
+    let req = |preserve: Option<bool>| {
+        let mut req = messages_req("hi", 64);
+        req.reasoning = ReasoningSpec {
+            preserve,
+            ..ReasoningSpec::default()
+        };
+        req
+    };
+    let (prompt, _) = render(&model, &req(None), 4096).expect("render");
+    assert_eq!(prompt.body, "UNDEF", "preserve None keeps the kwarg absent");
+    let (prompt, _) = render(&model, &req(Some(true)), 4096).expect("render");
+    assert_eq!(prompt.body, "TRUE", "an explicit true reaches the template as true");
+    let (prompt, _) = render(&model, &req(Some(false)), 4096).expect("render");
+    assert_eq!(prompt.body, "FALSE", "an explicit false reaches the template as false");
+}
