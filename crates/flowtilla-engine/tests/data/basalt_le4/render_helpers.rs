@@ -35,26 +35,24 @@ pub fn corpus_cases() -> Vec<Value> {
 }
 
 /// A corpus case as a `GenRequest`, or None when a `GenRequest` cannot carry
-/// it whole: a refused case (no `prompt`), an assistant turn with
-/// `reasoning_content` (`ChatMessage` has no such field), a non-default
-/// `add_generation_prompt` or `preserve_thinking` (the request carries neither),
-/// a content part this crate's `ContentPart` has no variant for (video), or a
-/// tool the `OpenAI`-dict conversion cannot rebuild.
+/// it whole: a refused case (no `prompt`), a model-side `add_generation_prompt`
+/// of false (a template option, not a per-request word), a content part this
+/// crate's `ContentPart` has no variant for (video), or a tool the `OpenAI`-dict
+/// conversion cannot rebuild. An assistant turn's `reasoning_content` IS
+/// carried (TR1: `ChatMessage` now has the field) and so is the request's
+/// `preserve_thinking` (into `ReasoningSpec.preserve`), so every echoed-
+/// reasoning case of the corpus replays through `render` like any other.
 pub fn request_from_case(case: &Value) -> Option<GenRequest> {
     let messages = case.get("messages")?.as_array()?;
     if case.get("error").is_some() || case.get("prompt").is_none() {
         return None;
     }
     let kwargs = case.get("kwargs").cloned().unwrap_or(Value::Null);
-    // The request carries neither word: only the render_spans defaults are
-    // expressible (basalt @ 0db0a4faa, serve/models/qwen4.py 35-36).
+    // `add_generation_prompt` is a model-side template option, not a per-request
+    // word (basalt @ 0db0a4faa, serve/models/qwen4.py 35-36), so a false one is
+    // not expressible as a `GenRequest`. `preserve_thinking` is per-request and
+    // is carried below into `ReasoningSpec.preserve`.
     if kwargs.get("add_generation_prompt").and_then(Value::as_bool) == Some(false) {
-        return None;
-    }
-    if kwargs
-        .get("preserve_thinking")
-        .is_some_and(|v| v.as_bool() != Some(true))
-    {
         return None;
     }
     let mut msgs = Vec::with_capacity(messages.len());
@@ -65,6 +63,11 @@ pub fn request_from_case(case: &Value) -> Option<GenRequest> {
     // `enable_thinking`: false turns thinking off; null, true and absent leave
     // it on (the engine side maps an on request to no `enable_thinking` key).
     let thinking = kwargs.get("enable_thinking").is_none_or(|v| v.as_bool() != Some(false));
+    // `preserve_thinking`: the request's word over the template's own default
+    // (render.rs: `req.reasoning.preserve.or(base.preserve_thinking)`); false
+    // clears every assistant turn's thinking before the last user, which
+    // g05 and preserve_thinking_false pin.
+    let preserve = kwargs.get("preserve_thinking").and_then(Value::as_bool);
     let effort = kwargs
         .get("reasoning_effort")
         .filter(|v| !v.is_null())
@@ -77,22 +80,27 @@ pub fn request_from_case(case: &Value) -> Option<GenRequest> {
     req.reasoning = ReasoningSpec {
         effort,
         thinking,
+        preserve,
         ..ReasoningSpec::default()
     };
     Some(req)
 }
 
 /// One corpus message as a `ChatMessage`. The corpus passes messages the
-/// encoder reads whole; the fields outside `ChatMessage`'s (`reasoning_content`,
-/// `reasoning`) make a case uncarryable. The `developer` role is the route's
-/// `system` (basalt @ 0db0a4faa, serve/frontend.py 685-686), which `Role` has
-/// no word for either.
+/// encoder reads whole; the field outside `ChatMessage`'s (`reasoning`, a
+/// Responses object) makes a case uncarryable. An echoed `reasoning_content` -
+/// TR1's field - rides through (`None` and absent stay `None`, `""` stays
+/// `Some("")`, which the render drops as Python's `if rc:` does). The
+/// `developer` role is the route's `system` (basalt @ 0db0a4faa,
+/// serve/frontend.py 685-686), which `Role` has no word for either.
 fn chat_message(m: &Value) -> Option<ChatMessage> {
     let obj = m.as_object()?;
-    if obj
-        .keys()
-        .any(|k| !matches!(k.as_str(), "role" | "content" | "tool_calls" | "tool_call_id" | "name"))
-    {
+    if obj.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "role" | "content" | "tool_calls" | "tool_call_id" | "name" | "reasoning_content"
+        )
+    }) {
         return None;
     }
     let role = match obj.get("role")?.as_str()? {
@@ -118,6 +126,7 @@ fn chat_message(m: &Value) -> Option<ChatMessage> {
     }
     msg.tool_call_id = obj.get("tool_call_id").and_then(Value::as_str).map(str::to_string);
     msg.name = obj.get("name").and_then(Value::as_str).map(str::to_string);
+    msg.reasoning_content = obj.get("reasoning_content").and_then(Value::as_str).map(str::to_string);
     Some(msg)
 }
 
