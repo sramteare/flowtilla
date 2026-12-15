@@ -186,10 +186,10 @@ impl Backend for GoldenBackend {
                     }
                 }
                 // The tool-call fragments, one delta each, in the script's
-                // order: the engine's parser delivers them the way the child's
-                // stream does (`openai_child/stream.rs` 396-411) - the call's
-                // first fragment carries its index, id and name, the
-                // continuations carry argument pieces.
+                // order: the shaped and child producers suppress repeated
+                // id/name (`shaping/sink/deltas.rs` 80-88,
+                // `openai_child/stream.rs` `keep_firsts_only`), so a repeat
+                // here rides only to exercise the defensive swallow arm.
                 for frag in script.tools {
                     let delta = Delta {
                         tool_calls: vec![ToolCallDelta {
@@ -1004,11 +1004,12 @@ async fn a_call_the_output_ended_inside_stays_streamed_but_leaves_the_collected(
 }
 
 /// The finish upgrade (`serve/api/openai.py` 149-150): the engine's `DONE`
-/// says `stop`, but the reply holds one streamed call that has had its
-/// completion - the duplicate whole-call fragment carrying its id, which
-/// Python's `finished` set records (`serve/api/openai.py` 138-139) - so the
-/// finish chunk and the collected body both answer `tool_calls`. Catches the
-/// plant "remove the finish upgrade" (the finish chunk would say `stop`).
+/// says `stop`, but the reply holds one whole call - `tool_call` of an id
+/// never streamed, one fragment carrying id, name and the call's arguments
+/// (`serve/api/openai.py` 140-144; the shaping sink's one-fragment shape,
+/// `shaping/sink/deltas.rs` 88-96) - so the finish chunk and the collected
+/// body both answer `tool_calls`. Catches the plant "remove the finish
+/// upgrade" (the finish chunk would say `stop`).
 #[tokio::test]
 async fn a_whole_call_upgrades_a_stop_finish_to_tool_calls() {
     let usage = Usage {
@@ -1019,35 +1020,20 @@ async fn a_whole_call_upgrades_a_stop_finish_to_tool_calls() {
     let script = Script {
         reasoning: "",
         content: "",
-        tools: &[
-            ToolFragment {
-                index: 0,
-                id: Some("call_read_1"),
-                name: Some("read"),
-                arguments: "",
-            },
-            ToolFragment {
-                index: 0,
-                id: None,
-                name: None,
-                arguments: "{\"path\": \"/etc/hostname\"}",
-            },
-            // The call's completion: a whole-call fragment carrying its id -
-            // swallowed, never merged, and it marks the streamed call finished.
-            ToolFragment {
-                index: 0,
-                id: Some("call_read_1"),
-                name: Some("read"),
-                arguments: "{\"path\": \"/etc/hostname\"}",
-            },
-        ],
+        tools: &[ToolFragment {
+            index: 0,
+            id: Some("call_read_1"),
+            name: Some("read"),
+            arguments: "{\"path\": \"/etc/hostname\"}",
+        }],
         usage,
         finish: FinishReason::Stop,
     };
     let backend = GoldenBackend::new(vec![script]);
     let server = raised(backend).await;
 
-    // Streamed: the finish chunk says tool_calls though the engine said stop.
+    // Streamed: the whole call rides its one fragment, and the finish chunk
+    // says tool_calls though the engine said stop.
     let (status, body) = server.post("/v1/chat/completions", tool_request(true)).await;
     assert_eq!(status, 200, "{body}");
     let Value::String(text) = body else {
@@ -1060,26 +1046,17 @@ async fn a_whole_call_upgrades_a_stop_finish_to_tool_calls() {
         delta_frame(
             &id,
             created,
-            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": ""}}]}"#
+            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/etc/hostname\"}"}}]}"#
         ),
-        "the call's first fragment: {text}"
+        "the whole call rides its first fragment: {text}"
     );
     assert_eq!(
         frames[2],
-        delta_frame(
-            &id,
-            created,
-            r#"{"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\": \"/etc/hostname\"}"}}]}"#
-        ),
-        "the call's argument piece: {text}"
-    );
-    assert_eq!(
-        frames[3],
         finish_frame(&id, created, "tool_calls", &usage),
         "the upgraded finish chunk answers tool_calls: {text}"
     );
-    assert_eq!(frames[4], "data: [DONE]", "the stream ends with [DONE]: {text}");
-    assert_eq!(frames.len(), 5, "no frame more than the five: {text}");
+    assert_eq!(frames[3], "data: [DONE]", "the stream ends with [DONE]: {text}");
+    assert_eq!(frames.len(), 4, "no frame more than the four: {text}");
 
     // Collected: the call rides, with the effective finish.
     let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
@@ -1183,13 +1160,19 @@ async fn a_cut_off_streamed_call_whose_arguments_parse_stays_stop() {
     assert_eq!(body["choices"][0]["finish_reason"], "stop", "{body}");
 }
 
-/// A call whole in one fragment: `tool_call` of an id never streamed arrives
-/// as one fragment carrying id, name and arguments (`serve/api/openai.py`
-/// 140-144; the shaping sink's one-fragment shape,
-/// `shaping/sink/deltas.rs` 88-96). It is whole without a completion, so the
-/// engine's `stop` upgrades to `tool_calls` - streamed and collected alike.
+/// Review #177's MEDIUM: an arguments-only opener - id and name None, the
+/// arguments on the opening fragment - is not a whole call: Python's whole
+/// `tool_call` chunk always names the call (`serve/api/openai.py` 140-144),
+/// and the child parser accepts a first fragment that names nothing
+/// (`openai_child/stream.rs` `keep_firsts_only`). It is streamed, and no
+/// completion marker ever came, so the engine's `stop` does not upgrade even
+/// though the arguments parse: the finish chunk says `stop`, and the
+/// collected body keeps the call because its arguments parse
+/// (`openai_collect` filters by `_is_json`, 201-202). Catches the plant
+/// "classify by empty arguments only" (the finish chunk would say
+/// `tool_calls`).
 #[tokio::test]
-async fn a_whole_call_in_one_fragment_upgrades_a_stop_finish() {
+async fn an_arguments_only_opener_is_streamed_and_stays_stop() {
     let usage = Usage {
         prompt_tokens: 246,
         completion_tokens: 10,
@@ -1200,8 +1183,8 @@ async fn a_whole_call_in_one_fragment_upgrades_a_stop_finish() {
         content: "",
         tools: &[ToolFragment {
             index: 0,
-            id: Some("call_read_1"),
-            name: Some("read"),
+            id: None,
+            name: None,
             arguments: "{\"path\": \"/etc/hostname\"}",
         }],
         usage,
@@ -1210,8 +1193,8 @@ async fn a_whole_call_in_one_fragment_upgrades_a_stop_finish() {
     let backend = GoldenBackend::new(vec![script]);
     let server = raised(backend).await;
 
-    // Streamed: the whole call rides its one fragment, and the finish chunk
-    // says tool_calls though the engine said stop.
+    // Streamed: the arguments ride their one fragment, and the finish chunk
+    // says stop - the call was never marked whole.
     let (status, body) = server.post("/v1/chat/completions", tool_request(true)).await;
     assert_eq!(status, 200, "{body}");
     let Value::String(text) = body else {
@@ -1224,29 +1207,31 @@ async fn a_whole_call_in_one_fragment_upgrades_a_stop_finish() {
         delta_frame(
             &id,
             created,
-            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/etc/hostname\"}"}}]}"#
+            r#"{"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\": \"/etc/hostname\"}"}}]}"#
         ),
-        "the whole call rides its first fragment: {text}"
+        "the arguments-only fragment rides as a continuation: {text}"
     );
     assert_eq!(
         frames[2],
-        finish_frame(&id, created, "tool_calls", &usage),
-        "the whole call upgrades the finish: {text}"
+        finish_frame(&id, created, "stop", &usage),
+        "an arguments-only opener is not whole: {text}"
     );
     assert_eq!(frames[3], "data: [DONE]", "the stream ends with [DONE]: {text}");
     assert_eq!(frames.len(), 4, "no frame more than the four: {text}");
 
-    // Collected: the call rides with the effective finish.
+    // Collected: the finish says stop, and the call rides anyway - its
+    // arguments parse, which is what `openai_collect` keeps on a finish that
+    // is not `tool_calls`. Its id stays null: no fragment ever named it.
     let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
     assert_eq!(status, 200, "{body}");
     let message = &body["choices"][0]["message"];
     assert_eq!(message["content"], Value::Null, "{body}");
     assert_eq!(
         message["tool_calls"],
-        json!([{"id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/etc/hostname\"}"}}]),
+        json!([{"id": null, "type": "function", "function": {"name": "", "arguments": "{\"path\": \"/etc/hostname\"}"}}]),
         "{body}"
     );
-    assert_eq!(body["choices"][0]["finish_reason"], "tool_calls", "{body}");
+    assert_eq!(body["choices"][0]["finish_reason"], "stop", "{body}");
 }
 
 /// The swallow arm (`serve/api/openai.py` 138-139): a whole-call fragment
