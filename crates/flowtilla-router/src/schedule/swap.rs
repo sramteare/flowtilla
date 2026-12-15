@@ -752,7 +752,21 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     // placement, with no pick made for it.
     if core.config.co_resident {
         let waiting = coresident::waiting_before(core, head);
+        // The `use` half of the worker's `_place` (PL1a followup): the same
+        // moved / standing composition `placements::place` and the worker
+        // pass's step 5c make - a pick that moved the head hands it to
+        // `use_placement`, and a head that stands where it stands is moved by
+        // nothing. A pass that reaches here through step 5c has already
+        // composed it, so this reads as standing-stands and opens no second
+        // `use`.
+        let standing = core.models.get(&head).and_then(|entry| entry.active);
         effects.extend(choice::place(core, head, &waiting));
+        let moved = core.models.get(&head).and_then(|entry| entry.active);
+        if moved != standing {
+            if let Some(placement) = moved {
+                effects.extend(crate::placements::use_placement(core, head, placement));
+            }
+        }
     } else if let Some(first) = core
         .models
         .get(&head)

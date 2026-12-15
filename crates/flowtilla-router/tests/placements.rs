@@ -1946,3 +1946,83 @@ fn split_then_any_on_the_live_deepseek_shape() {
     );
     driver.assert_invariants();
 }
+
+// ---------------------------------------------------------------------------
+// PL1a followup: the worker's place sites compose the `use` half too
+// ---------------------------------------------------------------------------
+
+/// PL1a followup (the review's MEDIUM): the worker-driven co-resident load
+/// launches on the placement's cards - the worker pass composes the same
+/// moved / standing `use_placement` as `placements::place`, so the `use` half
+/// of `_place` joins the placement's cards to the engine's before the swap
+/// opens the load (D is written with no cards of its own; its first placement
+/// is card 0).
+#[test]
+fn a_worker_driven_load_launches_on_the_placements_cards() {
+    let (mut driver, t) = table();
+    assert_eq!(driver.core().replicas[&engine(&driver, t.d)].cards, None);
+    driver.join(t.d);
+    assert_eq!(
+        placed_lines(&driver, t.d),
+        vec!["[server] D on cards [0] (placement 1 of 2, free)".to_string()]
+    );
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[0]));
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, t.d)].cards,
+        Some(BTreeSet::from([0]))
+    );
+    assert_eq!(started_kinds(driver.effects()), vec![OpKind::Load]);
+    driver.assert_invariants();
+}
+
+/// PL1a followup (the review's MEDIUM): the co-resident swap ends the engine
+/// it leaves through the swap's own ending and never Kills an engine that
+/// stands. The head the worker's place moved is fresh - no engine of its own
+/// to end - so the pass's only ending is the old's Unload op: the books move
+/// (`active`, the replica's cards) with the pick, the load that follows starts
+/// on the joined cards, and the Kill a moved engine's `use` raises is not
+/// opened on a serving one. (A resident whose engine stands is placed by
+/// nothing - a `residents` head returns at step 6, and `OrphanResident`
+/// refuses the state a placeable Resident replica would need - so the
+/// worker's `use` can never Kill a serving engine.)
+#[test]
+fn the_workers_swap_ends_the_old_and_kills_no_engine_that_stands() {
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    // A alone on card 0, resident and idle with its engine up (a finished
+    // chat's end state), and D whose one placement is the card A stands on:
+    // the pick has nowhere free to go, so the swap ends A's engine through
+    // the unload's door.
+    let a = add(&mut driver, "A", Some(0), &[], None).0;
+    let (d, d_placements) = add(&mut driver, "D", None, &[&[0]], None);
+    chat_spawned(&mut driver, a, &[MAIN_PID]);
+    let mark = driver.mark();
+    driver.join(d);
+    let effects = driver.effects_since(mark);
+    // The worker placed D on its one placement - the `use` half joined the
+    // placement's cards to the engine's - and said the line.
+    assert_eq!(driver.core().models[&d].active, Some(d_placements[0]));
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, d)].cards,
+        Some(BTreeSet::from([0]))
+    );
+    assert_eq!(placed_lines_named(effects, "D").len(), 1, "{effects:?}");
+    let (op, kind) = started_ops(&driver).first().copied().expect("the swap opens");
+    assert_eq!(kind, OpKind::Unload, "the old's engine ends through the unload's door");
+    // Nothing is Killed: the engine that stands is ended by the op, not by the
+    // Kill a moved model's `use` raises.
+    assert!(kills(effects).is_empty(), "{effects:?}");
+    // The old's end answers and D's load starts on the joined cards.
+    let swapped = driver.complete_op(op, Ok(OpResult::Done));
+    let load = last_load(&swapped).expect("D's load starts on the old's end");
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, d)].cards,
+        Some(BTreeSet::from([0]))
+    );
+    driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(driver.core().residents.contains(&d));
+    assert!(!driver.core().residents.contains(&a));
+    driver.assert_invariants();
+}
