@@ -33,6 +33,7 @@ use std::path::Path;
 
 use flowtilla_api::openai::request::{AnswerRoom, ChatDefaults};
 use flowtilla_config::cli::{AnswerRoom as SettingAnswerRoom, Cli, ModelSettings};
+use flowtilla_config::placements::Vision as PlacementVision;
 use flowtilla_config::sampling::{self, ModelDefault, SamplingValue};
 use flowtilla_engine::generate::Sampling;
 use serde_json::{Map, Value};
@@ -223,11 +224,13 @@ fn host_names_of(settings: &ModelSettings, allowed_hosts: &[String]) -> BTreeSet
 /// plain engine's is `getattr(svc, "gpu_indices", None) or [0]`), the
 /// `dict.fromkeys` the dedup - first seen first, never a sort.
 ///
-/// The cards come from the model SETTINGS, not the router books: in this build
-/// a plain model's replica is booked on its FIRST `--gpu` card only (`first_card`
-/// in `main.rs`, placements are refused), so the books cannot give `--gpu 1,0`'s
-/// card 0. (`flowtilla_router::views::watched_union` stays the books' union, for
-/// when placements book.)
+/// The cards come from the model SETTINGS, not the router books: at telemetry
+/// start the books hold every model STAGED (the registration installs them at
+/// READY, after the sampler has its list), and a plain model's replica is
+/// booked on its FIRST `--gpu` card only (`first_card` in `main.rs`), so the
+/// books would give neither a placed model's every placement nor `--gpu 1,0`'s
+/// card 0. (`flowtilla_router::views::watched_union` stays the books' union
+/// over the registered models.)
 ///
 /// The `--gpu` word is read the way this build's engine start reads it: the
 /// FIRST `--gpu` word of the merged words, the choice `first_card` (`main.rs`)
@@ -237,7 +240,7 @@ fn host_names_of(settings: &ModelSettings, allowed_hosts: &[String]) -> BTreeSet
 pub fn watched_cards(settings: &[ModelSettings]) -> Vec<u32> {
     let mut watched: Vec<u32> = Vec::new();
     for model in settings {
-        for card in model_cards(model) {
+        for card in model_watched_cards(model) {
             if !watched.contains(&card) {
                 watched.push(card);
             }
@@ -246,11 +249,43 @@ pub fn watched_cards(settings: &[ModelSettings]) -> Vec<u32> {
     watched
 }
 
-/// One model's cards: `gpus_in_play` of its `--gpu` word (`serve/engine/
+/// One model's watched cards (`_watched_cards`, `serve/router.py:119-129 @
+/// basalt 0db0a4faa`): a model with placements, every placement's - the router
+/// picks between them and the engine's cards follow only the one loaded - each
+/// placement's own cards with its encoder card folded in (`_placement_cards`,
+/// `serve/router.py:87-97`: `vision_gpu` joins `gpu_indices` as one set),
+/// sorted, and card 0 where a placement names no cards; a plain model's is
+/// [`model_cards`].
+fn model_watched_cards(model: &ModelSettings) -> Vec<u32> {
+    if model.placements.is_empty() {
+        return model_cards(model);
+    }
+    let mut out: Vec<u32> = Vec::new();
+    for one in &model.placements {
+        if one.cards.is_empty() {
+            // `_placement_cards` is None for a placement with no `gpu_indices`
+            // - encoder card or not - and `_watched_cards` watches card 0.
+            out.push(0);
+            continue;
+        }
+        let mut cards = one.cards.clone();
+        if let Some(PlacementVision::Card(card)) = one.vision {
+            if !cards.contains(&card) {
+                cards.push(card);
+            }
+        }
+        cards.sort_unstable();
+        out.extend(cards);
+    }
+    out
+}
+
+/// A PLAIN model's cards: `gpus_in_play` of its `--gpu` word (`serve/engine/
 /// vision.py:800-805 @ basalt 0db0a4faa`). Its `gpu_smi` reading is ALWAYS
 /// empty in this build - `gpu_smi` is set only by Python's placement/plan paths
-/// (`serve/server.py:181, 299 @ basalt 0db0a4faa`), which this build refuses -
-/// so the cards are `gpu_list` of the word: `gpu_text` trims it ("" when
+/// (`serve/server.py:181, 299 @ basalt 0db0a4faa`), which this build does not
+/// run (a placed model's cards come from its placements,
+/// [`model_watched_cards`]) - so the cards are `gpu_list` of the word: `gpu_text` trims it ("" when
 /// absent, `serve/engine/vision.py:741-747`), `gpu_list` splits on commas,
 /// trims each item and drops the empty ones ("" or "all" name none,
 /// `serve/engine/vision.py:788-793`), and `gpus_in_play` keeps the numbers

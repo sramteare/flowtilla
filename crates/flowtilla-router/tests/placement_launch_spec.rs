@@ -432,3 +432,38 @@ async fn the_model_wide_spec_launches_where_no_placement_spec_stands() {
 
     handle.stop().await.expect("the actor stopped");
 }
+
+/// `PL1b` review (MEDIUM): a placement's stored spec carries the ENGINE's
+/// cards while the replica's books carry the placement's cards with the
+/// encoder card folded in (`_placement_cards`, serve/router.py:87-97 @ basalt
+/// 0db0a4faa; `use_placement` moves the fold onto the replica) - the launch
+/// takes the stored spec's cards, never the fold. This test failed before the
+/// actor read the stored spec's cards first.
+#[tokio::test]
+async fn the_stored_spec_cards_stand_over_the_folded_replica_cards() {
+    let mut setup = Setup::new(Config::default());
+    // The placement books engine card 0 with its encoder card 1 folded in.
+    let p0 = setup.placement(0, Some(BTreeSet::from([0u32, 1u32])), None);
+    let (model, replica) = setup.model("m", 9, vec![p0]);
+    setup.placement_launch_spec(model, p0, LaunchSpec::new("m", "/packs/a.basalt").with_cards(vec![0]));
+    let (recorder, mut rx) = SpecRecorder::new();
+    let recorder = Arc::new(recorder);
+    let backends: BTreeMap<ReplicaId, Arc<dyn flowtilla_router::api::ReplicaBackend>> = BTreeMap::from([(
+        replica,
+        Arc::clone(&recorder) as Arc<dyn flowtilla_router::api::ReplicaBackend>,
+    )]);
+    let handle = setup.spawn(backends, None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is queued");
+    settle(waiter).await.expect("the load is answered");
+    let mut specs = Vec::new();
+    await_specs(&mut rx, &mut specs, 1).await;
+    assert_eq!(
+        specs[0].cards,
+        vec![0],
+        "the engine's cards, never the folded encoder card"
+    );
+
+    handle.stop().await.expect("the actor stopped");
+}

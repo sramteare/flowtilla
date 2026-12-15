@@ -969,9 +969,10 @@ impl Actor {
     /// carries none, a fresh load's `Loading` off a `Cold` replica - the one
     /// the model's books place it on (`Model::active`, which
     /// `placements::place` and `use_placement` moved). The replica's own cards
-    /// still ride on top: `use_placement` joined them to the placement's at
-    /// the place (R1.8's `use`), so a fresh load launches on the placement's
-    /// cards.
+    /// ride on top where the stored spec names none (`PL1b`: a placement's
+    /// spec carries the engine's cards alone, the replica's books carrying the
+    /// encoder card folded in), so a fresh load launches on the placement's
+    /// engine cards.
     fn launch_spec(&self, replica: ReplicaId) -> LaunchSpec {
         let entry = self.core.replicas.get(&replica);
         let name = entry
@@ -987,8 +988,20 @@ impl Actor {
             .and_then(|placement| entry.map(|one| (one.model, placement)))
             .and_then(|(model, placement)| self.launch_specs.get(&(model, Some(placement))))
             .or_else(|| entry.and_then(|one| self.launch_specs.get(&(one.model, None))));
-        let spec = stored.cloned().unwrap_or_else(|| LaunchSpec::new(name.clone(), name));
-        spec.with_cards(cards)
+        let stored = stored.cloned().unwrap_or_else(|| LaunchSpec::new(name.clone(), name));
+        // `PL1b`: the stored spec's cards stand where it names some - a
+        // placement's spec carries the ENGINE's cards, while the replica's
+        // books carry the placement's cards with the encoder card folded in
+        // (the fold serves conflicts and watching, `_placement_cards`,
+        // `serve/router.py:87-97 @ basalt 0db0a4faa`, and `use_placement`
+        // moves it onto the replica). The replica's cards ride on top only
+        // where the stored spec names none (a plain model, or a spec built
+        // without cards), as before.
+        if stored.cards.is_empty() {
+            stored.with_cards(cards)
+        } else {
+            stored
+        }
     }
 
     /// The machine figures the mid-park RAM check answers with: the last

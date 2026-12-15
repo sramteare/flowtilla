@@ -147,6 +147,11 @@ lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the start-up settings' unit tests live in this file's `#[cfg(test)] mod tests` (like security.rs): tests may unwrap and expect"
 
 [[allow]]
+path = "crates/flowtilla-server/src/main.rs"
+lints = ["dead_code"]
+reason = "PL1b: `Booked::placements` holds the booked entries' placement ids for the placement reports still to come; nothing reads them yet"
+
+[[allow]]
 path = "crates/flowtilla-server/src/startup/telemetry.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "telemetry's unit tests live in this file's `#[cfg(test)] mod tests` (like security.rs): tests may unwrap and expect"
