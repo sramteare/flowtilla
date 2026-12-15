@@ -392,8 +392,10 @@ fn chosen(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(Pl
 /// choice - and this reading stays pure (`tools/router-layers.toml`: the choice
 /// never reaches back into `placements`), so the `use` half is composed by the
 /// caller that owns the lifecycle: [`crate::placements::place`] hands the moved
-/// model to [`crate::placements::use_placement`] right here's return, and a
-/// model that stands where it stands is moved by nothing.
+/// model to [`crate::placements::use_placement`] on this return, and a model
+/// that stands where it stands is moved by nothing. The worker's two call
+/// sites - `schedule::co_resident`'s step 5c and `start_swap` - compose the
+/// same moved / standing reading.
 pub fn place(core: &mut Core, model: ModelId, waiting_before: &[ModelId]) -> Vec<Effect> {
     let Some(entry) = core.models.get(&model) else {
         return Vec::new();

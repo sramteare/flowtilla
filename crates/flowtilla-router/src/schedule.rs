@@ -2127,7 +2127,21 @@ fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<E
     // never woken onto it (the Python's saved `_place` does the same before
     // its pick).
     crate::park::evict::end_held_parked(core, head, now, effects);
+    // The `use` half of the worker's `_place` (PL1a followup): the pick moves
+    // `active` only when it places, so the moved / standing reading hands a
+    // moved head to `use_placement` - the placement it leaves is ended and the
+    // replica's cards join the placement's, so the load the pass opens starts
+    // on them - and a head that stands where it stands is moved by nothing (no
+    // Kill, no encoder change), the composition `placements::place` makes for
+    // the load command's path.
+    let standing = core.models.get(&head).and_then(|entry| entry.active);
     effects.extend(choice::place(core, head, &waiting_before(core, head)));
+    let moved = core.models.get(&head).and_then(|entry| entry.active);
+    if moved != standing {
+        if let Some(placement) = moved {
+            effects.extend(crate::placements::use_placement(core, head, placement));
+        }
+    }
     let olds = olds(core, head);
     // T13 step 5d: with no old running the swap starts, and the olds may be
     // empty, which is a load beside the residents (T14).
