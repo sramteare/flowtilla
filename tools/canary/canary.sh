@@ -66,6 +66,8 @@ need_value() {
   fi
 }
 
+CANARY_ARGV=("$@")
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --card) need_value "$1" "$#"; CARD="$2"; shift 2 ;;
@@ -268,7 +270,7 @@ fi
 
 mkdir -p "$STATE_DIR" || { log "cannot create state dir $STATE_DIR"; exit 1; }
 printf '%s\n' "$CARD" > "$STATE_DIR/card"
-printf '%s\n' "$(printf '%q ' "$0" "$@")" > "$STATE_DIR/args"
+printf '%s\n' "$(printf '%q ' "$0" "${CANARY_ARGV[@]}")" > "$STATE_DIR/args" # PLANT:argswrite
 
 render_config() {
   local out="$STATE_DIR/canary.json"
