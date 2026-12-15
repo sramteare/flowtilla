@@ -168,11 +168,13 @@ pub fn messages_request(
         // (`serve/api/openai.py` 106).
         stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
         tag: None,
-        // The gate (C): this route's translation does not yet carry everything
-        // Python's render reads (prior reasoning, joined text blocks, the role
-        // mapping), so its message lists stay refused on an engine that renders.
-        // LD-R opens it.
-        render_ok: false,
+        // The gate (C), opened by LD-R slice b: this route's translation now
+        // carries everything Python's render reads - each text block its own
+        // part, the `developer` role as the system turn it is, a turn's thinking
+        // joined into its `reasoning_content`, and the `file`/`input_file` blocks
+        // dropped in silence - so its message lists render on an engine that
+        // renders, as Python's do.
+        render_ok: true,
     })
 }
 

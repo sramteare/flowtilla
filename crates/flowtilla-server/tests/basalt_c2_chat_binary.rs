@@ -27,14 +27,15 @@
 //!
 //! The gate (C), lane D: the Basalt chat render runs for any `Prompt::Messages`, but a route's
 //! translation must carry everything Python's render reads before its message list may be rendered.
-//! Only `openai` does - its translation carries a non-empty `reasoning_content` of ANY
-//! role now (`serve/frontend.py` 690-695), so (a) drives every rendered `openai` case, the
-//! reasoning ones included, and none is skipped. The `anthropic` and `responses` translations do
-//! not yet (prior reasoning, joined text blocks, the role mapping), so (c) and (d) hold their
-//! FIRST rendered case of each route to the refusal it gave before the render existed -
-//! `spec_of`'s `Unsupported`, worded by each route's own error table - with no PROMPT. Lane D's
-//! LD-R item opens the routes one by one;
-//! `GenRequest::render_ok` is the switch each test below reads.
+//! `openai` does - its translation carries a non-empty `reasoning_content` of ANY role now
+//! (`serve/frontend.py` 690-695), so (a) drives every rendered `openai` case, the reasoning ones
+//! included, and none is skipped. `anthropic` does too (LD-R slice b: each text block its own
+//! part, the `developer` role as the system turn it is, a turn's thinking joined into its
+//! `reasoning_content`, the unnamed blocks dropped), so (c) drives ALL of its corpus cases against
+//! Python's own HTTP answers. The `responses` translation does not yet, so (d) holds its FIRST
+//! rendered case to the refusal it gave before the render existed - `spec_of`'s `Unsupported`,
+//! worded by the route's own error table - with no PROMPT. Lane D's LD-R item opens the routes one
+//! by one; `GenRequest::render_ok` is the switch each test below reads.
 //!
 //! The `openai` route's cases name `"model": "basalt"`; the Anthropic ones carry no `model` key at all
 //! and most Responses ones carry none either (three do, and it is `basalt`), so every case goes out
@@ -46,7 +47,7 @@
 //! here): the requests are hand-written HTTP/1.1 on a `TcpStream`, as `tool_gate.rs` does. The
 //! engine is the conformance fake under the raw-byte tee (`--record`), at `--max-running 2` so it
 //! advertises `text_prompt=1` (`fake_batch.py:77-80`). Each model's pack carries the tiny qwen4
-//! tokenizer files of `tests/data/lc5b_tok` as its `tokenizer/*` sections, because PK2 reads the
+//! tokenizer files of `tests/data/c2_tok` as its `tokenizer/*` sections, because PK2 reads the
 //! tokenizer off the pack at boot (`main.rs` 1628-1655); `--tokenizer` is no longer used.
 
 #![allow(
@@ -114,12 +115,15 @@ fn tee() -> PathBuf {
 }
 
 /// The tokenizer dir the pack's `tokenizer/*` sections carry: the tiny qwen4
-/// pack `tests/data/lc5b_tok/` (the pattern `lc5b_basalt_kit.rs` uses). PK2
-/// reads the tokenizer off the pack, so both packs carry these files as their
+/// dir of this file, `tests/data/c2_tok/` (whose own README says why it is
+/// `lc5b_tok` with no merge: `lc5b_tok`'s one merge `a b` has no `ab` vocabulary
+/// entry, so a rendered prompt holding that pair fails the session's background
+/// encode, and Python's real tokenizer has no such hole). PK2 reads the
+/// tokenizer off the pack, so both packs carry these files as their
 /// `tokenizer/*` sections (`main.rs` 1628-1655: the pack opens at boot,
 /// `--tokenizer` is no longer read for a Basalt model).
 fn tokenizer() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/c2_tok")
 }
 
 /// One tokenizer file of [`tokenizer`]'s dir as bytes: a pack's `tokenizer/*`
@@ -138,7 +142,7 @@ fn read_tok(name: &str) -> Vec<u8> {
 /// non-string `pre` to `"qwen35"` (`basalt @ 0db0a4faa, serve/server.py 365`).
 fn tokenizer_json(pre: &str) -> Vec<u8> {
     let mut value: Value = serde_json::from_slice(&read_tok("tokenizer.json"))
-        .unwrap_or_else(|err| panic!("lc5b_tok's tokenizer.json parses: {err}"));
+        .unwrap_or_else(|err| panic!("c2_tok's tokenizer.json parses: {err}"));
     value["pre"] = json!(pre);
     serde_json::to_vec(&value).unwrap_or_else(|err| panic!("the tokenizer.json section serializes: {err}"))
 }
@@ -188,7 +192,7 @@ fn write_pack(path: &Path, secs: &[(&str, &[u8])]) {
 /// section - the bundled template is not a Qwen4 one, so the pack decides exactly as if `template`
 /// were `None` and the protocol alone picks Qwen4 (`serve/server.py` 494-498): the binary attaches
 /// the chat render (`tests/basalt_c2_render_of.rs`'s test (b) shape). The pack carries the WHOLE
-/// tokenizer set (`tests/data/lc5b_tok`: vocab, merges, token_type, and the `tokenizer.json`
+/// tokenizer set (`tests/data/c2_tok`: vocab, merges, token_type, and the `tokenizer.json`
 /// naming `pre: qwen4`), because PK2's kit reads the tokenizer off the pack, not a `--tokenizer`
 /// dir.
 fn pack_a(dir: &Path) -> PathBuf {
@@ -216,7 +220,7 @@ fn pack_a(dir: &Path) -> PathBuf {
 
 /// Pack B, the plain Qwen shape: arch `qwen4exp`, no protocol, no template - the Qwen dialect
 /// (`tests/basalt_c2_render_of.rs`'s test (c) shape): no render, so its message lists stay
-/// refused. The pack carries the WHOLE tokenizer set (`tests/data/lc5b_tok`, as pack A) with the
+/// refused. The pack carries the WHOLE tokenizer set (`tests/data/c2_tok`, as pack A) with the
 /// `tokenizer.json` naming `pre: qwen35` - the plain Qwen pre (`tokenizer_of` would default a
 /// missing `tokenizer.json` to `qwen35` too; naming it keeps the copy explicit).
 fn pack_b(dir: &Path) -> PathBuf {
@@ -837,6 +841,32 @@ fn route_cases(route: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Every case of one `route` in the corpus, in file order - the ones Python's `prepare` refused
+/// (`refused`) included, because the real handler answered every one of them over HTTP and (c) holds
+/// our answer to Python's for all of them, not only to the rendered ones.
+fn all_route_cases(route: &str) -> Vec<Value> {
+    let corpus = corpus();
+    let cases = corpus["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the corpus carries its cases: {corpus}"));
+    cases
+        .iter()
+        .filter(|case| case.get("route").and_then(Value::as_str) == Some(route))
+        .cloned()
+        .collect()
+}
+
+/// Python's own HTTP answers (`crates/flowtilla-engine/tests/data/basalt_le4/handler_answers.json`,
+/// written by `tools/le4_handler_fixtures.py` POSTing each case's `request_wire` to the REAL Python
+/// server - `serve.server --mock-engine` - at basalt @ 0db0a4faa): every case's `status`, and the
+/// parsed `body` of every non-200. The goldens (c) compares against, slice b0's output.
+fn handler_answers() -> Value {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../flowtilla-engine/tests/data/basalt_le4/handler_answers.json");
+    let raw = fs::read(&path).unwrap_or_else(|err| panic!("the handler answers at {} read: {err}", path.display()));
+    serde_json::from_slice(&raw).expect("the handler answers are JSON")
+}
+
 /// A case's name, for every message.
 fn case_name(case: &Value) -> String {
     case.get("name")
@@ -1006,7 +1036,7 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
     assert_nothing_sent(&name, &bytes);
 }
 
-/// (c) and (d)'s shared body - the gate (C): ONE binary on pack A, ONE case's `request_wire`
+/// (d)'s body - the gate (C): ONE binary on pack A, ONE case's `request_wire`
 /// posted BYTE FOR BYTE to `path` (never parsed, never re-serialized), and the answer is the refusal
 /// the route gave before the Basalt chat render existed: an `application/json` answer that is not
 /// chunked, the status and the body pinned from one read (`want`), and the recording holding NO PROMPT
@@ -1026,8 +1056,8 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
 /// them, not what they say, so each test pins what ITS route answers and the
 /// message - the one thing all three share - is pinned everywhere.
 ///
-/// The case is the corpus's FIRST rendered one of `route` - the one (c) and (d)
-/// post.
+/// The case is the corpus's FIRST rendered one of `route` - the one (d)
+/// posts.
 fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, want: (u16, &str)) {
     let mut rig = Rig::new(scratch, pack_a);
     let cases = route_cases(route);
@@ -1055,26 +1085,167 @@ fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, want: (u
     assert_nothing_sent(&name, &bytes);
 }
 
-/// (c) The gate (C): the Anthropic translation does not yet carry everything Python's render reads -
-/// it drops prior reasoning, joins text blocks and maps roles differently - so its message lists stay
-/// refused on Basalt EXACTLY as they were before the render existed. The corpus's FIRST rendered
-/// `anthropic` case (of 149) goes out BYTE FOR BYTE as the body of `POST /v1/messages`, and the answer
-/// is the route's start-time refusal of an engine error - a **500**, its body the pinned words - with
-/// NO PROMPT in the recording. Lane D's LD-R item opens this route; until its last step, this stays.
+/// The one case of (c) whose golden is the corpus's own render and NOT the handler's answer: the
+/// mock server's bundled `serve/chat_template.jinja:110` refuses a `developer` turn that is not
+/// first ("System message must be at the beginning."), and that template is not the Qwen4 one - b0
+/// runs the reference with `--mock-engine`, pack-less, on the plain Qwen dialect - while Python's
+/// Qwen4 encoder renders a `developer` message as the system turn it is
+/// (`crates/flowtilla-models/src/qwen4_encoding.rs` 340-341, Python 160-161) and
+/// `render_corpus.json` records that render. The assertion in (c) holds that case's handler body to
+/// the one message above, so this list cannot hide any other case.
+const MOCK_TEMPLATE_REFUSALS: [&str; 1] = ["anthropic-developer_message_after_the_first"];
+
+/// (c) Every `anthropic` corpus case through the REAL binary on pack A, against Python's own HTTP
+/// answer for it - the route is open now (LD-R slice b: the translation carries the parts, the
+/// `developer` role, the joined thinking and the silent file drop that Python's render reads), so
+/// this drives all 200 cases, the rendered and the refused alike.
+///
+/// The goldens are two files, both read at run time. `render_corpus.json` (`tools/le4_fixtures.py`
+/// over the REAL Python) carries each case's `request_wire` - the request exactly as Python received
+/// it, which goes out BYTE FOR BYTE - and, for the cases it rendered, the PROMPT's `nbytes`,
+/// `header_words` and `text`. `handler_answers.json` is slice b0's output: `tools/le4_handler_fixtures.py`
+/// POSTed each `request_wire` to the REAL Python server (`serve.server --mock-engine`, basalt @
+/// 0db0a4faa) and recorded the `status`, and the parsed `body` of every non-200. The handler is the
+/// authority on the status: `prepare` renders some cases the handler then refuses before the render
+/// (a late `system`/`developer` turn, a bad budget, format, stop, sampling, logprobs), so a case's
+/// `text` is not a promise it answers 200.
+///
+/// ONE binary, all 200 cases out in file order, each answer read to its end before the next goes
+/// out, and the number of PROMPTs the recording holds taken beside every reply: a case is compared
+/// against the PROMPT(s) its OWN request added, so a case that sends none shifts nothing after it.
+/// A case Python answered 200 must answer 200 here and send the PROMPT whose header line
+/// `PROMPT <nbytes><header_words>` and body are the corpus's own; a case Python answered 400 must
+/// answer 400 here with the same parsed JSON body. Every mismatch is collected with its case name
+/// and both sides, and the test fails once at the end listing them all - never on the first.
 #[test]
-fn anthropic_message_lists_stay_refused_on_basalt() {
-    a_message_list_stays_refused(
-        "anthropic",
-        "/v1/messages",
-        "gate_anthropic_first",
-        (
-            500,
-            r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
-        ),
+fn every_anthropic_corpus_case_answers_as_python_does() {
+    let mut rig = Rig::new("anthropic_corpus_all", pack_a);
+    let cases = all_route_cases("anthropic");
+    let answers = handler_answers();
+    let mut by_name: std::collections::HashMap<&str, &Value> = std::collections::HashMap::new();
+    for answer in answers["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the handler answers carry their cases"))
+    {
+        if answer.get("route").and_then(Value::as_str) == Some("anthropic") {
+            if let Some(name) = answer.get("name").and_then(Value::as_str) {
+                by_name.insert(name, answer);
+            }
+        }
+    }
+    // Every case goes out in file order, each answer read to its end before the next is sent, and
+    // beside every reply stands the number of PROMPTs the recording already held: a case's own
+    // PROMPTs are the records its request added, so a case that sends none - refused here, or
+    // rendered by Python and refused by this binary - shifts no case after it. The recording is
+    // read through [`recording_of`], which waits for the tee to create it: the first mark stands
+    // before any request, and the engine may not have written its first byte yet.
+    let mut replies = Vec::with_capacity(cases.len());
+    let mut marks: Vec<usize> = Vec::with_capacity(cases.len() + 1);
+    for case in &cases {
+        marks.push(prompt_bodies(&recording_of(&rig)).len());
+        replies.push(rig.post("/v1/messages", &case_wire(case)));
+    }
+    let final_recording = recording_of(&rig);
+    marks.push(prompt_bodies(&final_recording).len());
+    let prompts = prompt_bodies(&final_recording);
+    let mut failures: Vec<String> = Vec::new();
+    for (index, case) in cases.iter().enumerate() {
+        let name = case_name(case);
+        let reply = &replies[index];
+        let python = by_name
+            .get(name.as_str())
+            .unwrap_or_else(|| panic!("{name}: handler_answers carries an anthropic answer for it"));
+        let python_status = python.get("status").and_then(Value::as_u64).unwrap_or(0);
+        // The mock template's own refusal is not this route's answer: the case is held to the
+        // corpus render instead, and only once its handler body is proven to be that one message.
+        let mock_template = MOCK_TEMPLATE_REFUSALS.contains(&name.as_str());
+        if mock_template {
+            let want = json!({
+                "error": {"message": "System message must be at the beginning.", "type": "invalid_request_error"}
+            });
+            assert_eq!(
+                python_status, 400,
+                "{name}: {MOCK_TEMPLATE_REFUSALS:?} lists the mock template's refusal, and the handler answered {python_status}"
+            );
+            let body = python.get("body").cloned().unwrap_or(Value::Null);
+            assert_eq!(
+                body, want,
+                "{name}: the handler's body is the mock template's refusal, not the message the list stands for"
+            );
+        }
+        let want_status = if mock_template { 200 } else { python_status };
+        let rendered = reply.status == 200;
+        let added = &prompts[marks[index]..marks[index + 1]];
+        let prompt = added.first();
+        match want_status {
+            200 => {
+                if rendered {
+                    if added.len() > 1 {
+                        failures.push(format!(
+                            "{name}: answered 200 and added {} PROMPTs to the recording, want one",
+                            added.len()
+                        ));
+                    }
+                    let Some((head, body)) = prompt else {
+                        failures.push(format!("{name}: answered 200 but no PROMPT reached the engine"));
+                        continue;
+                    };
+                    let nbytes = case.get("nbytes").and_then(Value::as_u64).unwrap_or(0);
+                    let words = case.get("header_words").and_then(Value::as_str).unwrap_or("");
+                    let want_head = format!("PROMPT {nbytes}{words}");
+                    if head != &want_head {
+                        failures.push(format!("{name}: the header line is {head:?}, want {want_head:?}"));
+                    }
+                    let want_body = case.get("text").and_then(Value::as_str).unwrap_or("");
+                    if body != want_body.as_bytes() {
+                        failures.push(format!(
+                            "{name}: the body is {} bytes, want {} (first difference at byte {})",
+                            body.len(),
+                            want_body.len(),
+                            body.iter()
+                                .zip(want_body.as_bytes())
+                                .position(|(got, want)| got != want)
+                                .unwrap_or_else(|| body.len().min(want_body.len()))
+                        ));
+                    }
+                } else {
+                    failures.push(format!(
+                        "{name}: answered {} (want 200), body {}",
+                        reply.status,
+                        String::from_utf8_lossy(&reply.body)
+                    ));
+                }
+            }
+            400 => {
+                if reply.status == 400 {
+                    let ours: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+                    let want = python.get("body").cloned().unwrap_or(Value::Null);
+                    if ours != want {
+                        failures.push(format!("{name}: the body is {ours}, want {want}"));
+                    }
+                } else {
+                    failures.push(format!(
+                        "{name}: answered {} (want 400), body {}; Python's body {}",
+                        reply.status,
+                        String::from_utf8_lossy(&reply.body),
+                        python.get("body").map_or_else(|| "none".to_string(), Value::to_string)
+                    ));
+                }
+            }
+            other => failures.push(format!(
+                "{name}: Python answered {other}, a status this test does not compare"
+            )),
+        }
+    }
+    rig.ended();
+    assert!(
+        failures.is_empty(),
+        "every anthropic case answers as Python does, but:\n{}",
+        failures.join("\n")
     );
 }
 
-/// (d) The gate (C), as (c) is over the Responses translation: the corpus's FIRST rendered `responses`
+/// (d) The gate (C) over the Responses translation: the corpus's FIRST rendered `responses`
 /// case (of 75) goes out BYTE FOR BYTE as the body of `POST /v1/responses`, and the answer is the
 /// route's own start-time refusal of an engine error - a **500** carrying the Responses `param`/`code`
 /// object around the pinned words - with NO PROMPT in the recording.
