@@ -33,9 +33,25 @@ HERE = Path(__file__).resolve().parent
 CANARY_SH = HERE.parent / "canary.sh"
 TESTS_DIR = HERE
 MARKERS = [
-    "portcheck", "ramfloor", "pid", "rereserve", "release", "clear", "cachedir",
-    "reserved", "residents", "freevram", "rebodycard", "rebodypid", "startwait", "tokenizer",
-    "pending", "releasing", "inflight", "jobs",
+    "portcheck",
+    "ramfloor",
+    "pid",
+    "rereserve",
+    "release",
+    "clear",
+    "cachedir",
+    "reserved",
+    "residents",
+    "freevram",
+    "rebodycard",
+    "rebodypid",
+    "startwait",
+    "tokenizer",
+    "pending",
+    "releasing",
+    "inflight",
+    "jobs",
+    "argswrite",
 ]
 MARKER_OF = {"rebodycard": "rebody", "rebodypid": "rebody"}
 # The test(s) each plant must make fail (a plant may fail more; these must be among them).
@@ -58,10 +74,14 @@ EXPECTED = {
     "releasing": ("test_one_release_when_sigterm_arrives_mid_release",),
     "inflight": ("test_sigterm_mid_release_that_fails_exits_nonzero",),
     "jobs": ("test_sigterm_during_spawn_leaves_no_flowtilla",),
+    "argswrite": (
+        "test_supervisor_stores_full_args",
+        "test_no_arg_restart_reuses_full_args",
+    ),
 }
 RAN_RE = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
 FAILED_RE = re.compile(r"^(?:FAIL|ERROR): (\S+)", re.MULTILINE)
-PID_FIELD = r',\"pid\":$$'
+PID_FIELD = r",\"pid\":$$"
 
 
 def run_suite(canary_sh: Path) -> subprocess.CompletedProcess:
@@ -71,7 +91,16 @@ def run_suite(canary_sh: Path) -> subprocess.CompletedProcess:
     if start_sh.exists():
         env["START_SH"] = str(start_sh)
     return subprocess.run(
-        [sys.executable, "-m", "unittest", "discover", "-s", str(TESTS_DIR), "-p", "test_*.py"],
+        [
+            sys.executable,
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            str(TESTS_DIR),
+            "-p",
+            "test_*.py",
+        ],
         capture_output=True,
         text=True,
         env=env,
@@ -87,31 +116,47 @@ def planted_copy(name: str, dest_dir: Path) -> Path:
         template = (CANARY_SH.parent / "canary.json.in").read_text(encoding="utf-8")
         marker = '      "reasoning-effort": "high",\n'
         if template.count(marker) != 1:
-            raise SystemExit("the template must carry exactly one reasoning-effort line")
-        planted_template = template.replace(marker, marker + '      "tokenizer": "/nowhere",\n')
+            raise SystemExit(
+                "the template must carry exactly one reasoning-effort line"
+            )
+        planted_template = template.replace(
+            marker, marker + '      "tokenizer": "/nowhere",\n'
+        )
         (dest_dir / "canary.json.in").write_text(planted_template, encoding="utf-8")
         return dest
     if name == "startwait":
         dest = dest_dir / "canary.sh"
         shutil.copyfile(CANARY_SH, dest)
         dest.chmod(0o755)
-        shutil.copyfile(CANARY_SH.parent / "canary.json.in", dest_dir / "canary.json.in")
+        shutil.copyfile(
+            CANARY_SH.parent / "canary.json.in", dest_dir / "canary.json.in"
+        )
         start = (CANARY_SH.parent / "start.sh").read_text(encoding="utf-8")
         old = "systemd-run --user --collect"
         if start.count(old) != 1:
-            raise SystemExit("the default runner line must carry exactly one systemd-run --user --collect")
+            raise SystemExit(
+                "the default runner line must carry exactly one systemd-run --user --collect"
+            )
         planted = dest_dir / "start.sh"
-        planted.write_text(start.replace(old, "systemd-run --user --wait --collect"), encoding="utf-8")
+        planted.write_text(
+            start.replace(old, "systemd-run --user --wait --collect"), encoding="utf-8"
+        )
         planted.chmod(0o755)
         return dest
     if name == "cachedir":
         dest = dest_dir / "canary.sh"
         shutil.copyfile(CANARY_SH, dest)
         dest.chmod(0o755)
-        template = (CANARY_SH.parent / "canary.json.in").read_text(encoding="utf-8").splitlines(keepends=True)
+        template = (
+            (CANARY_SH.parent / "canary.json.in")
+            .read_text(encoding="utf-8")
+            .splitlines(keepends=True)
+        )
         kept = [ln for ln in template if "conversation-cache-dir" not in ln]
         if len(kept) != len(template) - 1:
-            raise SystemExit("the template must carry exactly one conversation-cache-dir line")
+            raise SystemExit(
+                "the template must carry exactly one conversation-cache-dir line"
+            )
         (dest_dir / "canary.json.in").write_text("".join(kept), encoding="utf-8")
         return dest
     text = CANARY_SH.read_text(encoding="utf-8")
@@ -119,7 +164,9 @@ def planted_copy(name: str, dest_dir: Path) -> Path:
     marker = MARKER_OF.get(name, name)
     hits = [i for i, ln in enumerate(lines) if f"# PLANT:{marker}" in ln]
     if len(hits) != 1:
-        raise SystemExit(f"marker PLANT:{name} occurs {len(hits)} times, need exactly 1")
+        raise SystemExit(
+            f"marker PLANT:{name} occurs {len(hits)} times, need exactly 1"
+        )
     i = hits[0]
     line = lines[i]
     indent = line[: len(line) - len(line.lstrip())]
@@ -144,10 +191,16 @@ def planted_copy(name: str, dest_dir: Path) -> Path:
     elif name in ("release", "rereserve"):
         var = line.lstrip().split("=", 1)[0]
         if not var.isidentifier():
-            raise SystemExit(f"cannot find the assignment target on the PLANT:{name} line")
+            raise SystemExit(
+                f"cannot find the assignment target on the PLANT:{name} line"
+            )
         lines[i] = f"{indent}{var}=500\n"
     elif name == "inflight":
         lines[i] = f"{indent}return 0\n"
+    elif name == "argswrite":
+        if '"${CANARY_ARGV[@]}"' not in line:
+            raise SystemExit("the PLANT:argswrite line has no argv expansion to drop")
+        lines[i] = line.replace('"${CANARY_ARGV[@]}"', "", 1)
     else:
         lines[i] = f"{indent}: planted\n"
     dest = dest_dir / "canary.sh"
@@ -181,7 +234,9 @@ def main() -> int:
             plant_dir = Path(tmp) / name
             plant_dir.mkdir()
             copy = planted_copy(name, plant_dir)
-            syntax = subprocess.run(["bash", "-n", str(copy)], capture_output=True, text=True)
+            syntax = subprocess.run(
+                ["bash", "-n", str(copy)], capture_output=True, text=True
+            )
             if syntax.returncode != 0:
                 print(f"SURVIVED {name} (bash -n failed: {syntax.stderr.strip()})")
                 failed = True
