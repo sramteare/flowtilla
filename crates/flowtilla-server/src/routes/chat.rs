@@ -303,8 +303,13 @@ struct ChatAnswer {
     calls: BTreeMap<u32, OpenCall>,
     /// The indexes of the calls that have already had their whole-call
     /// completion fragment - Python's `finished` set
-    /// (`serve/api/openai.py` 138-139). A fragment carrying one of these ids
-    /// is that call's duplicate completion: swallowed, never merged twice.
+    /// (`serve/api/openai.py` 103, 138-139). A streamed call - one opened by
+    /// its first fragment with empty arguments - is finished only when this
+    /// later duplicate carrying its id arrives; a whole call, opened with
+    /// arguments on its first fragment, never needs one. A fragment carrying
+    /// one of these ids is that call's duplicate completion: swallowed, never
+    /// merged twice. The `finish` writer upgrades `Stop` to `ToolCalls` only
+    /// when every streamed call is in here.
     finished: BTreeSet<u32>,
     /// The engine's word on how the reply ended and what it cost, set by
     /// [`super::turn::AnswerWriter::finish`] - which a collect calls before it
@@ -326,6 +331,13 @@ struct OpenCall {
     name: String,
     /// The argument text, the fragments' joined.
     arguments: String,
+    /// Whether the call was opened by its first fragment with EMPTY arguments:
+    /// Python's `streamed` table (`serve/api/openai.py` 102, 131-135) - a
+    /// `tool_start` call streamed piece by piece, which needs its completion
+    /// fragment to be whole. A call opened by a first fragment that already
+    /// carries arguments is a `tool_call` of an id never streamed
+    /// (`serve/api/openai.py` 140-144): whole without a completion.
+    streamed: bool,
 }
 
 /// Python's `_is_json` (`serve/api/openai.py` 162-167): whether the text parses
@@ -390,10 +402,11 @@ impl super::turn::AnswerWriter for ChatAnswer {
         for frag in &delta.tool_calls {
             // Python's swallow arm (`serve/api/openai.py` 138-139): a whole
             // call that arrives after that call already streamed is swallowed -
-            // no frame, no merge. The engine strips repeated id/name, so a
-            // fragment carrying an id that is already open is exactly this
-            // duplicate completion; merging it would double-append arguments
-            // and re-emit the call's header.
+            // no frame, no merge - and it is that call's completion: the index
+            // joins `self.finished`, Python's `finished` set. The engine strips
+            // repeated id/name, so a fragment carrying an id that is already
+            // open is exactly this duplicate completion; merging it would
+            // double-append arguments and re-emit the call's header.
             if let Some(id) = &frag.id {
                 if let Some(index) = self
                     .calls
@@ -405,7 +418,16 @@ impl super::turn::AnswerWriter for ChatAnswer {
                     continue;
                 }
             }
-            let call = self.calls.entry(frag.index).or_default();
+            // The opening fragment says how the call arrived: empty arguments
+            // are `tool_start` - a streamed call that needs its completion
+            // (Python's `streamed`, `serve/api/openai.py` 102, 131-135);
+            // arguments already on the first fragment are a `tool_call` of an
+            // id never streamed - a whole call that needs none
+            // (`serve/api/openai.py` 140-144).
+            let call = self.calls.entry(frag.index).or_insert_with(|| OpenCall {
+                streamed: frag.arguments.is_empty(),
+                ..OpenCall::default()
+            });
             if let Some(id) = &frag.id {
                 call.id = Some(id.clone());
             }
@@ -450,16 +472,24 @@ impl super::turn::AnswerWriter for ChatAnswer {
     /// (`serve/api/openai.py` 151-158), and `[DONE]` ends the stream
     /// (`serve/handler.py` 1074).
     fn finish(&mut self, end: &super::turn::End) -> Vec<String> {
-        // Python's finish upgrade (`serve/api/openai.py` 149-150): a reply the
-        // engine ended on `stop` that holds whole tool calls answers
-        // `tool_calls`. With the engine's OpenAI-child fragments the observable
-        // equivalent of "every call finished" is "every call's merged arguments
-        // parse as JSON" - a cut-off call does not. A reply with no calls is
-        // never upgraded.
+        // Python's finish upgrade (`serve/api/openai.py` 149-150):
+        // `whole = calls and streamed.keys() <= finished` - a reply the engine
+        // ended on `stop` answers `tool_calls` when it holds at least one call
+        // and every STREAMED call - one opened by its first fragment with empty
+        // arguments (`tool_start`, openai.py 131-135) - has had its completion:
+        // the later duplicate carrying its id, swallowed into `self.finished`
+        // (openai.py 138-139). A call opened with arguments on its first
+        // fragment (`tool_call` of an id never streamed, openai.py 140-144) is
+        // whole without one. A streamed call cut off before its completion is
+        // not whole even when its merged arguments happen to parse as JSON -
+        // Python answers `stop` there. A reply with no calls is never upgraded.
         let mut end = end.clone();
         if end.finish_reason == FinishReason::Stop
             && !self.calls.is_empty()
-            && self.calls.values().all(|call| is_json(&call.arguments))
+            && self
+                .calls
+                .iter()
+                .all(|(index, call)| !call.streamed || self.finished.contains(index))
         {
             end.finish_reason = FinishReason::ToolCalls;
         }

@@ -1004,10 +1004,11 @@ async fn a_call_the_output_ended_inside_stays_streamed_but_leaves_the_collected(
 }
 
 /// The finish upgrade (`serve/api/openai.py` 149-150): the engine's `DONE`
-/// says `stop`, but the reply holds one whole call - its merged arguments
-/// parse as JSON - so the finish chunk and the collected body both answer
-/// `tool_calls`. Catches the plant "remove the finish upgrade" (the finish
-/// chunk would say `stop`).
+/// says `stop`, but the reply holds one streamed call that has had its
+/// completion - the duplicate whole-call fragment carrying its id, which
+/// Python's `finished` set records (`serve/api/openai.py` 138-139) - so the
+/// finish chunk and the collected body both answer `tool_calls`. Catches the
+/// plant "remove the finish upgrade" (the finish chunk would say `stop`).
 #[tokio::test]
 async fn a_whole_call_upgrades_a_stop_finish_to_tool_calls() {
     let usage = Usage {
@@ -1029,6 +1030,14 @@ async fn a_whole_call_upgrades_a_stop_finish_to_tool_calls() {
                 index: 0,
                 id: None,
                 name: None,
+                arguments: "{\"path\": \"/etc/hostname\"}",
+            },
+            // The call's completion: a whole-call fragment carrying its id -
+            // swallowed, never merged, and it marks the streamed call finished.
+            ToolFragment {
+                index: 0,
+                id: Some("call_read_1"),
+                name: Some("read"),
                 arguments: "{\"path\": \"/etc/hostname\"}",
             },
         ],
@@ -1073,6 +1082,161 @@ async fn a_whole_call_upgrades_a_stop_finish_to_tool_calls() {
     assert_eq!(frames.len(), 5, "no frame more than the five: {text}");
 
     // Collected: the call rides, with the effective finish.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
+    assert_eq!(status, 200, "{body}");
+    let message = &body["choices"][0]["message"];
+    assert_eq!(message["content"], Value::Null, "{body}");
+    assert_eq!(
+        message["tool_calls"],
+        json!([{"id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/etc/hostname\"}"}}]),
+        "{body}"
+    );
+    assert_eq!(body["choices"][0]["finish_reason"], "tool_calls", "{body}");
+}
+
+/// The retro review's finding (MEDIUM, retro of PR #160): a streamed call cut
+/// off before its completion, whose merged arguments happen to parse as JSON
+/// (the review's example: `{"x</tool_call>":""}`). Python answers `stop`: the
+/// upgrade needs every streamed call finished (`serve/api/openai.py` 149:
+/// `streamed.keys() <= finished`), and the completion fragment - the later
+/// duplicate carrying the call's id - never came. The stream rides the
+/// fragments it got, the finish chunk says `stop`, and the collected body
+/// keeps the call because its arguments parse (`openai_collect` filters by
+/// `_is_json` when the finish is not `tool_calls`, 201-202).
+#[tokio::test]
+async fn a_cut_off_streamed_call_whose_arguments_parse_stays_stop() {
+    let usage = Usage {
+        prompt_tokens: 246,
+        completion_tokens: 10,
+        ..Usage::default()
+    };
+    let script = Script {
+        reasoning: "",
+        content: "",
+        tools: &[
+            ToolFragment {
+                index: 0,
+                id: Some("call_read_1"),
+                name: Some("read"),
+                arguments: "",
+            },
+            ToolFragment {
+                index: 0,
+                id: None,
+                name: None,
+                arguments: "{\"x</tool_call>\":\"\"}",
+            },
+        ],
+        usage,
+        finish: FinishReason::Stop,
+    };
+    let backend = GoldenBackend::new(vec![script]);
+    let server = raised(backend).await;
+
+    // Streamed: the fragments ride, but the finish chunk says stop - the call
+    // was cut off before its completion, though its arguments parse.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(true)).await;
+    assert_eq!(status, 200, "{body}");
+    let Value::String(text) = body else {
+        panic!("an SSE answer is not JSON: {body:?}");
+    };
+    let frames = frames_of(&text);
+    let (id, created) = answer_id_and_created(&frames);
+    assert_eq!(
+        frames[1],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": ""}}]}"#
+        ),
+        "the call's first fragment: {text}"
+    );
+    assert_eq!(
+        frames[2],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "function": {"arguments": "{\"x</tool_call>\":\"\"}"}}]}"#
+        ),
+        "the argument piece the output ended inside: {text}"
+    );
+    assert_eq!(
+        frames[3],
+        finish_frame(&id, created, "stop", &usage),
+        "a cut-off streamed call is not whole, though its arguments parse: {text}"
+    );
+    assert_eq!(frames[4], "data: [DONE]", "the stream ends with [DONE]: {text}");
+    assert_eq!(frames.len(), 5, "no frame more than the five: {text}");
+
+    // Collected: the finish says stop, and the call rides anyway - its
+    // arguments parse, which is what `openai_collect` keeps on a finish that
+    // is not `tool_calls`.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
+    assert_eq!(status, 200, "{body}");
+    let message = &body["choices"][0]["message"];
+    assert_eq!(message["content"], Value::Null, "{body}");
+    assert_eq!(
+        message["tool_calls"],
+        json!([{"id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"x</tool_call>\":\"\"}"}}]),
+        "{body}"
+    );
+    assert_eq!(body["choices"][0]["finish_reason"], "stop", "{body}");
+}
+
+/// A call whole in one fragment: `tool_call` of an id never streamed arrives
+/// as one fragment carrying id, name and arguments (`serve/api/openai.py`
+/// 140-144; the shaping sink's one-fragment shape,
+/// `shaping/sink/deltas.rs` 88-96). It is whole without a completion, so the
+/// engine's `stop` upgrades to `tool_calls` - streamed and collected alike.
+#[tokio::test]
+async fn a_whole_call_in_one_fragment_upgrades_a_stop_finish() {
+    let usage = Usage {
+        prompt_tokens: 246,
+        completion_tokens: 10,
+        ..Usage::default()
+    };
+    let script = Script {
+        reasoning: "",
+        content: "",
+        tools: &[ToolFragment {
+            index: 0,
+            id: Some("call_read_1"),
+            name: Some("read"),
+            arguments: "{\"path\": \"/etc/hostname\"}",
+        }],
+        usage,
+        finish: FinishReason::Stop,
+    };
+    let backend = GoldenBackend::new(vec![script]);
+    let server = raised(backend).await;
+
+    // Streamed: the whole call rides its one fragment, and the finish chunk
+    // says tool_calls though the engine said stop.
+    let (status, body) = server.post("/v1/chat/completions", tool_request(true)).await;
+    assert_eq!(status, 200, "{body}");
+    let Value::String(text) = body else {
+        panic!("an SSE answer is not JSON: {body:?}");
+    };
+    let frames = frames_of(&text);
+    let (id, created) = answer_id_and_created(&frames);
+    assert_eq!(
+        frames[1],
+        delta_frame(
+            &id,
+            created,
+            r#"{"tool_calls": [{"index": 0, "id": "call_read_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/etc/hostname\"}"}}]}"#
+        ),
+        "the whole call rides its first fragment: {text}"
+    );
+    assert_eq!(
+        frames[2],
+        finish_frame(&id, created, "tool_calls", &usage),
+        "the whole call upgrades the finish: {text}"
+    );
+    assert_eq!(frames[3], "data: [DONE]", "the stream ends with [DONE]: {text}");
+    assert_eq!(frames.len(), 4, "no frame more than the four: {text}");
+
+    // Collected: the call rides with the effective finish.
     let (status, body) = server.post("/v1/chat/completions", tool_request(false)).await;
     assert_eq!(status, 200, "{body}");
     let message = &body["choices"][0]["message"];
