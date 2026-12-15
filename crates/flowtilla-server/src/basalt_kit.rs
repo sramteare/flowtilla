@@ -18,7 +18,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
-use flowtilla_engine::basalt::render::{RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{deepseek41, RenderModel, RenderTemplate};
 use flowtilla_engine::shaping::{AnswerRoom, DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::{Bpe, BpeError};
 use flowtilla_models::deepseek41_dialect::DeepseekParser;
@@ -27,7 +27,7 @@ use flowtilla_models::literals::control_literals;
 use flowtilla_models::parse::{OutputParser, CALL_START};
 use flowtilla_models::qwen4_dialect::{effort_level, mark, EffortInput, Qwen4Parser};
 use flowtilla_models::qwen4_encoding::EncodeOptions;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// The tokenizer sections the kits must hold: Python's `TOKENIZER_NEEDED`
 /// (`basalt @ 0db0a4faa, serve/server.py 351`); `tokenizer.json` is not
@@ -373,6 +373,10 @@ fn qwen4_render_model(tok: &'static Bpe) -> RenderModel {
         // (`serve/models/__init__.py` 38), not overridden by Qwen4.
         minimal_off: true,
         literal_tags: Vec::new(),
+        // The Qwen4 caps are not ported yet (no constant over MF2's values):
+        // the empty map is today's answer, and the facts table carries no
+        // entry for it.
+        caps: Map::new(),
     }
 }
 
@@ -589,6 +593,9 @@ fn qwen_render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderM
         // (`serve/models/__init__.py` 38), not overridden by Qwen.
         minimal_off: true,
         literal_tags: flowtilla_models::qwen_dialect::literal_tags(&refs),
+        // The Qwen caps are not wired into the facts table yet: the empty map
+        // is today's answer.
+        caps: Map::new(),
     })
 }
 
@@ -597,9 +604,12 @@ fn qwen_render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderM
 /// pack's `chat_template.jinja` when it has one, then
 /// `dialect_for(arch, template, chat_protocol)` answers. Qwen4 keeps the
 /// Qwen4 render ([`qwen4_render_of`]'s); the Qwen dialect gets
-/// [`qwen_render_model`] over the pack's own template; a template-less Qwen
-/// pack or any other answer gets no render, so its message lists stay
-/// refused.
+/// [`qwen_render_model`] over the pack's own template;
+/// `DeepSeek41` gets the `DeepseekTemplate` render
+/// ([`deepseek41::render_model`], which ignores the pack's template as
+/// Python's `DeepSeek41.template` does, serve/models/deepseek41.py 260-261);
+/// a template-less Qwen pack or any other answer gets no render, so its
+/// message lists stay refused.
 #[must_use]
 pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
     let (dialect, template) = pack_dialect(pack)?;
@@ -614,8 +624,12 @@ pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
             // plan row that vendors the template lands.
             None => None,
         },
-        // The DeepSeek41 chat render is PK3b: until then a DeepSeek41 model
-        // is refused in `main.rs` and gets no render here.
-        DialectKind::DeepSeek41 => None,
+        // The DeepSeek41 chat render (lane E, PK3b's waiting half): MF2's
+        // `DeepseekTemplate` over the model's own leaked tokenizer, with the
+        // dialect's values and the identity effort (deepseek41::render_model).
+        // Python's `DeepSeek41.template` ignores the pack's template (basalt @
+        // 0db0a4faa, serve/models/deepseek41.py 260-261), so this reads the
+        // template no more than the dialect check above does.
+        DialectKind::DeepSeek41 => Some(deepseek41::render_model(tok)),
     }
 }

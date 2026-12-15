@@ -36,6 +36,8 @@ use crate::shaping::CTX_SLACK;
 
 mod messages;
 
+pub mod deepseek41;
+
 use messages::messages_json;
 
 /// One model's chat render, built once at start-up by `LC5b` beside its
@@ -85,6 +87,12 @@ pub struct RenderModel {
     /// restores them after. Empty for the Qwen4 template, which never reads it
     /// (its own encoder marks nothing).
     pub literal_tags: Vec<(String, char)>,
+    /// The dialect's capabilities as `/props` answers them under
+    /// `chat_template_caps` (`dict(dialect.caps)`, basalt @ 0db0a4faa,
+    /// serve/handler.py 945-980): the served model's caps for the facts table
+    /// to carry (lane E's DeepSeek hook; the Qwen kits answer the empty map
+    /// until their caps are ported).
+    pub caps: Map<String, Value>,
 }
 
 /// The model's chat template, as [`RenderModel::template`] carries it.
@@ -95,6 +103,10 @@ pub enum RenderTemplate {
     Qwen4(EncodeOptions),
     /// A compiled Jinja chat template.
     Jinja(ChatTemplate),
+    /// MF2's `DeepseekTemplate` (basalt @ 0db0a4faa, serve/models/deepseek41.py
+    /// 37-60): the V4.1 encoder behind the template's keywords. The struct
+    /// carries no state, so the variant does not either.
+    DeepSeek41,
 }
 
 /// The pieces of Python's `PromptText` (basalt @ 0db0a4faa, serve/prompt.py
@@ -220,6 +232,9 @@ pub fn encode_rendered(model: &RenderModel, text: &RenderedText) -> Result<Vec<u
 /// [`EngineError::Failed`] with 400 for a non-message prompt, a `tool_choice`
 /// `forced_call` refuses and a template that raises its request error; 500 for
 /// a template failure.
+// lane E's DeepSeek41 arm adds to this fn's body; its render lives in
+// `deepseek41.rs` and the match arm stays a call.
+#[allow(clippy::too_many_lines)]
 pub fn render_text(
     model: &RenderModel,
     req: &GenRequest,
@@ -228,8 +243,10 @@ pub fn render_text(
     // A Jinja template reads a message's content as text, so several text parts
     // go as the one joined string `TextParts` is (serve/frontend.py 75-102);
     // the Qwen4 encoder consumes the per-part list instead (serve/models/qwen4.py
-    // 41-42), so only the Jinja kind joins.
-    let join_text = matches!(model.template, RenderTemplate::Jinja(_));
+    // 41-42), so the Jinja and the DeepSeek41 kind join - the V4.1 encoder
+    // reads a message's `content` as text too (the `content_blocks` branch of
+    // serve/models/deepseek41_encoding.py 640-659 is the route's own shape).
+    let join_text = matches!(model.template, RenderTemplate::Jinja(_) | RenderTemplate::DeepSeek41);
     let messages = match &req.input {
         Prompt::Messages(msgs) => messages_json(msgs, join_text).map_err(request_error)?,
         Prompt::Text(_) | Prompt::Tokens(_) => return Err(not_a_message_prompt(&req.input)),
@@ -280,6 +297,17 @@ pub fn render_text(
             .map_err(|e| request_error(e.to_string()))?;
             (rendered.prompt, rendered.plain, rendered.cuts)
         }
+        // serve/service.py 1368-1381: the DeepSeek template is not
+        // segmented, so it takes the marking path and the template's own
+        // keywords (deepseek41.rs).
+        RenderTemplate::DeepSeek41 => deepseek41::render(
+            model,
+            &messages,
+            tools.as_ref(),
+            thinking,
+            effort.as_deref(),
+            req.reasoning.preserve,
+        )?,
         RenderTemplate::Jinja(template) => {
             let mut kwargs = Map::new();
             if !thinking {

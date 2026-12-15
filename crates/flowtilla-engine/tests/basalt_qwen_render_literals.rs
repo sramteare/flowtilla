@@ -31,6 +31,7 @@ const SRC: &str = "{% for m in messages %}[{{ m.role }}]{{ m.content }}{% if m.t
 /// `jinja_model` builds it.
 fn model() -> RenderModel {
     RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Jinja(ChatTemplate::new(SRC).expect("the template compiles")),
         tok: tok(),
         no_think_lead: String::new(),

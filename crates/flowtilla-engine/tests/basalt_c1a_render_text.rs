@@ -117,6 +117,7 @@ macro_rules! bounded {
 /// (`tests/basalt_le4_render.rs` 48-58).
 fn render_model(tok: &'static Bpe, no_think_lead: &str, fit_max_tokens: bool) -> RenderModel {
     RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Qwen4(EncodeOptions::default()),
         tok,
         no_think_lead: no_think_lead.to_string(),

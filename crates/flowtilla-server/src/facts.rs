@@ -94,6 +94,15 @@ pub struct EngineFacts {
     /// (the `vision` the production builder fills per model, see
     /// [`EngineFacts::vision`]), empty until filled.
     vision: std::sync::Arc<std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>>,
+
+    /// Per-model chat-template capabilities from each served model's
+    /// `RenderModel` caps (lane E's DeepSeek hook): the `/props`
+    /// `chat_template_caps` the static facts answer for a model until
+    /// ENGINE-FACTS P3 gives the rest of `Facts` real sources. Empty for a
+    /// model whose caps are the empty map or that has no render.
+    render_caps: std::sync::Arc<
+        std::collections::BTreeMap<flowtilla_router::api::ModelId, serde_json::Map<String, serde_json::Value>>,
+    >,
 }
 
 impl EngineFacts {
@@ -112,6 +121,7 @@ impl EngineFacts {
             live: std::sync::Arc::new(std::collections::BTreeMap::new()),
             fit_max_tokens: std::sync::Arc::new(std::collections::BTreeSet::new()),
             vision: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            render_caps: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -142,13 +152,20 @@ impl EngineFacts {
             live: std::sync::Arc::new(live),
             fit_max_tokens: std::sync::Arc::new(fit_max_tokens),
             vision: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            render_caps: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }
 
     /// The model's static engine facts, `None` where it has none.
     #[must_use]
     pub fn of_model(&self, model: flowtilla_router::api::ModelId) -> Option<Facts> {
-        (self.of_model)(model)
+        let caps = self.render_caps.get(&model).cloned();
+        (self.of_model)(model).or_else(|| {
+            caps.map(|caps| Facts {
+                dialect_caps: caps,
+                ..Facts::default()
+            })
+        })
     }
 
     /// The replica's live facts as its backend last published them, `None` for
@@ -172,6 +189,24 @@ impl EngineFacts {
     pub fn with_vision(self, vision: std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>) -> Self {
         Self {
             vision: std::sync::Arc::new(vision),
+            ..self
+        }
+    }
+
+    /// The production builder's per-model caps map, which main.rs fills with
+    /// each served Basalt model's `RenderModel` caps (non-empty only where the
+    /// dialect's caps are ported); keeps the live table, the fit set, the
+    /// vision map and the static facts as they are.
+    #[must_use]
+    pub fn with_render_caps(
+        self,
+        render_caps: std::collections::BTreeMap<
+            flowtilla_router::api::ModelId,
+            serde_json::Map<String, serde_json::Value>,
+        >,
+    ) -> Self {
+        Self {
+            render_caps: std::sync::Arc::new(render_caps),
             ..self
         }
     }

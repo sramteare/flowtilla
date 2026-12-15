@@ -91,6 +91,7 @@ const FAKE_SPECIALS: [&str; 7] = [
 /// A model on the Qwen4 template with the given tokenizer (`tests/basalt_le4_render.rs` 48-58).
 pub fn rendered_model(tok: &'static Bpe) -> RenderModel {
     RenderModel {
+        caps: serde_json::Map::new(),
         template: RenderTemplate::Qwen4(EncodeOptions::default()),
         tok,
         no_think_lead: String::new(),
