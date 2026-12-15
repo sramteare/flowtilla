@@ -128,8 +128,8 @@ fn render_matches_the_encoding_corpus() {
         checked += 1;
     }
     assert_eq!(
-        checked, 52,
-        "the convertible corpus cases are pinned at 52 of the 64; a filter that drops one is a regression"
+        checked, 54,
+        "the convertible corpus cases are pinned at 54 of the 64; a filter that drops one is a regression"
     );
     println!("render_matches_the_encoding_corpus: checked {checked}, skipped {skipped}");
 }
