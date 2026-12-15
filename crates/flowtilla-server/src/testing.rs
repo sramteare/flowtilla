@@ -455,7 +455,8 @@ fn configured(adjust: impl FnOnce(&mut ServerConfig)) -> (ServerConfig, Setup) {
 
 /// A reading of a `card_count`-card machine: the `/v1/cards` rows and the
 /// card numbers `card_numbers` accepts are the reading's (R2.9, R2.2 step 4).
-fn machine_snapshot(card_count: u32) -> Snapshot {
+#[must_use]
+pub fn machine_snapshot(card_count: u32) -> Snapshot {
     Snapshot {
         taken_at: Instant::now(),
         cards: (0..card_count)
