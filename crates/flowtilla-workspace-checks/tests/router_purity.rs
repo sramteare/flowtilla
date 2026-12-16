@@ -26,8 +26,20 @@ const BANNED: &[(&str, &str)] = &[
     ("tokio::", "the tokio runtime lives in the actor layer"),
     ("async", "async code lives in the actor layer"),
     (".await", "awaiting lives in the actor layer"),
+    (
+        "std::future",
+        "a hand-written future gets around the `async`/`.await` ban: futures live in the actor layer",
+    ),
+    (
+        "std::task",
+        "a hand-written poll gets around the `async`/`.await` ban: tasks live in the actor layer",
+    ),
     ("::now", "a clock read: pass `now` in as an event/argument instead"),
     ("SystemTime", "a clock read: pass the timestamp in instead"),
+    (
+        ".elapsed",
+        "a clock read: compute `now - then` from the `now` passed in",
+    ),
     ("std::fs", "file I/O lives in the actor layer"),
     ("std::net", "network I/O lives in the actor layer"),
     ("std::env", "environment access lives in the actor layer"),
@@ -35,6 +47,8 @@ const BANNED: &[(&str, &str)] = &[
     ("std::process", "process I/O lives in the actor layer"),
     ("std::io", "I/O lives in the actor layer"),
     ("std::sync::mpsc", "channel I/O lives in the actor layer"),
+    ("std::sync::mpmc", "channel I/O lives in the actor layer"),
+    ("std::os", "OS access lives in the actor layer"),
     (
         "std module import",
         "importing the whole `std` or `std::sync` module hides banned children: import the concrete path instead",
@@ -43,6 +57,15 @@ const BANNED: &[(&str, &str)] = &[
     ("libc::", "libc FFI lives in the actor layer"),
     ("rand::", "randomness lives in the actor layer: pass values in"),
     ("getrandom::", "randomness lives in the actor layer: pass values in"),
+    ("futures::", "futures and executors live in the actor layer"),
+    (
+        "crossbeam::",
+        "crossbeam concurrency primitives live in the actor layer",
+    ),
+    (
+        "tempfile::",
+        "temporary files are file I/O: they live in the actor layer",
+    ),
     (
         "tracing::",
         "logging is an effect: return an Effect or log in the actor",
@@ -75,13 +98,30 @@ const USE_BANNED_STD: &[(&str, &str)] = &[
     ("std::process", "std::process"),
     ("std::io", "std::io"),
     ("std::sync::mpsc", "std::sync::mpsc"),
+    ("std::sync::mpmc", "std::sync::mpmc"),
+    ("std::future", "std::future"),
+    ("std::task", "std::task"),
+    ("std::os", "std::os"),
     ("std::time::SystemTime", "SystemTime"),
 ];
 
 /// Banned crates for the use-tree expander: a path whose first segment is one
 /// of these is a hit under the crate's `name::` pattern (this catches
 /// `use log as l;` and `use tracing::debug;`, which a text scan cannot see).
-const USE_BANNED_CRATES: &[&str] = &["tokio", "rand", "getrandom", "nix", "libc", "tracing", "log"];
+/// A first segment starting with `crossbeam_` (e.g. `crossbeam_channel`) is
+/// also a hit, under the `crossbeam::` pattern.
+const USE_BANNED_CRATES: &[&str] = &[
+    "tokio",
+    "rand",
+    "getrandom",
+    "nix",
+    "libc",
+    "tracing",
+    "log",
+    "futures",
+    "crossbeam",
+    "tempfile",
+];
 
 /// One pinned exception: `count` hits of `pattern` in `file` (path relative to
 /// `crates/flowtilla-router/src`) are allowed; any other number fails the
@@ -527,7 +567,8 @@ fn parse_use_item(
 /// counts too —, (b) it imports the whole `std` or `std::sync` module, which
 /// hides banned children (`use std as s;`, `use std::sync;`,
 /// `use std::sync as s;`, `use std::*;`, `use std::sync::*;`), or (c) its first
-/// segment is a banned crate ([`USE_BANNED_CRATES`]). Returns the offset of the leaf
+/// segment is a banned crate ([`USE_BANNED_CRATES`], or starts with
+/// `crossbeam_`, e.g. `crossbeam_channel`). Returns the offset of the leaf
 /// segment (so a grouped import is reported on the line of the offending
 /// segment) and the canonical pattern name: the banned path's pattern, the
 /// literal `std module import` for (b), or the crate's `name::` for (c).
@@ -563,6 +604,9 @@ fn use_path_hit(path: &[(String, usize)]) -> Option<(usize, String)> {
     let first = path.first()?.0.as_str();
     if USE_BANNED_CRATES.contains(&first) {
         return Some((leaf, format!("{first}::")));
+    }
+    if first.starts_with("crossbeam_") {
+        return Some((leaf, "crossbeam::".to_string()));
     }
     None
 }
@@ -603,7 +647,8 @@ fn is_exempt(path: &str, exempt: &[String]) -> bool {
 /// exempt module roots are skipped inside. Returns sorted violation messages:
 /// a banned pattern outside an exempt file, or a ratchet break of
 /// `tools/router-purity.toml` (an allow with the wrong number of hits, an
-/// allow whose file does not exist, an exempt module that no longer exists).
+/// allow whose file does not exist, an allow whose pattern is not a banned
+/// pattern name, an exempt module that no longer exists).
 fn find_violations(files: &[(String, String)], table: &PurityTable) -> Vec<String> {
     let reasons: BTreeMap<&str, &str> = BANNED.iter().copied().collect();
     let mut violations = Vec::new();
@@ -623,6 +668,12 @@ fn find_violations(files: &[(String, String)], table: &PurityTable) -> Vec<Strin
 
     let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
     for allow in &table.allow {
+        if !reasons.contains_key(allow.pattern.as_str()) {
+            violations.push(format!(
+                "allow entry `{}` for {} in tools/router-purity.toml: unknown pattern: `{}` is not a banned pattern name (see BANNED, `std module import` included): fix the typo",
+                allow.pattern, allow.file, allow.pattern
+            ));
+        }
         if !files.iter().any(|(path, _)| *path == allow.file) {
             violations.push(format!(
                 "allow entry `{}` for {} in tools/router-purity.toml: no such file in the scanned tree",
@@ -861,6 +912,22 @@ fn system_time_fails() {
 }
 
 #[test]
+fn elapsed_fails() {
+    let files = fixture_files(&[("f.rs", "if now.elapsed() > d {}\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("f.rs:1:"), "{violations:?}");
+    assert!(violations[0].contains(".elapsed"), "{violations:?}");
+}
+
+#[test]
+fn elapsed_ms_field_access_passes() {
+    let files = fixture_files(&[("f.rs", "let x = s.elapsed_ms;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
 fn std_fs_fails() {
     let files = fixture_files(&[("f.rs", "let b = std::fs::read(p);\n")]);
     let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
@@ -938,6 +1005,38 @@ fn grouped_double_nested_sync_mpsc_fails() {
     let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
     assert!(violations[0].contains("std::sync::mpsc"), "{violations:?}");
+}
+
+#[test]
+fn std_future_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::future::Future;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::future"), "{violations:?}");
+}
+
+#[test]
+fn std_task_grouped_import_fails_per_name() {
+    let files = fixture_files(&[("f.rs", "use std::task::{Context, Poll};\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 2, "unexpected violations: {violations:?}");
+    assert!(violations.iter().all(|v| v.contains("std::task")), "{violations:?}");
+}
+
+#[test]
+fn sync_mpmc_channel_fails() {
+    let files = fixture_files(&[("f.rs", "let (t, r) = std::sync::mpmc::channel();\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::sync::mpmc"), "{violations:?}");
+}
+
+#[test]
+fn std_os_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::os::unix::fs::PermissionsExt;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::os"), "{violations:?}");
 }
 
 #[test]
@@ -1068,6 +1167,37 @@ fn log_crate_alias_import_fails() {
     let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
     assert!(violations[0].contains("log::"), "{violations:?}");
+}
+
+#[test]
+fn futures_executor_fails() {
+    let files = fixture_files(&[("f.rs", "futures::executor::block_on(f);\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("futures::"), "{violations:?}");
+}
+
+#[test]
+fn crossbeam_channel_import_fails() {
+    let files = fixture_files(&[("f.rs", "use crossbeam_channel::unbounded;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("crossbeam::"), "{violations:?}");
+}
+
+#[test]
+fn tempfile_fails() {
+    let files = fixture_files(&[("f.rs", "let d = tempfile::tempdir();\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("tempfile::"), "{violations:?}");
+}
+
+#[test]
+fn poll_queue_and_futures_variable_pass() {
+    let files = fixture_files(&[("f.rs", "fn poll_queue() {}\nlet futures = 3;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
 }
 
 #[test]
@@ -1350,7 +1480,7 @@ fn allow_too_few_fails_with_lower_the_count() {
 #[test]
 fn allow_missing_file_fails() {
     let files = fixture_files(&[("lib.rs", "pub fn f() {}\n")]);
-    let table = fixture_table(&[], vec![fixture_allow("nosuch.rs", "tokio", 1, "fixture")]);
+    let table = fixture_table(&[], vec![fixture_allow("nosuch.rs", "tokio::", 1, "fixture")]);
     let violations = find_violations(&files, &table);
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
     assert!(violations[0].contains("nosuch.rs"), "{violations:?}");
@@ -1374,10 +1504,23 @@ fn duplicate_allow_fails() {
 #[test]
 fn allow_on_exempt_file_fails() {
     let files = fixture_files(&[("actor/x.rs", "fn a() { tokio::spawn(f); }\n")]);
-    let table = fixture_table(&["actor"], vec![fixture_allow("actor/x.rs", "tokio", 1, "fixture")]);
+    let table = fixture_table(&["actor"], vec![fixture_allow("actor/x.rs", "tokio::", 1, "fixture")]);
     let violations = find_violations(&files, &table);
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
     assert!(violations[0].contains("exempt files need no allow"), "{violations:?}");
+}
+
+#[test]
+fn allow_unknown_pattern_fails() {
+    let files = fixture_files(&[("f.rs", "fn x() {}\n")]);
+    let table = fixture_table(&[], vec![fixture_allow("f.rs", "Instant::now", 0, "fixture")]);
+    let violations = find_violations(&files, &table);
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(
+        violations[0].contains("allow entry `Instant::now` for f.rs"),
+        "{violations:?}"
+    );
+    assert!(violations[0].contains("unknown pattern"), "{violations:?}");
 }
 
 #[test]
