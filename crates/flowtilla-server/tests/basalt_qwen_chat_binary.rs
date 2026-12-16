@@ -45,11 +45,10 @@
 //! `anthropic` does too (LD-R slice b: each text block its own part, the `developer` role as the
 //! system turn it is, a turn's thinking joined into its `reasoning_content`, the unnamed blocks
 //! dropped), so (c) drives every rendered `anthropic` case but the `ANTHROPIC_HANDLER_REFUSALS`
-//! below. The `responses` translation does not
-//! yet, so (d) holds its FIRST rendered case to the refusal it gave before the render existed -
-//! `spec_of`'s `Unsupported`, worded by the route's own error table - with no PROMPT. Lane D's
-//! LD-R item opens the routes one by one; `GenRequest::render_ok` is the switch each test below
-//! reads.
+//! below. `responses` does too since LD-R slice c1: the translation carries what the render reads,
+//! so (d) drives every rendered `responses` case but the `RESPONSES_HANDLER_REFUSALS` and the
+//! `RESPONSES_DOCUMENT_GAPS` below. Lane D's LD-R item opens the routes one by one;
+//! `GenRequest::render_ok` is the switch each test below reads.
 //!
 //! The `openai` route's cases name `"model": "basalt"`; the Anthropic ones carry no `model` key at all
 //! and most Responses ones carry none either (three do, and it is `basalt`), so every case goes out
@@ -198,6 +197,42 @@ const ANTHROPIC_HANDLER_REFUSALS: [&str; 19] = [
     "anthropic-top_logprobs_out_of_range",
     "anthropic-top_logprobs_without_logprobs",
     "anthropic-top_p_out_of_range",
+];
+
+/// The RENDERED `responses` cases (d)'s loop does NOT drive, each held by the reason named here,
+/// so a case that starts to pass or fail for another reason is seen. Every one is a case Python's
+/// own handler answers **400** BEFORE the render reaches the engine - a bad `logprobs`/`top_logprobs`,
+/// a sampler out of range, a bad reasoning budget, a bad `stop`, a bad `text.format` - while the
+/// corpus still records the render `prepare` made for it. Our translation answers the same 400 with
+/// the same body (slice b0's `handler_answers.json` pins Python's handler for every one, and the
+/// Qwen4 corpus test of `tests/basalt_c2_chat_binary.rs` compares them one by one), so there is no
+/// PROMPT to compare: driving one through a 2xx loop would assert the render reached the engine,
+/// which neither Python's handler nor this port's ever sends. The 10 are named here, sorted and
+/// held by name rather than position; the test asserts each is a rendered `responses` case the
+/// handler answers 400, and (d) drives the rendered cases but these and the two document gaps.
+const RESPONSES_HANDLER_REFUSALS: [&str; 10] = [
+    "responses-logprobs-top-not-whole",
+    "responses-logprobs-top-out-of-range",
+    "responses-more-samplers-tfs",
+    "responses-more-samplers-xtc-probability",
+    "responses-reasoning-budget-bad",
+    "responses-sampling-bad",
+    "responses-stop-bad",
+    "responses-text-format-bad-type",
+    "responses-text-format-format-not-object",
+    "responses-text-format-not-object",
+];
+
+/// The two Python-200 document cases (d)'s loop does NOT drive: the named TR2 gap. Python's handler
+/// expands the `input_file` to its document text and page images and answers 200, but this port's
+/// translation refuses an `input_file` carrying bytes/url with a 400 before a `GenRequest` is built
+/// (TR2's `expand_documents`, `serve/api/documents.py` 52-70, is unported), so these two answer the
+/// refusal and send no PROMPT. The C2 test of `tests/basalt_c2_chat_binary.rs` holds them to that
+/// 400 refusal; (d) skips them here, because a 2xx loop would assert the render reached the engine,
+/// which it never does.
+const RESPONSES_DOCUMENT_GAPS: [&str; 2] = [
+    "responses-content-input-file-with-data",
+    "responses-content-input-file-with-data-in-tool-output",
 ];
 
 /// The meta section with the `gguf_kv` (the pack writer of `tests/basalt_c2_render_of.rs`, which
@@ -778,6 +813,20 @@ fn corpus() -> Value {
     serde_json::from_slice(&raw).expect("the corpus is JSON")
 }
 
+/// Python's own HTTP answers (`crates/flowtilla-engine/tests/data/basalt_le4/handler_answers.json`,
+/// written by `tools/le4_handler_fixtures.py` POSTing each case's `request_wire` to the REAL Python
+/// server - `serve.server --mock-engine` - at basalt @ 0db0a4faa): every case's `status`, and the
+/// parsed `body` of every non-200. The `responses` cases carry the same `request_wire`s in both
+/// corpora and the handler's request checks are model-independent, so the le4 answers are the
+/// goldens for the Qwen3.8 corpus's `responses` cases too; (d) reads them to prove each
+/// `RESPONSES_HANDLER_REFUSALS` case is one the handler answers 400.
+fn handler_answers() -> Value {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../flowtilla-engine/tests/data/basalt_le4/handler_answers.json");
+    let raw = fs::read(&path).unwrap_or_else(|err| panic!("the handler answers at {} read: {err}", path.display()));
+    serde_json::from_slice(&raw).expect("the handler answers are JSON")
+}
+
 /// The corpus's cases of one `route`, in file order: every case of that route the corpus records a
 /// render for (a case carrying `refused` is not one of these - Python refused it, so it never became
 /// a PROMPT).
@@ -987,63 +1036,6 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
     rig.ended();
 }
 
-/// (d)'s body - the gate (C): ONE binary on the Qwen3.8 pack, ONE case's `request_wire`
-/// posted BYTE FOR BYTE to `path` (never parsed, never re-serialized), and the answer is the refusal
-/// the route gave before the Basalt chat render existed: an `application/json` answer that is not
-/// chunked, the status and the body pinned from one read (`want`), and the recording holding NO PROMPT
-/// and NO run line - the message list never reached the engine.
-///
-/// The refusal underneath is `spec_of`'s
-/// `EngineError::Unsupported("generate from a message list")`
-/// (`basalt/backend/session_map.rs` 110), which no generation produces and which
-/// `routes/turn.rs`'s `engine_cause` reads as `EngineCause::Failed`. Every route
-/// answers it in the engine's own words - `generate from a message list is
-/// unsupported by this engine` - around its own table's error object, and (d) is
-/// the one caller left: the Responses route answers the start-time `Failed`
-/// through `error_map::start_error`, a **500** with its `param`/`code` object
-/// (`error_map.rs` 703-720, 953-966, citing `serve/handler.py` 851-856), while
-/// the chat route's **501** arm is (b)'s test and the Messages route is open
-/// (LD-R slice b). Those tables are pre-existing and Python's own; the gate
-/// changes which route reaches them, not what they say.
-///
-/// The case is the corpus's FIRST rendered one of `route` - the one (d) posts.
-fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, want: (u16, &str)) {
-    let mut rig = Rig::new(scratch, pack_qwen38);
-    let cases = route_cases(route);
-    assert!(!cases.is_empty(), "the corpus carries rendered {route} cases");
-    let chosen = &cases[0];
-    let name = case_name(chosen);
-    let (want_status, want_body) = want;
-    let reply = rig.post(path, &case_wire(chosen));
-    let body = String::from_utf8_lossy(&reply.body).into_owned();
-    assert_eq!(
-        reply.status, want_status,
-        "{name}: the gate's refusal is {want_status}, the body is {body}"
-    );
-    assert_eq!(
-        reply.content_type, "application/json",
-        "{name}: the refusal is JSON, got {:?}",
-        reply.content_type
-    );
-    assert!(
-        !reply.chunked,
-        "{name}: the refusal is a collected answer, not a stream"
-    );
-    assert_eq!(body, want_body, "{name}: the refusal body, pinned from one read");
-    let bytes = rig.recording();
-    assert!(
-        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
-        "{name}: the recording holds NO PROMPT: {}",
-        String::from_utf8_lossy(&bytes)
-    );
-    assert!(
-        runs(&bytes).is_empty(),
-        "{name}: NO run line went to the engine: {:?}",
-        commands(&bytes)
-    );
-    rig.ended();
-}
-
 /// (c) Every RENDERED `anthropic` corpus case but the named handler refusals through the real
 /// binary on the Qwen3.8 pack - the route is open now (LD-R slice b: the translation carries the
 /// parts, the `developer` role, the joined thinking and the silent file drop that Python's render
@@ -1091,24 +1083,79 @@ fn every_anthropic_corpus_case_reaches_the_engine_as_pythons_prompt() {
     );
 }
 
-/// (d) The gate (C) over the Responses translation: the corpus's FIRST rendered `responses`
-/// case (of 75) goes out BYTE FOR BYTE as the body of `POST /v1/responses`, and the answer is the
-/// route's own start-time refusal of an engine error - a **500** carrying the Responses `param`/`code`
-/// object around the pinned words - with NO PROMPT in the recording.
+/// (d) Every RENDERED `responses` corpus case but the named handler refusals and document gaps
+/// through the real binary on the Qwen3.8 pack - the route is open now (LD-R slice c1: the
+/// translation carries what the render reads), exactly as (a) drives the `openai` route: the case's
+/// `request_wire` goes out BYTE FOR BYTE as the body of `POST /v1/responses`, never parsed and
+/// never re-serialized, and the i-th PROMPT of the recording - read ONCE, after every case went
+/// out - is the i-th case's own, its header line `PROMPT <nbytes><header_words>` and its `text`
+/// body both the REAL Python's goldens over the Qwen3.8 template. The corpus's 134 `responses`
+/// cases carry 75 renders; the 59 Python refused in `prepare` never became a PROMPT and are not
+/// driven here, and the `RESPONSES_HANDLER_REFUSALS` are rendered by `prepare` but refused by the
+/// handler before the engine, while the two `RESPONSES_DOCUMENT_GAPS` are the TR2 document gap -
+/// none of them ever sends a render to the engine, so no loop drives them. Any rendered responses
+/// case Python's handler answers 200 must reach the engine with Python's Qwen3.8 PROMPT, unless it
+/// is one of the two document gaps.
 #[test]
-fn responses_message_lists_stay_refused_on_basalt() {
+fn every_responses_corpus_case_reaches_the_engine_as_pythons_prompt() {
     if qwen38_pack().is_none() {
         println!("skipped: FLOWTILLA_QWEN38_PACK unset");
         return;
     }
-    a_message_list_stays_refused(
-        "responses",
-        "/v1/responses",
-        "gate_responses_first",
-        (
-            500,
-            r#"{"error": {"message": "generate from a message list is unsupported by this engine", "type": "server_error", "param": null, "code": "server_error"}}"#,
-        ),
+    let all = route_cases("responses");
+    for gap in RESPONSES_HANDLER_REFUSALS {
+        assert!(
+            all.iter().any(|case| case_name(case) == gap),
+            "the corpus carries the rendered responses case {gap}"
+        );
+    }
+    for gap in RESPONSES_DOCUMENT_GAPS {
+        assert!(
+            all.iter().any(|case| case_name(case) == gap),
+            "the corpus carries the rendered responses case {gap}"
+        );
+    }
+    // Every RESPONSES_HANDLER_REFUSALS is a case Python's handler answers 400 before the engine,
+    // and the list is the count found in the corpus and the handler answers.
+    assert_eq!(
+        RESPONSES_HANDLER_REFUSALS.len(),
+        10,
+        "the handler refusals found in the two files number 10"
+    );
+    let answers = handler_answers();
+    let mut by_name: std::collections::HashMap<&str, &Value> = std::collections::HashMap::new();
+    for answer in answers["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the handler answers carry their cases"))
+    {
+        if answer.get("route").and_then(Value::as_str) == Some("responses") {
+            if let Some(name) = answer.get("name").and_then(Value::as_str) {
+                by_name.insert(name, answer);
+            }
+        }
+    }
+    for gap in RESPONSES_HANDLER_REFUSALS {
+        let answer = by_name
+            .get(gap)
+            .unwrap_or_else(|| panic!("{gap}: handler_answers carries a responses answer for it"));
+        assert_eq!(
+            answer.get("status").and_then(Value::as_u64).unwrap_or(0),
+            400,
+            "{gap}: RESPONSES_HANDLER_REFUSALS lists a case the handler answers 400"
+        );
+    }
+    let skips: Vec<&str> = RESPONSES_HANDLER_REFUSALS
+        .iter()
+        .chain(RESPONSES_DOCUMENT_GAPS.iter())
+        .copied()
+        .collect();
+    let want = all.len() - skips.len();
+    assert!(want > 50, "the corpus carries its rendered responses cases, got {want}");
+    let failures = drive_route("responses", "/v1/responses", "responses_corpus_all", &skips, want);
+    assert!(
+        failures.is_empty(),
+        "every responses case reaches the engine as Python's PROMPT, but:\n{}",
+        failures.join("\n")
     );
 }
 

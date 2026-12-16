@@ -28,6 +28,13 @@
 //! part asks for (basalt @ 0db0a4faa `serve/api/responses.py` 98-103,
 //! `serve/frontend.py` 182-215).
 //!
+//! LD-R slice c1 opened this route: the translation carries what Python's render
+//! reads, so [`responses_request`] sets [`GenRequest::render_ok`] true and the
+//! message lists render on an engine that renders. The `input_file` refusal above
+//! is the one gap left - TR2 (`expand_documents`) ports it - and a request that
+//! carries a document part is refused 400 before a [`GenRequest`] is built, so it
+//! never reaches that flag.
+//!
 //! The chat-body validation is shared with LC1's `openai::request` (the layer
 //! table carries `responses::request = ["errors", "openai::request"]`): the
 //! sampling, the stop strings, the response format and the grammar, the tool
@@ -315,11 +322,15 @@ pub fn responses_request(
             // (`serve/handler.py` 1155: `run(...)` without a `stream_tools` word).
             stream_tools: true,
             tag: None,
-            // The gate (C): this route's translation does not yet carry everything
-            // Python's render reads (prior reasoning, joined text blocks, the role
-            // mapping), so its message lists stay refused on an engine that renders.
-            // LD-R opens it.
-            render_ok: false,
+            // The gate (C), LD-R slice c1: this route's translation now carries what
+            // Python's render reads - the reasoning items as `reasoning_content`, the
+            // separate text parts, `developer` as the system turn, the leading-system
+            // merge, the late-system demotion and the tool-result order - so its message
+            // lists render on an engine that renders. The one part the frozen
+            // [`ContentPart`] cannot carry, an `input_file`, is refused 400 before a
+            // [`GenRequest`] is built (`record_unfreezable`), so it never reaches this
+            // flag; TR2 (`expand_documents`) is the remaining document gap.
+            render_ok: true,
         },
         names,
         hosted_skipped: skipped,
