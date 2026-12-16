@@ -128,11 +128,12 @@ pub fn exif_orientation(jpeg: &[u8]) -> Option<u32> {
         return None;
     }
     let mut i = 2usize;
-    while i + 4 <= jpeg.len() {
+    while i < jpeg.len() {
         if jpeg[i] != 0xff {
             return None;
         }
-        // Fill bytes: 0xFF 0xFF ... before the marker.
+        // Fill bytes: 0xFF 0xFF ... precede the marker; its true position is
+        // the first non-0xFF byte, and the segment's length reads from THERE.
         let mut m = i + 1;
         while m < jpeg.len() && jpeg[m] == 0xff {
             m += 1;
@@ -141,24 +142,25 @@ pub fn exif_orientation(jpeg: &[u8]) -> Option<u32> {
             return None;
         }
         let marker = jpeg[m];
-        // Standalone markers carry no length segment.
+        let seg = m - 1; // the marker's 0xFF prefix, just before the code
+                         // Standalone markers carry no length segment.
         if marker == 0x01 || (0xd0..=0xd9).contains(&marker) {
             i = m + 1;
             continue;
         }
-        if i + 4 > jpeg.len() {
+        if seg + 4 > jpeg.len() {
             return None;
         }
-        let len = usize::from(u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]));
+        let len = usize::from(u16::from_be_bytes([jpeg[seg + 2], jpeg[seg + 3]]));
         if len < 2 {
             return None;
         }
-        let end = i + 2 + len;
+        let end = seg + 2 + len;
         if end > jpeg.len() {
             return None;
         }
         if marker == 0xe1 {
-            let payload = &jpeg[i + 4..end];
+            let payload = &jpeg[seg + 4..end];
             if payload.starts_with(b"Exif\0\0") {
                 // The first EXIF APP1 wins, parseable or not (Pillow reads
                 // this one and only this one).
@@ -173,65 +175,121 @@ pub fn exif_orientation(jpeg: &[u8]) -> Option<u32> {
     None
 }
 
-/// The orientation entry of a TIFF header's IFD0: byte order, magic 42, the
-/// first IFD, tag 0x0112 as one SHORT or LONG. `None` on anything else (a
-/// corrupt header reads as "no tag", and the image goes through as sent).
-fn tiff_orientation(tiff: &[u8]) -> Option<u32> {
-    let little = match tiff {
-        [b'I', b'I', ..] => true,
-        [b'M', b'M', ..] => false,
-        _ => return None,
-    };
-    if tiff.len() < 8 {
-        return None;
+/// A TIFF's byte-order readers over one slice: the word/long at an offset and
+/// the orientation entry of one IFD.
+struct Tiff<'a> {
+    bytes: &'a [u8],
+    little: bool,
+}
+
+impl<'a> Tiff<'a> {
+    /// The header: the byte order and the magic 42.
+    fn from_header(bytes: &'a [u8]) -> Option<Self> {
+        let little = match bytes {
+            [b'I', b'I', ..] => true,
+            [b'M', b'M', ..] => false,
+            _ => return None,
+        };
+        if bytes.len() < 8 {
+            return None;
+        }
+        let tiff = Self { bytes, little };
+        if tiff.word(2)? != 42 {
+            return None;
+        }
+        Some(tiff)
     }
-    let word = |at: usize| -> Option<u16> {
-        let pair = [*tiff.get(at)?, *tiff.get(at + 1)?];
-        Some(if little {
+
+    fn word(&self, at: usize) -> Option<u16> {
+        let pair = [*self.bytes.get(at)?, *self.bytes.get(at + 1)?];
+        Some(if self.little {
             u16::from_le_bytes(pair)
         } else {
             u16::from_be_bytes(pair)
         })
-    };
-    let long = |at: usize| -> Option<u32> {
+    }
+
+    fn long(&self, at: usize) -> Option<u32> {
         let quad = [
-            *tiff.get(at)?,
-            *tiff.get(at + 1)?,
-            *tiff.get(at + 2)?,
-            *tiff.get(at + 3)?,
+            *self.bytes.get(at)?,
+            *self.bytes.get(at + 1)?,
+            *self.bytes.get(at + 2)?,
+            *self.bytes.get(at + 3)?,
         ];
-        Some(if little {
+        Some(if self.little {
             u32::from_le_bytes(quad)
         } else {
             u32::from_be_bytes(quad)
         })
-    };
-    if word(2)? != 42 {
-        return None;
     }
-    let ifd = usize::try_from(long(4)?).ok()?;
-    if ifd + 2 > tiff.len() {
-        return None;
+
+    /// The header's IFD0 offset.
+    fn ifd0(&self) -> Option<usize> {
+        usize::try_from(self.long(4)?).ok()
     }
-    let count = usize::from(word(ifd)?);
-    for entry in 0..count {
-        let record = ifd.checked_add(2)?.checked_add(entry.checked_mul(12)?)?;
-        if record + 12 > tiff.len() {
+
+    /// The orientation entry of the IFD at `ifd`: tag 0x0112 as one SHORT or
+    /// LONG. `None` when the entry is missing or the IFD does not parse (a
+    /// corrupt header reads as "no tag", and the image goes through as sent).
+    fn orientation_at(&self, ifd: usize) -> Option<u32> {
+        if ifd + 2 > self.bytes.len() {
             return None;
         }
-        if word(record)? == 0x0112 {
-            // One value only: a multi-value tag is not an orientation
-            // (`rust_differs`: Python would carry the tuple through as
-            // "rotated" and leave the image unturned).
-            if long(record + 4)? != 1 {
+        let count = usize::from(self.word(ifd)?);
+        for entry in 0..count {
+            let record = ifd.checked_add(2)?.checked_add(entry.checked_mul(12)?)?;
+            if record + 12 > self.bytes.len() {
                 return None;
             }
-            return match word(record + 2)? {
-                3 => word(record + 8).map(u32::from), // SHORT: the value field's first half
-                4 => long(record + 8),                // LONG
-                _ => None,
-            };
+            if self.word(record)? == 0x0112 {
+                // One value only: a multi-value tag is not an orientation
+                // (`rust_differs`: Python would carry the tuple through as
+                // "rotated" and leave the image unturned).
+                if self.long(record + 4)? != 1 {
+                    return None;
+                }
+                return match self.word(record + 2)? {
+                    3 => self.word(record + 8).map(u32::from), // SHORT: the value field's first half
+                    4 => self.long(record + 8),                // LONG
+                    _ => None,
+                };
+            }
         }
+        None
+    }
+}
+
+/// The orientation entry of a TIFF header's IFD0. This is the orientation
+/// `exif_transpose` (`vision.py` 382) honors for EVERY format - Pillow reads
+/// the top-level IFD0 only, never the Exif sub-IFD (0x8769): a TIFF's own
+/// IFD0, a JPEG APP1's IFD0 (via [`exif_orientation`]) or a WebP EXIF chunk's
+/// IFD0 (via [`webp_exif_orientation`]).
+fn tiff_orientation(tiff: &[u8]) -> Option<u32> {
+    let tiff = Tiff::from_header(tiff)?;
+    tiff.orientation_at(tiff.ifd0()?)
+}
+
+/// The orientation of a WebP's EXIF chunk: the RIFF container's `EXIF` chunk
+/// carries a TIFF, and its IFD0's orientation is what `exif_transpose`
+/// (`vision.py` 382) honors (the WebP decoder does not apply it itself).
+fn webp_exif_orientation(data: &[u8]) -> Option<u32> {
+    if data.len() < 12 || !data.starts_with(b"RIFF") || &data[8..12] != b"WEBP" {
+        return None;
+    }
+    let mut i = 12usize;
+    while i + 8 <= data.len() {
+        let fourcc = &data[i..i + 4];
+        let size = usize::try_from(u32::from_le_bytes([data[i + 4], data[i + 5], data[i + 6], data[i + 7]])).ok()?;
+        let start = i + 8;
+        let end = start.checked_add(size)?;
+        if end > data.len() {
+            return None;
+        }
+        if fourcc == b"EXIF" {
+            return tiff_orientation(&data[start..end]);
+        }
+        // Chunks pad to an even size.
+        i = end + size % 2;
     }
     None
 }
@@ -297,10 +355,26 @@ fn converted(data: &[u8]) -> Result<Vec<u8>, NormalizeError> {
     let image = reader.decode().map_err(|error| decode_error(&error))?;
 
     // vision.py 382: `ImageOps.exif_transpose(im)` - the camera's orientation
-    // tag, applied. The mapping table below was verified losslessly against
-    // Pillow (`gen_vision_goldens.py`'s `verify_mapping_losslessly`):
-    // orientation `t`'s output pixel (x, y) reads the input at
-    let image = match exif_orientation(data) {
+    // tag, applied to EVERY converted format. Pillow reads it from the
+    // top-level IFD0 only, never the Exif sub-IFD (0x8769): a JPEG's APP1, a
+    // TIFF's own IFD0, or a WebP's EXIF chunk. (Pillow's TIFF decoder even
+    // applies it at decode time and strips the tag - `TiffImagePlugin` 1371;
+    // the `image` crate does not, so the port applies it here.) The mapping
+    // table below was verified losslessly against Pillow
+    // (`gen_vision_goldens.py`'s `verify_mapping_losslessly`).
+    // TGA, PNM and QOI carry no EXIF, and the passthrough (PNG/BMP/GIF) and
+    // non-decodable formats never reach here, so the catch-all carries nothing
+    // `exif_transpose` would apply. The crate denies wildcard enum arms; the
+    // variants are too many to name for a null result (the fuzz harness's
+    // book keeps the same allow for the same reason).
+    #[allow(clippy::wildcard_enum_match_arm)]
+    let orientation = match format {
+        ImageFormat::Jpeg => exif_orientation(data),
+        ImageFormat::Tiff => tiff_orientation(data),
+        ImageFormat::WebP => webp_exif_orientation(data),
+        _ => None,
+    };
+    let image = match orientation {
         Some(orientation @ 2..=8) => DynamicImage::from(apply_orientation(&image.to_rgba8(), orientation)),
         // An orientation outside 2..=8 (0, 1, or a broken tag): Pillow's
         // exif_transpose returns the image as it is.
@@ -387,11 +461,19 @@ fn apply_orientation(image: &RgbaImage, orientation: u32) -> RgbaImage {
 }
 
 /// Whether the bytes parse as a TGA header (the format's only recognition:
-/// it has no magic signature).
+/// it has no magic signature). The header's OWN fields must identify it -
+/// the crate's decoder reads dimensions from headers that are not TGA at
+/// all, and the fallback must not swallow the formats this port refuses (the
+/// review's finding: AVIF/HEIF's `ftyp` boxes, ICO and JPEG 2000 must get the
+/// uniform unidentified text, not a TGA decode failure).
 fn tga_header(data: &[u8]) -> bool {
-    ImageReader::with_format(Cursor::new(data), ImageFormat::Tga)
-        .into_dimensions()
-        .is_ok()
+    data.len() >= 18
+        && data[1] <= 1                                 // colour-map type: 0 or 1
+        && matches!(data[2], 1 | 2 | 3 | 9 | 10 | 11)   // image type: the TGA set
+        && matches!(data[16], 1 | 8 | 15 | 16 | 24 | 32) // pixel depth
+        && ImageReader::with_format(Cursor::new(data), ImageFormat::Tga)
+            .into_dimensions()
+            .is_ok()
 }
 
 /// `vision.py` 387-388: the unidentified-format refusal, with no content echo.
@@ -570,5 +652,154 @@ mod tests {
         assert!(!exif_rotated(&corrupt));
         // A non-JPEG: never scanned.
         assert_eq!(exif_orientation(b"\x89PNG\r\n\x1a\nxxxx"), None);
+    }
+
+    /// A hand-built TIFF whose IFD0 carries one entry: the Orientation tag
+    /// (0x0112) as a SHORT. This is the layout `tiff_orientation` reads, and
+    /// the layout Pillow's own TIFF/WebP/JPEG writers produce.
+    fn tiff_ifd0_orientation(orientation: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"II");
+        out.extend_from_slice(&42u16.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes()); // IFD0 at 8
+        out.extend_from_slice(&1u16.to_le_bytes()); // one entry
+        out.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation
+        out.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        out.extend_from_slice(&1u32.to_le_bytes()); // count 1
+        out.extend_from_slice(&orientation.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // next IFD: none
+        out
+    }
+
+    /// A hand-built TIFF whose IFD0 carries one `ExifOffset` (34665) entry
+    /// pointing at a sub-IFD that holds the orientation. `exif_transpose`
+    /// ignores this (it reads IFD0 only), so the port must too.
+    fn tiff_sub_ifd_orientation(orientation: u16) -> Vec<u8> {
+        let sub_offset: u32 = 8 + 2 + 12 + 4; // right after IFD0
+        let mut out = Vec::new();
+        out.extend_from_slice(b"II");
+        out.extend_from_slice(&42u16.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes()); // IFD0 at 8
+        out.extend_from_slice(&1u16.to_le_bytes()); // one entry
+        out.extend_from_slice(&34665u16.to_le_bytes()); // ExifOffset
+        out.extend_from_slice(&4u16.to_le_bytes()); // LONG
+        out.extend_from_slice(&1u32.to_le_bytes()); // count 1
+        out.extend_from_slice(&sub_offset.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // next IFD: none
+                                                    // The sub-IFD: the orientation entry.
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&0x0112u16.to_le_bytes());
+        out.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&orientation.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn the_tiff_orientation_reads_ifd0_only() {
+        // `exif_transpose` (`vision.py` 382) honors the orientation from the
+        // top-level IFD0 only. Pillow's TIFF decoder applies it at load
+        // (`TiffImagePlugin` 1371) and strips the tag; the `image` crate does
+        // not, so the port applies it here from IFD0.
+        assert_eq!(tiff_orientation(&tiff_ifd0_orientation(6)), Some(6));
+        assert_eq!(tiff_orientation(&tiff_ifd0_orientation(1)), Some(1));
+        // The Exif sub-IFD (0x8769) is NEVER read - `exif_transpose` ignores
+        // it, so the port must too (reading it would rotate images Python
+        // leaves upright). This locks the parity decision.
+        assert_eq!(tiff_orientation(&tiff_sub_ifd_orientation(6)), None);
+        // A corrupt header reads as "no tag", never a panic.
+        assert_eq!(tiff_orientation(b"II"), None);
+        assert_eq!(tiff_orientation(b"not a tiff"), None);
+    }
+
+    #[test]
+    fn the_webp_exif_chunk_orientation() {
+        // The RIFF container's EXIF chunk carries a TIFF whose IFD0 holds the
+        // orientation (the review's finding), so `exif_transpose` turns a WebP
+        // stored turned.
+        let tiff = tiff_ifd0_orientation(6);
+        let mut webp = Vec::new();
+        webp.extend_from_slice(b"RIFF");
+        webp.extend_from_slice(&0u32.to_le_bytes()); // placeholder size
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(b"EXIF");
+        webp.extend_from_slice(&u32::try_from(tiff.len()).unwrap_or(0).to_le_bytes());
+        webp.extend_from_slice(&tiff);
+        // Pad to an even size, as the RIFF spec requires.
+        if webp.len() % 2 == 1 {
+            webp.push(0);
+        }
+        assert_eq!(webp_exif_orientation(&webp), Some(6));
+
+        // A WebP without the EXIF chunk, and garbage RIFF: no orientation.
+        let mut bare = webp.clone();
+        bare.splice(12..16, b"VP8 ".iter().copied());
+        assert_eq!(webp_exif_orientation(&bare), None);
+        assert_eq!(webp_exif_orientation(b"RIFFxxxxWEBP"), None);
+        assert_eq!(webp_exif_orientation(b"not a riff at all"), None);
+        // A truncated EXIF chunk: reads as "no tag", never a panic.
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(b"RIFF");
+        truncated.extend_from_slice(&0u32.to_le_bytes());
+        truncated.extend_from_slice(b"WEBP");
+        truncated.extend_from_slice(b"EXIF");
+        truncated.extend_from_slice(&9999u32.to_le_bytes());
+        truncated.extend_from_slice(&tiff);
+        assert_eq!(webp_exif_orientation(&truncated), None);
+    }
+
+    #[test]
+    fn fill_bytes_before_the_app1_marker_still_read() {
+        // The JPEG spec allows 0xFF fill bytes before a marker; the review's
+        // finding: the segment length must read from the marker's TRUE
+        // position, not from where the walk started.
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&6u16.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        let payload = [b"Exif\0\0".as_slice(), tiff.as_slice()].concat();
+        let len = u16::try_from(payload.len() + 2).unwrap_or(0);
+        // One fill byte, then the marker: the old walk read the length from
+        // the fill byte's position and missed the EXIF.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xff, 0xe1];
+        jpeg.extend_from_slice(&len.to_be_bytes());
+        jpeg.extend_from_slice(&payload);
+        assert_eq!(exif_orientation(&jpeg), Some(6));
+        // Several fill bytes.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xff, 0xff, 0xff, 0xe1];
+        jpeg.extend_from_slice(&len.to_be_bytes());
+        jpeg.extend_from_slice(&payload);
+        assert_eq!(exif_orientation(&jpeg), Some(6));
+    }
+
+    #[test]
+    fn the_refused_formats_get_the_uniform_text() {
+        // AVIF/HEIF (the crate's AVIF needs the heavy ravif/libavif stack;
+        // HEIF has no decoder), ICO and JPEG 2000 are outside `vision.py`
+        // 36's decodable set: one text, no content echo - and the review's
+        // finding: the TGA fallback must not swallow them (their headers are
+        // not TGA).
+        let avif = [b"\x00\x00\x00\x18ftypavif".as_slice(), b"junkjunk"].concat();
+        let heif = [b"\x00\x00\x00\x18ftypheic".as_slice(), b"junkjunk"].concat();
+        // An ICO directory: reserved 0, type 1, one entry (all zero here).
+        let ico = vec![0u8; 22];
+        let jp2 = [b"\x00\x00\x00\x0cjP2 \r\n\x87\n".as_slice(), b"junk"].concat();
+        for data in [&avif, &heif, &ico, &jp2] {
+            let error = normalize(data).unwrap_err();
+            assert_eq!(
+                error.message, "the image could not be read: not a format this server decodes",
+                "for the vector {data:?}"
+            );
+        }
     }
 }

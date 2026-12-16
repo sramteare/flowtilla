@@ -389,6 +389,11 @@ lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect"
 
 [[allow]]
+path = "crates/flowtilla-models/src/vision/normalize.rs"
+lints = ["clippy::wildcard_enum_match_arm"]
+reason = "the orientation lookup names the three EXIF-carrying formats (JPEG APP1, TIFF IFD0, WebP EXIF chunk); TGA/PNM/QOI carry no EXIF and the passthrough/non-decodable formats never reach `converted`, so the wildcard arm returns None - naming every remaining ImageFormat variant for a null result is noise (the fuzz harness keeps the same allow for the same reason)"
+
+[[allow]]
 path = "crates/flowtilla-models/tests/vision_golden.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "a golden test file: the generated goldens are read and compared by unwrapping through them"

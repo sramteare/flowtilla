@@ -669,30 +669,113 @@ impl ModelSettings {
     /// The Python's `ArgumentTypeError` text for a value that is not a whole
     /// number from 64 to 262144.
     pub fn video_max_tokens(&self) -> Result<Option<u32>, ConfigError> {
-        match sampling::given(&self.argv, "--video-max-tokens") {
-            None => Ok(None),
-            Some(text) => video_tokens(text).map(Some),
+        // Every occurrence validates, as argparse converts them all, and the
+        // first bad one refuses the parse (`check_launch_values`'s rule): an
+        // earlier invalid value is not healed by a later valid one. The value
+        // is the last occurrence's, as argparse's last-wins gives it.
+        let mut value = None;
+        for (i, word) in self.argv.iter().enumerate() {
+            if word != "--video-max-tokens" && !word.starts_with("--video-max-tokens=") {
+                continue;
+            }
+            let Some(text) = sampling::value_of(&self.argv, i) else {
+                continue;
+            };
+            value = Some(video_tokens(text)?);
         }
+        Ok(value)
     }
 }
 
 /// The `--video-max-tokens` argparse type (`serve/config.py:720-728`): a whole
 /// number from 64 to 262144; anything else is the Python's
 /// `ArgumentTypeError` text here.
+///
+/// The Python's `int(text)` runs FIRST (`config.py` 721-724): the sign, the
+/// underscores between digits and the surrounding whitespace are the int's
+/// (`int(" 64 ")`, `int("+64")`, `int("064")`, `int("1_000")` all read), and
+/// only then the range refuses - the out-of-range value UNQUOTED (`not -1`,
+/// `not 262145`), the non-int quoted (`not 'many'`). A value past any integer
+/// type still prints as the Python's `str(int)` would (the digits, no leading
+/// zeros, no underscores).
 fn video_tokens(text: &str) -> Result<u32, ConfigError> {
-    let n = text.trim().parse::<u32>().map_err(|_| {
-        format!(
-            "--video-max-tokens: expected a whole number from 64 to 262144, not {}",
-            py_text_repr(text)
-        )
-    })?;
-    if (64..=262_144).contains(&n) {
-        Ok(n)
-    } else {
-        Err(format!(
-            "--video-max-tokens: expected a whole number from 64 to 262144, not {n}"
-        ))
+    let refusal =
+        |detail: String| format!("--video-max-tokens: expected a whole number from 64 to 262144, not {detail}");
+    match py_int(text) {
+        None => Err(refusal(py_text_repr(text))),
+        Some(value) => {
+            // In range only as a positive number of at most six digits:
+            // 262144 is six digits, so any longer digit run is past it.
+            let parsed = if !value.negative && value.digits.len() <= 6 {
+                value.digits.parse::<u32>().ok()
+            } else {
+                None
+            };
+            match parsed {
+                Some(n) if (64..=262_144).contains(&n) => Ok(n),
+                _ => Err(refusal(value.text())),
+            }
+        }
     }
+}
+
+/// A Python `int` as the refusal texts print it: `str(int(text))` - the sign
+/// (dropped for zero and for positive), the digits without leading zeros or
+/// underscores.
+struct PyInt {
+    negative: bool,
+    digits: String,
+}
+
+impl PyInt {
+    fn text(&self) -> String {
+        if self.negative && self.digits != "0" {
+            format!("-{}", self.digits)
+        } else {
+            self.digits.clone()
+        }
+    }
+}
+
+/// Python's `int(text)` (`serve/config.py` 721): optional sign, underscores
+/// between digits only (never leading, trailing or doubled), surrounding
+/// whitespace stripped; `None` when the text is not a Python int.
+///
+/// `rust_differs`: the Python strips Unicode whitespace; this trims the ASCII
+/// set the CLI's words carry.
+fn py_int(text: &str) -> Option<PyInt> {
+    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
+    let (negative, body) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let mut digits = String::with_capacity(body.len());
+    let mut prev_digit = false;
+    for c in body.chars() {
+        if c == '_' {
+            if !prev_digit {
+                return None; // leading, trailing or doubled
+            }
+            prev_digit = false;
+        } else if c.is_ascii_digit() {
+            digits.push(c);
+            prev_digit = true;
+        } else {
+            return None;
+        }
+    }
+    if !prev_digit {
+        return None; // trailing underscore, or no digits at all
+    }
+    let trimmed_digits = digits.trim_start_matches('0');
+    Some(PyInt {
+        negative: negative && !trimmed_digits.is_empty(),
+        digits: if trimmed_digits.is_empty() {
+            "0".to_string()
+        } else {
+            trimmed_digits.to_string()
+        },
+    })
 }
 
 /// Python's `repr()` of a string for an error text: the quote rule (double

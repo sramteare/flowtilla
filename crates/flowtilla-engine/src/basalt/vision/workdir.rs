@@ -102,7 +102,9 @@ fn tag(hex_len: usize) -> String {
     let seed = SEED.get_or_init(RandomState::new);
     let mut hasher = seed.build_hasher();
     hasher.write_u64(CALLS.fetch_add(1, Ordering::Relaxed));
-    format!("{:0width$}", hasher.finish(), width = 16)[..hex_len.min(16)].to_string()
+    // Hex, as `uuid4().hex` is: a u64 is at most 16 hex digits, so `{:016x}`
+    // is always exactly 16 and the slice takes the leading `hex_len` of them.
+    format!("{:0width$x}", hasher.finish(), width = 16)[..hex_len.min(16)].to_string()
 }
 
 #[cfg(test)]

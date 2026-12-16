@@ -11,6 +11,13 @@
 //! `vision` module (pure, no tokio). Slice 4 adds [`video`] (the read, the
 //! ENCV words, the reply parse, the budget resolution).
 //!
+//! Format-coverage gap: the normalize (in `flowtilla-models`) decodes the
+//! reference's Pillow format set MINUS EPS, ICO, JPEG 2000, AVIF and HEIF -
+//! the `image` crate's AVIF needs the heavy `ravif`/libavif stack that is not
+//! vendored, and HEIF has no decoder. A source in one of those is refused with
+//! the unidentified-format message, not silently mishandled: a documented gap
+//! from the Python reference (the models' module docs carry the followup).
+//!
 //! The ENC/ENCV orchestration over the engine pipe (plan §3 slice 5) is not
 //! here yet: [`cache::Encoder`] is the seam it implements, and the cache's
 //! `prepare` / `encode_images_with` / `encode_media_with` are what it drives.

@@ -175,6 +175,16 @@ impl VideoOptions {
                 ));
             }
         }
+        // The engine's own bound on one video's merged tokens (design §2
+        // "Video"; `serve/` does not re-check it - `service.py` 1460-1465
+        // covers `fps` and `max_frames` only). The text mirrors the
+        // `max_frames` refusal's shape.
+        if !(MAX_TOKENS_MIN..=MAX_TOKENS_MAX).contains(&self.max_tokens) {
+            return Err(format!(
+                "a video's max_tokens must be a whole number from {MAX_TOKENS_MIN} to {MAX_TOKENS_MAX}, not {}",
+                self.max_tokens
+            ));
+        }
         Ok(())
     }
 }
@@ -195,9 +205,10 @@ pub const VIDEO_MAX_TOKENS: i64 = 8192;
 /// budget, then the default; a zero reads as unset, as the Python's falsy
 /// `0` does.
 ///
-/// Qwen4's dialect budget is 12288 (`serve/models/qwen4.py` 117); the Rust
-/// dialects do not carry a video budget field yet, so slice 6 passes the
-/// dialect's value as `dialect` (`rust_differs`: no dialect data to read here).
+/// Qwen4's dialect budget is 12288 (`serve/models/qwen4.py` 117), carried as
+/// [`DialectKind::video_max_tokens`](crate::basalt::pack::DialectKind::video_max_tokens);
+/// slice 6 passes the model's dialect fact as `dialect`, and the zero the base
+/// dialect carries reads as unset here, as the Python's `or` chain does.
 #[must_use]
 pub fn video_max_tokens(server: Option<i64>, dialect: Option<i64>) -> i64 {
     server
@@ -407,6 +418,56 @@ mod tests {
         assert_eq!(video_max_tokens(Some(2048), None), 2048);
         assert_eq!(video_max_tokens(None, None), 8192);
         assert_eq!(video_max_tokens(Some(0), Some(0)), 8192);
+    }
+
+    #[test]
+    fn the_dialect_facts_chain_into_the_resolution() {
+        use crate::basalt::pack::DialectKind;
+        // Qwen4 carries the video processor's own budget (qwen4.py 117).
+        assert_eq!(DialectKind::Qwen4.video_max_tokens(), 12288);
+        assert_eq!(
+            video_max_tokens(None, Some(DialectKind::Qwen4.video_max_tokens())),
+            12288
+        );
+        // The server's option wins over it.
+        assert_eq!(
+            video_max_tokens(Some(2048), Some(DialectKind::Qwen4.video_max_tokens())),
+            2048
+        );
+        // Qwen and DeepSeek41 inherit the base's 0 - "the server's" - so the
+        // default answers when the server named none.
+        assert_eq!(DialectKind::Qwen.video_max_tokens(), 0);
+        assert_eq!(DialectKind::DeepSeek41.video_max_tokens(), 0);
+        assert_eq!(video_max_tokens(None, Some(DialectKind::Qwen.video_max_tokens())), 8192);
+    }
+
+    #[test]
+    fn the_max_tokens_range_refuses() {
+        // The engine's contract (design §2); the text mirrors service.py's
+        // refusal shape.
+        let options = VideoOptions {
+            max_tokens: 15,
+            fps: None,
+            max_frames: None,
+        };
+        assert_eq!(
+            options.check().unwrap_err(),
+            "a video's max_tokens must be a whole number from 16 to 1048576, not 15"
+        );
+        let options = VideoOptions {
+            max_tokens: (1 << 20) + 1,
+            fps: None,
+            max_frames: None,
+        };
+        assert!(options.check().unwrap_err().contains("not 1048577"));
+        for tokens in [16, 8192, 12288, 1 << 20] {
+            let options = VideoOptions {
+                max_tokens: tokens,
+                fps: None,
+                max_frames: None,
+            };
+            options.check().unwrap();
+        }
     }
 
     #[tokio::test]

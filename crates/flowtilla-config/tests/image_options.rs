@@ -177,7 +177,18 @@ fn video_max_tokens_refuses_a_bad_value() {
         ("63", "expected a whole number from 64 to 262144, not 63"),
         ("262145", "expected a whole number from 64 to 262144, not 262145"),
         ("many", "expected a whole number from 64 to 262144, not 'many'"),
-        ("-1", "expected a whole number from 64 to 262144, not '-1'"),
+        // The Python's `int()` reads these, so the range refuses them
+        // UNQUOTED (`config.py` 725-728: `not {n}`) - the review's finding:
+        // a parse-first reader had quoted them.
+        ("-1", "expected a whole number from 64 to 262144, not -1"),
+        (
+            "99999999999999999999",
+            "expected a whole number from 64 to 262144, not 99999999999999999999",
+        ),
+        (
+            "-99999999999999999999",
+            "expected a whole number from 64 to 262144, not -99999999999999999999",
+        ),
         ("", "expected a whole number from 64 to 262144, not ''"),
     ] {
         let err = cli_only(&["--model", "m", "--video-max-tokens", value])
@@ -186,4 +197,48 @@ fn video_max_tokens_refuses_a_bad_value() {
         assert!(err.contains("--video-max-tokens"), "{err}");
         assert!(err.contains(expected), "{err} does not carry {expected:?}");
     }
+}
+
+/// The review's finding: the Python's `int()` semantics (sign, underscores,
+/// whitespace) read BEFORE the range, and EVERY occurrence validates - an
+/// earlier bad value refuses the start even when a later one is valid.
+#[test]
+fn video_max_tokens_int_semantics_and_every_occurrence() {
+    for (value, expected) in [
+        (" 64 ", "64"),
+        ("+64", "64"),
+        ("064", "64"),
+        ("1_000", "1000"),
+        ("65536", "65536"), // inside the range: the Python admits it too
+    ] {
+        assert_eq!(
+            cli_only(&["--model", "m", "--video-max-tokens", value]).video_max_tokens(),
+            Ok(Some(expected.parse::<u32>().unwrap())),
+            "{value:?} reads as the Python's int() does"
+        );
+    }
+    for (value, expected) in [("1__0", "not '1__0'"), ("_1", "not '_1'"), ("1_", "not '1_'")] {
+        let err = cli_only(&["--model", "m", "--video-max-tokens", value])
+            .video_max_tokens()
+            .expect_err("a non-int refuses");
+        assert!(err.contains(expected), "{err} does not carry {expected:?}");
+    }
+    // Every occurrence checks; the last valid value wins.
+    assert_eq!(
+        cli_only(&["--model", "m", "--video-max-tokens", "100", "--video-max-tokens", "200"]).video_max_tokens(),
+        Ok(Some(200))
+    );
+    // An earlier bad value refuses even when a later one is valid.
+    for words in [
+        vec!["--model", "m", "--video-max-tokens", "5", "--video-max-tokens", "100"],
+        vec!["--model", "m", "--video-max-tokens", "100", "--video-max-tokens", "5"],
+    ] {
+        let err = cli_only(&words).video_max_tokens().expect_err("the bad value refuses");
+        assert!(err.contains("not 5"), "{err} does not carry 'not 5'");
+    }
+    // The `=` form, every occurrence.
+    assert_eq!(
+        cli_only(&["--model", "m", "--video-max-tokens=300"]).video_max_tokens(),
+        Ok(Some(300))
+    );
 }

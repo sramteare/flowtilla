@@ -14,12 +14,17 @@
 //!
 //! 1. slice 5/6 reads the request's sources (`sources::load_image`, async),
 //! 2. [`VisionCache::prepare`] normalizes and books the raw keys (sync),
-//! 3. [`VisionCache::encode_images_with`] / [`VisionCache::encode_media_with`]
+//! 3. the request holds its read bytes against the waiting pool
+//!    ([`VisionCache::hold_waiting`], `service.py` 1552-1559) - the guard
+//!    releases in the `finally` (a `Drop`, panics included),
+//! 4. [`VisionCache::encode_images_with`] / [`VisionCache::encode_media_with`]
 //!    plan the misses, hand the scratch jobs to the [`Encoder`] (one `ENC`
 //!    line for all image misses; one `ENCV` per video), publish the answers
 //!    whole, and release the pins,
-//! 4. the returned `req-*.sve` path goes into `SessionSpec::embeddings`
-//!    (slice 6) and is unlinked in the request teardown (slice 6).
+//! 5. the returned `req-*.sve` path goes into `SessionSpec::embeddings`
+//!    (slice 6); the request teardown unlinks it through
+//!    [`workdir::unlink_quietly`] (the Python's `run()` `finally` and the
+//!    prepare-exception unlink, `service.py` 1489-1494).
 //!
 //! The [`Encoder`] implementation must not call back into the cache: the
 //! state lock is held across the encode call, as the Python's is
@@ -31,10 +36,11 @@
 //! dynamic path encodes the bytes the request brought under the normalized
 //! key (`vision.py` 704-710, 725-726) - ported as written.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 #[allow(clippy::disallowed_types)] // tools/lint-allows.toml: the cache is shared state, not router state
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use sha2::{Digest, Sha256};
 
@@ -99,6 +105,10 @@ pub enum CacheError {
     /// malformed line: slice 5 retires and answers 503 (or 500 for a
     /// malformed answer - the text carries the diagnosis).
     Died(String),
+    /// The `ModelBusy` of `service.py` 1558: the waiting-to-encode pool is
+    /// full - a 409 in slice 6's shape, with the Python's text
+    /// ([`IMAGE_WAITING_REFUSAL`]).
+    ModelBusy(String),
     /// An `OSError` from the scratch dir: the Python propagates it and the
     /// request fails as a server error.
     Io(std::io::Error),
@@ -107,7 +117,7 @@ pub enum CacheError {
 impl std::fmt::Display for CacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(text) | Self::Died(text) => f.write_str(text),
+            Self::Refused(text) | Self::Died(text) | Self::ModelBusy(text) => f.write_str(text),
             Self::Io(error) => write!(f, "{error}"),
         }
     }
@@ -184,6 +194,11 @@ pub struct VisionCache {
     /// [`VISION_CACHE_BYTES`], as a field: the Python's tests patch the module
     /// constant (`test_vision_cache.py` 66-68), so these do too.
     budget: u64,
+    /// The bytes every request holds between its read and its encode
+    /// (`service.py` 1554's `images_waiting`).
+    waiting: AtomicU64,
+    /// [`IMAGE_WAITING_BYTES`], as a field for the tests to shrink.
+    waiting_limit: u64,
     state: Mutex<State>,
 }
 
@@ -206,8 +221,18 @@ impl VisionCache {
         Self {
             dir,
             budget: VISION_CACHE_BYTES,
+            waiting: AtomicU64::new(0),
+            waiting_limit: IMAGE_WAITING_BYTES,
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// The waiting-pool limit (`service.py` 1557's `IMAGE_WAITING_BYTES`; the
+    /// Python's tests patch the module constant, so these set the field).
+    #[must_use]
+    pub fn with_waiting_limit(mut self, limit: u64) -> Self {
+        self.waiting_limit = limit;
+        self
     }
 
     /// The cache budget (`vision.py` 27's constant; the tests shrink it as
@@ -229,26 +254,36 @@ impl VisionCache {
     }
 
     /// `vision.py` 305-338 `Vision.read`, minus the source read: the request's
-    /// raw bytes in (slice 5/6 read them through `sources::load_image`), the
-    /// bytes the encoder will get out - each source once (the Python dedupes
-    /// by source string; at the byte level that is the raw key), the raw-key
-    /// fast path handing back the raw bytes, the rest normalized, and the
-    /// [`IMAGE_REQUEST_BYTES`] budget spent as it goes.
+    /// `(source, raw bytes)` pairs in (slice 5/6 read them through
+    /// `sources::load_image`), the bytes the encoder will get out - each source
+    /// once, deduped by the SOURCE STRING as the Python's is (`vision.py` 314:
+    /// two distinct sources with the same bytes are read, normalized and
+    /// budgeted separately; a repeated source shares one payload, the `Arc`),
+    /// the raw-key fast path handing back the raw bytes, the rest normalized,
+    /// and the [`IMAGE_REQUEST_BYTES`] budget spent per source as it goes.
     ///
     /// # Errors
     /// [`CacheError::Refused`] with the normalize refusal or the request's
     /// image-budget text; [`CacheError::Io`] never (the normalize is pure).
-    pub fn prepare(&self, raws: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, CacheError> {
-        let mut seen: HashMap<String, usize> = HashMap::new();
-        let mut out: Vec<Vec<u8>> = Vec::new();
+    pub fn prepare(&self, sources: &[(&str, Vec<u8>)]) -> Result<Vec<Arc<[u8]>>, CacheError> {
+        self.prepare_within(sources, IMAGE_REQUEST_BYTES)
+    }
+
+    /// [`prepare`] with an injectable cap (the Python's tests shrink
+    /// `IMAGE_REQUEST_BYTES`; so do these).
+    fn prepare_within(&self, sources: &[(&str, Vec<u8>)], cap: u64) -> Result<Vec<Arc<[u8]>>, CacheError> {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut out: Vec<Arc<[u8]>> = Vec::new();
         let mut total: u64 = 0;
-        for raw in raws {
-            let rkey = key_of(raw);
-            if let Some(&at) = seen.get(&rkey) {
-                // vision.py 337: the same source's bytes, once.
-                out.push(out[at].clone());
+        for (source, raw) in sources {
+            if let Some(&at) = seen.get(*source) {
+                // vision.py 337: `out.append(seen[source])` - the same source's
+                // bytes, one payload shared (the `Arc`), never copied per
+                // occurrence.
+                out.push(Arc::clone(&out[at]));
                 continue;
             }
+            let rkey = key_of(raw);
             // vision.py 318-325: the raw-key fast path - a hit hands back the
             // raw bytes, and the encode re-derives the normalized key.
             let hit = {
@@ -280,16 +315,18 @@ impl VisionCache {
                 }
                 normalized.into_owned()
             };
-            // vision.py 333-335.
+            // vision.py 333-335: the budget is spent per source - two distinct
+            // sources with the same bytes each count (the dedup above is by
+            // the source string, `vision.py` 314's `source not in seen`).
             total += data.len() as u64;
-            if total > IMAGE_REQUEST_BYTES {
+            if total > cap {
                 return Err(CacheError::Refused(format!(
                     "the request's images are larger than {} MiB",
-                    IMAGE_REQUEST_BYTES >> 20
+                    cap >> 20
                 )));
             }
-            seen.insert(rkey, out.len());
-            out.push(data);
+            seen.insert(source, out.len());
+            out.push(Arc::from(data));
         }
         Ok(out)
     }
@@ -303,14 +340,14 @@ impl VisionCache {
     /// [`CacheError`] as the encode path answers.
     pub fn encode_images_with(
         &self,
-        images: &[Vec<u8>],
+        images: &[Arc<[u8]>],
         enc: &mut dyn Encoder,
     ) -> Result<(PathBuf, Vec<usize>), CacheError> {
         let mut pins = Vec::new();
         let outcome = (|| {
             let encoded = self.encode_pinned(images, &mut pins, enc)?;
             let combined = self.combined_path();
-            Self::write_combined(&combined, encoded.iter().map(|(blob, _)| blob))?;
+            Self::write_combined(&combined, encoded.iter().map(|(blob, _)| &blob[..]))?;
             Ok((combined, encoded.into_iter().map(|(_, n)| n).collect()))
         })();
         // vision.py 417-422: the pins go, then the eviction.
@@ -333,32 +370,32 @@ impl VisionCache {
         let mut pins = Vec::new();
         let outcome = (|| {
             // vision.py 429: the images first, in one batch.
-            let images: Vec<Vec<u8>> = jobs
+            let images: Vec<Arc<[u8]>> = jobs
                 .iter()
                 .filter_map(|job| match job {
-                    MediaJob::Image(data) => Some(data.to_vec()),
+                    MediaJob::Image(data) => Some(Arc::from(*data)),
                     MediaJob::Video(..) => None,
                 })
                 .collect();
             let encoded = self.encode_pinned(&images, &mut pins, enc)?;
             // vision.py 430-436: prompt order, the image results walking.
-            let mut parts: Vec<(Vec<u8>, MediaResult)> = Vec::new();
+            let mut parts: Vec<(Arc<[u8]>, MediaResult)> = Vec::new();
             let mut k = 0;
             for job in jobs {
                 match job {
                     MediaJob::Image(_) => {
                         let (blob, tokens) = &encoded[k];
                         k += 1;
-                        parts.push((blob.clone(), MediaResult::Image(*tokens)));
+                        parts.push((Arc::from(blob.as_slice()), MediaResult::Image(*tokens)));
                     }
                     MediaJob::Video(data, options) => {
                         let (blob, rows) = self.encode_video(data, options, &mut pins, enc)?;
-                        parts.push((blob, MediaResult::Video(rows)));
+                        parts.push((Arc::from(blob), MediaResult::Video(rows)));
                     }
                 }
             }
             let combined = self.combined_path();
-            Self::write_combined(&combined, parts.iter().map(|(blob, _)| blob))?;
+            Self::write_combined(&combined, parts.iter().map(|(blob, _)| &blob[..]))?;
             Ok((combined, parts.into_iter().map(|(_, result)| result).collect()))
         })();
         self.release_pins(&mut pins);
@@ -372,7 +409,7 @@ impl VisionCache {
     #[allow(clippy::too_many_lines)] // tools/lint-allows.toml: the port's own structure
     fn encode_pinned(
         &self,
-        images: &[Vec<u8>],
+        images: &[Arc<[u8]>],
         pins: &mut Vec<String>,
         enc: &mut dyn Encoder,
     ) -> Result<Vec<(Vec<u8>, usize)>, CacheError> {
@@ -381,8 +418,8 @@ impl VisionCache {
         let (mut keys, mut datas, need_norm) = {
             let state = self.lock();
             let mut keys: Vec<Option<String>> = Vec::new();
-            let mut datas: HashMap<String, Vec<u8>> = HashMap::new();
-            let mut need_norm: Vec<(usize, String, Vec<u8>)> = Vec::new();
+            let mut datas: HashMap<String, Arc<[u8]>> = HashMap::new();
+            let mut need_norm: Vec<(usize, String, Arc<[u8]>)> = Vec::new();
             for (i, (data, rkey)) in images.iter().zip(&rkeys).enumerate() {
                 let nkey = state
                     .raw_keys
@@ -409,13 +446,13 @@ impl VisionCache {
             (keys, datas, need_norm)
         };
         // vision.py 704: the normalize runs outside the lock.
-        let normalized: Vec<(usize, String, Vec<u8>)> = need_norm
+        let normalized: Vec<(usize, String, Arc<[u8]>)> = need_norm
             .iter()
             .map(|(i, rkey, data)| {
                 Ok((
                     *i,
                     rkey.clone(),
-                    vision::normalize(data).map_err(CacheError::from)?.into_owned(),
+                    Arc::from(vision::normalize(data).map_err(CacheError::from)?.into_owned()),
                 ))
             })
             .collect::<Result<_, CacheError>>()?;
@@ -471,7 +508,7 @@ impl VisionCache {
             .collect();
         // vision.py 724-726: the images written under names of this attempt.
         for ((img, _), key) in jobs.iter().zip(&todo) {
-            std::fs::write(img, &datas[key])?;
+            std::fs::write(img, &datas[key][..])?;
         }
         // vision.py 727-733: one ENC for every miss. The lock is held across
         // the call, as the Python's is; the scratch goes whatever the answer
@@ -616,7 +653,7 @@ impl VisionCache {
 
     /// `vision.py` 408-414: the combined write; no partial file is left
     /// behind.
-    fn write_combined<'a>(combined: &Path, blobs: impl Iterator<Item = &'a Vec<u8>>) -> Result<(), CacheError> {
+    fn write_combined<'a>(combined: &Path, blobs: impl Iterator<Item = &'a [u8]>) -> Result<(), CacheError> {
         match Self::write_combined_inner(combined, blobs) {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -626,7 +663,7 @@ impl VisionCache {
         }
     }
 
-    fn write_combined_inner<'a>(combined: &Path, blobs: impl Iterator<Item = &'a Vec<u8>>) -> std::io::Result<()> {
+    fn write_combined_inner<'a>(combined: &Path, blobs: impl Iterator<Item = &'a [u8]>) -> std::io::Result<()> {
         use std::io::Write;
         let mut file = std::fs::File::create(combined)?;
         // A write that fails midway leaves a partial file; the caller unlinks
@@ -690,6 +727,41 @@ impl VisionCache {
         self.lock().videos.get(key).cloned()
     }
 
+    /// `service.py` 1552-1559: hold the request's read bytes against
+    /// [`IMAGE_WAITING_BYTES`] between the read and the encode. The Python
+    /// counts each distinct payload once (`{id(d): d for d in datas}` - the
+    /// identity is the payload, so a shared [`Arc`] counts once and two
+    /// sources with the same bytes count twice), refuses with the `ModelBusy`
+    /// text when the pool is full, and gives the bytes back in the `finally`.
+    /// The guard releases on `Drop`, panics included.
+    ///
+    /// # Errors
+    /// [`CacheError::ModelBusy`] with [`IMAGE_WAITING_REFUSAL`]; the pool is
+    /// untouched.
+    pub fn hold_waiting(&self, datas: &[Arc<[u8]>]) -> Result<WaitingGuard<'_>, CacheError> {
+        let held = held_bytes(datas);
+        let mut current = self.waiting.load(Ordering::Acquire);
+        loop {
+            if current.saturating_add(held) > self.waiting_limit {
+                return Err(CacheError::ModelBusy(IMAGE_WAITING_REFUSAL.to_string()));
+            }
+            match self
+                .waiting
+                .compare_exchange_weak(current, current + held, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Ok(WaitingGuard { cache: self, held }),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    /// The bytes held waiting to be encoded (`service.py` 1554's
+    /// `images_waiting`).
+    #[must_use]
+    pub fn waiting_bytes(&self) -> u64 {
+        self.waiting.load(Ordering::Acquire)
+    }
+
     /// Release the pins of one finished request (`vision.py` 417-422): each
     /// refcount down, a zero removed, then the eviction.
     pub fn release_pins(&self, pins: &mut Vec<String>) {
@@ -704,6 +776,37 @@ impl VisionCache {
         }
         evict_locked(&mut state, self.budget);
     }
+}
+
+/// The request's held bytes released by the [`VisionCache::hold_waiting`]
+/// guard - `service.py` 1559-1566's `finally`, as a `Drop`.
+pub struct WaitingGuard<'a> {
+    cache: &'a VisionCache,
+    held: u64,
+}
+
+impl Drop for WaitingGuard<'_> {
+    fn drop(&mut self) {
+        self.cache.waiting.fetch_sub(self.held, Ordering::AcqRel);
+    }
+}
+
+impl std::fmt::Debug for WaitingGuard<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WaitingGuard").field("held", &self.held).finish()
+    }
+}
+
+/// The distinct payloads' bytes (`service.py` 1552: `{id(d): d ...}` - the
+/// identity is the payload, so a shared [`Arc`] counts once and two distinct
+/// payloads with the same bytes count twice).
+fn held_bytes(datas: &[Arc<[u8]>]) -> u64 {
+    let mut seen: HashSet<*const u8> = HashSet::new();
+    datas
+        .iter()
+        .filter(|data| seen.insert(data.as_ref().as_ptr()))
+        .map(|data| data.len() as u64)
+        .sum()
 }
 
 /// `vision.py` 503-507 `_pin`: the refcount up, the LRU touch.
@@ -926,8 +1029,8 @@ mod tests {
         }
     }
 
-    fn blobs(names: &[&str]) -> Vec<Vec<u8>> {
-        names.iter().map(|n| n.as_bytes().to_vec()).collect()
+    fn blobs(names: &[&str]) -> Vec<Arc<[u8]>> {
+        names.iter().map(|n| Arc::from(n.as_bytes())).collect()
     }
 
     /// `test_vision_cache.py` 60-62 `readable`: every image's bytes in one
@@ -1053,7 +1156,7 @@ mod tests {
         // test_vision_cache.py 190-198: the budget counts bytes, and the
         // scratch files go with the entries.
         let cache = VisionCache::new().unwrap().with_budget(10 * SVE.len() as u64);
-        let images: Vec<Vec<u8>> = (0..30).map(|n| format!("i{n}").into_bytes()).collect();
+        let images: Vec<Arc<[u8]>> = (0..30).map(|n| Arc::from(format!("i{n}").into_bytes())).collect();
         let mut eng = Eng::new();
         cache.encode_images_with(&images, &mut eng).unwrap();
         assert_eq!(cache.cache_len(), 10);
@@ -1076,11 +1179,11 @@ mod tests {
         // two requests sharing images, both readable, no pins left, the cache
         // within budget.
         let cache = Arc::new(cache());
-        let a_images: Vec<Vec<u8>> = (0..10).map(|i| format!("a{i}").into_bytes()).collect();
-        let b_images: Vec<Vec<u8>> = a_images[5..]
+        let a_images: Vec<Arc<[u8]>> = (0..10).map(|i| Arc::from(format!("a{i}").into_bytes())).collect();
+        let b_images: Vec<Arc<[u8]>> = a_images[5..]
             .iter()
             .cloned()
-            .chain((0..128).map(|i| format!("b{i}").into_bytes()))
+            .chain((0..128).map(|i| Arc::from(format!("b{i}").into_bytes())))
             .collect();
         let (ca, cb) = (Arc::clone(&cache), Arc::clone(&cache));
         let ta = std::thread::spawn(move || {
@@ -1136,16 +1239,16 @@ mod tests {
         // tampered answer is detected and re-encoded, never sent.
         let cache = cache();
         let tiff = tiff_grey(1, 77);
-        let prepared = cache.prepare(std::slice::from_ref(&tiff)).unwrap();
-        assert_ne!(prepared[0], tiff, "the TIFF converted to a PNG");
+        let prepared = cache.prepare(&[("img", tiff.clone())]).unwrap();
+        assert_ne!(&*prepared[0], tiff.as_slice(), "the TIFF converted to a PNG");
         let rkey = sha256_hex(&tiff).chars().take(32).collect::<String>();
         let nkey = cache.raw_key(&rkey).expect("the raw key booked");
         assert_eq!(nkey, key_of(&prepared[0]));
         let mut eng = Eng::new();
         cache.encode_images_with(&prepared, &mut eng).unwrap();
         // The fast path is live: the same raw source comes back as it was.
-        let again = cache.prepare(std::slice::from_ref(&tiff)).unwrap();
-        assert_eq!(again[0], tiff, "the raw-key fast path");
+        let again = cache.prepare(&[("img", tiff.clone())]).unwrap();
+        assert_eq!(&*again[0], tiff.as_slice(), "the raw-key fast path");
         // Tamper the cached answer on disk; the raw source still takes the
         // fast path into prepare, and the encode detects the tamper.
         std::fs::write(cache.dir().join(format!("{nkey}.sve")), b"evil").unwrap();
@@ -1167,11 +1270,93 @@ mod tests {
         cache.encode_images_with(&blobs(&["d"]), &mut Eng::new()).unwrap();
         assert!(!cache.has_entry(&key("a")));
         // The raw key still maps; the answer is gone: re-normalize, re-cache.
-        let raw = b"a".to_vec();
+        let raw: Arc<[u8]> = Arc::from(&b"a"[..]);
         let mut eng = Eng::new();
         cache.encode_images_with(std::slice::from_ref(&raw), &mut eng).unwrap();
         assert!(cache.has_entry(&key("a")));
         assert_eq!(eng.seen_imgs.len(), 1);
+    }
+
+    #[test]
+    fn two_distinct_sources_with_the_same_bytes_count_separately() {
+        // The review's finding: the Python's read() dedupes by the SOURCE
+        // string (vision.py 314), so two sources carrying one payload are read,
+        // normalized and budgeted each - a raw-key dedup counted only one.
+        let cache = cache();
+        let tiff = tiff_grey(1, 7);
+        let prepared = cache
+            .prepare(&[("a.png", tiff.clone()), ("b.png", tiff.clone())])
+            .unwrap();
+        assert_eq!(prepared.len(), 2);
+        assert!(!Arc::ptr_eq(&prepared[0], &prepared[1]), "two payloads");
+        // The budget counts each source: the cap the first exactly fits refuses
+        // at the second.
+        let one = tiff.len() as u64;
+        let error = cache
+            .prepare_within(
+                &[("a.png", tiff.clone()), ("b.png", tiff.clone())],
+                one.saturating_sub(1),
+            )
+            .unwrap_err();
+        assert_eq!(error.to_string(), "the request's images are larger than 0 MiB");
+    }
+
+    #[test]
+    fn a_repeated_source_shares_one_payload_and_counts_once() {
+        // vision.py 337: `out.append(seen[source])` - the same source's bytes,
+        // one payload shared (no per-occurrence copy); the budget, spent per
+        // unique source, counts the repetition once.
+        let cache = cache();
+        let tiff = tiff_grey(1, 7);
+        let prepared = cache
+            .prepare(&[("a.png", tiff.clone()), ("a.png", tiff.clone())])
+            .unwrap();
+        assert_eq!(prepared.len(), 2);
+        assert!(Arc::ptr_eq(&prepared[0], &prepared[1]), "one payload, shared");
+        // The cap the single payload exactly fits admits the repetition.
+        let one = tiff.len() as u64;
+        cache
+            .prepare_within(&[("a.png", tiff.clone()), ("a.png", tiff.clone())], one)
+            .unwrap();
+    }
+
+    #[test]
+    fn the_waiting_budget_holds_and_releases() {
+        // service.py 1552-1559: the read bytes hold against the pool between
+        // the read and the encode; the finally gives them back.
+        let cache = VisionCache::new().unwrap().with_waiting_limit(12);
+        let a: Arc<[u8]> = Arc::from(&b"aaaaaa"[..]);
+        let b: Arc<[u8]> = Arc::from(&b"bbbbbb"[..]);
+        let guard = cache.hold_waiting(&[Arc::clone(&a), Arc::clone(&b)]).unwrap();
+        assert_eq!(cache.waiting_bytes(), 12);
+        // The pool full: the next hold refuses with the ModelBusy text, and
+        // the pool is untouched.
+        let error = cache.hold_waiting(&[Arc::from(&b"cccccc"[..])]).unwrap_err();
+        assert!(
+            matches!(error, CacheError::ModelBusy(ref text) if text == IMAGE_WAITING_REFUSAL),
+            "{error}"
+        );
+        assert_eq!(cache.waiting_bytes(), 12);
+        drop(guard);
+        assert_eq!(cache.waiting_bytes(), 0);
+    }
+
+    #[test]
+    fn the_waiting_budget_counts_payloads_the_way_service_py_does() {
+        // service.py 1552's `{id(d): d ...}`: a shared payload counts once;
+        // two distinct payloads with the same bytes count twice.
+        let cache = VisionCache::new().unwrap().with_waiting_limit(12);
+        let shared: Arc<[u8]> = Arc::from(&b"aaaaaa"[..]);
+        let guard = cache.hold_waiting(&[Arc::clone(&shared), shared]).unwrap();
+        assert_eq!(cache.waiting_bytes(), 6);
+        drop(guard);
+        let twin_a: Arc<[u8]> = Arc::from(&b"zzzzzz"[..]);
+        let twin_b: Arc<[u8]> = Arc::from(&b"zzzzzz"[..]);
+        assert!(!Arc::ptr_eq(&twin_a, &twin_b));
+        let guard = cache.hold_waiting(&[twin_a, twin_b]).unwrap();
+        assert_eq!(cache.waiting_bytes(), 12);
+        drop(guard);
+        assert_eq!(cache.waiting_bytes(), 0);
     }
 
     #[test]
@@ -1181,7 +1366,7 @@ mod tests {
         let cache = cache();
         for width in 1..=300u32 {
             let tiff = tiff_grey(width, 77);
-            cache.prepare(&[tiff]).unwrap();
+            cache.prepare(&[("img", tiff)]).unwrap();
         }
         assert!(cache.raw_key_count() <= RAW_KEYS_MAX);
         assert_eq!(cache.raw_key_count(), RAW_KEYS_MAX);

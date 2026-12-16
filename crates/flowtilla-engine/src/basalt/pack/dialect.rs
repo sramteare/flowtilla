@@ -38,6 +38,25 @@ impl DialectKind {
             Self::DeepSeek41 => "",
         }
     }
+
+    /// The dialect's `video_max_tokens`: the dialect's own video budget, `0`
+    /// reading as "the server's" (basalt @ 0db0a4faa
+    /// `serve/models/__init__.py` 32 - the base dialect's `0`, "one video's
+    /// merged tokens when --video-max-tokens is not given (0: the server's)";
+    /// `serve/models/qwen4.py` 117 - Qwen4's `12288`, the video processor's
+    /// own budget; `serve/models/qwen.py` and `deepseek41.py` inherit the
+    /// base's `0`). `serve/server.py` 503 resolves
+    /// `a.video_max_tokens or dialect.video_max_tokens or VIDEO_MAX_TOKENS`:
+    /// [`video_max_tokens`](crate::basalt::vision::video::video_max_tokens)
+    /// takes this as its `dialect` argument, the zero reading as unset there
+    /// (`MV1b` slice 4).
+    #[must_use]
+    pub fn video_max_tokens(self) -> i64 {
+        match self {
+            Self::Qwen4 => 12288,
+            Self::Qwen | Self::DeepSeek41 => 0,
+        }
+    }
 }
 
 /// The architectures Python has a dialect for but this build has not ported yet

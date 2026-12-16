@@ -608,7 +608,10 @@ fn realpath(path: &str) -> Option<PathBuf> {
 /// the check is refused. The intermediates go through `O_PATH | O_DIRECTORY`
 /// fds (a directory that may be traversed but not listed is fine, 280-281)
 /// with `O_NOFOLLOW`; the final component opens read-only with `O_NOFOLLOW`
-/// (a swap of the last component refuses too).
+/// (a swap of the last component refuses too). `root` itself opens with the
+/// same `O_PATH | O_DIRECTORY` flags but WITHOUT `O_NOFOLLOW`, as Python 283
+/// does: `root` is the operator-named `--image-dir`, and the symlink defense
+/// is for the components BELOW it (each intermediate and the final one).
 fn open_under(root: &Path, real: &Path) -> Result<std::fs::File, LocalErr> {
     use rustix::fs::{Mode, OFlags};
     let through = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
@@ -900,10 +903,18 @@ async fn read_limited_body(response: &mut reqwest::Response, limit: u64) -> Resu
 }
 
 /// `image_source.py` 398-413 `_read_local_url`: a URL a LOCAL request names -
-/// any http(s) URL, the environment's proxy honoured (the Python's
-/// `build_opener` keeps its `ProxyHandler`; `test_image_sources.py` 613-616),
-/// redirects followed (its default), the same caps and the same 60 s
-/// deadline from [`load_image`]'s bound.
+/// any http(s) URL, redirects followed (its default), the same caps and the
+/// same 60 s deadline from [`load_image`]'s bound.
+///
+/// The client is reqwest's default, which honours the ENVIRONMENT proxies
+/// (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`): hyper-util's matcher
+/// reads those unconditionally, NOT behind reqwest's `system-proxy` feature -
+/// that feature only adds the macOS/Windows platform proxy settings, which are
+/// moot on Linux (what flowtilla serves) and off here anyway
+/// (`default-features = false`). This matches the Python's `build_opener`,
+/// which keeps its `ProxyHandler` and honours the same environment proxies
+/// (`test_image_sources.py` 613-616). The REMOTE path (below) disables proxies
+/// outright (`.no_proxy()`), as `image_source.py` 509 requires.
 async fn read_local_url(source: &str, allowed: &ImageSources, kind: Kind, max: u64) -> Result<Vec<u8>, ImageError> {
     let could_not_read = |reason: &str| {
         local_failed(
@@ -1049,8 +1060,13 @@ async fn read_allowed_url(source: &str, allowed: &ImageSources, kind: Kind, max:
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(USER_AGENT);
     // reqwest keeps the Host header, the SNI name and the certificate check
-    // on the original host while connecting to the checked addresses
-    // (`image_source.py` 439-467 `_PinnedConnection`).
+    // on the original host while connecting to the checked addresses - the
+    // documented `resolve_to_addrs` behaviour, mirroring the Python's
+    // `_PinnedConnection` (`image_source.py` 439-467). Coverage honesty: the
+    // hermetic tests are plain HTTP over loopback, so they exercise the
+    // pinning REFUSAL (a name resolving to a non-public address, an
+    // unresolvable name) and a literal-IP fetch, but NOT a successful pin to a
+    // public TLS host - that needs a reachable host and is not covered offline.
     if let Some(addresses) = &addresses {
         builder = builder.resolve_to_addrs(&parts.host, addresses);
     }

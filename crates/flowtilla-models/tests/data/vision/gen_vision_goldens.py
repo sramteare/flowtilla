@@ -190,6 +190,21 @@ def main() -> None:
     w, h, pixels = converted_pixels(data)
     cases.append({"name": "tiff_l", "input_hex": hexify(data), "out_w": w, "out_h": h,
                   "pixels": pixels, "tolerance": 0})
+    # TIFF with EXIF Orientation: Pillow's TIFF decoder applies the orientation
+    # at load (`TiffImagePlugin` 1371) and strips the tag, so `exif_transpose`
+    # is a no-op and the golden is the turned image. The `image` crate does NOT
+    # apply it, so the port reads the IFD0 orientation itself; this golden pins
+    # that the two agree (orientation 6 turns the quadrants and swaps size).
+    im = quadrants()
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    out = io.BytesIO()
+    im.save(out, format="TIFF", exif=exif)
+    data = out.getvalue()
+    w, h, pixels = converted_pixels(data)
+    assert (w, h) == (im.size[1], im.size[0]), "tiff_exif6 turned size"
+    cases.append({"name": "tiff_exif6", "input_hex": hexify(data), "out_w": w, "out_h": h,
+                  "pixels": pixels, "tolerance": 0})
     # PPM (Pillow's "PPM", `vision.py` 36): the pnm codec.
     im = Image.new("RGB", (2, 2))
     im.putdata([(1, 2, 3), (250, 251, 252), (13, 14, 15), (200, 100, 50)])
@@ -232,6 +247,23 @@ def main() -> None:
             pixels = None
         if pixels == [list(p) for p in im.getdata()]:
             cases.append({"name": "webp", "input_hex": hexify(data), "out_w": w, "out_h": h,
+                          "pixels": pixels, "tolerance": 0})
+        # WEBP lossless with EXIF Orientation: the WebP decoder does NOT apply
+        # it, so `exif_transpose` turns it from the EXIF chunk's IFD0 (the review
+        # finding). The port reads the same chunk; this golden pins agreement
+        # (orientation 6 turns the quadrants and swaps size).
+        im = quadrants()
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        out = io.BytesIO()
+        im.save(out, format="WEBP", lossless=True, exif=exif)
+        data = out.getvalue()
+        try:
+            w, h, pixels = converted_pixels(data)
+        except Exception:  # noqa: BLE001 - a Pillow that will not read it back: no golden
+            pixels = None
+        if pixels is not None and (w, h) == (im.size[1], im.size[0]):
+            cases.append({"name": "webp_exif6", "input_hex": hexify(data), "out_w": w, "out_h": h,
                           "pixels": pixels, "tolerance": 0})
 
     # JPEG: EXIF Orientation structure cases (the mapping is pinned losslessly
