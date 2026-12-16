@@ -82,6 +82,10 @@ impl Task {
                 self.add(*request).await;
             }
             SessionJob::Ctl(command) => self.ctl_take(command).await,
+            // `MV1b` slice 5: an `ENC`/`ENCV` job takes the next free moment -
+            // Python's `_encode` waits for the FIFO and the `ctl` lock rather
+            // than being refused (process.py:934-940), so this queues it.
+            SessionJob::Encode(command) => self.enc_job(command).await,
             // The slot table read (R6): the board answers as it stands - the
             // `/slots` view never waits on the run, it reports it.
             SessionJob::Slots(reply) => {
@@ -101,6 +105,7 @@ impl Task {
     /// as `_control` reads `self.lines` only holding the `ctl` lock (P1070-1164).
     pub(super) async fn ctl_event(&mut self, event: Event) {
         self.ctl_timeout();
+        self.enc_timeout();
         let Some(what) = self.ctl_pending.as_ref().map(|pending| pending.what.clone()) else {
             self.on_event(event).await;
             return;
@@ -128,7 +133,11 @@ impl Task {
             }
             // The background encode's answer (C1a round 3b) is not a control line: a command in
             // flight holds the control lines alone, and the encode owes it nothing.
-            Event::Slot(..) | Event::Prompt(_) | Event::Closed(_) | Event::Encoded(_) => {}
+            // `MV1b` slice 5: an `ENC OK `/`ENC ERR ` reply is the encode waiter's line and
+            // not a control line either - and an encode never runs beside a command in
+            // flight (it waits for `ctl_pending` to clear), so the reply finds no job and
+            // is dropped; it falls through to `on_event`, which routes it to the waiter.
+            Event::Slot(..) | Event::Prompt(_) | Event::Closed(_) | Event::Encoded(_) | Event::Enc(_) => {}
         }
         self.on_event(event).await;
     }
@@ -138,7 +147,15 @@ impl Task {
     async fn ctl_take(&mut self, command: CtlCommand) {
         let CtlCommand { line, timeout, reply } = command;
         let what = line.split(' ').next().unwrap_or(line.as_str()).to_string();
-        if self.ctl_pending.is_some() || self.cores.iter().any(Option::is_some) || !self.solo_q.is_empty() {
+        // `MV1b` slice 5: an encode in flight holds the lines the way a command in
+        // flight does - Python's batch `_encode` takes the `ctl` lock first
+        // (process.py:934-940), so a `VRAM`/`SLEEP`/`WAKE` over it is the busy
+        // the router retries for.
+        if self.ctl_pending.is_some()
+            || self.enc_pending.is_some()
+            || self.cores.iter().any(Option::is_some)
+            || !self.solo_q.is_empty()
+        {
             let _ = reply.send(CtlOutcome::Busy);
             return;
         }
@@ -156,12 +173,25 @@ impl Task {
         self.ctl_pending = Some(PendingCtl { what, deadline, reply });
     }
 
-    /// The task's next wake: the soonest of the cores' deadlines and the command's
-    /// answer bound (`_vram_command`'s `timeout`, P845-849).
+    /// The task's next wake: the soonest of the cores' deadlines, the command's
+    /// answer bound (`_vram_command`'s `timeout`, P845-849) and - `MV1b` slice 5 -
+    /// the encode job's answer bound (`_encode`'s `deadline`, P948).
     pub(super) fn ctl_wake(&self, next: Option<Duration>) -> Option<Duration> {
-        let Some(pending) = &self.ctl_pending else { return next };
-        let left = pending.deadline.0.saturating_sub(self.now().0);
-        Some(next.map_or(left, |next| next.min(left)))
+        let left = self
+            .ctl_pending
+            .as_ref()
+            .map(|pending| pending.deadline.0.saturating_sub(self.now().0));
+        let enc = self.enc_wake(None);
+        let soonest = match (left, enc) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        match soonest {
+            Some(left) => Some(next.map_or(left, |next| next.min(left))),
+            None => next,
+        }
     }
 
     /// Python's `_retire` of a timed-out command (P860-865): the engine that did

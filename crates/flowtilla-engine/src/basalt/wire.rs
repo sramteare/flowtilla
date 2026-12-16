@@ -366,9 +366,12 @@ fn parse_startup(s: &str) -> Option<EngineLine> {
     if let Some(rest) = s.strip_prefix("TRACE ERR") {
         return Some(EngineLine::TraceErr(rest.trim().to_string()));
     }
-    if let Some(rest) = s.strip_prefix("ENC OK ") {
-        // process.py:947 keeps `line[4:]`, the tag and all; the payload is what the caller wants.
-        return Some(EngineLine::EncOk(rest.trim().to_string()));
+    if s.starts_with("ENC OK ") {
+        // process.py:954 keeps `line[4:]` - only the `ENC ` tag (4 chars) comes off, so the
+        // payload is `OK <n> <nx> <ny> <ms>`, `OK` and all: the vision cache's `reply_tokens`
+        // (vision.py:730, `int(line.split()[1])` of an `OK <n> ...` reply) reads that `OK`.
+        // Stripping `ENC OK ` instead would drop the `OK` the cache requires.
+        return Some(EngineLine::EncOk(s["ENC ".len()..].trim().to_string()));
     }
     if let Some(rest) = s.strip_prefix("ENC ERR") {
         return Some(EngineLine::EncErr(rest.trim().to_string()));

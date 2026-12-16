@@ -12,7 +12,7 @@ use crate::generate::GenRequest;
 use crate::outcome::EngineError;
 
 use super::session_run::{Bound, Task};
-use super::session_task::{not_sent_prompt_len, SessionJob, NOT_SENT};
+use super::session_task::{not_sent_prompt_len, CtlOutcome, EncodeOutcome, SessionJob, NOT_SENT};
 
 impl Task {
     /// The loop's exit over a closed engine (the `events` channel ended, or its request
@@ -59,6 +59,12 @@ impl Task {
             });
             request.producer.end();
         }
+        // MV1b slice 5: an encode job the task took but never sent owes its
+        // caller the death - the engine is gone, and the waiters never reach a
+        // pipe that would answer them. (The EOF route normally answers them
+        // first - `enc_eof` on the replies' `Closed` - this is the guard for
+        // every exit that is not.)
+        self.enc_eof();
     }
 
     /// Close and drain the request channel: a `SessionJob::Request` that was submitted but
@@ -71,15 +77,27 @@ impl Task {
     pub(super) fn drain_requests(requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
         requests.close();
         while let Ok(job) = requests.try_recv() {
-            if let SessionJob::Request(request) = job {
-                // TM9: no figures - the request never reached the task: Python's fifo
-                // waiter (`basalt @ 0db0a4faa serve/service.py` 1826) has no `busy` yet
-                // (1852 comes after it; a failed restart clears busy, 1882-1884), so the
-                // `finally` (2282-2309) has nothing to add.
-                request.producer.error(EngineError::Died {
-                    note: NOT_SENT.to_string(),
-                });
-                request.producer.end();
+            match job {
+                SessionJob::Request(request) => {
+                    // TM9: no figures - the request never reached the task: Python's fifo
+                    // waiter (`basalt @ 0db0a4faa serve/service.py` 1826) has no `busy` yet
+                    // (1852 comes after it; a failed restart clears busy, 1882-1884), so the
+                    // `finally` (2282-2309) has nothing to add.
+                    request.producer.error(EngineError::Died {
+                        note: NOT_SENT.to_string(),
+                    });
+                    request.producer.end();
+                }
+                // MV1b slice 5: an encode job that never reached the task owes
+                // its caller the death too - the receiver learns the engine is
+                // gone instead of waiting on a task that ended.
+                SessionJob::Encode(command) => {
+                    let _ = command.reply.send(EncodeOutcome::Dead(NOT_SENT.to_string()));
+                }
+                SessionJob::Ctl(command) => {
+                    let _ = command.reply.send(CtlOutcome::Dead(NOT_SENT.to_string()));
+                }
+                SessionJob::Slots(_) => {}
             }
         }
     }

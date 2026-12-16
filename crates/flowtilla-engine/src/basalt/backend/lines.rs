@@ -45,6 +45,11 @@ pub struct Lines {
     pub slots: Vec<UnboundedReceiver<RoutedLine>>,
     /// `self.prompt_q` (process.py:442): the answers to held prompts.
     pub prompt: UnboundedReceiver<RoutedLine>,
+    /// The `ENC OK `/`ENC ERR ` replies (`MV1b` slice 5, reader.rs's `Dest::Enc`):
+    /// Python's `_encode` reads them off `self.lines` while it holds the FIFO and
+    /// the control lines (process.py:930-965); this queue is that guarantee made
+    /// structural.
+    pub enc: UnboundedReceiver<RoutedLine>,
     /// The `INFO ` facts after READY (process.py:523-526), as routed.
     pub info: UnboundedReceiver<RoutedLine>,
     /// The `CONV ` figures (process.py:531-541), as routed.
@@ -79,6 +84,8 @@ pub(crate) struct Sinks {
     pub slots: Vec<UnboundedSender<RoutedLine>>,
     /// The prompt queue's sender.
     pub prompt: UnboundedSender<RoutedLine>,
+    /// The `ENC OK `/`ENC ERR ` replies' sender (`MV1b` slice 5).
+    pub enc: UnboundedSender<RoutedLine>,
     /// The `INFO ` queue's sender.
     pub info: UnboundedSender<RoutedLine>,
     /// The `CONV ` queue's sender.
@@ -124,6 +131,7 @@ pub(crate) fn split_lines(
     generation: u64,
 ) -> (Lines, Sinks) {
     let (prompt_tx, prompt) = mpsc::unbounded_channel();
+    let (enc_tx, enc) = mpsc::unbounded_channel();
     let (info_tx, info) = mpsc::unbounded_channel();
     let (conv_tx, conv) = mpsc::unbounded_channel();
     let (trace_tx, trace) = mpsc::unbounded_channel();
@@ -140,6 +148,7 @@ pub(crate) fn split_lines(
         control,
         slots,
         prompt,
+        enc,
         info,
         conv,
         trace,
@@ -153,6 +162,7 @@ pub(crate) fn split_lines(
         control: control_tx.clone(),
         slots: slot_tx,
         prompt: prompt_tx,
+        enc: enc_tx,
         info: info_tx,
         conv: conv_tx,
         trace: trace_tx,
@@ -195,6 +205,9 @@ pub(crate) fn deliver(text: String, routed: super::reader::Routed, sinks: &Sinks
         Dest::Trace => sinks.trace.send(line),
         Dest::Fatal => sinks.fatal.send(line),
         Dest::Prompt => sinks.prompt.send(line),
+        // `MV1b` slice 5: the encode replies have their own queue (reader.rs's
+        // `Dest::Enc`), so they never reach `pending_ctl` or a request's core.
+        Dest::Enc => sinks.enc.send(line),
         // `route` bounds the index below the slot count, so `Slot(i)`
         // always finds its queue; the fall-back is for a hand-built dest.
         Dest::Slot(i) => match sinks.slots.get(i) {

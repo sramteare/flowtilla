@@ -29,7 +29,9 @@ use super::session_map::facts_of;
 pub(super) use super::session_run_live::{Bound, Live, RequestSide};
 use super::session_run_mark::Mark;
 use super::session_run_side;
-use super::session_task::{PendingCtl, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker};
+use super::session_task::{
+    EncodeCommand, PendingCtl, PendingEnc, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker,
+};
 use super::sleep_book::SuspendState;
 
 /// How often one event may settle the world before the task goes back to its queue: every round
@@ -94,6 +96,7 @@ impl SessionTask {
             control,
             slots,
             prompt,
+            enc,
             info,
             conv,
             trace,
@@ -110,7 +113,7 @@ impl SessionTask {
             slot_ends,
         } = lines;
         let (tx, events) = mpsc::unbounded_channel();
-        for (which, rx) in [(Channel::Ctl, control), (Channel::Prompt, prompt)] {
+        for (which, rx) in [(Channel::Ctl, control), (Channel::Prompt, prompt), (Channel::Enc, enc)] {
             let tx = tx.clone();
             tokio::spawn(pump(rx, which, tx));
         }
@@ -143,6 +146,7 @@ async fn pump(rx: mpsc::UnboundedReceiver<RoutedLine>, which: Channel, tx: mpsc:
         let event = match which {
             Channel::Ctl => Event::Ctl(line),
             Channel::Prompt => Event::Prompt(line),
+            Channel::Enc => Event::Enc(line),
             Channel::Slot(index) => Event::Slot(index, line),
         };
         if tx.send(event).is_err() {
@@ -158,6 +162,10 @@ pub(super) enum Event {
     Ctl(RoutedLine),
     Slot(usize, RoutedLine),
     Prompt(RoutedLine),
+    /// An `ENC OK `/`ENC ERR ` reply (`MV1b` slice 5): the encode waiter's line,
+    /// off the `Dest::Enc` queue Python's FIFO kept to itself (process.py:571,
+    /// 930-965).
+    Enc(RoutedLine),
     Closed(Channel),
     /// The background encode of a rendered prompt's ids finished (C1a round 3b): the ids (or the
     /// encode's error text) are in the cell the request's sink reads, and the request that PARKED
@@ -171,6 +179,8 @@ pub(super) enum Channel {
     Ctl,
     Slot(usize),
     Prompt,
+    /// The encode replies' queue (`MV1b` slice 5).
+    Enc,
 }
 
 /// The session task: every live core, the board they share, and the routing that gives each core
@@ -194,6 +204,13 @@ pub(super) struct Task {
     pub(super) pending_ctl: VecDeque<String>,
     /// The one `VRAM`/`SLEEP`/`WAKE` command in flight (R4, answered by `ctl_event`).
     pub(super) ctl_pending: Option<PendingCtl>,
+    /// The one `ENC`/`ENCV` job in flight (`MV1b` slice 5, answered by
+    /// [`enc_event`](super::session_run_enc)): Python's caller holding the FIFO
+    /// and the control lines across `_encode` (process.py:930-965).
+    pub(super) enc_pending: Option<PendingEnc>,
+    /// The encode jobs waiting for the lines to be free (`MV1b` slice 5):
+    /// Python's service FIFO holds them until the encode's turn (process.py:934-940).
+    pub(super) enc_q: VecDeque<EncodeCommand>,
     /// The cores whose held prompt is unanswered, in the order the holds were written (P1885).
     pub(super) prompt_q: VecDeque<usize>,
     /// `slot_thread`: whose lines each slot's queue carries (P2003, P1749).
@@ -256,6 +273,8 @@ impl Task {
             ctl_owner: None,
             pending_ctl: VecDeque::new(),
             ctl_pending: None,
+            enc_pending: None,
+            enc_q: VecDeque::new(),
             prompt_q: VecDeque::new(),
             slot_owner: vec![None; batch],
             sinks,
@@ -313,9 +332,13 @@ impl Task {
                 // A consumer's cancel or its leaving, seen the moment it happens
                 // (`session_run_watch`): its `Event` and the `close()` at the yield are one wake here.
                 () = stop_wake(stopped), if watch_stops => self.deliver_stops().await,
-                () = sleep_to(self.ctl_wake(self.wake())) => { self.tick().await; self.ctl_timeout(); },
+                () = sleep_to(self.ctl_wake(self.wake())) => { self.tick().await; self.ctl_timeout(); self.enc_timeout(); },
             }
             self.settle().await;
+            // `MV1b` slice 5: the encode jobs waiting for the lines take the next
+            // free moment - after every settle, so a command's answer, a core's
+            // end or the previous encode's reply all let the next one start.
+            self.pump_enc().await;
             // A sink stop raised in this iteration's `act` carries no shared bit to wake
             // `stop_wake`: the task delivers it right after the batch that raised it.
             if self.sink_stop_due() {

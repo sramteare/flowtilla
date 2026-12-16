@@ -64,6 +64,14 @@ impl Task {
                     self.step(id, Input::Eof).await;
                 }
             }
+            // MV1b slice 5: the encode replies' EOF - Python's `_encode` raises
+            // `EngineDied("the engine ended")` over the `None` the reader's
+            // `finally` puts in every queue (P952-553, P574-583), and the jobs
+            // still waiting for the lines never reached the pipe.
+            Event::Closed(Channel::Enc) => self.enc_eof(),
+            // MV1b slice 5: an `ENC OK `/`ENC ERR ` reply - the encode waiter's
+            // line (reader.rs's `Dest::Enc`), never a control line.
+            Event::Enc(line) => self.enc_event(&line),
             // C1a round 3b: the background encode of a rendered prompt's ids answered. The place
             // it names is the request that PARKED at its pass end waiting for them; one that is
             // not parked (already ended, or never waited) is left alone (`session_run_passes`).
