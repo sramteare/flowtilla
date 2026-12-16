@@ -178,7 +178,13 @@ routes = ["security", "model_text", "facts", "telemetry"]
 # the model's alias, and sends `TelemetryMsg::RequestFinished` where the request
 # ends - helper -> telemetry, the table's direction, and the same edge the
 # `routes` root already carries.
-"routes::turn" = ["routes::body", "routes::media", "media", "security", "telemetry"]
+"routes::turn" = [
+  "routes::body",
+  "routes::media",
+  "media",
+  "security",
+  "telemetry",
+]
 
 # `model_text` is the per-model tokenizer/chat-template port the three text
 # routes read: a leaf like `security` - the port trait, reaching no other module.
