@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -18,7 +19,9 @@ use crate::backend::Ready;
 use crate::basalt::metrics_agg::Tm9Cell;
 use crate::basalt::render::RenderModel;
 use crate::basalt::session::{EngineFacts, Now, SlotBoard};
-use crate::generate::GenState;
+use crate::basalt::vision::cache::{MediaResult, VisionCache};
+use crate::generate::{GenRequest, GenState, Producer};
+use crate::outcome::EngineError;
 
 use super::conv::ConvFiguresCell;
 use super::lines::{Lines, RoutedLine};
@@ -62,6 +65,19 @@ pub(crate) struct BackendLinks {
     /// ([`ServedBasalt::with_render`](crate::basalt::served::ServedBasalt::with_render)), carried
     /// here with the other hand-overs. `None` leaves a message list refused.
     pub(crate) render: Option<Arc<RenderModel>>,
+    /// The backend's vision cache (`MV1b` slice 6): the LRU, the pins and the
+    /// waiting budgets every request's media pipeline spends (Python's
+    /// `Service.vision`, basalt @ 0db0a4faa serve/service.py 224 - one per
+    /// service, shared across the engine's restarts).
+    pub(crate) vision: Arc<VisionCache>,
+    /// The engine's live `VIDEO ` line watch (`MV1b` slice 6): the state the
+    /// media path's video check reads before it reads a video (Python's
+    /// `vision.video_state()`, serve/service.py 1443, 1467).
+    pub(crate) video: watch::Receiver<Option<String>>,
+    /// Whether the engine was started with image input at all (Python's
+    /// `self.vision is None`, serve/service.py 1449, 1508): `false` refuses
+    /// every media request with the `--vision` text.
+    pub(crate) vision_on: bool,
 }
 
 impl SessionTask {
@@ -133,6 +149,11 @@ impl SessionTask {
         // rendered prompt's ids (`Event::Encoded`). Set here beside the render, for the same
         // reason: `Task::new` leaves it `None` and the unit tests keep building one without it.
         task.wake = Some(tx);
+        // MV1b slice 6: the request channel's sender, the way the media
+        // pipeline running off the loop submits its `ENC`/`ENCV` jobs
+        // (`TaskEncoder`). Same reason: the unit tests keep building one
+        // without it.
+        task.job_tx = Some(requests_tx.clone());
         tokio::spawn(task.run(events, requests));
         SessionHandle::new(requests_tx, replica, generation)
     }
@@ -171,6 +192,31 @@ pub(super) enum Event {
     /// encode's error text) are in the cell the request's sink reads, and the request that PARKED
     /// at its pass end waiting for them is resumed here (`session_run_passes.rs`).
     Encoded(usize),
+    /// The media pipeline of one parked request finished (`MV1b` slice 6): the
+    /// prepared embeddings file and the per-item results, or the request's
+    /// error - the parked request is resumed or ended here
+    /// (`session_run_media.rs`).
+    Media(u64, MediaOutcome),
+}
+
+/// What one parked request's media pipeline hands back (`MV1b` slice 6): the
+/// read, the normalize, the budgets and the encode all done - Python's
+/// `_encode_media` answered with the embeddings file and the per-item results
+/// (basalt @ 0db0a4faa serve/service.py 1537-1587).
+pub enum MediaOutcome {
+    /// Prepared: the request's combined embeddings file (the `.sve` every pad
+    /// run reads, `SessionSpec::embeddings`) and the per-item results in prompt
+    /// order - an image's token count, a video's rows.
+    Prepared {
+        /// The combined file's path.
+        path: PathBuf,
+        /// The per-item results, in prompt order.
+        results: Vec<MediaResult>,
+    },
+    /// The request's error: a refusal (400/409), the engine's death or a
+    /// server error - the parked request ends with it, the file (if one was
+    /// made) goes with it.
+    Err(EngineError),
 }
 
 /// Which engine channel ended.
@@ -246,6 +292,39 @@ pub(super) struct Task {
     /// `None` on a task built without one - the unit tests - and then no encode is spawned and
     /// the prompt's cell stays empty. Not [`Task::wake`], which is the clock's next wake.
     pub(super) wake: Option<mpsc::UnboundedSender<Event>>,
+    /// The media requests parked while their sources are read and encoded
+    /// (`MV1b` slice 6), each with the sequence number its pipeline's
+    /// [`Event::Media`] carries; the request as it came and where its answer
+    /// goes wait here (Python's `_prepare` runs before `run`, and a slow
+    /// source must not hold the turn - service.py 1545).
+    pub(super) media_pending: Vec<(u64, ParkedMedia)>,
+    /// The next parked request's sequence number.
+    pub(super) media_seq: u64,
+    /// The backend's vision cache (`MV1b` slice 6): every parked request's
+    /// pipeline spends it.
+    pub(super) vision: Arc<VisionCache>,
+    /// The engine's live `VIDEO ` line watch (`MV1b` slice 6).
+    pub(super) video: watch::Receiver<Option<String>>,
+    /// Whether the engine was started with image input (`MV1b` slice 6).
+    pub(super) vision_on: bool,
+    /// The request channel's own sender (`MV1b` slice 6): the media pipeline
+    /// running off the loop submits its `ENC`/`ENCV` jobs through it
+    /// (`TaskEncoder`, `encode.rs`) exactly as an external caller does, and
+    /// `None` on a task built without one - the unit tests - where no media
+    /// pipeline can reach the pipe.
+    pub(super) job_tx: Option<mpsc::UnboundedSender<SessionJob>>,
+}
+
+/// One media request parked while its pipeline runs (`MV1b` slice 6): the
+/// request as it came and where its answer goes, waiting for the
+/// [`Event::Media`](super::session_run::Event::Media) its sequence numbers.
+pub(super) struct ParkedMedia {
+    /// The request: its messages, its cap, its sampling words.
+    pub(super) request: GenRequest,
+    /// Where the end goes; its `GenState` is the consumer's cancel the resume
+    /// checks (Python's `run` checks the cancel after `prepare`, service.py
+    /// 1836-1843).
+    pub(super) producer: Producer,
 }
 
 impl Task {
@@ -291,6 +370,15 @@ impl Task {
             // `SessionTask::spawn` sets it from the `tx` it makes for the pumps (C1a round 3b);
             // a task built here has no way back into the loop, so no encode is spawned.
             wake: None,
+            // MV1b slice 6: the media book starts empty; the spawn sets the
+            // cache, the video watch, the vision switch and the job sender
+            // from the links, as it sets the render and the wake.
+            media_pending: Vec::new(),
+            media_seq: 0,
+            vision: links.vision,
+            video: links.video,
+            vision_on: links.vision_on,
+            job_tx: None,
         }
     }
 

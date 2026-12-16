@@ -166,6 +166,16 @@ path = "crates/flowtilla-workspace-checks/src/lib.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the crate's unit tests in `mod tests` inside lib.rs: tests may unwrap and expect"
 
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/session_run/tests.rs"
+lints = ["clippy::expect_used"]
+reason = "the task-building test helper claims a vision scratch directory (MV1b slice 6): tests may expect"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/session_run_steps.rs"
+lints = ["clippy::too_many_lines"]
+reason = "start_resolved is Task::start's tail moved whole (the 400-line rule): the sink, spec, core and first outputs of one request, plus the media embeddings the spec carries (MV1b slice 6)"
+
 # --- test-directory entries (the only globs wider than one file) ------------
 
 [[allow]]

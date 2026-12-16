@@ -134,8 +134,12 @@ impl BasaltBackend {
     /// the attached sessions render a `Prompt::Messages` with
     /// ([`ServedBasalt::with_render`](crate::basalt::served::ServedBasalt::with_render)). `None` is
     /// [`spawn_session`] itself - a message list stays refused (`session_map.rs`).
+    ///
+    /// `MV1b` slice 6: public for the same reason `spawn_session` is - the
+    /// media path's e2e tests attach a session carrying a render, the way the
+    /// server's start-up wiring does.
     #[must_use]
-    pub(crate) fn spawn_session_rendered(
+    pub fn spawn_session_rendered(
         &self,
         lines: Lines,
         ready: &Ready,
@@ -172,6 +176,15 @@ impl BasaltBackend {
             return None;
         }
         let door = self.commands()?;
+        // MV1b slice 6: the media book - the vision cache every parked
+        // request's pipeline spends, the engine's live `VIDEO ` line watch the
+        // video check reads, and whether the engine was started with image
+        // input at all. A scratch directory that cannot be claimed leaves the
+        // session unattached: its requests owe the not-sent death as any
+        // unattached engine's do.
+        let Ok(vision) = self.vision() else {
+            return None;
+        };
         let handle = SessionTask::spawn(
             lines,
             ready,
@@ -181,6 +194,9 @@ impl BasaltBackend {
                 tm9: Arc::clone(&self.tm9),
                 suspend: self.suspend.watch_state(),
                 render,
+                vision: Arc::clone(vision),
+                video: self.video_watch(),
+                vision_on: self.opts.vision != crate::basalt::argv::Vision::Off,
             },
             replica,
             generation,

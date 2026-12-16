@@ -32,6 +32,24 @@ pub const MARKED: [(&str, char); 4] = [
     ("</tool_call>", TOOL_CALL_CLOSE_MARK),
 ];
 
+/// Python `Qwen4.video_max_tokens` (basalt @ 0db0a4faa `serve/models/qwen4.py:117`):
+/// the video processor's own budget (`video_preprocessor_config.json`'s
+/// `longest_edge`), the dialect's word in the resolution chain
+/// `video.rs::video_max_tokens` (server option, then this, then 8192).
+pub const VIDEO_MAX_TOKENS: i64 = 12288;
+
+/// Python `Qwen4.video_text` (basalt @ 0db0a4faa `serve/models/qwen4.py:122-124`):
+/// Qwen4's processor replaces only the marker's pad, so the template's own
+/// `<|vision_start|>` and `<|vision_end|>` stay around the groups the parent
+/// (`serve/models/qwen.py:33-36`) writes.
+#[must_use]
+pub fn video_text(times: &[f64], rows: usize) -> String {
+    format!(
+        "<|vision_start|>{}<|vision_end|>",
+        crate::qwen_dialect::video_text(times, rows)
+    )
+}
+
 /// Python `MARK` (qwen4.py:19) as a lookup: a tag's mark, `None` for a tag
 /// the dialect does not mark.
 #[must_use]

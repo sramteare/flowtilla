@@ -48,6 +48,18 @@ impl Task {
         for id in self.live() {
             self.end_core(id);
         }
+        // MV1b slice 6: a media request parked while its sources were read or
+        // encoded never reached a core - Python's `prepare` failing over a
+        // dead engine ends the request before the run (service.py 1481-1485's
+        // unlink covers the file); the pipeline's own answer finds no place
+        // for itself and unlinks what it made. No figures: the request never
+        // ran, as the solo queue's ending adds none.
+        while let Some((_, parked)) = self.media_pending.pop() {
+            parked.producer.error(EngineError::Died {
+                note: NOT_SENT.to_string(),
+            });
+            parked.producer.end();
+        }
         while let Some(request) = self.solo_q.pop_front() {
             // TM9: no figures - Python's fifo waiter (`basalt @ 0db0a4faa
             // serve/service.py` 1826) has no `busy` yet (1852 comes after it), so the

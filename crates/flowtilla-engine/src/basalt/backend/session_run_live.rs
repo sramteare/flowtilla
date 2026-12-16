@@ -3,6 +3,8 @@
 //! (`LE1b` r1b): the figures of every pass that ran, summed the way the Python sums them between
 //! the passes of one request.
 
+use std::path::PathBuf;
+
 use crate::basalt::metrics_agg::{prompt_tokens_seen, Tm9Cell};
 use crate::basalt::session::Now;
 use crate::basalt::session::{Core, Prompt as SessionPrompt, SessionSpec};
@@ -55,6 +57,13 @@ pub(super) struct RequestSide {
     /// [`SessionPrompt::Text`] with its clip, handed to every [`pass_spec_of`] of the request's
     /// passes; `None` for every other prompt, which keeps the reading of `request.input`.
     pub(super) own: Option<SessionPrompt>,
+    /// The request's combined media embeddings file (`MV1b` slice 6): the `.sve`
+    /// every pass's GENI/BGENI carries (Python's `self.embeddings.path`,
+    /// basalt @ 0db0a4faa serve/service.py 225), unlinked when the request's
+    /// side goes - [`Drop`] is Python's `run`'s `finally` unlink (service.py
+    /// 1481-1485, 2306-2309) - and handed to every continuation pass's spec
+    /// (the Python's loop keeps `embeddings` across passes, process.py 1456).
+    pub(super) embeddings: Option<PathBuf>,
     /// What the passes that ended have cost (their figures are the one `Done`'s).
     pub(super) passes: PassTally,
     /// The counters the request's end adds (TM9), with the generation of the process
@@ -215,7 +224,15 @@ impl RequestSide {
                     self.note_ending(None);
                     self.producer.error(error);
                 }
-                Ok(spec) => self.next = Some(spec),
+                Ok(mut spec) => {
+                    // MV1b slice 6: a media request's continuation carries its
+                    // embeddings file as pass 1 does (the Python's loop keeps
+                    // `embeddings` across its passes, process.py 1456, 1721).
+                    if let Some(path) = &self.embeddings {
+                        spec.embeddings = Some(path.display().to_string());
+                    }
+                    self.next = Some(spec);
+                }
             },
             PassStep::End => self.end_reply(engine, draining),
             PassStep::Wait => self.parked = Some(engine),
@@ -412,6 +429,13 @@ impl Drop for RequestSide {
             self.ending || std::thread::panicking(),
             "a live request was dropped without its ending recorded"
         );
+        // MV1b slice 6: Python's `run` unlinks the request's combined embeddings
+        // file in its `finally` (basalt @ 0db0a4faa serve/service.py 2306-2309;
+        // `prepare`'s own unlink covers a failure before the run, 1481-1485).
+        // The request side's lifetime IS the request's, so its end is the unlink.
+        if let Some(path) = self.embeddings.take() {
+            crate::basalt::vision::workdir::unlink_quietly(&path);
+        }
     }
 }
 
@@ -809,6 +833,7 @@ mod tests {
             sink_stop: false,
             request: GenRequest::text(String::new(), 5),
             own: None,
+            embeddings: None,
             passes: PassTally::default(),
             tm9: new_cell(),
             generation: 0,

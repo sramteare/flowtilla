@@ -55,6 +55,9 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # `base64.b64decode(..., validate=True)`); 0.23 is already in Cargo.lock through
 # flowtilla-api.
 base64 = "0.23"
+# MV1b slice 6: the operator log line of a refused source (service.py 1558
+# prints `e.log_line`); 0.1 is already in Cargo.lock through router and server.
+tracing = "0.1"
 
 
 [dev-dependencies]

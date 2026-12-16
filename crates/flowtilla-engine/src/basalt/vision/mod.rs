@@ -23,6 +23,7 @@
 //! `prepare` / `encode_images_with` / `encode_media_with` are what it drives.
 
 pub mod cache;
+pub mod prompt;
 pub mod sources;
 pub mod video;
 pub mod workdir;

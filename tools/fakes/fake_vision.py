@@ -71,6 +71,11 @@ encv_nx = word("--encv-nx", "3")
 encv_ny = word("--encv-ny", "2")
 encv_ms = word("--encv-ms", "12")
 encv_times = word("--encv-times", "0.29999999999999999,1.5,2.3999999999999999")
+# Slice 6: the solo GEN/GENI/GENT run - the reply is --gen-tokens `T` lines and
+# one `DONE` (the verbatim fake's shapes, fake_batch.py 236-247), so a media
+# request's GENI - and a text request's GEN/GENT - can run end to end here.
+gen_tokens = int(word("--gen-tokens", "2"))
+info_text_prompt = "--text-prompt" in args
 
 _out_lock = threading.Lock()
 # Every stdin line the fake receives, in order (the wire a test asserts on - e.g.
@@ -98,16 +103,34 @@ def refuse(word_kind, path):
     emit(f"ENC ERR cannot read the {word_kind} {path}")
 
 
-print(f"INFO engine=0.0.1" + (f" batch_slots={fit}" if fit >= 2 else ""), flush=True)
+print(
+    "INFO engine=0.0.1"
+    + (" text_prompt=1" if info_text_prompt else "")
+    + (f" batch_slots={fit}" if fit >= 2 else ""),
+    flush=True,
+)
 print(f"VIDEO {video_state}", flush=True)
 print(f"READY {ready_ctx} stop", flush=True)
 
 stop = threading.Event()
+
+
+def run_reply(n_ids):
+    """The solo run's answer: `T <id>` per token, then the one `DONE` (the
+    verbatim fake's shape, fake_batch.py 236-247, without its draft/window
+    figures): `DONE <out> <n_ids> <prompt_ms> <decode_ms> stop 0 0 0`."""
+    out = 0
+    for t in range(gen_tokens):
+        emit(f"T {t}")
+        out += 1
+    emit(f"DONE {out} {n_ids} 5.0 0.0 stop 0 0 0")
+
+
 while True:
-    raw = sys.stdin.readline()
+    raw = sys.stdin.buffer.readline()
     if not raw:
         break
-    line = raw.strip()
+    line = raw.decode("utf-8", "replace").strip()
     note(line)
     if line == "QUIT":
         break
@@ -163,8 +186,31 @@ while True:
                 fh.write(enc_bytes)
             emit(f"ENC OK {enc_n} {enc_nx} {enc_ny} {enc_ms}")
         continue
-    # Anything else (GEN/BGEN/...): this fake is encode-only; say so the way the
-    # verbatim fake would, so a stray line never hangs the adapter silently.
+    if line.startswith("GENI ") or line.startswith("GEN "):
+        # `GEN <max_new><keys> <ids>` / `GENI <max_new><keys> <embeddings> <ids>`
+        # (process.py:2018-2029): the sampling keys ride the second field, and
+        # the test requests carry none - the last field is always the ids.
+        f = line.split()
+        ids = f[-1]
+        n_ids = len([x for x in ids.split(",") if x])
+        run_reply(n_ids)
+        continue
+    if line.startswith("GENT "):
+        # `GENT <max_new><keys>[ clip=1] <nbytes>[ plain=...][ cut=...]` then the
+        # raw text on the next line (prompt.py:91-95): the body is `nbytes` raw
+        # bytes, read as such (it may hold newlines), and the `DONE` counts the
+        # body a byte per token - the byte tokenizer's figure. The pure-digit
+        # fields, in order, are the cap and the byte count (every other field
+        # carries a `=`: a sampling key, `clip`, `plain` or `cut`).
+        f = line.split()
+        nums = [x for x in f[1:] if x and all(c.isdigit() for c in x)]
+        nbytes = int(nums[1])
+        sys.stdin.buffer.read(nbytes)
+        run_reply(nbytes)
+        continue
+    # Anything else (BGEN/...): this fake answers solo runs and encodes only;
+    # say so the way the verbatim fake would, so a stray line never hangs the
+    # adapter silently.
     if line:
         emit("ERR unknown " + line[:20])
         continue

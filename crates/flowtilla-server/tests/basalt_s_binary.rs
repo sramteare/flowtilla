@@ -2003,12 +2003,18 @@ fn a_lazy_single_model_sidecar_answers_the_no_vision_400() {
 ///
 /// `"vision": "dynamic"` is Python's `self.vision is not None` (`EngineVision`,
 /// `serve/server.py` 438-453): `checked_books` fills `Some(true)`, so the
-/// route's media check skips its refusal and the request reaches the fake
-/// engine. The test asserts what it owes the route - no "started without image
-/// input" in the body - AND that the request really got past the check: the
-/// fake engine refuses a message-list prompt with a 500 "generate from a message
-/// list is unsupported by this engine" (pinned in `basalt_c2_chat_binary.rs`), so
-/// a refusal BEFORE the check (a failed load, a 404, a busy model) cannot pass.
+/// route's media check skips its refusal and the request reaches the engine.
+/// The test asserts what it owes the route - no "started without image input"
+/// in the body - AND that the request really got past the check: `MV1b` slice
+/// 6's media path now runs it (the request carries an image part, the Qwen4
+/// pack's render earns `render_ok`), reads the 1-byte source and its normalize
+/// refuses it - `the image could not be read: not a format this server decodes`
+/// is the 400 Python's `prepare` raises its `ValueError` as (serve/service.py
+/// 1506-1513, `vision.py` 361-362's unidentified refusal) - so a refusal BEFORE
+/// the check (a failed load, a 404, a busy model) cannot pass. Before slice 6
+/// the same request answered the engine's 500 "generate from a message list is
+/// unsupported by this engine" (`spec_of`'s refusal of every media list); the
+/// media branch replaced it.
 #[test]
 fn a_vision_dynamic_model_does_not_answer_the_no_vision_400() {
     let dir = scratch("dynamic_vision");
@@ -2035,14 +2041,15 @@ fn a_vision_dynamic_model_does_not_answer_the_no_vision_400() {
     );
     assert_eq!(
         reply.status,
-        500,
-        "the dynamic model's check passed and the request reached the engine, which refuses a \
-         message list: {raw} {}",
+        400,
+        "the dynamic model's check passed and the request reached the engine's media path, \
+         whose read refused the 1-byte source: {raw} {}",
         rig.boot.tails()
     );
     assert!(
-        raw.contains("generate from a message list is unsupported by this engine"),
-        "the 500 is the engine's own refusal, not a refusal before the check: {raw} {}",
+        raw.contains("the image could not be read: not a format this server decodes"),
+        "the 400 is the media path's own refusal of the unreadable source, not one before \
+         the check: {raw} {}",
         rig.boot.tails()
     );
     eprintln!(

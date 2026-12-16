@@ -109,6 +109,24 @@ pub enum RenderTemplate {
     DeepSeek41,
 }
 
+/// The dialect's media values for this render's template (`MV1b` slice 6):
+/// the media path reads the image/video pads, the marker, the marker's
+/// replacement text and the dialect's video budget from the template's
+/// dialect family. [`RenderTemplate`] IS the kit's answer to the pack's
+/// dialect (`basalt_kit::render_of`, basalt @ 0db0a4faa serve/server.py
+/// 494-498: one template per family - the Qwen4 segment encoder, the Qwen
+/// family's Jinja template, MF2's `DeepseekTemplate`), so the family's media
+/// values follow the variant.
+#[must_use]
+pub fn media_dialect(template: &RenderTemplate) -> crate::basalt::vision::prompt::MediaDialect {
+    use crate::basalt::vision::prompt;
+    match template {
+        RenderTemplate::Qwen4(_) => prompt::QWEN4,
+        RenderTemplate::Jinja(_) => prompt::QWEN,
+        RenderTemplate::DeepSeek41 => prompt::DEEPSEEK41,
+    }
+}
+
 /// The pieces of Python's `PromptText` (basalt @ 0db0a4faa, serve/prompt.py
 /// 33-53) WITHOUT its ids: what [`render_text`] gives the text path, which sends
 /// the prompt for the engine to count - `PromptText` tokenizes only when `ids()`

@@ -47,6 +47,7 @@ fn task_of(tm9: &Tm9Cell) -> Task {
 /// BATCHED, so its [`Task::step`] mirror carries that slot count to `note_queue` - the figure a
 /// stale task must not be able to land on the live process's counters (the read-time active count
 /// caps at `max(1, total)`, so the slot count is what a stale mirror would change).
+#[allow(clippy::expect_used)] // tools/lint-allows.toml: the helper claims a vision scratch dir; tests may expect
 fn task_of_gen(tm9: &Tm9Cell, generation: u64, slots: u32) -> Task {
     let (door, _door_rx) = std::sync::mpsc::channel();
     let links = BackendLinks {
@@ -55,6 +56,14 @@ fn task_of_gen(tm9: &Tm9Cell, generation: u64, slots: u32) -> Task {
         tm9: tm9.clone(),
         suspend: watch::channel(SuspendState::Awake).1,
         render: None,
+        // MV1b slice 6: the media book the unit tasks carry but never spend -
+        // no media request reaches a task built here (no render, no job sender).
+        vision: Arc::new(
+            crate::basalt::vision::cache::VisionCache::new()
+                .expect("the vision scratch directory claims under the temp directory"),
+        ),
+        video: watch::channel(None).1,
+        vision_on: false,
     };
     let ready = Ready {
         slots,

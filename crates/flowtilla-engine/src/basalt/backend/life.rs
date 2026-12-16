@@ -19,6 +19,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 
 use tokio::sync::watch;
 
@@ -74,6 +75,12 @@ pub struct BasaltBackend {
     pub(super) launch: watch::Sender<Option<Launch>>,
     /// The engine's `VIDEO ` line (process.py:380, kept since READY).
     pub(super) video: watch::Sender<Option<String>>,
+    /// The backend's vision cache (`MV1b` slice 6): Python's `Service.vision`
+    /// (basalt @ 0db0a4faa serve/service.py 224) - the LRU, the pins and the
+    /// waiting budgets every request's media pipeline spends, alive across the
+    /// engine's restarts. Claimed on first use (the first session attaches);
+    /// its scratch directory dies with the backend.
+    pub(super) vision: std::sync::OnceLock<Arc<crate::basalt::vision::cache::VisionCache>>,
     /// The session task of the live process, once the wiring started one (R3):
     /// [`attach_session`](super::session_task::BasaltBackend::attach_session)
     /// publishes it and [`Backend::generate`](crate::backend::Backend::generate)
@@ -179,6 +186,7 @@ impl BasaltBackend {
                 suspend: SuspendBook::default(),
                 conv_figures: super::conv::new_cell(),
                 tm9: new_cell(),
+                vision: std::sync::OnceLock::new(),
                 _run_seen: keep_run,
                 _ctl_seen: keep_ctl,
                 _stop_seen: keep_stop,
@@ -240,6 +248,38 @@ impl BasaltBackend {
     #[must_use]
     pub fn video_watch(&self) -> watch::Receiver<Option<String>> {
         self.video.subscribe()
+    }
+
+    /// The backend's vision cache (`MV1b` slice 6): the session task's media
+    /// pipelines spend it (Python's `Service.vision`, basalt @ 0db0a4faa
+    /// serve/service.py 224, 1546-1587). Claimed on first call - the scratch
+    /// directory is Python's `vision.py` 651's `_vision_dir`, claimed once and
+    /// removed with the backend (`VisionDir`'s `Drop`, 642, 684).
+    ///
+    /// # Errors
+    /// [`EngineError::Failed`] with the 500 when the temp directory cannot be
+    /// claimed - the `OSError` Python's start-up propagates, answered here as
+    /// the server error a request would carry.
+    pub fn vision(&self) -> EngineResult<&Arc<crate::basalt::vision::cache::VisionCache>> {
+        if let Some(cache) = self.vision.get() {
+            return Ok(cache);
+        }
+        let cache =
+            Arc::new(
+                crate::basalt::vision::cache::VisionCache::new().map_err(|error| EngineError::Failed {
+                    status: Some(500),
+                    kind: "server_error".to_string(),
+                    message: format!("the vision scratch directory could not be claimed: {error}"),
+                })?,
+            );
+        // Another caller may have claimed it between the `get` and the `set`;
+        // the one that stays is the one every holder spends.
+        let _ = self.vision.set(cache);
+        self.vision.get().ok_or_else(|| EngineError::Failed {
+            status: Some(500),
+            kind: "server_error".to_string(),
+            message: "the vision cache vanished after it was claimed".to_string(),
+        })
     }
 
     /// The child's log file: `<log_dir>/<log_name>.log`.

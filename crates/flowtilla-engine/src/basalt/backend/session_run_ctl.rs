@@ -137,7 +137,14 @@ impl Task {
             // not a control line either - and an encode never runs beside a command in
             // flight (it waits for `ctl_pending` to clear), so the reply finds no job and
             // is dropped; it falls through to `on_event`, which routes it to the waiter.
-            Event::Slot(..) | Event::Prompt(_) | Event::Closed(_) | Event::Encoded(_) | Event::Enc(_) => {}
+            // `MV1b` slice 6: a parked media request's pipeline answer is no control line
+            // either - it falls through to `on_event` like the encode's reply.
+            Event::Slot(..)
+            | Event::Prompt(_)
+            | Event::Closed(_)
+            | Event::Encoded(_)
+            | Event::Enc(_)
+            | Event::Media(..) => {}
         }
         self.on_event(event).await;
     }
