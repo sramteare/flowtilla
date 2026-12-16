@@ -1499,21 +1499,32 @@ async fn the_waiting_encode_takes_its_turn_before_the_queued_request() {
     engine.backend.unload().await.expect("the engine unloads");
 }
 
-/// Fix 2 item 1 (HIGH): a request arriving while an encode is IN FLIGHT waits
-/// for it - Python's FIFO gives the encode its turn (its caller holds the FIFO
-/// across `_encode`, process.py 934-940), so no GEN is written beside the
-/// encode's line. The proof is causal, not timed: the text request's `Done`
-/// can only exist after the task started it, and the task starts it only after
-/// the encode answered - so by `Done`, the encode's reply is already in the
-/// test's hands. Without the admission guard the request starts at once (no
-/// core lives) and its `Done` beats the encode's delayed reply.
+/// Fix 2 item 1 (HIGH), fix 3 (qwen): a request arriving while an encode is IN
+/// FLIGHT waits for it - Python's FIFO gives the encode its turn (its caller
+/// holds the FIFO across `_encode`, process.py 934-940), so no GEN is written
+/// beside the encode's line. The fake runs in `timeout` mode, so the raw encode
+/// is a real 0.8 s in-flight window: `enc_pending` is set while the request
+/// arrives, and the request's `Done` can only exist after the task started it -
+/// which the admission guard does only once the encode has answered. The proof
+/// is causal, not timed: by the request's `Done`, the encode's reply is already
+/// in the test's hands.
+///
+/// What the guard itself guarantees - the request is QUEUED, not started, beside
+/// the in-flight encode - is the unit test's
+/// `a_request_arriving_over_an_in_flight_encode_is_queued`. A single-threaded
+/// fake reads the request's GEN only after the encode's reply whatever the
+/// guard does, so the wire cannot separate the two; this test's job is the
+/// integration path (a genuine in-flight encode, a request that waits it out and
+/// still runs), not the discriminating proof.
 #[tokio::test]
 async fn a_request_arriving_over_an_in_flight_encode_waits_for_it() {
-    // The fake sleeps out the delay before answering, so the raw encode is
-    // in flight (`enc_pending`) while the request arrives.
+    // `timeout` mode: the fake sleeps out `--enc-delay` before answering, so the
+    // raw encode is genuinely in flight (`enc_pending`) while the request
+    // arrives. `--enc-delay` alone applies ONLY in timeout mode - in the default
+    // `ok` mode the encode answers at once and there is no window to wait in.
     let (engine, handle) = Engine::start_as_handle(
         "enc_in_flight",
-        &["--enc-delay", "0.8"],
+        &["--enc-mode", "timeout", "--enc-delay", "0.8"],
         Some(qwen4_model()),
         Vision::InEngine,
     )
@@ -1525,20 +1536,24 @@ async fn a_request_arriving_over_an_in_flight_encode_waits_for_it() {
         .expect("the encode job reaches the task");
     // Let the encode reach the pipe (enc_pending) before the request arrives.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    // A text request: no core lives, so without the guard it would start at
-    // once - with it, it waits in the solo queue for the encode's turn.
+    // A text request: it waits in the solo queue for the in-flight encode.
     let mut stream = engine.generate(GenRequest::new(Prompt::Tokens(vec![1, 2, 3]), 8)).await;
     let reply = collect(&mut stream).await;
     assert_eq!(reply.finish, FinishReason::Stop, "the request runs, after the encode");
     // Causal proof: the request's Done exists only after the task started it,
-    // and the task starts it only after the encode answered - so the encode's
+    // and the guard starts it only after the encode answered - so the encode's
     // reply is already in hand.
     match encode.try_recv() {
         Ok(EncodeOutcome::Lines(payloads)) => {
-            assert_eq!(payloads.len(), 1, "the encode answered before the request ran: {payloads:?}");
+            assert_eq!(
+                payloads.len(),
+                1,
+                "the encode answered before the request ran: {payloads:?}"
+            );
         }
         other => panic!(
-            "the encode answered before the request's Done (the FIFO's order), got {other:?} -              the request cut beside the in-flight encode"
+            "the request's Done arrived without the encode's Lines in hand - it did not wait \
+             for the in-flight encode, got {other:?}"
         ),
     }
     let gens = engine.lines_with("GEN ");
@@ -1546,31 +1561,49 @@ async fn a_request_arriving_over_an_in_flight_encode_waits_for_it() {
     engine.backend.unload().await.expect("the engine unloads");
 }
 
-/// Fix 2 item 1 (HIGH): a second MEDIA request whose encode queues behind the
-/// first request's live core - the encode waits for the core (`enc_free`), the
-/// request's GENI follows its own encode, and the first request's stream ends
-/// before the second's head is even on the wire. No fixed sleep gates the
-/// assertion: the test collects the first request's `Done` FIRST, then waits
-/// for the queued encode's line - the causal order the queue guarantees.
+/// Fix 2 item 1 (HIGH), fix 3 (DS): a second MEDIA request whose encode queues
+/// behind the first request's live core. Request 2 is submitted while request 1's
+/// core is alive (GENI#1 on the wire, request 1's `Done` not yet), so its video
+/// pipeline reaches the encode queue and the encode waits for the core
+/// (`enc_free`). The test collects request 1's `Done` FIRST - the core has ended -
+/// and only then waits for the queued encode's line, so ENCV is on the wire only
+/// AFTER the core ended. The causal wire proof is `ENCV < GENI#2`: request 2's
+/// head follows its own encode.
+///
+/// What the wire CANNOT show is the enqueue itself (that request 2's ENCV entered
+/// the queue while the core lived) - the fake logs only the lines it READS, and it
+/// reads GEN in submission order whatever the guard does. That the encode was
+/// enqueued before the core ended is the test's structure: request 2 is submitted
+/// between GENI#1 and request 1's `Done`, and the `Done` is collected before ENCV
+/// is waited for. `GENI#1 < ENCV` is submission order, not by itself a proof of
+/// the wait; the counts and `ENCV < GENI#2` are the assertions that carry weight.
 #[tokio::test]
 async fn a_second_media_request_encodes_behind_the_running_core() {
     let engine = Engine::start("media_queued_enc", &["--run-delay", "1.2"]).await;
     let mut first = engine
         .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
         .await;
+    // Request 1's head is on the wire; its core lives for the run-delay.
     engine.wait_for_line("GENI ").await;
-    // Request 2: a video - its pipeline reaches the pipe while the first core
-    // lives, so its ENCV waits in the encode queue.
+    // Request 2: a video - submitted WHILE request 1's core lives, so its ENCV
+    // queues behind the core (the enqueue this test's structure guarantees).
     let mut second = engine
         .generate(media_request(vec![ChatMessage::new(Role::User, vec![video(VIDEO)])]))
         .await;
-    // The first request ends; only THEN may the queued encode be written.
+    // Request 1 ends - the core is over - and ONLY THEN is the queued encode
+    // writable. Collecting the `Done` first is the causal gate: ENCV cannot be on
+    // the wire before this point.
     let reply1 = collect(&mut first).await;
     assert_eq!(reply1.finish, FinishReason::Stop);
     engine.wait_for_line("ENCV ").await;
     let reply2 = collect(&mut second).await;
     assert_eq!(reply2.finish, FinishReason::Stop);
     let log = engine.stdin_log();
+    let count = |needle: &str| log.iter().filter(|line| line.starts_with(needle)).count();
+    // One encode for request 2, two heads - one per request. No extra encode ran
+    // beside the core, and request 2 ran exactly once.
+    assert_eq!(count("ENCV "), 1, "request 2's encode ran once: {log:?}");
+    assert_eq!(count("GENI "), 2, "one head per request: {log:?}");
     let pos = |needle: &str| {
         log.iter()
             .position(|line| line.starts_with(needle))
@@ -1578,18 +1611,21 @@ async fn a_second_media_request_encodes_behind_the_running_core() {
     };
     let geni1 = pos("GENI ");
     let encv = pos("ENCV ");
-    assert!(
-        geni1 < encv,
-        "the queued encode waited for the live core: GENI at {geni1}, ENCV at {encv}, log {log:?}"
-    );
-    // The second request's GENI follows its own encode.
+    // The causal proof: request 2's head follows its own encode - the encode ran
+    // and answered before request 2 started.
     let geni2 = log[geni1 + 1..]
         .iter()
         .position(|line| line.starts_with("GENI "))
         .map_or_else(|| panic!("no second GENI in {log:?}"), |i| geni1 + 1 + i);
     assert!(
         encv < geni2,
-        "the request's head follows its encode: ENCV at {encv}, GENI at {geni2}, log {log:?}"
+        "request 2's head follows its encode: ENCV at {encv}, GENI at {geni2}, log {log:?}"
+    );
+    // GENI#1 (request 1's head) precedes request 2's encode - submission order,
+    // kept as a sanity bracket, not the proof of the wait (see the doc above).
+    assert!(
+        geni1 < encv,
+        "request 1's head precedes request 2's encode: GENI at {geni1}, ENCV at {encv}, log {log:?}"
     );
     engine.backend.unload().await.expect("the engine unloads");
 }

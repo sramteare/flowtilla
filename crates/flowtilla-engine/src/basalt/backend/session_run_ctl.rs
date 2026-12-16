@@ -165,11 +165,25 @@ impl Task {
         self.on_event(event).await;
     }
 
-    /// Accept one command: `Busy` over live work, `Dead` over closed lines or a
-    /// failed write (Python retires the engine when its `_send` raises, P842-844).
+    /// Accept one command: `Dead` over a retired/closed engine (Python's `alive()`
+    /// first line, P840 - ahead of any busy state), `Busy` over live work, `Dead`
+    /// over a failed write (Python retires the engine when its `_send` raises,
+    /// P842-844).
     pub(super) async fn ctl_take(&mut self, command: CtlCommand) {
         let CtlCommand { line, timeout, reply } = command;
         let what = line.split(' ').next().unwrap_or(line.as_str()).to_string();
+        // `_vram_command`'s FIRST line: `if not self.alive()` (P840). A retired
+        // engine is not alive - the command owes the alive refusal at once, never
+        // a write to the dead door. Fix 3 (DS): this check comes AHEAD of the Busy
+        // one below, because a retired engine's queued work is dead WITH it - a
+        // `VRAM`/`SLEEP`/`WAKE` over a retired engine that still holds a queued
+        // solo request or a live core would otherwise answer the retryable `Busy`,
+        // and the router's retry would spin until the EOF drains the queue. `alive`
+        // is the engine's own state, not the queue's, so it is answered first.
+        if self.ctl_closed || self.retired {
+            let _ = reply.send(CtlOutcome::Dead("the engine is not running".to_string()));
+            return;
+        }
         // `MV1b` slice 5: an encode in flight holds the lines the way a command in
         // flight does - Python's batch `_encode` takes the `ctl` lock first
         // (process.py:934-940), so a `VRAM`/`SLEEP`/`WAKE` over it is the busy
@@ -180,13 +194,6 @@ impl Task {
             || !self.solo_q.is_empty()
         {
             let _ = reply.send(CtlOutcome::Busy);
-            return;
-        }
-        // `_vram_command`'s first line: `if not self.alive()` (P840). Fix 2 (retired
-        // admission): a retired engine is not alive either - the command owes the
-        // alive refusal at once, never a write to the dead door.
-        if self.ctl_closed || self.retired {
-            let _ = reply.send(CtlOutcome::Dead("the engine is not running".to_string()));
             return;
         }
         if !owner_send::request_write(&self.door, &format!("{line}\n")).await {

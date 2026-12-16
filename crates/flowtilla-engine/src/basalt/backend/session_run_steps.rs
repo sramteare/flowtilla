@@ -105,12 +105,14 @@ impl Task {
     /// queue; no deadlock: `pump_enc` needs no free queue to run (a live core
     /// and a command in flight are its only waits, both bounded).
     pub(super) async fn add(&mut self, request: SessionRequest) {
-        // Fix 2 (retired admission): a retired engine (fix 1's `retired`, set
-        // BEFORE the EOF lands) takes no work - the request owes the not-sent
-        // death its sibling over closed lines gets, and a resolved request's
-        // combined file the unlink. `ctl_job`'s request arm refuses first; this
-        // guard keeps `add` honest for every other caller.
-        if self.retired {
+        // Fix 2 (retired admission), fix 3 (closed lines): a retired engine
+        // (fix 1's `retired`, set BEFORE the EOF lands) or closed control lines
+        // take no work - the request owes the not-sent death its sibling over
+        // closed lines gets, and a resolved request's combined file the unlink.
+        // `ctl_job`'s request arm refuses on `ctl_closed || retired` first; this
+        // guard keeps `add` honest for EVERY other caller, so a direct `add` over
+        // closed lines (not yet retired) owes the same death, not a start.
+        if self.retired || self.ctl_closed {
             unlink_resolved(request.embeddings.as_ref());
             request.producer.error(EngineError::Died {
                 note: super::session_task::NOT_SENT.to_string(),

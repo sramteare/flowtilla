@@ -648,19 +648,7 @@ async fn a_retired_engine_refuses_admission_everywhere() {
     }
     assert!(!path.exists(), "the refusal unlinked the combined file");
     // 2. A control command over a retired engine: the alive refusal.
-    let (reply, mut got) = oneshot::channel();
-    task.ctl_take(crate::basalt::backend::session_task::CtlCommand {
-        line: "VRAM 512".to_string(),
-        timeout: Duration::from_secs(1),
-        reply,
-    })
-    .await;
-    match got.try_recv() {
-        Ok(crate::basalt::backend::session_task::CtlOutcome::Dead(note)) => {
-            assert_eq!(note, "the engine is not running", "a retired engine is not alive");
-        }
-        other => panic!("a command over a retired engine owes the alive refusal, got {other:?}"),
-    }
+    assert_retired_alive_refusal(&mut task, "a retired engine is not alive").await;
     // 3. A request arriving over a retired engine through `add` (fix 2 item
     // 1's own guard): the not-sent death, the combined file unlinked.
     let mut task = task_of(&tm9);
@@ -686,6 +674,100 @@ async fn a_retired_engine_refuses_admission_everywhere() {
         "no core starts over a retired engine"
     );
     assert_eq!(task.solo_q.len(), 1, "the queued request waits");
+}
+
+/// A core that never wakes and never finishes - the Busy state's "live work"
+/// without a running request (fix 3: the retired-vs-Busy ordering test needs a
+/// slot the core table reports as taken).
+struct IdleCore;
+
+impl crate::basalt::session::Core for IdleCore {
+    fn step(
+        &mut self,
+        _now: Now,
+        _input: Input,
+        _board: &mut crate::basalt::session::SlotBoard,
+        _out: &mut Vec<crate::basalt::session::Output>,
+    ) {
+    }
+    fn deadline(&self) -> Option<Now> {
+        None
+    }
+    fn finished(&self) -> bool {
+        false
+    }
+}
+
+/// One `VRAM` command to a retired `task`, answered with the alive refusal:
+/// `Dead("the engine is not running")`, never the retryable `Busy`. Shared by the
+/// two busy states the fix-3 ordering test puts a retired engine in (a queued solo
+/// request, a live core) - the shape is identical, only the state differs.
+async fn assert_retired_alive_refusal(task: &mut Task, scenario: &str) {
+    let (reply, mut got) = oneshot::channel();
+    task.ctl_take(crate::basalt::backend::session_task::CtlCommand {
+        line: "VRAM 512".to_string(),
+        timeout: Duration::from_secs(1),
+        reply,
+    })
+    .await;
+    match got.try_recv() {
+        Ok(crate::basalt::backend::session_task::CtlOutcome::Dead(note)) => {
+            assert_eq!(note, "the engine is not running", "{scenario} owes the alive refusal");
+        }
+        other => panic!("a retired engine owes the alive refusal, got {other:?}"),
+    }
+}
+
+/// Fix 3 (DS): a retired engine answers the alive refusal AHEAD of the Busy one.
+/// A `VRAM`/`SLEEP`/`WAKE` over a retired engine that still holds a queued solo
+/// request or a live core must get `Dead("the engine is not running")` - not the
+/// retryable `Busy` the router would spin on until the EOF drains the dead queue.
+/// `alive` is the engine's own state, answered first, whatever the queue holds.
+#[tokio::test]
+async fn a_retired_engine_answers_the_alive_refusal_ahead_of_busy() {
+    let tm9 = cell_of_generation();
+    // 1. Retired + a request queued in the solo queue: the alive refusal, not Busy.
+    let mut task = task_of(&tm9);
+    task.retired = true;
+    let (_stream, queued) = request_of(vec![1, 2, 3]);
+    task.solo_q.push_back(queued);
+    assert_retired_alive_refusal(&mut task, "retired + a queued solo request").await;
+    // 2. Retired + a live core: the alive refusal, not Busy.
+    let mut task = task_of(&tm9);
+    task.retired = true;
+    task.cores.push(Some(Live {
+        core: Box::new(IdleCore),
+        req: None,
+    }));
+    assert_retired_alive_refusal(&mut task, "retired + a live core").await;
+}
+
+/// Fix 3 (LOW): `add`'s admission guard checks `ctl_closed` beside `retired`, so
+/// a DIRECT `add` over closed control lines (the engine not yet retired) owes
+/// the not-sent death and the combined file's unlink - not a start. `ctl_job`
+/// refuses on `ctl_closed || retired` before it ever reaches `add`; this keeps
+/// `add` honest for every other caller.
+#[tokio::test]
+async fn a_direct_add_over_closed_lines_owes_the_not_sent_death() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    // Closed control lines, NOT retired: the guard must still refuse.
+    task.ctl_closed = true;
+    let path = scratch_sve("closed-add");
+    let (mut stream, mut request) = request_of(vec![1, 2, 3]);
+    request.embeddings = Some(path.clone());
+    task.add(request).await;
+    match stream.next().await {
+        Some(GenEvent::Error(EngineError::Died { note })) => {
+            assert_eq!(note, crate::basalt::backend::session_task::NOT_SENT);
+        }
+        other => panic!("a direct add over closed lines is the not-sent death, got {other:?}"),
+    }
+    assert!(!path.exists(), "the refusal unlinked the combined file");
+    assert!(
+        task.cores.iter().all(Option::is_none),
+        "no core started over closed lines"
+    );
 }
 
 /// Fix 2 (item 1): a request arriving while an encode is IN FLIGHT is queued,

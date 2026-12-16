@@ -88,6 +88,15 @@ impl Task {
     /// picture from the other side: [`add`](super::session_run_steps::Task::add)
     /// queues solo arrivals while an encode is in flight or waiting, so a new
     /// request never cuts beside one either.
+    ///
+    /// Fix 3 (honesty): the protection is ONE-SIDED. The reservation stops queued
+    /// requests from starving a WAITING encode, but nothing caps `enc_q` itself -
+    /// encodes pile up behind the one encode slot without bound (backpressure
+    /// lives on admission, not on the queue). Python's single service FIFO bounds
+    /// BOTH directions at once: encodes and requests share one arrival-ordered
+    /// queue, so neither starves the other and growth is just the arrival order.
+    /// Rust's two-queue split buys the reservation's fairness at the cost of an
+    /// uncapped encode queue - a documented divergence, not a parity claim.
     fn enc_free(&self) -> bool {
         if self.ctl_pending.is_some() || self.enc_pending.is_some() {
             return false;
@@ -270,6 +279,16 @@ impl Task {
     /// the gone process), and the not-sent text names a REQUEST's unwritten
     /// line. The EOF also retires the engine ([`enc_job`](Self::enc_job) and
     /// [`pump_enc`] read the flag beside `ctl_closed`).
+    ///
+    /// Fix 3 (retire->EOF safety): the engine is OFTEN already retired when this
+    /// EOF lands - a failed write or a timeout set `retired` (and the write path
+    /// drained `enc_q`) first. The EOF is then idempotent over that state, and the
+    /// order of the two never double-answers a job: `retired` stays true, the
+    /// `enc_pending` `take` answers nothing when the retire already answered it,
+    /// and [`drain_retired_enc`](Self::drain_retired_enc) POPS each queued job, so
+    /// whichever of retire / pump / EOF reaches a job first owns its answer and the
+    /// rest find the queue empty. The EOF is the reader's `finally` - the last word
+    /// on a dead engine, safe over any retire that got there first.
     pub(super) fn enc_eof(&mut self) {
         self.retired = true;
         if let Some(pending) = self.enc_pending.take() {
