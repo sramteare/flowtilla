@@ -3,12 +3,31 @@
 //!
 //! The gate reads `$FLOWTILLA_TOOLS_DIR` (the integrator exports it in the
 //! trial gate); unset or empty it prints the skip line and passes. Set, it
-//! boots `flowtilla` the way `boot_openai_child.rs` does - the scripted fake
-//! behind a `socat` forwarder, the eager load visible in `/metrics` - runs
-//! `tests/tool_gate/drive.py` against its port and compares the parsed fields
-//! with `tests/tool_gate/golden/flowtilla_vs_python.json`. The tool is read
-//! from the tools dir at run time only; it is never vendored (the gate's
-//! README: `tests/tool_gate/README.md`).
+//! boots `flowtilla` on a REAL Basalt model - the one loaded model alias `m`,
+//! no requests - runs `tests/tool_gate/drive.py` against its port and compares
+//! the parsed fields with `tests/tool_gate/golden/flowtilla_vs_python.json`.
+//! The tool is read from the tools dir at run time only; it is never vendored
+//! (the gate's README: `tests/tool_gate/README.md`).
+//!
+//! WHY the state is a Basalt model over the conformance fake engine, and not
+//! the `boot_openai_child.rs` fake child this gate booted before: the golden's
+//! `info.ctx` and `slots` figures are the engine's own - `meta.n_ctx` is
+//! `engine.max_context or known_ctx or configured_ctx` (basalt @ 0db0a4faa
+//! `serve/service.py` 120-121) and every `/slots` row's `n_ctx` is
+//! `engine.max_context` with `max(1, engine.batch)` rows (1080, 1086, 1148).
+//! The `openai_child` fake child answers only `/health`: it has no context to
+//! report and publishes no live facts, so those fields could never reach
+//! Python's figures whatever the static facts carry. The Python capture runs
+//! the SAME state on the reference side - one Basalt model, alias `m`, over
+//! the same conformance fake engine at the same `--max-running` and `--ready`
+//! (the capture's exact invocation: `tests/tool_gate/README.md`) - so both
+//! servers read the same READY context and the same INFO words, and the
+//! parsed fields meet on the figures both engines answered. The pack is the
+//! real minimal one (`write_model_pack`, the `pk2_pack_boot` layout) so both
+//! start-ups read the same tokenizer and the same dialect; the fake engine is
+//! the conformance one (`conformance/fake-engine/fake_batch.py`, the Basalt
+//! test suite's own scripted engine), behind the raw-byte tee
+//! (`basalt_la4/tee_engine.py`) the Basalt binary tests drive it with.
 //!
 //! The golden's `known_gaps` lists the fields Flowtilla is known to differ on
 //! today, each with the plan item that closes it and Flowtilla's current
@@ -21,7 +40,7 @@
 //! bounded, a signal only ever to this test's own process tree (the test
 //! process is a child subreaper, `support/proc_guard.rs`, and the `Boot`'s
 //! `Drop` kills and reaps that tree - no pid list, no scan by name), and
-//! `socat` required - a missing one fails by name, never skips.
+//! `python3` required - a missing one fails by name, never skips.
 
 #![allow(
     clippy::doc_markdown,
@@ -32,8 +51,6 @@
 
 #[path = "support/boot_port.rs"]
 mod boot_port;
-#[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
-mod fake;
 #[path = "support/proc_guard.rs"]
 mod proc_guard;
 
@@ -46,7 +63,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use fake::{load, start, Resp, Route, Step};
 use proc_guard::{become_subreaper, descendants, end_tree, own_pid, REAP_WAIT};
 use serde_json::{json, Value};
 
@@ -61,7 +77,7 @@ const TEST_BUDGET: Duration = Duration::from_secs(100);
 /// teardown's reserve).
 const STOP_WAIT: Duration = Duration::from_secs(20);
 /// The bound of one raw socket read: no request of the gate may go quiet for
-/// longer than the server's own queue beat plus the fake's answer.
+/// longer than the server's own queue beat.
 const READ_WAIT: Duration = Duration::from_secs(20);
 
 /// The repo root's `tests/tool_gate/`: the driver and the golden live beside
@@ -70,24 +86,34 @@ fn gate_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/tool_gate")
 }
 
-/// The fake's fixtures live in the engine crate; `fake::fixture` would resolve
-/// them under this crate's `tests/data`, which holds none of them, so the path
-/// is composed here and read by `fake::load` - the boot tests' own shape.
-fn engine_fixture(rel: &str) -> Resp {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/flowtilla-engine/tests/data/openai_child/llama_server")
-        .join(rel);
-    load(&path)
+/// The context the fake engine advertises (`--ready`): the Python capture
+/// runs the same fake at the same word, so both servers read the same READY
+/// context into `engine.max_context` (the golden's `info.ctx` and the `/slots`
+/// rows' `n_ctx`).
+const CTX: i64 = 4096;
+/// The fake engine's slots (`--max-running`): the fake advertises
+/// `INFO batch_slots=2` (`fake_batch.py`: `fit` defaults to the slot count,
+/// and `text_prompt=1` needs `fit >= 2`), so both engines report `batch` 2 and
+/// `/slots` answers `max(1, batch)` = 2 idle rows on both sides. The Python
+/// capture runs the same fake at the same word (README: the capture
+/// invocation).
+const SLOTS: i64 = 2;
+
+/// The raw-byte tee of `crates/flowtilla-engine/tests/basalt_la4/tee_engine.py`,
+/// which records every stdin byte it relays and starts the conformance fake
+/// engine on the rest - the engine wrapper `basalt_s_binary.rs` drives the
+/// fake with, and the one Python's `ProcessEngine` was driven with beside it
+/// (the R7 stdin-diff run's doc, `tee_engine.py` 19-21).
+fn tee() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../flowtilla-engine/tests/basalt_la4/tee_engine.py")
 }
 
-/// The fake `/health` answers the profile's probe: first 503 (loading), then
-/// 200 (ready) - the boot tests' `health_route`, unchanged. The profile
-/// carries no `slots`/`metrics`/`sleep` endpoint, so `/health` is all the
-/// child backend ever asks of the fake: the gate sends no request of its own.
-fn health_route() -> Route {
-    let loading = vec![Step::Send(engine_fixture("health_loading.resp"))];
-    let ready = vec![Step::Send(engine_fixture("health_ok.resp"))];
-    Route::get("/health", vec![loading, ready])
+/// The tokenizer dir the pack's `tokenizer/*` sections carry: the tiny qwen4
+/// pack files `tests/data/lc5b_tok/` (the pattern `lc5b_basalt_kit.rs` and
+/// `basalt_s_binary.rs` use), so both servers' start-ups read the same
+/// tokenizer and the same `qwen4exp`/`qwen4` dialect.
+fn tokenizer() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok")
 }
 
 /// A scratch dir of the gate under `logs/tmp/` (the task rule: no `/tmp`, no
@@ -101,70 +127,198 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// `socat` is required for the gate: a PATH search names it, a missing one is
-/// a failure, never a skip. The fake's `fixture` helper resolves against this
-/// crate's `tests/data`, which holds none of the fake's fixtures, so it stays
-/// referenced here and no part of the shared fake reads dead.
-fn require_socat() {
+/// `python3` is required for the gate (the tee and the fake engine are both
+/// Python, and the engine script runs them): a PATH search names it, a missing
+/// one is a failure, never a skip.
+fn require_python3() {
     let found = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .map(|dir| dir.join("socat"))
+        .map(|dir| dir.join("python3"))
         .any(|candidate| {
             fs::metadata(&candidate).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
         });
     assert!(
         found,
-        "socat is required for the tool gate: install it (apt install socat)"
+        "python3 is required for the tool gate's Basalt state: install it (apt install python3)"
     );
-    // The parts of the shared fake this gate does not drive stay referenced
-    // so no part of it reads dead in this binary: the gate sends no request
-    // of its own, where the boot tests drive the chat routes and read the
-    // seen-request log - so the SSE steps, the reserve's POST shape, the
-    // stream's late steps and the request record's shape are all kept here.
-    let _ = (
-        fake::fixture,
-        fake::sse_steps,
-        Route::post,
-        Step::Stall(Duration::from_secs(0)),
-        Step::Close,
-        fake::Fake::requests,
-    );
-    let seen = fake::Seen {
-        method: String::new(),
-        path: String::new(),
-        query: String::new(),
-        headers: Vec::new(),
-        body: Vec::new(),
-    };
-    let _ = (seen.method, seen.path, seen.query, seen.headers, seen.body);
 }
 
-/// The one-profile, one-model `--config` the binary boots on: the profile's
-/// child is a loopback-only `socat` forwarder from the port the launcher hands
-/// `{port}` to the fake's port, the health pair is the llama.cpp statuses, and
-/// the caps are all off - the boot tests' `write_config`, unchanged, so the
-/// golden's state (one loaded model, alias `m`, no requests) is the state the
-/// tool parses. Paths in the file resolve against the file's dir, so `m.gguf`
-/// names `<scratch>/m.gguf` (the fake never sees the path).
-fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
+/// One section to write: its name, its bytes, and the digest its index entry
+/// stores (`None`: the real sha256 of the bytes). The same writer
+/// `basalt_s_binary.rs` and `pk2_pack_boot/support.rs` carry (the layout
+/// Python's `ModelWriter` writes and `ModelFile` reads, basalt @ 0db0a4faa
+/// `tools/model_file.py` 21-32, 277-321).
+struct Sec<'a> {
+    name: &'a str,
+    data: &'a [u8],
+    digest: Option<[u8; 32]>,
+}
+
+/// The header fields a pack writer takes; everything else stays valid.
+struct Head {
+    magic: [u8; 8],
+    version: u32,
+    /// `None`: the number of sections written.
+    n: Option<u32>,
+    /// `None`: what the sections need.
+    file_bytes: Option<u64>,
+}
+
+impl Default for Head {
+    fn default() -> Self {
+        Self {
+            magic: *b"BASALTMF",
+            version: 2,
+            n: None,
+            file_bytes: None,
+        }
+    }
+}
+
+/// The header window of a pack: the first 64 KiB hold the header and the
+/// section index (basalt @ 0db0a4faa `tools/model_file.py` 27 `HEADER_BYTES`).
+const HEADER_BYTES: usize = 65536;
+
+/// Write the pack at `path`: the header, the index inside the first 64 KiB,
+/// the sections right after.
+fn write_pack(path: &Path, head: &Head, secs: &[Sec]) {
+    let mut entries = Vec::new();
+    let mut offset = HEADER_BYTES as u64;
+    let mut body = Vec::new();
+    for s in secs {
+        let digest = s
+            .digest
+            .unwrap_or_else(|| flowtilla_engine::basalt::pack::sha256(s.data));
+        entries.push((s.name, offset, s.data.len() as u64, digest));
+        body.extend_from_slice(s.data);
+        offset += s.data.len() as u64;
+    }
+    let n = head.n.unwrap_or_else(|| {
+        u32::try_from(entries.len()).unwrap_or_else(|why| panic!("the section count fits u32: {why}"))
+    });
+    let file_bytes = head.file_bytes.unwrap_or(offset);
+    let mut out = Vec::new();
+    out.extend_from_slice(&head.magic);
+    out.extend_from_slice(&head.version.to_le_bytes());
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&file_bytes.to_le_bytes());
+    out.extend_from_slice(&[0u8; 40]);
+    for (name, off, size, digest) in &entries {
+        let mut entry = [0u8; 128];
+        entry[..name.len()].copy_from_slice(name.as_bytes());
+        entry[64..72].copy_from_slice(&off.to_le_bytes());
+        entry[72..80].copy_from_slice(&size.to_le_bytes());
+        entry[80..112].copy_from_slice(digest);
+        out.extend_from_slice(&entry);
+    }
+    out.resize(HEADER_BYTES, 0);
+    out.extend_from_slice(&body);
+    fs::write(path, &out).unwrap_or_else(|why| panic!("the pack {} writes: {why}", path.display()));
+}
+
+/// The model file the config names (`packs/fake.basalt`, relative to the
+/// boot's working dir): a real minimal Qwen4 pack - a meta naming the
+/// `qwen4exp` architecture and the `qwen4` chat protocol (`pack_info` reads
+/// both; Python's `dialect_for` answers the same Qwen4 dialect from the same
+/// meta, `serve/models/__init__.py` 106-111) plus the tiny qwen4 tokenizer
+/// files as the `tokenizer/*` sections. The fake ENGINE never reads it; both
+/// start-ups do (`basalt_s_binary.rs`'s `write_model_pack`, the same shape).
+fn write_model_pack(dir: &Path) {
+    let meta = serde_json::to_vec(&json!({
+        "name": "m",
+        "gguf_kv": {
+            "general.architecture": "qwen4exp",
+            "tokenizer.chat_protocol": "qwen4",
+        },
+    }))
+    .unwrap_or_else(|err| panic!("the meta is valid JSON: {err}"));
+    let tok_dir = tokenizer();
+    let read = |name: &str| {
+        fs::read(tok_dir.join(name)).unwrap_or_else(|err| panic!("the tokenizer file {name} reads: {err}"))
+    };
+    let secs = [
+        Sec {
+            name: "meta",
+            data: &meta,
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/vocab.json",
+            data: &read("vocab.json"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/merges.txt",
+            data: &read("merges.txt"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/token_type.json",
+            data: &read("token_type.json"),
+            digest: None,
+        },
+        Sec {
+            name: "tokenizer/tokenizer.json",
+            data: &read("tokenizer.json"),
+            digest: None,
+        },
+    ];
+    let packs = dir.join("packs");
+    fs::create_dir_all(&packs).unwrap_or_else(|err| panic!("the packs dir creates: {err}"));
+    write_pack(&packs.join("fake.basalt"), &Head::default(), &secs);
+}
+
+/// The engine binary of the boot: a scratch-dir script that runs the tee
+/// around the conformance fake with the two words the config file cannot carry
+/// (`--max-running`: a model entry's word is a ROUTER flag and never reaches a
+/// Basalt engine's argv, `basalt_s_binary.rs` 21-27; `--ready`: carried here
+/// so the word stands once) - the same script the Python capture runs
+/// (README: the capture invocation), so both engines advertise the same INFO
+/// words and the same READY context. The script also answers the Python
+/// router's two start-up probes, which the Flowtilla boot never sends:
+/// `--list-flags` (the engine's own flag list, `serve/config.py` 36-46) and
+/// `--gpu-plan` (the engine's card plan, `serve/engine/vision.py` 48) - the
+/// fake needs neither a GPU nor a flag list, so each answers once and exits.
+fn engine_bin(dir: &Path) -> String {
+    let rec = dir.join("stdin.bin");
+    let hold = dir.join("hold");
+    let bin = dir.join("run_engine.sh");
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    --list-flags)\n      printf '%s\\n' \"--model --max-context --max-running --ready --grammar --more-samplers --gbnf-grammar --debug --vision --kv-pool --conversation-cache-dir\"; exit 0;;\n    --gpu-plan)\n      printf '%s\\n' '{{\"devices\": \"0\", \"cards\": [{{\"smi\": 0}}]}}'; exit 0;;\n  esac\ndone\n\
+         exec python3 \"{tee}\" --record \"{rec}\" --hold-gen \"{hold}\" \"$@\" --max-running {slots} --ready {ctx}\n",
+        tee = tee().display(),
+        rec = rec.display(),
+        hold = hold.display(),
+        slots = SLOTS,
+        ctx = CTX,
+    );
+    fs::write(&bin, script).expect("the wrapper script writes into the scratch dir");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("the wrapper script is executable");
+    bin.display().to_string()
+}
+
+/// The one-model `--config` the binary boots on: ONE Basalt model (an entry
+/// with no `"backend"` is Basalt) over the real minimal pack
+/// `write_model_pack` writes to `packs/fake.basalt` (relative to the boot's
+/// working dir), alias `m`, configured `--max-context` the fake's own READY
+/// context ([`CTX`]) - the static facts' `n_ctx` before any start
+/// (`main.rs`' `configured_context`, the process.py 317-318 seed) - and
+/// `"ready"` the same context as the engine word. The golden's state (one
+/// loaded model, alias `m`, no requests) is the state the tool parses, and the
+/// state the Python capture runs (README: the capture invocation).
+fn write_config(dir: &Path) -> PathBuf {
+    write_model_pack(dir);
     let config = json!({
         "version": 2,
         "server": {},
         "engine": {},
-        "profiles": [{
-            "name": "fakechild",
-            "argv": ["socat",
-                     "TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork",
-                     format!("TCP:127.0.0.1:{fake_port}")],
-            "env": [],
-            "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
-            "stop": "signals",
-            "caps": {"tools": false, "grammar": false, "logprobs": false,
-                     "vision": false, "prompt_cache": false, "multi_card": "one"},
+        "models": [{
+            "model": "packs/fake.basalt",
+            "alias": "m",
+            "ready": CTX,
+            "max-context": CTX,
         }],
-        "models": [{"model": "m.gguf", "alias": "m",
-                    "backend": "openai_child", "profile": "fakechild"}],
     });
     let path = dir.join("config.json");
     let text = serde_json::to_string_pretty(&config).expect("the config is valid JSON");
@@ -180,24 +334,18 @@ fn tail(path: &Path) -> String {
     String::from_utf8_lossy(&raw[from..]).into_owned()
 }
 
-/// The grace the stopped server's engine `socat` may take to leave this test's
-/// tree (the stop ladder, plus forked forwarders closing with their
-/// connections).
-const SOCAT_GRACE: Duration = Duration::from_secs(20);
+/// The grace the stopped server's engine tree (the tee and the fake behind
+/// it) may take to leave this test's tree: the stop ladder's rungs plus the
+/// fake's own exit.
+const ENGINE_GRACE: Duration = Duration::from_secs(20);
 
 // The waits before the teardown must keep a share of the budget.
-const _: () = assert!(TEST_BUDGET.as_secs() > STOP_WAIT.as_secs() + SOCAT_GRACE.as_secs() + REAP_WAIT.as_secs());
-
-/// The bound of the fake's own teardown after the budget (ds-tg1c-r7 LOW:
-/// its drop joins its threads with no bound): past it the drop is left
-/// detached with a warning.
-const FAKE_JOIN_WAIT: Duration = Duration::from_secs(2);
+const _: () = assert!(TEST_BUDGET.as_secs() > STOP_WAIT.as_secs() + ENGINE_GRACE.as_secs() + REAP_WAIT.as_secs());
 
 /// nextest's termination of a test (`.config/nextest.toml`: 4 periods of
-/// 30 s). The whole budget, the fake's join and the drop's reap included,
-/// must end inside it.
+/// 30 s). The whole budget and the drop's reap included must end inside it.
 const NEXTEST_LIMIT: Duration = Duration::from_secs(120);
-const _: () = assert!(TEST_BUDGET.as_secs() + FAKE_JOIN_WAIT.as_secs() + REAP_WAIT.as_secs() < NEXTEST_LIMIT.as_secs());
+const _: () = assert!(TEST_BUDGET.as_secs() + REAP_WAIT.as_secs() < NEXTEST_LIMIT.as_secs());
 
 /// The live processes of this test's own tree: every descendant of the test
 /// process ([`descendants`]) but a zombie, which has ended and only waits to
@@ -227,9 +375,9 @@ fn live_tree() -> Vec<u32> {
         .collect()
 }
 
-/// The end-of-test orphan check: once the server has stopped (the fake still
-/// serving), no live process is left in this test's own tree within `within`
-/// (the caller's share of the budget). The test process is a child subreaper ([`Boot::start`]),
+/// The end-of-test orphan check: once the server has stopped, no live process
+/// is left in this test's own tree within `within` (the caller's share of the
+/// budget). The test process is a child subreaper ([`Boot::start`]),
 /// so an engine the server failed to end is still ours to see here, whatever
 /// its parent was; nothing outside our tree is looked at.
 fn assert_tree_ended(within: Duration) {
@@ -261,15 +409,21 @@ struct Boot {
 
 impl Boot {
     /// Spawn the built `flowtilla` on a free loopback port over this test's
-    /// config, with `XDG_CACHE_HOME` and `RUST_LOG` set and both streams
-    /// redirected into files in the scratch dir.
-    fn start(dir: &Path, fake_port: u16) -> Self {
+    /// config and the engine script [`engine_bin`] built (`--engine-bin`: the
+    /// config file refuses `server.engine-bin`, `main.rs`' Basalt refusal),
+    /// with `HOME` pointed at the scratch dir (the pack's cache dir lands under
+    /// `$HOME/.cache/basalt`, PK2's rule - never the real `$HOME`,
+    /// `basalt_s_binary.rs`'s Boot) and `XDG_CACHE_HOME`/`RUST_LOG` set, both
+    /// streams redirected into files in the scratch dir.
+    fn start(dir: &Path, engine: &str) -> Self {
         // Before the spawn: every process the server starts, and every orphan
         // of one, stays in this test's own tree for `Drop`'s `end_tree`.
         become_subreaper();
-        let config = write_config(dir, fake_port);
+        let config = write_config(dir);
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
+        let home = dir.join("home");
+        fs::create_dir_all(&home).expect("the home dir creates");
         let out_log = dir.join("flowtilla.out.log");
         let err_log = dir.join("flowtilla.err.log");
         // The port race of 2026-12-11: a free port is dropped before the
@@ -282,11 +436,14 @@ impl Boot {
                 let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
                     .arg("--config")
                     .arg(&config)
+                    .arg("--engine-bin")
+                    .arg(engine)
                     .arg("--host")
                     .arg("127.0.0.1")
                     .arg("--port")
                     .arg(port.to_string())
                     .current_dir(dir)
+                    .env("HOME", &home)
                     .env("XDG_CACHE_HOME", &cache)
                     .env("RUST_LOG", "info")
                     .stdout(Stdio::from(out))
@@ -322,7 +479,8 @@ impl Drop for Boot {
     fn drop(&mut self) {
         // The whole tree of THIS test process, whatever state the server is
         // in: nextest runs each test in its own process, and the Boot's start
-        // made it a child subreaper, so the server, its engine socat and every
+        // made it a child subreaper, so the server, its engine tree (the tee
+        // and the fake behind it) and every
         // orphan of theirs are in it. `end_tree` SIGKILLs and reaps it until
         // none is left - no recorded list, no scan by name, and nothing
         // outside our own tree is ever signalled (ds-tg1c MEDIUM) - and a tree
@@ -666,9 +824,9 @@ fn gap_map(entries: &[Value]) -> (BTreeMap<&str, &Value>, Vec<String>) {
 
 /// The stop's share of what is `left` of the budget (ds-tg1c-r6 MEDIUM):
 /// [`STOP_WAIT`] at most, and never past the deadline less the tree check's
-/// [`SOCAT_GRACE`] and the drop's `REAP_WAIT`.
+/// [`ENGINE_GRACE`] and the drop's `REAP_WAIT`.
 fn stop_share(left: Duration) -> Duration {
-    STOP_WAIT.min(left.saturating_sub(SOCAT_GRACE + REAP_WAIT))
+    STOP_WAIT.min(left.saturating_sub(ENGINE_GRACE + REAP_WAIT))
 }
 
 /// The golden's `known_gaps` against the checks (ds-tg1c-r5 M1): every gap
@@ -775,8 +933,9 @@ fn check(
     }
 }
 
-/// The gate: boot Flowtilla over the fake, run the tools' own parsing against
-/// it, and compare every parsed field with Python Basalt's golden.
+/// The gate: boot Flowtilla on the Basalt model over the conformance fake
+/// engine, run the tools' own parsing against it, and compare every parsed
+/// field with Python Basalt's golden.
 #[test]
 fn tool_gate() {
     let tools_dir = match tools_dir(std::env::var("FLOWTILLA_TOOLS_DIR").ok()) {
@@ -786,17 +945,17 @@ fn tool_gate() {
             return;
         }
     };
-    require_socat();
+    require_python3();
     let started = Instant::now();
     // ONE deadline for the whole test (ds-tg1c-r5 M2): the boot, the load and
     // the driver draw on it less the teardown's reserve (the stop's STOP_WAIT,
-    // the tree check's SOCAT_GRACE, the drop's REAP_WAIT).
+    // the tree check's ENGINE_GRACE, the drop's REAP_WAIT).
     let deadline = started + TEST_BUDGET;
-    let waits_end = started + TEST_BUDGET.saturating_sub(STOP_WAIT + SOCAT_GRACE + REAP_WAIT);
+    let waits_end = started + TEST_BUDGET.saturating_sub(STOP_WAIT + ENGINE_GRACE + REAP_WAIT);
     let left = || waits_end.saturating_duration_since(Instant::now());
     let dir = scratch("tool_gate");
-    let fake = start(vec![health_route()]);
-    let mut boot = Boot::start(&dir, fake.port);
+    let engine = engine_bin(&dir);
+    let mut boot = Boot::start(&dir, &engine);
     wait_health(&mut boot, left());
     wait_loaded(&mut boot, left());
     println!(
@@ -842,7 +1001,12 @@ fn tool_gate() {
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     let (gaps, mut failures) = gap_map(entries);
-    assert!(!gaps.is_empty(), "the golden's known_gaps is empty or malformed");
+    // Every planned item has landed: the list may stand empty - each field
+    // then must match Python - while a gap that still differs keeps its
+    // entry. A `known_gaps` that is not a list is malformed.
+    if !golden.get("known_gaps").is_some_and(Value::is_array) {
+        failures.push("the golden's known_gaps is not a list".to_string());
+    }
     failures.extend(gap_rule_failures(&gaps, fields));
 
     for (path, field) in CHECKED {
@@ -869,10 +1033,8 @@ fn tool_gate() {
     }
 
     // The end: our own SIGTERM to the child we own and the clean exit; then no
-    // live process may be left in this test's own tree WHILE THE FAKE STILL
-    // SERVES (ds-tg1c-r4 MEDIUM: checked after the fake closed, a socat the
-    // server leaked could exit only because its upstream hung up); then the
-    // fake ends.
+    // live process may be left in this test's own tree - the stop ladder has
+    // ended the engine (the tee and the fake behind it) with the server.
     let status = stop_and_wait(
         &mut boot,
         stop_share(deadline.saturating_duration_since(Instant::now())),
@@ -887,18 +1049,6 @@ fn tool_gate() {
             .saturating_duration_since(Instant::now())
             .saturating_sub(REAP_WAIT),
     );
-    fake.kill();
-    let (joined_tx, joined_rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        drop(fake);
-        let _ = joined_tx.send(());
-    });
-    if joined_rx.recv_timeout(FAKE_JOIN_WAIT).is_err() {
-        eprintln!(
-            "the fake's threads did not join within {} s; left detached",
-            FAKE_JOIN_WAIT.as_secs()
-        );
-    }
 
     assert!(
         failures.is_empty(),
@@ -1136,7 +1286,7 @@ fn the_stop_draws_on_what_is_left_of_the_budget() {
         STOP_WAIT,
         "a full budget gives the whole STOP_WAIT"
     );
-    let reserve = SOCAT_GRACE + REAP_WAIT;
+    let reserve = ENGINE_GRACE + REAP_WAIT;
     assert_eq!(
         stop_share(reserve + Duration::from_secs(5)),
         Duration::from_secs(5),

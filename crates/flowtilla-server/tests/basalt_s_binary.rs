@@ -1405,22 +1405,27 @@ fn a_never_loaded_model_answers_no_slot_rows() {
     rig.ended();
 }
 
-/// ENGINE-FACTS P2c: `/props` keeps its NO-FACTS shape now that the turn's own figures come from
-/// the replica's live engine facts.
+/// ENGINE-FACTS P3: `/props` answers the production table's static facts for a
+/// booted, LOADED Basalt model, with the replica's live chain over them.
 ///
-/// The live facts serve the turn (`start_generation` reads `engine_facts.live(replica)` once, for
-/// the context, the unset cap and `total`); `/props` reads the STATIC part,
-/// `engine_facts.of_model`, and the production table (`EngineFacts::from_table`,
-/// `crates/flowtilla-server/src/main.rs` 1154) answers `None` for every model until
-/// ENGINE-FACTS P3 gives those fields real sources. Without them the route answers exactly the
-/// words the router itself holds - the model's name and whether its engine is up
-/// (`crates/flowtilla-server/src/routes/status.rs` 526-531) - the shape
-/// `tests/openai_lc2_props_status.rs` 72-79 pins in process. This is that same shape off the REAL
-/// binary with the model booted and LOADED, so the replica's live facts are published and `/props`
-/// still does not show them.
+/// The live facts still serve the turn (`start_generation` reads
+/// `engine_facts.live(replica)` once, for the context, the unset cap and
+/// `total`); `/props` reads `engine_facts.of_model` - and since ENGINE-FACTS
+/// P3 the production table (`checked_books`, `crates/flowtilla-server/src/main.rs`)
+/// fills it per booked model with the static facts every one of whose fields
+/// has a cited source: the engine's name, the model file's own path (the
+/// engine's `--model` argument byte for byte, `argv.rs`' `model_args`), the
+/// configured `--max-context` under the live `max_context or known_ctx` chain
+/// (basalt @ 0db0a4faa serve/service.py 120-121), the booked sampling map, the
+/// launch vision, `models_autoload` for Basalt's restartable engine. The
+/// replica's live chain overlays `n_ctx`, `total_slots` and `batch` at read
+/// time (serve/service.py 1080, 1086). This is the shape off the REAL binary
+/// with the model booted and LOADED - the no-facts shape this test's P2c
+/// predecessor pinned was the plant's answer while the static part was still
+/// `None`; the fill is what P3 landed.
 #[test]
-fn props_keeps_its_no_facts_shape_after_the_live_facts() {
-    let mut rig = Rig::new("props_no_facts");
+fn props_answers_the_static_facts_of_a_loaded_model() {
+    let mut rig = Rig::new("props_static_facts");
     let deadline = rig.deadline;
     loop {
         let health = exchange(rig.boot.port, &wire("GET", "/health", &[]), deadline);
@@ -1445,10 +1450,63 @@ fn props_keeps_its_no_facts_shape_after_the_live_facts() {
         rig.boot.tails()
     );
     let body: Value = serde_json::from_slice(&reply.body).expect("the props answer is JSON");
+    assert_eq!(body["model_alias"], ALIAS, "/props: {body} {}", rig.boot.tails());
+    assert_eq!(body["is_sleeping"], false, "/props: {body} {}", rig.boot.tails());
+    // The model file's own path - the engine's `--model` argument byte for
+    // byte (the config names `packs/fake.basalt` against the boot's dir; both
+    // sides compare as the same existing file's canonical path, the server's
+    // own reading carrying no `..` segments).
+    let pack = rig.dir.join("packs/fake.basalt");
+    let given = body["model_path"]
+        .as_str()
+        .unwrap_or_else(|| panic!("/props carries no model_path: {body}"));
     assert_eq!(
-        body,
-        json!({"model_alias": ALIAS, "is_sleeping": false}),
-        "/props keeps the no-facts shape while the live facts serve the turn: {body} {}",
+        Path::new(given).canonicalize().ok(),
+        pack.canonicalize().ok(),
+        "/props' model_path {given:?} is not the pack's own path: {body} {}",
+        rig.boot.tails()
+    );
+    // The live chain over the configured figure: READY's word, the fake's
+    // `--ready <CTX>`.
+    assert_eq!(
+        body["default_generation_settings"]["n_ctx"],
+        json!(CTX),
+        "/props' n_ctx is the READY context: {body} {}",
+        rig.boot.tails()
+    );
+    // The live batch: the fake advertises `batch_slots=2` (`--max-running 2`),
+    // so `total_slots` is `max(1, batch)` = 2.
+    assert_eq!(
+        body["total_slots"],
+        json!(2),
+        "/props' total_slots: {body} {}",
+        rig.boot.tails()
+    );
+    // The Qwen4 render's template source (Python's `svc.template.source`,
+    // serve/models/qwen4.py 27).
+    assert_eq!(
+        body["chat_template"],
+        json!("qwen4 encoder (serve/models/qwen4_encoding.py)"),
+        "/props' chat_template: {body} {}",
+        rig.boot.tails()
+    );
+    assert_eq!(
+        body["models_autoload"],
+        json!(true),
+        "/props' models_autoload: {body} {}",
+        rig.boot.tails()
+    );
+    assert_eq!(
+        body["modalities"],
+        json!({"vision": false, "video": false}),
+        "/props' modalities: {body} {}",
+        rig.boot.tails()
+    );
+    // No BUILD.json beside the scratch engine script: no version, no
+    // `build_info` (process.py 330-333's seed reads `None`).
+    assert!(
+        body.get("build_info").is_none(),
+        "/props carries no build_info without a BUILD.json: {body} {}",
         rig.boot.tails()
     );
     rig.ended();

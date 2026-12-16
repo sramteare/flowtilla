@@ -1,13 +1,13 @@
 {
-  "state": "one loaded model (alias \"m\"), no requests - the state crates/flowtilla-server/tests/tool_gate.rs boots Flowtilla in, and the state the Python values below were read for",
+  "state": "one loaded model (alias \"m\"), no requests - the state crates/flowtilla-server/tests/tool_gate.rs boots Flowtilla in (a Basalt model over the real minimal pack and the conformance fake engine at --max-running 2 --ready 4096), and the state the Python values below were read for (the capture: tests/tool_gate/README.md, \"The golden's Python values\")",
   "reference": "Python Basalt at basalt-live-main 0db0a4faa (serve/handler.py, serve/router.py, serve/service.py), as the operator tool llm-stats parses it; the per-field Python lines are cited in tests/tool_gate/README.md",
   "fields": {
     "engine": "basalt",
     "info": {
       "model": "m",
-      "ctx": null
+      "ctx": 4096
     },
-    "cards": null,
+    "cards": ["m"],
     "counters": {
       "prompt_tokens_total": 0,
       "prompt_tokens_cached_total": 0,
@@ -17,59 +17,63 @@
       "requests_processing": 0,
       "requests_deferred": 0
     },
-    "slots": null
-  },
-  "known_gaps": [
-    {
-      "field": "info.ctx",
-      "closes": "LC5 facts - the engine's n_ctx reaches /v1/models meta and /props",
-      "note": "needs a Python capture: the value is the captured model's max_context (serve/service.py 120-121, meta.n_ctx), which no handler line alone fixes; Flowtilla answers null until the engine facts land",
-      "flowtilla": null
-    },
-    {
-      "field": "cards",
-      "closes": "TG1 - the card view's parity (the R2.9 rows against Python's card_state)",
-      "note": "needs a Python capture: the rows name the machine's cards and the model's placement (serve/router.py 1297 card_state, serve/handler.py 607), neither derivable without a capture",
-      "flowtilla": [
-        "m"
+    "slots": {
+      "rows": [
+        {
+          "id": 0,
+          "n_ctx": 4096,
+          "is_processing": false,
+          "state": "idle",
+          "ctx_used": 0,
+          "tok_s": 0.0,
+          "generated": 0,
+          "max_tokens": null,
+          "prompt_tokens": 0,
+          "prefill_done": 0,
+          "reused": null,
+          "ttft_s": null,
+          "prompt_ms": null,
+          "started": null,
+          "drafts_offered": null,
+          "drafts_accepted": null,
+          "hit": null,
+          "api": null,
+          "model": null,
+          "draft_len": null,
+          "path": null,
+          "accept_pos": null,
+          "accept_hist": null
+        },
+        {
+          "id": 1,
+          "n_ctx": 4096,
+          "is_processing": false,
+          "state": "idle",
+          "ctx_used": 0,
+          "tok_s": 0.0,
+          "generated": 0,
+          "max_tokens": null,
+          "prompt_tokens": 0,
+          "prefill_done": 0,
+          "reused": null,
+          "ttft_s": null,
+          "prompt_ms": null,
+          "started": null,
+          "drafts_offered": null,
+          "drafts_accepted": null,
+          "hit": null,
+          "api": null,
+          "model": null,
+          "draft_len": null,
+          "path": null,
+          "accept_pos": null,
+          "accept_hist": null
+        }
+      ],
+      "groups": [
+        null
       ]
-    },
-    {
-      "field": "slots",
-      "closes": "a Python capture of the idle /slots rows (n_ctx = the engine's max_context, service.py:1148; the row count max(1, batch), :1080)",
-      "note": "needs a Python capture: the row count is the engine's max(1, batch) and n_ctx its max_context (serve/service.py 1080, 1086, 1148), neither derivable without a capture. Flowtilla now answers the row at all - TG1b-1 reads the replica's engine (ReplicaBackend::slots_op) and pads the one idle row Python's max(1, batch) owes when it reports no slot - but its n_ctx is 0 while LC5 has wired no engine facts (the row falls back to the slot's own context), and the console figures (hit, accept_pos, accept_hist) stay null until an adapter reports console data",
-      "flowtilla": {
-        "rows": [
-          {
-            "id": 0,
-            "n_ctx": 0,
-            "is_processing": false,
-            "state": "idle",
-            "ctx_used": 0,
-            "tok_s": 0.0,
-            "generated": 0,
-            "max_tokens": null,
-            "prompt_tokens": 0,
-            "prefill_done": 0,
-            "reused": null,
-            "ttft_s": null,
-            "prompt_ms": null,
-            "started": null,
-            "drafts_offered": null,
-            "drafts_accepted": null,
-            "hit": null,
-            "api": null,
-            "model": null,
-            "draft_len": null,
-            "path": null,
-            "accept_pos": null,
-            "accept_hist": null
-          }
-        ],
-        "groups": [
-          null
-        ]
-      }
     }
-  ]
+  },
+  "known_gaps": []
 }

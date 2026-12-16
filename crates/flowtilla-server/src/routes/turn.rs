@@ -944,8 +944,10 @@ async fn start_generation(
     // (`ctx = self.engine.max_context`, `basalt @ 0db0a4faa serve/service.py`
     // 1492) - and the read is taken ONCE, so the context, the cap and the slot
     // count are one engine's. `of_model` no longer feeds them: the static part
-    // answers `None` in production until ENGINE-FACTS P3 gives its fields real
-    // sources, and `/props`'s own reads (the `vision` one below) stay its.
+    // answers the booked models' start-up figures through
+    // `EngineFacts::with_static` (ENGINE-FACTS P3), while this turn reads none
+    // of it - the replica's live watch is its only source - and `/props`'s own
+    // reads (the `vision` one below) stay its.
     let live = shared.cfg.engine_facts.live(replica);
     // TG1b-2: the context window the clip case's room is fitted against -
     // `engine.max_context`, and where that is 0 (a restart between its spawn and

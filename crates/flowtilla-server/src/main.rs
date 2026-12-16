@@ -1738,9 +1738,17 @@ struct Booked {
     placements: Vec<PlacementId>,
 }
 
-/// One checked model's backend and the `/props` caps its render carries
-/// (lane E's DeepSeek hook; empty where the dialect's caps are not ported).
-type CheckedBackend = (Arc<dyn ReplicaBackend>, serde_json::Map<String, serde_json::Value>);
+/// One checked model's backend, the `/props` caps its render carries (lane E's
+/// DeepSeek hook; empty where the dialect's caps are not ported) and the
+/// `/props` `chat_template` its render answers (ENGINE-FACTS P3: Python's
+/// `svc.template.source`, [`template_source_of`] - the named encoder's source,
+/// a Jinja render's own template text, or empty where the render is none or the
+/// engine is the generic adapter).
+type CheckedBackend = (
+    Arc<dyn ReplicaBackend>,
+    serde_json::Map<String, serde_json::Value>,
+    String,
+);
 
 /// Step g, second half: ONE model's check - the build of its backend, and the
 /// errors that build can carry. The Python's own per-model step inside
@@ -1759,7 +1767,7 @@ fn check_model(
     replica: ReplicaId,
     multi: bool,
 ) -> Result<CheckedBackend, String> {
-    let (backend, caps) = match spec.backend {
+    let (backend, caps, template_source) = match spec.backend {
         BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi)?,
         BackendKind::OpenAiChild => {
             // `load_config_file_with_profiles` refuses an `openai_child`
@@ -1773,10 +1781,17 @@ fn check_model(
             };
             let backend = OpenAiChildBackend::new(profile, log_dir.to_path_buf(), spec.name.clone())
                 .with_bounds(LifeBounds::production());
-            (Arc::new(backend) as Arc<dyn ReplicaBackend>, serde_json::Map::new())
+            // The generic adapter has no chat template of its own (Python's
+            // Basalt-only `/props` has no counterpart here): the facts'
+            // `chat_template` stays empty (ENGINE-FACTS P3).
+            (
+                Arc::new(backend) as Arc<dyn ReplicaBackend>,
+                serde_json::Map::new(),
+                String::new(),
+            )
         }
     };
-    Ok((backend, caps))
+    Ok((backend, caps, template_source))
 }
 
 /// What [`checked_books`] answers with: every booked model in the config's
@@ -1837,10 +1852,21 @@ fn checked_books(
     // `drop_sidecar_vision` drops a sidecar's vision for a lazy SINGLE model,
     // `dynamic` staying on, and `_check_images` refuses images when
     // `self.vision is None`). A model whose checks failed has no backend and
-    // so no entry; other engines (OpenAiChild) get NO entry: their vision
-    // stays "not wired" (None).
+    // so no entry; other engines (OpenAiChild) get NO entry in this map, and
+    // their static facts carry NO vision record either (booked_facts answers
+    // `vision: None` for them), so `EngineFacts::vision` stays `None` for a
+    // generic model: the route's media check skips and the engine answers on
+    // its own, exactly as it did before the static facts (ENGINE-FACTS P3's
+    // regression guard - the fill must not turn "no record" into a known-off
+    // `Some(false)`). "Not wired" (None) stands for every model Flowtilla wires
+    // no vision of its own.
     let mut vision = BTreeMap::new();
     let mut render_caps = BTreeMap::new();
+    // ENGINE-FACTS P3: each checked model's static facts and the replica it
+    // stands on, so the `of_model` closure below can overlay the replica's live
+    // chain over them at read time.
+    let mut statics: BTreeMap<flowtilla_router::api::ModelId, flowtilla_server::facts::Facts> = BTreeMap::new();
+    let mut model_replica: BTreeMap<flowtilla_router::api::ModelId, ReplicaId> = BTreeMap::new();
     for entry in &booked {
         if settings
             .get(entry.index)
@@ -1856,7 +1882,7 @@ fn checked_books(
             multi,
         );
         match outcome {
-            Ok((backend, caps)) => {
+            Ok((backend, caps, template_source)) => {
                 if !caps.is_empty() {
                     render_caps.insert(entry.model, caps);
                 }
@@ -1881,6 +1907,25 @@ fn checked_books(
                             != Vision::Off,
                     );
                 }
+                // ENGINE-FACTS P3: the model's static facts, its vision the
+                // vision map's own entry - a Basalt model's launch vision - and
+                // `None` where the map holds none (the generic adapter: its
+                // facts carry no vision record, so `EngineFacts::vision` stays
+                // `None` and the media check skips, as before the static facts),
+                // its sampling defaults the booking's own ordered map.
+                let facts_vision = vision.get(&entry.model).copied();
+                statics.insert(
+                    entry.model,
+                    booked_facts(
+                        &loaded.models[entry.index],
+                        settings.get(entry.index),
+                        &template_source,
+                        cfg.sampling_defaults.get(&entry.model),
+                        facts_vision,
+                        fit.contains(&entry.model),
+                    ),
+                );
+                model_replica.insert(entry.model, entry.replica);
                 backends.insert(entry.replica, backend);
                 failures.push(None);
             }
@@ -1888,9 +1933,35 @@ fn checked_books(
         }
     }
     // The table is filled here, before the spawn and before `cfg` is shared.
+    // ENGINE-FACTS P3: the static facts, and over them the replica's live chain
+    // at read time - the shown context's `max_context or known_ctx` (the
+    // configured figure the last), and `total_slots`/`batch` off the replica's
+    // live watch (basalt @ 0db0a4faa serve/service.py 120-121, 1237, 1080,
+    // 1086). A model whose backend publishes no facts (the generic adapter)
+    // keeps its static figures.
+    let live_reads = live.clone();
     cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, fit)
         .with_vision(vision)
-        .with_render_caps(render_caps);
+        .with_render_caps(render_caps)
+        .with_static(move |model| {
+            let mut facts = statics.get(&model)?.clone();
+            if let Some(live) = model_replica
+                .get(&model)
+                .and_then(|replica| live_reads.get(replica))
+                .map(|watch| *watch.borrow())
+            {
+                facts.n_ctx = if live.max_context != 0 {
+                    live.max_context
+                } else if live.known_ctx != 0 {
+                    live.known_ctx
+                } else {
+                    facts.n_ctx
+                };
+                facts.batch = live.batch;
+                facts.total_slots = live.batch.max(1);
+            }
+            Some(facts)
+        });
     Ok((booked, backends, failures))
 }
 
@@ -2032,17 +2103,154 @@ fn basalt_backend(
     // before any start (a start zeroes it at the claim, P351).
     let backend = backend.with_configured_context(configured_context(model));
     let served = ServedBasalt::new(backend, inbox, replica, sinks);
-    // lane E's caps: the served model's RenderModel caps for /props'
-    // chat_template_caps, which the facts table carries until ENGINE-FACTS
-    // P3 gives the rest of Facts real sources.
+    // lane E's caps: the served model's RenderModel caps - /props'
+    // chat_template_caps, and the overlay of the booked model's static
+    // facts' `dialect_caps` (ENGINE-FACTS P3 fills the rest of the facts).
     let caps = render
         .as_ref()
         .map_or_else(serde_json::Map::new, |render| render.caps.clone());
+    // The `/props` `chat_template` the model's render answers (ENGINE-FACTS P3:
+    // Python's `svc.template.source`, `serve/handler.py` 968).
+    let template_source = template_source_of(render.as_ref().map(|render| &render.template));
     let served = match render {
         Some(render) => served.with_render(Arc::new(render)),
         None => served,
     };
-    Ok((Arc::new(served) as Arc<dyn ReplicaBackend>, caps))
+    Ok((Arc::new(served) as Arc<dyn ReplicaBackend>, caps, template_source))
+}
+
+/// The `/props` `chat_template` of a Basalt model's render (ENGINE-FACTS P3):
+/// Python's `svc.template.source` (`serve/handler.py` 968) - the named encoder's
+/// source for the two dialects whose template IS an encoder (`Qwen4Template`'s
+/// `serve/models/qwen4.py` 27, `DeepseekTemplate`'s `serve/models/deepseek41.py`
+/// 40) and, for a Jinja template, the template's OWN source text: Python's
+/// base `Template` keeps the text it compiled (`serve/frontend.py` 65:
+/// `self.source = source`), and the render's [`ChatTemplate::source`]
+/// ([`flowtilla_models::jinja::ChatTemplate::source`]) carries the same string,
+/// so `/props` answers it verbatim. No render - an unported dialect or a
+/// template-less Qwen pack, whose message lists stay refused - answers `""`:
+/// there is no live model's template to name, and the empty string is the
+/// documented "no source", not a figure.
+fn template_source_of(template: Option<&flowtilla_engine::basalt::render::RenderTemplate>) -> String {
+    use flowtilla_engine::basalt::render::RenderTemplate;
+    match template {
+        Some(RenderTemplate::Qwen4(_)) => "qwen4 encoder (serve/models/qwen4_encoding.py)".to_string(),
+        Some(RenderTemplate::DeepSeek41) => "deepseek41 encoder (serve/models/deepseek41_encoding.py)".to_string(),
+        Some(RenderTemplate::Jinja(render)) => render.source().to_string(),
+        None => String::new(),
+    }
+}
+
+/// The engine release's BUILD.json version seed (ENGINE-FACTS P3), read the way
+/// `ProcessEngine.__init__` reads it (basalt @ 0db0a4faa
+/// `serve/engine/process.py` 330-333: the `BUILD.json` beside the engine binary,
+/// its `version` word, `None` where the release has none or cannot be read).
+///
+/// This is a START-UP fallback only, and a `/props` `build_info` built on it can
+/// differ from Python's: at READY the engine's own INFO `engine=` word OVERWRITES
+/// `info.version` (`serve/engine/process.py` 437-439 - Flowtilla's backend applies
+/// the same overwrite to its INFO words, `basalt/metrics_agg.rs`'
+/// `InfoWords::engine_override`), and the static table cannot see that overwrite
+/// at query time: the INFO words live behind the backend's async
+/// `engine_info`/`engine_view`, and a synchronous seam for them is a
+/// frozen-interface change (the review's MEDIUM (2c): stopped and reported
+/// rather than half-wired). A model whose release carries no BUILD.json answers
+/// no version, and `/props` omits `build_info` entirely - truly no source.
+/// FOLLOWUP (LOW): source the INFO `engine=` overwrite for `/props`'s
+/// `build_info` once the engine's INFO words have a start-up-reachable seam.
+fn build_version(engine_bin: &str) -> Option<String> {
+    let path = Path::new(engine_bin).parent()?.join("BUILD.json");
+    let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    value.get("version")?.as_str().map(str::to_string)
+}
+
+/// One checked model's static engine facts (ENGINE-FACTS P3): the figures the
+/// start-up wiring knows before any engine starts, every one with the source
+/// Python reads it from - `None`/empty where Python's answer has no start-up
+/// source either, never an invented figure:
+/// - `engine`: `"basalt"` for a Basalt model, empty for the generic adapter
+///   (Python is Basalt-only; the task's own words: the generic adapter has no
+///   Basalt facts);
+/// - `version`: the BUILD.json start-up seed ([`build_version`], Basalt only) -
+///   Python overwrites it with the INFO `engine=` word at READY, which has no
+///   start-up source here (a filed LOW followup in [`build_version`]'s docs);
+/// - `n_ctx`: the configured `--max-context` ([`configured_context`], the
+///   process.py 317-318 seed); the shown-context chain's live figures
+///   (`max_context or known_ctx`, `serve/service.py` 120-121 and 1237) overlay
+///   it at read time, in [`checked_books`]' `of_model` closure;
+/// - `total_slots`/`batch`: the replica's live [`flowtilla_engine::backend::LiveFacts`] at read time
+///   (`serve/service.py` 1080, 1086), 0 here - a replica whose backend publishes
+///   no facts (the generic adapter) keeps the 0;
+/// - `chat_template`: [`template_source_of`]'s answer - the named encoder's
+///   source, a Jinja render's own template text (Python's `Template.source`), or
+///   empty where the render is none;
+/// - `sampling_defaults`: the already-ordered merged map the booking wrote
+///   (`ServerConfig::sampling_defaults`, lane E prep 1's one source - never
+///   re-parsed here in a different order);
+/// - `model_path`: the engine's `--model` argument byte for byte - Basalt: the
+///   ONE helper the launch renders it with,
+///   [`flowtilla_engine::basalt::argv::absolute_model_path`] (`std::path::absolute`
+///   of `spec.entry.path`, the Python's `os.path.abspath`, `modelfile.py:101`;
+///   `argv.rs`' `model_args` builds `["--model", model_path]` from
+///   `LaunchSpec::model_path`, which is `spec.entry.path`), so a relative or
+///   dotted config path answers the same absolute string the engine's argv
+///   carries; the generic adapter renders `{model_path}` into the profile's argv
+///   RAW from the same field, and the fact records it raw;
+/// - `vision`: `Some` the launch vision after the lazy drop for a Basalt model -
+///   the same value the vision map carries (`serve/service.py` 1507-1508 `self.vision
+///   is None`); `None` for the generic adapter, which has no vision wiring of its own
+///   to report: the fact holds no record, [`flowtilla_server::facts::EngineFacts::vision`]
+///   stays `None`, the media check skips and the engine answers on its own, as it
+///   always has (ENGINE-FACTS P3's regression guard - the fill must not turn "no
+///   record" into a known-off `Some(false)`);
+/// - `video`: `Some(false)` where the launch vision is off - Python's `video_on`
+///   is `false` whenever the vision is none (`serve/service.py` 1441-1442), a
+///   start-up fact; `None` (no record, never an invented `false`) where the
+///   vision is on and the encoder's `VIDEO` line and the `FFmpeg` check have no
+///   start-up source (a filed LOW followup), and for the generic adapter, which
+///   has no video record at all;
+/// - `autoload`: `true` for Basalt - Python's `hasattr(engine, "restart")`
+///   (`serve/handler.py` 969), and `ProcessEngine.restart`
+///   (`serve/engine/process.py` 717) is the engine Flowtilla restarts on demand;
+///   `false` for the generic adapter, which has no Python counterpart;
+/// - `elastic_kv_ceiling`: `None` - Python reads the INFO word live
+///   (`serve/service.py` 1324); the engine has not sent it at start-up;
+/// - `fit_max_tokens`: the fit set's own answer (`serve/server.py` 501).
+fn booked_facts(
+    spec: &ModelSpec,
+    model: Option<&ModelSettings>,
+    template_source: &str,
+    sampling: Option<&serde_json::Map<String, serde_json::Value>>,
+    vision: Option<bool>,
+    fit: bool,
+) -> flowtilla_server::facts::Facts {
+    use flowtilla_server::facts::Facts;
+    let basalt = spec.backend == BackendKind::Basalt;
+    let version = if basalt {
+        model.and_then(|m| m.get("--engine-bin")).and_then(build_version)
+    } else {
+        None
+    };
+    Facts {
+        engine: if basalt { "basalt".to_string() } else { String::new() },
+        version,
+        n_ctx: configured_context(model),
+        total_slots: 0,
+        chat_template: template_source.to_string(),
+        sampling_defaults: sampling.cloned().unwrap_or_default(),
+        model_path: Some(if basalt {
+            flowtilla_engine::basalt::argv::absolute_model_path(&spec.entry.path)
+        } else {
+            spec.entry.path.clone()
+        }),
+        vision,
+        video: if vision == Some(false) { Some(false) } else { None },
+        autoload: basalt,
+        dialect_caps: serde_json::Map::new(),
+        batch: 0,
+        elastic_kv_ceiling: None,
+        fit_max_tokens: fit,
+    }
 }
 
 /// The context the model's engine is configured with, 0 when it names none:
@@ -3745,15 +3953,37 @@ mod tests {
     /// inside the first 64 KiB, the sections right after, `file_bytes` the whole
     /// file.
     fn efp3a_pack(name: &str) -> Result<String, String> {
-        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        const HEADER_BYTES: usize = 65_536;
         const META: &[u8] =
             br#"{"name":"efp3a","gguf_kv":{"general.architecture":"qwen4exp","tokenizer.chat_protocol":"qwen4"}}"#;
+        efp3a_pack_secs(name, META, &[])
+    }
+
+    /// A Qwen-dialect pack for the Jinja render's facts (the review's MEDIUM
+    /// (2a)): the same minimal layout with a `qwen35moe` meta and NO chat
+    /// protocol - `dialect_for` answers the plain Qwen dialect (`QWEN_ARCHS`
+    /// without the Qwen4 signal) - plus the pack's own
+    /// `tokenizer/chat_template.jinja` (`pack_dialect` reads it and `render_of`
+    /// builds `RenderTemplate::Jinja` over it), so the booked `chat_template`
+    /// fact is the template's own source text.
+    fn efp3a_qwen_pack(name: &str, template: &str) -> Result<String, String> {
+        const META: &[u8] = br#"{"name":"efp3a","gguf_kv":{"general.architecture":"qwen35moe"}}"#;
+        efp3a_pack_secs(
+            name,
+            META,
+            &[("tokenizer/chat_template.jinja", template.as_bytes().to_vec())],
+        )
+    }
+
+    /// The pack writer's body, parameterized: `meta`'s bytes and any `extra`
+    /// sections on the fixture's layout.
+    fn efp3a_pack_secs(name: &str, meta: &[u8], extra: &[(&str, Vec<u8>)]) -> Result<String, String> {
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        const HEADER_BYTES: usize = 65_536;
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/efp3a_rebase");
         std::fs::create_dir_all(&dir).map_err(|err| format!("the pack dir {}: {err}", dir.display()))?;
         let tok = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok");
         let wide = |n: usize| -> Result<u64, String> { u64::try_from(n).map_err(|err| err.to_string()) };
-        let mut secs: Vec<(&str, Vec<u8>)> = vec![("meta", META.to_vec())];
+        let mut secs: Vec<(&str, Vec<u8>)> = vec![("meta", meta.to_vec())];
         for (section, file) in [
             ("tokenizer/vocab.json", "vocab.json"),
             ("tokenizer/merges.txt", "merges.txt"),
@@ -3764,6 +3994,7 @@ mod tests {
             let data = std::fs::read(&path).map_err(|err| format!("the tokenizer file {}: {err}", path.display()))?;
             secs.push((section, data));
         }
+        secs.extend_from_slice(extra);
         let mut index: Vec<u8> = Vec::new();
         let mut body: Vec<u8> = Vec::new();
         let mut offset = wide(HEADER_BYTES)?;
@@ -3972,6 +4203,159 @@ mod tests {
             cfg.engine_facts.vision(cfg.models[1].0),
             Some(false),
             "a model with no vision word is none"
+        );
+        Ok(())
+    }
+
+    /// The review's MEDIUM (1): the static `model_path` is the engine's
+    /// `--model` BYTE for byte - and the launch renders that word through
+    /// `std::path::absolute` (argv.rs's `launch`, the Python's `os.path.abspath`,
+    /// `modelfile.py:101`), while the facts once recorded the raw spec path, so
+    /// a RELATIVE, dotted `model` word made `/props` and the engine's argv
+    /// disagree. The loader joins the config's model word onto the config file's
+    /// OWN directory (`flowtilla-config` schema.rs 899, `here` the
+    /// canonicalized config dir at 628-631), so the booked spec's path carries
+    /// the config dir plus the dotted word - and `absolute` strips the `.`
+    /// segments the raw string keeps. Both sides read the ONE helper
+    /// ([`flowtilla_engine::basalt::argv::absolute_model_path`]) now: this pins
+    /// the booked fact and the launch's own argv together on a relative, dotted
+    /// path that exists.
+    #[test]
+    fn the_static_model_path_is_the_launch_absolute_path_byte_for_byte() -> Result<(), String> {
+        let pack = efp3a_pack("relpath")?;
+        // The config dir `checked_cfg`'s `write_config` writes into, canonicalized
+        // the way the loader canonicalizes the config file itself.
+        let config_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_book");
+        std::fs::create_dir_all(&config_dir).map_err(|err| err.to_string())?;
+        let config_dir = std::fs::canonicalize(&config_dir).map_err(|err| err.to_string())?;
+        let pack_path = std::fs::canonicalize(&pack).map_err(|err| err.to_string())?;
+        let rel = relative_dotted(&config_dir, &pack_path);
+        assert!(rel.starts_with("./"), "the word is relative and dotted: {rel}");
+        // The loader's join (`here.join(expanduser(&model))`): the spec's own path.
+        let joined = config_dir.join(&rel).to_string_lossy().into_owned();
+        assert_ne!(joined, rel, "the join is not the raw word");
+        let text = format!(r#"{{"models": [{{"model": "{rel}"}}]}}"#);
+        let cfg = checked_cfg(&text, "efp3_relpath.json", "efp3_relpath_logs")?;
+        let facts = cfg
+            .engine_facts
+            .of_model(cfg.models[0].0)
+            .ok_or("the booked model has no facts")?;
+        let expected = flowtilla_engine::basalt::argv::absolute_model_path(&joined);
+        assert_ne!(
+            facts.model_path.as_deref(),
+            Some(joined.as_str()),
+            "the fact is not the spec path raw - the launch's absolute strips what the raw string keeps"
+        );
+        assert_eq!(
+            facts.model_path.as_deref(),
+            Some(expected.as_str()),
+            "the booked model_path is the launch's absolute path"
+        );
+        // The launch side of the same equality: argv's --model carries the
+        // helper's answer for the spec's own path.
+        let spec = LaunchSpec::new("m", joined.clone());
+        let opts = BasaltOptions {
+            grammar: true,
+            more_samplers: false,
+            gbnf_grammar: false,
+            debug: false,
+            vision: Vision::Off,
+            cache_dir: std::path::PathBuf::from("/cache"),
+        };
+        let launches = flowtilla_engine::basalt::argv::launch(&spec, "/nowhere/basalt", None, &opts);
+        let one = launches.first().ok_or("the launch produced no argv")?;
+        let at = one
+            .argv
+            .iter()
+            .position(|word| word == "--model")
+            .ok_or("no --model word")?;
+        let model_word = one.argv.get(at + 1).ok_or("the --model word carries no value")?;
+        assert_eq!(model_word, &expected, "the launch's --model is the helper's answer");
+        assert_eq!(
+            facts.model_path.as_deref(),
+            Some(model_word.as_str()),
+            "/props' model_path and the engine's --model are byte for byte"
+        );
+        Ok(())
+    }
+
+    /// The pack's path as a RELATIVE, dotted string from `cwd`: `./` plus the
+    /// `..`-hopping path - the `.` segment is what `absolute` normalizes, and
+    /// the `..` hops make the string differ from the raw absolute one whatever
+    /// the cwd stands.
+    fn relative_dotted(cwd: &Path, target: &Path) -> String {
+        let cp: Vec<_> = cwd.components().collect();
+        let tp: Vec<_> = target.components().collect();
+        let common = cp.iter().zip(tp.iter()).take_while(|(a, b)| a == b).count();
+        let mut out = String::from("./");
+        for _ in common..cp.len() {
+            out.push_str("../");
+        }
+        for part in &tp[common..] {
+            out.push_str(&part.as_os_str().to_string_lossy());
+            out.push('/');
+        }
+        out.trim_end_matches('/').to_string()
+    }
+
+    /// The review's MEDIUM (2a): a Jinja render's `/props` `chat_template` is
+    /// the template's OWN source text - Python's `svc.template.source` for a
+    /// Jinja template IS that text (`serve/frontend.py` 65:
+    /// `self.source = source`) - not the empty string the facts answered
+    /// before. A Qwen-dialect pack (a `qwen35moe` meta, no chat protocol, its
+    /// own `tokenizer/chat_template.jinja`) renders `RenderTemplate::Jinja`,
+    /// and the booked fact answers the template verbatim.
+    #[test]
+    fn the_jinja_render_answers_the_template_source_as_its_chat_template() -> Result<(), String> {
+        const TEMPLATE: &str = "{% for message in messages %}{{ message.role }}: {{ message.content }}{% endfor %}";
+        let pack = efp3a_qwen_pack("jinja", TEMPLATE)?;
+        let text = format!(r#"{{"models": [{{"model": "{pack}"}}]}}"#);
+        let cfg = checked_cfg(&text, "efp3a_jinja.json", "efp3a_jinja_logs")?;
+        let facts = cfg
+            .engine_facts
+            .of_model(cfg.models[0].0)
+            .ok_or("the booked model has no facts")?;
+        assert_eq!(
+            facts.chat_template, TEMPLATE,
+            "a Jinja render's chat_template is the template's own source"
+        );
+        Ok(())
+    }
+
+    /// The review's MEDIUM (2b): the `video` fact records only what Python
+    /// knows at start-up - `Some(false)` where the launch vision is off
+    /// (Python's `video_on` is `false` whenever the vision is none,
+    /// `serve/service.py` 1441-1442), and `None` (no record, never an invented
+    /// `false`) where the vision is on and the encoder's `VIDEO` line and the
+    /// `FFmpeg` check have no start-up source.
+    #[test]
+    fn the_video_fact_records_only_the_start_up_knowable() -> Result<(), String> {
+        let plain = efp3a_pack("vid-plain")?;
+        let dynamic = efp3a_pack("vid-dyn")?;
+        let text = format!(
+            r#"{{"models": [
+               {{"model": "{plain}"}},
+               {{"model": "{dynamic}", "vision": "dynamic"}}]}}"#
+        );
+        let cfg = checked_cfg(&text, "efp3a_video.json", "efp3a_video_logs")?;
+        let plain_facts = cfg
+            .engine_facts
+            .of_model(cfg.models[0].0)
+            .ok_or("the plain model has no facts")?;
+        assert_eq!(plain_facts.vision, Some(false));
+        assert_eq!(
+            plain_facts.video,
+            Some(false),
+            "vision off: Python's video_on is false by rule"
+        );
+        let dynamic_facts = cfg
+            .engine_facts
+            .of_model(cfg.models[1].0)
+            .ok_or("the dynamic model has no facts")?;
+        assert_eq!(dynamic_facts.vision, Some(true));
+        assert_eq!(
+            dynamic_facts.video, None,
+            "vision on: no VIDEO line and no FFmpeg check at start-up - no record"
         );
         Ok(())
     }

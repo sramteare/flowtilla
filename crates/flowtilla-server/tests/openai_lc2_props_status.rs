@@ -40,8 +40,8 @@ fn basalt_facts() -> Facts {
         chat_template: "T".into(),
         sampling_defaults: sampling.as_object().expect("an object").clone(),
         model_path: Some("/m.gguf".into()),
-        vision: true,
-        video: false,
+        vision: Some(true),
+        video: Some(false),
         autoload: true,
         dialect_caps: caps.as_object().expect("an object").clone(),
         batch: 0,
@@ -159,7 +159,7 @@ async fn basalt_facts_answer_the_full_props() {
 #[tokio::test]
 async fn video_on_adds_the_video_capability() {
     let mut facts = basalt_facts();
-    facts.video = true;
+    facts.video = Some(true);
     let server = loaded_server(Some(facts)).await;
     let (status, body) = server.get_json("/props").await;
     assert_eq!(status, 200, "{body}");
@@ -167,6 +167,29 @@ async fn video_on_adds_the_video_capability() {
     assert_eq!(
         body["basalt"]["capabilities"],
         json!(["answer_now", "logprobs", "documents", "video"]),
+        "{body}"
+    );
+}
+
+/// Video with NO record stands `null`, never an invented `false` or `true`
+/// (the review's MEDIUM (2b)): vision on and no video-state source at start-up
+/// - the encoder's `VIDEO` line and the `FFmpeg` check have none, a filed LOW
+/// followup - leaves `Facts::video` `None`, so `/props` answers `null` and the
+/// `basalt` block's capability list stays at the fixed three. Python's `false`
+/// stands only where `video_on` is false BY RULE (vision none,
+/// `serve/service.py` 1441-1442), which the vision-off fact carries as
+/// `Some(false)` - never a guess.
+#[tokio::test]
+async fn video_without_a_record_stands_null() {
+    let mut facts = basalt_facts();
+    facts.video = None;
+    let server = loaded_server(Some(facts)).await;
+    let (status, body) = server.get_json("/props").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["modalities"], json!({"vision": true, "video": null}), "{body}");
+    assert_eq!(
+        body["basalt"]["capabilities"],
+        json!(["answer_now", "logprobs", "documents"]),
         "{body}"
     );
 }
