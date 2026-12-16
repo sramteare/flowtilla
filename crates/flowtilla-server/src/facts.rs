@@ -43,8 +43,13 @@ pub struct Facts {
     /// it always has for one the facts do not cover).
     pub vision: Option<bool>,
 
-    /// Video input on (`svc.video_on()`).
-    pub video: bool,
+    /// Video input on (`svc.video_on()`), `None` where these facts hold no
+    /// video record: Python's `video_on` is `false` whenever the vision is none
+    /// (a start-up fact, `Some(false)`), and the vision-on case reads the
+    /// encoder's `VIDEO` line and the `FFmpeg` check - no start-up source for
+    /// either - so a vision-on model and the generic adapter hold no record
+    /// (`None`) rather than an invented `false` (a filed LOW followup).
+    pub video: Option<bool>,
 
     /// The engine restarts a model itself (`hasattr(engine, "restart")`):
     /// `models_autoload`, `auto_load`.

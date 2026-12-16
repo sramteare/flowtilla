@@ -108,7 +108,7 @@ The capture's answer, field by field (all six checked fields):
 | `engine` | `"basalt"` | `serve/handler.py` 559-568: `/health` 200 carries `"service": "basalt"` (L567); `llm-stats`' `detect()` returns `"basalt"` on it |
 | `info.model` | `"m"` | `serve/handler.py` 586-589: `/v1/models` lists `router.models()` (`serve/router.py` 756), whose rows are `Service.model_entry()` (`serve/service.py` 114-127): `"id": self.model`, the configured alias - `m` here |
 | `info.ctx` | `4096` | `serve/service.py` 120-121: `meta.n_ctx` = `engine.max_context or known_ctx or configured_ctx` - the fake's READY word, 4096; `llm-stats` reads it from `/v1/models` (`serve/handler.py` 586-589) |
-| `cards` | `["m"]` (the projection of the capture's card map: the model resident on one card, the other card empty) | `serve/handler.py` 607 answers `router.card_state()` (`serve/router.py` 1297): every card of the server, its residents and holder; the projection is the sorted residents of all cards |
+| `cards` | `["m"]` (the projection of the capture's card map: the engine's one-card `--gpu-plan` answer is the card the model is resident on; the map also lists the host's other cards - NVML's `card_count()`, `serve/config.py` 171-179, unioned in at `serve/router.py` 1313 - with no residents) | `serve/handler.py` 607 answers `router.card_state()` (`serve/router.py` 1297): every card of the server, its residents and holder; the projection is the sorted residents of all cards |
 | `counters` | the seven zeros below | `serve/handler.py` 542 answers `router.metrics(shown)`; `serve/service.py` 1206 builds `totals` from the accounting (L252: `prompt`/`reused`/`written`/`prompt_ms`/`decode_ms` all `0` with no request), 1225 builds `live` from `slot_stats()` (1078-1087: `active` 0, `queue_depth` 0); `llm-stats`' `basalt_counters()` maps them |
 | `slots` | `max(1, engine.batch)` = 2 rows of 23 keys each, every figure the idle one, `n_ctx` 4096 | `serve/handler.py` 879-940 answers `slot_table()[0]`; `serve/service.py` 1080, 1086 give the row count (`max(1, engine.batch)` - the fake's `INFO batch_slots=2`), 1148-1155 the row's keys and their idle figures, `serve/console.py` 191-205 the three console `null`s; `llm-stats` reads the rows at 258-264, 960-1000, 1024-1140, 1580-1625 |
 
@@ -135,7 +135,7 @@ gate; unset or empty, the test prints
 `skipped: FLOWTILLA_TOOLS_DIR is not set` and passes.
 
 ```sh
-FLOWTILLA_TOOLS_DIR=$HOME/dev/engines/bin \
+FLOWTILLA_TOOLS_DIR=/path/to/llm-tools/bin \
   cargo nextest run -E 'binary(tool_gate)'
 ```
 

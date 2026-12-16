@@ -21,6 +21,10 @@ use crate::pyfmt;
 #[derive(Debug)]
 pub struct ChatTemplate {
     env: Environment<'static>,
+    /// The template's own source text, as compiled: Python's `Template.source`
+    /// (`serve/frontend.py` 65: `self.source = source`), which the server's
+    /// `/props` answers as `chat_template` for a Jinja render.
+    source: String,
 }
 
 /// Why rendering failed.
@@ -58,9 +62,18 @@ impl ChatTemplate {
         // [`RequestMarker`] in its source chain marks it, so that [`map_render_error`] turns
         // exactly this error back into a [`TemplateError::Request`].
         env.add_function("raise_exception", raise_exception);
-        env.add_template_owned("chat", source.to_string())
+        let owned = source.to_string();
+        env.add_template_owned("chat", owned.clone())
             .map_err(|err| TemplateError::Template(err.to_string()))?;
-        Ok(Self { env })
+        Ok(Self { env, source: owned })
+    }
+
+    /// The template's own source text, as compiled - Python's `Template.source`
+    /// (`serve/frontend.py` 65), which `/props`'s `chat_template` answers
+    /// verbatim for a Jinja render.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.source
     }
 
     /// Render the template.

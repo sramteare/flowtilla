@@ -335,8 +335,7 @@ pub fn launch(
     opts: &BasaltOptions,
 ) -> Vec<BasaltLaunch> {
     let words = with_conversation_dir(&spec.engine_words, &opts.cache_dir);
-    let model_path = std::path::absolute(&spec.model_path)
-        .map_or_else(|_| spec.model_path.clone(), |path| path.display().to_string());
+    let model_path = absolute_model_path(&spec.model_path);
     // `PL1b`: the spec's vision mode is the launch's own - a placement's mode
     // reaches the argv the model-wide options alone cannot - and the options'
     // kind stands where the spec carries no mode at all (a lazy drop and a
@@ -376,4 +375,17 @@ pub fn launch(
             }
         })
         .collect()
+}
+
+/// The model path as the engine's `--model` carries it: [`std::path::absolute`]
+/// of the spec's path - the Python's `os.path.abspath` (`modelfile.py:101`, no
+/// filesystem access), and the raw string where the cwd cannot be read. The
+/// launch renders `--model` with it, and the server's static engine facts answer
+/// the same string as their `model_path`, so `/props` names the model byte for
+/// byte the way the engine's own argv does: the facts once recorded the raw
+/// config word while the launch rendered it absolute, and a relative or dotted
+/// `model` path made the two disagree.
+#[must_use]
+pub fn absolute_model_path(model_path: &str) -> String {
+    std::path::absolute(model_path).map_or_else(|_| model_path.to_string(), |path| path.display().to_string())
 }

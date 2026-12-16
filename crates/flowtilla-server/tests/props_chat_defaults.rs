@@ -49,7 +49,7 @@ fn engine_facts() -> Facts {
         sampling_defaults: sampling.as_object().expect("an object").clone(),
         model_path: Some("/m.gguf".into()),
         vision: Some(true),
-        video: false,
+        video: Some(false),
         autoload: true,
         dialect_caps: caps.as_object().expect("an object").clone(),
         batch: 0,

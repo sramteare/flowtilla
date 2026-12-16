@@ -121,8 +121,9 @@ pub struct ServerConfig {
     /// `/v1/status` add beyond the core's books, and what `/slots` reads its
     /// rows' `n_ctx` from (`serve/service.py` 1148: the engine's
     /// `max_context`). `None` for a model is "no facts" and every route answers
-    /// as without them; the default answers `None` for every model - LC5 fills
-    /// it, and `/slots` falls back to the slot's own context until then.
+    /// as without them; the default answers `None` for every model - the
+    /// production table fills the static part per booked model through
+    /// [`crate::facts::EngineFacts::with_static`] (ENGINE-FACTS P3).
     pub engine_facts: crate::facts::EngineFacts,
     /// The routes whose state only the start-up can build (TM10b-2b): each is
     /// mounted when set. `main.rs` sets every field, except that with telemetry

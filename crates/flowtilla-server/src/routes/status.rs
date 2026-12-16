@@ -687,10 +687,16 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
 
 /// The `/props` body of a model whose engine has answered: the Python's dict
 /// in the Python's key order (`serve/handler.py` 945-980), `model_path` and
-/// `build_info` appended only where the engine gives them. The `modalities` row
-/// answers the facts' own records: `vision` stands `null` where the facts hold no
-/// vision record (the generic adapter - Flowtilla wires none of its own, and the
-/// engine answers on its own), never an invented `false`. The `basalt` block
+/// `build_info` appended only where the engine gives them (`build_info`'s
+/// version is the BUILD.json start-up seed - Python's INFO `engine=` overwrite
+/// at READY has no start-up source here, a filed LOW followup in `build_version`
+///'s docs). The `modalities` row answers the facts' own records: `vision` stands
+/// `null` where the facts hold no vision record (the generic adapter - Flowtilla
+/// wires none of its own, and the engine answers on its own), and `video` stands
+/// `null` wherever no video record exists (vision on with no encoder `VIDEO`
+/// line and `FFmpeg` source at start-up, and the generic adapter) - `false` only
+/// where Python's `video_on` is false by rule (vision none,
+/// `serve/service.py` 1441-1442) - never an invented figure. The `basalt` block
 /// is Basalt's own (engine-agnostic: other engines get none yet - followup).
 /// The `params` row is [`generation_params`] over `configured` - the
 /// per-model sampling defaults the start-up wiring booked - where the model has
@@ -765,7 +771,7 @@ fn generation_params(defaults: &Map<String, Value>) -> Value {
 /// list (`serve/handler.py` 971-980) with `video` on top when video is on.
 fn basalt_block(facts: &crate::facts::Facts) -> Value {
     let mut capabilities = vec![json!("answer_now"), json!("logprobs"), json!("documents")];
-    if facts.video {
+    if facts.video == Some(true) {
         capabilities.push(json!("video"));
     }
     json!({
