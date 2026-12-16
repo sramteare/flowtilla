@@ -15,7 +15,7 @@ use crate::basalt::wire;
 use crate::outcome::EngineError;
 
 use super::owner_send;
-use super::session_run::{Channel, Event, Task};
+use super::session_run::{unlink_resolved, Channel, Event, Task};
 use super::session_run_live::prompt_len;
 use super::session_task::{CtlCommand, CtlOutcome, PendingCtl, SessionJob};
 use super::sleep_book::SuspendState;
@@ -36,12 +36,19 @@ impl Task {
             SessionJob::Request(request) => {
                 // `generate`'s first act is the `alive()` check (P2020,2024): over closed
                 // control lines the request was not sent, and it must not create a core or
-                // write GEN/PROMPT to a dead door.
-                if self.ctl_closed {
+                // write GEN/PROMPT to a dead door. Fix 2 (retired admission): a RETIRED
+                // engine (fix 1's `retired` - `_retire` sets `ended` at P921, before the
+                // kill and the EOF) is not alive either: the request owes the same not-sent
+                // death at once, never a write to the dead door.
+                if self.ctl_closed || self.retired {
                     // TM9: no figures - Python restarts the engine in `ensure_loaded` or
                     // clears `busy` on a failed restart (`basalt @ 0db0a4faa serve/service.py`
                     // 1882-1884); the death-between race cannot be told apart here, and a
                     // retry on the new session would count the prompt twice.
+                    // Fix 1: a resolved media request's combined file goes with
+                    // the refusal - the request never reaches a core, so its
+                    // side never unlinks it (service.py 1481-1485's unlink).
+                    unlink_resolved(request.embeddings.as_ref());
                     request.producer.error(EngineError::Died {
                         note: super::session_task::NOT_SENT.to_string(),
                     });
@@ -67,6 +74,10 @@ impl Task {
                     // TM9: no figures - Python wakes first (serve/service.py 489-491) and a
                     // failed wake's GpuBusy clears `busy` before the raise (1881-1885), so
                     // its `finally` (2282) adds nothing.
+                    // Fix 1: a resolved media request refused here loses its
+                    // combined file with the refusal, as every other way out
+                    // does.
+                    unlink_resolved(request.embeddings.as_ref());
                     request.producer.error(EngineError::Asleep);
                     request.producer.end();
                     return;
@@ -75,6 +86,11 @@ impl Task {
                     // TM9: no figures - Python holds this request on the FIFO before
                     // `busy=True` (serve/service.py 1826, 1852); the `finally` never runs for
                     // a request still queued.
+                    // Fix 1: a resolved media request refused here (no `GENI`
+                    // over a command in flight) loses its combined file with
+                    // the refusal; the client's retry finds every payload in
+                    // the cache, so the pipe never runs a second time for it.
+                    unlink_resolved(request.embeddings.as_ref());
                     request.producer.error(EngineError::Busy);
                     request.producer.end();
                     return;
@@ -82,6 +98,10 @@ impl Task {
                 self.add(*request).await;
             }
             SessionJob::Ctl(command) => self.ctl_take(command).await,
+            // `MV1b` slice 5: an `ENC`/`ENCV` job takes the next free moment -
+            // Python's `_encode` waits for the FIFO and the `ctl` lock rather
+            // than being refused (process.py:934-940), so this queues it.
+            SessionJob::Encode(command) => self.enc_job(command).await,
             // The slot table read (R6): the board answers as it stands - the
             // `/slots` view never waits on the run, it reports it.
             SessionJob::Slots(reply) => {
@@ -101,6 +121,7 @@ impl Task {
     /// as `_control` reads `self.lines` only holding the `ctl` lock (P1070-1164).
     pub(super) async fn ctl_event(&mut self, event: Event) {
         self.ctl_timeout();
+        self.enc_timeout();
         let Some(what) = self.ctl_pending.as_ref().map(|pending| pending.what.clone()) else {
             self.on_event(event).await;
             return;
@@ -128,26 +149,59 @@ impl Task {
             }
             // The background encode's answer (C1a round 3b) is not a control line: a command in
             // flight holds the control lines alone, and the encode owes it nothing.
-            Event::Slot(..) | Event::Prompt(_) | Event::Closed(_) | Event::Encoded(_) => {}
+            // `MV1b` slice 5: an `ENC OK `/`ENC ERR ` reply is the encode waiter's line and
+            // not a control line either - and an encode never runs beside a command in
+            // flight (it waits for `ctl_pending` to clear), so the reply finds no job and
+            // is dropped; it falls through to `on_event`, which routes it to the waiter.
+            // `MV1b` slice 6: a parked media request's pipeline answer is no control line
+            // either - it falls through to `on_event` like the encode's reply.
+            Event::Slot(..)
+            | Event::Prompt(_)
+            | Event::Closed(_)
+            | Event::Encoded(_)
+            | Event::Enc(_)
+            | Event::Media(..) => {}
         }
         self.on_event(event).await;
     }
 
-    /// Accept one command: `Busy` over live work, `Dead` over closed lines or a
-    /// failed write (Python retires the engine when its `_send` raises, P842-844).
-    async fn ctl_take(&mut self, command: CtlCommand) {
+    /// Accept one command: `Dead` over a retired/closed engine (Python's `alive()`
+    /// first line, P840 - ahead of any busy state), `Busy` over live work, `Dead`
+    /// over a failed write (Python retires the engine when its `_send` raises,
+    /// P842-844).
+    pub(super) async fn ctl_take(&mut self, command: CtlCommand) {
         let CtlCommand { line, timeout, reply } = command;
         let what = line.split(' ').next().unwrap_or(line.as_str()).to_string();
-        if self.ctl_pending.is_some() || self.cores.iter().any(Option::is_some) || !self.solo_q.is_empty() {
-            let _ = reply.send(CtlOutcome::Busy);
-            return;
-        }
-        // `_vram_command`'s first line: `if not self.alive()` (P840).
-        if self.ctl_closed {
+        // `_vram_command`'s FIRST line: `if not self.alive()` (P840). A retired
+        // engine is not alive - the command owes the alive refusal at once, never
+        // a write to the dead door. Fix 3 (DS): this check comes AHEAD of the Busy
+        // one below, because a retired engine's queued work is dead WITH it - a
+        // `VRAM`/`SLEEP`/`WAKE` over a retired engine that still holds a queued
+        // solo request or a live core would otherwise answer the retryable `Busy`,
+        // and the router's retry would spin until the EOF drains the queue. `alive`
+        // is the engine's own state, not the queue's, so it is answered first.
+        if self.ctl_closed || self.retired {
             let _ = reply.send(CtlOutcome::Dead("the engine is not running".to_string()));
             return;
         }
+        // `MV1b` slice 5: an encode in flight holds the lines the way a command in
+        // flight does - Python's batch `_encode` takes the `ctl` lock first
+        // (process.py:934-940), so a `VRAM`/`SLEEP`/`WAKE` over it is the busy
+        // the router retries for.
+        if self.ctl_pending.is_some()
+            || self.enc_pending.is_some()
+            || self.cores.iter().any(Option::is_some)
+            || !self.solo_q.is_empty()
+        {
+            let _ = reply.send(CtlOutcome::Busy);
+            return;
+        }
         if !owner_send::request_write(&self.door, &format!("{line}\n")).await {
+            // Fix 1: `_vram_command`'s failed `_send` RETIRES the engine
+            // (`except EngineDied: self._retire(...)`, P841-843) - `ended`
+            // before the EOF lands, so the encode jobs still waiting owe the
+            // alive refusal, not a write to the dead pipe.
+            self.retired = true;
             owner_send::stop_now(&self.door);
             let _ = reply.send(CtlOutcome::Dead(format!("the {what} command failed")));
             return;
@@ -156,16 +210,33 @@ impl Task {
         self.ctl_pending = Some(PendingCtl { what, deadline, reply });
     }
 
-    /// The task's next wake: the soonest of the cores' deadlines and the command's
-    /// answer bound (`_vram_command`'s `timeout`, P845-849).
+    /// The task's next wake: the soonest of the cores' deadlines, the command's
+    /// answer bound (`_vram_command`'s `timeout`, P845-849) and - `MV1b` slice 5 -
+    /// the encode job's answer bound (`_encode`'s `deadline`, P948).
     pub(super) fn ctl_wake(&self, next: Option<Duration>) -> Option<Duration> {
-        let Some(pending) = &self.ctl_pending else { return next };
-        let left = pending.deadline.0.saturating_sub(self.now().0);
-        Some(next.map_or(left, |next| next.min(left)))
+        let left = self
+            .ctl_pending
+            .as_ref()
+            .map(|pending| pending.deadline.0.saturating_sub(self.now().0));
+        let enc = self.enc_wake(None);
+        let soonest = match (left, enc) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        match soonest {
+            Some(left) => Some(next.map_or(left, |next| next.min(left))),
+            None => next,
+        }
     }
 
     /// Python's `_retire` of a timed-out command (P860-865): the engine that did
-    /// not answer goes, and the wait loses to its death.
+    /// not answer goes, and the wait loses to its death. Fix 1: the timeout is
+    /// a `_retire` - `ended` (P921) is set BEFORE the stop, so the engine is
+    /// not alive from here: the encode jobs still waiting owe the alive refusal
+    /// ([`pump_enc`](super::session_run_enc::Task::pump_enc) drains them) and a
+    /// new one is refused at the door ([`enc_job`](super::session_run_enc::Task::enc_job)).
     pub(super) fn ctl_timeout(&mut self) {
         let expired = self
             .ctl_pending
@@ -174,6 +245,7 @@ impl Task {
         if !expired {
             return;
         }
+        self.retired = true;
         owner_send::stop_now(&self.door);
         if let Some(pending) = self.ctl_pending.take() {
             let _ = pending.reply.send(CtlOutcome::Dead(format!(

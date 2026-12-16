@@ -11,8 +11,8 @@ use tokio::sync::mpsc;
 use crate::generate::GenRequest;
 use crate::outcome::EngineError;
 
-use super::session_run::{Bound, Task};
-use super::session_task::{not_sent_prompt_len, SessionJob, NOT_SENT};
+use super::session_run::{unlink_resolved, Bound, Task};
+use super::session_task::{not_sent_prompt_len, CtlOutcome, EncodeOutcome, SessionJob, NOT_SENT};
 
 impl Task {
     /// The loop's exit over a closed engine (the `events` channel ended, or its request
@@ -48,17 +48,38 @@ impl Task {
         for id in self.live() {
             self.end_core(id);
         }
+        // MV1b slice 6: a media request parked while its sources were read or
+        // encoded never reached a core - Python's `prepare` failing over a
+        // dead engine ends the request before the run (service.py 1481-1485's
+        // unlink covers the file); the pipeline's own answer finds no place
+        // for itself and unlinks what it made. No figures: the request never
+        // ran, as the solo queue's ending adds none.
+        while let Some((_, parked)) = self.media_pending.pop() {
+            parked.producer.error(EngineError::Died {
+                note: NOT_SENT.to_string(),
+            });
+            parked.producer.end();
+        }
         while let Some(request) = self.solo_q.pop_front() {
             // TM9: no figures - Python's fifo waiter (`basalt @ 0db0a4faa
             // serve/service.py` 1826) has no `busy` yet (1852 comes after it), so the
             // `finally` (2282-2309) has nothing to add; a failed restart clears busy
             // (1882-1884). `rust_differs`: Python serves this request after a restart -
             // this port ends the task and refuses it with the not-sent `Died`.
+            // Fix 1: a queued resolved media request's combined file goes with
+            // it - no core ever takes it (service.py 1481-1485's unlink).
+            unlink_resolved(request.embeddings.as_ref());
             request.producer.error(EngineError::Died {
                 note: NOT_SENT.to_string(),
             });
             request.producer.end();
         }
+        // MV1b slice 5: an encode job the task took but never sent owes its
+        // caller the death - the engine is gone, and the waiters never reach a
+        // pipe that would answer them. (The EOF route normally answers them
+        // first - `enc_eof` on the replies' `Closed` - this is the guard for
+        // every exit that is not.)
+        self.enc_eof();
     }
 
     /// Close and drain the request channel: a `SessionJob::Request` that was submitted but
@@ -71,15 +92,39 @@ impl Task {
     pub(super) fn drain_requests(requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
         requests.close();
         while let Ok(job) = requests.try_recv() {
-            if let SessionJob::Request(request) = job {
-                // TM9: no figures - the request never reached the task: Python's fifo
-                // waiter (`basalt @ 0db0a4faa serve/service.py` 1826) has no `busy` yet
-                // (1852 comes after it; a failed restart clears busy, 1882-1884), so the
-                // `finally` (2282-2309) has nothing to add.
-                request.producer.error(EngineError::Died {
-                    note: NOT_SENT.to_string(),
-                });
-                request.producer.end();
+            match job {
+                SessionJob::Request(request) => {
+                    // TM9: no figures - the request never reached the task: Python's fifo
+                    // waiter (`basalt @ 0db0a4faa serve/service.py` 1826) has no `busy` yet
+                    // (1852 comes after it; a failed restart clears busy, 1882-1884), so the
+                    // `finally` (2282-2309) has nothing to add.
+                    // Fix 1: a resolved media request buffered on the channel owes
+                    // its combined file the same unlink - no core ever takes it.
+                    unlink_resolved(request.embeddings.as_ref());
+                    request.producer.error(EngineError::Died {
+                        note: NOT_SENT.to_string(),
+                    });
+                    request.producer.end();
+                }
+                // MV1b slice 5: an encode job that never reached the task owes
+                // its caller the death too - the receiver learns the engine is
+                // gone instead of waiting on a task that ended.
+                SessionJob::Encode(command) => {
+                    let _ = command.reply.send(EncodeOutcome::Dead(NOT_SENT.to_string()));
+                }
+                // Fix 1: the command's death wears the shape the task's own
+                // alive check answers (`ctl_take`: "the engine is not
+                // running") - the NOT_SENT text names a REQUEST's unwritten
+                // line, and this is a command's.
+                SessionJob::Ctl(command) => {
+                    let _ = command
+                        .reply
+                        .send(CtlOutcome::Dead("the engine is not running".to_string()));
+                }
+                // The slot table read answers nothing: its waiter reads the
+                // dropped reply as the task's end (the wiring's `Died`), and a
+                // table of a dead engine has no rows to give.
+                SessionJob::Slots(_) => {}
             }
         }
     }

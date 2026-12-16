@@ -73,6 +73,14 @@ pub enum Dest {
     /// A batch slot's own queue, `BT `/`BP `/`BDONE ` with a usable index
     /// (process.py:560-568).
     Slot(usize),
+    /// An `ENC OK `/`ENC ERR ` line (`MV1b` slice 5): the encode waiter's own
+    /// queue. Python's `_pump` puts these in `self.lines` (process.py:571) and
+    /// its service FIFO guarantees only the encode caller reads them - it holds
+    /// the FIFO and the control lines across `_encode` (process.py:930-965).
+    /// Rust has no FIFO to hold, so the replies get a queue of their own: they
+    /// can never land in `pending_ctl`, be dropped by the `ctl_pending` rule
+    /// (`session_run_ctl.rs`) or reach a request's core.
+    Enc,
     /// Everything else: the control queue (process.py:571).
     Ctl,
 }
@@ -127,6 +135,23 @@ pub fn route(line: &str, batch_slots: usize) -> Routed {
         return plain(Dest::Prompt);
     }
     let progress = batch_slots > 0;
+    // `MV1b` slice 5: the encode replies get their own queue (the `Dest::Enc`
+    // doc): Python routes them to `self.lines` (process.py:571) behind its FIFO,
+    // the progress stamp of every line past the `PROMPT ` check applies to them
+    // as ever (process.py:558-559), and the batch-slot check above never matches
+    // them (`BT `/`BP `/`BDONE ` heads only). Fix 1: the space is the payload's
+    // DELIMITER, not part of the head - a bare `ENC OK` (a truncated reply) goes
+    // to the encode queue like the rest, where its parse answers nothing and the
+    // line is dropped, exactly as Python's `_encode` read loop reads past a line
+    // that is neither reply (P948-962); sending it to `pending_ctl` instead
+    // would hand it to the next request's core as a control line.
+    if s.starts_with("ENC OK") || s.starts_with("ENC ERR") {
+        return Routed {
+            dest: Dest::Enc,
+            progress,
+            slot_end: false,
+        };
+    }
     if batch_slots > 0 && (s.starts_with("BT ") || s.starts_with("BP ") || s.starts_with("BDONE ")) {
         if let Some(slot) = slot_index(s, batch_slots) {
             return Routed {

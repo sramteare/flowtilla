@@ -284,6 +284,15 @@ pub struct SessionRequest {
     pub request: GenRequest,
     /// Where the Deltas, the end and the error go.
     pub producer: Producer,
+    /// The request's combined media embeddings file (`MV1b` slice 6, fix 1): the
+    /// path a resolved media request's spec carries (`SessionSpec::embeddings`,
+    /// Python's `run` passing `embeddings` to every `engine.generate`,
+    /// process.py 1456, 1721) and the request's side unlinks when it goes
+    /// (`RequestSide`'s `Drop`). `None` for every request that carries no media:
+    /// a media request reaches the task RESOLVED - ids prompt, settled cap - so
+    /// its admission skips the render/encode steps and the file rides the queue
+    /// (`solo_q`) like any other request until a core takes it.
+    pub embeddings: Option<std::path::PathBuf>,
 }
 
 /// One thing handed to the session task on its channel: a request (R3), one
@@ -297,6 +306,9 @@ pub enum SessionJob {
     /// The board's slot rows with its queue depth and where the read goes
     /// (R6, `Backend::slots`; TG1b-1 `Backend::slot_table`).
     Slots(oneshot::Sender<SlotTable>),
+    /// An `ENC`/`ENCV` line and where its replies go (`MV1b` slice 5): the one
+    /// encode job in flight per engine, `process.py`'s `_encode` (P930-965).
+    Encode(EncodeCommand),
 }
 
 /// One control-line command for the session task: Python's `_vram_command`
@@ -336,6 +348,61 @@ pub(super) struct PendingCtl {
     pub(super) deadline: Now,
     /// Where the outcome goes.
     pub(super) reply: oneshot::Sender<CtlOutcome>,
+}
+
+/// One `ENC`/`ENCV` job for the session task (`MV1b` slice 5): Python's
+/// `_encode` (process.py:930-965) - the rendered line, the noun its texts name,
+/// how many reply lines it owes, its bound, and where the outcome goes. The task
+/// owns stdin and the encode replies, so it sends this.
+pub struct EncodeCommand {
+    /// The rendered `ENC <img> <out> ...` or `ENCV <video> <out> [k=v ...]` line
+    /// (process.py:905, 909; [`wire::Command`] renders both).
+    pub(super) line: String,
+    /// `image` or `video`, the noun Python's refusal and timeout texts name
+    /// (process.py:956, 961).
+    pub(super) what: String,
+    /// The reply lines the command owes: one per image (`ENC OK ...` each) or
+    /// one for the video (process.py:905, 909).
+    pub(super) replies: usize,
+    /// The answer's bound: Python's `ENC_TIMEOUT_S = 300.0` (process.py:903),
+    /// shrunk by a test.
+    pub(super) timeout: Duration,
+    /// Where the outcome goes.
+    pub(super) reply: oneshot::Sender<EncodeOutcome>,
+}
+
+/// How one encode job ended (the ways out of `_encode`'s read loop,
+/// process.py:930-965).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EncodeOutcome {
+    /// The engine answered every owed reply: the `line[4:]` payloads (process.py:954)
+    /// in order - `OK <n> <nx> <ny> <ms>` per image, or the one `OK <groups> <nx> <ny> <ms> <times>`
+    /// of a video.
+    Lines(Vec<String>),
+    /// An `ENC ERR <why>` line aborted the batch (process.py:955-956): the `why` is
+    /// the engine's own text, empty when it wrote none. The caller builds the
+    /// client text ("the {what} could not be read: {why}").
+    Refused(String),
+    /// The engine is gone, did not answer, or the write failed: Python's
+    /// `EngineDied` paths (process.py:931-932, 952-953, 958-962).
+    Dead(String),
+}
+
+/// The one encode job in flight (`MV1b` slice 5): the Python caller holding the FIFO
+/// and the control lines across `_encode` (process.py:930-965), the replies it has
+/// collected so far, and the deadline its answer ran out against (`ENC_TIMEOUT_S`,
+/// process.py:903, 948-953).
+pub(super) struct PendingEnc {
+    /// `image` or `video`, for the timeout text (process.py:951).
+    pub(super) what: String,
+    /// The reply lines the job owes (see [`EncodeCommand::replies`]).
+    pub(super) replies: usize,
+    /// The `ENC OK ` payloads collected so far, in order (process.py:950, 954).
+    pub(super) got: Vec<String>,
+    /// `_encode`'s `deadline = monotonic() + timeout`.
+    pub(super) deadline: Now,
+    /// Where the outcome goes.
+    pub(super) reply: oneshot::Sender<EncodeOutcome>,
 }
 
 /// What the session knows about the engine and the request when it makes a request's sink.
@@ -425,6 +492,36 @@ impl SessionHandle {
         let (reply, answered) = oneshot::channel();
         self.tx
             .send(SessionJob::Ctl(CtlCommand { line, timeout, reply }))
+            .map(|()| answered)
+            .map_err(|_| self.gone())
+    }
+
+    /// Hand one `ENC`/`ENCV` job to the session task (`MV1b` slice 5): the replies
+    /// come back as [`EncodeOutcome::Lines`] (one payload per owed reply, in
+    /// order), the engine's [`EncodeOutcome::Refused`] text, or its death. The
+    /// job waits for the control lines to be free exactly as Python's `_encode`
+    /// waits for the FIFO and the `ctl` lock (process.py:934-940), and answers
+    /// nothing until then; a job dropped by its waiter is answered when the
+    /// engine's replies land (the send fails into nothing, the pipe stays clean).
+    ///
+    /// # Errors
+    /// [`EngineError::Died`] with [`NOT_SENT`]: the task ended with its engine process.
+    pub fn encode(
+        &self,
+        line: String,
+        what: &str,
+        replies: usize,
+        timeout: Duration,
+    ) -> Result<oneshot::Receiver<EncodeOutcome>, EngineError> {
+        let (reply, answered) = oneshot::channel();
+        self.tx
+            .send(SessionJob::Encode(EncodeCommand {
+                line,
+                what: what.to_string(),
+                replies,
+                timeout,
+                reply,
+            }))
             .map(|()| answered)
             .map_err(|_| self.gone())
     }

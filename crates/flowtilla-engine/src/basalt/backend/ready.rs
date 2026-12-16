@@ -189,7 +189,7 @@ pub(crate) async fn handshake(
                         // Python's READY loop does (process.py:379-386): a
                         // READY ends the wait, a VIDEO is kept, the rest is
                         // passed over.
-                        Dest::Console | Dest::Conv | Dest::Trace | Dest::Fatal | Dest::Prompt | Dest::Slot(_) | Dest::Ctl => {
+                        Dest::Console | Dest::Conv | Dest::Trace | Dest::Fatal | Dest::Prompt | Dest::Slot(_) | Dest::Enc | Dest::Ctl => {
                             if line.text.starts_with("READY") {
                                 // `f = line.split()` (process.py:382): the
                                 // context is the second word, `stop` may

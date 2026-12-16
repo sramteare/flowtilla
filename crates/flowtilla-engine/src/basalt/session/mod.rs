@@ -93,6 +93,14 @@ pub struct EngineFacts {
     pub eos_ids: Vec<i64>,
     /// READY's `max_context` (process.py:395-399).
     pub max_context: i64,
+    /// The last context a READY ever named - Python's `known_ctx`, which
+    /// "survives a failed restart" (process.py P436: `start` resets
+    /// `max_context` to 0 and leaves `known_ctx` alone, and a READY with a
+    /// context > 0 writes both). A task's facts are one READY's snapshot, so
+    /// the two read the same figure here; the field exists for the fallback
+    /// chain Python's `_fit`/`_prepare_text` run (`ctx <= 0` -> `known_ctx` ->
+    /// only then the starting 503) and for a future live-facts publish.
+    pub known_ctx: i64,
     /// Whether this engine takes slots at all, and how it holds them (process.py:108-113).
     pub batch: BatchFacts,
     /// The context one slot holds; `None` when the engine takes no slots (design `EngineFacts`).

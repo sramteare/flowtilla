@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 
 use crate::basalt::render::{encode_rendered, render_text, RenderModel, RenderedText};
 use crate::basalt::session::{EngineFacts, Input, Now, Output, Prompt as SessionPrompt, ReadNote, TextPrompt};
+use crate::basalt::vision::workdir;
 use crate::basalt::wire::{Command, EngineLine};
 use crate::generate::{ContentPart, Delta, GenRequest};
 use crate::outcome::EngineError;
@@ -18,7 +19,7 @@ use crate::shaping::CTX_SLACK;
 
 use super::owner_send;
 use super::session_map::{claimed, pass_spec_of, spec_of};
-use super::session_run::{Bound, Channel, Event, Live, RequestSide, Task};
+use super::session_run::{unlink_resolved, Bound, Channel, Event, Live, RequestSide, Task};
 use super::session_run_ctl::depth_of;
 use super::session_run_live::{carries_a_token, prompt_len, round_ms, whole, PassTally, RequestOnce};
 use super::session_task::{PromptIdsCell, SessionRequest};
@@ -64,20 +65,67 @@ impl Task {
                     self.step(id, Input::Eof).await;
                 }
             }
+            // MV1b slice 5: the encode replies' EOF - Python's `_encode` raises
+            // `EngineDied("the engine ended")` over the `None` the reader's
+            // `finally` puts in every queue (P952-553, P574-583), and the jobs
+            // still waiting for the lines never reached the pipe.
+            Event::Closed(Channel::Enc) => self.enc_eof(),
+            // MV1b slice 5: an `ENC OK `/`ENC ERR ` reply - the encode waiter's
+            // line (reader.rs's `Dest::Enc`), never a control line.
+            Event::Enc(line) => self.enc_event(&line),
             // C1a round 3b: the background encode of a rendered prompt's ids answered. The place
             // it names is the request that PARKED at its pass end waiting for them; one that is
             // not parked (already ended, or never waited) is left alone (`session_run_passes`).
             Event::Encoded(id) => self.encoded(id).await,
+            // MV1b slice 6: a parked media request's pipeline answered - the
+            // request resumes with its ids and embeddings file, or ends with
+            // the pipeline's error (`session_run_media`).
+            Event::Media(seq, outcome) => self.media_done(seq, outcome).await,
         }
     }
 
     /// A new request: its `SessionSpec` and its core. On a batched engine that is the
     /// `BatchCore` with the held prompt it sends first (P1417-1867, P1883-1898); on a solo one
     /// the request runs only when the control lines are free (P2017-2033 dispatches to the
-    /// inline solo path, which reads the single `self.lines` queue), so while one core lives the
-    /// request waits in [`Task::solo_q`].
+    /// inline solo path, which reads the single `self.lines` queue), so while one core lives
+    /// the request waits in [`Task::solo_q`].
+    ///
+    /// Fix 1: the queue also holds while it is NON-EMPTY and no core lives - the
+    /// reservation in [`pump_solo`](Self::pump_solo) yields the free moment to a
+    /// waiting encode, and a request arriving in that window takes its place at
+    /// the BACK of the queue, never ahead of the requests already waiting.
+    ///
+    /// Fix 2 (solo admission over encode): the queue ALSO holds while an encode
+    /// is in flight ([`enc_pending`](Task::enc_pending)) or waiting
+    /// ([`enc_q`](Task::enc_q)) - Python's FIFO gives the encode its turn: its
+    /// caller holds the FIFO across `_encode` (process.py 934-940), so a request
+    /// arriving - text, ids or a cache-warm media list that resolves at once -
+    /// waits for the encode instead of writing its GEN/GENI beside it. The
+    /// encode's answer frees the moment and the loop's [`pump_solo`] starts the
+    /// queue; no deadlock: `pump_enc` needs no free queue to run (a live core
+    /// and a command in flight are its only waits, both bounded).
     pub(super) async fn add(&mut self, request: SessionRequest) {
-        if self.solo && self.cores.iter().any(Option::is_some) {
+        // Fix 2 (retired admission), fix 3 (closed lines): a retired engine
+        // (fix 1's `retired`, set BEFORE the EOF lands) or closed control lines
+        // take no work - the request owes the not-sent death its sibling over
+        // closed lines gets, and a resolved request's combined file the unlink.
+        // `ctl_job`'s request arm refuses on `ctl_closed || retired` first; this
+        // guard keeps `add` honest for EVERY other caller, so a direct `add` over
+        // closed lines (not yet retired) owes the same death, not a start.
+        if self.retired || self.ctl_closed {
+            unlink_resolved(request.embeddings.as_ref());
+            request.producer.error(EngineError::Died {
+                note: super::session_task::NOT_SENT.to_string(),
+            });
+            request.producer.end();
+            return;
+        }
+        if self.solo
+            && (self.cores.iter().any(Option::is_some)
+                || !self.solo_q.is_empty()
+                || self.enc_pending.is_some()
+                || !self.enc_q.is_empty())
+        {
             self.solo_q.push_back(request);
             return;
         }
@@ -87,7 +135,28 @@ impl Task {
     /// Start one request's core: batched or solo by the READY slot count, its sink, and the
     /// first outputs (the held prompt, or the solo `GEN`/`GENI`/`GENT` head, P2034-2047).
     pub(super) async fn start(&mut self, request: SessionRequest) {
-        let SessionRequest { request, producer } = request;
+        let SessionRequest {
+            request,
+            producer,
+            embeddings,
+        } = request;
+        // Fix 1: a RESOLVED media request - its prompt path is done (`MV1b`
+        // slice 6's pipeline answered: ids prompt, settled cap, the combined
+        // file's path) - skips the resolution and goes straight to the tail,
+        // the file riding along to the spec and the request's side.
+        if embeddings.is_some() {
+            self.start_resolved(
+                SessionRequest {
+                    request,
+                    producer,
+                    embeddings,
+                },
+                None,
+                None,
+            )
+            .await;
+            return;
+        }
         // S round 1c: a text prompt's unset cap and clip are resolved BEFORE the `SinkFacts`,
         // the spec and the sink are made (basalt @ 0db0a4faa, serve/handler.py 1414-1422,
         // `_completions`), so the sink's shaping sees Python's `max_new` and the spec carries
@@ -97,8 +166,15 @@ impl Task {
         // renders for it (serve/service.py 1487-1504, 1515-1524), handed over as process.py 1889-1891 hands it.
         // C1a round 3b: a rendered one also carries the `RenderedText` it rendered - the session
         // encodes its ids in the background and the sink waits on them at a continuation.
+        // MV1b slice 6: a MEDIA-carrying one parks - its pipeline reads, encodes and
+        // prompt-paths off the loop, and re-enters admission RESOLVED (the arm
+        // above) when it answers.
         let (request, own, rendered) = match resolve_message_prompt(request, self.render.as_deref(), &self.facts) {
             Ok(MessagePrompt::Untouched(request)) => (request, own, None),
+            Ok(MessagePrompt::Media(request)) => {
+                self.park_media(request, producer);
+                return;
+            }
             Ok(MessagePrompt::Text { request, prompt, text }) => (request, Some(prompt), Some(text)),
             Err(error) => {
                 producer.error(error);
@@ -106,6 +182,38 @@ impl Task {
                 return;
             }
         };
+        self.start_resolved(
+            SessionRequest {
+                request,
+                producer,
+                embeddings: None,
+            },
+            own,
+            rendered,
+        )
+        .await;
+    }
+
+    /// The tail of [`start`](Self::start) from the request's resolved pieces on: the ids cell,
+    /// the sink, the spec, the core and its first outputs. `own` is the session's own prompt (a
+    /// text request's resolved prompt; a resolved media request's ids ride the REQUEST -
+    /// `Prompt::Tokens` - and its `own` stays `None`), `rendered` the [`RenderedText`] a rendered
+    /// prompt's background encode reads, and the request's `embeddings`
+    /// (`MV1b` slice 6) the request's combined media file: every spec this makes carries it
+    /// (Python's `run` passes `embeddings` to every `engine.generate`, process.py 1456, 1721),
+    /// and the request's side unlinks it when it goes (`RequestSide`'s `Drop`).
+    #[allow(clippy::too_many_lines)] // the tail of `start`, moved whole (the 400-line rule)
+    pub(super) async fn start_resolved(
+        &mut self,
+        request: SessionRequest,
+        own: Option<SessionPrompt>,
+        rendered: Option<RenderedText>,
+    ) {
+        let SessionRequest {
+            request,
+            producer,
+            embeddings,
+        } = request;
         // C1a round 3b: a rendered prompt's ids land in this cell; a prompt that was not rendered
         // has none, so its sink never waits (`shaping/sink.rs`'s `pass_step`).
         let cell: Option<PromptIdsCell> = rendered
@@ -121,8 +229,17 @@ impl Task {
         // A request `spec_of` refuses (a message list) ends before its sink is made: the maker
         // runs for accepted requests only (the sink maker's contract, review finding 3).
         let own_spec = match spec_of(&request, own.as_ref()) {
-            Ok(spec) => spec,
+            Ok(mut spec) => {
+                // MV1b slice 6: a media request's spec carries its embeddings file.
+                if let Some(path) = &embeddings {
+                    spec.embeddings = Some(path.display().to_string());
+                }
+                spec
+            }
             Err(error) => {
+                if let Some(path) = &embeddings {
+                    workdir::unlink_quietly(path);
+                }
                 producer.error(error);
                 producer.end();
                 return;
@@ -140,7 +257,12 @@ impl Task {
         let spec = match words {
             None => own_spec,
             Some(words) => match pass_spec_of(&request, &words, own.as_ref()) {
-                Ok(spec) => spec,
+                Ok(mut spec) => {
+                    if let Some(path) = &embeddings {
+                        spec.embeddings = Some(path.display().to_string());
+                    }
+                    spec
+                }
                 Err(error) => {
                     // TM9: the not-sent figures belong to THIS arm and not to the `spec_of`
                     // arm above: a refusal from the sink's first-pass words is after the
@@ -153,6 +275,9 @@ impl Task {
                     // figures are unreachable, and a message list's own prompt length is 0
                     // (no ids); no test can tell this arm's refusal from `spec_of`'s.)
                     // Unreachable today: spec_of (line ~106) refuses the same Prompt::Messages input first, and words.prompt is forced None (~119-122); kept as a safety net (TM9 round 6 report, item 1c).
+                    if let Some(path) = &embeddings {
+                        workdir::unlink_quietly(path);
+                    }
                     self.note_not_sent(&request);
                     producer.error(error);
                     producer.end();
@@ -197,6 +322,7 @@ impl Task {
                     sink_stop: false,
                     request,
                     own,
+                    embeddings,
                     passes: PassTally::default(),
                     tm9: self.tm9.clone(),
                     generation: self.generation,
@@ -303,8 +429,21 @@ impl Task {
         // Over the engine's EOF the next queued request must NOT start: a `generate` that
         // runs after the engine died raises the not-sent `EngineDied` (P2020,2024), and the
         // loop's exit ends the queue that way (F1). Starting it here would hand it a dead
-        // door and a stream that never speaks.
-        if self.ctl_closed {
+        // door and a stream that never speaks. Fix 2 (retired admission): the same holds
+        // over a RETIRED engine whose EOF has not landed yet - the queue waits for the
+        // loop's exit to end it with the not-sent death, never a write to the dead door.
+        if self.ctl_closed || self.retired {
+            return;
+        }
+        // Fix 1 (fair reservation): an encode WAITING for the lines takes the next free
+        // moment AHEAD of the queued requests - Python's FIFO gives the encode its turn
+        // before later requests (process.py 934-940: the caller holds the FIFO across
+        // `_encode`), and a `solo_q` refilled by new arrivals must not starve it. A
+        // command or an encode IN FLIGHT holds the lines a solo head would write beside
+        // (fix 1: no `GENI` over `ctl_pending`/`enc_pending`), so the queue waits for
+        // both - the loop's `pump_enc` gives the encode its moment, and the `pump_solo`
+        // that follows the encode's answer starts the request.
+        if !self.enc_q.is_empty() || self.enc_pending.is_some() || self.ctl_pending.is_some() {
             return;
         }
         // A `start` that refused the request (a message prompt) made no core: take the next.
@@ -627,9 +766,16 @@ fn resolve_text_prompt(request: GenRequest, ctx: i64) -> (GenRequest, Option<Ses
 /// a message list it rendered - the session's own prompt.
 enum MessagePrompt {
     /// Not this round's business - no render, an engine whose INFO carries no `text_prompt`, a
-    /// prompt that is not a message list, a message list with media, or a message list whose route
-    /// has not earned [`GenRequest::render_ok`]: the request as it came, no own prompt and no ids.
+    /// prompt that is not a message list, a message list whose route has not earned
+    /// [`GenRequest::render_ok`], or a message list with media on an engine that cannot render
+    /// it: the request as it came, no own prompt and no ids.
     Untouched(GenRequest),
+    /// A media-carrying message list on a rendering engine (`MV1b` slice 6): the request as it
+    /// came - Python's `_prepare` runs the media path BEFORE any render or ids exist
+    /// (serve/service.py 1515-1527), so the gates, the read, the encode and the prompt path all
+    /// happen in [`park_media`](Task::park_media) off this step, and the request PARKS until its
+    /// pipeline answers.
+    Media(GenRequest),
     /// A media-free message list rendered into the engine's text prompt: the request with the answer
     /// cap `prepare` settled, the session's own prompt (the body with its tail last, the plain
     /// spans and the cuts) and the [`RenderedText`] it rendered. No ids go with it - the engine
@@ -643,25 +789,30 @@ enum MessagePrompt {
     },
 }
 
-/// C1a: a `Prompt::Messages` request on an engine whose READY INFO carries `text_prompt` becomes
-/// the text Python's `Service.prepare` renders for it (basalt @ 0db0a4faa, serve/service.py
-/// 1487-1504: `render_text`, the tail of S1491, the `max_new`/`clip` of S1499-1502) and the engine
-/// is handed `body + tail` as one prompt (serve/engine/process.py 1889-1891). `facts` is the
-/// engine's READY/INFO reading: its `info.text_prompt` says the engine can be handed text and its
-/// `max_context` is what the render plans the cap with.
+/// A MEDIA-CARRYING message list takes the media branch instead
+/// (`MV1b` slice 6): Python's `_prepare` runs its media path regardless of the
+/// engine's `takes_text` (serve/service.py 1515-1524: the `text_prompt` fact
+/// guards the TEXT path alone), so the list becomes [`MessagePrompt::Media`]
+/// and [`park_media`](Task::park_media) owns it from here - the gates, the
+/// read, the encode and the prompt path all happen off this step. The
+/// no-vision, system/tool and video-state 400s are the server's
+/// (`flowtilla-server`'s `routes/media.rs`) AND the media path's own
+/// (`park_media`'s gates, as Python's `prepare` raises them); the text path
+/// below adds no refusal of its own.
 ///
-/// Only a MEDIA-FREE message list is rendered: Python's `_prepare` takes its text path
-/// `if not media and getattr(self.engine, "takes_text", False)` (serve/service.py 1515-1524), so a
-/// list carrying an image or a video part keeps the path it has today and `spec_of` refuses it.
-/// The no-vision and video-state 400s are the server's (`flowtilla-server`'s `routes/media.rs`),
-/// so nothing here adds a refusal of its own.
+/// A MEDIA-FREE message list on a `text_prompt` engine is the text Python's
+/// `Service.prepare` renders for it (basalt @ 0db0a4faa, serve/service.py
+/// 1487-1504: `render_text`, the tail of S1491, the `max_new`/`clip` of
+/// S1499-1502) and the engine is handed `body + tail` as one prompt (serve/engine/process.py
+/// 1889-1891). `facts` is the engine's READY/INFO reading: its `info.text_prompt` says the engine
+/// can be handed text and its `max_context` is what the render plans the cap with.
 ///
-/// The answer is an enum and not a `Result<Option<..>>` because the two outcomes are not one
-/// value: [`MessagePrompt::Untouched`] hands the request back as it is, while
-/// [`MessagePrompt::Text`] carries two things the caller needs apart - the request with the settled
-/// cap and the own prompt - and a bare `Some` would leave the caller to unpack them by position.
-/// `Err` is the render's own refusal, which the caller ends the request with in the `spec_of`
-/// refusal's shape: no not-sent figures, no sink.
+/// The answer is an enum and not a `Result<Option<..>>` because the outcomes are not one
+/// value: [`MessagePrompt::Untouched`] hands the request back as it is, [`MessagePrompt::Media`]
+/// parks it, and [`MessagePrompt::Text`] carries two things the caller needs apart - the request
+/// with the settled cap and the own prompt - and a bare `Some` would leave the caller to unpack
+/// them by position. `Err` is the render's own refusal, which the caller ends the request with in
+/// the `spec_of` refusal's shape: no not-sent figures, no sink.
 ///
 /// Every other case leaves the request and its own prompt untouched: an engine with no render
 /// keeps refusing a message list in `spec_of`, an engine whose INFO has no `text_prompt` cannot
@@ -685,16 +836,26 @@ fn resolve_message_prompt(
     model: Option<&RenderModel>,
     facts: &EngineFacts,
 ) -> Result<MessagePrompt, EngineError> {
-    let Some(model) = model.filter(|_| facts.info.text_prompt) else {
-        return Ok(MessagePrompt::Untouched(request));
-    };
     if !matches!(request.input, crate::generate::Prompt::Messages(_)) {
         return Ok(MessagePrompt::Untouched(request));
     }
-    // serve/service.py 1515-1524: `_prepare` renders text only when the request carries no media.
+    // MV1b slice 6: the media branch. Python's `_prepare` takes its media path
+    // regardless of the engine's `takes_text` (serve/service.py 1515-1524: the
+    // `text_prompt` fact guards the TEXT path alone - `if not media and
+    // takes_text`), because the media path tokenizes adapter-side and the
+    // engine is handed ids. The `render_ok` gate stands (a route that has not
+    // earned it keeps its message list refused - documents stay refused), and
+    // so does the no-render refusal: without a render the list stays
+    // `spec_of`'s `Unsupported`.
     if carries_media(&request) {
-        return Ok(MessagePrompt::Untouched(request));
+        if !request.render_ok || model.is_none() {
+            return Ok(MessagePrompt::Untouched(request));
+        }
+        return Ok(MessagePrompt::Media(request));
     }
+    let Some(model) = model.filter(|_| facts.info.text_prompt) else {
+        return Ok(MessagePrompt::Untouched(request));
+    };
     // The gate (C), lane D's LD-R item: a route whose translation does not carry everything Python's
     // render reads keeps its message list refused here, exactly as an engine with no render does -
     // the caller answers `spec_of`'s `Unsupported` through its own error table: a 501 on
@@ -704,7 +865,15 @@ fn resolve_message_prompt(
     }
     // The text path's render: no ids are encoded HERE, so the engine counts the prompt it is
     // handed; C1a round 3b's background encode reads the `RenderedText` this hands back.
-    let (text, cap) = render_text(model, &request, u32::try_from(facts.max_context).unwrap_or(u32::MAX))?;
+    // Fix 1 (known_ctx): Python's `_prepare_text` resolves the context the same way
+    // (service.py 1494-1500) - `max_context`, then the last known one (a failed restart
+    // keeps it, process.py P436), then the starting 503 - and plans the cap with it.
+    let ctx = if facts.max_context > 0 {
+        facts.max_context
+    } else {
+        facts.known_ctx
+    };
+    let (text, cap) = render_text(model, &request, u32::try_from(ctx).unwrap_or(u32::MAX))?;
     // process.py 1889-1891: the engine gets `text = body + tail`, after the header built from the
     // plain spans and the cuts - the tail last, encoded on its own like the engine does.
     let mut body = text.body.as_bytes().to_vec();
@@ -741,7 +910,8 @@ fn resolve_message_prompt(
 
 /// Python's `media_of` (basalt @ 0db0a4faa, serve/service.py 1515-1524: `_prepare`'s
 /// `media = media_of(messages)`): does ANY message of the request carry a media part? `_prepare`
-/// takes its text path only when none does, so such a list is not this round's.
+/// takes its text path only when none does; a list that does carries media takes the media branch
+/// (`MV1b` slice 6, [`MessagePrompt::Media`]).
 fn carries_media(request: &GenRequest) -> bool {
     let crate::generate::Prompt::Messages(messages) = &request.input else {
         return false;

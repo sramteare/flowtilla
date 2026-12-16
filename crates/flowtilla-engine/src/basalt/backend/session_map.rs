@@ -43,6 +43,11 @@ pub(super) fn facts_of(ready: &Ready, can_stop: bool, silence_s: f64) -> EngineF
             .map(|list| list.split(',').filter_map(|word| word.trim().parse().ok()).collect())
             .unwrap_or_default(),
         max_context: i64::from(ready.max_context),
+        // P399, P436, P447: a READY with a context names BOTH `max_context` and
+        // `known_ctx` - one publish, the same figure (the two only part ways
+        // across a failed restart, and a task's snapshot never outlives its
+        // engine's READY).
+        known_ctx: i64::from(ready.max_context),
         batch: BatchFacts {
             continuous: on("continuous"),
             slot_cache: on("slot_cache"),
