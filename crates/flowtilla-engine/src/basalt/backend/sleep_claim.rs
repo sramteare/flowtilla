@@ -33,8 +33,10 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
 
 use crate::backend::Parked;
+use crate::outcome::EngineError;
 
 use super::owner::Command;
 use super::owner_send;
@@ -93,26 +95,28 @@ impl ClaimGuard<'_> {
         let (state, asleep) = self.book.landing_handles();
         let landing = self.landing;
         let end = self.end.take();
-        let answered = Arc::new(AtomicBool::new(false));
-        let landed = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Shared {
+            answered: AtomicBool::new(false),
+            landed: AtomicBool::new(false),
+            task_gone: AtomicBool::new(false),
+            async_gone: AtomicBool::new(false),
+        });
         (
             FfiLanding {
+                shared: Arc::clone(&shared),
                 state: state.clone(),
                 asleep: asleep.clone(),
                 end: end.clone(),
                 landing,
-                answered: Arc::clone(&answered),
-                landed: Arc::clone(&landed),
                 side: Side::Task,
                 done: false,
             },
             FfiLanding {
+                shared,
                 state,
                 asleep,
                 end,
                 landing,
-                answered,
-                landed,
                 side: Side::Async,
                 done: false,
             },
@@ -127,7 +131,8 @@ impl ClaimGuard<'_> {
     }
 }
 
-/// Which side of a hand-off holds this copy of the landing.
+/// Which side of a hand-off holds this copy of the landing. (`Clone` is
+/// `Copy`'s supertrait - it stays although no call site clones it.)
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
     /// The copy that rides with the blocking driver call.
@@ -147,29 +152,47 @@ enum Side {
 /// - the TASK copy rides with the call: [`FfiLanding::answer`] marks the FFI
 ///   over, hands the answer to the async side while it is still there, and
 ///   lands the book as the abandoned claim would when the answer has no
-///   taker.
+///   taker. Its `Drop` lands too when the async side is already gone and the
+///   answer never went out - the both-gone rule: the book must never stay in
+///   progress with nobody left to land it.
 /// - the ASYNC copy stays with the request's future: [`FfiLanding::settle`] is
-///   its way out (the guard's `finish`), and its `Drop` fires only once the
-///   FFI has answered - a drop MID-call leaves the book in progress and the
-///   task copy owns the landing; a drop after the answer ends the engine as
-///   the armed guard always did. A task that dies without answering is the
-///   async side's join-error arm to land (its FFI call is panic-free by the
-///   workspace's `unwrap_used`/`expect_used` denies).
+///   its way out (the guard's `finish`), and its `Drop` fires once the FFI
+///   has answered (the request is gone with the call over) or the task is
+///   gone - a drop MID-call, while the task stands, owes nothing: the task
+///   copy owns the landing then.
 ///
-/// The shared `landed` flag keeps the landing single: whichever copy fires
-/// first wins, the other stands down - so the concurrent drop of both sides
-/// mid-answer can never double the kill. No locks: the flags are atomics and
-/// the publishes are `watch` sends.
+/// The both-gone rule is race-free by construction: a dropping copy marks
+/// itself gone (`SeqCst`) BEFORE reading the other's marker, so two concurrent
+/// drops cannot both read "the other stands", and the shared `landed` flag
+/// keeps the landing single - whichever copy fires first wins, the other
+/// stands down, so a mid-answer race can never double the kill. A task that
+/// dies without answering while the async side stands is the async side's
+/// join-error arm to land, deterministically - the workspace's
+/// `unwrap_used`/`expect_used` denies make a panic unlikely, not impossible,
+/// and that arm catches it. No locks: the flags are atomics and the publishes
+/// are `watch` sends.
+/// The flags a hand-off's two copies share (CC1 fix 3 MEDIUM: the both-gone
+/// rule - a book can never stay in progress with nobody left to land it).
+struct Shared {
+    /// Set by [`FfiLanding::answer`] before the answer goes out: the FFI is
+    /// over, and the async copy's drop may now settle.
+    answered: AtomicBool,
+    /// Set by the first copy to land or settle: the landing is single.
+    landed: AtomicBool,
+    /// Set when a copy drops, BEFORE the other side's flag is read: two
+    /// concurrent drops cannot both read "the other stands" - the `SeqCst`
+    /// total order makes the later reader see the earlier marker, so exactly
+    /// one side ever acts.
+    task_gone: AtomicBool,
+    async_gone: AtomicBool,
+}
+
 pub(super) struct FfiLanding {
+    shared: Arc<Shared>,
     state: watch::Sender<SuspendState>,
     asleep: watch::Sender<Option<Parked>>,
     end: Option<(Sender<Command>, String)>,
     landing: SuspendState,
-    /// Set by [`FfiLanding::answer`] before the answer goes out: the FFI is
-    /// over, and the async copy's drop may now settle.
-    answered: Arc<AtomicBool>,
-    /// Set by the first copy to land or settle: the landing is single.
-    landed: Arc<AtomicBool>,
     side: Side,
     /// Whether this copy has answered, settled or landed (then its drop owes
     /// nothing).
@@ -181,7 +204,7 @@ impl FfiLanding {
     /// the async side while it is still there, and land the book as the
     /// abandoned claim would when it is not.
     pub(super) fn answer(&mut self, why: Option<String>, tx: oneshot::Sender<Option<String>>) {
-        self.answered.store(true, Ordering::SeqCst);
+        self.shared.answered.store(true, Ordering::SeqCst);
         if tx.send(why).is_err() {
             self.land_abandoned();
             return;
@@ -193,7 +216,7 @@ impl FfiLanding {
     /// owed nothing - publish `state` (the guard's `finish`).
     pub(super) fn settle(&mut self, state: SuspendState) {
         self.done = true;
-        if self.landed.swap(true, Ordering::SeqCst) {
+        if self.shared.landed.swap(true, Ordering::SeqCst) {
             return;
         }
         publish(&self.asleep, &self.state, state);
@@ -213,7 +236,7 @@ impl FfiLanding {
     /// shared `landed` flag.
     pub(super) fn land_abandoned(&mut self) {
         self.done = true;
-        if self.landed.swap(true, Ordering::SeqCst) {
+        if self.shared.landed.swap(true, Ordering::SeqCst) {
             return;
         }
         if let Some((tx, note)) = self.end.take() {
@@ -227,16 +250,32 @@ impl FfiLanding {
 
 impl Drop for FfiLanding {
     fn drop(&mut self) {
-        // The async copy, dropped after the answer: the request is gone,
-        // nobody else will settle, and the claim lands as the abandoned one
-        // would. MID-call the async copy's drop owes nothing: the task copy
-        // owns the landing then (it lands when its answer has no taker), and
-        // the book stays in progress for everyone waiting it out. The task
-        // copy never lands on its own drop: a task that dies without
-        // answering is covered by the async side's join-error arm while that
-        // side lives - and a world where both are gone is a runtime going
-        // down with it, where nothing can act on the book any more.
-        if self.side == Side::Async && !self.done && self.answered.load(Ordering::SeqCst) {
+        if self.done {
+            return;
+        }
+        // Mark this side gone FIRST (SeqCst), then read the other: two
+        // concurrent drops cannot both read "the other stands" - the total
+        // order makes the later reader see the earlier marker, so exactly one
+        // side ever acts (CC1 fix 3 MEDIUM). Land when nobody else can:
+        // - the other side is gone too: the task died without answering and
+        //   the async side is gone with it (or the async side dropped while
+        //   its arm was mid-await), so the book must not stay in progress;
+        // - this is the async copy and the FFI has answered: the request is
+        //   gone with the call over, and the claim lands as the abandoned
+        //   one would.
+        // MID-call with both sides standing, the async copy's drop owes
+        // nothing: the task copy owns the landing then (its `answer` lands
+        // when the answer has no taker), and the book stays in progress for
+        // everyone waiting it out - no second driver call, no early `Asleep`.
+        match self.side {
+            Side::Task => self.shared.task_gone.store(true, Ordering::SeqCst),
+            Side::Async => self.shared.async_gone.store(true, Ordering::SeqCst),
+        }
+        let other_gone = match self.side {
+            Side::Task => self.shared.async_gone.load(Ordering::SeqCst),
+            Side::Async => self.shared.task_gone.load(Ordering::SeqCst),
+        };
+        if other_gone || (self.side == Side::Async && self.shared.answered.load(Ordering::SeqCst)) {
             self.land_abandoned();
         }
     }
@@ -253,6 +292,55 @@ fn publish(asleep: &watch::Sender<Option<Parked>>, state: &watch::Sender<Suspend
     } else {
         state.send(landing).ok();
     }
+}
+
+/// The shared shape of the sleep family's three blocking driver calls (CC1
+/// fix 3: the dup gate's one clone was this block, in sleep and `sleep_park`):
+/// the FFI runs on a blocking thread, the answer comes back through the
+/// `oneshot`, and the join-error arm - the task ended without answering -
+/// surfaces the join's own reason. The task copy of the landing rides with
+/// the call; the caller keeps the async copy and owns the landing on every
+/// way out: the `Ok` path settles or continues, and the `Err` path - the
+/// task copy gone without landing, the async side standing - lands or
+/// treats-as-refusal at the caller's discretion (sleep and wake land it as
+/// the abandoned claim would; the close's arm builds the refused-resume
+/// string from the note).
+pub(super) async fn blocking_call(
+    mut task: FfiLanding,
+    call: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Result<Option<String>, String> {
+    let (done_tx, done_rx) = oneshot::channel();
+    let handle = tokio::task::spawn_blocking(move || {
+        let why = call();
+        task.answer(why, done_tx);
+    });
+    match done_rx.await {
+        Ok(why) => Ok(why),
+        // The blocking task ended without answering: the workspace's
+        // `unwrap_used`/`expect_used` denies make a panic unlikely, not
+        // impossible, and this arm catches it.
+        Err(_) => Err(join_note(handle).await),
+    }
+}
+
+/// The note of a blocking driver call that ended without answering: the join
+/// error's own reason - an internal failure, never the engine's refusal text,
+/// which stays Python's - or the defensive line for a task that ended having
+/// neither answered nor died.
+async fn join_note(handle: JoinHandle<()>) -> String {
+    match handle.await {
+        Ok(()) => "the driver call ended without answering".to_string(),
+        Err(join_err) => format!("the driver call could not run ({join_err})"),
+    }
+}
+
+/// The sleep and wake arms' shared way out of the join-error arm (CC1 fix 3,
+/// the dup gate): the async copy lands the claim as the abandoned one would
+/// (the armed end fires, the engine ends where it stands), and the answer is
+/// `EngineDied` carrying the join's own reason.
+pub(super) fn join_error_arm(mut landing: FfiLanding, note: String) -> EngineError {
+    landing.land_abandoned();
+    EngineError::Died { note }
 }
 
 impl Drop for ClaimGuard<'_> {
@@ -419,10 +507,10 @@ mod tests {
         assert_eq!(book.state(), SuspendState::Awake, "and the wake landed awake");
     }
 
-    /// CC1 fix 2 MEDIUM 1: a hand-off whose both copies drop before the FFI
-    /// answers leaves the book IN PROGRESS - the task copy owns the landing
-    /// while the call is in flight, and a second sleep, wake or close waits
-    /// it out instead of racing a checkpoint or a restore.
+    /// CC1 fix 2 MEDIUM 1 (core, unchanged): the async copy dropping while
+    /// the task copy stands leaves the book IN PROGRESS - the task copy owns
+    /// the landing mid-call, and a second sleep, wake or close waits it out
+    /// instead of racing a checkpoint or a restore.
     #[test]
     fn a_hand_off_dropped_before_the_answer_leaves_the_book_in_progress() {
         let book = SuspendBook::default();
@@ -431,14 +519,88 @@ mod tests {
             let mut guard = claim(&book, SuspendState::Awake);
             guard.hand_off()
         };
-        drop(task);
-        drop(async_copy);
-        assert_eq!(book.state(), SuspendState::GoingToSleep, "the book stays in progress");
+        drop(async_copy); // the request's future dropped mid-call: it owes nothing
+        assert_eq!(
+            book.state(),
+            SuspendState::GoingToSleep,
+            "mid-call the book stays in progress"
+        );
         assert!(!book.accepts_requests(), "and keeps requests back");
         assert!(
             matches!(book.claim_wake(), WakeClaim::InProgress),
             "a wake waits it out"
         );
+        drop(task); // the task's own drop with the async side gone: the both-gone landing
+    }
+
+    /// CC1 fix 3 MEDIUM: a task that dies without answering lands the book on
+    /// its own drop when the async side is already gone - the both-gone rule -
+    /// so the book can never stay in progress with nobody left to land it.
+    #[test]
+    fn a_task_that_dies_with_the_async_side_gone_lands_the_book() {
+        let book = SuspendBook::default();
+        assert!(matches!(book.claim_sleep(), SleepClaim::Claimed), "claimed");
+        let (task, async_copy) = {
+            let mut guard = claim(&book, SuspendState::Awake);
+            guard.hand_off()
+        };
+        drop(async_copy); // the request's future dropped mid-call
+        assert_eq!(
+            book.state(),
+            SuspendState::GoingToSleep,
+            "mid-call the book stays in progress"
+        );
+        drop(task); // the task died without answering: the both-gone rule lands
+        assert_eq!(book.state(), SuspendState::Awake, "the landing released the book");
+        assert!(book.accepts_requests(), "and the engine takes requests again");
+    }
+
+    /// The close shape (CC1 fix 3 MEDIUM): the task died, the async side
+    /// observed it and sits mid-way through its join-error arm (the
+    /// `end_asleep` await) when the outer future drops - the async copy's
+    /// drop sees the task gone and lands, so `Ending` is never stranded.
+    #[test]
+    fn the_close_landing_releases_ending_when_the_outer_drops_mid_arm() {
+        let book = SuspendBook::default();
+        book.publish(SuspendState::Asleep);
+        assert!(book.claim_end(), "the end claimed");
+        let (task, async_copy) = {
+            let mut guard = claim(&book, SuspendState::Asleep);
+            guard.hand_off()
+        };
+        drop(task); // the task died without answering; the async side stands
+        assert_eq!(book.state(), SuspendState::Ending, "the arm's await holds the book");
+        drop(async_copy); // the outer dropped mid-arm: the both-gone landing
+        assert_eq!(book.state(), SuspendState::Asleep, "and the book released to Asleep");
+    }
+
+    /// Both drop orders of a task that died with its answer never sent land
+    /// the armed claim exactly once: the `SeqCst` mark-then-read decides who
+    /// acts, and the shared `landed` flag makes the landing single.
+    #[test]
+    fn an_armed_claim_lands_once_whichever_side_drops_last() {
+        for async_first in [true, false] {
+            let book = SuspendBook::default();
+            assert!(matches!(book.claim_sleep(), SleepClaim::Claimed), "claimed");
+            let (tx, seen) = std::sync::mpsc::channel::<Command>();
+            let mut guard = claim(&book, SuspendState::Awake);
+            guard.arm_end(tx, "the sleep was abandoned".to_string());
+            let (task, async_copy) = guard.hand_off();
+            if async_first {
+                drop(async_copy);
+                drop(task);
+            } else {
+                drop(task);
+                drop(async_copy);
+            }
+            let got = match seen.try_recv() {
+                Ok(got) => got,
+                Err(nothing) => panic!("the both-gone landing sent the owner its end: {nothing}"),
+            };
+            assert!(matches!(got, Command::Stop { bare: true, .. }), "the BARE KILL fired");
+            assert!(seen.try_recv().is_err(), "exactly one kill: the landing is single");
+            assert_eq!(book.state(), SuspendState::Asleep, "and the book landed asleep");
+        }
     }
 
     /// The task copy lands the abandoned claim when its answer has no taker:

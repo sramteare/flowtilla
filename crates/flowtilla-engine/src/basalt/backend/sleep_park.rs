@@ -163,27 +163,21 @@ impl BasaltBackend {
         // future leaves it `GoingToSleep` and the blocking task lands it as
         // the abandoned claim would if the answer has no taker - so no wake,
         // close or second sleep can ever race the checkpoint.
-        let (mut task_landing, mut landing) = guard.hand_off();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let (task_landing, mut landing) = guard.hand_off();
         let suspending = Arc::clone(driver);
-        tokio::task::spawn_blocking(move || {
-            let why = suspending.suspend(pid);
-            task_landing.answer(why, done_tx);
-        });
-        // The blocking task ended without answering (its FFI call is
-        // panic-free by the workspace's denies): the claim lands as the
-        // abandoned one would - the armed end fires, the engine ends
-        // where it stands.
-        let Ok(why) = done_rx.await else {
-            landing.land_abandoned();
-            return Err(EngineError::Died {
-                note: NOT_SENT.to_string(),
-            });
+        let answer = sleep_claim::blocking_call(task_landing, move || suspending.suspend(pid)).await;
+        // The join-error arm: the claim lands as the abandoned one would and
+        // the answer carries the join's own reason (internal, never the
+        // engine's refusal text).
+        let why = match answer {
+            Ok(why) => why,
+            Err(note) => return Err(sleep_claim::join_error_arm(landing, note)),
         };
         if let Some(why) = why {
             // The driver refused: the WAKE undo runs as before (P799), and
-            // the claim settles awake either way - the sleep family's way
-            // out lands the spent guard's claim the same.
+            // the claim settles awake either way - this landing takes the
+            // place the spent guard's `finish(Awake)` had on the sleep
+            // family's way out (`sleep_engine` skips a spent guard).
             let undone = self.wake_back().await;
             landing.settle(SuspendState::Awake);
             return match undone {

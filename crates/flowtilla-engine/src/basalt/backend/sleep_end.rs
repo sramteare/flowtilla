@@ -74,20 +74,18 @@ impl BasaltBackend {
         // mid-call cannot race a second resume - and the task that ends
         // without answering is the refused-resume ending: the engine is
         // ended where it sleeps.
-        let (mut task_landing, mut landing) = end.hand_off();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let (task_landing, mut landing) = end.hand_off();
         let driver = Arc::clone(&self.suspend.driver);
-        tokio::task::spawn_blocking(move || {
-            let why = driver.resume(pid);
-            task_landing.answer(why, done_tx);
-        });
-        let why = match done_rx.await {
+        let answer = sleep_claim::blocking_call(task_landing, move || driver.resume(pid)).await;
+        let why = match answer {
             Ok(why) => why,
-            // The blocking task ended without answering (its FFI call is
-            // panic-free by the workspace's denies): the join-error arm is
-            // the refused-resume ending - the engine is ended where it
-            // sleeps, and this copy of the landing settles it.
-            Err(_) => Some("the driver could not run the resumption".to_string()),
+            // The join-error arm: the task ended without answering - the
+            // refused-resume ending (the engine is ended where it sleeps,
+            // and this copy of the landing settles it). Close's outcome
+            // carries no error text, so the join's own reason - internal,
+            // never the engine's refusal text - rides in the refusal string
+            // this arm builds.
+            Err(note) => Some(format!("the driver could not run the resumption ({note})")),
         };
         if why.is_none() {
             // The process runs again unfrozen: the ladder runs with the book

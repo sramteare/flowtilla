@@ -225,6 +225,18 @@ fn spawn_reaper_tick() {
     });
 }
 
+/// e. the machine: NVML for the cards, `/proc` for the RAM (docs/plan.md
+/// §12a); without NVML there are no cards to assume, `/proc` alone.
+fn machine_hardware() -> Arc<dyn Hardware> {
+    match Nvml::new() {
+        Ok(nvml) => Arc::new(MachineReader::new(nvml, ProcFs::new())),
+        Err(err) => {
+            tracing::warn!("no NVML ({err}); running without card readings");
+            Arc::new(ProcFs::new())
+        }
+    }
+}
+
 /// The runtime-side steps (task LC5 e-l): the machine, the config, the router
 /// books, the bind, the actor, serving, the eager first load and the stop.
 /// The answer is the exit code: the Python's `rc` - 2 for a refused start-up,
@@ -246,15 +258,8 @@ fn spawn_reaper_tick() {
 /// INTO the actor only, so the published [`StartupView`] is the one door back
 /// out and it is watched here.
 async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: RingTask) -> u8 {
-    // e. the machine: NVML for the cards, `/proc` for the RAM (docs/plan.md
-    // §12a); without NVML there are no cards to assume, `/proc` alone.
-    let hardware: Arc<dyn Hardware> = match Nvml::new() {
-        Ok(nvml) => Arc::new(MachineReader::new(nvml, ProcFs::new())),
-        Err(err) => {
-            tracing::warn!("no NVML ({err}); running without card readings");
-            Arc::new(ProcFs::new())
-        }
-    };
+    // e. the machine (`machine_hardware` above).
+    let hardware: Arc<dyn Hardware> = machine_hardware();
     let card_count = hardware.card_count().unwrap_or(0);
     // f. the config and the merged settings (`--config` refusals carry the
     // Python's `--config` word: `serve/server.py:603-605 @ basalt 0db0a4faa`).
@@ -2819,8 +2824,8 @@ mod tests {
         checked_books, config_multi, configured_context, drain_deadline, eager_may_start, eager_outcome,
         eager_poll_name, first_card, first_event, first_of, grammar_on, guarded, guarded_books, kill_engine_children,
         lazy_vision, parked_footprint_reader, placement_launch, report_slots, startup_registry, stop_after_first,
-        stop_step, vision_of, Act, BasaltOptions, CudaDriver, Duration, EagerRow, First, Future, PackInfo, Phase,
-        StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
+        stop_step, vision_of, Act, BasaltOptions, CheckedBackend, CudaDriver, Duration, EagerRow, First, Future,
+        PackInfo, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -4223,7 +4228,7 @@ mod tests {
         let settings = model_settings(&loaded.file, &cli)?;
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/cc1_sleepwire_logs");
         let hardware = fake_machine(FakeHardware::new());
-        let (backend, _caps, _template) =
+        let CheckedBackend { backend, .. } =
             basalt_backend(&loaded.models[0], settings.first(), &log_dir, 0, false, &hardware)?;
         let asked = backend.sleep_op(Box::new(|_parked| true)).await;
         if CudaDriver::new().available() {

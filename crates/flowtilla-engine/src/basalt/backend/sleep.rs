@@ -146,22 +146,16 @@ impl BasaltBackend {
         // if the answer has no taker - so no close or second wake can race
         // the restore, and a drop after the answer ends the engine as the
         // armed guard always did.
-        let (mut task_landing, mut landing) = guard.hand_off();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let (task_landing, mut landing) = guard.hand_off();
         let resuming = Arc::clone(&driver);
-        tokio::task::spawn_blocking(move || {
-            let why = resuming.resume(pid);
-            task_landing.answer(why, done_tx);
-        });
-        // The blocking task ended without answering (its FFI call is
-        // panic-free by the workspace's denies): the claim lands as the
-        // abandoned one would - the armed end fires, the engine ends
-        // where it stands - and the caller gets `EngineDied`.
-        let Ok(why) = done_rx.await else {
-            landing.land_abandoned();
-            return Err(EngineError::Died {
-                note: NOT_SENT.to_string(),
-            });
+        let answer = sleep_claim::blocking_call(task_landing, move || resuming.resume(pid)).await;
+        // The join-error arm: a resume that could not run is a resume whose
+        // state cannot come back - the claim lands as the abandoned one
+        // would, the engine ends where it sleeps, and the answer is
+        // `EngineDied` carrying the join's own reason.
+        let why = match answer {
+            Ok(why) => why,
+            Err(note) => return Err(sleep_claim::join_error_arm(landing, note)),
         };
         if let Some(why) = why {
             // P816-827 and P2196-2205: the state cannot come back and a frozen
