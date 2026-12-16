@@ -253,11 +253,11 @@ async fn v1_status_starting_answers_service_alone() {
     assert_eq!(body["service"], "basalt", "serve/handler.py 602");
 }
 
-/// Python: `serve/service.py` 114-123 (`model_entry`) through
+/// Python: `serve/service.py` 114-124 (`model_entry`) through
 /// `serve/handler.py` 586-590 - every `/v1/models` row carries, besides the
 /// OpenAI keys, `"owned_by": "basalt"` (117), `"status": {"value": ...}` (118,
-/// the word 116 picks from the service's state) and `"meta": {"n_ctx": ...}`
-/// (120-121).
+/// the word 116 picks from the service's state), `"asleep"` (119), `"meta":
+/// {"n_ctx": ...}` (120-121) and `"architecture"` (122-124).
 #[tokio::test]
 async fn v1_models_rows_carry_status_and_meta() {
     let server = TestServer::start_with(&["A", "B"], vec![fake_backend("A"), fake_backend("B")], |_| {})
@@ -277,8 +277,8 @@ async fn v1_models_rows_carry_status_and_meta() {
             for row in rows {
                 assert_eq!(
                     keys(row),
-                    ["created", "id", "meta", "object", "owned_by", "status"],
-                    "{path}: the key set of serve/service.py 114-123 (asleep/architecture and parked_mib stay out of TG1a's scope): {row}"
+                    ["architecture", "asleep", "created", "id", "meta", "object", "owned_by", "status"],
+                    "{path}: the key set of serve/service.py 114-124 (parked_mib stays out until Flowtilla has a cache): {row}"
                 );
                 assert_eq!(
                     json_type(&row["id"]),
@@ -315,6 +315,16 @@ async fn v1_models_rows_carry_status_and_meta() {
                     "{path}: model_entry's word is loaded/loading/unloaded (service.py 116): {row}"
                 );
                 assert_eq!(
+                    json_type(&row["asleep"]),
+                    "bool",
+                    "asleep is getattr(engine, \"asleep\", False) is True (service.py 119): {row}"
+                );
+                assert_eq!(
+                    row["asleep"],
+                    json!(false),
+                    "no replica stands asleep in these books: {row}"
+                );
+                assert_eq!(
                     json_type(&row["meta"]),
                     "object",
                     "meta is a dict (service.py 120): {row}"
@@ -333,6 +343,21 @@ async fn v1_models_rows_carry_status_and_meta() {
                     row["meta"]["n_ctx"],
                     json!(0),
                     "no engine facts wired: the Python's chain answers 0 (service.py 120-121, process.py 317): {row}"
+                );
+                assert_eq!(
+                    keys(&row["architecture"]),
+                    ["input_modalities", "output_modalities"],
+                    "architecture is the dict of service.py 122-124: {row}"
+                );
+                assert_eq!(
+                    row["architecture"]["input_modalities"],
+                    json!(["text"]),
+                    "no vision record wired: Python's `self.vision is None` answers [\"text\"] (service.py 122-123): {row}"
+                );
+                assert_eq!(
+                    row["architecture"]["output_modalities"],
+                    json!(["text"]),
+                    "output_modalities is [\"text\"] (service.py 124): {row}"
                 );
             }
         }

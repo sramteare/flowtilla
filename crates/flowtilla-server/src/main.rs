@@ -2096,6 +2096,11 @@ fn checked_books(
         .with_render_caps(render_caps)
         .with_reads_video(reads_video)
         .with_video(video)
+        // MV1b slice 7: the model's replica, so the status routes - which hold
+        // no request's grant - can read the model's engine `VIDEO ` line for
+        // `video_on` (Python's `svc.video_on()`, `serve/service.py`
+        // 1443-1445). Cloned before the `with_static` closure takes the map.
+        .with_replicas(model_replica.clone())
         .with_static(move |model| {
             let mut facts = statics.get(&model)?.clone();
             if let Some(live) = model_replica
