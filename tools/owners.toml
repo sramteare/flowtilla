@@ -1047,6 +1047,16 @@ owner = "RB1"
 why = "the cutover dry-run harness and its test (runbook §8; plan §10.4), lane E"
 
 [[own]]
+glob = "crates/flowtilla-workspace-checks/tests/router_purity.rs"
+owner = "WC1"
+why = "the router purity gate (plan §6 WC1): no clock, tokio, I/O or logging outside src/actor"
+
+[[own]]
+glob = "tools/router-purity.toml"
+owner = "WC1"
+why = "the router purity gate's exempt modules and pinned exceptions (plan §6 WC1); more specific than tools/*.toml"
+
+[[own]]
 glob = "docs/cutover/canary.md"
 owner = "CN1"
 why = "the optional canary (F6), lane E"

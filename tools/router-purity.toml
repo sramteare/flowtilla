@@ -1,0 +1,22 @@
+# Router purity gate table: everything in crates/flowtilla-router/src outside
+# the `exempt` module roots is the pure core half of the router (docs/design.md,
+# flowtilla-router paragraph): no I/O, no clock reads, no tokio. Checked by
+# crates/flowtilla-workspace-checks/tests/router_purity.rs, which fails on any
+# banned pattern outside exempt files and pins each existing exception below to
+# an exact hit count (the ratchet fails when a count drifts in either
+# direction, and on a stale allow or a stale exempt root).
+#
+# module roots allowed to do effects; `actor` covers src/actor.rs and src/actor/**
+exempt = ["actor"]
+
+[[allow]]
+file = "driver.rs"                                                                                  # path relative to crates/flowtilla-router/src
+pattern = "::now"
+count = 1
+why = "the Core-level test driver's base clock (driver.rs doc: fake clock = base Instant + offset)"
+
+[[allow]]
+file = "schedule.rs"
+pattern = "tracing::"
+count = 1
+why = "the one tracing::debug! outside the actor (attach_or_push_record drops a duplicate summary report); logging is an effect, pinned here until it moves into the actor"

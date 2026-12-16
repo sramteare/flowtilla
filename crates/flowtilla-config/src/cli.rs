@@ -5,6 +5,8 @@
 //! through to the engine as typed words, like `config.py`'s
 //! `parse_known_args` + `split_engine_extras`.
 
+use std::fmt::Write as _;
+
 use clap::{CommandFactory, Parser};
 
 use crate::placements;
@@ -616,6 +618,205 @@ impl ModelSettings {
                 .map_or(AnswerRoom::Auto, AnswerRoom::Tokens),
         }
     }
+
+    /// The `--image-dir` entries, in the merged words' order: the directories a
+    /// request may name files under (Python `a.image_dir`,
+    /// `serve/config.py:762-764`: repeatable, empty by default). A config
+    /// file's relative entry arrives resolved against the file's directory and
+    /// `~`-expanded at load (`schema.rs`'s `CONFIG_PATHS`), as the Python's
+    /// `option_words` resolves it (`serve/config.py:23`). The start-up check of
+    /// each entry (a directory that exists, as a real path) is the server's
+    /// `image_sources_of` (`serve/engine/image_source.py:116-125`), not this
+    /// reader's.
+    #[must_use]
+    pub fn image_dir(&self) -> Vec<&str> {
+        self.values("--image-dir")
+    }
+
+    /// The `--image-url-host` entries, in the merged words' order: the hosts
+    /// (and ports) a request from another machine may name http(s) URLs on
+    /// (Python `a.image_url_host`, `serve/config.py:758-761`: repeatable,
+    /// empty by default). The format of each entry (`HOST[:PORT]`) is checked
+    /// by the server's `image_sources_of` at start-up (`serve/engine/
+    /// image_source.py:101-125`), not this reader's.
+    #[must_use]
+    pub fn image_url_host(&self) -> Vec<&str> {
+        self.values("--image-url-host")
+    }
+
+    /// True with `--image-remote-only`: every request counts as remote, however
+    /// it arrives (Python `a.image_remote_only`, `serve/config.py:765-767`:
+    /// off by default).
+    #[must_use]
+    pub fn image_remote_only(&self) -> bool {
+        self.has("--image-remote-only")
+    }
+
+    /// The `--video-max-tokens` budget: the most image tokens one video may take
+    /// over all its frames (Python `a.video_max_tokens`, argparse type
+    /// `video_tokens`, `serve/config.py:720-728`: a whole number from 64 to
+    /// 262144), `None` when neither side set it.
+    ///
+    /// A bad value is a refusal, as the Python's argparse type makes it (it
+    /// raises its `ArgumentTypeError`, `serve/config.py:725-727`, and the
+    /// parse exits): this reader answers `Err` with the Python's own message.
+    /// The caller turns it into a refused start (`flowtilla-server`'s
+    /// `book_settings`, where the image options' entries refuse too); the
+    /// value never reaches the media path silently, which is what the Python
+    /// never allows either.
+    ///
+    /// # Errors
+    /// The Python's `ArgumentTypeError` text for a value that is not a whole
+    /// number from 64 to 262144.
+    pub fn video_max_tokens(&self) -> Result<Option<u32>, ConfigError> {
+        // Every occurrence validates, as argparse converts them all, and the
+        // first bad one refuses the parse (`check_launch_values`'s rule): an
+        // earlier invalid value is not healed by a later valid one. The value
+        // is the last occurrence's, as argparse's last-wins gives it.
+        let mut value = None;
+        for (i, word) in self.argv.iter().enumerate() {
+            if word != "--video-max-tokens" && !word.starts_with("--video-max-tokens=") {
+                continue;
+            }
+            let Some(text) = sampling::value_of(&self.argv, i) else {
+                continue;
+            };
+            value = Some(video_tokens(text)?);
+        }
+        Ok(value)
+    }
+}
+
+/// The `--video-max-tokens` argparse type (`serve/config.py:720-728`): a whole
+/// number from 64 to 262144; anything else is the Python's
+/// `ArgumentTypeError` text here.
+///
+/// The Python's `int(text)` runs FIRST (`config.py` 721-724): the sign, the
+/// underscores between digits and the surrounding whitespace are the int's
+/// (`int(" 64 ")`, `int("+64")`, `int("064")`, `int("1_000")` all read), and
+/// only then the range refuses - the out-of-range value UNQUOTED (`not -1`,
+/// `not 262145`), the non-int quoted (`not 'many'`). A value past any integer
+/// type still prints as the Python's `str(int)` would (the digits, no leading
+/// zeros, no underscores).
+fn video_tokens(text: &str) -> Result<u32, ConfigError> {
+    let refusal =
+        |detail: String| format!("--video-max-tokens: expected a whole number from 64 to 262144, not {detail}");
+    match py_int(text) {
+        None => Err(refusal(py_text_repr(text))),
+        Some(value) => {
+            // In range only as a positive number of at most six digits:
+            // 262144 is six digits, so any longer digit run is past it.
+            let parsed = if !value.negative && value.digits.len() <= 6 {
+                value.digits.parse::<u32>().ok()
+            } else {
+                None
+            };
+            match parsed {
+                Some(n) if (64..=262_144).contains(&n) => Ok(n),
+                _ => Err(refusal(value.text())),
+            }
+        }
+    }
+}
+
+/// A Python `int` as the refusal texts print it: `str(int(text))` - the sign
+/// (dropped for zero and for positive), the digits without leading zeros or
+/// underscores.
+struct PyInt {
+    negative: bool,
+    digits: String,
+}
+
+impl PyInt {
+    fn text(&self) -> String {
+        if self.negative && self.digits != "0" {
+            format!("-{}", self.digits)
+        } else {
+            self.digits.clone()
+        }
+    }
+}
+
+/// Python's `int(text)` (`serve/config.py` 721): optional sign, underscores
+/// between digits only (never leading, trailing or doubled), surrounding
+/// whitespace stripped; `None` when the text is not a Python int.
+///
+/// `rust_differs`: the Python strips Unicode whitespace; this trims the ASCII
+/// set the CLI's words carry.
+fn py_int(text: &str) -> Option<PyInt> {
+    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
+    let (negative, body) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let mut digits = String::with_capacity(body.len());
+    let mut prev_digit = false;
+    for c in body.chars() {
+        if c == '_' {
+            if !prev_digit {
+                return None; // leading, trailing or doubled
+            }
+            prev_digit = false;
+        } else if c.is_ascii_digit() {
+            digits.push(c);
+            prev_digit = true;
+        } else {
+            return None;
+        }
+    }
+    if !prev_digit {
+        return None; // trailing underscore, or no digits at all
+    }
+    let trimmed_digits = digits.trim_start_matches('0');
+    Some(PyInt {
+        negative: negative && !trimmed_digits.is_empty(),
+        digits: if trimmed_digits.is_empty() {
+            "0".to_string()
+        } else {
+            trimmed_digits.to_string()
+        },
+    })
+}
+
+/// Python's `repr()` of a string for an error text: the quote rule (double
+/// quotes when it holds a single and no double), the standard escapes, and
+/// every other non-printable or non-ASCII character as `\xNN`/`\uNNNN`
+/// (`ascii()`-strong: a Rust `&str` cannot carry the lone surrogates the
+/// Python's `repr` would show). The config crate carries no dependency that
+/// has this already (`flowtilla-models`' `py_repr_str` is one crate up).
+fn py_text_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        let code = u32::from(c);
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            _c if code < 0x20 || code == 0x7f || code >= 0x80 => {
+                if code < 0x100 {
+                    let _ = write!(out, "\\x{code:02x}");
+                } else if code < 0x10000 {
+                    let _ = write!(out, "\\u{code:04x}");
+                } else {
+                    let _ = write!(out, "\\U{code:08x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
 }
 
 /// The `--answer-room` setting (`serve.config.answer_room`): the engine's

@@ -55,6 +55,7 @@ use flowtilla_router::api::{
 use flowtilla_server::basalt_kit::{
     deepseek41_shape_model, qwen4_shape_model, qwen_shape_model, render_of, KitSettings,
 };
+use flowtilla_server::media;
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
 use flowtilla_server::telemetry;
@@ -268,6 +269,16 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
         tracing::error!("--config: {} gives no models", config_path.display());
         return REFUSED;
     };
+    // MV1b slice 1: the image-source start-up checks ([`image_source_setup`]),
+    // before anything else is read and before the listener is bound, as the
+    // Python's `fail()` does before its api-key checks.
+    let image_sources = match image_source_setup(&settings) {
+        Ok(sources) => sources,
+        Err(why) => {
+            tracing::error!("{why}");
+            return REFUSED;
+        }
+    };
     let mut cfg = match startup::server_config(cli, first) {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -284,6 +295,9 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
         Ok(false) => tracing::debug!("no CUDA checkpoint driver here: engines unload instead of sleeping"),
         Err(err) => tracing::warn!("the CUDA checkpoint driver init could not run: {err}"),
     }
+    // The operator's image-source policy the routes fold each request's
+    // connection into (`ServerConfig::image_sources`).
+    cfg.image_sources = image_sources;
     // g. the router's books. Only the two `Config` fields a settings option
     // names 1:1 are wired, off the first model's merged settings: the Python
     // reads both off `a = settings[0][0]` (`serve/server.py:606
@@ -759,19 +773,26 @@ fn drain_gate(
     app: axum::Router,
     drain_rx: tokio::sync::watch::Receiver<bool>,
 ) -> impl Future<Output = Result<(), std::io::Error>> {
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let mut gate = drain_rx;
-            loop {
-                if *gate.borrow_and_update() {
-                    return;
-                }
-                if gate.changed().await.is_err() {
-                    return;
-                }
+    // MV1b slice 1: the served listener asks for the connection's peer
+    // address, which axum carries as `ConnectInfo` and the generating routes
+    // read for the per-request image access (`handler.py` 320-323
+    // `_image_access` reads the handler's own `client_address`).
+    let served = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let mut gate = drain_rx;
+        loop {
+            if *gate.borrow_and_update() {
+                return;
             }
-        })
-        .into_future();
+            if gate.changed().await.is_err() {
+                return;
+            }
+        }
+    })
+    .into_future();
     served
 }
 
@@ -1497,6 +1518,20 @@ fn config_multi(settings: &[ModelSettings]) -> bool {
 /// Python: the `check_placements` + `build_model` half of
 /// `serve/server.py:765-776 @ basalt 0db0a4faa` that reads the settings and
 /// nothing of the engine.
+/// The image-source start-up checks (`MV1b` slice 1), in the Python's order
+/// (`serve/server.py:628-635`): the vision gate first - image options with every
+/// model's vision off are a refused start - then the operator policy, checked
+/// entry by entry (`image_sources_of`: the directories real and existing, the
+/// hosts parsed, the duplicates out). `Err` is the refusal line the Python's
+/// `fail()` prints.
+fn image_source_setup(settings: &[ModelSettings]) -> Result<flowtilla_engine::media::ImageSources, String> {
+    media::reject_image_options_without_vision(settings)?;
+    let Some(first) = settings.first() else {
+        return Ok(flowtilla_engine::media::ImageSources::default());
+    };
+    media::image_sources_of(&first.image_url_host(), &first.image_dir(), first.image_remote_only())
+}
+
 fn book_settings(
     setup: &mut Setup,
     cfg: &mut ServerConfig,
@@ -1538,6 +1573,16 @@ fn book_settings(
                 .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
             cfg.chat_defaults.insert(model, defaults);
             cfg.sampling_defaults.insert(model, merged);
+            // MV1b slice 1: the model's `--video-max-tokens` budget, for the
+            // routes to pass on its requests (`ServerConfig::video_max_tokens`).
+            // The Python reads the option per model at the Service's build
+            // (`serve/server.py:503`); the resolution after it (the dialect's
+            // budget, then the 8192 default) belongs to the media path. A bad
+            // value refuses the start, as the Python's argparse type refuses
+            // it at parse (`MV1b` slice 2).
+            if let Some(video_max_tokens) = model_settings.video_max_tokens()? {
+                cfg.video_max_tokens.insert(model, video_max_tokens);
+            }
         }
         booked.push(Booked {
             index,
@@ -1753,12 +1798,19 @@ struct Booked {
 /// `/props` `chat_template` its render answers (ENGINE-FACTS P3: Python's
 /// `svc.template.source`, [`template_source_of`] - the named encoder's source,
 /// a Jinja render's own template text, or empty where the render is none or the
-/// engine is the generic adapter).
-type CheckedBackend = (
-    Arc<dyn ReplicaBackend>,
-    serde_json::Map<String, serde_json::Value>,
-    String,
-);
+/// engine is the generic adapter) - and, since `MV1b` slice 1, the two start-up
+/// facts the route's media check reads: whether the model's dialect reads video
+/// (Python `self.dialect.video_pad` non-empty, `serve/service.py` 1451-1452)
+/// and the engine's `VIDEO ` line watch (Python `vision.video_state()`,
+/// `serve/service.py` 1443, 1467), each `None` for an engine that carries no
+/// such fact (the generic adapter).
+struct CheckedBackend {
+    backend: Arc<dyn ReplicaBackend>,
+    caps: serde_json::Map<String, serde_json::Value>,
+    template_source: String,
+    reads_video: Option<bool>,
+    video: Option<tokio::sync::watch::Receiver<Option<String>>>,
+}
 
 /// The parked-footprint reader every Basalt engine gets (CC1 sleep slice A):
 /// the hw crate's process-by-GPU footprint - Python's `vram.process_by_gpu`,
@@ -1834,7 +1886,7 @@ fn check_model(
     multi: bool,
     hardware: &Arc<dyn Hardware>,
 ) -> Result<CheckedBackend, String> {
-    let (backend, caps, template_source) = match spec.backend {
+    let checked = match spec.backend {
         BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi, hardware)?,
         BackendKind::OpenAiChild => {
             // `load_config_file_with_profiles` refuses an `openai_child`
@@ -1850,15 +1902,20 @@ fn check_model(
                 .with_bounds(LifeBounds::production());
             // The generic adapter has no chat template of its own (Python's
             // Basalt-only `/props` has no counterpart here): the facts'
-            // `chat_template` stays empty (ENGINE-FACTS P3).
-            (
-                Arc::new(backend) as Arc<dyn ReplicaBackend>,
-                serde_json::Map::new(),
-                String::new(),
-            )
+            // `chat_template` stays empty (ENGINE-FACTS P3). MV1b slice 1: it
+            // carries no dialect and no `VIDEO ` line either, so its video
+            // facts stay `None` and the route's video checks skip it, as the
+            // vision fact does.
+            CheckedBackend {
+                backend: Arc::new(backend) as Arc<dyn ReplicaBackend>,
+                caps: serde_json::Map::new(),
+                template_source: String::new(),
+                reads_video: None,
+                video: None,
+            }
         }
     };
-    Ok((backend, caps, template_source))
+    Ok(checked)
 }
 
 /// What [`checked_books`] answers with: every booked model in the config's
@@ -1930,6 +1987,14 @@ fn checked_books(
     // no vision of its own.
     let mut vision = BTreeMap::new();
     let mut render_caps = BTreeMap::new();
+    // MV1b slice 1: each Basalt model's "reads video" fact - the dialect's
+    // `video_pad` non-empty (`serve/service.py` 1451-1452) - and each replica's
+    // engine `VIDEO ` line watch (`serve/service.py` 1443, 1467), the two facts
+    // the route's media check reads. A model whose checks failed has no backend
+    // and so no entry; other engines (OpenAiChild) get NO entry in either map,
+    // and their video reading stays "not wired" (None), as the vision fact's.
+    let mut reads_video = BTreeMap::new();
+    let mut video = BTreeMap::new();
     // ENGINE-FACTS P3: each checked model's static facts and the replica it
     // stands on, so the `of_model` closure below can overlay the replica's live
     // chain over them at read time.
@@ -1951,12 +2016,24 @@ fn checked_books(
             hardware,
         );
         match outcome {
-            Ok((backend, caps, template_source)) => {
+            Ok(CheckedBackend {
+                backend,
+                caps,
+                template_source,
+                reads_video: model_reads_video,
+                video: model_video,
+            }) => {
                 if !caps.is_empty() {
                     render_caps.insert(entry.model, caps);
                 }
                 if let Some(watch) = backend.live_facts() {
                     live.insert(entry.replica, watch);
+                }
+                if let Some(model_reads_video) = model_reads_video {
+                    reads_video.insert(entry.model, model_reads_video);
+                }
+                if let Some(model_video) = model_video {
+                    video.insert(entry.replica, model_video);
                 }
                 // ENGINE-FACTS P3a-2a: the Basalt model's vision fact, the
                 // value [`basalt_launch_vision`] answers AFTER the lazy drop
@@ -2012,6 +2089,8 @@ fn checked_books(
     cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, fit)
         .with_vision(vision)
         .with_render_caps(render_caps)
+        .with_reads_video(reads_video)
+        .with_video(video)
         .with_static(move |model| {
             let mut facts = statics.get(&model)?.clone();
             if let Some(live) = model_replica
@@ -2164,6 +2243,16 @@ fn basalt_backend(
     // inbox is the one `BasaltBackend::new` answered beside the backend, and
     // the sink maker is the kit for every request of this model.
     let (backend, inbox) = BasaltBackend::new(engine_bin, log_dir.to_path_buf(), spec.name.clone(), None, opts);
+    // MV1b slice 1: the engine's `VIDEO ` line watch, taken before the backend
+    // moves into its served wrapper (Python's `vision.video_state()` hold,
+    // `serve/service.py` 1443, 1467); the start-up wiring hands it to the
+    // facts table, whose media check answers the encoder's state per request.
+    let video = backend.video_watch();
+    // MV1b slice 1: whether the model's dialect reads video - the dialect's
+    // `video_pad` non-empty (Python `self.dialect.video_pad`,
+    // `serve/service.py` 1451-1452; `DialectKind::video_pad`'s port of the
+    // family's attribute).
+    let reads_video = Some(!dialect.video_pad().is_empty());
     // The chat render, by the pack's dialect. Python picks the dialect per model from the pack
     // (basalt @ 0db0a4faa serve/server.py 495-498: `dialect_for(arch, template, chat_protocol)`);
     // any other dialect, or a pack this cannot read, gets no render, so its message lists stay
@@ -2196,7 +2285,13 @@ fn basalt_backend(
         Some(render) => served.with_render(Arc::new(render)),
         None => served,
     };
-    Ok((Arc::new(served) as Arc<dyn ReplicaBackend>, caps, template_source))
+    Ok(CheckedBackend {
+        backend: Arc::new(served) as Arc<dyn ReplicaBackend>,
+        caps,
+        template_source,
+        reads_video,
+        video: Some(video),
+    })
 }
 
 /// The `/props` `chat_template` of a Basalt model's render (ENGINE-FACTS P3):

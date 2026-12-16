@@ -42,13 +42,47 @@
 //!
 //! FOLLOWUPS: the fact-gated faults - no vision, the model that reads no video,
 //! the encoder that cannot read video - run only on facts the server holds.
-//! `vision` is [`crate::facts::Facts::vision`]; `Facts` carries no field for the
-//! dialect's `video_pad` or for the encoder's video state, so those two are
-//! always unknown and their checks never run. Tighten once `LC5b` and PK2 fill
-//! the facts.
+//! `vision` is [`crate::facts::Facts::vision`]; since `MV1b` slice 1 `reads_video`
+//! is the model's dialect `video_pad` non-empty and `video_encoder` the engine's
+//! `VIDEO ` line state, both filled by the start-up wiring into
+//! [`crate::facts::EngineFacts`] (`reads_video`/`video_state`) and read here per
+//! request: a model or replica with no record still answers `None` and its check
+//! skips, as the generic adapter's vision does.
 
 use flowtilla_engine::generate::{ContentPart, GenRequest, Prompt, Role};
 use serde_json::Value;
+
+/// The reason `_video_state_check` gives when the engine has not said whether it
+/// reads video (`serve/service.py` 1467: the state `or "off its encoder has not
+/// said whether it reads video"`, whose `state[4:].strip()` is this text): the
+/// encoder's silence reads as an off it has not explained.
+const VIDEO_STATE_UNSPOKEN: &str = "its encoder has not said whether it reads video";
+
+/// The encoder's video state as [`check_media`] reads it (`MV1b` slice 1), from
+/// the replica's `VIDEO ` line state ([`crate::facts::EngineFacts::video_state`]):
+///
+/// * `None` - the engine reports no `VIDEO ` line at all (the generic adapter, a
+///   replica with no backend): no record, the check skips, as it always has.
+/// * `Some(None)` - the watch stands but the engine has not said: Python's
+///   `_video_state_check` reads the silence as `off its encoder has not said
+///   whether it reads video` and refuses with it (`serve/service.py` 1467-1470).
+/// * `Some(Some(text))` - the engine's line: `on...` reads the video
+///   (`Ok(())`), anything else refuses with the text after its first four
+///   characters, trimmed - Python's `state[4:].strip()` (`serve/service.py`
+///   1469), which for the `off <reason>` form is the reason itself.
+// The double Option is the record's own shape: the table's `None` (no watch for
+// the replica) over the watch's `Option<String>` (the engine has not said).
+#[allow(clippy::option_option, reason = "the table's None over the watch's Option")]
+pub(super) fn video_encoder_of(state: Option<Option<String>>) -> Option<Result<(), String>> {
+    state.map(|state| {
+        let state = state.unwrap_or_else(|| format!("off {VIDEO_STATE_UNSPOKEN}"));
+        if state.starts_with("on") {
+            Ok(())
+        } else {
+            Err(state.chars().skip(4).collect::<String>().trim().to_string())
+        }
+    })
+}
 
 /// `_check_images`' first refusal (`serve/service.py` 1507-1508): the server
 /// knows the model has no vision sidecar, so no image of any request can reach
@@ -107,11 +141,15 @@ const VIDEO_STATE: &str = "this server cannot read video: ";
 /// the fact it holds no record of at all: `vision` is the answer to Python's
 /// `self.vision is not None` (`serve/service.py` 1446-1464, 1507),
 /// [`crate::facts::Facts::vision`]; `reads_video` is the answer to
-/// `self.dialect.video_pad`, and `video_encoder` is the encoder's video state
-/// (`Ok` reads it, `Err(reason)` cannot) - the two checks of
-/// `serve/service.py` 1446-1464 and 1466-1470. `Facts` has no field for the
-/// last two, so their callers hold `None` and their checks never run until
-/// `LC5b` and PK2 fill them; the per-item faults ask no fact and always run.
+/// `self.dialect.video_pad` (`serve/service.py` 1451-1452), and `video_encoder`
+/// is the encoder's video state (`Ok` reads it, `Err(reason)` cannot) - the two
+/// checks of `serve/service.py` 1446-1464 and 1466-1470. Since `MV1b` slice 1 the
+/// start-up wiring fills the last two per model and per replica
+/// ([`crate::facts::EngineFacts::reads_video`],
+/// [`crate::facts::EngineFacts::video_state`] through [`video_encoder_of`]); a
+/// model or replica with no record still holds `None` and its check skips, as
+/// the generic adapter's vision does. The per-item faults ask no fact and always
+/// run.
 ///
 /// `Ok` is the request the engine may see: one holding neither image nor video
 /// (each check is called only when the conversation holds its media), or one
@@ -308,5 +346,40 @@ pub(super) fn py_str_repr(value: &Value) -> String {
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `MV1b` slice 1: `video_encoder_of` maps the `VIDEO ` line state the way
+    /// `_video_state_check` reads it (`serve/service.py` 1466-1470): no record
+    /// skips, silence refuses with its own words, `on...` reads and anything
+    /// else refuses with the text after its first four characters.
+    #[test]
+    fn video_encoder_maps_the_line_state() {
+        assert_eq!(video_encoder_of(None), None, "no record: the check skips");
+        assert_eq!(
+            video_encoder_of(Some(None)),
+            Some(Err(VIDEO_STATE_UNSPOKEN.to_string())),
+            "the engine's silence refuses with its own words"
+        );
+        assert_eq!(video_encoder_of(Some(Some("on FFmpeg 8".to_string()))), Some(Ok(())));
+        assert_eq!(video_encoder_of(Some(Some("on".to_string()))), Some(Ok(())));
+        assert_eq!(
+            video_encoder_of(Some(Some("off FFmpeg not found".to_string()))),
+            Some(Err("FFmpeg not found".to_string()))
+        );
+        // Python's `state[4:].strip()` reads a state that is neither `on` nor
+        // `off ` by its first four characters too.
+        assert_eq!(
+            video_encoder_of(Some(Some("off  padded reason ".to_string()))),
+            Some(Err("padded reason".to_string()))
+        );
+        assert_eq!(
+            video_encoder_of(Some(Some("off".to_string()))),
+            Some(Err(String::new()))
+        );
     }
 }

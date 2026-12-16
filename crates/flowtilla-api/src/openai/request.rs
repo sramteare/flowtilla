@@ -12,6 +12,7 @@
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, Sampling, ToolCall, ToolChoice, ToolSpec,
 };
+use flowtilla_engine::media::ImageSources;
 use flowtilla_engine::pydigits;
 use serde_json::{Map, Value};
 
@@ -437,6 +438,8 @@ pub fn chat_request(
         // as before this slice. The Anthropic route is open (LD-R slice b) and
         // the Responses route too (LD-R slice c1).
         render_ok: !has_document_part(&decoded),
+        image_access: ImageSources::default(),
+        video_max_tokens: None,
     })
 }
 
@@ -537,6 +540,12 @@ pub fn completions_request(
         // The gate (C): a completions request is a `Prompt::Text`, never a message
         // list, so there is nothing for a render to gate. LD-R.
         render_ok: false,
+        // MV1b slice 1: the route stamps the real per-connection policy and the
+        // model's video budget on the request before the turn runs; the
+        // translation leaves the defaults (the remote policy with nothing
+        // allowed, `serve/engine/image_source.py` 3-5).
+        image_access: ImageSources::default(),
+        video_max_tokens: None,
     })
 }
 
