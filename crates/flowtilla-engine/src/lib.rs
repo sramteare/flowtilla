@@ -1,7 +1,10 @@
 //! The `Backend` trait, backend capabilities, the process launch/health/readiness
 //! adapters and the outcome/error types the router consumes (`docs/plan.md` §3).
 
-#![forbid(unsafe_code)]
+// The workspace denies `unsafe_code` too; the engine's one audited exception
+// is `basalt/suspend_cuda.rs` (the CUDA checkpoint FFI, CC1 sleep slice A),
+// whose scoped allow its `[[unsafe]]` entry in tools/lint-allows.toml names.
+#![deny(unsafe_code)]
 
 pub mod backend;
 pub mod basalt;

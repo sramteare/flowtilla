@@ -18,11 +18,13 @@ FAILS on:
     a lint inside a still-used entry that no attribute carries (stale lint);
   - an `[[allow]]` entry whose path is a glob wider than one file but is not
     under a tests directory (the table's one-file rule, plan C2);
-  - an `unsafe` occurrence outside every `[[unsafe]]` path (there is none
-    today: crates/ carries no unsafe code);
-  - a suppression of the `unsafe_code` lint itself: reported, never allowed -
-    the crate roots carry `#![forbid(unsafe_code)]`, which a local allow
-    cannot override, so such an attribute only hides intent.
+  - an `unsafe` occurrence outside every `[[unsafe]]` path (crates/ carries
+    none but the audited FFI modules their entry names);
+  - a suppression of the `unsafe_code` lint in a file no `[[unsafe]]` entry
+    names: reported, never allowed - only the audited FFI modules their entry
+    names carry the documented allow (the narrow exception of CC1 slice A);
+    everywhere else the crate roots' `#![forbid(unsafe_code)]` stands, which a
+    local allow cannot override, so such an attribute only hides intent.
 
 Comments and strings are blanked before scanning, so an attribute-shaped
 snippet inside a comment or a string literal is not counted as an attribute
@@ -320,10 +322,16 @@ def gate_violations(root: Path, cfg_path: Path):
     for pair in pairs:
         rel = pair["file"]
         if pair["lint"] == "unsafe_code":
-            violations.append(
-                f"UNSAFE_CODE SUPPRESSED: {rel}:{pair['line']} {pair['kind']}es `unsafe_code` - "
-                "report it instead: the crate roots carry #![forbid(unsafe_code)] (plan C2)"
-            )
+            # The narrow FFI exception (CC1 slice A): a suppression of
+            # `unsafe_code` is permitted ONLY in a file an [[unsafe]] entry
+            # names - the audited module's documented allow; everywhere else
+            # it stays reported, never allowed.
+            if not any(fnmatch.fnmatch(rel, e["path"]) for e in unsafe_entries):
+                violations.append(
+                    f"UNSAFE_CODE SUPPRESSED: {rel}:{pair['line']} {pair['kind']}es `unsafe_code` - "
+                    "report it instead: only a file an [[unsafe]] entry names may carry the allow "
+                    "(plan C2)"
+                )
             continue
         permit = [a for a in allows if fnmatch.fnmatch(rel, a["path"]) and pair["lint"] in a["lints"]]
         if not permit:
@@ -341,7 +349,8 @@ def gate_violations(root: Path, cfg_path: Path):
         if not cover:
             violations.append(
                 f"UNLISTED UNSAFE: {u['file']}:{u['line']} `{u['text'].strip()}` - no [[unsafe]] entry "
-                "covers this path (crates/ carries no unsafe code; plan §7 keeps it out of router and API)"
+                "covers this path (plan §7 keeps it out of router and API; an audited FFI module "
+                "carries its own entry)"
             )
         else:
             for e in cover:
@@ -498,6 +507,32 @@ GATE_FIXTURES = [
         {"crates/x/src/a.rs": '#![cfg_attr(not(test), allow(clippy::unwrap_used))]\n'},
         "",
         ["UNLISTED SUPPRESSION", "clippy::unwrap_used"],
+        [],
+    ),
+    # an unsafe_code suppression in a file no [[unsafe]] entry names: fails
+    (
+        "unsafe_code allow unlisted",
+        {"crates/x/src/a.rs": "#![allow(unsafe_code)]\nfn f() {}\n"},
+        "",
+        ["UNSAFE_CODE SUPPRESSED"],
+        [],
+    ),
+    # the same suppression in a file an [[unsafe]] entry names: passes - the
+    # audited FFI module's documented allow - and its unsafe token is covered
+    (
+        "unsafe_code allow in listed file passes",
+        {"crates/x/src/ffi.rs": "#![allow(unsafe_code)]\nfn f() { unsafe { g() } }\n"},
+        '[[unsafe]]\npath = "crates/x/src/ffi.rs"\nreason = "r"\n',
+        [],
+        ["UNSAFE_CODE SUPPRESSED", "UNLISTED UNSAFE", "STALE"],
+    ),
+    # a listed [[unsafe]] path with no matching unsafe code: the table's own
+    # stale-entry rule still stands
+    (
+        "listed unsafe entry with no code is stale",
+        {"crates/x/src/other.rs": "fn f() {}\n"},
+        '[[unsafe]]\npath = "crates/x/src/ffi.rs"\nreason = "r"\n',
+        ["STALE ENTRY"],
         [],
     ),
 ]

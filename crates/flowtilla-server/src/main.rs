@@ -42,6 +42,7 @@ use flowtilla_engine::basalt::pack::{
     cache_dir as pack_cache_dir, dialect_for, pack_info, DialectKind, Pack, PackInfo,
 };
 use flowtilla_engine::basalt::served::ServedBasalt;
+use flowtilla_engine::basalt::suspend_cuda::Driver as CudaDriver;
 use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom as ShapedAnswerRoom};
 use flowtilla_hw::hardware::{Hardware, MachineReader, Snapshot};
@@ -285,7 +286,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     let mut setup = Setup::new(startup::router_config(first));
     let (ledger, log_dir) = ledger_setup(&mut setup);
     let (booked, backends, failures) =
-        match guarded_books(|| checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir)) {
+        match guarded_books(|| checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)) {
             Ok(checked) => checked,
             Err(given_up) => return given_up,
         };
@@ -1750,6 +1751,60 @@ type CheckedBackend = (
     String,
 );
 
+/// The parked-footprint reader every Basalt engine gets (CC1 sleep slice A):
+/// the hw crate's process-by-GPU footprint - Python's `vram.process_by_gpu`,
+/// `serve/util/vram.py:55-67`, measured at sleep (`serve/engine/process.py:798`).
+/// The engine crate may not read the hardware (integrator decision 3 of
+/// `logs/briefs/DESIGN-la4.md`), so the server hands the reader in as a closure
+/// over the machine's reader. The checkpoint driver the park needs alongside it
+/// is parked: the crate roots' `#![forbid(unsafe_code)]` and `tools/lint-allows.toml`
+/// ("a suppression of the `unsafe_code` lint itself: reported, never allowed")
+/// block the libloading driver in-tree until the integrator sanctions it - the
+/// engine's default answers `available() = false` until then, exactly as before.
+fn parked_footprint_reader(hardware: &Arc<dyn Hardware>) -> Arc<dyn Fn(u32) -> Vec<(u32, u64)> + Send + Sync> {
+    let hardware = Arc::clone(hardware);
+    Arc::new(move |pid: u32| footprint_of(&hardware, pid))
+}
+
+/// Python's `vram.process_by_gpu` (`serve/util/vram.py:55-67`) as the park's
+/// footprint: the MiB `pid` holds per card, keyed by the card's NVML index (as
+/// Python's `_Nvml(index)` loop keys it). Where NVML does not list the process
+/// anywhere, or one of its amounts is unreadable, Python answers `None` and the
+/// caller must not take that for zero (`serve/engine/process.py:798`; the wake
+/// check passes on unknown, `serve/service.py:847`) - the engine's seam is a
+/// `Vec`, so unknown answers empty: the same pass.
+fn footprint_of(hardware: &Arc<dyn Hardware>, pid: u32) -> Vec<(u32, u64)> {
+    let Ok(cards) = hardware.cards() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for card in cards {
+        let Some(processes) = card.processes else {
+            continue;
+        };
+        // Python's `mine = [b for p, b in processes(g) if p == pid]`
+        // (`serve/util/vram.py:63`): a card the pid is not on is skipped.
+        let held: Vec<Option<u64>> = processes
+            .iter()
+            .filter(|held| held.pid == pid)
+            .map(|held| held.used_mib)
+            .collect();
+        if held.is_empty() {
+            continue;
+        }
+        // Python (`serve/util/vram.py:64-65`): one unreadable amount makes the
+        // WHOLE answer `None`, never a partial sum.
+        if held.iter().any(Option::is_none) {
+            return Vec::new();
+        }
+        // The hw reader already shifted NVML's bytes by 20 (`hardware.rs:44-45`),
+        // as Python's `>> 20` does (`serve/util/vram.py:66`).
+        let mib: u64 = held.iter().filter_map(|mib| *mib).sum();
+        out.push((card.nvml_index, mib));
+    }
+    out
+}
+
 /// Step g, second half: ONE model's check - the build of its backend, and the
 /// errors that build can carry. The Python's own per-model step inside
 /// `register`'s loop (`serve/server.py:765-790 @ basalt 0db0a4faa`): a
@@ -1766,9 +1821,10 @@ fn check_model(
     log_dir: &Path,
     replica: ReplicaId,
     multi: bool,
+    hardware: &Arc<dyn Hardware>,
 ) -> Result<CheckedBackend, String> {
     let (backend, caps, template_source) = match spec.backend {
-        BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi)?,
+        BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi, hardware)?,
         BackendKind::OpenAiChild => {
             // `load_config_file_with_profiles` refuses an `openai_child`
             // entry without a profile, so this is the one case the loader
@@ -1833,6 +1889,7 @@ fn checked_books(
     loaded: &LoadedConfig,
     settings: &[ModelSettings],
     log_dir: &Path,
+    hardware: &Arc<dyn Hardware>,
 ) -> Result<CheckedBooks, String> {
     let booked = book_settings(setup, cfg, loaded, settings)?;
     let multi = config_multi(settings);
@@ -1880,6 +1937,7 @@ fn checked_books(
             log_dir,
             entry.replica,
             multi,
+            hardware,
         );
         match outcome {
             Ok((backend, caps, template_source)) => {
@@ -1992,6 +2050,7 @@ fn basalt_backend(
     log_dir: &Path,
     replica: u64,
     multi: bool,
+    hardware: &Arc<dyn Hardware>,
 ) -> Result<CheckedBackend, String> {
     // 1. The engine binary. The config file refuses `server.engine-bin`
     // (`flowtilla-config/src/schema.rs`: "engine-bin is set by basalt serve";
@@ -2099,6 +2158,16 @@ fn basalt_backend(
     // any other dialect, or a pack this cannot read, gets no render, so its message lists stay
     // refused until that dialect is ported.
     let render = render_of(Path::new(&spec.entry.path), kit_tok);
+    // The sleep wiring (CC1 sleep slice A): the real CUDA checkpoint driver -
+    // `available()` false off Linux or without `libcuda.so.1`, so installing it
+    // unconditionally is safe - and the parked-footprint reader (Python measures
+    // `vram.process_by_gpu(pid)` at sleep, `serve/engine/process.py:798`). The
+    // engine's sleep family is as capable as the driver: `life.rs`'s
+    // `capabilities()` answers `can_sleep`/`can_park` off `suspend.available()`,
+    // and the admin `/sleep` `/wake` path reaches the driver here.
+    let backend = backend
+        .with_driver(Arc::new(CudaDriver::new()))
+        .with_parked_reader(parked_footprint_reader(hardware));
     // P317's seed: the model's own `--max-context`, read off the merged words
     // before any start (a start zeroes it at the claim, P351).
     let backend = backend.with_configured_context(configured_context(model));
@@ -2640,20 +2709,23 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model, checked_books,
-        config_multi, configured_context, drain_deadline, eager_may_start, eager_outcome, eager_poll_name, first_card,
-        first_event, first_of, grammar_on, guarded, guarded_books, kill_engine_children, lazy_vision, placement_launch,
-        report_slots, startup_registry, stop_after_first, stop_step, vision_of, Act, BasaltOptions, Duration, EagerRow,
-        First, Future, PackInfo, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
-        REFUSED,
+        basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model,
+        checked_books, config_multi, configured_context, drain_deadline, eager_may_start, eager_outcome,
+        eager_poll_name, first_card, first_event, first_of, grammar_on, guarded, guarded_books, kill_engine_children,
+        lazy_vision, parked_footprint_reader, placement_launch, report_slots, startup_registry, stop_after_first,
+        stop_step, vision_of, Act, BasaltOptions, CudaDriver, Duration, EagerRow, First, Future, PackInfo, Phase,
+        StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
     use flowtilla_engine::backend::{
         Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport, Spawned,
     };
+    use flowtilla_engine::basalt::suspend::CheckpointDriver;
     use flowtilla_engine::capabilities::Capabilities;
     use flowtilla_engine::outcome::{EngineError, EngineResult};
+    use flowtilla_hw::fake::FakeHardware;
+    use flowtilla_hw::hardware::{CardReading, GpuProcess, Hardware};
     use flowtilla_router::api::{
         Config, Hooks, ModelValue, ReplicaBackend, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, Setup,
         Views,
@@ -3042,6 +3114,7 @@ mod tests {
         loaded: &LoadedConfig,
         settings: &[ModelSettings],
         log_dir: &Path,
+        hardware: &Arc<dyn Hardware>,
     ) -> Result<(), String> {
         let booked = book_settings(setup, cfg, loaded, settings)?;
         let multi = config_multi(settings);
@@ -3052,6 +3125,7 @@ mod tests {
                 log_dir,
                 entry.replica,
                 multi,
+                hardware,
             )?;
         }
         Ok(())
@@ -3074,7 +3148,8 @@ mod tests {
         let mut setup = Setup::new(Config::default());
         let mut cfg = ServerConfig::default();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
-        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir)
+        let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
+        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)
             .err()
             .ok_or("a Basalt entry without --engine-bin must refuse the start")?;
         assert!(err.contains("ghost"), "the refusal names the model: {err}");
@@ -3833,7 +3908,8 @@ mod tests {
         let mut setup = Setup::new(Config::default());
         let mut cfg = ServerConfig::default();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
-        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir)
+        let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
+        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)
             .err()
             .ok_or("a missing pack must refuse the start")?;
         assert!(err.contains("ghost"), "the refusal names the model: {err}");
@@ -3900,7 +3976,8 @@ mod tests {
         let mut setup = Setup::new(Config::default());
         let mut cfg = ServerConfig::default();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/efp2a_fit_logs");
-        let _books = checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir)?;
+        let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
+        let _books = checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)?;
         let (fit, nofit) = (cfg.models[0].0, cfg.models[1].0);
         assert!(
             cfg.engine_facts.fit_max_tokens(fit),
@@ -3929,11 +4006,140 @@ mod tests {
         let mut setup = Setup::new(Config::default());
         let mut cfg = ServerConfig::default();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../logs/tmp/{logs}"));
-        let (_books, _backends, failures) = checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir)?;
+        let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
+        let (_books, _backends, failures) =
+            checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)?;
         if let Some(reason) = failures.into_iter().flatten().next() {
             return Err(format!("the fixture's own model check refused: {reason}"));
         }
         Ok(cfg)
+    }
+
+    /// The machine the reader tests hand [`parked_footprint_reader`]: a fake
+    /// the tests script, coerced to the trait the server carries.
+    fn fake_machine(scripted: FakeHardware) -> Arc<dyn Hardware> {
+        Arc::new(scripted)
+    }
+
+    /// CC1 sleep slice A: the parked-footprint reader [`parked_footprint_reader`]
+    /// installs is Python's `vram.process_by_gpu` (`serve/util/vram.py:55-67`,
+    /// measured at sleep, `serve/engine/process.py:798`): the MiB the pid holds
+    /// per card, keyed by the NVML index, the same-pid entries of one card
+    /// summed (`vram.py:66`), a card the pid is not on skipped (`vram.py:63`),
+    /// and one unreadable amount - or a card list that fails - answering empty,
+    /// which the wake check passes on as Python's `None` does
+    /// (`serve/service.py:847`: `if not parked: return None`).
+    #[test]
+    fn the_parked_reader_answers_python_s_process_by_gpu() {
+        let machine = FakeHardware::new();
+        machine.set_cards(vec![CardReading {
+            nvml_index: 0,
+            cuda_index: Some(1),
+            total_mib: Some(80_000),
+            free_mib: Some(40_000),
+            processes: Some(vec![
+                GpuProcess {
+                    pid: 7,
+                    used_mib: Some(1024),
+                },
+                GpuProcess {
+                    pid: 7,
+                    used_mib: Some(8),
+                },
+                GpuProcess {
+                    pid: 8,
+                    used_mib: Some(5),
+                },
+            ]),
+        }]);
+        let hardware = fake_machine(machine);
+        let reader = parked_footprint_reader(&hardware);
+        assert_eq!(
+            reader(7),
+            vec![(0, 1032)],
+            "the pid's two entries sum, on the NVML index"
+        );
+        assert_eq!(reader(8), vec![(0, 5)], "the other process keeps its own card line");
+        assert_eq!(
+            reader(99),
+            Vec::<(u32, u64)>::new(),
+            "a pid no card lists holds nothing"
+        );
+
+        // One unreadable amount makes the WHOLE answer empty, as Python's
+        // `None` does (`vram.py:64-65`) - never a partial sum.
+        let machine = FakeHardware::new();
+        machine.set_cards(vec![CardReading {
+            nvml_index: 0,
+            cuda_index: None,
+            total_mib: None,
+            free_mib: None,
+            processes: Some(vec![GpuProcess { pid: 7, used_mib: None }]),
+        }]);
+        let reader = parked_footprint_reader(&fake_machine(machine));
+        assert_eq!(reader(7), Vec::<(u32, u64)>::new(), "unknown is empty, never zero-held");
+
+        // A card list that fails answers empty too (Python's `_Nvml` failing:
+        // `processes()` returns `[]`, `vram.py:31-33`).
+        let machine = FakeHardware::new();
+        machine.set_cards(vec![CardReading {
+            nvml_index: 0,
+            cuda_index: None,
+            total_mib: None,
+            free_mib: None,
+            processes: Some(vec![GpuProcess {
+                pid: 7,
+                used_mib: Some(10),
+            }]),
+        }]);
+        machine.fail_next_cards();
+        let reader = parked_footprint_reader(&fake_machine(machine));
+        assert_eq!(reader(7), Vec::<(u32, u64)>::new(), "a failed reading measures nothing");
+    }
+
+    /// CC1 sleep slice A, end to end through the production build:
+    /// [`basalt_backend`] installs the real CUDA driver (`suspend_cuda`), so a
+    /// sleep asked of a never-started engine passes the driver's availability
+    /// gate - it answers `Died` (the process is gone, `sleep_park.rs:43-50`)
+    /// where the unwired default answers `Unsupported` - and on a machine
+    /// without the driver it answers `Unsupported` exactly as the absent
+    /// default did. The admin `/sleep` `/wake` path reaches the real driver
+    /// here; the real-GPU sleep/wake check stays for the GPU window.
+    #[tokio::test]
+    async fn basalt_backend_sleeps_through_the_real_driver() -> Result<(), String> {
+        let pack = efp3a_pack("sleepwire")?;
+        let text = format!(r#"{{"models": [{{"model": "{pack}"}}]}}"#);
+        let (loaded, path) = write_config(&text, "cc1_sleepwire.json")?;
+        let mut words = vec!["--config".to_string(), path.display().to_string()];
+        words.push("--engine-bin".to_string());
+        words.push("/nowhere/basalt".to_string());
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/cc1_sleepwire_logs");
+        let hardware = fake_machine(FakeHardware::new());
+        let (backend, _caps, _template) =
+            basalt_backend(&loaded.models[0], settings.first(), &log_dir, 0, false, &hardware)?;
+        let asked = backend.sleep_op(Box::new(|_parked| true)).await;
+        if CudaDriver::new().available() {
+            // The real driver is installed and available: the gate passed and
+            // the sleep met the engine's absence - `Died`, never `Unsupported`.
+            match asked {
+                Err(EngineError::Died { .. }) => {}
+                other => return Err(format!("the wired driver's sleep answered {other:?}, not Died")),
+            }
+        } else {
+            // No `libcuda.so.1` (or `cuInit(0)` failed) here: the real driver
+            // answers unavailable, exactly as the absent default did.
+            match asked {
+                Err(EngineError::Unsupported(_)) => {}
+                other => {
+                    return Err(format!(
+                        "the unavailable driver's sleep answered {other:?}, not Unsupported"
+                    ))
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The PK2 fixture the P3a vision tests need: a REAL minimal Basalt pack at

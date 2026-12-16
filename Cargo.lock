@@ -384,6 +384,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libloading",
  "rustix",
  "serde_json",
  "sha2",
