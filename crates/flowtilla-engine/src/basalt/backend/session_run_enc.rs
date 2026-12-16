@@ -75,10 +75,19 @@ impl Task {
     ///
     /// Fix 1: queued REQUESTS no longer hold the encode back either - the
     /// reservation in [`pump_solo`](Task::pump_solo) gives a waiting encode its
-    /// turn ahead of them (Python's FIFO: the encode caller holds it, and later
-    /// requests wait behind), so a `solo_q` refilled by new arrivals cannot
-    /// starve the queue. The two rules together are the FIFO's order: a live
-    /// core first, then the encode, then the requests.
+    /// turn ahead of them, so a `solo_q` refilled by new arrivals cannot
+    /// starve the queue. The wording matters (fix 2 review): this is the
+    /// anti-starvation RESERVATION, not Python's FIFO re-created. Python has
+    /// ONE queue - the service FIFO - and its order is strict arrival order:
+    /// an encode that arrived before a request wins, and one that arrived
+    /// after loses. Rust has two queues and no cross-queue arrival stamp, so
+    /// the reservation approximates the FIFO: a live core always wins (Python
+    /// agrees), then a waiting encode beats EVERY queued request - including
+    /// one that arrived before it, the documented divergence - and the queued
+    /// requests run in their own arrival order after it. Fix 2 completes the
+    /// picture from the other side: [`add`](super::session_run_steps::Task::add)
+    /// queues solo arrivals while an encode is in flight or waiting, so a new
+    /// request never cuts beside one either.
     fn enc_free(&self) -> bool {
         if self.ctl_pending.is_some() || self.enc_pending.is_some() {
             return false;
@@ -102,14 +111,13 @@ impl Task {
         // instead of queueing behind a dead door to earn "the {what} command
         // failed" or the not-sent death.
         if self.retired {
-            while let Some(command) = self.enc_q.pop_front() {
-                let _ = command
-                    .reply
-                    .send(EncodeOutcome::Dead("the engine is not running".to_string()));
-            }
+            self.drain_retired_enc();
             return;
         }
-        while self.enc_pending.is_none() {
+        // Fix 2: every path below returns - the failed write drains the queue
+        // and ends the pump instead of feeding the next job to the dead door -
+        // so the pump takes at most one job per turn, no loop.
+        if self.enc_pending.is_none() {
             let Some(command) = self.enc_q.pop_front() else {
                 return;
             };
@@ -127,12 +135,18 @@ impl Task {
             if !owner_send::request_write(&self.door, &format!("{line}\n")).await {
                 // `ctl_take`'s failed write (P842-844): the engine ends, the
                 // job owes its caller the death. Fix 1: the stop is a kill -
-                // the engine is retired from here, and the jobs still waiting
-                // owe the alive refusal, not another write to the dead pipe.
+                // the engine is retired from here. Fix 2: the failed write is
+                // `_vram_command`'s `except EngineDied: self._retire(...)`
+                // (P841-843) - and the jobs still waiting owe the alive
+                // refusal AT ONCE: the `continue` would feed them to the dead
+                // door one write at a time ("the {what} command failed" each),
+                // where Python's next `_encode` raises the `alive()` refusal
+                // (P931-932) over `ended`.
                 self.retired = true;
                 owner_send::stop_now(&self.door);
                 let _ = reply.send(EncodeOutcome::Dead(format!("the {what} command failed")));
-                continue;
+                self.drain_retired_enc();
+                return;
             }
             self.enc_pending = Some(PendingEnc {
                 what,
@@ -141,7 +155,6 @@ impl Task {
                 deadline: Now(self.now().0 + timeout),
                 reply,
             });
-            return;
         }
     }
 
@@ -235,6 +248,19 @@ impl Task {
         }
     }
 
+    /// Fix 2: the alive refusal of every job still waiting - the retire's
+    /// drain, shared by the loop's entry ([`pump_enc`](Self::pump_enc)), the
+    /// failed-write branch and [`enc_eof`](Self::enc_eof)'s queued jobs: each
+    /// answers "the engine is not running" (Python's `_encode` first line over
+    /// `ended`, P921, P931-932), never another write to the dead pipe.
+    fn drain_retired_enc(&mut self) {
+        while let Some(command) = self.enc_q.pop_front() {
+            let _ = command
+                .reply
+                .send(EncodeOutcome::Dead("the engine is not running".to_string()));
+        }
+    }
+
     /// The encode queue's EOF (the reader's `finally` `None`, process.py:574-583):
     /// Python's `_encode` raises `EngineDied("the engine ended")` over a `None`
     /// line (P952-953), and the jobs still waiting never reached the pipe -
@@ -249,10 +275,6 @@ impl Task {
         if let Some(pending) = self.enc_pending.take() {
             let _ = pending.reply.send(EncodeOutcome::Dead("the engine ended".to_string()));
         }
-        while let Some(command) = self.enc_q.pop_front() {
-            let _ = command
-                .reply
-                .send(EncodeOutcome::Dead("the engine is not running".to_string()));
-        }
+        self.drain_retired_enc();
     }
 }

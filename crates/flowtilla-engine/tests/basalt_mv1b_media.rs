@@ -30,7 +30,7 @@ use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Sp
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::lines::Lines;
-use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
+use flowtilla_engine::basalt::backend::session_task::{ByteSink, EncodeOutcome, SessionHandle, SinkMaker};
 use flowtilla_engine::basalt::render::deepseek41;
 use flowtilla_engine::basalt::render::{media_dialect, RenderModel, RenderTemplate};
 use flowtilla_engine::basalt::vision::prompt::{self, MediaItem, MediaKind};
@@ -48,6 +48,11 @@ use flowtilla_models::qwen4_encoding::EncodeOptions;
 /// The bound of every await: the slowest case waits out the fake's encode
 /// delay and the pipeline's round trip.
 const WAIT: Duration = Duration::from_secs(25);
+
+/// A job bound that never fires for the non-timeout cases (the reservation
+/// and in-flight-encode tests' raw jobs run under the fake's delay, not their
+/// own bound).
+const LONG_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The replica every lease of this file names.
 const REPLICA: u64 = 7;
@@ -709,6 +714,21 @@ impl Engine {
     /// [`Engine::start_with`] with a chosen vision kind (fix 1: the no-vision
     /// and the sidecar refusals).
     async fn start_as(name: &str, mode_words: &[&str], render: Option<RenderModel>, vision: Vision) -> Self {
+        let (engine, _handle) = Self::start_as_handle(name, mode_words, render, vision).await;
+        engine
+    }
+
+    /// [`Engine::start_as`] keeping the task's handle: the reservation test
+    /// (fix 2 item 0) submits a raw `ENC` job through `SessionHandle::encode`,
+    /// an encode submission with no media-pipeline latency, so its `enc_q`
+    /// entry is guaranteed to exist while the first core still lives, without
+    /// the fixed-sleep race the video pipeline's read/hold/submit path had.
+    async fn start_as_handle(
+        name: &str,
+        mode_words: &[&str],
+        render: Option<RenderModel>,
+        vision: Vision,
+    ) -> (Self, SessionHandle) {
         let dir = scratch(name);
         let bin = engine_bin(&dir);
         let (backend, inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir, vision));
@@ -720,10 +740,10 @@ impl Engine {
         let spawned = seen.try_recv().expect("on_spawn ran before start returned");
         let guard = KillGuard::new(spawned.pids[0]);
         let lines: Lines = inbox.try_recv().expect("the Lines were handed out");
-        backend
+        let handle = backend
             .spawn_session_rendered(lines, &ready, REPLICA, sinks(), render.map(Arc::new))
             .expect("the task attaches to the running process");
-        Self { backend, dir, guard }
+        (Self { backend, dir, guard }, handle)
     }
 
     fn lease() -> Lease {
@@ -1391,39 +1411,73 @@ async fn two_media_requests_serialize_on_the_solo_lines() {
 
 // ================================================================ fix 8: the fair reservation
 
-/// Fix 8: a request already WAITING in the solo queue and an encode WAITING in
-/// the encode queue when the live core ends - the encode takes the free moment
-/// FIRST (Python's FIFO: the encode caller holds it, and `pump_solo` yields to
-/// `enc_q`), and the queued request runs after. Without the reservation the
-/// freed moment starts the queued request and the encode waits behind it - a
-/// continuously refilled `solo_q` would starve the encode queue.
+/// Fix 8 (fair reservation), fix 2 item 0 (the deterministic shape): a request
+/// already WAITING in the solo queue and an encode WAITING in the encode queue
+/// when the live core ends - the encode takes the free moment FIRST (Python's
+/// FIFO: the encode caller holds it; `pump_solo` yields to `enc_q`), and the
+/// queued request runs after. The trial's flake (GENI before ENCV) was the
+/// test's own race, not the reservation: the video request's pipeline
+/// (read, hold, submit) under parallel load ran past the first core's
+/// `--run-delay`, so `enc_q` was still EMPTY when the core ended and starting
+/// the earlier-admitted request was the correct order. The encode is now
+/// submitted through the task's OWN handle - `SessionHandle::encode` is a
+/// direct channel send with no pipeline latency, and the loop is idle while
+/// the fake sleeps out the run - so its `enc_q` entry is guaranteed before the
+/// first core is released, and the first core is released only after the
+/// queued request's admission had every margin (4 s run against a ~50 ms
+/// cache-warm pipeline).
 #[tokio::test]
 async fn the_waiting_encode_takes_its_turn_before_the_queued_request() {
-    let engine = Engine::start("media_fair", &["--run-delay", "1.2"]).await;
-    // Request 1: the image; its core lives through the delay.
+    let (engine, handle) = Engine::start_as_handle(
+        "media_fair",
+        &["--run-delay", "4"],
+        Some(qwen4_model()),
+        Vision::InEngine,
+    )
+    .await;
+    // Request 1: the image; its core lives for the whole delay.
     let mut first = engine
         .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
         .await;
     engine.wait_for_line("GENI ").await;
     // Request 2: the SAME image - cache-warm, resolves at once, waits in the
-    // solo queue for the first core.
+    // solo queue for the first core. The 1.5 s margin covers even a heavily
+    // loaded pipeline (the trial's load ran the video pipeline past 900 ms;
+    // this one reads no video and touches no pipe).
     let mut second = engine
         .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
         .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // The encode: a raw `ENC` job straight through the task's handle - the
+    // loop is idle (the fake sleeps out the run) so the job is in `enc_q`
+    // within milliseconds, and the 300 ms margin proves it landed while the
+    // first core still lives.
+    let (img, out) = (engine.dir.join("raw.img"), engine.dir.join("raw.out"));
+    let line = format!("ENC {} {}", img.display(), out.display());
+    let encode = handle
+        .encode(line, "image", 1, LONG_TIMEOUT)
+        .expect("the encode job reaches the task");
     tokio::time::sleep(Duration::from_millis(300)).await;
-    // Request 3: a video - its pipeline reaches the pipe while the first core
-    // is live, so its ENCV waits in the encode queue.
-    let mut third = engine
-        .generate(media_request(vec![ChatMessage::new(Role::User, vec![video(VIDEO)])]))
-        .await;
+    // The first request runs out its delay and ends; THEN the reservation
+    // gives the encode its moment, and the queued request runs after it.
     let reply1 = collect(&mut first).await;
     assert_eq!(reply1.finish, FinishReason::Stop);
+    // The encode's line is on the wire (written only once the core freed) and
+    // its answer lands; request 2's GENI follows the encode.
+    engine.wait_for_line(&format!("ENC {}", img.display())).await;
+    let answer = bounded!(encode).expect("the encode answers");
+    match answer {
+        EncodeOutcome::Lines(payloads) => {
+            assert_eq!(payloads.len(), 1, "the encode answered: {payloads:?}");
+        }
+        other @ (EncodeOutcome::Refused(_) | EncodeOutcome::Dead(_)) => {
+            panic!("the encode answers its Lines, got {other:?}")
+        }
+    }
     let reply2 = collect(&mut second).await;
     assert_eq!(reply2.finish, FinishReason::Stop);
-    let reply3 = collect(&mut third).await;
-    assert_eq!(reply3.finish, FinishReason::Stop);
     // The wire's order: request 1's GENI, then the encode queue's turn (the
-    // reservation), then request 2's GENI, then request 3's.
+    // reservation), then request 2's GENI.
     let log = engine.stdin_log();
     let pos = |needle: &str| {
         log.iter()
@@ -1436,12 +1490,129 @@ async fn the_waiting_encode_takes_its_turn_before_the_queued_request() {
         .filter(|(_, line)| line.starts_with("GENI "))
         .map(|(i, _)| i)
         .collect();
-    assert_eq!(geni.len(), 3, "three GENI heads: {log:?}");
+    assert_eq!(geni.len(), 2, "two GENI heads: {log:?}");
+    let encv = pos(&format!("ENC {}", img.display()));
+    assert!(
+        geni[0] < encv && encv < geni[1],
+        "the encode took the freed moment before the queued request: GENI at {geni:?}, ENC at {encv}, log {log:?}"
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+/// Fix 2 item 1 (HIGH): a request arriving while an encode is IN FLIGHT waits
+/// for it - Python's FIFO gives the encode its turn (its caller holds the FIFO
+/// across `_encode`, process.py 934-940), so no GEN is written beside the
+/// encode's line. The proof is causal, not timed: the text request's `Done`
+/// can only exist after the task started it, and the task starts it only after
+/// the encode answered - so by `Done`, the encode's reply is already in the
+/// test's hands. Without the admission guard the request starts at once (no
+/// core lives) and its `Done` beats the encode's delayed reply.
+#[tokio::test]
+async fn a_request_arriving_over_an_in_flight_encode_waits_for_it() {
+    // The fake sleeps out the delay before answering, so the raw encode is
+    // in flight (`enc_pending`) while the request arrives.
+    let (engine, handle) = Engine::start_as_handle(
+        "enc_in_flight",
+        &["--enc-delay", "0.8"],
+        Some(qwen4_model()),
+        Vision::InEngine,
+    )
+    .await;
+    let (img, out) = (engine.dir.join("fly.img"), engine.dir.join("fly.out"));
+    let line = format!("ENC {} {}", img.display(), out.display());
+    let mut encode = handle
+        .encode(line, "image", 1, LONG_TIMEOUT)
+        .expect("the encode job reaches the task");
+    // Let the encode reach the pipe (enc_pending) before the request arrives.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // A text request: no core lives, so without the guard it would start at
+    // once - with it, it waits in the solo queue for the encode's turn.
+    let mut stream = engine.generate(GenRequest::new(Prompt::Tokens(vec![1, 2, 3]), 8)).await;
+    let reply = collect(&mut stream).await;
+    assert_eq!(reply.finish, FinishReason::Stop, "the request runs, after the encode");
+    // Causal proof: the request's Done exists only after the task started it,
+    // and the task starts it only after the encode answered - so the encode's
+    // reply is already in hand.
+    match encode.try_recv() {
+        Ok(EncodeOutcome::Lines(payloads)) => {
+            assert_eq!(payloads.len(), 1, "the encode answered before the request ran: {payloads:?}");
+        }
+        other => panic!(
+            "the encode answered before the request's Done (the FIFO's order), got {other:?} -              the request cut beside the in-flight encode"
+        ),
+    }
+    let gens = engine.lines_with("GEN ");
+    assert_eq!(gens.len(), 1, "the request ran once: {gens:?}");
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+/// Fix 2 item 1 (HIGH): a second MEDIA request whose encode queues behind the
+/// first request's live core - the encode waits for the core (`enc_free`), the
+/// request's GENI follows its own encode, and the first request's stream ends
+/// before the second's head is even on the wire. No fixed sleep gates the
+/// assertion: the test collects the first request's `Done` FIRST, then waits
+/// for the queued encode's line - the causal order the queue guarantees.
+#[tokio::test]
+async fn a_second_media_request_encodes_behind_the_running_core() {
+    let engine = Engine::start("media_queued_enc", &["--run-delay", "1.2"]).await;
+    let mut first = engine
+        .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
+        .await;
+    engine.wait_for_line("GENI ").await;
+    // Request 2: a video - its pipeline reaches the pipe while the first core
+    // lives, so its ENCV waits in the encode queue.
+    let mut second = engine
+        .generate(media_request(vec![ChatMessage::new(Role::User, vec![video(VIDEO)])]))
+        .await;
+    // The first request ends; only THEN may the queued encode be written.
+    let reply1 = collect(&mut first).await;
+    assert_eq!(reply1.finish, FinishReason::Stop);
+    engine.wait_for_line("ENCV ").await;
+    let reply2 = collect(&mut second).await;
+    assert_eq!(reply2.finish, FinishReason::Stop);
+    let log = engine.stdin_log();
+    let pos = |needle: &str| {
+        log.iter()
+            .position(|line| line.starts_with(needle))
+            .unwrap_or_else(|| panic!("no `{needle}` line in {log:?}"))
+    };
+    let geni1 = pos("GENI ");
     let encv = pos("ENCV ");
     assert!(
-        geni[0] < encv && encv < geni[1] && geni[1] < geni[2],
-        "the encode took the freed moment before the queued request: GENI at {geni:?}, ENCV at {encv}, log {log:?}"
+        geni1 < encv,
+        "the queued encode waited for the live core: GENI at {geni1}, ENCV at {encv}, log {log:?}"
     );
+    // The second request's GENI follows its own encode.
+    let geni2 = log[geni1 + 1..]
+        .iter()
+        .position(|line| line.starts_with("GENI "))
+        .map_or_else(|| panic!("no second GENI in {log:?}"), |i| geni1 + 1 + i);
+    assert!(
+        encv < geni2,
+        "the request's head follows its encode: ENCV at {encv}, GENI at {geni2}, log {log:?}"
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+/// Fix 2 item 5 (LOW, gate order): the sidecar refusal follows the media
+/// gates - malformed media on a sidecar config earns Python's 400 first (the
+/// gates read the request, not the mode), and only well-formed media meets the
+/// mode's own 501.
+#[tokio::test]
+async fn a_system_image_on_a_sidecar_config_is_the_400_first() {
+    let engine = Engine::start_as("sidecar_gate", &[], Some(qwen4_model()), Vision::Sidecar).await;
+    let messages = vec![ChatMessage::new(Role::System, vec![image(PNG)]), text(Role::User, "hi")];
+    let mut stream = engine.generate(media_request(messages)).await;
+    match bounded!(stream.next()) {
+        Some(GenEvent::Error(EngineError::Failed { status, message, .. })) => {
+            assert_eq!(status, Some(400));
+            assert_eq!(
+                message, "a system prompt cannot hold an image",
+                "the gate's 400 precedes the mode's refusal"
+            );
+        }
+        other => panic!("the malformed media is the gate's 400 first, got {other:?}"),
+    }
     engine.backend.unload().await.expect("the engine unloads");
 }
 

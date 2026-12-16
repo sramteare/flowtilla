@@ -77,18 +77,6 @@ impl Task {
             producer.end();
             return;
         };
-        // Fix 1 (sidecar gating): the `ENC`/`ENCV` pipe is the in-engine
-        // encoder's - Python's `EngineVision` half. A sidecar config
-        // (`--vision cpu`/a card number, `--vision-external`) runs the OTHER
-        // half (vision.py 512-546 `_encode_one`), which this port has not
-        // (cache.rs's `rust_differs`: phase 4) - so a media request on one is
-        // refused with the mode's own words, never the no-vision text: the
-        // server DOES have vision, just not the kind this path reads.
-        if self.vision_mode == Vision::Sidecar {
-            producer.error(EngineError::Unsupported("the vision sidecar"));
-            producer.end();
-            return;
-        }
         let dialect = media_dialect(&model.template);
         // Unreachable: `carries_media` only opens over a message list.
         let Prompt::Messages(messages) = &request.input else {
@@ -110,7 +98,11 @@ impl Task {
         // image-only `DeepSeek41` request (a family that reads no video) never
         // meets the video gate's "this model reads no video", and a video-only
         // request on a no-vision server gets the video text, not the image's.
-        let vision_on = self.vision_mode == Vision::InEngine;
+        // Fix 2 (gate order): a SIDECAR config reads `vision_on` as ON -
+        // Python's gates ask `self.vision is None`, and a sidecar IS a vision
+        // (the other half): malformed media earns Python's 400 first, and the
+        // mode's own refusal follows the gates below.
+        let vision_on = self.vision_mode != Vision::Off;
         if !images.is_empty() {
             if let Err(error) = prompt::check_images(vision_on, messages, &images) {
                 producer.error(error);
@@ -133,6 +125,20 @@ impl Task {
                 producer.end();
                 return;
             }
+        }
+        // Fix 1 (sidecar gating), fix 2's order: the gates above passed - the
+        // request's media is well-formed, Python's 400s answered first - and
+        // NOW the mode's own refusal: the `ENC`/`ENCV` pipe is the in-engine
+        // encoder's (Python's `EngineVision` half); a sidecar config
+        // (`--vision cpu`/a card number, `--vision-external`) runs the OTHER
+        // half (vision.py 512-546 `_encode_one`), which this port has not
+        // (cache.rs's `rust_differs`: phase 4). Python refuses here too - at
+        // the encode `_encode_media` would make - with the sidecar's own
+        // words; the 501 is this port's shape for a mode it does not run.
+        if self.vision_mode == Vision::Sidecar {
+            producer.error(EngineError::Unsupported("the vision sidecar"));
+            producer.end();
+            return;
         }
         // The pipeline needs the task's own way back in: the job channel for
         // its `ENC`/`ENCV` lines and the loop's event channel for its answer.
@@ -428,7 +434,15 @@ fn resolve_prompt(
     // Fix 1 (known_ctx): Python resolves the context the same way in
     // `_prepare_text` and `_fit` (service.py 1494-1500, 1611-1617) -
     // `max_context`, then the last known one, then the starting 503 - and the
-    // render plans its cap with it.
+    // render plans its cap with it. Fix 2 (order check): Python's MEDIA path
+    // resolves it only inside `_fit` - the last step - because `encode_prompt`
+    // needs no context; the render here takes it as a parameter, so the chain
+    // resolves FIRST and `render_text`'s own `max_context == 0` check
+    // (S1492-1498) can only fire on a chain that ended at 0 - the same 503
+    // `fit` would raise a step later. The observable answer is identical on
+    // every branch: a known context (this one or the last known) plans the
+    // render and the fit; no context raises the starting 503 before any ids
+    // exist to refuse.
     let ctx = if ctx > 0 { ctx } else { known_ctx };
     // service.py 1368-1381: the render - the tail (the no-think lead plus a
     // forced opening, thinking off alone) comes out with it, as

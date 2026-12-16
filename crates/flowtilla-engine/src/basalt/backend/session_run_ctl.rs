@@ -36,8 +36,11 @@ impl Task {
             SessionJob::Request(request) => {
                 // `generate`'s first act is the `alive()` check (P2020,2024): over closed
                 // control lines the request was not sent, and it must not create a core or
-                // write GEN/PROMPT to a dead door.
-                if self.ctl_closed {
+                // write GEN/PROMPT to a dead door. Fix 2 (retired admission): a RETIRED
+                // engine (fix 1's `retired` - `_retire` sets `ended` at P921, before the
+                // kill and the EOF) is not alive either: the request owes the same not-sent
+                // death at once, never a write to the dead door.
+                if self.ctl_closed || self.retired {
                     // TM9: no figures - Python restarts the engine in `ensure_loaded` or
                     // clears `busy` on a failed restart (`basalt @ 0db0a4faa serve/service.py`
                     // 1882-1884); the death-between race cannot be told apart here, and a
@@ -164,7 +167,7 @@ impl Task {
 
     /// Accept one command: `Busy` over live work, `Dead` over closed lines or a
     /// failed write (Python retires the engine when its `_send` raises, P842-844).
-    async fn ctl_take(&mut self, command: CtlCommand) {
+    pub(super) async fn ctl_take(&mut self, command: CtlCommand) {
         let CtlCommand { line, timeout, reply } = command;
         let what = line.split(' ').next().unwrap_or(line.as_str()).to_string();
         // `MV1b` slice 5: an encode in flight holds the lines the way a command in
@@ -179,8 +182,10 @@ impl Task {
             let _ = reply.send(CtlOutcome::Busy);
             return;
         }
-        // `_vram_command`'s first line: `if not self.alive()` (P840).
-        if self.ctl_closed {
+        // `_vram_command`'s first line: `if not self.alive()` (P840). Fix 2 (retired
+        // admission): a retired engine is not alive either - the command owes the
+        // alive refusal at once, never a write to the dead door.
+        if self.ctl_closed || self.retired {
             let _ = reply.send(CtlOutcome::Dead("the engine is not running".to_string()));
             return;
         }

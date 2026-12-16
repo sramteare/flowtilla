@@ -19,7 +19,7 @@ use crate::shaping::CTX_SLACK;
 
 use super::owner_send;
 use super::session_map::{claimed, pass_spec_of, spec_of};
-use super::session_run::{Bound, Channel, Event, Live, RequestSide, Task};
+use super::session_run::{unlink_resolved, Bound, Channel, Event, Live, RequestSide, Task};
 use super::session_run_ctl::depth_of;
 use super::session_run_live::{carries_a_token, prompt_len, round_ms, whole, PassTally, RequestOnce};
 use super::session_task::{PromptIdsCell, SessionRequest};
@@ -93,11 +93,37 @@ impl Task {
     /// Fix 1: the queue also holds while it is NON-EMPTY and no core lives - the
     /// reservation in [`pump_solo`](Self::pump_solo) yields the free moment to a
     /// waiting encode, and a request arriving in that window takes its place at
-    /// the BACK of the queue (Python's FIFO order: the encode caller holds the
-    /// FIFO, the requests behind it wait in arrival order), never ahead of the
-    /// requests already waiting.
+    /// the BACK of the queue, never ahead of the requests already waiting.
+    ///
+    /// Fix 2 (solo admission over encode): the queue ALSO holds while an encode
+    /// is in flight ([`enc_pending`](Task::enc_pending)) or waiting
+    /// ([`enc_q`](Task::enc_q)) - Python's FIFO gives the encode its turn: its
+    /// caller holds the FIFO across `_encode` (process.py 934-940), so a request
+    /// arriving - text, ids or a cache-warm media list that resolves at once -
+    /// waits for the encode instead of writing its GEN/GENI beside it. The
+    /// encode's answer frees the moment and the loop's [`pump_solo`] starts the
+    /// queue; no deadlock: `pump_enc` needs no free queue to run (a live core
+    /// and a command in flight are its only waits, both bounded).
     pub(super) async fn add(&mut self, request: SessionRequest) {
-        if self.solo && (self.cores.iter().any(Option::is_some) || !self.solo_q.is_empty()) {
+        // Fix 2 (retired admission): a retired engine (fix 1's `retired`, set
+        // BEFORE the EOF lands) takes no work - the request owes the not-sent
+        // death its sibling over closed lines gets, and a resolved request's
+        // combined file the unlink. `ctl_job`'s request arm refuses first; this
+        // guard keeps `add` honest for every other caller.
+        if self.retired {
+            unlink_resolved(request.embeddings.as_ref());
+            request.producer.error(EngineError::Died {
+                note: super::session_task::NOT_SENT.to_string(),
+            });
+            request.producer.end();
+            return;
+        }
+        if self.solo
+            && (self.cores.iter().any(Option::is_some)
+                || !self.solo_q.is_empty()
+                || self.enc_pending.is_some()
+                || !self.enc_q.is_empty())
+        {
             self.solo_q.push_back(request);
             return;
         }
@@ -401,8 +427,10 @@ impl Task {
         // Over the engine's EOF the next queued request must NOT start: a `generate` that
         // runs after the engine died raises the not-sent `EngineDied` (P2020,2024), and the
         // loop's exit ends the queue that way (F1). Starting it here would hand it a dead
-        // door and a stream that never speaks.
-        if self.ctl_closed {
+        // door and a stream that never speaks. Fix 2 (retired admission): the same holds
+        // over a RETIRED engine whose EOF has not landed yet - the queue waits for the
+        // loop's exit to end it with the not-sent death, never a write to the dead door.
+        if self.ctl_closed || self.retired {
             return;
         }
         // Fix 1 (fair reservation): an encode WAITING for the lines takes the next free

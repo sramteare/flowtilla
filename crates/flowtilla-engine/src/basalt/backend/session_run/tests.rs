@@ -537,3 +537,183 @@ fn the_exit_sweep_unlinks_a_queued_media_answer() {
     );
     let _ = std::fs::remove_file(&other);
 }
+
+/// Fix 2 (item 4, the send-vs-close leak): the sweep CLOSES the receiver
+/// first, so a pipeline's send that would have landed after the last
+/// `try_recv` now FAILS - and the sender's orphan arm (`park_media`) unlinks
+/// its own file. Every send either lands in the channel (the sweep takes it)
+/// or fails (the sender unlinks): the two never both miss.
+#[test]
+#[allow(clippy::expect_used)] // tools/lint-allows.toml: the test's own sends; tests may expect
+fn the_exit_sweep_closes_the_receiver_so_late_sends_fail() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let path = scratch_sve("sweep-close");
+    let late = scratch_sve("sweep-close-late");
+    tx.send(Event::Media(
+        1,
+        MediaOutcome::Resolved(Box::new(crate::basalt::backend::session_run::ResolvedMedia {
+            request: GenRequest::text(String::new(), 1),
+            path: path.clone(),
+        })),
+    ))
+    .expect("the send lands");
+    drain_queued_media(&mut rx);
+    assert!(!path.exists(), "the sweep unlinked the queued answer");
+    // The receiver is closed by the sweep: the next send fails.
+    match tx.send(Event::Media(
+        2,
+        MediaOutcome::Resolved(Box::new(crate::basalt::backend::session_run::ResolvedMedia {
+            request: GenRequest::text(String::new(), 1),
+            path: late.clone(),
+        })),
+    )) {
+        Ok(()) => panic!("the sweep closed the receiver; the send must fail"),
+        Err(_) => {
+            // The sender owns the unlink from here (park_media's orphan arm).
+            assert!(late.exists(), "the sender holds the file until it unlinks");
+        }
+    }
+    let _ = std::fs::remove_file(&late);
+}
+
+/// Fix 2 (item 2): a failed write to the door retires the engine and drains
+/// the encode queue AT ONCE - the job whose write failed owes its own death
+/// (`the {what} command failed`), and every job still waiting owes the ALIVE
+/// refusal, not another write to the dead pipe (Python's `_vram_command`
+/// `except EngineDied: self._retire(...)` P841-843, and the next `_encode`'s
+/// `alive()` refusal P931-932). The task's door has no receiver (`task_of`
+/// drops it), so every write fails - exactly the dead-pipe shape.
+#[tokio::test]
+async fn a_failed_write_retires_the_engine_and_drains_the_queue() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (reply1, mut got1) = oneshot::channel();
+    let (reply2, mut got2) = oneshot::channel();
+    task.enc_q.push_back(EncodeCommand {
+        line: "ENC a.img a.out".to_string(),
+        what: "image".to_string(),
+        replies: 1,
+        timeout: Duration::from_secs(60),
+        reply: reply1,
+    });
+    task.enc_q.push_back(EncodeCommand {
+        line: "ENC b.img b.out".to_string(),
+        what: "image".to_string(),
+        replies: 1,
+        timeout: Duration::from_secs(60),
+        reply: reply2,
+    });
+    task.pump_enc().await;
+    match got1.try_recv() {
+        Ok(EncodeOutcome::Dead(note)) => {
+            assert_eq!(
+                note, "the image command failed",
+                "the failed write's own job owes its death"
+            );
+        }
+        other => panic!("the job whose write failed owes its own death, got {other:?}"),
+    }
+    match got2.try_recv() {
+        Ok(EncodeOutcome::Dead(note)) => {
+            assert_eq!(
+                note, "the engine is not running",
+                "the queued jobs owe the alive refusal at once"
+            );
+        }
+        other => panic!("the queued job owes the alive refusal, got {other:?}"),
+    }
+    assert!(task.retired, "the failed write retires the engine");
+    assert!(task.enc_q.is_empty(), "the queue is drained");
+}
+
+/// Fix 2 (items 1 and 3): a retired engine refuses admission everywhere at
+/// once - a request arriving over it is `NOT_SENT` with its combined file
+/// unlinked, a control command owes the alive refusal, and a request already
+/// waiting in the solo queue is not started over the dead door.
+#[tokio::test]
+async fn a_retired_engine_refuses_admission_everywhere() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    // 1. A request arriving over a retired engine: NOT_SENT, file unlinked.
+    task.retired = true;
+    let path = scratch_sve("retired-ctl");
+    let (mut stream, mut request) = request_of(vec![1, 2, 3]);
+    request.embeddings = Some(path.clone());
+    task.ctl_job(SessionJob::Request(Box::new(request))).await;
+    match stream.next().await {
+        Some(GenEvent::Error(EngineError::Died { note })) => {
+            assert_eq!(note, crate::basalt::backend::session_task::NOT_SENT);
+        }
+        other => panic!("a request over a retired engine is the not-sent death, got {other:?}"),
+    }
+    assert!(!path.exists(), "the refusal unlinked the combined file");
+    // 2. A control command over a retired engine: the alive refusal.
+    let (reply, mut got) = oneshot::channel();
+    task.ctl_take(crate::basalt::backend::session_task::CtlCommand {
+        line: "VRAM 512".to_string(),
+        timeout: Duration::from_secs(1),
+        reply,
+    })
+    .await;
+    match got.try_recv() {
+        Ok(crate::basalt::backend::session_task::CtlOutcome::Dead(note)) => {
+            assert_eq!(note, "the engine is not running", "a retired engine is not alive");
+        }
+        other => panic!("a command over a retired engine owes the alive refusal, got {other:?}"),
+    }
+    // 3. A request arriving over a retired engine through `add` (fix 2 item
+    // 1's own guard): the not-sent death, the combined file unlinked.
+    let mut task = task_of(&tm9);
+    task.retired = true;
+    let path = scratch_sve("retired-add");
+    let (mut stream, mut request) = request_of(vec![4, 5, 6]);
+    request.embeddings = Some(path.clone());
+    task.add(request).await;
+    match stream.next().await {
+        Some(GenEvent::Error(EngineError::Died { note })) => {
+            assert_eq!(note, crate::basalt::backend::session_task::NOT_SENT);
+        }
+        other => panic!("a request arriving over a retired engine is the not-sent death, got {other:?}"),
+    }
+    assert!(!path.exists(), "the refusal unlinked the combined file");
+    // 4. A request already waiting in the solo queue (queued before the
+    // retire): not started over the dead door.
+    let (_stream, queued) = request_of(vec![7, 8, 9]);
+    task.solo_q.push_back(queued);
+    task.pump_solo().await;
+    assert!(
+        task.cores.iter().all(Option::is_none),
+        "no core starts over a retired engine"
+    );
+    assert_eq!(task.solo_q.len(), 1, "the queued request waits");
+}
+
+/// Fix 2 (item 1): a request arriving while an encode is IN FLIGHT is queued,
+/// never started beside it - Python's FIFO gives the encode its turn (its
+/// caller holds the FIFO across `_encode`, process.py 934-940). When the
+/// encode ends, the queued request is the next to run.
+#[tokio::test]
+async fn a_request_arriving_over_an_in_flight_encode_is_queued() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    // An encode in flight: the door is dead, but the guard is what's tested.
+    let (reply, _rx) = oneshot::channel();
+    task.enc_pending = Some(PendingEnc {
+        what: "image".to_string(),
+        replies: 1,
+        got: Vec::new(),
+        deadline: Now(Duration::from_secs(60)),
+        reply,
+    });
+    let (_stream, queued) = request_of(vec![7, 8, 9]);
+    task.add(queued).await;
+    assert!(
+        task.cores.iter().all(Option::is_none),
+        "no core starts beside an in-flight encode"
+    );
+    assert_eq!(task.solo_q.len(), 1, "the request waits in the solo queue");
+    // That the queued request RUNS once the encode is done is the e2e's proof
+    // (`a_request_arriving_over_an_in_flight_encode_waits_for_it`); starting it
+    // here would leave a live request without its ending recorded for the
+    // backstop to fail on.
+}

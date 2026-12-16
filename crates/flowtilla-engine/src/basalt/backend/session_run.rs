@@ -254,6 +254,14 @@ pub(super) fn unlink_resolved(embeddings: Option<&PathBuf>) {
 /// finds its send gone and unlinks its own file (the orphan arm of
 /// `park_media`).
 pub(super) fn drain_queued_media(events: &mut mpsc::UnboundedReceiver<Event>) {
+    // Fix 2 (the send-vs-close leak): CLOSE the receiver first. A pipeline's
+    // send that lands after the sweep's last `try_recv` would otherwise sit in
+    // a channel whose receiver drops unprocessed - its `.sve` leaked. Over a
+    // closed channel the send FAILS, and the sender's orphan arm
+    // (`park_media`) unlinks its own file: every send either lands in the
+    // channel (the sweep takes it) or fails (the sender unlinks) - the two
+    // never both miss.
+    events.close();
     while let Ok(event) = events.try_recv() {
         if let Event::Media(_, MediaOutcome::Resolved(resolved)) = event {
             workdir::unlink_quietly(&resolved.path);
