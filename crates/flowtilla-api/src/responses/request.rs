@@ -231,9 +231,11 @@ pub fn responses_request(
 ) -> Result<ResponsesAsk, ResponsesError> {
     // serve/handler.py 1244: check_request - what a stateless server cannot do.
     check_request(fields)?;
-    // 1245: input_messages - instructions + input as the conversation. A part the
-    // engine cannot carry is recorded there rather than refused, because the Python
-    // meets it only at the engine call (1294-1296), after every check below.
+    // 1245: input_messages - instructions + input as the conversation. The Python
+    // expands a document here and carries it (`_content` -> `_parts_of` ->
+    // `expand_documents`); this port reads no file, so a part it cannot carry is
+    // recorded there rather than refused at once, and raised after every check
+    // below, so the first genuine refusal keeps its order.
     let (messages, unfreezable) = input_messages(fields)?;
     // 1246: request_tools - the template tools, the name map, the hosted types.
     let (tools, names, skipped) = request_tools(fields)?;
@@ -1079,14 +1081,17 @@ fn responses_content(
 /// [`responses_request`] to raise once the checks the route runs before the engine
 /// call have all passed.
 ///
-/// The Python accepts a document part where it is sent - `input_messages` keeps
-/// it and the template renders it later (basalt @ 0db0a4faa
-/// `serve/handler.py` 1245-1246, with the engine call at 1294-1296) - so a refusal
-/// of the part must not jump ahead of a refusal of anything the route checks first.
-/// Recording the first one and raising it at the end keeps that order, and keeps the
-/// refusal's message, param and kind exactly as the part refusals have always had.
-/// The first part seen is the one named: later ones change nothing, since the
-/// request is refused either way.
+/// The Python carries a document part through `input_messages`: `_content` hands
+/// the parts to `_parts_of`, which expands them (`expand_documents`, basalt @
+/// 0db0a4faa `serve/api/documents.py` 52-70, called from `serve/frontend.py`
+/// 224-225) into their text and page images, and answers the request. This port
+/// reads no file, so it refuses a valid document instead, before a [`GenRequest`]
+/// is built - TR2's `expand_documents` is the unported half. That refusal must not
+/// jump ahead of a refusal of anything the route checks first: recording the first
+/// one and raising it at the end keeps that order, and keeps the refusal's message,
+/// param and kind exactly as the part refusals have always had. The first part seen
+/// is the one named: later ones change nothing, since the request is refused either
+/// way.
 fn record_unfreezable(pending: &mut Option<ResponsesError>, message: &str, param: &str) {
     if pending.is_none() {
         *pending = Some(ResponsesError::refuse(

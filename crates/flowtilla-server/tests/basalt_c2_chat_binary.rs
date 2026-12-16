@@ -35,7 +35,9 @@
 //! Python's own HTTP answers. `responses` does too since LD-R slice c1: the translation carries what
 //! the render reads, so (d) drives ALL of its corpus cases against Python's own HTTP answers - the
 //! two named TR2 document cases (`DOCUMENT_GAPS` below) excepted, which still answer the 400
-//! refusal with no PROMPT until `expand_documents` is ported. Lane D's LD-R item opens the routes
+//! refusal with no PROMPT until `expand_documents` is ported, and the two named `--more-samplers`
+//! cases (`MORE_SAMPLER_GAPS` below), whose handler answer is a 400 this port does not give - it
+//! answers them 200, the pre-existing horde-sampler gate gap. Lane D's LD-R item opens the routes
 //! one by one; `GenRequest::render_ok` is the switch each test below reads.
 //!
 //! The `openai` route's cases name `"model": "basalt"`; the Anthropic ones carry no `model` key at all
@@ -1433,6 +1435,13 @@ fn every_responses_corpus_case_answers_as_python_does() {
                     let want = python.get("body").cloned().unwrap_or(Value::Null);
                     if ours != want {
                         failures.push(format!("{name}: the body is {ours}, want {want}"));
+                    }
+                    // A case this binary refuses must not have reached the engine: no PROMPT.
+                    if !added.is_empty() {
+                        failures.push(format!(
+                            "{name}: the refused case added {} PROMPT(s) to the recording, want none",
+                            added.len()
+                        ));
                     }
                 } else {
                     failures.push(format!(
