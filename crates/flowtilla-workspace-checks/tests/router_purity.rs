@@ -17,19 +17,16 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Banned patterns and why each is banned. Matched as whole tokens (see
 /// [`whole_token_matches`]).
 const BANNED: &[(&str, &str)] = &[
-    ("tokio", "the tokio runtime lives in the actor layer"),
+    ("tokio::", "the tokio runtime lives in the actor layer"),
     ("async", "async code lives in the actor layer"),
     (".await", "awaiting lives in the actor layer"),
-    (
-        "Instant::now",
-        "a clock read: pass `now` in as an event/argument instead",
-    ),
+    ("::now", "a clock read: pass `now` in as an event/argument instead"),
     ("SystemTime", "a clock read: pass the timestamp in instead"),
     ("std::fs", "file I/O lives in the actor layer"),
     ("std::net", "network I/O lives in the actor layer"),
@@ -38,25 +35,53 @@ const BANNED: &[(&str, &str)] = &[
     ("std::process", "process I/O lives in the actor layer"),
     ("std::io", "I/O lives in the actor layer"),
     ("std::sync::mpsc", "channel I/O lives in the actor layer"),
-    ("nix", "syscalls live in the actor layer"),
-    ("libc", "libc FFI lives in the actor layer"),
-    ("rand", "randomness lives in the actor layer: pass values in"),
-    ("getrandom", "randomness lives in the actor layer: pass values in"),
-    ("tracing", "logging is an effect: return an Effect or log in the actor"),
+    (
+        "std module import",
+        "importing the whole `std` or `std::sync` module hides banned children: import the concrete path instead",
+    ),
+    ("nix::", "syscalls live in the actor layer"),
+    ("libc::", "libc FFI lives in the actor layer"),
+    ("rand::", "randomness lives in the actor layer: pass values in"),
+    ("getrandom::", "randomness lives in the actor layer: pass values in"),
+    (
+        "tracing::",
+        "logging is an effect: return an Effect or log in the actor",
+    ),
     ("log::", "logging is an effect: return an Effect or log in the actor"),
+    ("dbg!", "debug printing is stderr I/O: it lives in the actor layer"),
+    (
+        "extern crate",
+        "extern crate can hide an effects crate (e.g. log): import it explicitly instead",
+    ),
+    (
+        "macro_use",
+        "macro_use hides an effects crate's macros (e.g. log): import them explicitly instead",
+    ),
     ("println!", "stdout I/O lives in the actor layer"),
     ("print!", "stdout I/O lives in the actor layer"),
     ("eprintln!", "stderr I/O lives in the actor layer"),
     ("eprint!", "stderr I/O lives in the actor layer"),
 ];
 
-/// Top-level names inside `use std::{ ... }` that each mean a banned
-/// `std::<name>` import.
-const STD_GROUPED_BANNED: &[&str] = &["fs", "net", "env", "thread", "process", "io"];
+/// Banned `std` import paths for the use-tree expander: an expanded `use` path
+/// that equals one of these, or starts with one at a `::` segment boundary, is
+/// a hit under the matching BANNED pattern (`std::time::SystemTime` is banned
+/// under its type name).
+const USE_BANNED_STD: &[(&str, &str)] = &[
+    ("std::fs", "std::fs"),
+    ("std::net", "std::net"),
+    ("std::env", "std::env"),
+    ("std::thread", "std::thread"),
+    ("std::process", "std::process"),
+    ("std::io", "std::io"),
+    ("std::sync::mpsc", "std::sync::mpsc"),
+    ("std::time::SystemTime", "SystemTime"),
+];
 
-/// Top-level names inside `use std::sync::{ ... }` that each mean the banned
-/// `std::sync::mpsc` import.
-const SYNC_GROUPED_BANNED: &[&str] = &["mpsc"];
+/// Banned crates for the use-tree expander: a path whose first segment is one
+/// of these is a hit under the crate's `name::` pattern (this catches
+/// `use log as l;` and `use tracing::debug;`, which a text scan cannot see).
+const USE_BANNED_CRATES: &[&str] = &["tokio", "rand", "getrandom", "nix", "libc", "tracing", "log"];
 
 /// One pinned exception: `count` hits of `pattern` in `file` (path relative to
 /// `crates/flowtilla-router/src`) are allowed; any other number fails the
@@ -84,9 +109,11 @@ fn is_ident_char(c: char) -> bool {
 
 /// Replaces comments and string/char literals with spaces, keeping newlines so
 /// line numbers stay right. Handles nested `/* */` (Rust block comments nest),
-/// `\` escapes in `"..."` and `b"..."`, raw strings `r"..."`, `r#"..."#` (any
-/// number of `#`, also with a `br` prefix), byte chars `b'x'`, char literals
-/// `'c'` and `'\x'`-style escapes; a lone `'a` (a lifetime) stays.
+/// `\` escapes in `"..."` and `b"..."` (plain strings may span lines, so this
+/// runs to the closing quote across newlines), raw strings `r"..."`, `r#"..."#`
+/// (any number of `#`, also with a `br` or `cr` prefix), byte chars `b'x'`,
+/// C strings `c"..."` / `cr"..."`, char literals `'c'` (any one char, whatever
+/// its UTF-8 width) and `'\x'`-style escapes; a lone `'a` (a lifetime) stays.
 fn blank_comments_and_literals(text: &str) -> String {
     let mut chars: Vec<char> = text.chars().collect();
     let mut i = 0;
@@ -107,8 +134,8 @@ fn blank_comments_and_literals(text: &str) -> String {
                 }
                 None => i += 1,
             }
-        } else if chars[i] == 'b' && bare {
-            match byte_literal_end(&chars, i) {
+        } else if (chars[i] == 'b' || chars[i] == 'c') && bare {
+            match prefixed_literal_end(&chars, i) {
                 Some(end) => {
                     blank_range(&mut chars, i, end);
                     i = end;
@@ -142,8 +169,51 @@ fn blank_range(chars: &mut [char], start: usize, end: usize) {
     }
 }
 
+/// The compact view of blanked text, for pattern matching and use-tree
+/// parsing: drop all whitespace, but keep one space between two identifier
+/// chars that whitespace separated, so `async fn` and `use std` stay apart
+/// while `std :: fs`, `Instant :: now` and `fut . await` collapse to their
+/// token form. Returns the compact text plus, for every compact char, the
+/// 1-based line of the source char it came from (a kept space: the line of
+/// the source char before the whitespace run). Hit line numbers come from
+/// that map, which fixes the char/byte mismatch the old byte-offset
+/// `line_starts` had for multi-byte chars.
+fn compact_view(blank: &str) -> (String, Vec<usize>) {
+    let src: Vec<char> = blank.chars().collect();
+    let mut src_line = vec![1usize; src.len()];
+    let mut line = 1usize;
+    for (i, &c) in src.iter().enumerate() {
+        src_line[i] = line;
+        if c == '\n' {
+            line += 1;
+        }
+    }
+    let mut compact = String::new();
+    let mut lines = Vec::new();
+    let mut i = 0;
+    while i < src.len() {
+        if src[i].is_whitespace() {
+            let mut j = i;
+            while j < src.len() && src[j].is_whitespace() {
+                j += 1;
+            }
+            if i > 0 && j < src.len() && is_ident_char(src[i - 1]) && is_ident_char(src[j]) {
+                compact.push(' ');
+                lines.push(src_line[i - 1]);
+            }
+            i = j;
+        } else {
+            compact.push(src[i]);
+            lines.push(src_line[i]);
+            i += 1;
+        }
+    }
+    (compact, lines)
+}
+
 /// Blanks the block comment starting at `start` (nested `/* */` included),
-/// keeping newlines; returns the index just past the comment.
+/// including the `/*` `*/` delimiters, keeping newlines; returns the index
+/// just past the comment.
 fn blank_block_comment(chars: &mut [char], start: usize) -> usize {
     let mut i = start + 2;
     let mut depth = 1usize;
@@ -155,24 +225,22 @@ fn blank_block_comment(chars: &mut [char], start: usize) -> usize {
             depth -= 1;
             i += 2;
         } else {
-            if chars[i] != '\n' {
-                chars[i] = ' ';
-            }
             i += 1;
         }
     }
+    blank_range(chars, start, i);
     i
 }
 
-/// End of the `"..."` literal starting at `start`, or just before the newline
-/// if it is unterminated (plain string literals cannot span lines).
+/// End of the `"..."` literal starting at `start`. Plain string literals can
+/// span lines, so this runs to the closing `"` across newlines (honouring `\`
+/// escapes); an unterminated literal runs to the end of the text.
 fn string_end(chars: &[char], start: usize) -> usize {
     let mut j = start + 1;
     while j < chars.len() {
         match chars[j] {
             '\\' => j += 2,
             '"' => return j + 1,
-            '\n' => return j,
             _ => j += 1,
         }
     }
@@ -207,9 +275,10 @@ fn raw_string_end(chars: &[char], start: usize) -> Option<usize> {
     Some(chars.len())
 }
 
-/// End of the byte literal starting at `start` (a `b`): `b"..."`, `br"..."` or
-/// `b'x'`; `None` if there is none.
-fn byte_literal_end(chars: &[char], start: usize) -> Option<usize> {
+/// End of the byte/C literal starting at `start` (a `b` or `c`): `b"..."`,
+/// `br"..."`, `b'x'`, `c"..."` or `cr"..."` (raw C strings included, any
+/// number of `#`); `None` if there is none.
+fn prefixed_literal_end(chars: &[char], start: usize) -> Option<usize> {
     match chars.get(start + 1) {
         Some('"') => Some(string_end(chars, start + 1)),
         Some('r') => raw_string_end(chars, start + 1),
@@ -244,10 +313,11 @@ fn char_literal_end(chars: &[char], start: usize) -> Option<usize> {
             }
         }
         Some('\'') => Some(start + 2),
-        Some(c) => {
-            let width = c.len_utf8();
-            if chars.get(start + 1 + width) == Some(&'\'') {
-                Some(start + width + 2)
+        // Any other single char is exactly one element of `chars`, whatever
+        // its UTF-8 width: `'é'` closes at `start + 2`, not at a byte offset.
+        Some(_) => {
+            if chars.get(start + 2) == Some(&'\'') {
+                Some(start + 3)
             } else {
                 None
             }
@@ -256,26 +326,27 @@ fn char_literal_end(chars: &[char], start: usize) -> Option<usize> {
     }
 }
 
-/// Offsets of `pattern` in `blank` as whole tokens: the char before the match
-/// and the char after it must not be an identifier char (`[A-Za-z0-9_]`), so
-/// `tokio_util` and `random` do not match `tokio`/`rand`, and `println!` does
-/// not count as `print!`. A pattern that starts with `.` or ends with `!`/`::`
-/// uses the same rule on its alphanumeric end only: for `.await` the char
-/// before is ignored (`fut.await` matches) but the char after must not be an
-/// identifier char (`Router.await_model` does not match); for `println!` and
-/// `log::` the char before must not be an identifier char.
-fn whole_token_matches(blank: &str, pattern: &str) -> Vec<usize> {
-    let text: Vec<char> = blank.chars().collect();
+/// Offsets of `pattern` in `text` (the compact view, see [`compact_view`]) as
+/// whole tokens: the char before the match and the char after it must not be
+/// an identifier char (`[A-Za-z0-9_]`), so `tokio_util` and `random` do not
+/// match `tokio::`/`rand::`, and `println!` does not count as `print!`. A
+/// pattern that starts with `.` or ends with `!`/`::` uses the same rule on
+/// its alphanumeric end only: for `.await` the char before is ignored
+/// (`fut.await` matches) but the char after must not be an identifier char
+/// (`Router.await_model` does not match); for `println!` and `log::` the char
+/// before must not be an identifier char.
+fn whole_token_matches(text: &str, pattern: &str) -> Vec<usize> {
+    let chars: Vec<char> = text.chars().collect();
     let pat: Vec<char> = pattern.chars().collect();
     let first_alnum = pat.iter().position(char::is_ascii_alphanumeric).unwrap_or_default();
     let last_alnum = pat.iter().rposition(char::is_ascii_alphanumeric).unwrap_or_default();
     let mut hits = Vec::new();
     let mut i = 0;
-    while i + pat.len() <= text.len() {
-        if text[i..i + pat.len()] == pat[..] {
-            let lead_ok = first_alnum > 0 || i == 0 || !is_ident_char(text[i - 1]);
+    while i + pat.len() <= chars.len() {
+        if chars[i..i + pat.len()] == pat[..] {
+            let lead_ok = first_alnum > 0 || i == 0 || !is_ident_char(chars[i - 1]);
             let end = i + pat.len();
-            let trail_ok = last_alnum + 1 < pat.len() || end == text.len() || !is_ident_char(text[end]);
+            let trail_ok = last_alnum + 1 < pat.len() || end == chars.len() || !is_ident_char(chars[end]);
             if lead_ok && trail_ok {
                 hits.push(i);
             }
@@ -308,169 +379,181 @@ fn ident_is(text: &[char], start: usize, word: &str) -> bool {
         && (start + word.len() == text.len() || !is_ident_char(text[start + word.len()]))
 }
 
-/// Index just past the `(...)` group starting at `start` (a `(`), or the end
-/// of the text if it is unterminated.
-fn skip_balanced(text: &[char], start: usize) -> usize {
-    let mut depth = 0usize;
-    let mut j = start;
-    while j < text.len() {
-        match text[j] {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return j + 1;
-                }
-            }
-            _ => {}
-        }
-        j += 1;
-    }
-    text.len()
-}
-
-/// Index of the `}` matching the `{` at `open`, or `None` if unbalanced.
-fn matching_brace(text: &[char], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut j = open;
-    while j < text.len() {
-        match text[j] {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(j);
-                }
-            }
-            _ => {}
-        }
-        j += 1;
-    }
-    None
-}
-
-/// If the top-level segment `text[start..end]` of a brace group starts (after
-/// whitespace) with one of `names`, returns (offset of the name, the canonical
-/// pattern `prefix` + name).
-fn segment_hit(text: &[char], start: usize, end: usize, names: &[&str], prefix: &str) -> Option<(usize, String)> {
-    let mut j = start;
-    while j < end && text[j].is_whitespace() {
-        j += 1;
-    }
-    let name_end = ident_end(text, j).min(end);
-    if name_end == j {
-        return None;
-    }
-    let name: String = text[j..name_end].iter().copied().collect();
-    if names.contains(&name.as_str()) {
-        Some((j, format!("{prefix}{name}")))
-    } else {
-        None
-    }
-}
-
-/// If a grouped `use std::{ ... }` or `use std::sync::{ ... }` import starts at
-/// `start` (the `u` of a `use` keyword), returns (position of the `{`, the
-/// banned top-level names, the pattern prefix). A leading `pub`/`pub(...)` is
-/// allowed; whitespace (including newlines) is ignored.
-fn grouped_use_at(text: &[char], start: usize) -> Option<(usize, &'static [&'static str], &'static str)> {
-    let mut j = skip_ws(text, start + 3);
-    if ident_is(text, j, "pub") {
-        j = ident_end(text, j);
-        j = skip_ws(text, j);
-        if j < text.len() && text[j] == '(' {
-            j = skip_balanced(text, j);
-            j = skip_ws(text, j);
-        }
-    }
-    if !ident_is(text, j, "std") {
-        return None;
-    }
-    j = ident_end(text, j);
-    if text.get(j) != Some(&':') || text.get(j + 1) != Some(&':') {
-        return None;
-    }
-    j = skip_ws(text, j + 2);
-    if j < text.len() && text[j] == '{' {
-        return Some((j, STD_GROUPED_BANNED, "std::"));
-    }
-    if ident_is(text, j, "sync") {
-        let after = ident_end(text, j);
-        if text.get(after) != Some(&':') || text.get(after + 1) != Some(&':') {
-            return None;
-        }
-        let inner = skip_ws(text, after + 2);
-        if inner < text.len() && text[inner] == '{' {
-            return Some((inner, SYNC_GROUPED_BANNED, "std::sync::"));
-        }
-    }
-    None
-}
-
-/// Hits inside grouped `use std::{ ... }` and `use std::sync::{ ... }` imports
-/// (which the plain substring scan cannot see): a top-level name right after
-/// `{` or `,` (whitespace ignored, the group may span lines and may nest) that
-/// means a banned import. Returns (offset of the name, canonical pattern like
-/// `std::fs`).
-fn grouped_import_hits(blank: &str) -> Vec<(usize, String)> {
-    let text: Vec<char> = blank.chars().collect();
-    let mut hits = Vec::new();
+/// Spans `[start, end)` of every `use` item in `text`: from the `u` of the
+/// whole-token `use` keyword (an optional `pub`/`pub(...)` in front of it
+/// changes nothing below the `use`) through the item's `;`, or the end of the
+/// text when unterminated. Use items are expanded by [`use_tree_hits`] instead
+/// of pattern-scanned, and the plain scan skips these spans, so an item is
+/// counted exactly once. A `use` inside a comment or string is already blanked.
+fn use_item_spans(text: &[char]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
     let mut i = 0;
     while i + 3 <= text.len() {
-        if text[i..i + 3] != ['u', 's', 'e']
-            || (i > 0 && is_ident_char(text[i - 1]))
-            || (i + 3 < text.len() && is_ident_char(text[i + 3]))
-        {
+        let whole = text[i..i + 3] == ['u', 's', 'e']
+            && (i == 0 || !is_ident_char(text[i - 1]))
+            && (i + 3 == text.len() || !is_ident_char(text[i + 3]));
+        if !whole {
             i += 1;
             continue;
         }
-        let Some((brace, names, prefix)) = grouped_use_at(&text, i) else {
-            i += 1;
-            continue;
+        let end = match text[i + 3..].iter().position(|&c| c == ';') {
+            Some(off) => i + 3 + off + 1,
+            None => text.len(),
         };
-        let Some(close) = matching_brace(&text, brace) else {
-            i += 1;
-            continue;
-        };
-        let mut seg_start = brace + 1;
-        let mut depth = 0usize;
-        let mut k = seg_start;
-        while k < close {
-            match text[k] {
-                '{' => depth += 1,
-                '}' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => {
-                    if let Some(hit) = segment_hit(&text, seg_start, k, names, prefix) {
-                        hits.push(hit);
-                    }
-                    seg_start = k + 1;
-                }
-                _ => {}
+        spans.push((i, end));
+        i = end;
+    }
+    spans
+}
+
+/// Skips forward to the next `,`, `}` or `;` (or the end): the recovery for a
+/// `use` tree that cannot be parsed, so parsing always makes progress.
+fn skip_use_tree_garbage(text: &[char], mut i: usize, end: usize) -> usize {
+    while i < end && text[i] != ',' && text[i] != '}' && text[i] != ';' {
+        i += 1;
+    }
+    i
+}
+
+/// Parses one `use` tree item at `i` (a `segment`, a `segment::...` chain, a
+/// `{ ... }` group or a `*`), appending every full path the item denotes to
+/// `out` as (segment, offset-of-segment-start) lists. `prefix` is the path
+/// accumulated so far; it is restored before returning. `as x` renames and
+/// `self` are dropped (they do not change the imported path:
+/// `use std::{sync::{mpsc, Arc}, fs as f, io::{self}}` denotes `std::sync::mpsc`,
+/// `std::sync::Arc`, `std::fs`, `std::io`). Returns the index after the item.
+fn parse_use_item(
+    text: &[char],
+    mut i: usize,
+    end: usize,
+    prefix: &mut Vec<(String, usize)>,
+    out: &mut Vec<Vec<(String, usize)>>,
+) -> usize {
+    i = skip_ws(text, i);
+    if i >= end {
+        return i;
+    }
+    if text[i] == '{' {
+        i += 1;
+        let mark = prefix.len();
+        loop {
+            i = skip_ws(text, i);
+            if i >= end {
+                break;
             }
-            k += 1;
+            if text[i] == '}' {
+                i += 1;
+                break;
+            }
+            i = parse_use_item(text, i, end, prefix, out);
+            i = skip_ws(text, i);
+            if i < end && text[i] == ',' {
+                i += 1;
+            } else {
+                break;
+            }
         }
-        if let Some(hit) = segment_hit(&text, seg_start, close, names, prefix) {
-            hits.push(hit);
+        prefix.truncate(mark);
+        return i;
+    }
+    if text[i] == '*' {
+        let mut path = prefix.clone();
+        path.push(("*".to_string(), i));
+        out.push(path);
+        return i + 1;
+    }
+    let seg_start = i;
+    let seg_end = ident_end(text, seg_start);
+    if seg_end == seg_start {
+        return skip_use_tree_garbage(text, seg_start, end);
+    }
+    let name: String = text[seg_start..seg_end].iter().copied().collect();
+    let j = skip_ws(text, seg_end);
+    // `as x` rename: the path ends at the segment before the rename.
+    if ident_is(text, j, "as") {
+        let mut path = prefix.clone();
+        if name != "self" {
+            path.push((name, seg_start));
         }
-        i = close + 1;
+        if !path.is_empty() {
+            out.push(path);
+        }
+        let after_as = ident_end(text, j);
+        let renamed = skip_ws(text, after_as);
+        let renamed_end = ident_end(text, renamed);
+        return if renamed_end > renamed { renamed_end } else { after_as };
+    }
+    // `::` continuation: the segment joins the path (`self` collapses onto it).
+    if text.get(j) == Some(&':') && text.get(j + 1) == Some(&':') {
+        let is_self = name == "self";
+        if !is_self {
+            prefix.push((name, seg_start));
+        }
+        let next = parse_use_item(text, skip_ws(text, j + 2), end, prefix, out);
+        if !is_self {
+            prefix.pop();
+        }
+        return next;
+    }
+    // Leaf: the path ends at this segment.
+    let mut path = prefix.clone();
+    if name != "self" {
+        path.push((name, seg_start));
+    }
+    if !path.is_empty() {
+        out.push(path);
+    }
+    j
+}
+
+/// Classifies one expanded `use` path into a hit: (a) it equals or starts with
+/// a banned `std` path ([`USE_BANNED_STD`]), (b) it imports the whole `std` or
+/// `std::sync` module, which hides banned children (`use std as s;`,
+/// `use std::sync;`, `use std::sync as s;`), or (c) its first segment is a
+/// banned crate ([`USE_BANNED_CRATES`]). Returns the offset of the leaf
+/// segment (so a grouped import is reported on the line of the offending
+/// segment) and the canonical pattern name: the banned path's pattern, the
+/// literal `std module import` for (b), or the crate's `name::` for (c).
+fn use_path_hit(path: &[(String, usize)]) -> Option<(usize, String)> {
+    let leaf = path.last()?.1;
+    let joined = path.iter().map(|(seg, _)| seg.as_str()).collect::<Vec<_>>().join("::");
+    if joined == "std" || joined == "std::sync" {
+        return Some((leaf, "std module import".to_string()));
+    }
+    for &(banned, pattern) in USE_BANNED_STD {
+        if joined == banned || joined.starts_with(&format!("{banned}::")) {
+            return Some((leaf, pattern.to_string()));
+        }
+    }
+    let first = path.first()?.0.as_str();
+    if USE_BANNED_CRATES.contains(&first) {
+        return Some((leaf, format!("{first}::")));
+    }
+    None
+}
+
+/// Hits of the use-tree expander: (offset, canonical pattern name) for every
+/// banned import the `use` items in `spans` (see [`use_item_spans`]) denote
+/// once expanded. The whole tree is parsed, so grouped, nested, aliased and
+/// `pub` imports are all seen, with arbitrary whitespace between tokens.
+fn use_tree_hits(text: &[char], spans: &[(usize, usize)]) -> Vec<(usize, String)> {
+    let mut hits = Vec::new();
+    for &(start, end) in spans {
+        let mut i = skip_ws(text, start + 3);
+        // Optional leading `::`.
+        if text.get(i) == Some(&':') && text.get(i + 1) == Some(&':') {
+            i = skip_ws(text, i + 2);
+        }
+        let mut prefix: Vec<(String, usize)> = Vec::new();
+        let mut paths: Vec<Vec<(String, usize)>> = Vec::new();
+        parse_use_item(text, i, end, &mut prefix, &mut paths);
+        for path in &paths {
+            if let Some(hit) = use_path_hit(path) {
+                hits.push(hit);
+            }
+        }
     }
     hits
-}
-
-/// Offsets of line starts of `text` (a newline-preserving blanked text).
-fn line_starts(text: &str) -> Vec<usize> {
-    let mut starts = vec![0usize];
-    for (offset, c) in text.char_indices() {
-        if c == '\n' {
-            starts.push(offset + 1);
-        }
-    }
-    starts
-}
-
-/// 1-based line number of `offset`.
-fn line_of(starts: &[usize], offset: usize) -> usize {
-    starts.partition_point(|&line_start| line_start <= offset)
 }
 
 fn is_exempt(path: &str, exempt: &[String]) -> bool {
@@ -502,10 +585,23 @@ fn find_violations(files: &[(String, String)], table: &PurityTable) -> Vec<Strin
         }
     }
 
+    let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
     for allow in &table.allow {
         if !files.iter().any(|(path, _)| *path == allow.file) {
             violations.push(format!(
                 "allow entry `{}` for {} in tools/router-purity.toml: no such file in the scanned tree",
+                allow.pattern, allow.file
+            ));
+        }
+        if !seen.insert((allow.file.as_str(), allow.pattern.as_str())) {
+            violations.push(format!(
+                "allow entry `{}` for {} in tools/router-purity.toml: duplicate allow: the same file and pattern are listed twice; keep one entry with the exact count",
+                allow.pattern, allow.file
+            ));
+        }
+        if is_exempt(&allow.file, &table.exempt) {
+            violations.push(format!(
+                "allow entry `{}` for {} in tools/router-purity.toml: exempt files need no allow: remove the entry",
                 allow.pattern, allow.file
             ));
         }
@@ -516,14 +612,19 @@ fn find_violations(files: &[(String, String)], table: &PurityTable) -> Vec<Strin
             continue;
         }
         let blank = blank_comments_and_literals(text);
-        let starts = line_starts(&blank);
+        let (compact, lines) = compact_view(&blank);
         let mut hits: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let compact_chars: Vec<char> = compact.chars().collect();
+        let use_spans = use_item_spans(&compact_chars);
         for &(pattern, _) in BANNED {
-            for offset in whole_token_matches(&blank, pattern) {
+            for offset in whole_token_matches(&compact, pattern) {
+                if use_spans.iter().any(|&(s, e)| s <= offset && offset < e) {
+                    continue; // use items are expanded by use_tree_hits, not pattern-scanned
+                }
                 hits.entry(pattern.to_string()).or_default().push(offset);
             }
         }
-        for (offset, pattern) in grouped_import_hits(&blank) {
+        for (offset, pattern) in use_tree_hits(&compact_chars, &use_spans) {
             hits.entry(pattern).or_default().push(offset);
         }
         for allow in table.allow.iter().filter(|a| a.file == *path) {
@@ -546,7 +647,7 @@ fn find_violations(files: &[(String, String)], table: &PurityTable) -> Vec<Strin
             sorted.sort_unstable();
             for offset in sorted.iter().skip(allowed) {
                 let reason = reasons.get(pattern.as_str()).copied().unwrap_or("");
-                let line = line_of(&starts, *offset);
+                let line = lines[*offset];
                 violations.push(format!(
                     "{path}:{line}: banned pattern `{pattern}` ({reason}): move it into the actor (src/actor/) or pass the value in as an event/argument"
                 ));
@@ -680,15 +781,38 @@ fn instant_now_fails() {
     let files = fixture_files(&[("f.rs", "let t = Instant::now();\n")]);
     let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
-    assert!(violations[0].contains("Instant::now"), "{violations:?}");
+    assert!(violations[0].contains("::now"), "{violations:?}");
+}
+
+#[test]
+fn aliased_instant_now_fails() {
+    let files = fixture_files(&[("f.rs", "use std::time::Instant as I; fn f() { I::now(); }\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("::now"), "{violations:?}");
+}
+
+#[test]
+fn nowhere_passes() {
+    let files = fixture_files(&[("f.rs", "let now = 1; let t = nowhere();\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn nowhere_path_passes() {
+    let files = fixture_files(&[("f.rs", "let t = clock::nowhere();\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
 }
 
 #[test]
 fn system_time_fails() {
     let files = fixture_files(&[("f.rs", "let t = SystemTime::now();\n")]);
     let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
-    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
-    assert!(violations[0].contains("SystemTime"), "{violations:?}");
+    assert_eq!(violations.len(), 2, "unexpected violations: {violations:?}");
+    assert!(violations.iter().any(|v| v.contains("SystemTime")), "{violations:?}");
+    assert!(violations.iter().any(|v| v.contains("::now")), "{violations:?}");
 }
 
 #[test]
@@ -756,6 +880,136 @@ fn multiline_grouped_import_fails_with_line_number() {
 }
 
 #[test]
+fn grouped_nested_sync_mpsc_fails() {
+    let files = fixture_files(&[("f.rs", "use std::{sync::mpsc};\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::sync::mpsc"), "{violations:?}");
+}
+
+#[test]
+fn grouped_double_nested_sync_mpsc_fails() {
+    let files = fixture_files(&[("f.rs", "use std::{sync::{mpsc, Arc}};\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::sync::mpsc"), "{violations:?}");
+}
+
+#[test]
+fn leading_colon_grouped_fs_fails() {
+    let files = fixture_files(&[("f.rs", "use ::std::{fs};\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::fs"), "{violations:?}");
+}
+
+#[test]
+fn std_module_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std as s;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std module import"), "{violations:?}");
+}
+
+#[test]
+fn std_sync_module_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::sync;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std module import"), "{violations:?}");
+}
+
+#[test]
+fn std_sync_aliased_module_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::sync as s;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std module import"), "{violations:?}");
+}
+
+#[test]
+fn log_crate_alias_import_fails() {
+    let files = fixture_files(&[("f.rs", "use log as l;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("log::"), "{violations:?}");
+}
+
+#[test]
+fn actor_prefix_file_is_not_exempt() {
+    let files = fixture_files(&[
+        ("actor.rs", "pub fn a() {}\n"),
+        ("actor_x.rs", "fn b() { tokio::spawn(f); }\n"),
+    ]);
+    let violations = find_violations(&files, &fixture_table(&["actor"], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("actor_x.rs:1:"), "{violations:?}");
+}
+
+#[test]
+fn spaced_std_fs_fails() {
+    let files = fixture_files(&[("f.rs", "let b = std :: fs::read(p);\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("f.rs:1:"), "{violations:?}");
+    assert!(violations[0].contains("std::fs"), "{violations:?}");
+}
+
+#[test]
+fn spaced_instant_now_fails() {
+    let files = fixture_files(&[("f.rs", "let t = Instant :: now();\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("::now"), "{violations:?}");
+}
+
+#[test]
+fn spaced_await_fails() {
+    let files = fixture_files(&[("f.rs", "let y = fut . await;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains(".await"), "{violations:?}");
+}
+
+#[test]
+fn spaced_grouped_fs_fails() {
+    let files = fixture_files(&[("f.rs", "use std :: {fs};\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::fs"), "{violations:?}");
+}
+
+#[test]
+fn comment_inside_group_fs_fails() {
+    let files = fixture_files(&[("f.rs", "use std::{/*c*/ fs};\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::fs"), "{violations:?}");
+}
+
+#[test]
+fn multibyte_before_hit_reports_line_two() {
+    let files = fixture_files(&[("f.rs", "let é = 1;\ntokio::spawn(f);\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("f.rs:2:"), "{violations:?}");
+}
+
+#[test]
+fn raw_string_with_hashes_passes() {
+    let files = fixture_files(&[("f.rs", "let r = r##\"a\"# tokio::x\"##;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn router_await_model_passes() {
+    let files = fixture_files(&[("f.rs", "router.await_model(x);\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
 fn comments_and_strings_pass() {
     let files = fixture_files(&[(
         "f.rs",
@@ -787,15 +1041,125 @@ fn byte_string_passes() {
 }
 
 #[test]
-fn lifetimes_survive_blanking() {
-    let files = fixture_files(&[("f.rs", "fn f<'a>(x: &'a str) -> &'a str { x } // tokio\n")]);
+fn multiline_string_with_code_after_fails_on_line_three() {
+    let files = fixture_files(&[("f.rs", "let m = \"a\nb\";\nlet t = std::fs::read(p);\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("f.rs:3:"), "{violations:?}");
+    assert!(violations[0].contains("std::fs"), "{violations:?}");
+}
+
+#[test]
+fn multiline_string_with_banned_text_passes() {
+    let files = fixture_files(&[("f.rs", "let m = \"usage:\n tokio::spawn and std::fs\n\";\n")]);
     let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
     assert!(violations.is_empty(), "unexpected violations: {violations:?}");
 }
 
 #[test]
+fn double_quote_in_char_literal_does_not_open_a_string() {
+    let files = fixture_files(&[("f.rs", "let q = '\"'; tokio::spawn(f);\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("f.rs:1:"), "{violations:?}");
+    assert!(violations[0].contains("tokio"), "{violations:?}");
+}
+
+#[test]
+fn multibyte_char_literal_then_string_passes() {
+    let files = fixture_files(&[("f.rs", "let a = ('é', \"tokio::x\");\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn c_string_passes() {
+    let files = fixture_files(&[("f.rs", "let c = c\"tokio::x\";\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn raw_c_string_passes() {
+    let files = fixture_files(&[("f.rs", "let s = cr#\"a\"b tokio\"#;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn lifetimes_survive_blanking() {
+    let src = "fn f<'a>(x: &'a str) -> &'a str { x } // tokio\n";
+    let files = fixture_files(&[("f.rs", src)]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+    let blank = blank_comments_and_literals(src);
+    assert!(blank.contains("'a"), "blanked text lost the lifetime: {blank:?}");
+}
+
+#[test]
 fn whole_token_rule_passes() {
     let files = fixture_files(&[("f.rs", "let a = tokio_util::x();\nlet b = random();\nmy_println!();\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn dbg_macro_fails() {
+    let files = fixture_files(&[("f.rs", "dbg!(x);\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("dbg!"), "{violations:?}");
+}
+
+#[test]
+fn macro_use_extern_crate_log_fails_twice() {
+    let files = fixture_files(&[("f.rs", "#[macro_use] extern crate log;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 2, "unexpected violations: {violations:?}");
+    assert!(violations.iter().any(|v| v.contains("macro_use")), "{violations:?}");
+    assert!(violations.iter().any(|v| v.contains("extern crate")), "{violations:?}");
+}
+
+#[test]
+fn tokio_test_attribute_fails() {
+    let files = fixture_files(&[("f.rs", "#[tokio::test]\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("tokio::"), "{violations:?}");
+}
+
+#[test]
+fn use_tracing_debug_fails() {
+    let files = fixture_files(&[("f.rs", "use tracing::debug;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("tracing::"), "{violations:?}");
+}
+
+#[test]
+fn bare_rand_fn_passes() {
+    let files = fixture_files(&[("f.rs", "fn rand() {}\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn let_tracing_passes() {
+    let files = fixture_files(&[("f.rs", "let tracing = 1;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn log_field_and_access_pass() {
+    let files = fixture_files(&[("f.rs", "struct S { log: u8 }\nfn f(s: &S) -> u8 { s.log }\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn lifetime_named_rand_passes() {
+    let files = fixture_files(&[("f.rs", "fn f<'rand>(x: &'rand u8) {}\n")]);
     let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
     assert!(violations.is_empty(), "unexpected violations: {violations:?}");
 }
@@ -822,7 +1186,7 @@ fn stale_exempt_fails() {
 #[test]
 fn allow_exact_count_passes() {
     let files = fixture_files(&[("driver.rs", "fn base() -> Instant { Instant::now() }\n")]);
-    let table = fixture_table(&[], vec![fixture_allow("driver.rs", "Instant::now", 1, "fixture")]);
+    let table = fixture_table(&[], vec![fixture_allow("driver.rs", "::now", 1, "fixture")]);
     let violations = find_violations(&files, &table);
     assert!(violations.is_empty(), "unexpected violations: {violations:?}");
 }
@@ -830,7 +1194,7 @@ fn allow_exact_count_passes() {
 #[test]
 fn allow_too_many_fails() {
     let files = fixture_files(&[("f.rs", "a();\nInstant::now();\nInstant::now();\n")]);
-    let table = fixture_table(&[], vec![fixture_allow("f.rs", "Instant::now", 1, "fixture")]);
+    let table = fixture_table(&[], vec![fixture_allow("f.rs", "::now", 1, "fixture")]);
     let violations = find_violations(&files, &table);
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
     assert!(violations[0].contains("f.rs:3:"), "{violations:?}");
@@ -839,7 +1203,7 @@ fn allow_too_many_fails() {
 #[test]
 fn allow_too_few_fails_with_lower_the_count() {
     let files = fixture_files(&[("f.rs", "fn x() {}\n")]);
-    let table = fixture_table(&[], vec![fixture_allow("f.rs", "Instant::now", 1, "fixture")]);
+    let table = fixture_table(&[], vec![fixture_allow("f.rs", "::now", 1, "fixture")]);
     let violations = find_violations(&files, &table);
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
     assert!(
@@ -855,6 +1219,30 @@ fn allow_missing_file_fails() {
     let violations = find_violations(&files, &table);
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
     assert!(violations[0].contains("nosuch.rs"), "{violations:?}");
+}
+
+#[test]
+fn duplicate_allow_fails() {
+    let files = fixture_files(&[("f.rs", "let t = Instant::now();\n")]);
+    let table = fixture_table(
+        &[],
+        vec![
+            fixture_allow("f.rs", "::now", 1, "fixture"),
+            fixture_allow("f.rs", "::now", 1, "fixture"),
+        ],
+    );
+    let violations = find_violations(&files, &table);
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("duplicate allow"), "{violations:?}");
+}
+
+#[test]
+fn allow_on_exempt_file_fails() {
+    let files = fixture_files(&[("actor/x.rs", "fn a() { tokio::spawn(f); }\n")]);
+    let table = fixture_table(&["actor"], vec![fixture_allow("actor/x.rs", "tokio", 1, "fixture")]);
+    let violations = find_violations(&files, &table);
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("exempt files need no allow"), "{violations:?}");
 }
 
 #[test]

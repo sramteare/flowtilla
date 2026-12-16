@@ -11,12 +11,12 @@ exempt = ["actor"]
 
 [[allow]]
 file = "driver.rs"                                                                                  # path relative to crates/flowtilla-router/src
-pattern = "Instant::now"
+pattern = "::now"
 count = 1
 why = "the Core-level test driver's base clock (driver.rs doc: fake clock = base Instant + offset)"
 
 [[allow]]
 file = "schedule.rs"
-pattern = "tracing"
+pattern = "tracing::"
 count = 1
 why = "the one tracing::debug! outside the actor (attach_or_push_record drops a duplicate summary report); logging is an effect, pinned here until it moves into the actor"
