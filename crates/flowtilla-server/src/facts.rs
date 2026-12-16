@@ -324,7 +324,9 @@ impl EngineFacts {
 
     /// The production builder's per-model replica map (`MV1b` slice 7), which
     /// main.rs fills with each booked model's replica; keeps every other table
-    /// as it is.
+    /// as it is. The map has one reader - [`EngineFacts::video_on`] - and no
+    /// public accessor: the routes read the replica through `video_on`, never
+    /// the id itself.
     #[must_use]
     pub fn with_replicas(
         self,
@@ -334,14 +336,6 @@ impl EngineFacts {
             replica_of: std::sync::Arc::new(replica_of),
             ..self
         }
-    }
-
-    /// The replica a model stands on (`MV1b` slice 7), `None` where the table
-    /// holds none (the generic adapter's models, and every model before the
-    /// start-up wiring filled the map).
-    #[must_use]
-    pub fn replica_of(&self, model: flowtilla_router::api::ModelId) -> Option<flowtilla_router::api::ReplicaId> {
-        self.replica_of.get(&model).copied()
     }
 
     /// Whether the model takes image input, as the route's media check reads it:

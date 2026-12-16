@@ -15,6 +15,12 @@
 //!
 //! Requests run in-process through axum's tower `oneshot` (reqwest is banned
 //! here), as the other route tests do.
+//!
+//! The success path's honesty: the fake engine answers whatever it is asked,
+//! so a 200 here proves the server's half - the media check passed and the
+//! request arrived at the engine whole (the receipt test reads the media part
+//! back off `last_request()`) - not that a real encoder read the source. That
+//! is the real-GPU window's half (`docs/cutover/mv1b-vision-check.md`).
 
 #![allow(
     clippy::doc_markdown,
@@ -26,6 +32,7 @@
 use std::sync::Arc;
 
 use flowtilla_engine::fake::FakeBackend;
+use flowtilla_engine::generate::{ContentPart, Prompt};
 use flowtilla_router::api::{ModelId, ReplicaBackend, ReplicaId};
 use flowtilla_server::facts::{EngineFacts, Facts};
 use flowtilla_server::testing::TestServer;
@@ -51,9 +58,11 @@ const ROUTES: [&str; 3] = ["/v1/chat/completions", "/v1/messages", "/v1/response
 
 // The engines, the facts and the servers.
 
-/// A one-model engine.
+/// A one-model engine. `can_sleep` is on so the `/sleep` test's engine op
+/// completes (the default fake answers `Unsupported` and the core reverts the
+/// replica); no other test sleeps, so the flag changes nothing else.
 fn backend() -> Arc<FakeBackend> {
-    Arc::new(FakeBackend::builder(MODEL).build())
+    Arc::new(FakeBackend::builder(MODEL).can_sleep(true).build())
 }
 
 /// The facts table of one model shape, filled the way the start-up wiring
@@ -108,21 +117,31 @@ fn wired_facts(
     (facts, sender)
 }
 
-/// A raised server of one model with its facts table as given.
+/// A raised server of one model with its facts table as given, and the fake
+/// engine whose `last_request()` the receipt tests read back.
 #[allow(clippy::option_option, reason = "the record's own shape: no watch, unspoken, said")]
 async fn raised_with(
     vision: Option<bool>,
     reads_video: Option<bool>,
     line: Option<Option<String>>,
-) -> (TestServer, Option<tokio::sync::watch::Sender<Option<String>>>) {
+) -> (
+    TestServer,
+    Option<tokio::sync::watch::Sender<Option<String>>>,
+    Arc<FakeBackend>,
+) {
+    let engine = backend();
     let (facts, sender) = wired_facts(vision, reads_video, line);
-    let server = TestServer::start_with(&[MODEL], vec![backend() as Arc<dyn ReplicaBackend>], move |cfg| {
-        cfg.engine_facts = facts;
-    })
+    let server = TestServer::start_with(
+        &[MODEL],
+        vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>],
+        move |cfg| {
+            cfg.engine_facts = facts;
+        },
+    )
     .await
     .expect("server");
     server.raise().await.expect("the engine starts");
-    (server, sender)
+    (server, sender, engine)
 }
 
 // The route bodies: the three shapes' own spellings, as `mv1a_media.rs` spells
@@ -186,7 +205,7 @@ fn video(route: &str) -> Value {
 /// and `video` the fifth capability (`serve/handler.py` 969, 978-980).
 #[tokio::test]
 async fn the_dynamic_video_model_lists_image_and_video_modalities() {
-    let (server, _tx) = raised_with(Some(true), Some(true), Some(Some("on FFmpeg 8".to_string()))).await;
+    let (server, _tx, _engine) = raised_with(Some(true), Some(true), Some(Some("on FFmpeg 8".to_string()))).await;
 
     let (status, body) = server.get_json("/v1/models").await;
     assert_eq!(status, 200, "{body}");
@@ -233,7 +252,7 @@ async fn the_dynamic_video_model_lists_image_and_video_modalities() {
 /// the capability list at the fixed three.
 #[tokio::test]
 async fn the_dynamic_image_only_model_lists_image_modalities() {
-    let (server, _tx) = raised_with(Some(true), Some(false), None).await;
+    let (server, _tx, _engine) = raised_with(Some(true), Some(false), None).await;
 
     let (status, body) = server.get_json("/v1/models").await;
     assert_eq!(status, 200, "{body}");
@@ -259,7 +278,7 @@ async fn the_dynamic_image_only_model_lists_image_modalities() {
 /// `video_on` is false by rule (`serve/service.py` 1441-1442).
 #[tokio::test]
 async fn the_vision_off_model_lists_text_only() {
-    let (server, _tx) = raised_with(Some(false), None, None).await;
+    let (server, _tx, _engine) = raised_with(Some(false), None, None).await;
 
     let (status, body) = server.get_json("/v1/models").await;
     assert_eq!(status, 200, "{body}");
@@ -288,7 +307,7 @@ async fn the_vision_off_model_lists_text_only() {
 /// never an invented true - until the line says `on...`.
 #[tokio::test]
 async fn an_unspoken_video_line_reads_video_off_until_the_engine_says() {
-    let (server, tx) = raised_with(Some(true), Some(true), Some(None)).await;
+    let (server, tx, _engine) = raised_with(Some(true), Some(true), Some(None)).await;
     let tx = tx.expect("the watch stands for this shape");
 
     let (status, body) = server.get_json("/v1/models").await;
@@ -359,24 +378,79 @@ async fn a_model_with_no_vision_record_stands_null_and_text() {
     assert_eq!(body["modalities"], json!({"vision": null, "video": null}), "{body}");
 }
 
+/// The `asleep` word's true side (`MV1b` slice 7): a model the core's books
+/// stand asleep - the `/sleep` control's own answer, read back through the
+/// list - answers `asleep: true` (Python's
+/// `getattr(self.engine, "asleep", False) is True`, `serve/service.py` 119).
+/// The row still lists the model with the same keys; the `status.value` word
+/// stays the core's reading (TG1a's territory), which this test does not
+/// re-assert.
+#[tokio::test]
+async fn an_asleep_model_lists_asleep_true() {
+    let (server, _tx, _engine) = raised_with(Some(true), Some(true), Some(Some("on FFmpeg 8".to_string()))).await;
+    let (status, body) = server.post("/sleep", json!({})).await;
+    assert_eq!(status, 200, "/sleep: {body}");
+    assert_eq!(body["status"], json!("asleep"), "/sleep: {body}");
+    let (status, body) = server.get_json("/v1/models").await;
+    assert_eq!(status, 200, "{body}");
+    let row = &body["data"][0];
+    assert_eq!(row["id"], json!(MODEL), "{body}");
+    assert_eq!(
+        row["asleep"],
+        json!(true),
+        "the core's books stand the model asleep (service.py 119): {body}"
+    );
+}
+
 // The media success path: the check passes, the request reaches the engine.
 
 /// A model whose vision is KNOWN on answers an image and a video request with
 /// 200 on every generation route, streamed and not: the media check passes
 /// (`mv1a_media.rs`/`mv1a_media_video.rs` pin the refusals' side), the request
-/// reaches the engine, and the fake engine answers. The video's encoder says
-/// `on...`, so the video check passes too.
+/// reaches the engine - the fake engine's `last_request()` carries the message
+/// list with the media part, source byte for byte - and the fake engine, which
+/// answers whatever it is asked, answers 200. What a 200 here proves is the
+/// server's half: the check passed and the request arrived whole. That a real
+/// encoder reads the source and the GENI embeddings come out is the window's
+/// half (`mv1b-vision-check.md`).
 #[tokio::test]
 async fn a_vision_on_model_answers_image_and_video_requests_with_200_on_every_route() {
-    let (server, _tx) = raised_with(Some(true), Some(true), Some(Some("on FFmpeg 8".to_string()))).await;
+    let (server, _tx, engine) = raised_with(Some(true), Some(true), Some(Some("on FFmpeg 8".to_string()))).await;
     for route in ROUTES {
-        for parts in [vec![text(route), image(route)], vec![text(route), video(route)]] {
-            let body = body_for(route, parts.clone());
-            let (status, answer) = server.post(route, body.clone()).await;
-            assert_eq!(
-                200, status,
-                "{route}: a media request of a model whose vision is on was refused: {body} -> {answer}"
-            );
+        for (parts, video) in [
+            (vec![text(route), image(route)], false),
+            (vec![text(route), video(route)], true),
+        ] {
+            for stream in [false, true] {
+                let mut body = body_for(route, parts.clone());
+                if stream {
+                    body["stream"] = json!(true);
+                }
+                let (status, answer) = server.post(route, body.clone()).await;
+                assert_eq!(
+                    200, status,
+                    "{route} stream={stream}: a media request of a model whose vision is on was refused: {body} -> {answer}"
+                );
+                // The receipt: the engine's last request is the message list
+                // with the media part the route built, its source carried
+                // unchanged (`ContentPart::Image`/`Video` carry the values as
+                // sent).
+                let asked = engine.last_request().expect("the engine was asked");
+                let Prompt::Messages(messages) = &asked.input else {
+                    panic!("{route} stream={stream}: the request did not arrive as a message list: {body}");
+                };
+                let source = if video { VDATA } else { DATA };
+                let carried = messages.iter().any(|message| {
+                    message.content.iter().any(|part| match part {
+                        ContentPart::Image { url } | ContentPart::Video { url, .. } => url == source,
+                        ContentPart::Text(_) => false,
+                    })
+                });
+                assert!(
+                    carried,
+                    "{route} stream={stream}: the engine's last request carries no {source:?} media part: {body}"
+                );
+            }
         }
     }
 }

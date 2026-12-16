@@ -9,13 +9,13 @@ result. The orchestrator schedules the window; this page is what the window owne
 
 The slices before this one are proven without a GPU (slices 1-4 by unit tests and real local sockets, slices 5-6 by
 the extended fake engine and its wire goldens). What a GPU is needed for is exactly what this page checks: the real
-embedding bytes and pad counts, the real template and tokenizer on both packs, and the video sampling end to end
-(`logs/mv1b-design-report.md` §4's closing paragraph). The sidecar vision (`--vision-external`, the `basalt-vision`
-process) is phase 4 and is NOT checked here; dynamic only.
+embedding bytes and pad counts, the real template and tokenizer on both packs, and the video sampling end to end.
+The sidecar vision (`--vision-external`, the `basalt-vision` process) is phase 4 and is NOT checked here; dynamic
+only.
 
 ## 1. What the window books
 
-- One window on `<card>` (the card the GPU-QUEUE row names - card1 in the current booking shape), long enough for:
+- One window on `<card>` (the card the GPU-QUEUE row names), long enough for:
   the canary stop/swap below, two Flowtilla boots, two Python reference boots, the requests, and the readback.
 - The canary's duty cycle (canary.md §1): a window that needs the card stops the canary for real for its length. The
   user has allowed the stop/swap for this check; the window owner stops the canary at the window's start and starts
@@ -40,8 +40,8 @@ For each of the two models, with `<pack>` the pack's path and `<engine-bin>` the
    - its OWN `conversation-cache-dir` under the check's state directory, never the engine's shared default and never
      the incumbent's (canary.md §3's rule: two live processes must not share one disk cache);
    - `model-cache-mib` 0 (parking 0, the canary's shape) so the check's model never parks mid-window.
-4. The Python reference tree is at the commit the goldens are pinned to (`conformance/golden/python/*/_reference`
-   names it), with its `.venv`.
+4. The Python reference tree is at the commit the goldens are pinned to - the `_reference` field every
+   `conformance/golden/python/*.json` golden carries names it - with its `.venv`.
 5. The window's GPU-QUEUE row carries, before the window: `<card>`, the two `<pack>` paths and their checksums,
    `<engine-bin>` and its version, the Flowtilla config path, the Python config path, the two ports, and the
    stop/start commands for the canary.
@@ -62,7 +62,7 @@ CPU side pins (`mv1b_status.rs`, `openai_lc2_props_status.rs`, `tg1a_identity.rs
 | `/health` `images` | `true` | `true` |
 
 The `video` words are LIVE reads of the engine's `VIDEO on|off <why>` line (the engine dlopens FFmpeg and reports at
-READY; `/usr/bin/ffmpeg` presence is irrelevant - design report §4.5). Record the engine's log line verbatim: an
+READY; `/usr/bin/ffmpeg` presence is irrelevant). Record the engine's log line verbatim: an
 `off ...` line is a finding (the check still runs its image request; the video request must then refuse with
 `this server cannot read video: <why>`).
 
@@ -92,8 +92,8 @@ routes (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`), non-streaming 
    per video), and the embeddings file's record counts. The ids themselves need the real tokenizer on both sides -
    that is the point of the window.
 5. **Busy interplay** (cheap, same boot): hold the model's single slot with one long request, send the image
-   request behind it, release: the second must answer 200 after the first (the encode serializes against the
-   control lines; design report §2's encode seam), never 500.
+   request behind it, release: the second must answer 200 after the first (an encode job waits for the control
+   queue to clear before it writes its line - the encode seam's serialization), never 500.
 
 ## 5. Evidence to capture
 
@@ -111,11 +111,18 @@ switch stays the user's decision (plan §10.5). Nothing in this check changes tr
 
 ## 6. What stays out of this window
 
-- The sidecar vision (`--vision-external`, the `basalt-vision` process, cpu/GPU-number modes): phase 4
-  (design report §3's closing line). A `vision: cpu` model's lazy-drop refusal (`mv1b_boot_gate.rs`,
-  `basalt_s_binary.rs`) is already pinned on the CPU side.
-- AVIF/HEIF/TIFF/WEBP decode: the codec-set divergence (design report §4.6) - a source in those formats refuses
+- The sidecar vision (`--vision-external`, the `basalt-vision` process, cpu/GPU-number modes): phase 4. A
+  `vision: cpu` model's lazy-drop refusal (`mv1b_boot_gate.rs`, `basalt_s_binary.rs`) is already pinned on the
+  CPU side.
+- AVIF/HEIF/TIFF/WEBP decode: the codec-set divergence - a source in those formats refuses
   `the image could not be read: not a format this server decodes` on both the fake and real sides until the
   integrator vendors the codecs; not a window finding.
+- Known gaps this checklist does NOT close: there is no Python-mock conformance scenario or media prompt corpus
+  for the server routes - the Python reference's mock engine has no `ENC`/`ENCV` support, so a Python-vs-Rust
+  media scenario cannot be recorded against it without changing the reference tree. The media goldens that do
+  exist are engine-level (the fake engine's `ENC`/`ENCV`/`VIDEO` wire lines, `basalt_mv1b_enc.rs` /
+  `basalt_mv1b_media.rs`) and API-level (the `flowtilla-api` translation corpus); the server-level media tests
+  are hermetic fake-engine tests (`mv1a_media.rs`, `mv1a_media_video.rs`, `mv1b_status.rs`). This window is the
+  first place the Python reference itself encodes.
 - The optional tokenizer golden ids (the `parse_special`/plain-span goldens from the real tokenizer): a filed
   followup, run only if the window has room after §4.
