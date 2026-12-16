@@ -147,7 +147,8 @@ impl Drop for KillGuard {
 }
 
 /// One running stub engine: `script` from `tests/basalt_la4/`, its stdin logged, with a
-/// session task and - for the sleep shape - the fake checkpoint driver.
+/// session task - skipped by [`Engine::start_without_session`] for the fatal test - and -
+/// for the sleep shape - the fake checkpoint driver.
 struct Engine {
     backend: BasaltBackend,
     dir: PathBuf,
@@ -160,6 +161,23 @@ impl Engine {
         Self::started(name, script, words, bounds, silence, None).await
     }
 
+    /// One running stub engine with no session task: the same start, minus the attach. Only
+    /// [`the_fatal_line_is_the_death_note`] uses this - its stub prints READY and the fatal
+    /// ERR at once, and when the backend ends the generation on the ERR before the attach
+    /// runs, the attach is refused (the flake recorded in docs/followups.md, 2026-12-11,
+    /// LA4-FA2b). The test asserts the exit and [`Backend::death_note`] only and never uses
+    /// the session; every other engine here needs the task and starts with [`Engine::start`]
+    /// or [`Engine::started`].
+    async fn start_without_session(
+        name: &str,
+        script: &str,
+        words: &[&str],
+        bounds: Bounds,
+        silence: SilenceBounds,
+    ) -> Self {
+        Self::started_inner(name, script, words, bounds, silence, None, false).await
+    }
+
     async fn started(
         name: &str,
         script: &str,
@@ -167,6 +185,18 @@ impl Engine {
         bounds: Bounds,
         silence: SilenceBounds,
         driver: Option<FakeDriver>,
+    ) -> Self {
+        Self::started_inner(name, script, words, bounds, silence, driver, true).await
+    }
+
+    async fn started_inner(
+        name: &str,
+        script: &str,
+        words: &[&str],
+        bounds: Bounds,
+        silence: SilenceBounds,
+        driver: Option<FakeDriver>,
+        attach: bool,
     ) -> Self {
         let dir = scratch(name);
         let log = dir.join("stdin.log");
@@ -185,10 +215,12 @@ impl Engine {
         let ready = bounded!(backend.start(&spec, Generation(1), report)).expect("the stub reaches READY");
         let spawned = seen.try_recv().expect("on_spawn ran before start returned");
         let guard = KillGuard::new(spawned.pids[0]);
-        let lines: Lines = inbox.try_recv().expect("the Lines were handed out");
-        backend
-            .spawn_session_with(lines, &ready, REPLICA, sinks(), silence)
-            .expect("the task attaches to the running process");
+        if attach {
+            let lines: Lines = inbox.try_recv().expect("the Lines were handed out");
+            backend
+                .spawn_session_with(lines, &ready, REPLICA, sinks(), silence)
+                .expect("the task attaches to the running process");
+        }
         Self {
             backend,
             dir,
@@ -255,7 +287,7 @@ async fn a_silent_engine_is_killed_at_once_with_the_lost_step_note() {
 /// note is what the death note says, on the exit and from `death_note()`.
 #[tokio::test]
 async fn the_fatal_line_is_the_death_note() {
-    let engine = Engine::start(
+    let engine = Engine::start_without_session(
         "fatal-note",
         "fatal_after_ready.sh",
         &[],
