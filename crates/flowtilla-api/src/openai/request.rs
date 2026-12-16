@@ -433,8 +433,8 @@ pub fn chat_request(
         // this translation drops (`parts_of`). Follow-up: OpenAI document
         // parts: expand_documents, frontend.py 220-226. Until then a request
         // naming one stays unrendered, and the session answers spec_of's 501,
-        // as before this slice. The Anthropic route is open (LD-R slice b);
-        // the Responses route stays closed until its LD-R step.
+        // as before this slice. The Anthropic route is open (LD-R slice b) and
+        // the Responses route too (LD-R slice c1).
         render_ok: !has_document_part(&decoded),
     })
 }
