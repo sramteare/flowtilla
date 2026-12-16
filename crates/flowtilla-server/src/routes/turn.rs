@@ -10,6 +10,7 @@
 //! its write stall, the keep-alive beat, and the guards that end the turn on
 //! the engine's word (`docs/design.md` §3.2) whatever the client does.
 
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use flowtilla_api::errors::{engine_error_data, outcome_error_data, retry_after_secs, ErrorData};
@@ -37,7 +38,6 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::body::{confused_sentence, err_body, json_response, refusal_answer, AWAIT_BOUND, AWAIT_CLOSED};
 use super::media;
-#[cfg(test)]
 use super::ServerConfig;
 use super::Shared;
 use crate::security;
@@ -787,6 +787,49 @@ pub(super) struct Ask {
     pub(super) session: Option<[u8; 16]>,
 }
 
+/// The connection's half of the per-request image access (`MV1b` slice 1): the
+/// peer address axum's `ConnectInfo` carries and the request's headers, read
+/// off the parts before the body moves. Python's counterpart is the handler's
+/// own `self.client_address` and `self.headers`, which `_image_access` reads
+/// (`serve/handler.py` 320-323).
+///
+/// `peer` is `None` where the server was not asked for a connection - the test
+/// harness's in-process requests carry none - and the media policy then reads
+/// the request as no-peer, remote, exactly as Python's `remote_reason` reads a
+/// missing client address (`serve/security.py` 207-208).
+#[derive(Clone)]
+pub(super) struct Connection {
+    peer: Option<SocketAddr>,
+    headers: HeaderMap,
+}
+
+impl Connection {
+    /// The connection of one request's parts: the peer when `ConnectInfo`
+    /// stands (the served listener asks for it, `main.rs`), the headers as
+    /// they came.
+    #[must_use]
+    pub(super) fn of(parts: &axum::http::request::Parts) -> Self {
+        Self {
+            peer: parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0),
+            headers: parts.headers.clone(),
+        }
+    }
+}
+
+/// Stamp the per-request media facts on a generation request (`MV1b` slice 1):
+/// the per-connection image access - the operator's policy with the connection's
+/// own classification folded in ([`crate::media::request_access`], the port of
+/// `handler.py` 320-323 `_image_access`) - and the model's `--video-max-tokens`
+/// budget (`ServerConfig::video_max_tokens`, the option's value; the resolution
+/// after it is the media path's). Every generating route calls it where it
+/// stamps the request's pin, before the turn runs; the API translations leave
+/// the defaults and the router carries the request unchanged.
+pub(super) fn stamp_media(cfg: &ServerConfig, gen_request: &mut GenRequest, model: ModelId, connection: &Connection) {
+    gen_request.image_access =
+        crate::media::request_access(&cfg.image_sources, connection.peer, Some(&connection.headers));
+    gen_request.video_max_tokens = cfg.video_max_tokens.get(&model).copied();
+}
+
 /// The command a request's grant is drawn from: a request holds its model once
 /// granted (T1), and every chat request asks for a generation of its own so a
 /// pool grant weighs the session (`serve/handler.py` 351:
@@ -1080,11 +1123,17 @@ async fn start_generation_inner(
     //
     // The two further fact-gated video faults - `dialect.video_pad` ("this model
     // reads no video") and the encoder's video state (`_video_state_check`,
-    // `serve/service.py` 1446-1464, 1466-1470) - still hold `None`: nothing fills
-    // a fact for either, so they are always unknown and their checks never run
-    // (the followups line of [`media`]).
+    // `serve/service.py` 1446-1464, 1466-1470) - read the facts the start-up
+    // wiring filled (MV1b slice 1): the model's dialect `video_pad`
+    // (`EngineFacts::reads_video`, the port of `self.dialect.video_pad`) and the
+    // replica's engine `VIDEO ` line (`EngineFacts::video_state`, through
+    // [`media::video_encoder_of`]). A model or replica with no record holds
+    // `None` and its check skips, as the vision fact does for the generic
+    // adapter.
     let vision = shared.cfg.engine_facts.vision(model);
-    if let Err(message) = media::check_media(&gen_request, vision, None, None) {
+    let reads_video = shared.cfg.engine_facts.reads_video(model);
+    let video_encoder = media::video_encoder_of(shared.cfg.engine_facts.video_state(replica));
+    if let Err(message) = media::check_media(&gen_request, vision, reads_video, video_encoder) {
         let error = EngineError::Failed {
             status: Some(400),
             kind: "invalid_request_error".to_string(),

@@ -140,6 +140,23 @@ pub struct ServerConfig {
     /// `serve/server.py:440`); the key order is that merged dict's insertion
     /// order, which `serde_json::Map` keeps in this crate.
     pub sampling_defaults: std::collections::BTreeMap<ModelId, serde_json::Map<String, serde_json::Value>>,
+    /// The operator's image-source policy (`MV1b` slice 1): the checked
+    /// `--image-url-host`/`--image-dir`/`--image-remote-only` settings as an
+    /// [`ImageSources`](flowtilla_engine::media::ImageSources), the request's own
+    /// fields at their defaults. Every generating route folds the connection's
+    /// classification in ([`crate::media::request_access`], the port of
+    /// `handler.py` 320-323 `_image_access`) before the request goes down. The
+    /// Python's counterpart is `shared.image_sources` (`serve/server.py:636-637`,
+    /// built and checked at 632-635).
+    pub image_sources: flowtilla_engine::media::ImageSources,
+    /// The per-model `--video-max-tokens` budget (`MV1b` slice 1): the most image
+    /// tokens one video may take over all its frames, for the models the server
+    /// named one for. The generating routes pass it on the request's
+    /// `video_max_tokens`. Python resolves its chain per model at the Service's
+    /// build (`serve/server.py:503`: the server option, else the dialect's, else
+    /// the 8192 default); the resolution after this option belongs to the media
+    /// path, which is where the dialect and the default live.
+    pub video_max_tokens: std::collections::BTreeMap<ModelId, u32>,
 }
 
 /// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`;
@@ -184,6 +201,8 @@ impl Default for ServerConfig {
             live: LiveRoutes::default(),
             chat_defaults: std::collections::BTreeMap::default(),
             sampling_defaults: std::collections::BTreeMap::default(),
+            image_sources: flowtilla_engine::media::ImageSources::default(),
+            video_max_tokens: std::collections::BTreeMap::default(),
         }
     }
 }

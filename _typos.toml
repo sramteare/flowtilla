@@ -31,3 +31,16 @@ extend-ignore-re = ["\\b[0-9a-f]{7,40}\\b"]
 [default.extend-identifiers]
 nothink_lead = "nothink_lead"
 NOTHINK_LEAD = "NOTHINK_LEAD"
+# The Python reference's own name for the per-key bytes map
+# (basalt @ 0db0a4faa serve/engine/vision.py 695-738): the port keeps it, and
+# `typos` reads it as `data`.
+datas = "datas"
+
+[default.extend-words]
+# `sources.rs`'s invalid-base64 test text is "café" on purpose (the reference's
+# own test string); the escape spells `caf` in the source.
+caf = "caf"
+# The reference's own test name, quoted verbatim in `peer.rs`'s docs
+# (basalt @ 0db0a4faa serve/tests/test_image_sources.py:278
+# `test_a_malformed_line_cannot_hide_a_proxys_header` - the typo is theirs).
+proxys = "proxys"
