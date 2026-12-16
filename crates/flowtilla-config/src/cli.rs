@@ -5,6 +5,8 @@
 //! through to the engine as typed words, like `config.py`'s
 //! `parse_known_args` + `split_engine_extras`.
 
+use std::fmt::Write as _;
+
 use clap::{CommandFactory, Parser};
 
 use crate::placements;
@@ -655,24 +657,83 @@ impl ModelSettings {
     /// `video_tokens`, `serve/config.py:720-728`: a whole number from 64 to
     /// 262144), `None` when neither side set it.
     ///
-    /// `rust_differs`: the Python refuses a bad value at PARSE time (its
-    /// argparse type raises `ArgumentTypeError`, `serve/config.py:725-727`);
-    /// this reader answers `None` for one, the way [`ModelSettings::max_running`]
-    /// answers `None` for a bad slot count - the value then never reaches the
-    /// media path, whose own resolution (the server option, else the dialect's,
-    /// else the 8192 default, `serve/server.py:503`) stands in its place.
-    #[must_use]
-    pub fn video_max_tokens(&self) -> Option<u32> {
-        sampling::given(&self.argv, "--video-max-tokens").and_then(video_tokens)
+    /// A bad value is a refusal, as the Python's argparse type makes it (it
+    /// raises its `ArgumentTypeError`, `serve/config.py:725-727`, and the
+    /// parse exits): this reader answers `Err` with the Python's own message.
+    /// The caller turns it into a refused start (`flowtilla-server`'s
+    /// `book_settings`, where the image options' entries refuse too); the
+    /// value never reaches the media path silently, which is what the Python
+    /// never allows either.
+    ///
+    /// # Errors
+    /// The Python's `ArgumentTypeError` text for a value that is not a whole
+    /// number from 64 to 262144.
+    pub fn video_max_tokens(&self) -> Result<Option<u32>, ConfigError> {
+        match sampling::given(&self.argv, "--video-max-tokens") {
+            None => Ok(None),
+            Some(text) => video_tokens(text).map(Some),
+        }
     }
 }
 
 /// The `--video-max-tokens` argparse type (`serve/config.py:720-728`): a whole
-/// number from 64 to 262144; anything else is `None` here, where the Python
-/// raises its `ArgumentTypeError` (see [`ModelSettings::video_max_tokens`]).
-fn video_tokens(text: &str) -> Option<u32> {
-    let n = text.trim().parse::<u32>().ok()?;
-    (64..=262_144).contains(&n).then_some(n)
+/// number from 64 to 262144; anything else is the Python's
+/// `ArgumentTypeError` text here.
+fn video_tokens(text: &str) -> Result<u32, ConfigError> {
+    let n = text.trim().parse::<u32>().map_err(|_| {
+        format!(
+            "--video-max-tokens: expected a whole number from 64 to 262144, not {}",
+            py_text_repr(text)
+        )
+    })?;
+    if (64..=262_144).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!(
+            "--video-max-tokens: expected a whole number from 64 to 262144, not {n}"
+        ))
+    }
+}
+
+/// Python's `repr()` of a string for an error text: the quote rule (double
+/// quotes when it holds a single and no double), the standard escapes, and
+/// every other non-printable or non-ASCII character as `\xNN`/`\uNNNN`
+/// (`ascii()`-strong: a Rust `&str` cannot carry the lone surrogates the
+/// Python's `repr` would show). The config crate carries no dependency that
+/// has this already (`flowtilla-models`' `py_repr_str` is one crate up).
+fn py_text_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        let code = u32::from(c);
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            _c if code < 0x20 || code == 0x7f || code >= 0x80 => {
+                if code < 0x100 {
+                    let _ = write!(out, "\\x{code:02x}");
+                } else if code < 0x10000 {
+                    let _ = write!(out, "\\u{code:04x}");
+                } else {
+                    let _ = write!(out, "\\U{code:08x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
 }
 
 /// The `--answer-room` setting (`serve.config.answer_room`): the engine's

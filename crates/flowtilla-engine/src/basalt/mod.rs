@@ -11,4 +11,5 @@ pub mod sampling;
 pub mod served;
 pub mod session;
 pub mod suspend;
+pub mod vision;
 pub mod wire;

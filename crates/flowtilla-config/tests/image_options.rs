@@ -87,7 +87,7 @@ fn the_flags_read_in_order_and_unset_reads_empty() {
     assert!(bare.image_url_host().is_empty(), "no --image-url-host given");
     assert!(bare.image_dir().is_empty(), "no --image-dir given");
     assert!(!bare.image_remote_only());
-    assert_eq!(bare.video_max_tokens(), None);
+    assert_eq!(bare.video_max_tokens(), Ok(None));
 }
 
 /// Python `test_config_keys` (1805-1812): the `"server"` section reads the same
@@ -129,16 +129,17 @@ fn the_command_line_replaces_the_files_entries() {
 }
 
 /// The `--video-max-tokens` budget: the whole number from 64 to 262144 the
-/// argparse type admits (`serve/config.py:720-728`), `None` when unset, and -
-/// this build's divergence - `None` for a bad value where the Python refuses
-/// the parse (`ModelSettings::video_max_tokens`'s doc). In a config file it is
+/// argparse type admits (`serve/config.py:720-728`), `None` when unset, and a
+/// refusal for a bad value where the Python refuses the parse too
+/// (`ModelSettings::video_max_tokens`'s doc; `MV1b` slice 2 made the reader
+/// refuse instead of answering `None` silently). In a config file it is
 /// a MODEL option (`schema.rs:50`'s `MODEL_OPTIONS`): the `"server"` section
 /// refuses it as a model setting, so the file reads it off the model entry.
 #[test]
 fn video_max_tokens_reads_the_budget_and_its_range() {
     assert_eq!(
         cli_only(&["--model", "m", "--video-max-tokens", "4096"]).video_max_tokens(),
-        Some(4096)
+        Ok(Some(4096))
     );
     let obj = json!({"models": [{"model": "m", "video-max-tokens": 12288}]});
     let path = tmp("vmt-file");
@@ -155,25 +156,34 @@ fn video_max_tokens_reads_the_budget_and_its_range() {
         .expect("the merge")
         .pop()
         .expect("one model");
-    assert_eq!(settings.video_max_tokens(), Some(12288));
-    assert_eq!(
-        cli_only(&["--model", "m", "--video-max-tokens", "63"]).video_max_tokens(),
-        None
-    );
+    assert_eq!(settings.video_max_tokens(), Ok(Some(12288)));
+    assert_eq!(cli_only(&["--model", "m"]).video_max_tokens(), Ok(None));
     assert_eq!(
         cli_only(&["--model", "m", "--video-max-tokens", "64"]).video_max_tokens(),
-        Some(64)
+        Ok(Some(64))
     );
     assert_eq!(
         cli_only(&["--model", "m", "--video-max-tokens", "262144"]).video_max_tokens(),
-        Some(262_144)
+        Ok(Some(262_144))
     );
-    assert_eq!(
-        cli_only(&["--model", "m", "--video-max-tokens", "262145"]).video_max_tokens(),
-        None
-    );
-    assert_eq!(
-        cli_only(&["--model", "m", "--video-max-tokens", "many"]).video_max_tokens(),
-        None
-    );
+}
+
+/// `MV1b` slice 2: a bad `--video-max-tokens` refuses the way the Python's
+/// argparse type refuses it (`serve/config.py:720-728`: the
+/// `ArgumentTypeError` text, the value in its `repr`), not silently away.
+#[test]
+fn video_max_tokens_refuses_a_bad_value() {
+    for (value, expected) in [
+        ("63", "expected a whole number from 64 to 262144, not 63"),
+        ("262145", "expected a whole number from 64 to 262144, not 262145"),
+        ("many", "expected a whole number from 64 to 262144, not 'many'"),
+        ("-1", "expected a whole number from 64 to 262144, not '-1'"),
+        ("", "expected a whole number from 64 to 262144, not ''"),
+    ] {
+        let err = cli_only(&["--model", "m", "--video-max-tokens", value])
+            .video_max_tokens()
+            .expect_err("a bad value refuses");
+        assert!(err.contains("--video-max-tokens"), "{err}");
+        assert!(err.contains(expected), "{err} does not carry {expected:?}");
+    }
 }

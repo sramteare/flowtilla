@@ -1567,8 +1567,10 @@ fn book_settings(
             // routes to pass on its requests (`ServerConfig::video_max_tokens`).
             // The Python reads the option per model at the Service's build
             // (`serve/server.py:503`); the resolution after it (the dialect's
-            // budget, then the 8192 default) belongs to the media path.
-            if let Some(video_max_tokens) = model_settings.video_max_tokens() {
+            // budget, then the 8192 default) belongs to the media path. A bad
+            // value refuses the start, as the Python's argparse type refuses
+            // it at parse (`MV1b` slice 2).
+            if let Some(video_max_tokens) = model_settings.video_max_tokens()? {
                 cfg.video_max_tokens.insert(model, video_max_tokens);
             }
         }

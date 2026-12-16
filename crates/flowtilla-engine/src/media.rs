@@ -67,6 +67,22 @@ impl Why {
         }
     }
 
+    /// The reason text the client sees: the `WHY_REMOTE` values
+    /// (`serve/engine/image_source.py` 37-43), read by the refusal builders
+    /// of `basalt::vision::sources` (`image_source.py` 146-149 `_refused`).
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Peer => "this client is not on the server's machine",
+            Self::NoPeer => "the client's address is unknown",
+            Self::Forwarded => "the request came through a proxy",
+            Self::Headers => "the request's headers are malformed",
+            Self::Host => "the request's Host is not a loopback name",
+            Self::Origin => "the request came from a web page",
+            Self::RemoteOnly => "the server treats every client as remote (--image-remote-only)",
+        }
+    }
+
     /// The code back: the inverse of [`Why::as_str`], `None` for a code the
     /// table has no entry for - Python's `WHY_REMOTE.get(allowed.why,
     /// WHY_REMOTE["no-peer"])` fallback reads an unknown code as `no-peer`
