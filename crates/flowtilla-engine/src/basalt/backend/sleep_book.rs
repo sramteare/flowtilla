@@ -19,10 +19,11 @@ use crate::basalt::suspend::CheckpointDriver;
 /// (integrator decision 3 of `logs/briefs/DESIGN-la4.md`).
 pub type ParkedReader = Arc<dyn Fn(u32) -> Vec<(u32, u64)> + Send + Sync>;
 
-/// The absent checkpoint driver (integrator decision 2: the real CUDA driver is
-/// parked): it answers as `suspend.py` does when `_driver()` is `None` - nothing
-/// sleeps here, so `sleep`/`park` answer `Unsupported` exactly as `Service.sleep`
-/// does when `engine.can_sleep()` is false.
+/// The absent checkpoint driver (the default until a wiring installs one - the
+/// real CUDA driver is [`suspend_cuda`](crate::basalt::suspend_cuda)'s `Driver`,
+/// installed by the server): it answers as `suspend.py` does when `_driver()` is
+/// `None` - nothing sleeps here, so `sleep`/`park` answer `Unsupported` exactly
+/// as `Service.sleep` does when `engine.can_sleep()` is false.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct NoCheckpointDriver;
 
@@ -108,8 +109,8 @@ pub(super) enum SleepClaim {
 /// ([`SuspendState`], the fix run fc S1/L14) and the engine's `VRAM` figures as
 /// Python's `self.info` keeps them.
 pub(super) struct SuspendBook {
-    /// The checkpoint driver: the real one is parked, so it answers `available()`
-    /// as configured (the default: no, nothing sleeps here).
+    /// The checkpoint driver: the default answers `available()` false (nothing
+    /// sleeps here); the server installs the real `suspend_cuda` driver.
     pub(super) driver: Arc<dyn CheckpointDriver>,
     /// The per-card footprint reader the park measures with.
     pub(super) parked_reader: ParkedReader,

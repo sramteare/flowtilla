@@ -11,12 +11,19 @@
 //! refusals the absent driver answers (`sleep_book.rs`'s `NoCheckpointDriver`):
 //! nothing sleeps here and the server unloads instead.
 //!
-//! The unsafe is the dlopen and the entry-point calls, nothing else; each is
-//! scoped and allowed here and nowhere else - the engine root's
-//! `#![deny(unsafe_code)]` yields only to this module's documented allow, whose
-//! `[[unsafe]]` entry in `tools/lint-allows.toml` is the audited exception. The
-//! workspace's `unwrap_used` and `expect_used` denies stand - every `libloading`
-//! answer is matched.
+//! The unsafe is the dlopen, the symbol loads and the entry-point calls,
+//! nothing else; each is scoped and allowed here and nowhere else - the engine
+//! root's `#![deny(unsafe_code)]` yields only to this module's documented
+//! allow, whose exact-path `[[unsafe]]` entry in `tools/lint-allows.toml` is
+//! the audited exception. The workspace's `unwrap_used` and `expect_used`
+//! denies stand - every `libloading` answer is matched.
+//!
+//! The load is the process-global table (Python's module `_cu`/`_tried` pair,
+//! `suspend.py:14-16`): the one dlopen + `cuInit(0)` of the process, shared by
+//! every [`Driver::new()`] however many engines install one. [`warm`] pays it
+//! on a blocking thread at boot, so no capability query or sleep path ever
+//! does. The entry points are `extern "C"` - the Linux target's cdecl, as
+//! Python's ctypes default calls them.
 
 use std::ffi::c_void;
 use std::os::raw::{c_int, c_uint};
@@ -29,12 +36,13 @@ use crate::basalt::suspend::CheckpointDriver;
 /// The `cuCheckpointProcess*` entry points: `(pid, reserved) -> CUresult`
 /// (Python: `argtypes = [c_int, c_void_p]`, `restype = c_int`,
 /// `suspend.py:30-34`; the reserved pointer is `None` at every call,
-/// `suspend.py:54,57,59,69,72`).
-type CheckpointFn = unsafe extern "system" fn(c_int, *mut c_void) -> c_int;
+/// `suspend.py:54,57,59,69,72`). `extern "C"` is the Linux target's cdecl,
+/// the calling convention Python's ctypes uses by default.
+type CheckpointFn = unsafe extern "C" fn(c_int, *mut c_void) -> c_int;
 
 /// `cuInit`: `(flags) -> CUresult` (Python: `argtypes = [c_uint]`, `restype =
 /// c_int`, `suspend.py:35-36`; called once with `0`, `suspend.py:37-38`).
-type InitFn = unsafe extern "system" fn(c_uint) -> c_int;
+type InitFn = unsafe extern "C" fn(c_uint) -> c_int;
 
 /// The four entry points as fn pointers, plus the `Library` handle that keeps
 /// `libcuda.so.1` mapped for the struct's whole life (Python's `cu` object,
@@ -49,15 +57,11 @@ struct Cuda {
     unlock: CheckpointFn,
 }
 
-// Safety: the fn pointers are the driver's own C ABI entry points, resolved at
-// load and kept mapped by the `_lib` field; a fn pointer carries no state, and
-// the checkpoint API is the driver's thread-safe one - the sleep book's claims
-// serialise the calls and the session task owns the engine, so sharing one
-// table across threads is what the driver is for.
-#[allow(unsafe_code)]
-unsafe impl Send for Cuda {}
-#[allow(unsafe_code)]
-unsafe impl Sync for Cuda {}
+// No `unsafe impl Send/Sync` to write: the `Library` handle is Send+Sync
+// (libloading's own impls) and a fn pointer is Send+Sync on its own, so the
+// struct earns both bounds from its fields. The checkpoint API is the
+// driver's thread-safe one; the sleep book's claims serialise the calls and
+// the session task owns the engine.
 
 /// Python's `_driver()` (`suspend.py:19-42`): the Linux gate, then
 /// `libcuda.so.1`, then the four entry points, then `cuInit(0)` - any failure
@@ -70,10 +74,12 @@ fn load_from(lib_name: &str) -> Option<Cuda> {
         // checkpoint on Linux only.
         return None;
     }
-    // Safety: `lib_name` is the library name the process trusts (`libcuda.so.1`
-    // in production); `Library::new` dlopens it and nothing else runs here. An
-    // `Err` (no such library) answers `None`, as Python's `OSError` does
-    // (`suspend.py:28-40`).
+    // Safety: `lib_name` is the fixed, trusted library name this module
+    // carries (`libcuda.so.1` in production - the NVIDIA driver the engine
+    // already runs under); dlopen runs the library's own initializers, as
+    // Python's `ctypes.CDLL` does (`suspend.py:29`), and nothing else runs
+    // here. An `Err` (no such library) answers `None`, as Python's `OSError`
+    // does (`suspend.py:28-40`).
     let lib = unsafe { Library::new(lib_name) }.ok()?;
     // Safety: each `get` resolves one of the driver's own entry points by name;
     // a missing symbol answers `Err` and the load fails, as Python's
@@ -88,9 +94,9 @@ fn load_from(lib_name: &str) -> Option<Cuda> {
         let init: Symbol<InitFn> = lib.get(b"cuInit\0").ok()?;
         (*lock, *checkpoint, *restore, *unlock, *init)
     };
-    // Safety: `cuInit(0)` initialises the driver with no flags, once per driver,
-    // exactly as Python does (`suspend.py:37-38`); a non-zero `CUresult`
-    // answers `None`.
+    // Safety: `cuInit(0)` initialises the driver with no flags, once per
+    // process, exactly as Python does (`suspend.py:37-38`); a non-zero
+    // `CUresult` answers `None`.
     if unsafe { init(0) } != 0 {
         return None;
     }
@@ -103,24 +109,33 @@ fn load_from(lib_name: &str) -> Option<Cuda> {
     })
 }
 
+/// The process-global CUDA table (Python's module `_cu`/`_tried` pair,
+/// `suspend.py:14-16`): the one dlopen + `cuInit(0)` of the process, however
+/// many drivers the server installs; a failure stays a failure, as Python's
+/// `_tried` flag keeps it.
+static CUDA: OnceLock<Option<Cuda>> = OnceLock::new();
+
 /// The real checkpoint driver: [`CheckpointDriver`] over the
-/// `cuCheckpointProcess*` family. The load happens on first use and is cached
-/// for the driver's life - Python's `_tried`/`_cu` pair (`suspend.py:14-25`):
-/// a failure stays a failure, and a working driver is opened once.
+/// `cuCheckpointProcess*` family. The load happens on first use into the
+/// process-global table and is cached for the process's life; [`warm`] pays it
+/// ahead of time on a blocking thread.
 pub struct Driver {
-    loaded: OnceLock<Option<Cuda>>,
-    lib: &'static str,
+    // `None`: the process-global table - every production driver shares the
+    // one dlopen + `cuInit(0)`. `Some(name)`: a driver of its own over `name`,
+    // the absent-driver test's library that never loads.
+    own_lib: Option<&'static str>,
+    own: OnceLock<Option<Cuda>>,
 }
 
 impl Driver {
-    /// The production driver: `libcuda.so.1`, `available()` false off Linux or
-    /// wherever the library, its symbols or `cuInit(0)` are absent - so
-    /// installing it unconditionally is safe.
+    /// The production driver: the process-global `libcuda.so.1` table,
+    /// `available()` false off Linux or wherever the library, its symbols or
+    /// `cuInit(0)` are absent - so installing it unconditionally is safe.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            loaded: OnceLock::new(),
-            lib: "libcuda.so.1",
+            own_lib: None,
+            own: OnceLock::new(),
         }
     }
 
@@ -128,14 +143,29 @@ impl Driver {
     #[cfg(test)]
     fn absent() -> Self {
         Self {
-            loaded: OnceLock::new(),
-            lib: "libflowtilla-absent-cuda.so",
+            own_lib: Some("libflowtilla-absent-cuda.so"),
+            own: OnceLock::new(),
         }
     }
 
     fn cu(&self) -> Option<&Cuda> {
-        self.loaded.get_or_init(|| load_from(self.lib)).as_ref()
+        match self.own_lib {
+            None => CUDA.get_or_init(|| load_from("libcuda.so.1")).as_ref(),
+            Some(name) => self.own.get_or_init(|| load_from(name)).as_ref(),
+        }
     }
+}
+
+/// The one-time init of the process-global table - the dlopen, the symbol
+/// loads and `cuInit(0)` - answered as [`Driver::available`] would. The server
+/// pays it on a blocking thread at boot (CC1 review MEDIUM 2), so no
+/// capability query - `capabilities()` is synchronous and the routes ask it -
+/// nor a sleep or wake ever pays it on the async executor; a driver that never
+/// warms answers `available()` with a bounded one-time init at its first call
+/// instead.
+#[must_use]
+pub fn warm() -> bool {
+    Driver::new().available()
 }
 
 impl Default for Driver {
@@ -226,8 +256,9 @@ fn resume_order(restore: impl Fn() -> c_int, unlock: impl Fn() -> c_int) -> Opti
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-    use super::{c_int, call, resume_order, suspend_order, CheckpointDriver, Driver};
+    use super::{c_int, c_void, call, resume_order, suspend_order, CheckpointDriver, Driver};
 
     /// A pid no process carries: above any reachable `pid_max`, so the real
     /// driver's calls against it answer an error `CUresult` and never touch a
@@ -397,24 +428,39 @@ mod tests {
         );
     }
 
-    /// `call` is the one entry-point wrapper: the pid goes as `c_int` and the
-    /// reserved pointer as null, as Python passes them (`suspend.py:54`). The
-    /// real driver's own symbols answer it here where they load.
+    /// What the stub entry point was handed: the pid, and whether the reserved
+    /// pointer arrived null.
+    static STUB_PID: AtomicI32 = AtomicI32::new(0);
+    static STUB_RESERVED_NULL: AtomicBool = AtomicBool::new(false);
+
+    /// A stub entry point: it records its arguments and answers 0. The
+    /// `unsafe extern "C"` shape is what `call` takes (a safe fn item does not
+    /// coerce to an unsafe fn pointer); the body itself is safe.
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn stub_entry(pid: c_int, reserved: *mut c_void) -> c_int {
+        STUB_PID.store(pid, Ordering::SeqCst);
+        STUB_RESERVED_NULL.store(reserved.is_null(), Ordering::SeqCst);
+        0
+    }
+
+    /// `call` is the one entry-point wrapper, and its arguments are Python's
+    /// (`suspend.py:54,57,59,69,72`): the pid as `c_int`, the reserved pointer
+    /// null. The stub proves them; the real symbols' answers against a pid no
+    /// process carries belong to
+    /// [`the_real_driver_loads_or_answers_unavailable_without_panicking`].
     #[test]
     fn the_entry_point_call_passes_the_pid_and_a_null_pointer() {
-        let driver = Driver::new();
-        if !driver.available() {
-            return;
-        }
-        // The lock of a pid no process carries: an error CUresult, never a
-        // hang - the driver looks the pid up and refuses.
-        let rc = {
-            let cu = driver.cu();
-            let Some(cu) = cu else {
-                panic!("the driver just answered available");
-            };
-            call(cu.lock, ABSENT_PID)
-        };
-        assert_ne!(rc, 0, "a pid no process carries cannot be locked");
+        STUB_PID.store(0, Ordering::SeqCst);
+        STUB_RESERVED_NULL.store(false, Ordering::SeqCst);
+        let rc = call(stub_entry, 4242);
+        assert_eq!(
+            rc, 0,
+            "the stub answers 0, and `call` answers what the entry point answers"
+        );
+        assert_eq!(STUB_PID.load(Ordering::SeqCst), 4242, "the pid goes as `c_int`");
+        assert!(
+            STUB_RESERVED_NULL.load(Ordering::SeqCst),
+            "the reserved pointer goes null"
+        );
     }
 }

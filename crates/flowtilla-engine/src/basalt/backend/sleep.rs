@@ -99,6 +99,12 @@ impl BasaltBackend {
         let mut guard = sleep_claim::claim(&self.suspend, SuspendState::Asleep);
         let footprint = self.asleep_state().map_or_else(Vec::new, |parked| parked.footprint_mib);
         let driver = Arc::clone(&self.suspend.driver);
+        // `available()` stays synchronous on purpose (CC1 review MEDIUM 2):
+        // after the process-global init - which the server pays on a blocking
+        // thread at boot (`suspend_cuda::warm`) - it is a cheap `OnceLock`
+        // read, and hopping it would reorder the wake's claim against an
+        // in-flight sleep (the interleaving the sleep book encodes). A driver
+        // that never warmed pays its bounded one-time init here.
         if !driver.available() {
             guard.finish(SuspendState::Asleep);
             return Err(EngineError::Unsupported("wake"));
@@ -129,7 +135,17 @@ impl BasaltBackend {
         if let Some(tx) = self.commands() {
             guard.arm_end(tx, "the wake was abandoned before the engine answered".to_string());
         }
-        if let Some(why) = driver.resume(pid) {
+        // The driver's resume puts the GPU state back - the blocking half of
+        // the wake (CC1 review MEDIUM 2) - so it runs on a blocking thread. A
+        // resume that could not run is a resume whose state cannot come back:
+        // the wake ends the engine exactly as a refused resume does
+        // (P816-827, P2196-2205).
+        let resuming = Arc::clone(&driver);
+        let why = match tokio::task::spawn_blocking(move || resuming.resume(pid)).await {
+            Ok(why) => why,
+            Err(err) => Some(format!("the driver could not run the resumption ({err})")),
+        };
+        if let Some(why) = why {
             // P816-827 and P2196-2205: the state cannot come back and a frozen
             // process would never answer QUIT - it ends where it sleeps, and the
             // caller gets `EngineDied`.

@@ -20,10 +20,14 @@ FAILS on:
     under a tests directory (the table's one-file rule, plan C2);
   - an `unsafe` occurrence outside every `[[unsafe]]` path (crates/ carries
     none but the audited FFI modules their entry names);
+  - an `[[unsafe]]` entry whose path is a glob: an unsafe entry must name one
+    exact file - it authorizes that file's `unsafe_code` allow and every
+    `unsafe` token in it (CC1 review MEDIUM 1);
   - a suppression of the `unsafe_code` lint in a file no `[[unsafe]]` entry
     names: reported, never allowed - only the audited FFI modules their entry
     names carry the documented allow (the narrow exception of CC1 slice A);
-    everywhere else the crate roots' `#![forbid(unsafe_code)]` stands, which a
+    everywhere else the crate roots stand (`#![forbid(unsafe_code)]`, the
+    engine's root `#![deny(unsafe_code)]` for its one audited module), which a
     local allow cannot override, so such an attribute only hides intent.
 
 Comments and strings are blanked before scanning, so an attribute-shaped
@@ -319,6 +323,13 @@ def gate_violations(root: Path, cfg_path: Path):
                 f"WIDE GLOB: [[allow]] path = {a['path']!r} - a glob wider than one file is used "
                 "for tests directories only (crates/*/tests/...)"
             )
+    for e in unsafe_entries:
+        if any(c in e["path"] for c in WIDE_GLOB_CHARS):
+            violations.append(
+                f"WIDE GLOB: [[unsafe]] path = {e['path']!r} - an [[unsafe]] entry must name one "
+                "exact file: it authorizes that file's `unsafe_code` allow and every `unsafe` "
+                "token in it (plan C2, CC1 review MEDIUM 1)"
+            )
     for pair in pairs:
         rel = pair["file"]
         if pair["lint"] == "unsafe_code":
@@ -525,6 +536,15 @@ GATE_FIXTURES = [
         '[[unsafe]]\npath = "crates/x/src/ffi.rs"\nreason = "r"\n',
         [],
         ["UNSAFE_CODE SUPPRESSED", "UNLISTED UNSAFE", "STALE"],
+    ),
+    # a wildcard [[unsafe]] path: rejected - an unsafe entry must name one
+    # exact file, because it authorizes the allow AND every token in it
+    (
+        "wide glob unsafe entry",
+        {"crates/x/src/ffi.rs": "#![allow(unsafe_code)]\nfn f() { unsafe { g() } }\n"},
+        '[[unsafe]]\npath = "crates/x/src/*"\nreason = "r"\n',
+        ["WIDE GLOB", "[[unsafe]]"],
+        ["UNLISTED", "STALE"],
     ),
     # a listed [[unsafe]] path with no matching unsafe code: the table's own
     # stale-entry rule still stands

@@ -275,6 +275,15 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
             return REFUSED;
         }
     };
+    // The one-time CUDA checkpoint driver init (dlopen + `cuInit(0)`) happens
+    // here, on a blocking thread at boot (CC1 review MEDIUM 2): `capabilities()`
+    // is synchronous and the routes ask it, so no capability query, sleep or
+    // wake ever pays the init on the async executor afterwards.
+    match tokio::task::spawn_blocking(flowtilla_engine::basalt::suspend_cuda::warm).await {
+        Ok(true) => tracing::debug!("the CUDA checkpoint driver initialized at boot"),
+        Ok(false) => tracing::debug!("no CUDA checkpoint driver here: engines unload instead of sleeping"),
+        Err(err) => tracing::warn!("the CUDA checkpoint driver init could not run: {err}"),
+    }
     // g. the router's books. Only the two `Config` fields a settings option
     // names 1:1 are wired, off the first model's merged settings: the Python
     // reads both off `a = settings[0][0]` (`serve/server.py:606
@@ -1756,11 +1765,8 @@ type CheckedBackend = (
 /// `serve/util/vram.py:55-67`, measured at sleep (`serve/engine/process.py:798`).
 /// The engine crate may not read the hardware (integrator decision 3 of
 /// `logs/briefs/DESIGN-la4.md`), so the server hands the reader in as a closure
-/// over the machine's reader. The checkpoint driver the park needs alongside it
-/// is parked: the crate roots' `#![forbid(unsafe_code)]` and `tools/lint-allows.toml`
-/// ("a suppression of the `unsafe_code` lint itself: reported, never allowed")
-/// block the libloading driver in-tree until the integrator sanctions it - the
-/// engine's default answers `available() = false` until then, exactly as before.
+/// over the machine's reader. The checkpoint driver beside it - `basalt_backend`
+/// installs `suspend_cuda`'s `Driver` with `with_driver` - is the real one.
 fn parked_footprint_reader(hardware: &Arc<dyn Hardware>) -> Arc<dyn Fn(u32) -> Vec<(u32, u64)> + Send + Sync> {
     let hardware = Arc::clone(hardware);
     Arc::new(move |pid: u32| footprint_of(&hardware, pid))
@@ -1797,8 +1803,13 @@ fn footprint_of(hardware: &Arc<dyn Hardware>, pid: u32) -> Vec<(u32, u64)> {
         if held.iter().any(Option::is_none) {
             return Vec::new();
         }
-        // The hw reader already shifted NVML's bytes by 20 (`hardware.rs:44-45`),
-        // as Python's `>> 20` does (`serve/util/vram.py:66`).
+        // DIVERGENCE, documented (CC1 review LOW): Python sums the same-pid
+        // entries' raw bytes and shifts once (`sum(mine) >> 20`,
+        // `serve/util/vram.py:66`); the hw reader shifts each entry to MiB
+        // first (`hardware.rs:44-45`), so this sums per-entry MiB - at most a
+        // sub-MiB undercount per extra same-pid entry on one card, never an
+        // overcount, and the checks compare whole MiB. A bytes-level hw reading
+        // is a later change if the divergence ever matters.
         let mib: u64 = held.iter().filter_map(|mib| *mib).sum();
         out.push((card.nvml_index, mib));
     }
@@ -4097,16 +4108,16 @@ mod tests {
         assert_eq!(reader(7), Vec::<(u32, u64)>::new(), "a failed reading measures nothing");
     }
 
-    /// CC1 sleep slice A, end to end through the production build:
-    /// [`basalt_backend`] installs the real CUDA driver (`suspend_cuda`), so a
-    /// sleep asked of a never-started engine passes the driver's availability
-    /// gate - it answers `Died` (the process is gone, `sleep_park.rs:43-50`)
-    /// where the unwired default answers `Unsupported` - and on a machine
-    /// without the driver it answers `Unsupported` exactly as the absent
-    /// default did. The admin `/sleep` `/wake` path reaches the real driver
-    /// here; the real-GPU sleep/wake check stays for the GPU window.
+    /// CC1 sleep slice A: what this proves is the capability/driver WIRING -
+    /// [`basalt_backend`] installs the real CUDA driver (`suspend_cuda`), and a
+    /// sleep asked of a never-started engine through `sleep_op` passes the
+    /// driver's availability gate: `Died` (the process is gone,
+    /// `sleep_park.rs:43-50`) where the unwired default answers `Unsupported`,
+    /// and on a machine without the driver `Unsupported` exactly as the absent
+    /// default did. It does NOT exercise the admin `/sleep` `/wake` routes or a
+    /// real suspension - those need the running engine and the GPU window.
     #[tokio::test]
-    async fn basalt_backend_sleeps_through_the_real_driver() -> Result<(), String> {
+    async fn basalt_backend_wires_the_real_driver_so_a_sleep_reaches_its_gate() -> Result<(), String> {
         let pack = efp3a_pack("sleepwire")?;
         let text = format!(r#"{{"models": [{{"model": "{pack}"}}]}}"#);
         let (loaded, path) = write_config(&text, "cc1_sleepwire.json")?;

@@ -37,6 +37,12 @@ impl BasaltBackend {
     pub(super) async fn sleep_engine(&self, fits: ParkCheck, park: bool) -> EngineResult<ParkOutcome> {
         let op = if park { "park" } else { "sleep" };
         let driver = Arc::clone(&self.suspend.driver);
+        // `available()` stays synchronous on purpose (CC1 review MEDIUM 2):
+        // after the process-global init - which the server pays on a blocking
+        // thread at boot (`suspend_cuda::warm`) - it is a cheap `OnceLock`
+        // read, and hopping it would let a second sleep claim before the first
+        // (the interleaving the sleep book encodes, `basalt_la4_fix_fc_sleep`).
+        // A driver that never warmed pays its bounded one-time init here.
         if !driver.available() {
             return Err(EngineError::Unsupported(op));
         }
@@ -119,9 +125,17 @@ impl BasaltBackend {
             CtlOutcome::Dead(note) => return Err(EngineError::Died { note }),
             CtlOutcome::Figures(figures) => self.note_figures(&figures),
         }
+        // The footprint reader asks the machine (NVML), so it runs on a
+        // blocking thread (CC1 review MEDIUM 2); a measurement that could not
+        // run measures nothing - empty, the shape Python's `None` answers
+        // (`serve/util/vram.py:55-67`), which the checks pass on as unknown.
+        let reader = Arc::clone(&self.suspend.parked_reader);
+        let footprint = tokio::task::spawn_blocking(move || reader(pid))
+            .await
+            .unwrap_or_default();
         let parked = Parked {
             ram_mib: self.held_mib(),
-            footprint_mib: (self.suspend.parked_reader)(pid),
+            footprint_mib: footprint,
         };
         if !fits(parked.clone()) {
             // Python's `ram_check()` answering why (P794-800): the VRAM goes back
@@ -129,7 +143,18 @@ impl BasaltBackend {
             self.wake_back().await?;
             return Ok(ParkOutcome::Refused);
         }
-        if let Some(why) = driver.suspend(pid) {
+        // The driver's suspend moves the engine's GPU state to host memory -
+        // GBs, seconds on a big model - so it runs on a blocking thread (CC1
+        // review MEDIUM 2). A drop mid-call cannot stop a driver call already
+        // running (Python's `sleep_lock` holder runs to completion either
+        // way): the claim guard lands the book, and the engine ends where the
+        // guard arms it.
+        let suspending = Arc::clone(driver);
+        let why = match tokio::task::spawn_blocking(move || suspending.suspend(pid)).await {
+            Ok(why) => why,
+            Err(err) => Some(format!("the driver could not run the suspension ({err})")),
+        };
+        if let Some(why) = why {
             self.wake_back().await?;
             return Err(refusal(why));
         }
