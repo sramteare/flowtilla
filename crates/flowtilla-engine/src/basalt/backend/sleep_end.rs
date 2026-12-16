@@ -82,10 +82,11 @@ impl BasaltBackend {
             // The join-error arm: the task ended without answering - the
             // refused-resume ending (the engine is ended where it sleeps,
             // and this copy of the landing settles it). Close's outcome
-            // carries no error text, so the join's own reason - internal,
-            // never the engine's refusal text - rides in the refusal string
-            // this arm builds.
-            Err(note) => Some(format!("the driver could not run the resumption ({note})")),
+            // carries no error text, so the join's reason - internal, never
+            // the engine's refusal text - is only marked here: the `Some`
+            // says the resume cannot run, and this path never reads the
+            // string.
+            Err(note) => Some(note),
         };
         if why.is_none() {
             // The process runs again unfrozen: the ladder runs with the book

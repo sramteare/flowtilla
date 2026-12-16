@@ -131,14 +131,37 @@ impl ClaimGuard<'_> {
     }
 }
 
-/// Which side of a hand-off holds this copy of the landing. (`Clone` is
-/// `Copy`'s supertrait - it stays although no call site clones it.)
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Which side of a hand-off holds this copy of the landing.
+#[derive(PartialEq, Eq)]
 enum Side {
     /// The copy that rides with the blocking driver call.
     Task,
     /// The copy that stays with the request's future.
     Async,
+}
+
+/// The flags a hand-off's two copies share (CC1 fix 3 MEDIUM: the both-gone
+/// rule - a book can never stay in progress with nobody left to land it;
+/// CC1 fix 4 MEDIUM: the answer's gone-check - an answer whose receiver
+/// closed before it could receive still lands the claim).
+struct Shared {
+    /// Set by [`FfiLanding::answer`] before the answer goes out: the FFI is
+    /// over - the async copy's drop may then settle or land, and the
+    /// answer's post-send gone-check pairs with it: the `SeqCst` total order
+    /// makes at least one side see the other's mark.
+    answered: AtomicBool,
+    /// Set by the first copy to land or settle: the landing is single.
+    landed: AtomicBool,
+    /// Set when a copy drops, BEFORE the other side's flag is read: two
+    /// concurrent drops cannot both read "the other stands" - the `SeqCst`
+    /// total order makes the later reader see the earlier marker, so exactly
+    /// one side ever acts.
+    task_gone: AtomicBool,
+    /// The async copy's marker, read the same way: by the task copy's drop
+    /// (the both-gone rule) and by [`FfiLanding::answer`] after a successful
+    /// send (CC1 fix 4: the receiver can close between the send and the
+    /// receive, so a sent answer still checks that its taker stands).
+    async_gone: AtomicBool,
 }
 
 /// A claim's landing, out of the guard and into the world of an in-flight
@@ -152,9 +175,10 @@ enum Side {
 /// - the TASK copy rides with the call: [`FfiLanding::answer`] marks the FFI
 ///   over, hands the answer to the async side while it is still there, and
 ///   lands the book as the abandoned claim would when the answer has no
-///   taker. Its `Drop` lands too when the async side is already gone and the
-///   answer never went out - the both-gone rule: the book must never stay in
-///   progress with nobody left to land it.
+///   taker - or when the async side is already gone and the send only
+///   appeared to land (CC1 fix 4). Its `Drop` lands too when the async side
+///   is already gone and the answer never went out - the both-gone rule: the
+///   book must never stay in progress with nobody left to land it.
 /// - the ASYNC copy stays with the request's future: [`FfiLanding::settle`] is
 ///   its way out (the guard's `finish`), and its `Drop` fires once the FFI
 ///   has answered (the request is gone with the call over) or the task is
@@ -171,22 +195,6 @@ enum Side {
 /// `unwrap_used`/`expect_used` denies make a panic unlikely, not impossible,
 /// and that arm catches it. No locks: the flags are atomics and the publishes
 /// are `watch` sends.
-/// The flags a hand-off's two copies share (CC1 fix 3 MEDIUM: the both-gone
-/// rule - a book can never stay in progress with nobody left to land it).
-struct Shared {
-    /// Set by [`FfiLanding::answer`] before the answer goes out: the FFI is
-    /// over, and the async copy's drop may now settle.
-    answered: AtomicBool,
-    /// Set by the first copy to land or settle: the landing is single.
-    landed: AtomicBool,
-    /// Set when a copy drops, BEFORE the other side's flag is read: two
-    /// concurrent drops cannot both read "the other stands" - the `SeqCst`
-    /// total order makes the later reader see the earlier marker, so exactly
-    /// one side ever acts.
-    task_gone: AtomicBool,
-    async_gone: AtomicBool,
-}
-
 pub(super) struct FfiLanding {
     shared: Arc<Shared>,
     state: watch::Sender<SuspendState>,
@@ -202,10 +210,22 @@ pub(super) struct FfiLanding {
 impl FfiLanding {
     /// The blocking task's answer path: mark the FFI over, hand the answer to
     /// the async side while it is still there, and land the book as the
-    /// abandoned claim would when it is not.
+    /// abandoned claim would when the answer has no taker - or when the async
+    /// side is already gone (CC1 fix 4).
     pub(super) fn answer(&mut self, why: Option<String>, tx: oneshot::Sender<Option<String>>) {
         self.shared.answered.store(true, Ordering::SeqCst);
         if tx.send(why).is_err() {
+            self.land_abandoned();
+            return;
+        }
+        // CC1 fix 4: the send succeeded, but the receiver can close between
+        // the send and the receive, so the answer may still have gone nowhere
+        // and the async side may already be gone. The `SeqCst` total order
+        // pairs this read with the drop's mark-then-read: if the drop read
+        // `answered` false, this read sees `async_gone`, so an answer with no
+        // taker left still lands the claim; the `landed` CAS keeps the
+        // landing single if the drop landed it first.
+        if self.shared.async_gone.load(Ordering::SeqCst) {
             self.land_abandoned();
             return;
         }
@@ -295,16 +315,18 @@ fn publish(asleep: &watch::Sender<Option<Parked>>, state: &watch::Sender<Suspend
 }
 
 /// The shared shape of the sleep family's three blocking driver calls (CC1
-/// fix 3: the dup gate's one clone was this block, in sleep and `sleep_park`):
-/// the FFI runs on a blocking thread, the answer comes back through the
-/// `oneshot`, and the join-error arm - the task ended without answering -
-/// surfaces the join's own reason. The task copy of the landing rides with
-/// the call; the caller keeps the async copy and owns the landing on every
-/// way out: the `Ok` path settles or continues, and the `Err` path - the
-/// task copy gone without landing, the async side standing - lands or
-/// treats-as-refusal at the caller's discretion (sleep and wake land it as
-/// the abandoned claim would; the close's arm builds the refused-resume
-/// string from the note).
+/// fix 3: the dup gate's one clone was this block): the wake resume
+/// (`sleep.rs`), the suspend (`sleep_park.rs`) and the close resume
+/// (`sleep_end.rs`) each hand their task copy to this - the FFI runs on a
+/// blocking thread, the answer comes back through the `oneshot`, and the
+/// join-error arm - the task ended without answering - surfaces the join's
+/// own reason. The task copy of the landing rides with the call; the caller
+/// keeps the async copy and owns the landing on every way out: the `Ok` path
+/// settles or continues, and the `Err` path - the task copy gone without
+/// landing, the async side standing - lands or treats-as-refusal at the
+/// caller's discretion (sleep and wake land it as the abandoned claim would,
+/// through [`join_error_arm`]; the close's arm marks the resume as unable to
+/// run).
 pub(super) async fn blocking_call(
     mut task: FfiLanding,
     call: impl FnOnce() -> Option<String> + Send + 'static,
@@ -334,10 +356,11 @@ async fn join_note(handle: JoinHandle<()>) -> String {
     }
 }
 
-/// The sleep and wake arms' shared way out of the join-error arm (CC1 fix 3,
-/// the dup gate): the async copy lands the claim as the abandoned one would
-/// (the armed end fires, the engine ends where it stands), and the answer is
-/// `EngineDied` carrying the join's own reason.
+/// The sleep and wake arms' shared way out of a blocking driver call that
+/// ended without answering (CC1 fix 3, the dup gate): the async copy lands
+/// the claim as the abandoned one would (the armed end fires, the engine
+/// ends where it stands), and the answer is `EngineDied` carrying the join's
+/// own reason - internal, never the engine's refusal text.
 pub(super) fn join_error_arm(mut landing: FfiLanding, note: String) -> EngineError {
     landing.land_abandoned();
     EngineError::Died { note }
@@ -629,6 +652,43 @@ mod tests {
             seen.try_recv().is_err(),
             "one landing, one kill: the second copy stood down"
         );
+    }
+
+    /// CC1 fix 4 MEDIUM: the answer-dropped interleaving - the async copy is
+    /// gone before the receiver closes, yet the send still succeeds (the
+    /// receiver closes between the send and the receive, and the answer goes
+    /// nowhere): the answer's gone-check lands the claim exactly once, armed
+    /// with the single BARE KILL and unarmed with the landing.
+    #[test]
+    fn an_answer_whose_async_side_is_gone_lands_once() {
+        for armed in [true, false] {
+            let book = SuspendBook::default();
+            assert!(matches!(book.claim_sleep(), SleepClaim::Claimed), "claimed");
+            let (tx, seen) = std::sync::mpsc::channel::<Command>();
+            let mut guard = claim(&book, SuspendState::Awake);
+            if armed {
+                guard.arm_end(tx, "the sleep was abandoned".to_string());
+            }
+            let (mut task, async_copy) = guard.hand_off();
+            let (done_tx, done_rx) = oneshot::channel::<Option<String>>();
+            drop(async_copy); // gone mid-call: the task copy owns the landing
+            task.answer(None, done_tx); // the send succeeds - the receiver still stands
+            drop(done_rx); // ...and closes before receiving: the answer went nowhere
+            drop(task); // answered: its drop owes nothing
+            if armed {
+                let got = match seen.try_recv() {
+                    Ok(got) => got,
+                    Err(nothing) => panic!("the gone-check landing sent the owner its end: {nothing}"),
+                };
+                assert!(matches!(got, Command::Stop { bare: true, .. }), "the BARE KILL fired");
+                assert!(seen.try_recv().is_err(), "exactly one kill: no double landing");
+                assert_eq!(book.state(), SuspendState::Asleep, "and the book landed asleep");
+            } else {
+                assert!(seen.try_recv().is_err(), "an unarmed claim kills nothing");
+                assert_eq!(book.state(), SuspendState::Awake, "the landing released the book");
+                assert!(book.accepts_requests(), "and the engine takes requests again");
+            }
+        }
     }
 
     /// The async copy dropped AFTER the answer ends the engine as the armed
