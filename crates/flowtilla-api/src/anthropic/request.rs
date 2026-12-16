@@ -160,6 +160,7 @@ pub fn messages_request(
         tool_choice,
         grammar,
         session,
+        pin_session: false,
         reasoning,
         // IR-9: basalt @ 0db0a4faa serve/api/anthropic.py 47 passes
         // `stream_tools=bool(req.get("stream"))` to `Service.run` - the request's own

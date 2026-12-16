@@ -25,7 +25,7 @@ use axum::http::{header, StatusCode};
 use axum::response::Response;
 use serde_json::{Map, Value};
 
-use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
+use flowtilla_api::affinity::{pin_session, pool_prefix, session_digest, session_key};
 use flowtilla_api::errors::py_string;
 use flowtilla_api::openai::request::{truthy, unknown_model_body};
 use flowtilla_api::responses::assembler::{random_ids, Assembler, CallKind, CallName, Event, Start};
@@ -151,7 +151,7 @@ async fn answer_turn(shared: &Shared, headers: Vec<(String, String)>, fields: Ma
     // (`ask.hosted_skipped`): Python warns about each on stdout
     // (`serve/handler.py` 1246-1252 `_responses_prepare`), which has no
     // counterpart in this server's logging.
-    let ask = match responses_request(
+    let mut ask = match responses_request(
         &fields,
         session.clone(),
         &shared.cfg.chat_defaults_of(model),
@@ -162,6 +162,9 @@ async fn answer_turn(shared: &Shared, headers: Vec<(String, String)>, fields: Ma
         // is raised at 400 by construction); its body is Python's 4-key body.
         Err(e) => return json_response(StatusCode::BAD_REQUEST, &e.body()),
     };
+    // The per-request pin (`x-session-conversations: 1`, `serve/handler.py` 1157):
+    // the engine's slot core keeps the session on one slot when it is set.
+    ask.gen.pin_session = pin_session(&headers);
     // The prefix the join is weighed with, read off the request's own
     // conversation before the body moves into the format.
     let prefix = responses_prefix(&fields);

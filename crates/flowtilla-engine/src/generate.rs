@@ -460,6 +460,19 @@ pub struct GenRequest {
     /// The session affinity key: the conversation cache's handle, for the
     /// engines that keep one (`pin_session`, `docs/design.md` §5.4).
     pub session: Option<String>,
+    /// Whether this session is pinned to a single slot: the per-request
+    /// opt-in `x-session-conversations: 1` (`affinity::pin_session`). Default
+    /// `false`.
+    ///
+    /// Python: `Service.run`'s `pin_session` argument (serve/service.py 1718,
+    /// the `if pin_session: more = {**more, "pin_session": True}` of 1923-1927
+    /// that hands it to `engine.generate`), asked by the three generation
+    /// routes from their headers (`serve/handler.py` 185-188 `_pin_session`,
+    /// used at 1116 chat, 1157 Responses and 1617 Anthropic messages). The
+    /// completions route runs raw (`run_raw`, serve/handler.py 1429) and has
+    /// no pin. The engine's slot core is where the pin acts
+    /// (`basalt/session/board.rs` `pick_slot`); this field only carries it.
+    pub pin_session: bool,
     /// The reasoning effort and budget.
     pub reasoning: ReasoningSpec,
     /// Whether a tool call streams as it is written (`tool_start` +
@@ -507,6 +520,7 @@ impl GenRequest {
             tool_choice: ToolChoice::Auto,
             grammar: None,
             session: None,
+            pin_session: false,
             reasoning: ReasoningSpec::default(),
             // S1719: `Service.run`'s default is `stream_tools: bool = True`.
             stream_tools: true,
@@ -1117,6 +1131,7 @@ mod tests {
             tool_choice: ToolChoice::Auto,
             grammar: None,
             session: None,
+            pin_session: false,
             reasoning: ReasoningSpec::default(),
             stream_tools: true,
             tag: None,
@@ -1133,6 +1148,7 @@ mod tests {
         assert_eq!(built.tool_choice, ToolChoice::Auto);
         assert_eq!(built.grammar, None);
         assert_eq!(built.session, None);
+        assert!(!built.pin_session, "`new` pins no session: the S1718 default is false");
         assert_eq!(built.reasoning, ReasoningSpec::default());
         assert!(built.stream_tools, "`new` keeps the S1719 default: stream_tools true");
     }

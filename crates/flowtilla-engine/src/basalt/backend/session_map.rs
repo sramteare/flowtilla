@@ -147,7 +147,7 @@ pub(super) fn pass_spec_of(
         keys: sampling_words(&wire),
         embeddings: None,
         session: req.session.clone(),
-        pin_session: false,
+        pin_session: req.pin_session,
     })
 }
 
