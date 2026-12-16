@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """The RB1 dry-run harness (docs/cutover/runbook.md section 8): the runbook's
-spine run end to end on one host with no GPU work.
+spine - the switch, the forced rollback and the Python's return - run end to
+end on one host with no GPU work.
 
 The shape it walks, one PASS/FAIL line per step with its seconds:
 
   scratch            the scratch state dir is made where the rules allow it
   ports              a free loopback port is picked
   python-start       the "live" Python comes up on it: the reference tree in
-                     mock mode (--basalt-ref / BASALT_REF) or, by default, the
-                     stdlib stand-in below; the log says which ran
+                     mock mode (--basalt-ref / BASALT_REF, run on the tree's
+                     own venv python) or, by default, the stdlib stand-in
+                     below; the log says which ran
   baseline           its /v1/models is captured (normalised), /slots, /v1/cards
                      and /v1/status saved beside it
   precheck-strays    no process under the harness that the harness did not spawn
@@ -20,23 +22,31 @@ The shape it walks, one PASS/FAIL line per step with its seconds:
                      answer 2xx
   plant-trigger      the trigger file is planted under the fake engine
   trigger-detected   the fake engine's 5xx reaches the client (runbook 6.1)
-  rollback-stop-flowtilla  Flowtilla's pid tree and its engine children are
+  rollback-stop-flowtilla  Flowtilla's pid tree is ended, the engine children
+                     it spawned are re-enumerated by this run's marker and
                      ended, the port is free
   rollback-python-start     the Python comes back on the same port, /health 200
   rollback-models    /v1/models equals the baseline
   rollback-chat      one chat request answers 2xx
   cleanup            nothing of Flowtilla or the Python remains: no pid of
-                     either group, no engine child, the port bindable, the
+                     either group, no engine process, the port bindable, the
                      scratch dir removed
 
-Exit 0 only when every step passed. Rules of the run (the task rules of the
-repo): no /tmp unless the caller gives --state-dir, every file under the
-scratch state dir (default under the repository's ignored logs/), a state dir
-inside a git checkout must be git-ignored, no pkill/pgrep and no name-pattern
-killing - only the process groups this harness started, by their pids, are
-ever signalled, together with the engine children this run recorded, by their
-pids and only while their command line still names this run's fake engine -
-and no request body, key or Authorization value is printed.
+Exit 0 only when every step passed. A SIGINT or SIGTERM ends the run through
+the same cleanup (own trees ended, scratch removed) and exits non-zero; the
+cleanup ignores further INT/TERM so it can finish, and a second signal takes
+the default action.
+
+Rules of the run (the task rules of the repo): no /tmp unless the caller
+gives --state-dir, every file under the scratch state dir (default under the
+repository's ignored logs/), a state dir inside a git checkout must be
+git-ignored, no pkill/pgrep and no name-pattern killing - only the process
+groups this harness started, by their pids, and the engine processes this
+run's unique marker (its fake-engine path under its scratch dir) finds are
+ever signalled: the engines are re-enumerated by the marker at the stop and
+in the cleanup, so one Flowtilla started after the snapshot is ended too, and
+a pid is signalled only while its command line still carries the marker. No
+request body, key or Authorization value is printed.
 
 Usage:
   rb1_dryrun.py [--flowtilla PATH] [--basalt-ref TREE] [--state-dir DIR]
@@ -44,9 +54,10 @@ Usage:
 
 --flowtilla  the Flowtilla binary (default target/release/flowtilla).
 --basalt-ref the reference tree whose serve.server runs in mock mode as the
-             live Python; the environment's BASALT_REF is the fallback. With
-             neither, the stdlib stand-in runs (fine for a dry run, named in
-             the log).
+             live Python, on the tree's own venv python (.venv/bin/python or
+             .venv/bin/python3); the environment's BASALT_REF is the fallback.
+             With neither, the stdlib stand-in runs (fine for a dry run, named
+             in the log).
 --state-dir  the scratch state dir; it is created and removed by this run and
              must be absent or empty. The default is under logs/.
 --soak-secs  the short soak's length in seconds (0 skips it; 300 is the dry
@@ -185,6 +196,16 @@ ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 # ------------------------------------------------------------- small helpers ----
 
+class Interrupted(BaseException):
+    """A signal ended the run: deliberately not an Exception, so it passes
+    through run_step's guard and reaches the run's finally, which cleans up
+    and exits non-zero."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
 def http(port: int, method: str, path: str, body: str | None = None,
          timeout: float = 10.0) -> tuple[int, bytes]:
     """One request to the loopback port; (status, body), status 0 when the
@@ -303,7 +324,7 @@ def children_of(pid: int) -> list[int]:
 
 def cmdline_has(pid: int, marker: str) -> bool:
     """True when /proc/<pid>/cmdline carries the marker: the identity of this
-    run's engine child, so a reused pid number is never signalled."""
+    run's engine children, so a reused pid number is never signalled."""
     if not marker:
         return False
     try:
@@ -311,6 +332,57 @@ def cmdline_has(pid: int, marker: str) -> bool:
     except OSError:
         return False
     return marker.encode() in raw
+
+
+def marker_pids(marker: str) -> list[int]:
+    """Every live pid whose command line carries the marker. The marker is
+    this run's fake-engine path under its scratch dir: unique to the run, so
+    the scan is own-processes-only without pkill/pgrep or name patterns, and
+    a zombie reads an empty cmdline and never matches."""
+    if not marker:
+        return []
+    return [pid for pid in all_pids() if cmdline_has(pid, marker)]
+
+
+def leads_own_group(pid: int) -> bool:
+    fields = stat_fields(pid)
+    return fields is not None and fields[2] == pid
+
+
+def signal_quietly(pid: int, sig: signal.Signals, lead_group: bool) -> None:
+    """End one verified pid: its own process group when it leads one (the
+    engine spawner gives each engine its own group), else the pid itself.
+    Only ever called on marker-verified or self-spawned pids."""
+    try:
+        if lead_group:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def end_marker_processes(marker: str, bound: float = KILL_WAIT) -> tuple[bool, str]:
+    """End every process the marker finds - re-enumerated here, so an engine
+    Flowtilla started after the snapshot is ended too - and verify the scan
+    comes back empty. TERM, bounded wait, KILL the survivors, bounded wait."""
+    for pid in marker_pids(marker):
+        signal_quietly(pid, signal.SIGTERM, leads_own_group(pid))
+    deadline = time.monotonic() + bound
+    left = marker_pids(marker)
+    while left and time.monotonic() < deadline:
+        time.sleep(POLL)
+        left = marker_pids(marker)
+    for pid in left:
+        signal_quietly(pid, signal.SIGKILL, leads_own_group(pid))
+    deadline = time.monotonic() + KILL_WAIT
+    left = marker_pids(marker)
+    while left and time.monotonic() < deadline:
+        time.sleep(POLL)
+        left = marker_pids(marker)
+    if left:
+        return False, f"engine processes still alive: {left}"
+    return True, "no engine process is left"
 
 
 def kill_group(pgid: int, sig: signal.Signals) -> None:
@@ -332,6 +404,17 @@ def spawn(argv: list[str], cwd: Path, log_path: Path,
         return subprocess.Popen(
             argv, cwd=str(cwd), env=env, stdout=log, stderr=log,
             start_new_session=True)
+
+
+def ref_python(ref_path: Path) -> Path | None:
+    """The reference tree's own venv python - .venv/bin/python, then
+    .venv/bin/python3 - never the harness's interpreter: the tree's packages
+    live in its venv. None when the tree has no venv python."""
+    for name in ("python", "python3"):
+        candidate = ref_path / ".venv" / "bin" / name
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def wait_health(port: int, popen: subprocess.Popen | None, timeout: float,
@@ -383,7 +466,8 @@ def wait_port_free(port: int, timeout: float) -> bool:
 
 def git_stdout(args: list[str], cwd: Path) -> str | None:
     try:
-        proc = subprocess.run(args, check=False, cwd=str(cwd), capture_output=True, text=True)
+        proc = subprocess.run(args, check=False, cwd=str(cwd),
+                              capture_output=True, text=True)
     except OSError:
         return None
     if proc.returncode != 0:
@@ -455,10 +539,31 @@ class DryRun:
         self.python_kind = ""
         self.python_ref = ""
         self.flowtilla: subprocess.Popen | None = None
+        self.marker = ""
         self.engine_pids: list[int] = []
         self.baseline = ""
         self.models_restored = False
+        self.interrupted = 0
         self.spawns: list[subprocess.Popen] = []
+
+    # -- signals ----------------------------------------------------------------
+
+    def install_signals(self) -> None:
+        """INT/TERM end the run through the cleanup and exit non-zero: the
+        handler raises past run_step's guard into the run's finally. A second
+        signal takes the default action, so a repeated Ctrl-C still ends a run
+        whose cleanup is wedged."""
+
+        def handler(signum: int, frame) -> None:
+            if self.interrupted:
+                signal.signal(signum, signal.SIG_DFL)
+                os.kill(os.getpid(), signum)
+                return
+            self.interrupted = signum
+            raise Interrupted(signum)
+
+        signal.signal(signal.SIGINT, handler)
+        signal.signal(signal.SIGTERM, handler)
 
     # -- recording ------------------------------------------------------------
 
@@ -489,8 +594,13 @@ class DryRun:
         else:
             state = REPO / "logs" / f"rb1-dryrun-{os.getpid()}-{time.time_ns()}"
             given = False
-        top = git_stdout(["git", "rev-parse", "--show-toplevel"],
-                         state.parent if state.parent.exists() else state)
+        # The git root is read from the nearest existing ancestor, so a state
+        # dir whose parents do not exist yet is still judged against the
+        # checkout it will live in (the ignore guard must not skip it).
+        probe = state
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        top = git_stdout(["git", "rev-parse", "--show-toplevel"], probe)
         if top:
             try:
                 state.relative_to(Path(top))
@@ -528,12 +638,18 @@ class DryRun:
         ref = self.args.basalt_ref or os.environ.get("BASALT_REF") or ""
         if ref:
             ref_path = Path(ref).resolve()
-            if not (ref_path / "serve").is_dir():
-                return False, f"--basalt-ref {ref} holds no serve/ tree"
+            if not (ref_path / "serve" / "server.py").exists():
+                return False, (f"--basalt-ref {ref} has no serve/server.py: "
+                               "not a reference tree")
+            ref_py = ref_python(ref_path)
+            if ref_py is None:
+                return False, (f"--basalt-ref {ref} has no venv python "
+                               "(.venv/bin/python or .venv/bin/python3): the "
+                               "tree's venv must be built first")
             self.python_kind = "reference (mock mode)"
             self.python_ref = str(ref_path)
             self.python = spawn(
-                [sys.executable, "-m", "serve.server", "--mock-engine",
+                [str(ref_py), "-m", "serve.server", "--mock-engine",
                  "--host", "127.0.0.1", "--port", str(self.port)],
                 ref_path, self.scratch / "python.out.log")
         else:
@@ -600,6 +716,10 @@ class DryRun:
                   f"(commit {self.info.get('commit') or 'unknown'})")
         engine = self.scratch / "fake_engine.py"
         engine.write_text(FAKE_ENGINE_SRC, encoding="utf-8")
+        # The marker: this run's engine identity. Every engine child carries
+        # this path in its command line, so the stop and the cleanup can find
+        # and end them without pkill/pgrep or any name pattern.
+        self.marker = str(engine)
         trigger = self.scratch / "trigger"
         config = {
             "version": 2, "server": {}, "engine": {},
@@ -639,10 +759,11 @@ class DryRun:
 
     def do_chat(self) -> tuple[bool, str]:
         assert self.flowtilla is not None
-        # The engine child runs in a process group of its own (the spawner
-        # gives each engine its own), so it is found by its parent, not by the
-        # group: these pids are the tree's engines, recorded for the stop.
-        self.engine_pids = sorted(children_of(self.flowtilla.pid))
+        # Recorded by the marker, not by one parent walk: the engines run in
+        # process groups of their own (the spawner gives each its own), and
+        # this record is only the first sighting - the stop and the cleanup
+        # re-enumerate, so an engine started later is found too.
+        self.engine_pids = sorted(marker_pids(self.marker))
         status = chat(self.port)
         if not 200 <= status < 300:
             return False, f"the chat answered {status}, not 2xx"
@@ -683,10 +804,16 @@ class DryRun:
 
     def do_rb_stop(self) -> tuple[bool, str]:
         assert self.flowtilla is not None
+        # Record the engines while they are still alive - the stop ends them -
+        # then sweep by the marker, which re-enumerates: an engine Flowtilla
+        # restarted after the snapshot is ended here too, and the sweep
+        # verifies the scan comes back empty.
+        self.engine_pids = sorted(
+            set(self.engine_pids) | set(marker_pids(self.marker)))
         ok, why = stop_tree(self.flowtilla, self.flowtilla.pid, "flowtilla")
         if not ok:
             return False, why
-        eng_ok, eng_why = self.end_engines()
+        eng_ok, eng_why = end_marker_processes(self.marker)
         if not wait_port_free(self.port, STOP_WAIT):
             return False, f"port {self.port} is still bound after flowtilla ended"
         if not eng_ok:
@@ -712,41 +839,13 @@ class DryRun:
             return False, f"the chat answered {status}, not 2xx"
         return True, f"the chat answered {status}"
 
-    # -- the engine children and the cleanup ------------------------------------
-
-    def end_engines(self) -> tuple[bool, str]:
-        """The engine children run in process groups of their own, so the group
-        stop above cannot reach them: end the ones this run recorded, by their
-        pids, and only while their command line still names this run's fake
-        engine - a reused pid number is another process, never ours to signal.
-        In the normal flow Flowtilla's stop order has already ended them and
-        this has nothing to do (runbook 7.2's leftover-by-pid is the backstop)."""
-        marker = str(self.scratch / "fake_engine.py") if self.scratch else ""
-        for pid in self.engine_pids:
-            if cmdline_has(pid, marker):
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except OSError:
-                    pass
-        deadline = time.monotonic() + KILL_WAIT
-        for pid in self.engine_pids:
-            while cmdline_has(pid, marker) and time.monotonic() < deadline:
-                time.sleep(POLL)
-            if cmdline_has(pid, marker):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-        left = [p for p in self.engine_pids if cmdline_has(p, marker)]
-        if left:
-            return False, f"engine pids still alive: {left}"
-        return True, "the engine children are gone"
+    # -- the cleanup ------------------------------------------------------------
 
     def cleanup(self) -> tuple[bool, str]:
         problems: list[str] = []
-        if self.flowtilla is not None:
+        if self.marker:
             self.engine_pids = sorted(
-                set(self.engine_pids) | set(children_of(self.flowtilla.pid)))
+                set(self.engine_pids) | set(marker_pids(self.marker)))
         for popen in self.spawns:
             if popen.poll() is None:
                 kill_group(popen.pid, signal.SIGTERM)
@@ -756,10 +855,15 @@ class DryRun:
                 time.sleep(POLL)
             if popen.poll() is None:
                 kill_group(popen.pid, signal.SIGKILL)
-                popen.poll()
-        eng_ok, eng_why = self.end_engines()
-        if not eng_ok:
-            problems.append(eng_why)
+                # A killed pid takes a moment to leave /proc: poll it, never
+                # assume the group read that follows sees the end.
+                kill_deadline = time.monotonic() + KILL_WAIT
+                while popen.poll() is None and time.monotonic() < kill_deadline:
+                    time.sleep(POLL)
+        if self.marker:
+            eng_ok, eng_why = end_marker_processes(self.marker)
+            if not eng_ok:
+                problems.append(eng_why)
         for pgid in {p.pid for p in self.spawns}:
             left = group_pids(pgid)
             if left:
@@ -779,13 +883,15 @@ class DryRun:
         try:
             result = fn()
             ok, detail = result if isinstance(result, tuple) else (bool(result), "")
-        # A step that raises is a failed step, not a crash.
+        # A step that raises is a failed step, not a crash. (Interrupted is a
+        # BaseException on purpose: a signal reaches the run's finally.)
         except Exception as err:  # noqa: BLE001
             ok, detail = False, f"{type(err).__name__}: {err}"
         self.record(name, ok, time.monotonic() - start, detail)
         return ok
 
     def run(self) -> int:
+        self.install_signals()
         plan = [
             ("scratch", self.do_scratch),
             ("ports", self.do_ports),
@@ -807,17 +913,28 @@ class DryRun:
             ("rollback-models", self.do_rb_models),
             ("rollback-chat", self.do_rb_chat),
         ]
-        aborted = False
-        for name, fn in plan:
-            if aborted:
-                break
-            if not self.run_step(name, fn):
-                aborted = True
-        self.run_step("cleanup", self.cleanup)
+        try:
+            aborted = False
+            for name, fn in plan:
+                if aborted:
+                    break
+                if not self.run_step(name, fn):
+                    aborted = True
+        except Interrupted as intr:
+            self.record("interrupt", False, 0.0,
+                        f"signal {intr.signum} ended the run; the cleanup "
+                        "ends what is left")
+        finally:
+            # The cleanup must finish: further INT/TERM are ignored while it
+            # runs, so an interrupt cannot leave the trees half-ended.
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            self.run_step("cleanup", self.cleanup)
         ok = all(row["result"] == "PASS" for row in self.results)
         if self.json_mode:
             doc = {
                 "ok": ok,
+                "interrupted": self.interrupted or None,
                 "python": {"kind": self.python_kind, "ref": self.python_ref or None},
                 "flowtilla": self.info.get("flowtilla"),
                 "commit": self.info.get("commit"),
@@ -849,7 +966,8 @@ def main(argv=None) -> int:
                         help="the Flowtilla binary (default target/release/flowtilla)")
     parser.add_argument("--basalt-ref", default=None,
                         help="the reference tree whose serve.server runs in mock "
-                             "mode as the live Python (env BASALT_REF is the fallback)")
+                             "mode as the live Python, on the tree's own venv "
+                             "python (env BASALT_REF is the fallback)")
     parser.add_argument("--state-dir", default=None,
                         help="the scratch state dir (created and removed by this "
                              "run; default under the repository's logs/)")

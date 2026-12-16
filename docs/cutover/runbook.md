@@ -74,7 +74,8 @@ and from the running process, and the row records the commands and the readback 
 
 - `<floor>`: the RAM floor of the live config, in MiB.
 - `<cards>`: the cards the live config uses.
-- the soak load and its test plan (pass bar §3): the request kinds it sends, and which of them are expected to fail.
+- the soak load's counts per kind, for the test plan of §5.1: the row fixes them from the recording (pass bar
+  §3).
 
 ### 2.3 Shared state
 
@@ -104,7 +105,9 @@ Each prints PASS or FAIL; any FAIL ends the window before anything is stopped.
    preflight from a refused origin gets no allow header; a body over the payload cap is refused.
 3. **No stray children.** Flowtilla on the fakes, started and stopped once: no process of its tree is left.
 4. **Baselines.** Free GPU memory per card in `<cards>`, `MemAvailable`, and the Python's `/v1/models`, `/slots` and
-   `/v1/cards`, saved to the window's log for the comparison at the end.
+   `/v1/cards`, saved to the window's log for the comparison at the end. The same step asserts the cards carry no
+   stray compute work: every compute process on a card in `<cards>` belongs to the live Python's tree; a stranger
+   is a FAIL that ends the window before anything is stopped.
 5. **The perf set for the Python, first bracket.** The Python's first three runs of the pass bar's perf set (§2.1
    of the pass bar).
 
@@ -122,10 +125,33 @@ Each prints PASS or FAIL; any FAIL ends the window before anything is stopped.
 
 1. The pass bar's G2 checks (§2.2 of the pass bar): one request per cell, a card hold and its release, the RAM
    sampler running. They must pass before the soak.
-2. The soak (pass bar G3): 60 minutes of the agreed load, TG1 at its start and at its end, the RAM sampler every
-   5 s, the error budget watched by the window owner.
+2. The soak (pass bar G3): 60 minutes of the test plan's load (§5.1), TG1 at its start and at its end, the RAM
+   sampler every 5 s, the error budget watched by the window owner.
 3. Flowtilla's perf runs (pass bar §2.1): per model, one discarded warm-up run, then three runs, with `/slots`
    checked empty of other requests before each. Then the teardown (§7) and the Python's after bracket.
+
+### 5.1 The test plan: what the soak sends
+
+The pass bar (§3) puts the list here: every request kind the soak may send, and which of them are expected to
+fail. The recording fixes the counts per kind in the GPU-QUEUE row before the window; the kinds themselves are
+the complete set below, and the soak sends nothing outside it.
+
+| kind | where it comes from | expected to fail |
+| --- | --- | --- |
+| OpenAI `/v1/chat/completions`, streamed and not | the recording, replayed at its recorded pace | none |
+| OpenAI `/v1/completions`, streamed and not | the recording, replayed at its recorded pace | none |
+| Anthropic `/v1/messages` and `/v1/messages/count_tokens` | the recording, replayed at its recorded pace | none |
+| Responses `/v1/responses` | the recording, replayed at its recorded pace | none |
+| the soak's fixed set: 20 streamed chat requests at concurrency 2 | the runbook's own set, every 10 minutes, never perf-set requests | none |
+
+- **Expected failures: none.** A recorded request the Python itself answered 5xx (kept per pass bar §1.1) is
+  listed in the row with its kind and count as an expected failure; every other 5xx is a budget breach and a
+  rollback trigger (§6.1).
+- **Left out by the pass bar (§3):** recorded admin and router calls — `/v1/load`, `/v1/unload`, `/load`,
+  `/unload`, `/models/load`, `/models/unload`, `/sleep`, `/wake`, `POST` and `DELETE` on `/v1/cards` — never
+  enter the soak load: G2's checks and the scripted rows cover them, and replaying them against live engines
+  would reload models at random.
+- The perf set (pass bar §2.1) is never part of the soak load.
 
 ## 6. Rollback
 
@@ -145,8 +171,8 @@ Any one ends the window at once and starts the teardown (§7); the window owner 
 ### 6.2 The rollback command
 
 The rollback is: teardown (§7), then `<python-start>` — the recorded `systemd-run` launch line, with its readback
-checks of §2.2 — then the checks of §7.3. Nothing in the Python tree changes during the window (plan §10.3), so
-the Python comes back exactly as it was.
+checks of §2.2 — then the checks of §7 step 3. Nothing in the Python tree changes during the window (plan
+§10.3), so the Python comes back exactly as it was.
 
 ## 7. Teardown (at the end of the window, or on a trigger)
 
@@ -168,8 +194,9 @@ session, no terminal), so the Python comes back even if the session that started
 
 ## 8. The dry run (before the window, on the fakes)
 
-The whole runbook, run end to end on one host with no GPU work. The dry run is run through the harness, on the
-commit under test: from the repository root of the Flowtilla commit the window will run,
+The runbook's spine — the switch, the forced rollback and the Python's return — run end to end on one host with
+no GPU work. The dry run is run through the harness, on the commit under test: from the repository root of the
+Flowtilla commit the window will run,
 
 ```
 python3 tools/cutover/rb1_dryrun.py --flowtilla target/release/flowtilla --soak-secs 300
@@ -178,13 +205,14 @@ python3 tools/cutover/rb1_dryrun.py --flowtilla target/release/flowtilla --soak-
 `--flowtilla` names the release build (default `target/release/flowtilla`); the log records the binary and the
 commit, so the dry run is run again whenever the commit moves. `--json` prints the same steps as one
 machine-readable document; `--state-dir` moves the scratch off the default (under the repository's ignored
-`logs/`). The harness builds nothing, touches no card, and prints no request body and no key.
+`logs/`). The harness builds nothing, touches no card, and prints no request body and no key. A SIGINT or
+SIGTERM ends it through the same cleanup and exits non-zero.
 
 - the "live" Python is the reference server in mock mode on a free loopback port (`--basalt-ref <tree>`, or the
-  environment's `BASALT_REF`), started and stopped by the harness; without it, the harness's own stdlib
-  stand-in serves the same routes (`/health`, `/v1/models`, `/v1/status`, `/v1/cards`, `/slots`, chat
-  completions), and the log says which of the two ran — the stand-in is the dry run's default and is fine for
-  it;
+  environment's `BASALT_REF`), run on the tree's own venv python and started and stopped by the harness;
+  without it, the harness's own stdlib stand-in serves the same routes (`/health`, `/v1/models`, `/v1/status`,
+  `/v1/cards`, `/slots`, chat completions), and the log says which of the two ran — the stand-in is the dry
+  run's default and is fine for it;
 - Flowtilla runs over a stdlib fake `openai_child` engine the harness writes into its scratch state dir, on the
   same port after the Python stops; no model file, no GPU;
 - the harness's pre-checks (no stray process under it, the port free after the Python stops, the baseline
@@ -198,10 +226,10 @@ The dry run passes when every step printed PASS, the forced rollback brought the
 `/v1/models`, and no process, port or file of Flowtilla was left. Its log (step, result, duration) goes in the
 window's GPU-QUEUE row; the steps' durations set the bounds above where they are written as "the row".
 
-What needs the live system or real cards stays with the window and is not claimed here: §3.1's comparison
-against the live config, §3.4's GPU figures, the pass bar's perf sets and the error budget's RAM and card rows.
-The dry run proves the runbook's shape — the switch, the forced rollback and the Python's return — on the fakes;
-it is not a window result.
+What the harness does not carry stays with the window and is not claimed here: §3.1's comparison against the
+live config, §3.2's security checks and TG1, §3.4's GPU figures, the pass bar's perf sets and the error
+budget's RAM and card rows. The dry run proves the runbook's shape — the switch, the forced rollback and the
+Python's return — on the fakes; it is not a window result.
 
 ## 9. After the window
 
