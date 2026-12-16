@@ -493,10 +493,13 @@ pub struct GenRequest {
     /// Whether an engine-side chat render may render this request's message
     /// list. A route sets it only when its translation carries everything
     /// Python's render reads; every other request (`false`, the default) keeps
-    /// a message list refused on an engine that renders. TEMPORARY: lane D's
-    /// LD-R item opens the routes one by one, and its last step removes this
-    /// field, or keeps it with the reason if a route still can't carry
-    /// everything.
+    /// a message list refused on an engine that renders. The routes that have
+    /// earned it (lane D's LD-R) are Anthropic (`anthropic/request.rs`, slice b)
+    /// and Responses (`responses/request.rs`, slice c1); the remaining `false`
+    /// producers are an `OpenAI` chat carrying a document part
+    /// (`openai/request.rs`'s `has_document_part`) and test/fake defaults. Its
+    /// last step removes this field, or keeps it with the reason if a route still
+    /// can't carry everything.
     pub render_ok: bool,
 }
 

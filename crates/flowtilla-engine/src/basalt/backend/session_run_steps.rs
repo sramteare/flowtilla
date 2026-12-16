@@ -668,12 +668,13 @@ enum MessagePrompt {
 /// be handed a text prompt, and a `Prompt::Text`/`Prompt::Tokens` request is not this round's.
 ///
 /// The gate (C): [`GenRequest::render_ok`] is the route's word that its translation carries
-/// everything Python's render reads. A request whose route has not earned it yet - today every
-/// Responses request (`responses/request.rs`'s `render_ok` is false), and an `OpenAI` one
-/// carrying a document part - is untouched here too, so the request keeps today's refusal:
-/// `spec_of`'s `Unsupported`, which each route answers through its own error table - 501 on
-/// `/v1/chat/completions`, 500 on `/v1/messages` and `/v1/responses`. Anthropic has earned it
-/// (LD-R slice b: `anthropic/request.rs`'s `render_ok` is true), so its message lists render.
+/// everything Python's render reads. Anthropic has earned it (LD-R slice b: `anthropic/request.rs`'s
+/// `render_ok` is true) and Responses has too (LD-R slice c1: `responses/request.rs`'s `render_ok`
+/// is true), so their message lists render. The one message list a route has still not earned is an
+/// `OpenAI` one carrying a document part (`openai/request.rs`'s `has_document_part`), and the
+/// test/fake defaults; those are untouched here too, so the request keeps today's refusal:
+/// `spec_of`'s `Unsupported`, which the chat route answers through its own error table - a 501 on
+/// `/v1/chat/completions`.
 ///
 /// # Errors
 ///
@@ -696,8 +697,8 @@ fn resolve_message_prompt(
     }
     // The gate (C), lane D's LD-R item: a route whose translation does not carry everything Python's
     // render reads keeps its message list refused here, exactly as an engine with no render does -
-    // the caller answers `spec_of`'s `Unsupported` through its own error table: 501 on
-    // `/v1/chat/completions`, 500 on `/v1/messages` and `/v1/responses`.
+    // the caller answers `spec_of`'s `Unsupported` through its own error table: a 501 on
+    // `/v1/chat/completions`. Responses is open now (slice c1), as Anthropic was (slice b).
     if !request.render_ok {
         return Ok(MessagePrompt::Untouched(request));
     }
