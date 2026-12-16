@@ -36,11 +36,20 @@ pub struct Facts {
     /// The model file, if the engine names one (`engine.model_path`).
     pub model_path: Option<String>,
 
-    /// Image input on (`svc.vision is not None`).
-    pub vision: bool,
+    /// Image input on (`svc.vision is not None`), `None` where these facts hold
+    /// no vision record for the model: the generic adapter's static facts carry
+    /// none - Flowtilla wires no vision of its own for a generic engine, and the
+    /// engine answers on its own (the route's media check skips such a model, as
+    /// it always has for one the facts do not cover).
+    pub vision: Option<bool>,
 
-    /// Video input on (`svc.video_on()`).
-    pub video: bool,
+    /// Video input on (`svc.video_on()`), `None` where these facts hold no
+    /// video record: Python's `video_on` is `false` whenever the vision is none
+    /// (a start-up fact, `Some(false)`), and the vision-on case reads the
+    /// encoder's `VIDEO` line and the `FFmpeg` check - no start-up source for
+    /// either - so a vision-on model and the generic adapter hold no record
+    /// (`None`) rather than an invented `false` (a filed LOW followup).
+    pub video: Option<bool>,
 
     /// The engine restarts a model itself (`hasattr(engine, "restart")`):
     /// `models_autoload`, `auto_load`.
@@ -72,8 +81,8 @@ pub use flowtilla_engine::backend::LiveFacts;
 /// How the routes get a model's engine facts and a replica's live facts
 /// (ENGINE-FACTS, integrator decision (b)): [`EngineFacts::of_model`] is the
 /// static part `/props` and `/v1/status` read - `None` is "no facts", the answer
-/// the Python gives for a model the engine has not answered for, and the
-/// production table answers `None` until the static fields have real sources
+/// the Python gives for a model the engine has not answered for; the production
+/// builder fills it per booked model with [`EngineFacts::with_static`]
 /// (ENGINE-FACTS P3); [`EngineFacts::live`] is one replica's [`LiveFacts`], a
 /// borrow of the watch its backend publishes on, keyed per replica so a pool's
 /// replicas each keep their own; [`EngineFacts::fit_max_tokens`] is the
@@ -140,8 +149,9 @@ impl EngineFacts {
     }
 
     /// The production table: each replica's live-facts watch and the models
-    /// whose `--fit-max-tokens` is on. The static part answers `None` until
-    /// ENGINE-FACTS P3 gives its fields real sources.
+    /// whose `--fit-max-tokens` is on. The static part answers `None` until the
+    /// production builder fills it with [`EngineFacts::with_static`]
+    /// (ENGINE-FACTS P3); on its own the table is live facts alone.
     #[must_use]
     pub fn from_table(
         live: std::collections::BTreeMap<flowtilla_router::api::ReplicaId, tokio::sync::watch::Receiver<LiveFacts>>,
@@ -196,6 +206,27 @@ impl EngineFacts {
         self.fit_max_tokens.contains(&model)
     }
 
+    /// The production builder's per-model static facts (ENGINE-FACTS P3), which
+    /// main.rs fills with each booked model's [`Facts`]: the `/props` and
+    /// `/v1/status` readers take them through [`EngineFacts::of_model`], and the
+    /// served render's caps still overlay `dialect_caps` on top. A closure and
+    /// not a map, because the production facts overlay the replica's live chain
+    /// over the static figures at read time (the shown context's
+    /// `max_context or known_ctx or configured` chain, basalt @ 0db0a4faa
+    /// `serve/service.py` 120-121, and `total_slots`/`batch` off the replica's
+    /// [`LiveFacts`], 1080, 1086); keeps the live table, the fit set, the vision
+    /// map and the render caps as they are.
+    #[must_use]
+    pub fn with_static(
+        self,
+        of_model: impl Fn(flowtilla_router::api::ModelId) -> Option<Facts> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            of_model: std::sync::Arc::new(of_model),
+            ..self
+        }
+    }
+
     /// The production builder's per-model vision map, which main.rs fills with
     /// each Basalt model's `vision is not None`; keeps the live table, the fit
     /// set and the static facts as they are.
@@ -227,11 +258,15 @@ impl EngineFacts {
 
     /// Whether the model takes image input, as the route's media check reads it:
     /// the per-model map's entry when the production builder filled one, else the
-    /// static facts' `vision` (`self.of_model(model).map(|facts| facts.vision)`).
+    /// static facts' `vision` WHERE they hold a vision record for the model
+    /// (`self.of_model(model).and_then(|facts| facts.vision)`) - the generic
+    /// adapter's static facts hold none, so they answer nothing here.
     ///
-    /// - `None`: vision is not wired here - neither the map nor the static facts
-    ///   say anything for this model - so the route's media check skips, as it
-    ///   always has for a model the facts do not cover.
+    /// - `None`: vision is not wired here - the map holds no entry and the static
+    ///   facts hold no vision record for this model (the generic adapter:
+    ///   Flowtilla wires no vision of its own, and the engine answers on its own),
+    ///   so the route's media check skips, as it always has for a model the
+    ///   facts do not cover.
     /// - `Some(false)`: Python's `self.vision is None` (basalt @ 0db0a4faa
     ///   serve/service.py 1507): the model's image input is off, so the exact
     ///   no-vision 400 answers. That includes a sidecar dropped under lazy
@@ -244,7 +279,7 @@ impl EngineFacts {
         self.vision
             .get(&model)
             .copied()
-            .or_else(|| self.of_model(model).map(|facts| facts.vision))
+            .or_else(|| self.of_model(model).and_then(|facts| facts.vision))
     }
 }
 
@@ -262,7 +297,7 @@ mod tests {
     fn an_entry_true_answers_some_true_over_static_false() {
         let m = flowtilla_router::api::ModelId(1);
         let static_facts = Facts {
-            vision: false,
+            vision: Some(false),
             ..Facts::default()
         };
         let engine = EngineFacts::from_fn(move |_model| Some(static_facts.clone()));
@@ -275,7 +310,7 @@ mod tests {
     fn an_entry_false_answers_some_false_over_static_true() {
         let m = flowtilla_router::api::ModelId(1);
         let static_facts = Facts {
-            vision: true,
+            vision: Some(true),
             ..Facts::default()
         };
         let engine = EngineFacts::from_fn(move |_model| Some(static_facts.clone()));
@@ -290,7 +325,7 @@ mod tests {
         let bare = flowtilla_router::api::ModelId(2);
         let other = flowtilla_router::api::ModelId(3);
         let static_facts = Facts {
-            vision: true,
+            vision: Some(true),
             ..Facts::default()
         };
         let engine = EngineFacts::from_fn(move |model| if model == m { Some(static_facts.clone()) } else { None });
@@ -330,5 +365,56 @@ mod tests {
         let facts = EngineFacts::from_table(std::collections::BTreeMap::new(), std::collections::BTreeSet::new());
         assert_eq!(facts.vision(m), None);
         assert_eq!(facts.of_model(m), None);
+    }
+
+    /// ENGINE-FACTS P3's regression guard: the generic adapter's static facts
+    /// carry NO vision record (`Facts::vision` stays `None` - Flowtilla wires no
+    /// vision of its own for a generic engine), and a model whose facts hold no
+    /// record answers `None` here too: the route's media check skips and the
+    /// engine answers on its own, exactly as it did before the static facts.
+    /// The fill must not turn "no record" into a known-off `Some(false)`, which
+    /// would newly refuse an image request the engine could have taken.
+    #[test]
+    fn static_facts_without_a_vision_record_answer_none() {
+        let m = flowtilla_router::api::ModelId(1);
+        let static_facts = Facts {
+            engine: String::new(),
+            model_path: Some("/packs/m.gguf".to_string()),
+            ..Facts::default()
+        };
+        let engine = EngineFacts::from_fn(move |_| Some(static_facts.clone()));
+        assert_eq!(engine.vision(m), None, "facts without a vision record answer none");
+        assert!(engine.of_model(m).is_some(), "the facts themselves still answer");
+    }
+
+    #[test]
+    fn with_static_answers_the_models_facts_and_keeps_the_table() {
+        let m = flowtilla_router::api::ModelId(1);
+        let bare = flowtilla_router::api::ModelId(2);
+        let replica = flowtilla_router::api::ReplicaId(1);
+        let (tx, rx) = tokio::sync::watch::channel(LiveFacts {
+            max_context: 8192,
+            known_ctx: 8192,
+            batch: 2,
+        });
+        let live = std::collections::BTreeMap::from([(replica, rx)]);
+        let mut fit = std::collections::BTreeSet::new();
+        fit.insert(m);
+        let facts = Facts {
+            engine: "basalt".to_string(),
+            model_path: Some("/packs/m.basalt".to_string()),
+            ..Facts::default()
+        };
+        let statics = std::collections::BTreeMap::from([(m, facts.clone())]);
+        let engine = EngineFacts::from_table(live, fit).with_static(move |model| statics.get(&model).cloned());
+        assert_eq!(engine.of_model(m), Some(facts), "the booked model answers its facts");
+        assert_eq!(engine.of_model(bare), None, "a model nothing booked answers no facts");
+        assert!(engine.fit_max_tokens(m), "the fit set survives the fill");
+        assert_eq!(
+            engine.live(replica).map(|l| l.batch),
+            Some(2),
+            "the live table survives the fill"
+        );
+        drop(tx);
     }
 }

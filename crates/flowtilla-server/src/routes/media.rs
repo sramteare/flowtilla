@@ -135,10 +135,12 @@ pub(super) fn check_media(
 /// the model's image input, `crate::facts::Facts::vision` - `Some` is the fact
 /// the server holds, `None` that it holds no fact for the model at all.
 ///
-/// Unknown facts: not refused for vision, because nothing fills the facts for
-/// every model yet (followups: tighten once `LC5b` and PK2 fill vision for every
-/// model). So (a) fires only on `Some(false)`; `None` skips it and the request
-/// reaches the engine, where a model without image input answers on its own.
+/// Unknown facts: not refused for vision. So (a) fires only on a KNOWN
+/// `Some(false)` - a Basalt model's launch vision after the lazy drop; `None`
+/// skips it, whether the server holds no facts at all or facts that hold no
+/// vision record for the model (the generic adapter's static facts carry none:
+/// Flowtilla wires no vision of its own), and the request reaches the engine,
+/// where a model without image input answers on its own.
 ///
 /// `Ok` is the request the engine may see: one with no image at all (`_prepare`
 /// 1519 calls the check only `if images:`, so a text request is never refused by

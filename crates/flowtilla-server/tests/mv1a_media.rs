@@ -92,7 +92,7 @@ fn backend() -> Arc<FakeBackend> {
 fn facts(vision: bool) -> EngineFacts {
     EngineFacts::from_fn(move |_| {
         Some(Facts {
-            vision,
+            vision: Some(vision),
             ..Facts::default()
         })
     })
@@ -116,6 +116,27 @@ async fn raised_without_facts() -> TestServer {
     let server = TestServer::start(&[MODEL], vec![backend() as Arc<dyn ReplicaBackend>])
         .await
         .expect("server");
+    server.raise().await.expect("the engine starts");
+    server
+}
+
+/// A server whose model carries static facts that hold NO vision record - the
+/// generic adapter's shape since ENGINE-FACTS P3 (`booked_facts` answers
+/// `vision: None`: Flowtilla wires no vision of its own for a generic engine, and
+/// the engine answers on its own). The facts answer the routes (the engine names
+/// no vision record of its own); the media check holds no record to gate on.
+async fn raised_with_facts_without_vision() -> TestServer {
+    let server = TestServer::start_with(&[MODEL], vec![backend() as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
+            Some(Facts {
+                engine: String::new(),
+                model_path: Some("/packs/generic-model.gguf".to_string()),
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
     server.raise().await.expect("the engine starts");
     server
 }
@@ -660,4 +681,27 @@ async fn unknown_facts_do_not_refuse_an_image_for_vision() {
     }
     refuses(&server, &[CHAT, MESSAGES], user_empty_image, no_system, USAGE).await;
     refuses(&server, &ROUTES, user_text, system_image, SYSTEM_IMAGE).await;
+}
+
+/// ENGINE-FACTS P3's regression guard: a model whose static facts EXIST but hold
+/// no vision record - the generic adapter's shape since the P3 fill - is not
+/// refused for vision: `EngineFacts::vision` stays `None` (the facts answer the
+/// routes, and the media check has no record to gate on), the check skips, and the
+/// image reaches the engine, which answers 200. Before P3 the production table
+/// held no facts at all for such a model and the check skipped the same way; the
+/// fill must not turn "no record" into a known-off `Some(false)`, which would
+/// newly refuse an image request the engine could have taken.
+#[tokio::test]
+async fn static_facts_without_a_vision_record_do_not_refuse_an_image() {
+    let server = raised_with_facts_without_vision().await;
+    for route in ROUTES {
+        for stream in [false, true] {
+            let body = body_for(route, user_image(route), no_system(route), stream);
+            let (status, answer) = server.post(route, body.clone()).await;
+            assert_eq!(
+                200, status,
+                "{route} stream={stream}: an image of a model whose facts hold no vision record was refused for vision: {body} -> {answer}"
+            );
+        }
+    }
 }

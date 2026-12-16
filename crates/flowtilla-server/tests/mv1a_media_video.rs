@@ -128,7 +128,7 @@ fn backend() -> Arc<FakeBackend> {
 fn facts(vision: bool) -> EngineFacts {
     EngineFacts::from_fn(move |_| {
         Some(Facts {
-            vision,
+            vision: Some(vision),
             ..Facts::default()
         })
     })
@@ -152,6 +152,27 @@ async fn raised_without_facts() -> TestServer {
     let server = TestServer::start(&[MODEL], vec![backend() as Arc<dyn ReplicaBackend>])
         .await
         .expect("server");
+    server.raise().await.expect("the engine starts");
+    server
+}
+
+/// A server whose model carries static facts that hold NO vision record - the
+/// generic adapter's shape since ENGINE-FACTS P3 (`booked_facts` answers
+/// `vision: None`: Flowtilla wires no vision of its own for a generic engine, and
+/// the engine answers on its own). The facts answer the routes; the media check
+/// holds no vision record to gate on.
+async fn raised_with_facts_without_vision() -> TestServer {
+    let server = TestServer::start_with(&[MODEL], vec![backend() as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.engine_facts = EngineFacts::from_fn(|_| {
+            Some(Facts {
+                engine: String::new(),
+                model_path: Some("/packs/generic-model.gguf".to_string()),
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("server");
     server.raise().await.expect("the engine starts");
     server
 }
@@ -662,6 +683,27 @@ async fn unknown_facts_do_not_refuse_a_video_for_vision_or_state() {
         &message,
     )
     .await;
+}
+
+/// ENGINE-FACTS P3's regression guard, the video half: a model whose static facts
+/// EXIST but hold no vision record - the generic adapter's shape since the P3
+/// fill - is not refused for vision: `EngineFacts::vision` stays `None`, the
+/// check skips, and a valid video reaches the engine, which answers 200. The fill
+/// must not turn "no record" into a known-off `Some(false)`, which would newly
+/// refuse a video request the engine could have taken.
+#[tokio::test]
+async fn static_facts_without_a_vision_record_do_not_refuse_a_video() {
+    let server = raised_with_facts_without_vision().await;
+    for route in ROUTES {
+        for stream in [false, true] {
+            let body = video_request(route, stream);
+            let (status, answer) = server.post(route, body.clone()).await;
+            assert_eq!(
+                200, status,
+                "{route} stream={stream}: a video of a model whose facts hold no vision record was refused: {body} -> {answer}"
+            );
+        }
+    }
 }
 
 // 7: the after-beat frame.
