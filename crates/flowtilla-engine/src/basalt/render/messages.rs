@@ -151,7 +151,7 @@ fn message_json(m: &ChatMessage, join_text: bool) -> Result<Value, String> {
 /// sent (781-783), so a [`Role::Developer`] turn reaches the template with
 /// that word: the Qwen4 encoder renders it as a system turn
 /// (`serve/models/qwen4_encoding.py` 156-158) and the `DeepSeek41` encoder
-/// refuses it (`Unknown role: developer`, `deepseek41_encoding.py` 712-713).
+/// refuses it (`Unknown role: developer`, `deepseek41_encoding.py` 714).
 fn role_word(role: Role) -> &'static str {
     match role {
         Role::System => "system",

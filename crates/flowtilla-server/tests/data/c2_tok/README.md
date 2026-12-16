@@ -17,8 +17,9 @@ The one line `merges.txt` holds is `<|im_end|> <|im_end|>`, which is no merge th
 ever fire: `Bpe` parses every line as a pair of vocabulary entries (`bpe.rs`
 `from_parts` - a line that is not two space-separated vocabulary entries is
 `MergeNotPair`/`MergeUnknownToken`, so the file can be neither empty nor carry a
-trailing newline), while the pre-tokenizer splits a piece into single characters before
-it ever looks a pair up, so a rank keyed on a multi-character token can never match.
+trailing newline), while the pre-tokenizer produces pieces and the BPE loop splits each
+piece into single characters before it ever looks a pair up, so a rank keyed on a
+multi-character token can never match.
 Nothing merges; every piece encodes to its characters, and all 256 byte spellings are
 vocabulary entries. The file ends without a newline, as `lc5b_tok`'s does: a trailing
 newline is a second, empty line, and `MergeNotPair` refuses it.
