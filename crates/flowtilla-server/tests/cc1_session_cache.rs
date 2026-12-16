@@ -1163,14 +1163,15 @@ fn control(rig: &Rig, path: &str, body: &Value) -> Reply {
 /// conversation left holding it, and the answer's cached-token figure reports the restored start
 /// reused (`DONE`'s `reused` word).
 ///
-/// The SLEEP half of the same proof is blocked by the server's wiring, not by the fake: the
-/// Basalt backend's sleep family needs a `CheckpointDriver` (`sleep_park.rs` 40-42 refuses with
-/// `Unsupported` without one), the server builds its backend without one (`main.rs` 2025's
-/// `BasaltBackend::new` - no `with_driver` anywhere in the server), `--idle-sleep` is a config
-/// option no server code reads, and the conformance fake answers no `SLEEP`/`WAKE` at all
-/// (`fake_batch.py`'s loop knows none; an unknown line is an `ERR`). The stub therefore speaks
-/// the protocol and persists the conversations, and this test drives the restart the server does
-/// offer (`/v1/unload` + `/v1/load`).
+/// The SLEEP half of the same proof is blocked by the wiring that remains, not
+/// by the fake: the server now installs the real checkpoint driver
+/// (`main.rs`'s `basalt_backend`, via `with_driver`), but `--idle-sleep` is
+/// still a config option no server code reads and the conformance fake still
+/// answers no `SLEEP`/`WAKE` at all (`fake_batch.py`'s loop knows none; an
+/// unknown line is an `ERR`), so no idle-sleep path reaches the driver yet.
+/// The stub therefore speaks the protocol and persists the conversations, and
+/// this test drives the restart the server does offer (`/v1/unload` +
+/// `/v1/load`).
 #[test]
 fn a_restarted_engine_restores_the_held_conversation() {
     let mut rig = Rig::stub("restore");

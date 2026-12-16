@@ -11,5 +11,6 @@ pub mod sampling;
 pub mod served;
 pub mod session;
 pub mod suspend;
+pub mod suspend_cuda;
 pub mod vision;
 pub mod wire;

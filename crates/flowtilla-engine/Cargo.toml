@@ -40,6 +40,12 @@ rustix = { version = "1.1", default-features = false, features = [
 # The pack reader's section digests (PK1a, basalt @ 0db0a4faa tools/model_file.py 29): sha2 is
 # already in Cargo.lock through flowtilla-models and flowtilla-router (integrator 2026-12-10).
 sha2 = "0.10"
+# The real CUDA checkpoint driver (CC1 sleep slice A, `basalt/suspend_cuda.rs`):
+# `libcuda.so.1` through libloading. Already in Cargo.lock 0.8.9 through
+# nvml-wrapper (no new fetch); the engine root's `deny(unsafe_code)` stands and
+# the driver's unsafe is scoped and allowed inside that one audited module
+# (its [[unsafe]] entry in tools/lint-allows.toml).
+libloading = "0.8"
 
 # MV1b slice 2: the remote image/video URL read (`basalt/vision/sources.rs`). The
 # integrator approved reqwest 0.13 with the rustls stack on 2026-12-16 (option

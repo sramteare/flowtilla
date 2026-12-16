@@ -564,6 +564,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libloading",
  "reqwest",
  "rustix",
  "serde_json",

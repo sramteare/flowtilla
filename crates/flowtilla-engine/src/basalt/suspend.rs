@@ -1,10 +1,11 @@
 //! Engine sleep: checkpoint/restore of a Basalt engine's GPU memory (Python
 //! `serve/engine/suspend.py`).
 //!
-//! The seam is [`CheckpointDriver`]: a fake driver only lives here (the real CUDA
-//! driver through libloading / `cuCheckpointProcess*` is parked for the user), and
-//! the parked per-card footprint comes from an injected reader fn (empty by
-//! default; the wiring passes the hw reader).
+//! The seam is [`CheckpointDriver`]: the real CUDA driver lives in
+//! [`suspend_cuda`](super::suspend_cuda) - the audited libloading module the
+//! server installs - the fake lives here for the tests, and the parked
+//! per-card footprint comes from an injected reader fn (empty by default; the
+//! wiring passes the hw reader).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -24,8 +25,9 @@ pub trait CheckpointDriver: Send + Sync {
     fn resume(&self, pid: u32) -> Option<String>;
 }
 
-/// The fake checkpoint driver of the tests (the real one is parked - integrator
-/// decision 2 of `logs/briefs/DESIGN-la4.md`): every call answers what it is
+/// The fake checkpoint driver of the tests (the real one is
+/// [`suspend_cuda`](super::suspend_cuda)'s `Driver`, installed by the server):
+/// every call answers what it is
 /// configured to and lands in the log the test reads. Cloning shares the one log,
 /// so the test and the backend watch the same driver.
 #[derive(Clone)]

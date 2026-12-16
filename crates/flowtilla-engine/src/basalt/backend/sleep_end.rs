@@ -13,6 +13,7 @@
 //! [`SuspendBook::claim_end`] holds, and the [`ClaimGuard`] of the claim lands the book
 //! even when this future is dropped mid-kill (c NEW-2).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::outcome::{EngineError, EngineResult};
@@ -59,28 +60,67 @@ impl BasaltBackend {
         let Some(mut end) = self.claim_end().await else {
             return self.stop_engine().await;
         };
-        if self.resume_before_quit().is_none() {
-            // The process runs again unfrozen: the ladder runs with the book still
-            // `Ending` (no request opens on an engine that is being closed) and the
-            // landing is `Awake` either way - the process ended, or it runs and is
-            // no longer frozen. A close dropped mid-ladder therefore leaves a
-            // working engine, never one believed asleep.
+        let Some(pid) = self.running_pid() else {
+            // The engine does not run: nothing resumed, nothing frozen - the
+            // ladder runs with the claim intact, landing `Awake` either way.
             end.set_landing(SuspendState::Awake);
             let stopped = self.stop_engine().await;
             end.finish(SuspendState::Awake);
             return stopped;
+        };
+        // The close resume runs on a blocking thread (CC1 review MEDIUM 2)
+        // with the claim's landing handed off (CC1 fix 2 MEDIUM 1/2): the
+        // book stays `Ending` until the FFI answers - a close dropped
+        // mid-call cannot race a second resume - and the task that ends
+        // without answering is the refused-resume ending: the engine is
+        // ended where it sleeps.
+        let (task_landing, mut landing) = end.hand_off();
+        let driver = Arc::clone(&self.suspend.driver);
+        let answer = sleep_claim::blocking_call(task_landing, move || driver.resume(pid)).await;
+        let why = match answer {
+            Ok(why) => why,
+            // The join-error arm: the task ended without answering - the
+            // refused-resume ending (the engine is ended where it sleeps,
+            // and this copy of the landing settles it). Close's outcome
+            // carries no error text, so the join's reason - internal, never
+            // the engine's refusal text - is only marked here: the `Some`
+            // says the resume cannot run, and this path never reads the
+            // string.
+            Err(note) => Some(note),
+        };
+        if why.is_none() {
+            // The process runs again unfrozen: the ladder runs with the book
+            // still `Ending` (no request opens on an engine that is being
+            // closed) and the landing is `Awake` either way - the process
+            // ended, or it runs and is no longer frozen. A close dropped
+            // mid-ladder therefore leaves a working engine, never one
+            // believed asleep.
+            landing.set_landing(SuspendState::Awake);
+            let stopped = self.stop_engine().await;
+            landing.settle(SuspendState::Awake);
+            return stopped;
         }
-        // It cannot run, so QUIT would never be answered (P2196-2205): end it where
-        // it sleeps, as the evict does, and let the ladder follow the end.
+        // It cannot run, so QUIT would never be answered (P2196-2205): end it
+        // where it sleeps, as the evict does, and let the ladder follow the
+        // end.
         match self.end_asleep().await {
             Ok(()) => {
-                end.finish(SuspendState::Awake);
+                landing.settle(SuspendState::Awake);
                 self.stop_engine().await
             }
             Err(e) => {
-                end.finish(SuspendState::Asleep);
+                landing.settle(SuspendState::Asleep);
                 Err(e)
             }
+        }
+    }
+
+    /// The pid of a running engine - the close resume's subject; `None` where
+    /// the engine does not run (nothing to resume, nothing frozen).
+    fn running_pid(&self) -> Option<u32> {
+        match self.state() {
+            RunState::Running { pid, .. } => Some(pid),
+            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => None,
         }
     }
 
@@ -100,17 +140,6 @@ impl BasaltBackend {
                 return Some(sleep_claim::claim(&self.suspend, SuspendState::Asleep));
             }
         }
-    }
-
-    /// The `close` resume of a sleeping engine: `None` once its GPU state is back.
-    fn resume_before_quit(&self) -> Option<String> {
-        let pid = match self.state() {
-            RunState::Running { pid, .. } => pid,
-            RunState::Down | RunState::Starting { .. } | RunState::Forked { .. } | RunState::Exited { .. } => {
-                return None
-            }
-        };
-        self.suspend.driver.resume(pid)
     }
 
     /// Ends a frozen engine where it sleeps with the BARE KILL: no QUIT (it could

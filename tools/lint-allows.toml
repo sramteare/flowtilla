@@ -302,14 +302,23 @@ reason = "the prompt recorder is the one lock in the file: a test's bookkeeping,
 
 # --- unsafe code -------------------------------------------------------------
 #
-# Empty: crates/ carries no unsafe code, and every crate root has
-# #![forbid(unsafe_code)]. A future low-level module (plan §7) that needs
-# unsafe gets its own entry here together with the documented allow its
-# module carries, e.g.:
+# The audited exceptions (plan §7 low-level guardrails): a file listed here may
+# carry the documented `allow(unsafe_code)` its unsafe needs, and every `unsafe`
+# token under crates/ must match one of these entries. The path is one exact
+# file - the gate rejects a glob, because an entry authorizes its allow AND
+# every `unsafe` token in it. Every crate root carries
+# `#![forbid(unsafe_code)]` except the engine's, whose root is
+# `#![deny(unsafe_code)]` so its one audited FFI module can carry the scoped
+# allow below. A future low-level module (plan §7) that needs unsafe gets its
+# own entry here together with the documented allow its module carries, e.g.:
 #
 # [[unsafe]]
 # path = "crates/flowtilla-hw/src/ffi.rs"
 # reason = "NVML FFI behind a safe interface (plan §7 low-level guardrails)"
+
+[[unsafe]]
+path = "crates/flowtilla-engine/src/basalt/suspend_cuda.rs"
+reason = "the CUDA checkpoint FFI (CC1 sleep slice A): dlopen of the fixed, trusted `libcuda.so.1` (which runs the driver library's own initializers), the dlsym of `cuCheckpointProcessLock`, `cuCheckpointProcessCheckpoint`, `cuCheckpointProcessRestore`, `cuCheckpointProcessUnlock` and `cuInit`, the calls through them, and the test module's argument-recording `stub_entry` (`unsafe extern \"C\"`, a safe fn item does not coerce to an unsafe fn pointer) - Python's `serve/engine/suspend.py` behind the frozen `CheckpointDriver` safe interface; the allows are scoped to the symbol loads, the entry-point calls and the stub"
 
 [[allow]]
 path = "crates/flowtilla-config/src/profile.rs"
