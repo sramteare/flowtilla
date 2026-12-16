@@ -5,6 +5,7 @@
 
 pub mod basalt_kit;
 pub mod facts;
+pub mod media;
 pub mod model_text;
 pub mod routes;
 mod security;

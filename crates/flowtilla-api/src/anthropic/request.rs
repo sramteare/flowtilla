@@ -64,6 +64,7 @@ use crate::openai::request::{
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
 };
+use flowtilla_engine::media::ImageSources;
 use flowtilla_engine::pydigits;
 use serde_json::{json, Map, Value};
 
@@ -176,6 +177,8 @@ pub fn messages_request(
         // dropped in silence - so its message lists render on an engine that
         // renders, as Python's do.
         render_ok: true,
+        image_access: ImageSources::default(),
+        video_max_tokens: None,
     })
 }
 

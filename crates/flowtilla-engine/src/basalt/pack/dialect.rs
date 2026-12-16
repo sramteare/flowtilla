@@ -21,6 +21,25 @@ pub enum DialectKind {
     DeepSeek41,
 }
 
+impl DialectKind {
+    /// The dialect's `video_pad`: the prompt token for one row of a video group,
+    /// `""` for a model that reads no video (basalt @ 0db0a4faa
+    /// `serve/models/__init__.py` 30 - the base dialect's `video_pad = ""`, "the
+    /// model reads no video"; `serve/models/qwen.py` 16 - the Qwen family's
+    /// `"<|video_pad|>"`; `serve/models/qwen4.py` 109 - `Qwen4(Qwen)`, inheriting
+    /// it; `serve/models/deepseek41.py` 237 - `DeepSeek41(Dialect)` without the
+    /// attribute, so the base's `""`). The route's media check reads it as
+    /// `reads_video` (`serve/service.py` 1451-1452: `if not self.dialect.video_pad`
+    /// refuses "this model reads no video", `MV1b` slice 1).
+    #[must_use]
+    pub fn video_pad(self) -> &'static str {
+        match self {
+            Self::Qwen | Self::Qwen4 => flowtilla_models::qwen_dialect::VIDEO_PAD,
+            Self::DeepSeek41 => "",
+        }
+    }
+}
+
 /// The architectures Python has a dialect for but this build has not ported yet
 /// (basalt @ 0db0a4faa `serve/models/__init__.py` 89-107): one of them refuses that model
 /// only, never the start (condition 3) - MF2 ports them.

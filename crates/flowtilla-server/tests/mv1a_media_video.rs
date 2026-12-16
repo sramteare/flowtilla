@@ -21,10 +21,10 @@
 //! * (d) the server cannot read video: `this server cannot read video: <reason>`.
 //!
 //! (a) fires only on a KNOWN `vision == false`, and (b) and (d) only on facts
-//! the server holds: `crate::facts::Facts` carries no field for `dialect.video_pad`
-//! or the encoder's video state yet (until LC5b and PK2), so the server holds no
-//! fact, they never fire, and a video reaches the engine - what the facts section
-//! shows. The per-item faults (c) do not ask the server for a fact and always
+//! the server holds: since MV1b slice 1 the start-up wiring fills `dialect.video_pad`
+//! (`EngineFacts::reads_video`) and the encoder's `VIDEO ` line state
+//! (`EngineFacts::video_state`), and the facts section below shows both firing -
+//! a model whose facts hold no record still skips them, as before. The per-item faults (c) do not ask the server for a fact and always
 //! refuse.
 //!
 //! WHERE it runs is step 3's rule unchanged: inside `prepare`, after the grant
@@ -51,7 +51,7 @@ use std::time::Duration;
 use axum::body::to_bytes;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
-use flowtilla_router::api::ReplicaBackend;
+use flowtilla_router::api::{ModelId, ReplicaBackend, ReplicaId};
 use flowtilla_server::facts::{EngineFacts, Facts};
 use flowtilla_server::testing::TestServer;
 use serde_json::{json, Value};
@@ -92,6 +92,14 @@ const FPS_FAULT: &str = "a video's fps must be a number above 0 and at most 60, 
 /// value's Python `repr` after it.
 const FRAMES_FAULT: &str = "a video's max_frames must be a whole number from 4 to 768, not ";
 
+/// `_check_videos`' second refusal (`serve/service.py` 1451-1452): the model's
+/// dialect reads no video.
+const NO_VIDEO: &str = "this model reads no video";
+
+/// The start of `_video_state_check`' refusal (`serve/service.py` 1466-1470),
+/// the encoder's own reason after it.
+const VIDEO_STATE: &str = "this server cannot read video: ";
+
 /// A video source the encoder can read, so a test of (a), (b) or a per-item
 /// fault asks only about that.
 const DATA: &str = "data:image/png;base64,iVBORw0KGgo=";
@@ -123,8 +131,9 @@ fn backend() -> Arc<FakeBackend> {
 }
 
 /// The config's half of a model with image input on: the facts every model
-/// answers with. Nothing here can fill a `video_pad` or a video state: `Facts`
-/// has no such field, which is what the facts section shows.
+/// answers with. The video facts stay unfilled here - no `reads_video` entry, no
+/// `VIDEO ` watch - which is the "no record" shape the facts section's last two
+/// tests show skipping.
 fn facts(vision: bool) -> EngineFacts {
     EngineFacts::from_fn(move |_| {
         Some(Facts {
@@ -132,6 +141,61 @@ fn facts(vision: bool) -> EngineFacts {
             ..Facts::default()
         })
     })
+}
+
+/// The config's half of a model with image input on AND its video facts filled
+/// the way the start-up wiring fills them (MV1b slice 1): the `reads_video` map
+/// entry and the replica's `VIDEO ` line watch. `state` is the watch's value -
+/// `None` for no watch at all (an engine with no `VIDEO ` line), `Some(None)`
+/// for a watch the engine has not filled yet, `Some(Some(text))` for the line as
+/// it read. The sender rides out so the watch stays live for the test's
+/// requests.
+// The double Option is the record's own shape: `None` for no watch, `Some(None)`
+// for a watch the engine has not filled, `Some(Some(text))` for the line as it
+// read (the same shape `EngineFacts::video_state` answers).
+#[allow(clippy::option_option, reason = "the record's own shape: no watch, unspoken, said")]
+fn video_facts(
+    vision: bool,
+    reads_video: Option<bool>,
+    state: Option<Option<String>>,
+) -> (EngineFacts, Option<tokio::sync::watch::Sender<Option<String>>>) {
+    let reads = reads_video
+        .map(|value| std::collections::BTreeMap::from([(ModelId(1), value)]))
+        .unwrap_or_default();
+    let mut video = std::collections::BTreeMap::new();
+    let mut sender = None;
+    if let Some(value) = state {
+        let (tx, rx) = tokio::sync::watch::channel(value);
+        video.insert(ReplicaId(1), rx);
+        sender = Some(tx);
+    }
+    let facts = EngineFacts::from_fn(move |_| {
+        Some(Facts {
+            vision: Some(vision),
+            ..Facts::default()
+        })
+    })
+    .with_reads_video(reads)
+    .with_video(video);
+    (facts, sender)
+}
+
+/// A server of one raised engine with its video facts filled: the model's
+/// `reads_video` and the replica's `VIDEO ` watch as given.
+#[allow(clippy::option_option, reason = "the record's own shape: no watch, unspoken, said")]
+async fn raised_with_video_facts(
+    vision: bool,
+    reads_video: Option<bool>,
+    state: Option<Option<String>>,
+) -> (TestServer, Option<tokio::sync::watch::Sender<Option<String>>>) {
+    let (facts, sender) = video_facts(vision, reads_video, state);
+    let server = TestServer::start_with(&[MODEL], vec![backend() as Arc<dyn ReplicaBackend>], move |cfg| {
+        cfg.engine_facts = facts;
+    })
+    .await
+    .expect("server");
+    server.raise().await.expect("the engine starts");
+    (server, sender)
 }
 
 /// A server of one raised engine, its model answering with `--vision` on or off.
@@ -763,4 +827,99 @@ async fn a_video_refusal_after_the_beat_rides_the_after_beat_frame() {
         );
         opener.await.expect("the gate opens");
     }
+}
+
+// 8: MV1b slice 1 - the video facts the start-up wiring fills.
+
+/// A model whose dialect reads no video (`reads_video` `Some(false)`, the fill
+/// of a `DialectKind` whose `video_pad` is `""` - DeepSeek41's, the port of
+/// `serve/service.py` 1451-1452's `not self.dialect.video_pad`): every video is
+/// refused with the model's own words, on every route, collected and streamed -
+/// and the vision fault still answers first, as the check's order has it.
+#[tokio::test]
+async fn a_model_that_reads_no_video_refuses_every_video() {
+    let (server, _sender) = raised_with_video_facts(true, Some(false), None).await;
+    refuses(&server, &ROUTES, video_request, NO_VIDEO).await;
+    // The vision fault wins over it (serve/service.py 1449-1452: the vision
+    // check runs first).
+    let (blind, _sender) = raised_with_video_facts(false, Some(false), None).await;
+    refuses(&blind, &ROUTES, video_request, NO_VISION_VIDEOS).await;
+}
+
+/// A model whose dialect reads video (`reads_video` `Some(true)`, the Qwen
+/// family's `<|video_pad|>`) and a video the encoder can read: the fact passes
+/// and the video reaches the engine, which answers 200.
+#[tokio::test]
+async fn a_model_that_reads_video_lets_it_reach_the_engine() {
+    let (server, _sender) = raised_with_video_facts(true, Some(true), None).await;
+    for route in ROUTES {
+        for stream in [false, true] {
+            let body = video_request(route, stream);
+            let (status, answer) = server.post(route, body.clone()).await;
+            assert_eq!(
+                200, status,
+                "{route} stream={stream}: a video of a model that reads video was refused: {body} -> {answer}"
+            );
+        }
+    }
+}
+
+/// The encoder's `VIDEO off <reason>` line (`_video_state_check`,
+/// `serve/service.py` 1466-1470): the refusal is the server's words over the
+/// encoder's own reason, on every route, collected and streamed.
+#[tokio::test]
+async fn the_encoders_off_line_refuses_with_its_own_reason() {
+    let (server, _sender) =
+        raised_with_video_facts(true, Some(true), Some(Some("off FFmpeg not found".to_string()))).await;
+    refuses(
+        &server,
+        &ROUTES,
+        video_request,
+        &format!("{VIDEO_STATE}FFmpeg not found"),
+    )
+    .await;
+}
+
+/// The engine that has not said (`VIDEO ` line never read - the watch stands,
+/// the value `None`): Python reads the silence as `off its encoder has not said
+/// whether it reads video` and refuses with it (`serve/service.py` 1467).
+#[tokio::test]
+async fn an_unspoken_video_state_refuses_with_its_own_words() {
+    let (server, _sender) = raised_with_video_facts(true, Some(true), Some(None)).await;
+    refuses(
+        &server,
+        &ROUTES,
+        video_request,
+        &format!("{VIDEO_STATE}its encoder has not said whether it reads video"),
+    )
+    .await;
+}
+
+/// The encoder's `VIDEO on <why>` line (`video_on`, `serve/service.py` 1439-1444;
+/// `_video_state_check`'s `startswith("on")`): the state reads and a valid video
+/// reaches the engine, which answers 200.
+#[tokio::test]
+async fn the_encoders_on_line_lets_the_video_reach_the_engine() {
+    let (server, _sender) = raised_with_video_facts(true, Some(true), Some(Some("on FFmpeg 8".to_string()))).await;
+    for route in ROUTES {
+        for stream in [false, true] {
+            let body = video_request(route, stream);
+            let (status, answer) = server.post(route, body.clone()).await;
+            assert_eq!(
+                200, status,
+                "{route} stream={stream}: a video of an encoder that reads was refused: {body} -> {answer}"
+            );
+        }
+    }
+}
+
+/// The per-item faults still refuse before the video-state fault: the state check
+/// runs after the items (`serve/service.py` 1515-1522, 1543-1544 - `_encode_media`
+/// runs it for a video it is encoding), so a system turn's video answers the
+/// system fault even on a server whose encoder reads none.
+#[tokio::test]
+async fn the_per_item_faults_answer_before_the_video_state() {
+    let (server, _sender) = raised_with_video_facts(true, Some(true), Some(Some("off none".to_string()))).await;
+    refuses(&server, &ROUTES, system_video_request, SYSTEM_VIDEO).await;
+    refuses(&server, &ROUTES, tool_video_request, TOOL_VIDEO).await;
 }

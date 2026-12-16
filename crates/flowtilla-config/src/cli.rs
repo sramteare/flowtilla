@@ -616,6 +616,63 @@ impl ModelSettings {
                 .map_or(AnswerRoom::Auto, AnswerRoom::Tokens),
         }
     }
+
+    /// The `--image-dir` entries, in the merged words' order: the directories a
+    /// request may name files under (Python `a.image_dir`,
+    /// `serve/config.py:762-764`: repeatable, empty by default). A config
+    /// file's relative entry arrives resolved against the file's directory and
+    /// `~`-expanded at load (`schema.rs`'s `CONFIG_PATHS`), as the Python's
+    /// `option_words` resolves it (`serve/config.py:23`). The start-up check of
+    /// each entry (a directory that exists, as a real path) is the server's
+    /// `image_sources_of` (`serve/engine/image_source.py:116-125`), not this
+    /// reader's.
+    #[must_use]
+    pub fn image_dir(&self) -> Vec<&str> {
+        self.values("--image-dir")
+    }
+
+    /// The `--image-url-host` entries, in the merged words' order: the hosts
+    /// (and ports) a request from another machine may name http(s) URLs on
+    /// (Python `a.image_url_host`, `serve/config.py:758-761`: repeatable,
+    /// empty by default). The format of each entry (`HOST[:PORT]`) is checked
+    /// by the server's `image_sources_of` at start-up (`serve/engine/
+    /// image_source.py:101-125`), not this reader's.
+    #[must_use]
+    pub fn image_url_host(&self) -> Vec<&str> {
+        self.values("--image-url-host")
+    }
+
+    /// True with `--image-remote-only`: every request counts as remote, however
+    /// it arrives (Python `a.image_remote_only`, `serve/config.py:765-767`:
+    /// off by default).
+    #[must_use]
+    pub fn image_remote_only(&self) -> bool {
+        self.has("--image-remote-only")
+    }
+
+    /// The `--video-max-tokens` budget: the most image tokens one video may take
+    /// over all its frames (Python `a.video_max_tokens`, argparse type
+    /// `video_tokens`, `serve/config.py:720-728`: a whole number from 64 to
+    /// 262144), `None` when neither side set it.
+    ///
+    /// `rust_differs`: the Python refuses a bad value at PARSE time (its
+    /// argparse type raises `ArgumentTypeError`, `serve/config.py:725-727`);
+    /// this reader answers `None` for one, the way [`ModelSettings::max_running`]
+    /// answers `None` for a bad slot count - the value then never reaches the
+    /// media path, whose own resolution (the server option, else the dialect's,
+    /// else the 8192 default, `serve/server.py:503`) stands in its place.
+    #[must_use]
+    pub fn video_max_tokens(&self) -> Option<u32> {
+        sampling::given(&self.argv, "--video-max-tokens").and_then(video_tokens)
+    }
+}
+
+/// The `--video-max-tokens` argparse type (`serve/config.py:720-728`): a whole
+/// number from 64 to 262144; anything else is `None` here, where the Python
+/// raises its `ArgumentTypeError` (see [`ModelSettings::video_max_tokens`]).
+fn video_tokens(text: &str) -> Option<u32> {
+    let n = text.trim().parse::<u32>().ok()?;
+    (64..=262_144).contains(&n).then_some(n)
 }
 
 /// The `--answer-room` setting (`serve.config.answer_room`): the engine's

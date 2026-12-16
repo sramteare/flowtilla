@@ -112,6 +112,26 @@ pub struct EngineFacts {
     render_caps: std::sync::Arc<
         std::collections::BTreeMap<flowtilla_router::api::ModelId, serde_json::Map<String, serde_json::Value>>,
     >,
+
+    /// Per-model "reads video" (`MV1b` slice 1): each Basalt model's dialect
+    /// `video_pad` non-empty - Python's `self.dialect.video_pad` the route's
+    /// media check reads (`serve/service.py` 1451-1452: `if not
+    /// self.dialect.video_pad` refuses "this model reads no video"). Empty for
+    /// a model with no dialect record (the generic adapter: its video reading
+    /// stays "not wired", `None`, and the check skips, as the vision fact
+    /// does).
+    reads_video: std::sync::Arc<std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>>,
+
+    /// Per-replica engine `VIDEO ` line watches (`MV1b` slice 1): the engine's
+    /// video encoder state - Python's `vision.video_state()` the media check
+    /// reads (`serve/service.py` 1466-1470 `_video_state_check`, 1443
+    /// `video_on`). Empty for a replica whose engine reports no `VIDEO ` line
+    /// (the generic adapter): its video state stays "not wired", `None`, and
+    /// the check skips. The watch starts empty and the engine's READY fills it
+    /// (`flowtilla-engine`'s `BasaltBackend::video_watch`).
+    video: std::sync::Arc<
+        std::collections::BTreeMap<flowtilla_router::api::ReplicaId, tokio::sync::watch::Receiver<Option<String>>>,
+    >,
 }
 
 impl EngineFacts {
@@ -131,6 +151,8 @@ impl EngineFacts {
             fit_max_tokens: std::sync::Arc::new(std::collections::BTreeSet::new()),
             vision: std::sync::Arc::new(std::collections::BTreeMap::new()),
             render_caps: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            reads_video: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            video: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -163,6 +185,8 @@ impl EngineFacts {
             fit_max_tokens: std::sync::Arc::new(fit_max_tokens),
             vision: std::sync::Arc::new(std::collections::BTreeMap::new()),
             render_caps: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            reads_video: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            video: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -256,6 +280,37 @@ impl EngineFacts {
         }
     }
 
+    /// The production builder's per-model "reads video" map (`MV1b` slice 1),
+    /// which main.rs fills with each Basalt model's dialect `video_pad`
+    /// non-empty; keeps every other table as it is.
+    #[must_use]
+    pub fn with_reads_video(
+        self,
+        reads_video: std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>,
+    ) -> Self {
+        Self {
+            reads_video: std::sync::Arc::new(reads_video),
+            ..self
+        }
+    }
+
+    /// The production builder's per-replica `VIDEO ` line watches (`MV1b` slice
+    /// 1), which main.rs fills from each Basalt backend's
+    /// `BasaltBackend::video_watch`; keeps every other table as it is.
+    #[must_use]
+    pub fn with_video(
+        self,
+        video: std::collections::BTreeMap<
+            flowtilla_router::api::ReplicaId,
+            tokio::sync::watch::Receiver<Option<String>>,
+        >,
+    ) -> Self {
+        Self {
+            video: std::sync::Arc::new(video),
+            ..self
+        }
+    }
+
     /// Whether the model takes image input, as the route's media check reads it:
     /// the per-model map's entry when the production builder filled one, else the
     /// static facts' `vision` WHERE they hold a vision record for the model
@@ -280,6 +335,35 @@ impl EngineFacts {
             .get(&model)
             .copied()
             .or_else(|| self.of_model(model).and_then(|facts| facts.vision))
+    }
+
+    /// Whether the model reads video, as the route's media check reads it
+    /// (`MV1b` slice 1): the per-model map's entry - each Basalt model's dialect
+    /// `video_pad` non-empty, the fill of [`EngineFacts::with_reads_video`] -
+    /// and `None` where the map holds none (the generic adapter: its video
+    /// reading stays "not wired" and the check skips, as the vision fact does
+    /// for the same model). Python's `self.dialect.video_pad`
+    /// (basalt @ 0db0a4faa `serve/service.py` 1451-1452).
+    #[must_use]
+    pub fn reads_video(&self, model: flowtilla_router::api::ModelId) -> Option<bool> {
+        self.reads_video.get(&model).copied()
+    }
+
+    /// The replica's engine `VIDEO ` line state (`MV1b` slice 1): the outer
+    /// `None` where the replica's engine reports no `VIDEO ` line at all (the
+    /// watch table holds none - the generic adapter, or a replica whose checks
+    /// failed), and the inner `Option` the engine's line left: `None` until the
+    /// engine says, `Some(text)` as its `VIDEO on|off ...` line read at READY
+    /// (basalt @ 0db0a4faa `serve/engine/process.py` 380-394). The route's
+    /// media check reads it through `routes::media::video_encoder_of`
+    /// (`serve/service.py` 1466-1470 `_video_state_check`).
+    // The double Option is the record's own shape: the table's `None` (no watch
+    // for the replica) over the watch's `Option<String>` (the engine has not
+    // said yet).
+    #[allow(clippy::option_option, reason = "the table's None over the watch's Option")]
+    #[must_use]
+    pub fn video_state(&self, replica: flowtilla_router::api::ReplicaId) -> Option<Option<String>> {
+        self.video.get(&replica).map(|watch| watch.borrow().clone())
     }
 }
 
@@ -385,6 +469,39 @@ mod tests {
         let engine = EngineFacts::from_fn(move |_| Some(static_facts.clone()));
         assert_eq!(engine.vision(m), None, "facts without a vision record answer none");
         assert!(engine.of_model(m).is_some(), "the facts themselves still answer");
+    }
+
+    /// `MV1b` slice 1: the "reads video" map answers its entries and `None`
+    /// for a model nothing filled (the generic adapter's shape).
+    #[test]
+    fn reads_video_answers_the_map_and_nothing_else() {
+        let m = flowtilla_router::api::ModelId(1);
+        let bare = flowtilla_router::api::ModelId(2);
+        assert_eq!(EngineFacts::none().reads_video(m), None);
+        let reads = std::collections::BTreeMap::from([(m, true), (bare, false)]);
+        let facts = EngineFacts::from_fn(|_| None).with_reads_video(reads);
+        assert_eq!(facts.reads_video(m), Some(true));
+        assert_eq!(facts.reads_video(bare), Some(false));
+        let unknown = flowtilla_router::api::ModelId(3);
+        assert_eq!(facts.reads_video(unknown), None);
+    }
+
+    /// `MV1b` slice 1: the `VIDEO ` watch answers the replica's state - the
+    /// watch's value once the engine said, `None` before - and `None` for a
+    /// replica whose engine reports no line.
+    #[test]
+    fn video_state_answers_the_watch_per_replica() {
+        let replica = flowtilla_router::api::ReplicaId(1);
+        let other = flowtilla_router::api::ReplicaId(2);
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let video = std::collections::BTreeMap::from([(replica, rx)]);
+        let facts = EngineFacts::from_table(std::collections::BTreeMap::new(), std::collections::BTreeSet::new())
+            .with_video(video);
+        assert_eq!(facts.video_state(replica), Some(None), "the engine has not said yet");
+        assert_eq!(facts.video_state(other), None, "no watch for this replica");
+        tx.send(Some("on FFmpeg 8".to_string())).ok();
+        assert_eq!(facts.video_state(replica), Some(Some("on FFmpeg 8".to_string())));
+        drop(tx);
     }
 
     #[test]

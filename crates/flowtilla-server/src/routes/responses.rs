@@ -55,11 +55,11 @@ const IN_PROGRESS_AFTER: Duration = Duration::from_secs(15);
 /// POST /v1/responses. Python: `serve/handler.py` 1138-1237 `_responses`.
 pub(crate) async fn responses(State(shared): State<Shared>, req: Request) -> Response {
     let path = req.uri().path().to_string();
-    let (headers, fields) = match gated_body(&shared, &path, req).await {
+    let (headers, connection, fields) = match gated_body(&shared, &path, req).await {
         Ok(asked) => asked,
         Err(answer) => return answer,
     };
-    answer_turn(&shared, headers, fields).await
+    answer_turn(&shared, headers, &connection, fields).await
 }
 
 /// POST under `/v1/responses/` at any depth: the stateless 404 for every path
@@ -77,25 +77,30 @@ pub(crate) async fn responses_nested(State(shared): State<Shared>, req: Request)
     let nested = path
         .strip_prefix("/v1/responses/")
         .is_some_and(|rest| !rest.trim_matches('/').is_empty());
-    let (headers, fields) = match gated_body(&shared, &path, req).await {
+    let (headers, connection, fields) = match gated_body(&shared, &path, req).await {
         Ok(asked) => asked,
         Err(answer) => return answer,
     };
     if nested {
         return json_response(StatusCode::NOT_FOUND, &stored_response_not_found());
     }
-    answer_turn(&shared, headers, fields).await
+    answer_turn(&shared, headers, &connection, fields).await
 }
 
 /// The `do_POST` part every `/v1/responses` request shares: the gates and the
 /// body, in that order (`serve/handler.py` 655-659), with the header pairs the
-/// session key is drawn from. `Err` is the answer to send instead.
+/// session key is drawn from and the connection the per-request image access is
+/// drawn from (`MV1b` slice 1). `Err` is the answer to send instead.
 async fn gated_body(
     shared: &Shared,
     path: &str,
     req: Request,
-) -> Result<(Vec<(String, String)>, Map<String, Value>), Response> {
+) -> Result<(Vec<(String, String)>, super::turn::Connection, Map<String, Value>), Response> {
     let (parts, body) = req.into_parts();
+    // MV1b slice 1: the connection's peer and headers, read before the body
+    // moves (`serve/handler.py` 320-323 `_image_access` reads the handler's own
+    // connection).
+    let connection = super::turn::Connection::of(&parts);
     api_gates(shared, path, &parts.headers)?;
     let headers = header_pairs(&parts.headers);
     let req = Request::from_parts(parts, body);
@@ -106,12 +111,17 @@ async fn gated_body(
     // first as `request_path` strips them (109-113).
     let exact = path.trim_end_matches('/') == "/v1/responses";
     let fields = responses_body(shared, req, exact).await?;
-    Ok((headers, fields))
+    Ok((headers, connection, fields))
 }
 
 /// What the parsed `/v1/responses` body does: model, session, the translation
 /// and the turn - the `_responses` body itself (`serve/handler.py` 1144-1237).
-async fn answer_turn(shared: &Shared, headers: Vec<(String, String)>, fields: Map<String, Value>) -> Response {
+async fn answer_turn(
+    shared: &Shared,
+    headers: Vec<(String, String)>,
+    connection: &super::turn::Connection,
+    fields: Map<String, Value>,
+) -> Response {
     // `serve/handler.py` 1298 reads `stream` as truthiness, not as a strict
     // bool: `1`, `"true"`, even `"false"` ask for SSE.
     let streamed = fields.get("stream").is_some_and(truthy);
@@ -165,6 +175,10 @@ async fn answer_turn(shared: &Shared, headers: Vec<(String, String)>, fields: Ma
     // The per-request pin (`x-session-conversations: 1`, `serve/handler.py` 1157):
     // the engine's slot core keeps the session on one slot when it is set.
     ask.gen.pin_session = pin_session(&headers);
+    // MV1b slice 1: the per-connection image access and the model's video
+    // budget ride the request to the engine (`serve/handler.py` 1297 passes
+    // `image_access=self._image_access()` to `prepare`).
+    super::turn::stamp_media(&shared.cfg, &mut ask.gen, model, connection);
     // The prefix the join is weighed with, read off the request's own
     // conversation before the body moves into the format.
     let prefix = responses_prefix(&fields);

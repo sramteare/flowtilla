@@ -91,6 +91,11 @@ pub(crate) async fn chat_completions(State(shared): State<Shared>, req: Request)
 async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Response> {
     let path = req.uri().path().to_string();
     let (parts, body) = req.into_parts();
+    // MV1b slice 1: the connection's peer and headers, read before the body
+    // moves; the per-request image access is stamped on the request below
+    // (`serve/handler.py` 320-323 `_image_access` reads the handler's own
+    // connection).
+    let connection = super::turn::Connection::of(&parts);
     api_gates(shared, &path, &parts.headers)?;
     let headers = header_pairs(&parts.headers);
     let req = Request::from_parts(parts, body);
@@ -175,6 +180,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
     // The per-request pin (`x-session-conversations: 1`, `serve/handler.py` 1116):
     // the engine's slot core keeps the session on one slot when it is set.
     gen_request.pin_session = pin_session(&headers);
+    // MV1b slice 1: the per-connection image access and the model's video
+    // budget ride the request to the engine (`serve/handler.py` 1110 passes
+    // `image_access=self._image_access()` to `prepare`).
+    super::turn::stamp_media(&shared.cfg, &mut gen_request, model, &connection);
     // `stream_options.include_usage`, for the streamed answer's final chunk. The
     // translation has already refused a bad one (`serve/api/openai.py` 33-44),
     // so this only reads it; an absent flag is no usage-only chunk.
