@@ -335,3 +335,100 @@ reason = "the corpus replay's converter carries the route shapes and the gap cla
 path = "crates/flowtilla-server/tests/basalt_ds41_chat_binary.rs"
 lints = ["dead_code", "clippy::too_many_lines"]
 reason = "the rig copies basalt_qwen_chat_binary.rs's helpers whole (proc_guard::descendants belongs to the qwen rig's ended()), and the witness is one done-when test"
+
+# --- MV1b slices 2-3: the vision pipeline's own suppressions ----------------
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/sources.rs"
+lints = ["clippy::cast_possible_truncation"]
+reason = "a length the format's own bound check (0 < n <= 65535) leaves inside u16's range; the inline reason carries the bound"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/sources.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::doc_markdown"]
+reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and the docs cite the Python's names"
+
+[[allow]]
+path = "crates/flowtilla-server/src/facts.rs"
+lints = ["clippy::option_option"]
+reason = "the double Option is the record's own shape: the table's `None` (no watch) over the watch's `Option<String>` (the engine has not said yet)"
+
+[[allow]]
+path = "crates/flowtilla-server/src/media/access.rs"
+lints = ["clippy::cast_possible_truncation"]
+reason = "a length the format's own bound check (0 < n < 65536) leaves inside u16's range; the inline reason carries the bound"
+
+[[allow]]
+path = "crates/flowtilla-server/src/media/access.rs"
+lints = ["clippy::doc_markdown", "clippy::expect_used", "clippy::unwrap_used"]
+reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and the docs cite the Python's names"
+
+[[allow]]
+path = "crates/flowtilla-server/src/media/peer.rs"
+lints = ["clippy::doc_markdown", "clippy::expect_used", "clippy::unwrap_used"]
+reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and the docs cite the Python's names"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/cache.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/video.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/workdir.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect"
+
+[[allow]]
+path = "crates/flowtilla-models/src/vision/normalize.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect"
+
+[[allow]]
+path = "crates/flowtilla-models/src/vision/normalize.rs"
+lints = ["clippy::wildcard_enum_match_arm"]
+reason = "the orientation lookup names the three EXIF-carrying formats (JPEG APP1, TIFF IFD0, WebP EXIF chunk); TGA/PNM/QOI carry no EXIF and the passthrough/non-decodable formats never reach `converted`, so the wildcard arm returns None - naming every remaining ImageFormat variant for a null result is noise (the fuzz harness keeps the same allow for the same reason)"
+
+[[allow]]
+path = "crates/flowtilla-models/tests/vision_golden.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "a golden test file: the generated goldens are read and compared by unwrapping through them"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/cache.rs"
+lints = ["clippy::disallowed_types"]
+reason = "the encoder cache is shared by concurrent requests (the Python's `threading.Lock`, basalt @ 0db0a4faa serve/engine/vision.py 197), not router state: the lock is held across the scratch IO and the encode call only, never across an await"
+
+[[allow]]
+path = "crates/flowtilla-models/src/vision/gate.rs"
+lints = ["clippy::disallowed_types"]
+reason = "the decode gate's free-slot counter (the Python's `threading.Semaphore(4)`, vision.py 37): a sync primitive in the pure crate, no tokio; the condvar waits for a slot, the guard's Drop releases it"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/media.rs"
+lints = ["clippy::option_option"]
+reason = "the fault check's own shape: `reads_video`/`video_encoder` are `Option<Option<...>>` - unset (the fact does not apply) vs. known-and-off, as the Python's `check_media` params carry them"
+
+[[allow]]
+path = "crates/flowtilla-server/tests/mv1a_media_video.rs"
+lints = ["clippy::option_option"]
+reason = "the video-facts tests build the same `Option<Option<...>>` shape the route's `check_media` params carry"
+
+[[allow]]
+path = "crates/flowtilla-models/src/vision/gate.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/cache.rs"
+lints = ["clippy::too_many_lines"]
+reason = "the faithful port of `EngineVision._encode_pinned` (basalt @ 0db0a4faa serve/engine/vision.py 686-738): the lookup, normalize and publish passes share the pins list and the one lock the Python holds across them; splitting would separate the port's own structure"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/cache.rs"
+lints = ["clippy::case_sensitive_file_extension_comparisons"]
+reason = "the tests check the scratch-file names the cache itself wrote (`.sve`, `.part`, `.img`, `.vid`): our own names, not a user's, and the platform is the one the cache runs on"

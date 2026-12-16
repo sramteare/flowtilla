@@ -226,6 +226,22 @@ impl BasaltBackend {
         self.video.borrow().clone()
     }
 
+    /// The `VIDEO ` line state as a watch (`MV1b` slice 1): the live read behind
+    /// [`video`](Self::video), for a caller that must follow the line across
+    /// restarts instead of sampling it once. Python's counterpart is the
+    /// `Service`'s hold on the vision sidecar's `video_state()`
+    /// (basalt @ 0db0a4faa `serve/service.py` 1443, 1467), which the engine's
+    /// `VIDEO ` line keeps (`serve/engine/process.py` 380-394); the start-up
+    /// wiring hands a receiver to the server's facts table
+    /// (`flowtilla-server`'s `EngineFacts`), whose media check answers the
+    /// encoder's state per request (`serve/service.py` 1466-1470
+    /// `_video_state_check`). `None` until the engine says: the watch starts
+    /// empty and the READY capture fills it (`ready.rs`'s `VIDEO ` branch).
+    #[must_use]
+    pub fn video_watch(&self) -> watch::Receiver<Option<String>> {
+        self.video.subscribe()
+    }
+
     /// The child's log file: `<log_dir>/<log_name>.log`.
     #[must_use]
     pub fn log_path(&self) -> PathBuf {

@@ -163,6 +163,11 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
 async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     let path = req.uri().path().to_string();
     let (parts, body) = req.into_parts();
+    // MV1b slice 1: the connection's peer and headers, read before the body
+    // moves; the per-request image access is stamped on the request below
+    // (`serve/handler.py` 320-323 `_image_access` reads the handler's own
+    // connection).
+    let connection = super::turn::Connection::of(&parts);
     api_gates(shared, &path, &parts.headers)?;
     let headers = header_pairs(&parts.headers);
     let req = Request::from_parts(parts, body);
@@ -207,6 +212,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     // The per-request pin (`x-session-conversations: 1`, `serve/handler.py` 1617):
     // the engine's slot core keeps the session on one slot when it is set.
     gen_request.pin_session = pin_session(&headers);
+    // MV1b slice 1: the per-connection image access and the model's video
+    // budget ride the request to the engine (`serve/handler.py` 1611 passes
+    // `image_access=self._image_access()` to `prepare`).
+    super::turn::stamp_media(&shared.cfg, &mut gen_request, model, &connection);
     // The translation may leave no message at all - none given, or given and
     // every one dropped for holding nothing the template words - and the
     // render then raises (`chat_template.jinja` 43, `serve/frontend.py`

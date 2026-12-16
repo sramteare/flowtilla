@@ -147,13 +147,30 @@ pub fn repr(x: f64) -> String {
 /// Python 3 `format(x, "g")`.
 #[must_use]
 pub fn g(x: f64) -> String {
+    g_precision(x, 6)
+}
+
+/// Python 3's `%.17g` / `format(x, ".17g")`: 17 significant digits, trailing
+/// zeros stripped, scientific outside the exponent range. The engine writes
+/// the video reply's times this way (`vision.py` 174-177 reads them back), so
+/// the round trip `parse(g17(x)) == x` and `g17(parse(s)) == s` is exact.
+#[must_use]
+pub fn g17(x: f64) -> String {
+    g_precision(x, 17)
+}
+
+/// Python 3 `format(x, ".{prec}g")`: `prec` significant digits, the `%g`
+/// rules (trailing zeros stripped; scientific when the exponent is below -4
+/// or at or above `prec`).
+fn g_precision(x: f64, prec: usize) -> String {
     if let Some(s) = special(x) {
         return s.to_string();
     }
     if x == 0.0 {
         return if x.is_sign_negative() { "-0" } else { "0" }.to_string();
     }
-    let (mut digits, exp) = split_sci(&format!("{:.5e}", x.abs()));
+    // `prec` significant digits: `prec - 1` after the point.
+    let (mut digits, exp) = split_sci(&format!("{:.*e}", prec - 1, x.abs()));
     while digits.len() > 1 && digits.ends_with('0') {
         digits.pop();
     }
@@ -161,7 +178,7 @@ pub fn g(x: f64) -> String {
     if x.is_sign_negative() {
         s.push('-');
     }
-    if (-4..6).contains(&exp) {
+    if (-4..i32::try_from(prec).unwrap_or(i32::MAX)).contains(&exp) {
         s.push_str(&positional(&digits, exp, false));
     } else {
         s.push_str(&sci(&digits, exp));

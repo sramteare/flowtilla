@@ -215,6 +215,11 @@ pub(crate) async fn completions(State(shared): State<Shared>, req: Request) -> R
 async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat, bool), Response> {
     let path = req.uri().path().to_string();
     let (parts, body) = req.into_parts();
+    // MV1b slice 1: the connection's peer and headers, read before the body
+    // moves; the per-request image access is stamped on the request below
+    // (`serve/handler.py` 320-323 `_image_access` reads the handler's own
+    // connection).
+    let connection = super::turn::Connection::of(&parts);
     gates::api_gates(shared, &path, &parts.headers)?;
     let headers = turn::header_pairs(&parts.headers);
     let req = Request::from_parts(parts, body);
@@ -234,7 +239,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
     // The whole translation (`serve/handler.py:1388-1408`); a refusal is the 400
     // `invalid_request_error` of 863-867, before anything joins or streams.
     let defaults = shared.cfg.chat_defaults_of(model);
-    let gen_request = match completions_request(&fields, session_key, &defaults, shared.cfg.gbnf_grammar) {
+    let mut gen_request = match completions_request(&fields, session_key, &defaults, shared.cfg.gbnf_grammar) {
         Ok(request) => request,
         Err(message) => {
             return Err(json_response(
@@ -243,6 +248,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
             ))
         }
     };
+    // MV1b slice 1: the per-connection image access and the model's video
+    // budget ride the request to the engine (the raw path's `prepare` takes
+    // `image_access` the same way, `serve/handler.py` 1418-1430).
+    super::turn::stamp_media(&shared.cfg, &mut gen_request, model, &connection);
     // The translation has checked these three, so reading them cannot fail:
     // `prompt` is a string or the one string of a list of one (1388-1394),
     // `suffix` a string or nothing (1398-1400) and `echo` truthy (1401). The

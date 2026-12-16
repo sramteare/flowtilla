@@ -301,8 +301,10 @@ pub fn given<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
 }
 
 /// The value this very flag word carries (its `=` form, or the word behind
-/// it) — every occurrence checks, as `argparse` converts them all.
-fn value_of(words: &[String], i: usize) -> Option<&str> {
+/// it) — every occurrence checks, as `argparse` converts them all. The typed
+/// readers of the server options (`cli.rs`'s `video_max_tokens`) walk the
+/// occurrences with it, as `check_launch_values` does.
+pub(crate) fn value_of(words: &[String], i: usize) -> Option<&str> {
     let word = &words[i];
     match word.split_once('=') {
         Some((_, rest)) => Some(rest),

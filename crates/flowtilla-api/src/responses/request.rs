@@ -48,6 +48,7 @@ use base64::Engine as _;
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
 };
+use flowtilla_engine::media::ImageSources;
 use serde_json::{json, Map, Value};
 
 use crate::errors::py_string;
@@ -334,6 +335,12 @@ pub fn responses_request(
             // [`GenRequest`] is built (`record_unfreezable`), so it never reaches this
             // flag; TR2 (`expand_documents`) is the remaining document gap.
             render_ok: true,
+            // MV1b slice 1: the route stamps the real per-connection policy and the
+            // model's video budget on the request before the turn runs; the
+            // translation leaves the defaults (the remote policy with nothing
+            // allowed, `serve/engine/image_source.py` 3-5).
+            image_access: ImageSources::default(),
+            video_max_tokens: None,
         },
         names,
         hosted_skipped: skipped,

@@ -17,9 +17,10 @@
 //! `close()` on an exhausted generator raises no `GeneratorExit`. Either way
 //! the engine side reports the end once, through [`GenEvent`].
 //!
-//! This module depends on nothing but [`crate::outcome`], `serde_json` (the
-//! raw [`ContentPart::Video`] options) and `flowtilla_config::sampling` (the
-//! [`SamplingValue`] of [`Sampling::extra`], the config's own typed sampling
+//! This module depends on nothing but [`crate::outcome`], [`crate::media`],
+//! `serde_json` (the raw [`ContentPart::Video`] options) and
+//! `flowtilla_config::sampling` (the [`SamplingValue`] of [`Sampling::extra`],
+//! the config's own typed sampling
 //! value), so [`crate::backend`] can build on
 //! it without the two modules forming a cycle
 //! (`crates/flowtilla-workspace-checks/tests/cycles.rs`). For the same reason
@@ -38,6 +39,7 @@ use std::time::Duration;
 use flowtilla_config::sampling::SamplingValue;
 use tokio::sync::{mpsc, Notify};
 
+use crate::media::ImageSources;
 use crate::outcome::EngineError;
 
 /// The fixed capacity of one request's token channel.
@@ -501,6 +503,30 @@ pub struct GenRequest {
     /// last step removes this field, or keeps it with the reason if a route still
     /// can't carry everything.
     pub render_ok: bool,
+    /// What this request's images and videos may name: the server's image-source
+    /// policy with the request's own connection folded in (`MV1b` slice 1).
+    ///
+    /// Python: `handler.py` 320-323 `_image_access` - `replace(shared.image_sources,
+    /// local=not why, why=why, peer=peer_of(self.client_address))` - handed to
+    /// `Service.prepare` as its `image_access` argument (`serve/service.py` 1471:
+    /// "`image_access`: what this request's ... "), which the media read
+    /// (`serve/engine/image_source.py` `load_image`, slice 2) enforces. The server
+    /// routes stamp it per connection (`flowtilla-server`'s `media` module, the port
+    /// of `_image_access`); the API translations leave the default, the remote policy
+    /// with nothing allowed (`image_source.py` 3-5), which reads no file and fetches
+    /// no URL.
+    pub image_access: ImageSources,
+    /// The most image tokens one video may take over all its frames
+    /// (`--video-max-tokens`), `None` when the server named none.
+    ///
+    /// Python: `serve/server.py` 503 - `video_max_tokens=a.video_max_tokens or
+    /// dialect.video_max_tokens or VIDEO_MAX_TOKENS` - the server option first, then
+    /// the dialect's own budget (`serve/models/qwen4.py` 117: 12288; the base
+    /// dialect's is 0, `serve/models/__init__.py` 32), then the module default
+    /// (`serve/engine/vision.py` 32: 8192). This field carries the OPTION only; the
+    /// resolution chain belongs to the media path (`MV1b` later slices), which is where
+    /// the dialect and the default live.
+    pub video_max_tokens: Option<u32>,
 }
 
 impl GenRequest {
@@ -526,6 +552,12 @@ impl GenRequest {
             stream_tools: true,
             tag: None,
             render_ok: false,
+            // MV1b slice 1: the remote policy with nothing allowed (the
+            // `ImageSources()` default, `serve/engine/image_source.py` 3-5), and no
+            // video budget until the server's option resolves (its chain is the
+            // media path's, `serve/server.py` 503).
+            image_access: ImageSources::default(),
+            video_max_tokens: None,
         }
     }
 
@@ -1136,6 +1168,8 @@ mod tests {
             stream_tools: true,
             tag: None,
             render_ok: false,
+            image_access: ImageSources::default(),
+            video_max_tokens: None,
         };
         assert_eq!(built, literal);
         assert_eq!(built, GenRequest::text("p".into(), 7));
@@ -1151,6 +1185,15 @@ mod tests {
         assert!(!built.pin_session, "`new` pins no session: the S1718 default is false");
         assert_eq!(built.reasoning, ReasoningSpec::default());
         assert!(built.stream_tools, "`new` keeps the S1719 default: stream_tools true");
+        assert_eq!(
+            built.image_access,
+            ImageSources::default(),
+            "`new` carries the remote policy with nothing allowed (MV1b)"
+        );
+        assert_eq!(
+            built.video_max_tokens, None,
+            "`new` names no video budget until the server's option resolves (MV1b)"
+        );
     }
 
     /// `ChatMessage::new` builds a message whose tool words are all empty.

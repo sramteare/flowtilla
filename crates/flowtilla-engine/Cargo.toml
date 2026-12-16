@@ -28,14 +28,34 @@ bytes = "1"
 # The process supervisor's group signals (plan §6 P1): safe wrappers for
 # kill(2) on a process group, no unsafe in this crate. Accepted by the
 # integrator 2026-12-07; it is in the local registry and builds offline.
+# `fs` (MV1b slice 2): `openat` with `O_NOFOLLOW` for the TOCTOU-hardened
+# open of an --image-dir file (`image_source.py` 274-299 `_open_under`) and
+# `mkfifo` for the tests' non-regular files.
 rustix = { version = "1.1", default-features = false, features = [
   "std",
   "process",
+  "fs",
 ] }
 
 # The pack reader's section digests (PK1a, basalt @ 0db0a4faa tools/model_file.py 29): sha2 is
 # already in Cargo.lock through flowtilla-models and flowtilla-router (integrator 2026-12-10).
 sha2 = "0.10"
+
+# MV1b slice 2: the remote image/video URL read (`basalt/vision/sources.rs`). The
+# integrator approved reqwest 0.13 with the rustls stack on 2026-12-16 (option
+# (a) of the slice-2 dependency report): the five target-specific metadata
+# crates rustls-platform-verifier pulls (core-foundation, security-framework,
+# schannel, rustls-platform-verifier-android) were fetched into the offline
+# cache so `cargo deny`'s unfiltered metadata resolves; they are never built on
+# Linux. `features = ["rustls"]` is 0.13's name for the TLS stack (0.13 has no
+# `rustls-tls` feature); it gives system root certificates, matching Python's
+# `ssl.create_default_context()` (image_source.py 435-436).
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# The strict base64 of a data: URL's payload (image_source.py 184,
+# `base64.b64decode(..., validate=True)`); 0.23 is already in Cargo.lock through
+# flowtilla-api.
+base64 = "0.23"
+
 
 [dev-dependencies]
 #  for the gate bound's real-clock test.

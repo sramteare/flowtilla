@@ -23,6 +23,13 @@ allow = [
   "Zlib",
   "MPL-2.0",
   "CC0-1.0",
+  # MV1b slice 2 (integrator 2026-12-16, option 1 of the dependency report):
+  # the Mozilla root-certificate DATA license. It enters the graph only as
+  # rustls-platform-verifier's wasm32-target dependency (webpki-root-certs), so
+  # nothing on Linux is ever built under it; cargo-deny's all-features graph
+  # check sees it because Cargo.lock is platform-independent. Permissive, in
+  # the same family as the MPL-2.0 entry above.
+  "CDLA-Permissive-2.0",
 ]
 
 [bans]
