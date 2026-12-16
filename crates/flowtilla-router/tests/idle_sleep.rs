@@ -648,6 +648,14 @@ fn the_check_period_is_a_quarter_of_the_bound_within_one_and_thirty_seconds() {
     assert_eq!(sleep::idle_period(Duration::from_secs(100)), Duration::from_secs(25));
     assert_eq!(sleep::idle_period(Duration::from_secs(3600)), Duration::from_secs(30));
     assert_eq!(sleep::idle_period(Duration::from_secs(2)), Duration::from_secs(1));
+    // The period keeps its fraction, as the Python's float division does
+    // (`max(1.0, min(30.0, s / 4))`, serve/service.py L978): 5 s beats at
+    // 1.25 s, not at a truncated 1 s, and a quarter below 1 s clamps up.
+    assert_eq!(
+        sleep::idle_period(Duration::from_secs(5)),
+        Duration::from_secs_f64(1.25)
+    );
+    assert_eq!(sleep::idle_period(Duration::from_millis(2500)), Duration::from_secs(1));
 
     let mut d = driver();
     let _m = loaded_and_used(&mut d, "m");
@@ -718,6 +726,76 @@ fn the_set_bounds_choose_sleep_or_unload() {
     let e = check(&mut d, &IdleBounds::off());
     assert!(e.iter().all(|eff| !matches!(eff, Effect::StartOp { .. })));
     assert_eq!(d.core().next_deadline, None);
+}
+
+/// The two bounds run as the Python's TWO independent timers (the review's
+/// HIGH): the sleep loop (`serve/service.py` L976-982) and the unload loop
+/// (L1028-1035) each measure `elapsed < idle_for` against their OWN bound, so
+/// the unload bound fires where the sleep bound is longer, a refused sleep
+/// never holds the unload, and where both are due in one round the sleep goes
+/// first and the unload of the now-asleep engine follows on a later round.
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep - the two threads of
+/// `start_idle_unload`/`start_idle_sleep` (`serve/server.py` L803-804).
+#[test]
+fn the_two_bounds_run_as_two_independent_timers() {
+    // The unload bound fires where the sleep bound is longer: idle past 60 s
+    // but not past 3600 s - unloaded, never slept (the Python's unload thread
+    // does not wait for the sleep thread's bound).
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    d.advance(Duration::from_secs(120));
+    let e = check(
+        &mut d,
+        &IdleBounds::both(Duration::from_secs(3600), Duration::from_secs(60)),
+    );
+    assert_eq!(started_of(&e, OpKind::Unload).len(), 1);
+    assert!(
+        started_of(&e, OpKind::Sleep).is_empty(),
+        "the longer sleep bound does not hold the unload"
+    );
+    assert_eq!(d.core().unloading, Some(m));
+
+    // A refused sleep never holds the unload: the refusal stands on the sleep
+    // (the round below asks no sleep), and the unload timer still fires.
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    let bounds = IdleBounds::both(Duration::from_secs(60), Duration::from_secs(60));
+    d.advance(Duration::from_secs(60));
+    let e = check(&mut d, &bounds);
+    let refused = started_of(&e, OpKind::Sleep)[0];
+    d.complete_op(refused, Ok(OpResult::Refused("RAM".to_string())));
+    d.advance(Duration::from_secs(60));
+    let e = check(&mut d, &bounds);
+    assert!(started_of(&e, OpKind::Sleep).is_empty(), "the refusal stands");
+    assert_eq!(
+        started_of(&e, OpKind::Unload).len(),
+        1,
+        "the unload timer is its own, held by no refused sleep"
+    );
+    assert_eq!(d.core().unloading, Some(m));
+
+    // Both due in one round: the sleep goes first; the unload of the
+    // now-asleep engine follows on a later round (the
+    // `test_unload_does_not_wake_it` shape above).
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    let bounds = IdleBounds::both(Duration::from_secs(60), Duration::from_secs(60));
+    d.advance(Duration::from_secs(120));
+    let e = check(&mut d, &bounds);
+    assert_eq!(started_of(&e, OpKind::Sleep).len(), 1, "the sleep goes first");
+    assert!(
+        started_of(&e, OpKind::Unload).is_empty(),
+        "the unload waits for the sleep to land"
+    );
+    let sleep_op = started_of(&e, OpKind::Sleep)[0];
+    d.complete_op(sleep_op, Ok(OpResult::Done));
+    assert!(matches!(
+        replica_state(&d, m),
+        ReplicaState::Asleep { external: false, .. }
+    ));
+    let e = check(&mut d, &bounds);
+    assert_eq!(started_of(&e, OpKind::Unload).len(), 1, "the asleep engine unloads");
 }
 
 /// The idle bound is measured from the model's last request (stamped at the

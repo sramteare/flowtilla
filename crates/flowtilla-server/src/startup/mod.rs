@@ -94,14 +94,21 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
 /// a.idle_sleep or 0` (`serve/server.py:507-508`) reads each model's own
 /// parse. The router's `Config` is one global pair, so the first model's
 /// value is the run's: with models that set DIFFERENT bounds the Python sleeps
-/// each at its own and this wires them all at the first's (the shared-sleep
-/// announce at [`idle_announce`] is where the Python says so itself;
-/// `docs/design.md`'s one-`Core` shape carries no per-model bound yet). The
-/// rest keep the `Config` defaults this far. A negative `outside_mib` never
-/// gets this far on the server's path: [`server_config`] refuses it at
-/// start-up ([`reject_negative_outside_mib`]), so the `u64` conversion below
-/// stands for the width check alone, never a silent clamp of the Python's
-/// negative form to the off value 0.
+/// each at its own and this wires them all at the first's - the start-up
+/// announcement says so ([`idle_announce`]'s [`DIFFER_WARNING`]) and stands
+/// the per-model timing lines refused, so no line promises a bound the
+/// runtime does not deliver (the review's MEDIUM). Per-model bounds would
+/// need a per-model `Config`/`Model` field in the router - the one-`Core`
+/// shape of `docs/design.md` does not carry them yet. The rest keep the
+/// `Config` defaults this far - `--min-free-vram-mib` among them: the
+/// router's `Config.min_free_vram_mib` field exists but the start-up wiring
+/// does not set it yet, so the field's 0 (no wait, no refusal) stands for
+/// every run (the config gap the CC1 sleep slice B review asked to document).
+/// A negative `outside_mib` never gets this far
+/// on the server's path: [`server_config`] refuses it at start-up
+/// ([`reject_negative_outside_mib`]), so the `u64` conversion below stands
+/// for the width check alone, never a silent clamp of the Python's negative
+/// form to the off value 0.
 #[must_use]
 pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config {
     flowtilla_router::api::Config {
@@ -122,7 +129,12 @@ pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config 
 /// `Duration` carries, as their `service.py` behaviour reads: a negative or
 /// NaN idle time makes `time.time() - last < idle_for` never true, so EVERY
 /// idle check sleeps - a zero bound does the same here; an infinite idle time
-/// makes it always true, so the model never sleeps - the largest duration.
+/// makes it always true, so the model never sleeps - the largest duration. A
+/// FINITE figure past the `Duration` range never idles in Python either
+/// (`elapsed < 1e20` is always true), so it saturates to the same largest
+/// duration instead of panicking in `from_secs_f64` (the review's HIGH:
+/// `Duration::from_secs_f64` panics past `u64::MAX` seconds, and the
+/// `is_infinite` check alone does not catch e.g. `1e20`).
 ///
 /// adapted: the merge validated every occurrence as Python's `float`
 /// (`flowtilla-config`'s `check_idle_values`), so the parse cannot fail here.
@@ -134,7 +146,11 @@ fn idle_bound(value: Option<f64>) -> Option<std::time::Duration> {
     if seconds.is_nan() || seconds < 0.0 {
         return Some(std::time::Duration::ZERO);
     }
-    if seconds.is_infinite() {
+    // `2^64`, the figure `u64::MAX` seconds rounds up to as a float (the
+    // `u64 as f64` cast would trip the precision-loss lint; `powi` is exact):
+    // the comparison catches the figure that overflows `from_secs_f64` as
+    // well, and every finite figure below it carries without a panic.
+    if seconds.is_infinite() || seconds >= 2.0f64.powi(64) {
         return Some(std::time::Duration::from_secs(u64::MAX));
     }
     Some(std::time::Duration::from_secs_f64(seconds))
@@ -151,18 +167,63 @@ pub struct IdleModel {
     /// The model's `--idle-sleep` in seconds off its merged words
     /// ([`ModelSettings::idle_sleep`]); `None` is the Python's unset.
     pub idle_sleep: Option<f64>,
+    /// The model's `--idle-unload` in seconds off its merged words
+    /// ([`ModelSettings::idle_unload`]); `None` is the Python's unset.
+    pub idle_unload: Option<f64>,
     /// Whether the model passed its checks: a refused model says nothing
     /// (the Python's `refuse(i, ...)` skips the model before its
     /// `start_idle_sleep`, `serve/server.py:788-790, 804 @ basalt 0db0a4faa`).
     pub passed: bool,
 }
 
-/// The start-up idle-sleep lines (CC1 sleep slice B), in the Python's order:
-/// the shared-sleep line of several models that all sleep after the same time
+/// One start-up idle line: its text and the `tracing` level it belongs on.
+/// The Python prints the warning through `print` with the `warning:` text in
+/// it (`serve/service.py` L969-971); Flowtilla's console lines are `tracing`
+/// events (docs/design.md line 87), so the level is the caller's - an announce
+/// or the shared line is `info`, a `warning: ...` line is `warn` (the review's
+/// LOW: the driver-unavailable line is a warning, not an info).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdleLine {
+    /// An announce or the shared-sleep line: `tracing::info!`.
+    Info(String),
+    /// A `warning: ...` line: `tracing::warn!`.
+    Warn(String),
+}
+
+impl IdleLine {
+    /// The text, without the level.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Info(text) | Self::Warn(text) => text,
+        }
+    }
+}
+
+/// The driver-unavailable warning, verbatim from the Python's
+/// `start_idle_sleep` (`serve/service.py` L969-971).
+const DRIVER_WARNING: &str = "warning: idle sleep is not available here (the driver cannot suspend a process); \
+                              use idle_unload";
+
+/// The differing-bounds warning (the review's MEDIUM): the router carries ONE
+/// pair of bounds for every model - the first model's, [`router_config`] - so
+/// models that set different bounds are told so, and their per-model timing
+/// lines stand refused rather than promise bounds the runtime does not
+/// deliver. The Python has no such line: it gives every Service its own
+/// bounds (`serve/server.py` L506-507), which this build's one-`Core` `Config`
+/// does not carry yet.
+const DIFFER_WARNING: &str = "warning: models set different idle bounds; the router carries one bound for all \
+                              models - the first model's applies";
+
+/// The start-up idle lines (CC1 sleep slice B), in the Python's order: the
+/// shared-sleep line of several models that all sleep after the same time
 /// (`serve/server.py:751-755 @ basalt 0db0a4faa` +
-/// `serve/config.py:498-503`'s `shared_line`), then one line per model that
-/// passed - its "sleeps after N s idle" announce, or the driver-unavailable
-/// warning in its place (`serve/service.py:965-974`'s `start_idle_sleep`).
+/// `serve/config.py:498-503`'s `shared_line`), then per passed model - its
+/// "model unloads after N s idle" line (`serve/service.py` L1024's
+/// `start_idle_unload`, which runs first, `serve/server.py` L803) and its
+/// "sleeps after N s idle" announce or the driver-unavailable warning in its
+/// place (`serve/service.py:965-974`'s `start_idle_sleep`,
+/// `serve/server.py` L804).
 ///
 /// The lines carry no `[server]` prefix: Flowtilla's console lines are
 /// `tracing` events and the prefix is the caller's (docs/design.md line 87),
@@ -170,51 +231,84 @@ pub struct IdleModel {
 /// also lists the models' shared startup ITEMS (`gpu=...`, `ctx=...`), a
 /// start-up-line mechanism this build does not carry.
 ///
-/// `rust_differs`: the Python prints one announce per REPLICA
-/// (`serve/server.py:804 @ basalt 0db0a4faa`), so a pool's replicas repeat
-/// the same line; this answers one line per model, the task's "without
-/// spamming". The Python's shared line also needs the models to have passed
-/// their placement checks (`ok`); [`IdleModel::passed`] carries that.
+/// `rust_differs`: the Python prints one line per REPLICA
+/// (`serve/server.py:803-804 @ basalt 0db0a4faa`), so a pool's replicas
+/// repeat the same lines; this answers one set per model. The shared line's
+/// membership is EVERY model's figure, as the Python's `ok` list is built
+/// before the models are built (`serve/server.py` L751-753); the per-model
+/// lines are the passed models' alone.
+///
+/// Capability (the review's MEDIUM): every engine this build wires carries
+/// the sleep family ([`BasaltBackend`]'s `SLEEP`/`WAKE`), so the only
+/// capability that can deny the sleep is the checkpoint driver -
+/// `driver_available` carries it, and the mock engine that has no `sleep` at
+/// all (`serve/service.py` L967's `hasattr` return) is refused at start-up
+/// before any line is printed (`flowtilla-server`'s `--mock-engine is not
+/// wired yet`). The unload line carries no capability check, as the Python's
+/// unloading needs no driver (`serve/service.py` L1021-1024).
 #[must_use]
-pub fn idle_announce(models: &[IdleModel], driver_available: bool) -> Vec<String> {
-    let sleeps: Vec<f64> = models
-        .iter()
-        .filter(|m| m.passed)
-        .map(|m| m.idle_sleep.unwrap_or(0.0))
-        .collect();
+pub fn idle_announce(models: &[IdleModel], driver_available: bool) -> Vec<IdleLine> {
     // `shared_line` (serve/config.py:498-503): several models, every one at
     // the same falsy-or-not 0, and that one time greater than 0. The figures
     // compare by bits, not by `==`: the Python's set equality is exact
     // equality of those figures, and the `> 0` below rules the 0.0/-0.0 bit
-    // difference out of the shared case.
+    // difference out of the shared case. The membership is every model's
+    // figure (the Python's `ok` is pre-build), the per-model lines the
+    // passed models' alone.
+    let sleeps: Vec<f64> = models.iter().map(|m| m.idle_sleep.unwrap_or(0.0)).collect();
     let shared_sleep =
         sleeps.len() > 1 && sleeps.windows(2).all(|pair| pair[0].to_bits() == pair[1].to_bits()) && sleeps[0] > 0.0;
+    // The router carries one pair of bounds (the first model's): models that
+    // set DIFFERENT bounds are told so, and their timing lines stand refused.
+    let pairs: Vec<(u64, u64)> = models
+        .iter()
+        .map(|m| (norm_bits(m.idle_sleep), norm_bits(m.idle_unload)))
+        .collect();
+    let differ = pairs.windows(2).any(|pair| pair[0] != pair[1]);
     let mut out = Vec::new();
     if shared_sleep {
-        out.push(format!("engine sleep={}s", py_g(sleeps[0])));
+        out.push(IdleLine::Info(format!("engine sleep={}s", py_g(sleeps[0]))));
+    }
+    if differ {
+        out.push(IdleLine::Warn(DIFFER_WARNING.to_string()));
     }
     for model in models.iter().filter(|m| m.passed) {
         let seconds = model.idle_sleep.unwrap_or(0.0);
+        let unload = model.idle_unload.unwrap_or(0.0);
+        // The unload line comes first, as `start_idle_unload` runs before
+        // `start_idle_sleep` (serve/server.py L803-804); it carries no
+        // capability check - unloading needs no driver. The figure is the
+        // Python's plain float str (`f"{self.idle_unload_s}"`,
+        // serve/service.py L1024): 300.0 prints "300.0", NOT %g's "300".
+        if !differ && unload != 0.0 {
+            out.push(IdleLine::Info(format!(
+                "model unloads after {} s idle",
+                flowtilla_models::pyfmt::repr(unload)
+            )));
+        }
         if seconds == 0.0 {
             continue; // the Python's falsy 0 (`a.idle_sleep or 0`): no line
         }
         if !driver_available {
-            out.push(
-                "warning: idle sleep is not available here (the driver cannot suspend a process); \
-                 use idle_unload"
-                    .to_string(),
-            );
+            out.push(IdleLine::Warn(DRIVER_WARNING.to_string()));
             continue;
         }
-        if !shared_sleep {
-            out.push(format!(
+        if !differ && !shared_sleep {
+            out.push(IdleLine::Info(format!(
                 "{} sleeps after {} s idle",
                 model.name.as_deref().unwrap_or("model"),
                 py_g(seconds)
-            ));
+            )));
         }
     }
     out
+}
+
+/// A figure normalised for the differ check: `None` and 0 read as the same
+/// falsy off (the Python's `or 0`), and -0.0 with 0.0 (both falsy).
+fn norm_bits(value: Option<f64>) -> u64 {
+    let v = value.unwrap_or(0.0);
+    if v == 0.0 { 0.0f64 } else { v }.to_bits()
 }
 
 /// Python's `%g` (`f"{self.idle_sleep_s:g}"`, `serve/service.py:974`): up to
@@ -1369,50 +1463,44 @@ mod tests {
         }
     }
 
-    // The start-up lines (CC1 sleep slice B): one announce per model, the
-    // shared-sleep line standing in for several models at the same time, the
-    // driver-unavailable warning in place of every announce.
+    // The start-up lines (CC1 sleep slice B): one line set per passed model -
+    // the unload line first (`serve/server.py` L803), then the sleep announce
+    // or the driver-unavailable warning (`serve/server.py` L804) - with the
+    // shared-sleep line standing in for several models at the same time.
     #[test]
     fn idle_announce_lines() {
         let model = |name: Option<&str>, sleep: Option<f64>| IdleModel {
             name: name.map(str::to_string),
             idle_sleep: sleep,
+            idle_unload: None,
             passed: true,
         };
+        let info = |text: &str| IdleLine::Info(text.to_string());
         // One model: it names itself "model" (the Python's `name or 'model'`).
         assert_eq!(
             idle_announce(&[model(None, Some(300.0))], true),
-            vec!["model sleeps after 300 s idle"]
-        );
-        // Several models, one at a different time: every model says its own,
-        // none shared.
-        let several = vec![model(Some("qwen"), Some(300.0)), model(Some("deepseek"), Some(600.0))];
-        assert_eq!(
-            idle_announce(&several, true),
-            vec!["qwen sleeps after 300 s idle", "deepseek sleeps after 600 s idle"]
+            vec![info("model sleeps after 300 s idle")]
         );
         // Several at the SAME time: the shared line stands in for the
         // announces (`serve/server.py:753, 804`: `announce=not shared_sleep`).
         let shared = vec![model(Some("qwen"), Some(300.0)), model(Some("deepseek"), Some(300.0))];
-        assert_eq!(idle_announce(&shared, true), vec!["engine sleep=300s"]);
+        assert_eq!(idle_announce(&shared, true), vec![info("engine sleep=300s")]);
         // Two at 0 (the falsy off) are NOT a shared sleep (config.py:502's
         // `> 0`), and a 0 model says nothing at all.
         let zero = vec![model(Some("a"), Some(0.0)), model(Some("b"), None)];
         assert!(idle_announce(&zero, true).is_empty(), "0 and unset say nothing");
         // The driver unavailable: the warning in place of the announce, per
-        // model that asked (`serve/service.py:968-972`).
+        // model that asked (`serve/service.py:968-972`), at the `warn` level.
         assert_eq!(
             idle_announce(&[model(None, Some(300.0))], false),
-            vec![
-                "warning: idle sleep is not available here (the driver cannot suspend a process); \
-                 use idle_unload"
-            ]
+            vec![IdleLine::Warn(DRIVER_WARNING.to_string())]
         );
         // A refused model says nothing (`serve/server.py:788-790` refuses
         // before `start_idle_sleep`).
         let refused_model = IdleModel {
             name: Some("qwen".to_string()),
             idle_sleep: Some(300.0),
+            idle_unload: None,
             passed: false,
         };
         assert!(
@@ -1422,11 +1510,155 @@ mod tests {
         // The `%g` figures (`serve/service.py:974`).
         assert_eq!(
             idle_announce(&[model(None, Some(0.25))], true),
-            vec!["model sleeps after 0.25 s idle"]
+            vec![info("model sleeps after 0.25 s idle")]
         );
         assert_eq!(
             idle_announce(&[model(None, Some(1200.0))], true),
-            vec!["model sleeps after 1200 s idle"]
+            vec![info("model sleeps after 1200 s idle")]
         );
+        // The shared line's membership is EVERY model's figure, as the
+        // Python's `ok` list is built before the models are built
+        // (`serve/server.py` L751-753): a failed model at the same time still
+        // makes the pair shared, and the passed one then says nothing.
+        let mut failed_shared = model(Some("deepseek"), Some(300.0));
+        failed_shared.passed = false;
+        assert_eq!(
+            idle_announce(&[model(Some("qwen"), Some(300.0)), failed_shared], true),
+            vec![info("engine sleep=300s")]
+        );
+    }
+
+    // The idle-unload announce (the review's MEDIUM): the Python's plain
+    // float str - `f"{self.idle_unload_s}"`, `serve/service.py` L1024: 300.0
+    // prints "300.0", NOT %g's "300" - first in the model's pair
+    // (`serve/server.py` L803-804), with no capability check (unloading needs
+    // no driver, `serve/service.py` L1021-1024).
+    #[test]
+    fn idle_unload_announce_lines() {
+        let info = |text: &str| IdleLine::Info(text.to_string());
+        let model = |sleep: Option<f64>, unload: Option<f64>| IdleModel {
+            name: None,
+            idle_sleep: sleep,
+            idle_unload: unload,
+            passed: true,
+        };
+        assert_eq!(
+            idle_announce(&[model(None, Some(300.0))], true),
+            vec![info("model unloads after 300.0 s idle")]
+        );
+        assert_eq!(
+            idle_announce(&[model(None, Some(0.25))], true),
+            vec![info("model unloads after 0.25 s idle")]
+        );
+        assert_eq!(
+            idle_announce(&[model(None, Some(120.5))], true),
+            vec![info("model unloads after 120.5 s idle")]
+        );
+        // The unload line comes FIRST, then the sleep announce (the Python's
+        // start order, L803-804).
+        assert_eq!(
+            idle_announce(&[model(Some(600.0), Some(300.0))], true),
+            vec![
+                info("model unloads after 300.0 s idle"),
+                info("model sleeps after 600 s idle")
+            ]
+        );
+        // No capability check on the unload line: the driver warning stands
+        // AFTER it, in the sleep's place.
+        assert_eq!(
+            idle_announce(&[model(Some(600.0), Some(300.0))], false),
+            vec![
+                info("model unloads after 300.0 s idle"),
+                IdleLine::Warn(DRIVER_WARNING.to_string())
+            ]
+        );
+        // 0 and unset say nothing (the Python's falsy `or 0`).
+        assert!(
+            idle_announce(&[model(None, Some(0.0))], true).is_empty(),
+            "0 says nothing"
+        );
+        assert!(
+            idle_announce(&[model(None, None)], true).is_empty(),
+            "unset says nothing"
+        );
+    }
+
+    // The differing-bounds warning (the review's MEDIUM): the router carries
+    // one pair of bounds - the first model's - so models that set different
+    // bounds are told so and their per-model timing lines stand refused
+    // rather than promise bounds the runtime does not deliver.
+    #[test]
+    fn idle_differing_bounds_warn_and_suppress_timing_lines() {
+        let warn = || IdleLine::Warn(DIFFER_WARNING.to_string());
+        let model = |name: Option<&str>, sleep: Option<f64>, unload: Option<f64>| IdleModel {
+            name: name.map(str::to_string),
+            idle_sleep: sleep,
+            idle_unload: unload,
+            passed: true,
+        };
+        // The sleep bounds differ: the warning, and no timing line.
+        let several = vec![
+            model(Some("qwen"), Some(300.0), None),
+            model(Some("deepseek"), Some(600.0), None),
+        ];
+        assert_eq!(idle_announce(&several, true), vec![warn()]);
+        // The unload bounds differ while the sleep is shared: the shared line
+        // stands (its own membership), the warning too, no timing line.
+        let unload_differ = vec![
+            model(Some("qwen"), Some(300.0), Some(60.0)),
+            model(Some("deepseek"), Some(300.0), Some(120.0)),
+        ];
+        assert_eq!(
+            idle_announce(&unload_differ, true),
+            vec![IdleLine::Info("engine sleep=300s".to_string()), warn()]
+        );
+        // Set against unset differs; unset against 0 does not (both falsy).
+        assert_eq!(
+            idle_announce(&[model(None, Some(300.0), None), model(None, None, None)], true),
+            vec![warn()]
+        );
+        assert!(
+            idle_announce(&[model(None, Some(0.0), None), model(None, None, None)], true).is_empty(),
+            "0 and unset are the same off"
+        );
+        // Several models at one time, all the same: no warning (the shared
+        // line's own case).
+        let same = vec![
+            model(Some("a"), Some(300.0), None),
+            model(Some("b"), Some(300.0), None),
+            model(Some("c"), Some(300.0), None),
+        ];
+        assert_eq!(
+            idle_announce(&same, true),
+            vec![IdleLine::Info("engine sleep=300s".to_string())]
+        );
+    }
+
+    // The bound figures a `--idle-sleep`/`--idle-unload` value maps to (the
+    // review's HIGH: no panic on a finite huge float). Python's falsy 0 is
+    // the check off; negative/NaN sleep every round; infinite AND finite-past-
+    // the-range figures never idle (`elapsed < 1e20` is always true).
+    #[test]
+    fn idle_bound_figures() {
+        let largest = std::time::Duration::from_secs(u64::MAX);
+        assert_eq!(idle_bound(None), None);
+        assert_eq!(idle_bound(Some(0.0)), None, "the Python's falsy 0");
+        assert_eq!(idle_bound(Some(-0.0)), None);
+        assert_eq!(idle_bound(Some(f64::NAN)), Some(std::time::Duration::ZERO));
+        assert_eq!(idle_bound(Some(-5.0)), Some(std::time::Duration::ZERO));
+        assert_eq!(idle_bound(Some(f64::INFINITY)), Some(largest));
+        assert_eq!(
+            idle_bound(Some(1e20)),
+            Some(largest),
+            "a finite huge float saturates, never panics"
+        );
+        assert_eq!(idle_bound(Some(2.0f64.powi(64))), Some(largest));
+        assert_eq!(idle_bound(Some(0.25)), Some(std::time::Duration::from_secs_f64(0.25)));
+        assert_eq!(
+            idle_bound(Some(1200.0)),
+            Some(std::time::Duration::from_secs_f64(1200.0))
+        );
+        assert_eq!(idle_bound(Some(120.5)), Some(std::time::Duration::from_secs_f64(120.5)));
+        assert_eq!(idle_bound(Some(300.0)), Some(std::time::Duration::from_secs_f64(300.0)));
     }
 }

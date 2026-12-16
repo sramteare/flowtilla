@@ -77,12 +77,21 @@ impl IdleBounds {
 /// The idle period an idle check runs at: a quarter of the idle bound,
 /// clamped to 1..30 s (rule F10).
 ///
-/// Python: `max(1, min(30, self.idle_sleep_s / 4))`, `serve/service.py` L949
-/// (and the same expression in `start_idle_unload`, L1000).
+/// Python: `max(1.0, min(30.0, self.idle_sleep_s / 4))`, `serve/service.py`
+/// L978 (and the same expression in `start_idle_unload`, L1031) - the bound
+/// and the quarter are Python floats, so the period keeps its fraction
+/// (`5 s` bounds beat at `1.25 s`, not at a truncated `1 s`). The quarter is
+/// taken in `Duration` arithmetic, which is exact (a `Duration`'s nanoseconds
+/// divide without a float's rounding), and clamped with the bound's own
+/// figures.
 #[must_use]
 pub fn idle_period(bound: Duration) -> Duration {
-    let quarter = bound.as_secs() / IDLE_PERIOD_DIVISOR;
-    Duration::from_secs(quarter.clamp(IDLE_PERIOD_MIN_S, IDLE_PERIOD_MAX_S))
+    let divisor = u32::try_from(IDLE_PERIOD_DIVISOR).unwrap_or(u32::MAX);
+    let quarter = bound / divisor;
+    quarter.clamp(
+        Duration::from_secs(IDLE_PERIOD_MIN_S),
+        Duration::from_secs(IDLE_PERIOD_MAX_S),
+    )
 }
 
 /// The idle check (rules F10, S7's "busy" preamble): every model idle past a
@@ -118,24 +127,31 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
         let Some(idle_since) = core.models.get(&model).and_then(|entry| entry.last_request_at) else {
             continue;
         };
-        if now.saturating_duration_since(idle_since) < min_elapsed_bound(bounds, all_resident) {
-            continue;
-        }
-        if all_resident && bounds.sleep.is_some() {
+        let elapsed = now.saturating_duration_since(idle_since);
+        // The two bounds are the Python's TWO independent timers, each
+        // measuring `elapsed < idle_for` against its OWN bound: the sleep
+        // loop (`serve/service.py` L976-982, `sleep(idle_for=idle_sleep_s)`)
+        // and the unload loop (L1028-1035, `unload(idle_for=idle_unload_s)`).
+        // So a model idle past the unload bound is unloaded even where the
+        // sleep bound is longer, and a refused sleep never holds the unload
+        // (the Python's two threads do not consult each other).
+        let refused = core
+            .models
+            .get(&model)
+            .is_some_and(|entry| entry.sleep_refused_at.is_some());
+        let sleep_due = all_resident && bounds.sleep.is_some_and(|bound| elapsed >= bound) && !refused;
+        let unload_due = bounds.unload.is_some_and(|bound| elapsed >= bound);
+        if sleep_due {
             // A refused idle sleep is not retried until the next request
             // re-bases it (Python's `Service.sleep_refused_at`,
             // `serve/service.py` L867-874): the grant clears the refusal, so
-            // this round leaves the engine awake.
-            if core
-                .models
-                .get(&model)
-                .is_some_and(|entry| entry.sleep_refused_at.is_some())
-            {
-                continue;
-            }
-            // The sleep goes first where both bounds are set: the unload of a
-            // sleeping engine is asked on a later round (F10: the two idle
-            // threads run on their own; the sleep bound is the short one).
+            // this round leaves the engine awake - and the unload timer, if
+            // one runs, still gets its say below.
+            //
+            // The sleep goes first where both are due in one round: the
+            // Python's two threads race there and the core picks one op per
+            // round; the unload of the now-asleep engine is asked on a later
+            // round (F10: the two idle threads run on their own).
             for (replica, _) in states {
                 effects.push(start_op(core, replica, OpKind::Sleep, now).1);
             }
@@ -144,7 +160,7 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
             });
             continue;
         }
-        if bounds.unload.is_some() && core.unloading.is_none() {
+        if unload_due && core.unloading.is_none() {
             // The idle unload (rule F10): the claim, then the Unload ops -
             // through the one door for an unload ([`crate::schedule::fail::open_unload`],
             // task A5), exactly as the command's and the swap's open. Its
@@ -259,19 +275,6 @@ fn idle_blocked(core: &Core, model: ModelId) -> bool {
             .get(turn)
             .is_some_and(|entry| entry.model == model && matches!(entry.state, TurnState::Queued { .. }))
     })
-}
-
-/// The bound the round waits for: the sleep bound for a resident model where
-/// one is set (the sleep goes first), the unload bound otherwise - and the
-/// unload bound for a resident model with no sleep bound, because that is the
-/// only bound the server interface set (`serve/service.py` L864 measures the
-/// unload thread against `idle_unload_s`, whatever else stands or not: a model
-/// that served a moment ago is not idle yet, `Service.unload`'s `busy`).
-fn min_elapsed_bound(bounds: &IdleBounds, resident: bool) -> Duration {
-    if resident {
-        return bounds.sleep.or(bounds.unload).unwrap_or(Duration::ZERO);
-    }
-    bounds.unload.or(bounds.sleep).unwrap_or(Duration::ZERO)
 }
 
 /// The model's replicas and their states, or `None` where it has none.

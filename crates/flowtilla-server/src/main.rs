@@ -1613,22 +1613,30 @@ fn announce_idle_sleep(
             startup::IdleModel {
                 name: multi.then(|| model.map_or_else(|| "basalt".to_string(), idle_announce_name)),
                 idle_sleep: model.and_then(ModelSettings::idle_sleep),
+                idle_unload: model.and_then(ModelSettings::idle_unload),
                 passed: failure.is_none(),
             }
         })
         .collect();
     for line in startup::idle_announce(&idle_models, driver_available) {
-        tracing::info!("{line}");
+        match line {
+            startup::IdleLine::Info(text) => tracing::info!("{text}"),
+            startup::IdleLine::Warn(text) => tracing::warn!("{text}"),
+        }
     }
 }
 
 /// The name the idle-sleep announce names a model by (Python's `s.model`,
 /// `serve/server.py:311-313, 500 @ basalt 0db0a4faa`): the alias when the
-/// merged words carry one, else the model file's name, else `basalt` - the
-/// `model_name` default `serve/server.py:500` gives a Service with neither.
+/// merged words carry a non-blank one, else the model file's name, else
+/// `basalt` - the `model_name` default `serve/server.py:500` gives a Service
+/// with neither. The blank-alias check trims, as `flowtilla-config`'s
+/// `model_name` (the `/v1/models` name) does: a whitespace alias names nothing.
 fn idle_announce_name(model: &ModelSettings) -> String {
-    if let Some(alias) = model.alias().filter(|alias| !alias.is_empty()) {
-        return alias.to_string();
+    if let Some(alias) = model.alias() {
+        if !alias.trim().is_empty() {
+            return alias.to_string();
+        }
     }
     model
         .path
@@ -2995,7 +3003,7 @@ mod tests {
         basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model,
         checked_books, config_multi, configured_context, drain_deadline, eager_may_start, eager_outcome,
         eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded, guarded_books,
-        kill_engine_children, lazy_vision, parked_footprint_reader, placement_launch, report_slots,
+        idle_announce_name, kill_engine_children, lazy_vision, parked_footprint_reader, placement_launch, report_slots,
         spawn_cards_sampler, startup_registry, stop_after_first, stop_step, vision_of, Act, BasaltOptions,
         CheckedBackend, CudaDriver, Duration, EagerRow, First, Future, Instant, PackInfo, Phase, StopEvent, StopState,
         Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
@@ -3035,6 +3043,31 @@ mod tests {
         settings
             .pop()
             .ok_or_else(|| format!("{} leaves no model settings", words.join(" ")))
+    }
+
+    /// The announce names a model by the Python's `s.model` precedence
+    /// (`serve/server.py:311-313, 500 @ basalt 0db0a4faa`): the alias when the
+    /// merged words carry a non-blank one, else the model file's name, else
+    /// "basalt" (the `model_name` default).
+    #[test]
+    fn idle_announce_name_precedence() -> Result<(), String> {
+        assert_eq!(idle_announce_name(&settings(&["--alias", "Qwen 3.8"])?), "Qwen 3.8");
+        assert_eq!(
+            idle_announce_name(&settings(&["--model", "/packs/qwen.basalt"])?),
+            "qwen.basalt"
+        );
+        assert_eq!(idle_announce_name(&settings(&[])?), "basalt");
+        assert_eq!(
+            idle_announce_name(&settings(&["--alias", "   "])?),
+            "basalt",
+            "a whitespace alias names nothing (the blank check trims)"
+        );
+        // The alias wins over the model file's name, as Python's does.
+        assert_eq!(
+            idle_announce_name(&settings(&["--alias", "DeepSeek", "--model", "/packs/qwen.basalt"])?),
+            "DeepSeek"
+        );
+        Ok(())
     }
 
     fn card(words: &[&str]) -> Result<u32, String> {

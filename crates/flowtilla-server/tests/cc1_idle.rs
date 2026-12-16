@@ -187,7 +187,9 @@ async fn a_sleep_keeps_the_engine_process_so_its_state_survives() {
 }
 
 /// The bounds off: no idle round fires, however long the server waits (the
-/// Python's `idle_sleep_s = 0` - `serve/service.py:967`'s falsy return).
+/// Python's `idle_sleep_s = 0` - `serve/service.py:967`'s falsy return). The
+/// wait runs past two of the 1 s periods a bound would have beat at, so a
+/// a bound wired wrong cannot hide inside the test's patience.
 #[tokio::test]
 async fn no_bounds_no_idle_round() {
     let backend = Arc::new(FakeBackend::builder("A").can_sleep(true).build());
@@ -198,8 +200,77 @@ async fn no_bounds_no_idle_round() {
     server.raise().await.expect("the engine starts");
     let (status, body) = server.post("/v1/chat/completions", chat("A")).await;
     assert_eq!(status, 200, "{body}");
-    // Longer than a couple of idle periods would have been: nothing sleeps.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Past two of the periods a 1 s bound would have beaten at.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(backend.sleeps(), 0, "no bound: no idle sleep");
     assert_eq!(backend.unloads(), 0, "no bound: no idle unload");
+}
+
+/// The rounds keep beating while the engine sleeps, and each one finds it
+/// asleep: no second sleep, no unload, no wake - the Python's thread asks
+/// `sleep(idle_for=..)` every period and an asleep engine answers "asleep"
+/// without touching it (`serve/service.py` L875-877).
+#[tokio::test]
+async fn the_rounds_while_asleep_ask_for_nothing() {
+    let backend = Arc::new(FakeBackend::builder("A").can_sleep(true).build());
+    let dyn_backend: Arc<dyn flowtilla_router::api::ReplicaBackend> = backend.clone();
+    let server = TestServer::start_with_router(
+        &["A"],
+        vec![dyn_backend],
+        Some(Config {
+            idle_sleep: Some(bound()),
+            ..Config::default()
+        }),
+        |_| {},
+    )
+    .await
+    .expect("server");
+    server.raise().await.expect("the engine starts");
+    let (status, body) = server.post("/v1/chat/completions", chat("A")).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(wait_for(|| backend.sleeps() >= 1).await, "the idle sleep never landed");
+    let starts = backend.starts();
+    let wakes = backend.wakes();
+    let unloads = backend.unloads();
+    // Three periods of rounds with the engine asleep: nothing else is asked.
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    assert_eq!(backend.sleeps(), 1, "one sleep, however many rounds beat");
+    assert_eq!(backend.wakes(), wakes, "no wake without a request");
+    assert_eq!(backend.unloads(), unloads, "the sleep bound asks no unload");
+    assert_eq!(backend.starts(), starts, "no restart");
+    assert!(backend.is_asleep(), "still asleep");
+}
+
+/// The server stops while a model sleeps (the review's LOW): the shutdown's
+/// parked group ends the sleeping engine through the evict door - the actor's
+/// `stop_engines` sends `Asleep` replicas to `evict_op`, the engine's
+/// kill-where-it-sleeps end (Python's `discard`, `serve/engine/process.py`
+/// P691-702) - so no asleep engine survives the server.
+#[tokio::test]
+async fn stopping_the_server_ends_a_sleeping_engine() {
+    let backend = Arc::new(FakeBackend::builder("A").can_sleep(true).build());
+    let dyn_backend: Arc<dyn flowtilla_router::api::ReplicaBackend> = backend.clone();
+    let server = TestServer::start_with_router(
+        &["A"],
+        vec![dyn_backend],
+        Some(Config {
+            idle_sleep: Some(bound()),
+            ..Config::default()
+        }),
+        |_| {},
+    )
+    .await
+    .expect("server");
+    server.raise().await.expect("the engine starts");
+    let (status, body) = server.post("/v1/chat/completions", chat("A")).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(wait_for(|| backend.sleeps() >= 1).await, "the idle sleep never landed");
+    // The stop runs the actor's shutdown: the drain, then the engine groups.
+    server.handle().stop().await.expect("the stop answers");
+    assert!(
+        backend.evicts() >= 1 || !backend.is_up(),
+        "the shutdown did not end the sleeping engine: evicts={} up={}",
+        backend.evicts(),
+        backend.is_up()
+    );
 }

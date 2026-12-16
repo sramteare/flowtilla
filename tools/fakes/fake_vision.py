@@ -52,6 +52,10 @@
 #                   a closed pipe change nothing and SIGTERM only logs "TERM"
 #                   (it cannot run) - only a KILL ends it. The process then
 #                   parks forever on purpose, so a test using it MUST kill it.
+#                   As in sleep_engine.sh, the frozen flag touches ONLY the
+#                   ending rungs: WAKE, `VRAM [mib]` and STOP still answer and
+#                   act as usual while frozen (the stub's frozen branch sits on
+#                   SLEEP/QUIT/SIGTERM alone).
 #   --mute-sleep    a SLEEP it was asked is read and logged and NEVER answered
 #                   - the control command with no answer, which the caller's
 #                   timeout retires (process.py's control bound; the LA4 fe2
