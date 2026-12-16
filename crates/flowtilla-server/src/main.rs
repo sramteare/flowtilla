@@ -1738,9 +1738,16 @@ struct Booked {
     placements: Vec<PlacementId>,
 }
 
-/// One checked model's backend and the `/props` caps its render carries
-/// (lane E's DeepSeek hook; empty where the dialect's caps are not ported).
-type CheckedBackend = (Arc<dyn ReplicaBackend>, serde_json::Map<String, serde_json::Value>);
+/// One checked model's backend, the `/props` caps its render carries (lane E's
+/// DeepSeek hook; empty where the dialect's caps are not ported) and the
+/// `/props` `chat_template` its render answers (ENGINE-FACTS P3: Python's
+/// `svc.template.source`, [`template_source_of`] - empty where the render is a
+/// Jinja template or none).
+type CheckedBackend = (
+    Arc<dyn ReplicaBackend>,
+    serde_json::Map<String, serde_json::Value>,
+    &'static str,
+);
 
 /// Step g, second half: ONE model's check - the build of its backend, and the
 /// errors that build can carry. The Python's own per-model step inside
@@ -1759,7 +1766,7 @@ fn check_model(
     replica: ReplicaId,
     multi: bool,
 ) -> Result<CheckedBackend, String> {
-    let (backend, caps) = match spec.backend {
+    let (backend, caps, template_source) = match spec.backend {
         BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi)?,
         BackendKind::OpenAiChild => {
             // `load_config_file_with_profiles` refuses an `openai_child`
@@ -1773,10 +1780,13 @@ fn check_model(
             };
             let backend = OpenAiChildBackend::new(profile, log_dir.to_path_buf(), spec.name.clone())
                 .with_bounds(LifeBounds::production());
-            (Arc::new(backend) as Arc<dyn ReplicaBackend>, serde_json::Map::new())
+            // The generic adapter has no chat template of its own (Python's
+            // Basalt-only `/props` has no counterpart here): the facts'
+            // `chat_template` stays empty (ENGINE-FACTS P3).
+            (Arc::new(backend) as Arc<dyn ReplicaBackend>, serde_json::Map::new(), "")
         }
     };
-    Ok((backend, caps))
+    Ok((backend, caps, template_source))
 }
 
 /// What [`checked_books`] answers with: every booked model in the config's
@@ -1837,10 +1847,21 @@ fn checked_books(
     // `drop_sidecar_vision` drops a sidecar's vision for a lazy SINGLE model,
     // `dynamic` staying on, and `_check_images` refuses images when
     // `self.vision is None`). A model whose checks failed has no backend and
-    // so no entry; other engines (OpenAiChild) get NO entry: their vision
-    // stays "not wired" (None).
+    // so no entry; other engines (OpenAiChild) get NO entry in this map, and
+    // their static facts carry NO vision record either (booked_facts answers
+    // `vision: None` for them), so `EngineFacts::vision` stays `None` for a
+    // generic model: the route's media check skips and the engine answers on
+    // its own, exactly as it did before the static facts (ENGINE-FACTS P3's
+    // regression guard - the fill must not turn "no record" into a known-off
+    // `Some(false)`). "Not wired" (None) stands for every model Flowtilla wires
+    // no vision of its own.
     let mut vision = BTreeMap::new();
     let mut render_caps = BTreeMap::new();
+    // ENGINE-FACTS P3: each checked model's static facts and the replica it
+    // stands on, so the `of_model` closure below can overlay the replica's live
+    // chain over them at read time.
+    let mut statics: BTreeMap<flowtilla_router::api::ModelId, flowtilla_server::facts::Facts> = BTreeMap::new();
+    let mut model_replica: BTreeMap<flowtilla_router::api::ModelId, ReplicaId> = BTreeMap::new();
     for entry in &booked {
         if settings
             .get(entry.index)
@@ -1856,7 +1877,7 @@ fn checked_books(
             multi,
         );
         match outcome {
-            Ok((backend, caps)) => {
+            Ok((backend, caps, template_source)) => {
                 if !caps.is_empty() {
                     render_caps.insert(entry.model, caps);
                 }
@@ -1881,6 +1902,25 @@ fn checked_books(
                             != Vision::Off,
                     );
                 }
+                // ENGINE-FACTS P3: the model's static facts, its vision the
+                // vision map's own entry - a Basalt model's launch vision - and
+                // `None` where the map holds none (the generic adapter: its
+                // facts carry no vision record, so `EngineFacts::vision` stays
+                // `None` and the media check skips, as before the static facts),
+                // its sampling defaults the booking's own ordered map.
+                let facts_vision = vision.get(&entry.model).copied();
+                statics.insert(
+                    entry.model,
+                    booked_facts(
+                        &loaded.models[entry.index],
+                        settings.get(entry.index),
+                        template_source,
+                        cfg.sampling_defaults.get(&entry.model),
+                        facts_vision,
+                        fit.contains(&entry.model),
+                    ),
+                );
+                model_replica.insert(entry.model, entry.replica);
                 backends.insert(entry.replica, backend);
                 failures.push(None);
             }
@@ -1888,9 +1928,35 @@ fn checked_books(
         }
     }
     // The table is filled here, before the spawn and before `cfg` is shared.
+    // ENGINE-FACTS P3: the static facts, and over them the replica's live chain
+    // at read time - the shown context's `max_context or known_ctx` (the
+    // configured figure the last), and `total_slots`/`batch` off the replica's
+    // live watch (basalt @ 0db0a4faa serve/service.py 120-121, 1237, 1080,
+    // 1086). A model whose backend publishes no facts (the generic adapter)
+    // keeps its static figures.
+    let live_reads = live.clone();
     cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, fit)
         .with_vision(vision)
-        .with_render_caps(render_caps);
+        .with_render_caps(render_caps)
+        .with_static(move |model| {
+            let mut facts = statics.get(&model)?.clone();
+            if let Some(live) = model_replica
+                .get(&model)
+                .and_then(|replica| live_reads.get(replica))
+                .map(|watch| *watch.borrow())
+            {
+                facts.n_ctx = if live.max_context != 0 {
+                    live.max_context
+                } else if live.known_ctx != 0 {
+                    live.known_ctx
+                } else {
+                    facts.n_ctx
+                };
+                facts.batch = live.batch;
+                facts.total_slots = live.batch.max(1);
+            }
+            Some(facts)
+        });
     Ok((booked, backends, failures))
 }
 
@@ -2038,11 +2104,119 @@ fn basalt_backend(
     let caps = render
         .as_ref()
         .map_or_else(serde_json::Map::new, |render| render.caps.clone());
+    // The `/props` `chat_template` the model's render answers (ENGINE-FACTS P3:
+    // Python's `svc.template.source`, `serve/handler.py` 968).
+    let template_source = template_source_of(render.as_ref().map(|render| &render.template));
     let served = match render {
         Some(render) => served.with_render(Arc::new(render)),
         None => served,
     };
-    Ok((Arc::new(served) as Arc<dyn ReplicaBackend>, caps))
+    Ok((Arc::new(served) as Arc<dyn ReplicaBackend>, caps, template_source))
+}
+
+/// The `/props` `chat_template` of a Basalt model's render (ENGINE-FACTS P3):
+/// Python's `svc.template.source` (`serve/handler.py` 968) - the named encoder's
+/// source for the two dialects whose template IS an encoder (`Qwen4Template`'s
+/// `serve/models/qwen4.py` 27, `DeepseekTemplate`'s `serve/models/deepseek41.py`
+/// 40), and `""` for a Jinja template or no render, where Python reports the
+/// template's own text (its pack's `chat_template.jinja`, else its bundled one)
+/// and Flowtilla's facts carry no such text yet (a followup).
+fn template_source_of(template: Option<&flowtilla_engine::basalt::render::RenderTemplate>) -> &'static str {
+    use flowtilla_engine::basalt::render::RenderTemplate;
+    match template {
+        Some(RenderTemplate::Qwen4(_)) => "qwen4 encoder (serve/models/qwen4_encoding.py)",
+        Some(RenderTemplate::DeepSeek41) => "deepseek41 encoder (serve/models/deepseek41_encoding.py)",
+        _ => "",
+    }
+}
+
+/// The engine release's version (ENGINE-FACTS P3): Python's BUILD.json seed,
+/// read the way `ProcessEngine.__init__` reads it (basalt @ 0db0a4faa
+/// `serve/engine/process.py` 330-333: the `BUILD.json` beside the engine binary,
+/// its `version` word, `None` where the release has none or cannot be read). The
+/// INFO `engine=` overwrite at READY (`serve/engine/process.py` 437-439) is the
+/// engine's own word once it runs, not a start-up one: the static table answers
+/// the seed only, and a model whose release carries no BUILD.json answers no
+/// version.
+fn build_version(engine_bin: &str) -> Option<String> {
+    let path = Path::new(engine_bin).parent()?.join("BUILD.json");
+    let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    value.get("version")?.as_str().map(str::to_string)
+}
+
+/// One checked model's static engine facts (ENGINE-FACTS P3): the figures the
+/// start-up wiring knows before any engine starts, every one with the source
+/// Python reads it from - `None`/empty where Python's answer has no start-up
+/// source either, never an invented figure:
+/// - `engine`: `"basalt"` for a Basalt model, empty for the generic adapter
+///   (Python is Basalt-only; the task's own words: the generic adapter has no
+///   Basalt facts);
+/// - `version`: the BUILD.json seed ([`build_version`], Basalt only);
+/// - `n_ctx`: the configured `--max-context` ([`configured_context`], the
+///   process.py 317-318 seed); the shown-context chain's live figures
+///   (`max_context or known_ctx`, `serve/service.py` 120-121 and 1237) overlay
+///   it at read time, in [`checked_books`]' `of_model` closure;
+/// - `total_slots`/`batch`: the replica's live [`flowtilla_engine::backend::LiveFacts`] at read time
+///   (`serve/service.py` 1080, 1086), 0 here - a replica whose backend publishes
+///   no facts (the generic adapter) keeps the 0;
+/// - `chat_template`: [`template_source_of`]'s answer;
+/// - `sampling_defaults`: the already-ordered merged map the booking wrote
+///   (`ServerConfig::sampling_defaults`, lane E prep 1's one source - never
+///   re-parsed here in a different order);
+/// - `model_path`: the model file's own path - the engine's `--model` argument
+///   byte for byte (Basalt: `argv.rs` `model_args` builds `["--model",
+///   model_path]` from `LaunchSpec::model_path`, which is `spec.entry.path`; the
+///   generic adapter renders `{model_path}` into the profile's argv from the
+///   same field);
+/// - `vision`: `Some` the launch vision after the lazy drop for a Basalt model -
+///   the same value the vision map carries (`serve/service.py` 1507-1508 `self.vision
+///   is None`); `None` for the generic adapter, which has no vision wiring of its own
+///   to report: the fact holds no record, [`flowtilla_server::facts::EngineFacts::vision`]
+///   stays `None`, the media check skips and the engine answers on its own, as it
+///   always has (ENGINE-FACTS P3's regression guard - the fill must not turn "no
+///   record" into a known-off `Some(false)`);
+/// - `video`: `false` - Python's `video_on` is `false` whenever the vision is
+///   none (`serve/service.py` 1441-1442), and the vision-on case reads the
+///   encoder's `VIDEO` line and the `FFmpeg` check, which have no start-up source
+///   (a followup);
+/// - `autoload`: `true` for Basalt - Python's `hasattr(engine, "restart")`
+///   (`serve/handler.py` 969), and `ProcessEngine.restart`
+///   (`serve/engine/process.py` 717) is the engine Flowtilla restarts on demand;
+///   `false` for the generic adapter, which has no Python counterpart;
+/// - `elastic_kv_ceiling`: `None` - Python reads the INFO word live
+///   (`serve/service.py` 1324); the engine has not sent it at start-up;
+/// - `fit_max_tokens`: the fit set's own answer (`serve/server.py` 501).
+fn booked_facts(
+    spec: &ModelSpec,
+    model: Option<&ModelSettings>,
+    template_source: &str,
+    sampling: Option<&serde_json::Map<String, serde_json::Value>>,
+    vision: Option<bool>,
+    fit: bool,
+) -> flowtilla_server::facts::Facts {
+    use flowtilla_server::facts::Facts;
+    let basalt = spec.backend == BackendKind::Basalt;
+    let version = if basalt {
+        model.and_then(|m| m.get("--engine-bin")).and_then(build_version)
+    } else {
+        None
+    };
+    Facts {
+        engine: if basalt { "basalt".to_string() } else { String::new() },
+        version,
+        n_ctx: configured_context(model),
+        total_slots: 0,
+        chat_template: template_source.to_string(),
+        sampling_defaults: sampling.cloned().unwrap_or_default(),
+        model_path: Some(spec.entry.path.clone()),
+        vision,
+        video: false,
+        autoload: basalt,
+        dialect_caps: serde_json::Map::new(),
+        batch: 0,
+        elastic_kv_ceiling: None,
+        fit_max_tokens: fit,
+    }
 }
 
 /// The context the model's engine is configured with, 0 when it names none:

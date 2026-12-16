@@ -27,8 +27,9 @@
 //! - the launcher refuses `--serve*` and `--mock-engine` (`llm-serve`'s
 //!   `is_server_listener` excludes `--mock-engine`) with exit 2 and nothing
 //!   started (`identity_launcher_refuses_serve_and_mock_engine`);
-//! - `/props`' `model_path` (`identity_props_model_path_gap`, a gap test -
-//!   see its comment);
+//! - `/props`' `model_path` equals the engine child's `--model` argument byte
+//!   for byte, read from the child's `/proc/<pid>/cmdline`
+//!   (`identity_props_model_path`);
 //! - a TERM to the server's whole session - the way `llm-serve`'s
 //!   `stop_session` signals `pkill -TERM -s <sid>`, here built from
 //!   `/proc/<pid>/stat` session fields - ends flowtilla and its engine child
@@ -137,8 +138,18 @@ fn require_program(name: &str, hint: &str) {
     );
 }
 
-/// The one-profile `--config` of `boot_openai_child.rs`: the child is a
-/// loopback `socat` from the port the launcher hands `{port}` to the fake.
+/// The one-profile `--config` of `boot_openai_child.rs`, with the profile's argv
+/// carrying `--model {model_path}` the way a real `openai_child` launch does
+/// (`llama_server.json`'s `--model {model_path}`): the child is a loopback
+/// `socat` from the port the launcher hands `{port}` to the fake, wrapped in
+/// `bash -c` so the model words stay in the child's OWN `/proc/<pid>/cmdline`
+/// (an `exec` would replace them, and `socat` itself refuses any word but its
+/// two addresses) - `bash -c '<socat> & wait'` keeps the wrapper's argv intact,
+/// the stop ladder's process-group signal still ends the `socat` with it (the
+/// fork stays in the group), and when the ladder ends the `socat` the wrapper's
+/// `wait` returns and the wrapper exits by itself. `identity_props_model_path`
+/// reads the `--model` word from the child's cmdline and compares it with
+/// `/props`.
 fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
     let config = json!({
         "version": 2,
@@ -146,9 +157,10 @@ fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
         "engine": {},
         "profiles": [{
             "name": "fakechild",
-            "argv": ["socat",
-                     "TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork",
-                     format!("TCP:127.0.0.1:{fake_port}")],
+            "argv": ["bash", "-c",
+                     format!("socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork \
+                              TCP:127.0.0.1:{fake_port} & wait"),
+                     "--model", "{model_path}"],
             "env": [],
             "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
             "stop": "signals",
@@ -319,6 +331,31 @@ fn socats_forwarding(fake_port: u16) -> Vec<u32> {
 /// the LC5 boot tests use.
 fn signal(sig: &str, pid: u32) {
     let _ = Command::new("kill").args([sig, &pid.to_string()]).status();
+}
+
+/// A session member still LIVE: its `/proc/<pid>/stat` names a state that is
+/// neither `Z` (zombie: ended, only awaiting its parent's reap) nor `X` (going
+/// away), and the stat itself reads. The zombie is the session test's own
+/// late-comer: the engine `socat`'s fork for a health probe that ends AFTER
+/// its parent ended - reparented to this test process (the subreaper), which
+/// reaps it only at Drop - and a zombie is no longer a member holding the
+/// session, the same reading `tool_gate.rs`'s `live_tree` gives (ds-tg1d-r8:
+/// `ENOENT`/`ESRCH` only count as ended; any other read error is an error,
+/// never "ended").
+fn live_in_session(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat
+            .rfind(')')
+            .and_then(|end| stat[end + 1..].split_whitespace().next())
+            .is_some_and(|state| state != "Z" && state != "X"),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                || err.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+        {
+            false
+        }
+        Err(err) => panic!("/proc/{pid}/stat cannot be read: {err}"),
+    }
 }
 
 /// The server booted through the launcher: the child we spawned (the
@@ -1039,24 +1076,42 @@ fn identity_launcher_refuses_serve_and_mock_engine() {
     }
 }
 
-/// (d) The GAP test: `/props` does not answer `model_path` yet in this
-/// build.
-///
-/// Plan §10.2 item 2 lists `/props` (`model_path`, `model_alias`) among the
-/// fields `llm-serve`/`llm-stats` read, and `routes/mod.rs`'s `engine_facts`
-/// default says "LC5 fills it" - the LC5 wiring of the engine facts into
-/// `ServerConfig` (plan §6's phase-2 LC5 row: `server/{main,lib}.rs`, the
-/// MVP table's TG1 row depends on it) is what lands it. `main.rs` fills no
-/// `engine_facts` on this tree, so `/props` answers only the router's own
-/// books (`status.rs`'s facts-less body) and the field is ABSENT. When the
-/// LC5 wiring lands, rename and extend this test to assert the answer
-/// equals the engine child's `--model` argument byte for byte, read from
-/// the child's `/proc/<pid>/cmdline` (the openai_child profile renders
-/// `{model_path}` into the child's argv). It is a failure, never a skip.
+/// The server's direct child whose `/proc/<pid>/cmdline` carries `--model` -
+/// the engine child of the loaded model (the config's profile renders
+/// `--model {model_path}` into the child's argv, `write_config`). Its pid and
+/// the cmdline's words; `None` when no child of the server carries the word.
+fn engine_model_child(server: u32) -> Option<(u32, Vec<String>)> {
+    let entries = fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if ppid_of(pid) != Some(server) {
+            continue;
+        }
+        let Some(words) = proc_cmdline(pid) else { continue };
+        if words.iter().any(|word| word == "--model") {
+            return Some((pid, words));
+        }
+    }
+    None
+}
+
+/// (d) `/props`' `model_path` is the engine child's `--model` argument byte for
+/// byte (plan §10.2 item 2: the field `llm-serve`/`llm-stats` read; Python's
+/// `serve/handler.py` 971-973 answers `svc.engine.model_path` - the engine's
+/// own `--model` word, `serve/engine/process.py` 300
+/// `flag_value(args, "--model")`). The config's `openai_child` profile carries
+/// `--model {model_path}` the way a real launch does (`write_config`, the
+/// `llama_server` profile's own `--model {model_path}`): the word the router
+/// rendered into the child's `/proc/<pid>/cmdline` - the profile's argv filled
+/// from `LaunchSpec::model_path`, the model file's resolved path - and the word
+/// the static engine facts answer for the model are the same bytes. It is a
+/// failure, never a skip.
 #[tokio::test(flavor = "multi_thread")]
-async fn identity_props_model_path_gap() {
+async fn identity_props_model_path() {
     require_program("socat", "install it (apt install socat)");
-    let dir = scratch("props_gap");
+    let dir = scratch("props_model_path");
     let fake = start(vec![health_route()]);
     let mut boot = Boot::start(&dir, fake.port, false);
     wait_health(&mut boot).await;
@@ -1065,13 +1120,28 @@ async fn identity_props_model_path_gap() {
     assert_eq!(status_of(&answer), Some(200), "GET /props: {}", boot.tails());
     let body: serde_json::Value = serde_json::from_slice(&payload_of(&answer)).expect("the /props body is JSON");
     assert_eq!(body["model_alias"], "m", "the /props body: {body}");
-    assert!(
-        body.get("model_path").is_none(),
-        "/props answers model_path = {} on a build whose engine facts are not wired yet: \
-         the LC5 wiring (plan §6 LC5 row, fills routes/mod.rs's engine_facts) landed - \
-         extend this test to compare the value with the engine child's --model argument \
-         byte for byte instead of pinning the gap",
-        body["model_path"]
+    let given = body
+        .get("model_path")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("/props answers no model_path for the booted model: {body}"));
+    let (pid, words) = engine_model_child(boot.pid).unwrap_or_else(|| {
+        panic!(
+            "the server {} runs no engine child whose cmdline carries --model: {}",
+            boot.pid,
+            boot.tails()
+        )
+    });
+    let at = words
+        .iter()
+        .position(|word| word == "--model")
+        .expect("the child's cmdline carries --model (engine_model_child matched on it)");
+    let launched = words
+        .get(at + 1)
+        .unwrap_or_else(|| panic!("the child {pid}'s --model carries no value: {words:?}"));
+    assert_eq!(
+        given, launched,
+        "/props' model_path is not the engine child's --model byte for byte \
+         (/props: {given:?}, child {pid} cmdline: {words:?})"
     );
     finish(&mut boot, fake).await;
 }
@@ -1115,7 +1185,9 @@ async fn identity_session_term_ends_server_and_engine() {
         }
     }
     // The stop bound: every member gone (ours reaped by us, the forked
-    // grandchild by its reparent).
+    // grandchild by its reparent) - a zombie is gone ([`live_in_session`]:
+    // the engine `socat`'s late fork ends after its parent and waits for the
+    // subreaper's reap, which Drop runs).
     let deadline = tokio::time::Instant::now() + BOOT_WAIT;
     let left = loop {
         if boot.owns {
@@ -1123,7 +1195,7 @@ async fn identity_session_term_ends_server_and_engine() {
         }
         let left: Vec<u32> = session_pids(sid)
             .into_iter()
-            .filter(|pid| proc_cmdline(*pid).is_some())
+            .filter(|pid| live_in_session(*pid))
             .collect();
         if left.is_empty() || tokio::time::Instant::now() >= deadline {
             break left;
@@ -1132,8 +1204,12 @@ async fn identity_session_term_ends_server_and_engine() {
     };
     assert!(
         left.is_empty(),
-        "session {sid} still holds {left:?} {} s after the session TERM: {}",
+        "session {sid} still holds {left:?} {} s after the session TERM \
+         (each: pid, parent, exe, cmdline {:?}): {}",
         BOOT_WAIT.as_secs(),
+        left.iter()
+            .map(|pid| (*pid, ppid_of(*pid), proc_exe_basename(*pid), proc_cmdline(*pid)))
+            .collect::<Vec<_>>(),
         boot.tails()
     );
     assert!(

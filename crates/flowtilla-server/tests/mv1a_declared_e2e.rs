@@ -83,7 +83,7 @@ fn backend() -> Arc<FakeBackend> {
 fn facts(vision: bool) -> EngineFacts {
     EngineFacts::from_fn(move |_| {
         Some(Facts {
-            vision,
+            vision: Some(vision),
             ..Facts::default()
         })
     })

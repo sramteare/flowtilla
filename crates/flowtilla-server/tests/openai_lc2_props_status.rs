@@ -40,7 +40,7 @@ fn basalt_facts() -> Facts {
         chat_template: "T".into(),
         sampling_defaults: sampling.as_object().expect("an object").clone(),
         model_path: Some("/m.gguf".into()),
-        vision: true,
+        vision: Some(true),
         video: false,
         autoload: true,
         dialect_caps: caps.as_object().expect("an object").clone(),

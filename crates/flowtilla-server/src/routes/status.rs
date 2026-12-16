@@ -38,7 +38,9 @@ use super::{alias_of, await_name, query_model, shown_alias, shown_model, shown_o
 /// `shown.engine.max_context`: the wired engine facts' `n_ctx`, the Python's
 /// 0 while no engine has answered, `serve/engine/process.py` 317/351),
 /// `model` (L565, the shown model's alias `shown.model`), `images` (L566,
-/// `shown.vision is not None`: the facts' `vision`), `api_key` (L566,
+/// `shown.vision is not None`: the facts' `vision`, `false` where the facts hold
+/// no vision record - a generic model, which Flowtilla wires no vision of its own
+/// for, and Python's word is a bool), `api_key` (L566,
 /// `bool(shared.api_key)`), `loaded` (L567, `shown.loaded()`,
 /// `serve/service.py` 290) and `loading` (L567, `shown.loading`) from the
 /// core's state word of the shown model, `service` (L567: Basalt's - the
@@ -94,7 +96,7 @@ pub(crate) async fn health(State(shared): State<Shared>, _req: Request) -> Respo
              \"loaded\": {loaded}, \"loading\": {loading}, \"service\": \"basalt\", \"percent\": {}, \"swap\": \
              null}}",
             facts.as_ref().map_or(0, |facts| facts.n_ctx),
-            facts.as_ref().is_some_and(|facts| facts.vision),
+            facts.as_ref().is_some_and(|facts| facts.vision.unwrap_or(false)),
             !shared.cfg.api_key.is_empty(),
             percent.map_or_else(|| "null".to_string(), |percent| percent.to_string()),
         ),
@@ -685,7 +687,10 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
 
 /// The `/props` body of a model whose engine has answered: the Python's dict
 /// in the Python's key order (`serve/handler.py` 945-980), `model_path` and
-/// `build_info` appended only where the engine gives them. The `basalt` block
+/// `build_info` appended only where the engine gives them. The `modalities` row
+/// answers the facts' own records: `vision` stands `null` where the facts hold no
+/// vision record (the generic adapter - Flowtilla wires none of its own, and the
+/// engine answers on its own), never an invented `false`. The `basalt` block
 /// is Basalt's own (engine-agnostic: other engines get none yet - followup).
 /// The `params` row is [`generation_params`] over `configured` - the
 /// per-model sampling defaults the start-up wiring booked - where the model has
