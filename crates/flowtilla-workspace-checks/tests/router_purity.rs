@@ -379,12 +379,16 @@ fn ident_is(text: &[char], start: usize, word: &str) -> bool {
         && (start + word.len() == text.len() || !is_ident_char(text[start + word.len()]))
 }
 
-/// Spans `[start, end)` of every `use` item in `text`: from the `u` of the
-/// whole-token `use` keyword (an optional `pub`/`pub(...)` in front of it
+/// Spans `[start, end)` of every `use` *import* item in `text`: from the `u` of
+/// the whole-token `use` keyword (an optional `pub`/`pub(...)` in front of it
 /// changes nothing below the `use`) through the item's `;`, or the end of the
-/// text when unterminated. Use items are expanded by [`use_tree_hits`] instead
-/// of pattern-scanned, and the plain scan skips these spans, so an item is
-/// counted exactly once. A `use` inside a comment or string is already blanked.
+/// text when unterminated. A `use` starts an import only when, after optional
+/// whitespace in the compact view, the next char is an identifier start, `:`
+/// (leading `::`) or `{`: a `use<'a>` precise capture is code, not an import,
+/// and its span would swallow the code that follows. Use items are expanded by
+/// [`use_tree_hits`]; the plain scan drops a hit inside a use span only when
+/// the expander reported a hit for that same span. A `use` inside a comment or
+/// string is already blanked.
 fn use_item_spans(text: &[char]) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut i = 0;
@@ -393,6 +397,18 @@ fn use_item_spans(text: &[char]) -> Vec<(usize, usize)> {
             && (i == 0 || !is_ident_char(text[i - 1]))
             && (i + 3 == text.len() || !is_ident_char(text[i + 3]));
         if !whole {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 3;
+        while j < text.len() && text[j].is_whitespace() {
+            j += 1;
+        }
+        let starts_import = match text.get(j) {
+            Some(&c) => c.is_alphabetic() || c == '_' || c == ':' || c == '{',
+            None => false,
+        };
+        if !starts_import {
             i += 1;
             continue;
         }
@@ -507,16 +523,35 @@ fn parse_use_item(
 }
 
 /// Classifies one expanded `use` path into a hit: (a) it equals or starts with
-/// a banned `std` path ([`USE_BANNED_STD`]), (b) it imports the whole `std` or
-/// `std::sync` module, which hides banned children (`use std as s;`,
-/// `use std::sync;`, `use std::sync as s;`), or (c) its first segment is a
-/// banned crate ([`USE_BANNED_CRATES`]). Returns the offset of the leaf
+/// a banned `std` path ([`USE_BANNED_STD`]) — a glob under or equal to one
+/// counts too —, (b) it imports the whole `std` or `std::sync` module, which
+/// hides banned children (`use std as s;`, `use std::sync;`,
+/// `use std::sync as s;`, `use std::*;`, `use std::sync::*;`), or (c) its first
+/// segment is a banned crate ([`USE_BANNED_CRATES`]). Returns the offset of the leaf
 /// segment (so a grouped import is reported on the line of the offending
 /// segment) and the canonical pattern name: the banned path's pattern, the
 /// literal `std module import` for (b), or the crate's `name::` for (c).
 fn use_path_hit(path: &[(String, usize)]) -> Option<(usize, String)> {
     let leaf = path.last()?.1;
     let joined = path.iter().map(|(seg, _)| seg.as_str()).collect::<Vec<_>>().join("::");
+    if path.last().is_some_and(|(seg, _)| seg == "*") {
+        // A glob import hides whatever the prefix module re-exports, so it is
+        // judged on the prefix alone: `use std::sync::*;` is the whole-module
+        // import, and a glob under or equal to a banned std path is banned there.
+        let prefix = path[..path.len() - 1]
+            .iter()
+            .map(|(seg, _)| seg.as_str())
+            .collect::<Vec<_>>()
+            .join("::");
+        if prefix == "std" || prefix == "std::sync" {
+            return Some((leaf, "std module import".to_string()));
+        }
+        for &(banned, pattern) in USE_BANNED_STD {
+            if prefix == banned || prefix.starts_with(&format!("{banned}::")) {
+                return Some((leaf, pattern.to_string()));
+            }
+        }
+    }
     if joined == "std" || joined == "std::sync" {
         return Some((leaf, "std module import".to_string()));
     }
@@ -532,13 +567,14 @@ fn use_path_hit(path: &[(String, usize)]) -> Option<(usize, String)> {
     None
 }
 
-/// Hits of the use-tree expander: (offset, canonical pattern name) for every
-/// banned import the `use` items in `spans` (see [`use_item_spans`]) denote
-/// once expanded. The whole tree is parsed, so grouped, nested, aliased and
-/// `pub` imports are all seen, with arbitrary whitespace between tokens.
-fn use_tree_hits(text: &[char], spans: &[(usize, usize)]) -> Vec<(usize, String)> {
+/// Hits of the use-tree expander: (index of the use span in `spans` the hit
+/// came from, offset, canonical pattern name) for every banned import the `use`
+/// items in `spans` (see [`use_item_spans`]) denote once expanded. The whole
+/// tree is parsed, so grouped, nested, aliased and `pub` imports are all seen,
+/// with arbitrary whitespace between tokens.
+fn use_tree_hits(text: &[char], spans: &[(usize, usize)]) -> Vec<(usize, usize, String)> {
     let mut hits = Vec::new();
-    for &(start, end) in spans {
+    for (span, &(start, end)) in spans.iter().enumerate() {
         let mut i = skip_ws(text, start + 3);
         // Optional leading `::`.
         if text.get(i) == Some(&':') && text.get(i + 1) == Some(&':') {
@@ -548,8 +584,8 @@ fn use_tree_hits(text: &[char], spans: &[(usize, usize)]) -> Vec<(usize, String)
         let mut paths: Vec<Vec<(String, usize)>> = Vec::new();
         parse_use_item(text, i, end, &mut prefix, &mut paths);
         for path in &paths {
-            if let Some(hit) = use_path_hit(path) {
-                hits.push(hit);
+            if let Some((offset, pattern)) = use_path_hit(path) {
+                hits.push((span, offset, pattern));
             }
         }
     }
@@ -616,16 +652,25 @@ fn find_violations(files: &[(String, String)], table: &PurityTable) -> Vec<Strin
         let mut hits: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let compact_chars: Vec<char> = compact.chars().collect();
         let use_spans = use_item_spans(&compact_chars);
+        let tree_hits = use_tree_hits(&compact_chars, &use_spans);
+        // A use span whose expansion reported a hit is counted once, by the
+        // expander: the plain scan drops the hits inside that span. A span
+        // whose expansion found nothing still has its plain hits counted.
+        let expanded: BTreeSet<usize> = tree_hits.iter().map(|&(span, _, _)| span).collect();
         for &(pattern, _) in BANNED {
             for offset in whole_token_matches(&compact, pattern) {
-                if use_spans.iter().any(|&(s, e)| s <= offset && offset < e) {
-                    continue; // use items are expanded by use_tree_hits, not pattern-scanned
+                let in_expanded_span = use_spans
+                    .iter()
+                    .enumerate()
+                    .any(|(span, &(s, e))| s <= offset && offset < e && expanded.contains(&span));
+                if in_expanded_span {
+                    continue;
                 }
                 hits.entry(pattern.to_string()).or_default().push(offset);
             }
         }
-        for (offset, pattern) in use_tree_hits(&compact_chars, &use_spans) {
-            hits.entry(pattern).or_default().push(offset);
+        for (_, offset, pattern) in &tree_hits {
+            hits.entry(pattern.clone()).or_default().push(*offset);
         }
         for allow in table.allow.iter().filter(|a| a.file == *path) {
             let found = hits.get(&allow.pattern).map_or(0, Vec::len);
@@ -925,6 +970,96 @@ fn std_sync_aliased_module_import_fails() {
     let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
     assert!(violations[0].contains("std module import"), "{violations:?}");
+}
+
+#[test]
+fn std_sync_glob_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::sync::*;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std module import"), "{violations:?}");
+}
+
+#[test]
+fn std_glob_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::*;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std module import"), "{violations:?}");
+}
+
+#[test]
+fn std_sync_braced_glob_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::sync::{*};\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std module import"), "{violations:?}");
+}
+
+#[test]
+fn std_braced_glob_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::{*};\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std module import"), "{violations:?}");
+}
+
+#[test]
+fn std_fs_glob_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::fs::*;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::fs"), "{violations:?}");
+}
+
+#[test]
+fn std_io_prelude_glob_import_fails() {
+    let files = fixture_files(&[("f.rs", "use std::io::prelude::*;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::io"), "{violations:?}");
+}
+
+#[test]
+fn std_collections_glob_import_passes() {
+    let files = fixture_files(&[("f.rs", "use std::collections::*;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn crate_glob_import_passes() {
+    let files = fixture_files(&[("f.rs", "use crate::core::types::*;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn precise_capture_use_does_not_hide_code() {
+    let files = fixture_files(&[(
+        "f.rs",
+        "fn f() -> impl Iterator<Item = u8> + use<'a> { tokio::spawn(x); }\n",
+    )]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("tokio"), "{violations:?}");
+}
+
+#[test]
+fn use_std_fs_import_is_counted_once() {
+    let files = fixture_files(&[("f.rs", "use std::fs;\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(violations[0].contains("std::fs"), "{violations:?}");
+}
+
+#[test]
+fn pub_use_std_fs_io_import_is_counted_per_name() {
+    let files = fixture_files(&[("f.rs", "pub use std::{fs, io};\n")]);
+    let violations = find_violations(&files, &fixture_table(&[], Vec::new()));
+    assert_eq!(violations.len(), 2, "unexpected violations: {violations:?}");
+    assert!(violations.iter().any(|v| v.contains("std::fs")), "{violations:?}");
+    assert!(violations.iter().any(|v| v.contains("std::io")), "{violations:?}");
 }
 
 #[test]
