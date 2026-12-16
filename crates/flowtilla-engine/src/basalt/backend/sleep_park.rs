@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use crate::backend::{ParkCheck, ParkOutcome, Parked};
 use crate::basalt::suspend::CheckpointDriver;
-use crate::outcome::{EngineError, EngineResult};
+use crate::outcome::{EngineError, EngineResult, ENGINE_ERROR_KIND};
 
 use super::life::BasaltBackend;
 use super::session_task::{CtlOutcome, NOT_SENT};
@@ -89,9 +89,11 @@ impl BasaltBackend {
         // Every answer but a landed sleep leaves the engine awake as it was:
         // Python's failure paths of P793-802 store no `asleep`, so the claim
         // clears on all of them - the Busy, the refusals, the deaths and the
-        // WAKE that undoes a refused sleep. (The landed sleep disarms the guard
-        // inside `sleep_claimed`.)
-        if !matches!(outcome, Ok(ParkOutcome::Slept | ParkOutcome::Parked(_))) {
+        // WAKE that undoes a refused sleep. (The landed sleep settles the
+        // claim inside `sleep_claimed`.) A claim whose landing handed off to
+        // a blocking driver call (CC1 fix 2 MEDIUM 1) has settled itself -
+        // the spent guard owes nothing here.
+        if !guard.spent() && !matches!(outcome, Ok(ParkOutcome::Slept | ParkOutcome::Parked(_))) {
             guard.finish(SuspendState::Awake);
         }
         outcome
@@ -126,13 +128,24 @@ impl BasaltBackend {
             CtlOutcome::Figures(figures) => self.note_figures(&figures),
         }
         // The footprint reader asks the machine (NVML), so it runs on a
-        // blocking thread (CC1 review MEDIUM 2); a measurement that could not
-        // run measures nothing - empty, the shape Python's `None` answers
-        // (`serve/util/vram.py:55-67`), which the checks pass on as unknown.
+        // blocking thread (CC1 review MEDIUM 2). A reader that could not run
+        // is NOT an empty measurement: Python's `process_by_gpu` raising
+        // propagates out of `sleep` - the engine stays cache-down and not
+        // asleep (`serve/engine/process.py` P798-800) - so this propagates
+        // too, and the claim settles awake through the sleep family's way
+        // out; an empty footprint standing in for unknown would let the fits
+        // check pass on a measurement nobody made.
         let reader = Arc::clone(&self.suspend.parked_reader);
-        let footprint = tokio::task::spawn_blocking(move || reader(pid))
-            .await
-            .unwrap_or_default();
+        let footprint = match tokio::task::spawn_blocking(move || reader(pid)).await {
+            Ok(footprint) => footprint,
+            Err(err) => {
+                return Err(EngineError::Failed {
+                    status: None,
+                    kind: ENGINE_ERROR_KIND.to_string(),
+                    message: format!("the footprint reader could not run ({err})"),
+                });
+            }
+        };
         let parked = Parked {
             ram_mib: self.held_mib(),
             footprint_mib: footprint,
@@ -145,21 +158,41 @@ impl BasaltBackend {
         }
         // The driver's suspend moves the engine's GPU state to host memory -
         // GBs, seconds on a big model - so it runs on a blocking thread (CC1
-        // review MEDIUM 2). A drop mid-call cannot stop a driver call already
-        // running (Python's `sleep_lock` holder runs to completion either
-        // way): the claim guard lands the book, and the engine ends where the
-        // guard arms it.
+        // review MEDIUM 2), and the claim hands off (CC1 fix 2 MEDIUM 1):
+        // the book cannot settle while the FFI is in flight - a dropped
+        // future leaves it `GoingToSleep` and the blocking task lands it as
+        // the abandoned claim would if the answer has no taker - so no wake,
+        // close or second sleep can ever race the checkpoint.
+        let (mut task_landing, mut landing) = guard.hand_off();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let suspending = Arc::clone(driver);
-        let why = match tokio::task::spawn_blocking(move || suspending.suspend(pid)).await {
-            Ok(why) => why,
-            Err(err) => Some(format!("the driver could not run the suspension ({err})")),
+        tokio::task::spawn_blocking(move || {
+            let why = suspending.suspend(pid);
+            task_landing.answer(why, done_tx);
+        });
+        // The blocking task ended without answering (its FFI call is
+        // panic-free by the workspace's denies): the claim lands as the
+        // abandoned one would - the armed end fires, the engine ends
+        // where it stands.
+        let Ok(why) = done_rx.await else {
+            landing.land_abandoned();
+            return Err(EngineError::Died {
+                note: NOT_SENT.to_string(),
+            });
         };
         if let Some(why) = why {
-            self.wake_back().await?;
-            return Err(refusal(why));
+            // The driver refused: the WAKE undo runs as before (P799), and
+            // the claim settles awake either way - the sleep family's way
+            // out lands the spent guard's claim the same.
+            let undone = self.wake_back().await;
+            landing.settle(SuspendState::Awake);
+            return match undone {
+                Ok(()) => Err(refusal(why)),
+                Err(wb) => Err(wb),
+            };
         }
         self.set_asleep(Some(parked.clone()));
-        guard.finish(SuspendState::Asleep);
+        landing.settle(SuspendState::Asleep);
         Ok(if park {
             ParkOutcome::Parked(parked)
         } else {

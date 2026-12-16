@@ -27,7 +27,7 @@ use crate::outcome::{EngineError, EngineResult, ShortCard, ENGINE_ERROR_KIND};
 use super::life::BasaltBackend;
 use super::session_task::{CtlOutcome, NOT_SENT};
 use super::sleep_book::{ParkedReader, SuspendState, WakeClaim};
-use super::sleep_claim::{self, ClaimGuard};
+use super::sleep_claim::{self, FfiLanding};
 use super::state::RunState;
 
 impl BasaltBackend {
@@ -102,9 +102,12 @@ impl BasaltBackend {
         // `available()` stays synchronous on purpose (CC1 review MEDIUM 2):
         // after the process-global init - which the server pays on a blocking
         // thread at boot (`suspend_cuda::warm`) - it is a cheap `OnceLock`
-        // read, and hopping it would reorder the wake's claim against an
-        // in-flight sleep (the interleaving the sleep book encodes). A driver
-        // that never warmed pays its bounded one-time init here.
+        // read, and hopping it to a blocking thread would reorder the claim:
+        // two concurrent sleepers can both leave for the pool and the second
+        // can claim before the first - the interleaving the sleep book
+        // encodes and `basalt_la4_fix_fc_sleep` pins (a wake that must wait
+        // out an in-flight sleep). A driver that never warmed pays its
+        // bounded one-time init here.
         if !driver.available() {
             guard.finish(SuspendState::Asleep);
             return Err(EngineError::Unsupported("wake"));
@@ -136,20 +139,35 @@ impl BasaltBackend {
             guard.arm_end(tx, "the wake was abandoned before the engine answered".to_string());
         }
         // The driver's resume puts the GPU state back - the blocking half of
-        // the wake (CC1 review MEDIUM 2) - so it runs on a blocking thread. A
-        // resume that could not run is a resume whose state cannot come back:
-        // the wake ends the engine exactly as a refused resume does
-        // (P816-827, P2196-2205).
+        // the wake (CC1 review MEDIUM 2) - so it runs on a blocking thread,
+        // and the claim hands off (CC1 fix 2 MEDIUM 1): the book stays
+        // `Waking` until the FFI answers - a dropped future mid-call leaves
+        // it so and the blocking task lands it as the abandoned claim would
+        // if the answer has no taker - so no close or second wake can race
+        // the restore, and a drop after the answer ends the engine as the
+        // armed guard always did.
+        let (mut task_landing, mut landing) = guard.hand_off();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let resuming = Arc::clone(&driver);
-        let why = match tokio::task::spawn_blocking(move || resuming.resume(pid)).await {
-            Ok(why) => why,
-            Err(err) => Some(format!("the driver could not run the resumption ({err})")),
+        tokio::task::spawn_blocking(move || {
+            let why = resuming.resume(pid);
+            task_landing.answer(why, done_tx);
+        });
+        // The blocking task ended without answering (its FFI call is
+        // panic-free by the workspace's denies): the claim lands as the
+        // abandoned one would - the armed end fires, the engine ends
+        // where it stands - and the caller gets `EngineDied`.
+        let Ok(why) = done_rx.await else {
+            landing.land_abandoned();
+            return Err(EngineError::Died {
+                note: NOT_SENT.to_string(),
+            });
         };
         if let Some(why) = why {
             // P816-827 and P2196-2205: the state cannot come back and a frozen
             // process would never answer QUIT - it ends where it sleeps, and the
             // caller gets `EngineDied`.
-            return Err(self.wake_over(why, &mut guard).await);
+            return Err(self.wake_over(why, &mut landing).await);
         }
         // The book stays `Waking` across the WAKE (fix run fc M8): Python sends
         // it under `sleep_lock` with the FIFO held (P812, P819-822), so it is
@@ -158,16 +176,16 @@ impl BasaltBackend {
         match self.ctl("WAKE".to_string()).await {
             CtlOutcome::Figures(figures) => {
                 self.note_figures(&figures);
-                guard.finish(SuspendState::Awake);
+                landing.settle(SuspendState::Awake);
                 Ok(())
             }
             // Anything but the VRAM line - the refusal, the death, and the Busy
             // that cannot happen in Python - is its ValueError of P822-826: the
             // caches could not come back, so asleep is cleared, the engine goes
             // silent, and the answer is `EngineDied`.
-            CtlOutcome::Refused(why) => Err(self.wake_over(why, &mut guard).await),
-            CtlOutcome::Dead(note) => Err(self.wake_over(note, &mut guard).await),
-            CtlOutcome::Busy => Err(self.wake_over(EngineError::Busy.to_string(), &mut guard).await),
+            CtlOutcome::Refused(why) => Err(self.wake_over(why, &mut landing).await),
+            CtlOutcome::Dead(note) => Err(self.wake_over(note, &mut landing).await),
+            CtlOutcome::Busy => Err(self.wake_over(EngineError::Busy.to_string(), &mut landing).await),
         }
     }
 
@@ -192,16 +210,19 @@ impl BasaltBackend {
     /// GPU state cannot come back (it could never answer QUIT, P2196-2205) - and
     /// `EngineDied` carrying the why.
     ///
-    /// The fix run fe2 c NEW-1: the book stays `Waking` while that kill runs -
-    /// P812 holds `sleep_lock` across the whole branch, and Python's `asleep =
-    /// False` (P825) is only ever seen by code the lock keeps out. So no request
-    /// reaches the frozen process, `Ok` lands the fresh book of a gone process,
-    /// and a kill that could not reap it goes back to `Asleep` - a retry then
-    /// reaches the bare kill again, never a QUIT ladder over a frozen engine.
-    async fn wake_over(&self, why: String, guard: &mut ClaimGuard<'_>) -> EngineError {
+    /// The hand-off's landing takes the guard's place (CC1 fix 2 MEDIUM 1):
+    /// the book stays `Waking` while that kill runs - P812 holds `sleep_lock`
+    /// across the whole branch, and Python's `asleep = False` (P825) is only
+    /// ever seen by code the lock keeps out. So no request reaches the frozen
+    /// process, `Ok` lands the fresh book of a gone process, and a kill that
+    /// could not reap it goes back to `Asleep` - a retry then reaches the bare
+    /// kill again, never a QUIT ladder over a frozen engine. A future dropped
+    /// mid-kill fires the landing as the abandoned claim (the armed end: the
+    /// engine ends where it stands), exactly as the guard did.
+    async fn wake_over(&self, why: String, landing: &mut FfiLanding) -> EngineError {
         self.silent.send(Some(why.clone())).ok();
         let ended = self.end_asleep().await;
-        guard.finish(if ended.is_ok() {
+        landing.settle(if ended.is_ok() {
             SuspendState::Awake
         } else {
             SuspendState::Asleep

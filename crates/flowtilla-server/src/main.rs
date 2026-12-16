@@ -1806,7 +1806,7 @@ fn footprint_of(hardware: &Arc<dyn Hardware>, pid: u32) -> Vec<(u32, u64)> {
         // DIVERGENCE, documented (CC1 review LOW): Python sums the same-pid
         // entries' raw bytes and shifts once (`sum(mine) >> 20`,
         // `serve/util/vram.py:66`); the hw reader shifts each entry to MiB
-        // first (`hardware.rs:44-45`), so this sums per-entry MiB - at most a
+        // first (`nvml.rs:153-154`), so this sums per-entry MiB - at most a
         // sub-MiB undercount per extra same-pid entry on one card, never an
         // overcount, and the checks compare whole MiB. A bytes-level hw reading
         // is a later change if the divergence ever matters.

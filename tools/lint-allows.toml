@@ -318,7 +318,7 @@ reason = "the prompt recorder is the one lock in the file: a test's bookkeeping,
 
 [[unsafe]]
 path = "crates/flowtilla-engine/src/basalt/suspend_cuda.rs"
-reason = "the CUDA checkpoint FFI (CC1 sleep slice A): dlopen of the fixed, trusted `libcuda.so.1` (which runs the driver library's own initializers), the dlsym of `cuCheckpointProcessLock`, `cuCheckpointProcessCheckpoint`, `cuCheckpointProcessRestore`, `cuCheckpointProcessUnlock` and `cuInit`, and the calls through them - Python's `serve/engine/suspend.py` behind the frozen `CheckpointDriver` safe interface; the allow is scoped to the symbol loads and the entry-point calls"
+reason = "the CUDA checkpoint FFI (CC1 sleep slice A): dlopen of the fixed, trusted `libcuda.so.1` (which runs the driver library's own initializers), the dlsym of `cuCheckpointProcessLock`, `cuCheckpointProcessCheckpoint`, `cuCheckpointProcessRestore`, `cuCheckpointProcessUnlock` and `cuInit`, the calls through them, and the test module's argument-recording `stub_entry` (`unsafe extern \"C\"`, a safe fn item does not coerce to an unsafe fn pointer) - Python's `serve/engine/suspend.py` behind the frozen `CheckpointDriver` safe interface; the allows are scoped to the symbol loads, the entry-point calls and the stub"
 
 [[allow]]
 path = "crates/flowtilla-config/src/profile.rs"

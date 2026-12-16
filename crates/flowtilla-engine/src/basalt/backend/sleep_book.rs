@@ -165,6 +165,14 @@ impl SuspendBook {
         self.state.subscribe()
     }
 
+    /// Clones of the book's two publishes, for a claim's hand-off to a
+    /// blocking driver call (the claim guards' `FfiLanding`, CC1 fix 2
+    /// MEDIUM 1): the hand-off lands the book through them when the async
+    /// side cannot - clones, so the guard's own landing stays its own.
+    pub(super) fn landing_handles(&self) -> (watch::Sender<SuspendState>, watch::Sender<Option<Parked>>) {
+        (self.state.clone(), self.asleep.clone())
+    }
+
     /// Whether the engine may take a NEW request: true only when `Awake` -
     /// never while a sleep is going in, while it sleeps, while a wake is in
     /// flight, or while the engine is being ended where it sleeps (`Ending`,

@@ -15,8 +15,11 @@
 //! nothing else; each is scoped and allowed here and nowhere else - the engine
 //! root's `#![deny(unsafe_code)]` yields only to this module's documented
 //! allow, whose exact-path `[[unsafe]]` entry in `tools/lint-allows.toml` is
-//! the audited exception. The workspace's `unwrap_used` and `expect_used`
-//! denies stand - every `libloading` answer is matched.
+//! the audited exception. The tests' one further `unsafe extern "C"` fn
+//! (`stub_entry`, scoped allow with it) records the entry-point call's
+//! arguments - a safe fn item does not coerce to an unsafe fn pointer. The
+//! workspace's `unwrap_used` and `expect_used` denies stand - every `libloading`
+//! answer is matched.
 //!
 //! The load is the process-global table (Python's module `_cu`/`_tried` pair,
 //! `suspend.py:14-16`): the one dlopen + `cuInit(0)` of the process, shared by
@@ -158,11 +161,11 @@ impl Driver {
 
 /// The one-time init of the process-global table - the dlopen, the symbol
 /// loads and `cuInit(0)` - answered as [`Driver::available`] would. The server
-/// pays it on a blocking thread at boot (CC1 review MEDIUM 2), so no
-/// capability query - `capabilities()` is synchronous and the routes ask it -
-/// nor a sleep or wake ever pays it on the async executor; a driver that never
-/// warms answers `available()` with a bounded one-time init at its first call
-/// instead.
+/// pays it on a blocking thread at boot (CC1 review MEDIUM 2), so ON THE
+/// SERVER no capability query - `capabilities()` is synchronous and the
+/// routes ask it - nor a sleep or wake ever pays the init on the async
+/// executor; an engine used outside the server pays the bounded one-time init
+/// at its first `available()` call instead.
 #[must_use]
 pub fn warm() -> bool {
     Driver::new().available()
