@@ -760,15 +760,24 @@ async fn assert_request_in_flight(boot: &mut Boot, stalled: &mut TcpStream) {
     }
 }
 
-/// The test's end: the fake's port is bindable again and no `socat` of this
-/// test still forwards to it (bounded poll on a real condition).
-async fn assert_no_orphans(fake_port: u16) {
-    let probe = TcpListener::bind(("127.0.0.1", fake_port));
-    assert!(
-        probe.is_ok(),
-        "the fake's port {fake_port} is still bound after the fake ended"
-    );
-    drop(probe);
+/// The test's end: no `socat` of this test still forwards to `fake_port`
+/// (bounded poll on a real condition). With `check_port` the fake's port is
+/// proven bindable again first - but that listener-bind probe is only honest
+/// for a test that started the fake itself: a port this test only named (an
+/// engine endpoint that never answered) can be legitimately held by another
+/// concurrent test or process picking the same ephemeral port, which is no
+/// orphan of this one. Trial gate ldr-c1 (`logs/gate-ldr-c1.out`) failed
+/// `a_failed_eager_first_load_stops_the_server_with_exit_1` on exactly that
+/// probe at a port the test never owned.
+async fn assert_no_orphans(fake_port: u16, check_port: bool) {
+    if check_port {
+        let probe = TcpListener::bind(("127.0.0.1", fake_port));
+        assert!(
+            probe.is_ok(),
+            "the fake's port {fake_port} is still bound after the fake ended"
+        );
+        drop(probe);
+    }
     let deadline = tokio::time::Instant::now() + SOCAT_GRACE;
     loop {
         let left = socats_forwarding(fake_port);
@@ -866,7 +875,9 @@ async fn the_stop_does_not_wait_for_a_held_stream() {
     let fake_port = fake.port;
     fake.kill();
     drop(fake);
-    assert_no_orphans(fake_port).await;
+    // This test started the fake, so its port is this test's listener: the
+    // bind probe is honest here.
+    assert_no_orphans(fake_port, true).await;
 }
 
 /// (b) A second SIGTERM is ignored: SIGTERM, then a second SIGTERM 200 ms
@@ -921,7 +932,9 @@ async fn a_second_sigterm_is_ignored_and_the_stop_runs_to_the_end() {
     let fake_port = fake.port;
     fake.kill();
     drop(fake);
-    assert_no_orphans(fake_port).await;
+    // This test started the fake, so its port is this test's listener: the
+    // bind probe is honest here.
+    assert_no_orphans(fake_port, true).await;
 }
 
 /// (c) A SIGINT during the stop forces WITHOUT leaving: the first SIGINT
@@ -987,7 +1000,9 @@ async fn a_second_sigint_forces_the_exit() {
     let fake_port = fake.port;
     fake.kill();
     drop(fake);
-    assert_no_orphans(fake_port).await;
+    // This test started the fake, so its port is this test's listener: the
+    // bind probe is honest here.
+    assert_no_orphans(fake_port, true).await;
 }
 
 /// (d) A failed eager first load stops the server with the Python's exit
@@ -1045,5 +1060,36 @@ async fn a_failed_eager_first_load_stops_the_server_with_exit_1() {
         boot.tails()
     );
     drop(stalled);
-    assert_no_orphans(fake_port).await;
+    // This test starts no fake and no socat: `fake_port` only names an engine
+    // endpoint that never answers, so it was never this test's listener. The
+    // bind probe is off - a concurrent test or process picking the same
+    // ephemeral port can legitimately hold it, which is no orphan of this one
+    // (the ldr-c1 gate flake). The socat check below stays honest: nothing of
+    // this test ever forwarded to the port.
+    assert_no_orphans(fake_port, false).await;
+}
+
+/// The gate flake's proof (trial gate ldr-c1, `logs/gate-ldr-c1.out`, detail
+/// `logs/check/coverage.log`): `a_failed_eager_first_load_stops_the_server_with_exit_1`
+/// failed in `assert_no_orphans` with "the fake's port 34485 is still bound
+/// after the fake ended" - yet that test starts no fake and no socat. Its
+/// `free_port()` only names an engine endpoint that never answers, so the port
+/// was never this test's listener; another concurrent test or process picking
+/// the same ephemeral port can legitimately hold it. Root cause: the
+/// listener-bind probe ran for a port the test never owned. This pins the fix
+/// deterministically: with a listener of our own still held on the port, the
+/// no-listener-probe check must pass and return (the socat scan finds nothing
+/// forwarding to an ephemeral port no one forwards to); the held-port bind is
+/// never probed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_no_fake_orphan_check_does_not_probe_a_port_it_never_owned() {
+    // Hold a listener on a free port: this is the state the flake saw - the
+    // port is bound, but by someone else, not by a fake this test started.
+    let held = TcpListener::bind("127.0.0.1:0").expect("a free loopback port binds");
+    let port = held.local_addr().expect("the held port").port();
+    // The probe is off, so the bind above is never retried: the check returns
+    // even though the port is still bound. Before the fix this was the
+    // unconditional bind probe and it failed here with "still bound".
+    assert_no_orphans(port, false).await;
+    drop(held);
 }
