@@ -99,11 +99,21 @@ pub enum Prompt {
 ///
 /// Python: the role words `openai_to_messages` takes (`serve/frontend.py`
 /// L673-678): `system`, `user`, `assistant` and `tool` (the tool result's
-/// role, L635-642).
+/// role, L635-642). The Anthropic route keeps the `developer` word as sent
+/// (`serve/frontend.py` 781-783), so the IR carries it beside the four; the
+/// `OpenAI` and Responses routes map `developer` to `system` themselves
+/// (`serve/frontend.py` 685-686, `serve/api/responses.py` 202) and never
+/// build this variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     /// The system turn.
     System,
+    /// The `developer` turn: the Anthropic route's own word, kept as sent.
+    /// Qwen4 renders it as a system turn at any position
+    /// (`serve/models/qwen4_encoding.py` 156-158), and `_late_system_to_user`
+    /// (`serve/frontend.py` 557-560) never turns it, for it turns only the
+    /// literal `system`.
+    Developer,
     /// The user turn.
     User,
     /// The assistant turn.

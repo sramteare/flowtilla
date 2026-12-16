@@ -603,6 +603,7 @@ fn put_sampling(body: &mut Map<String, Value>, s: &Sampling) {
 fn message_json(m: &ChatMessage) -> Value {
     let role = match m.role {
         Role::System => "system",
+        Role::Developer => "developer",
         Role::User => "user",
         Role::Assistant => "assistant",
         Role::Tool => "tool",

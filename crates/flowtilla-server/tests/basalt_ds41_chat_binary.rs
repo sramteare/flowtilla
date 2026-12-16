@@ -415,8 +415,9 @@ fn first_prompt(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
 /// Python's render byte for byte, a GEN run went to the engine, and the fake's
 /// answer (`ok, done.`, `fake_batch.py`'s reply) comes back through `PK3b`'s
 /// `DeepseekParser` shaping. The route is the `OpenAI` one: the gate (C)
-/// (`GenRequest::render_ok`, lane D's LD-R) keeps every Anthropic and Responses
-/// request refused until their translations carry the render's words (TR1).
+/// (`GenRequest::render_ok`, lane D's LD-R) keeps every Responses request
+/// refused until its translation carries the render's words (TR1); the
+/// Anthropic route renders now (LD-R slice b).
 #[allow(clippy::too_many_lines)]
 #[test]
 fn a_deepseek41_chat_reaches_the_engine_as_pythons_prompt_and_props_answers_the_caps() {

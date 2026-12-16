@@ -239,7 +239,10 @@ fn check_videos(
         match role {
             Role::System => return Err(SYSTEM_VIDEO.to_string()),
             Role::Tool => return Err(TOOL_VIDEO.to_string()),
-            Role::User | Role::Assistant => {}
+            // Python's video check refuses only the `system` and `tool` roles
+            // (serve/service.py 1455-1464); a developer turn is neither, so it
+            // passes here like a user or assistant turn.
+            Role::User | Role::Assistant | Role::Developer => {}
         }
         if url.is_empty() {
             return Err(VIDEO_USAGE.to_string());

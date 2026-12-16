@@ -21,15 +21,21 @@
 //! which call these.
 //!
 //! A document block is refused rather than carried, at the point `_parts_of`
-//! would have expanded it ([`refuse_documents`]), in a message's blocks, in a
-//! tool result's content and in the `system`:
+//! would have expanded it ([`refuse_documents`]), in a tool result's content and
+//! in the `system`, where `_parts_of` runs on the content itself:
 //!
-//! * a document block, which Python expands through basalt @ 0db0a4faa
-//!   `serve/api/documents.py` 52-70 `expand_documents` - a URL or path source read
-//!   under the request's image policy, a PDF parsed into its text layer with a
-//!   scan's main image beside it. That is the image encoder's work, and LC1's
-//!   [`parts_of`] drops a document rather than guessing at it, so the request
-//!   answers `document content blocks are not supported yet`.
+//! * a document block - the `document` spelling in a message's blocks and all
+//!   three spellings (`DOCUMENT_PARTS`, `serve/api/documents.py` 25) in a tool
+//!   result's content and in the `system` - which Python expands through basalt @
+//!   0db0a4faa `serve/api/documents.py` 52-70 `expand_documents` - a URL or path
+//!   source read under the request's image policy, a PDF parsed into its text
+//!   layer with a scan's main image beside it. That is the image encoder's work,
+//!   and LC1's [`parts_of`] drops a document rather than guessing at it, so the
+//!   request answers `document content blocks are not supported yet`.
+//!
+//! In a message's own blocks the chain of `if`s (790-814) names only `document`
+//! (801), so the `file` and `input_file` spellings are dropped in silence there,
+//! as the Python drops them ([`blocks_of`]).
 //!
 //! A video part is carried: `_has_image` (164-166) counts `VIDEO_PARTS`, so a
 //! content holding one goes down `_parts_of`'s item path, which becomes a
@@ -162,11 +168,13 @@ pub fn messages_request(
         // (`serve/api/openai.py` 106).
         stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
         tag: None,
-        // The gate (C): this route's translation does not yet carry everything
-        // Python's render reads (prior reasoning, joined text blocks, the role
-        // mapping), so its message lists stay refused on an engine that renders.
-        // LD-R opens it.
-        render_ok: false,
+        // The gate (C), opened by LD-R slice b: this route's translation now
+        // carries everything Python's render reads - each text block its own
+        // part, the `developer` role as the system turn it is, a turn's thinking
+        // joined into its `reasoning_content`, and the `file`/`input_file` blocks
+        // dropped in silence - so its message lists render on an engine that
+        // renders, as Python's do.
+        render_ok: true,
     })
 }
 
@@ -428,11 +436,15 @@ fn translate(fields: &Map<String, Value>, think_unasked: bool) -> Result<Transla
     }
     // 780-819: the messages.
     for message in object_list(fields, "messages")? {
-        let role = message_role(&message)?;
+        // 781-783: the role is kept as sent - a `developer` message keeps its own
+        // role at any position, and only a message sent with the role `system`
+        // after the first becomes a user turn (`_late_system_to_user`, 557-560),
+        // so the translation carries whether the word was literally `system`.
+        let (role, literal_system) = message_role(&message)?;
         match message.get("content") {
             // 787-789: a string content is that one text part, appended as it stands.
             Some(Value::String(text)) => messages.push(ChatMessage {
-                role: late(role, messages.len()),
+                role: late(role, messages.len(), literal_system),
                 content: vec![ContentPart::Text(text.clone())],
                 tool_calls: Vec::new(),
                 tool_call_id: None,
@@ -470,7 +482,7 @@ fn translate(fields: &Map<String, Value>, think_unasked: bool) -> Result<Transla
                     Some(blocks.reasoning.join(""))
                 };
                 messages.push(ChatMessage {
-                    role: late(role, messages.len()),
+                    role: late(role, messages.len(), literal_system),
                     content,
                     tool_calls: calls,
                     tool_call_id: None,
@@ -570,10 +582,14 @@ struct Translated {
 }
 
 /// `_late_system_to_user` (basalt @ 0db0a4faa serve/frontend.py 557-560): the template allows a
-/// system turn only first, so a system message after the first becomes a user
-/// turn in place. `index` is the position in the messages built so far.
-fn late(role: Role, index: usize) -> Role {
-    if role == Role::System && index > 0 {
+/// system turn only first, so a message sent with the role `system` after the first becomes a
+/// user turn in place. `index` is the position in the messages built so far, and
+/// `literal_system` says the role word was the literal `system` ([`message_role`]): a
+/// `developer` message is not that word and is never turned here - the Qwen4 encoder
+/// renders it as a system turn at any position
+/// (`serve/models/qwen4_encoding.py` 156-158).
+fn late(role: Role, index: usize, literal_system: bool) -> Role {
+    if literal_system && role == Role::System && index > 0 {
         Role::User
     } else {
         role
@@ -586,10 +602,20 @@ fn system_message(system: &Value) -> Result<ChatMessage, String> {
     let parts = content_parts(Some(system))?;
     // 778: the stamp is pinned only when `_parts_of` answered a string, which is
     // the case when the system holds no media - a list of items goes as it is.
+    // The stamp reads the JOINED text (750-751: `system.startswith(...)`): when it
+    // opens with the header, `pin_billing_stamp` answers the one rewritten string,
+    // and the message carries that single part; otherwise the `TextParts` it was
+    // given come back unchanged (769: `return system`), parts and all, and the
+    // message keeps them one by one (serve/models/qwen4.py 40-42).
     let content = if media_in(system) {
         parts
     } else {
-        vec![ContentPart::Text(pin_billing_stamp(&joined(&parts)))]
+        let joined = joined(&parts);
+        if joined.starts_with(BILLING_HEADER) {
+            vec![ContentPart::Text(pin_billing_stamp(&joined))]
+        } else {
+            parts
+        }
     };
     Ok(ChatMessage {
         role: Role::System,
@@ -664,11 +690,12 @@ fn blocks_of(content: Option<&Value>, results: &mut Vec<ChatMessage>) -> Result<
             // `file` and `input_file` are the Chat Completions and Responses
             // spellings of that same block (`DOCUMENT_PARTS`,
             // serve/api/documents.py 25), which Python's line 801 does not name and
-            // so drops in silence; they are taken here so [`refuse_documents`]
-            // refuses all three. Any other type (a `redacted_thinking`, say) is
-            // dropped here as the Python's chain of `if`s drops it.
+            // so drops in silence: they fall through this arm unaccepted, and a
+            // message whose only blocks were such drops is not appended (815). Any
+            // other type (a `redacted_thinking`, say) is dropped here as the
+            // Python's chain of `if`s drops it.
             _ => {
-                if texty(block) || is_document(block) {
+                if texty(block) {
                     accepted.push(block.clone());
                 }
             }
@@ -756,19 +783,22 @@ fn tool_message(block: &Value) -> Result<ChatMessage, String> {
     })
 }
 
-/// One message's role (basalt @ 0db0a4faa serve/frontend.py 781-783): a non-empty string. Flowtilla's
-/// [`Role`] is closed, so a role outside the four is refused - the stance LC1's
-/// `role_of` takes, and the one place this translation is stricter than the
-/// Python, whose template decides what an unknown role means.
+/// One message's role (basalt @ 0db0a4faa serve/frontend.py 781-783): a non-empty string,
+/// kept as sent. Flowtilla's [`Role`] is closed, so a role outside the five is refused -
+/// the stance LC1's `role_of` takes, and the one place this translation is stricter than
+/// the Python, whose template decides what an unknown role means. The answer also says
+/// whether the word was the literal `system`, which [`late`] needs: `_late_system_to_user`
+/// (557-560) turns only that word, so a `developer` message keeps its own role at any
+/// position.
 ///
 /// # Errors
 ///
 /// `each message must have a string role`, and Flowtilla's own sentence for a
 /// role the closed enum cannot name.
-fn message_role(message: &Value) -> Result<Role, String> {
+fn message_role(message: &Value) -> Result<(Role, bool), String> {
     const ROLES: [(&str, Role); 5] = [
         ("system", Role::System),
-        ("developer", Role::System),
+        ("developer", Role::Developer),
         ("user", Role::User),
         ("assistant", Role::Assistant),
         ("tool", Role::Tool),
@@ -779,7 +809,7 @@ fn message_role(message: &Value) -> Result<Role, String> {
         .filter(|role| !role.is_empty());
     let mapped = named.and_then(|role| ROLES.iter().find(|(word, _)| *word == role).map(|(_, mapped)| *mapped));
     match mapped {
-        Some(role) => Ok(role),
+        Some(role) => Ok((role, named == Some("system"))),
         None => Err(match named {
             Some(role) => format!("each message must have a string role: '{role}' is not a role"),
             None => "each message must have a string role".to_string(),
@@ -793,12 +823,17 @@ fn message_role(message: &Value) -> Result<Role, String> {
 /// the parts P0a's [`ContentPart`] carries.
 ///
 /// A string is that one text part. A list - or a single object, which the Python
-/// wraps - goes the way `_has_image` (164-166) sends it: with an image part it is
-/// its items, each part on its own, and without one `_text_of` (86-101) joins
-/// every text part into the one string the template reads. A list holding a video
-/// part goes down the item path too - `_has_image` counts `VIDEO_PARTS` (106) -
-/// and carries a [`ContentPart::Video`] through [`parts_of`] - its source and the
-/// `fps`/`max_frames` the part asks for (205-215).
+/// wraps - keeps every part on its own: `_text_of` (86-102) gathers the text
+/// parts and answers a `TextParts` - the joined string carrying the parts -
+/// when it gathered more than one, and `serve/models/qwen4.py` 40-42 reads those
+/// parts one by one, so the IR carries one [`ContentPart::Text`] per text block
+/// instead of the join. A list holding media goes the same way
+/// (`_has_image` (164-166) counts `VIDEO_PARTS`): every part stays its own item,
+/// and a video part carries a [`ContentPart::Video`] through [`parts_of`] - its
+/// source and the `fps`/`max_frames` the part asks for (205-215).
+///
+/// An empty list of blocks is the empty string `_parts_of([])` answers, carried
+/// as one empty text part.
 ///
 /// A document block is refused, where `_parts_of` (228-229) would have expanded
 /// it: see [`refuse_documents`].
@@ -824,11 +859,13 @@ fn content_parts(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
         }
     };
     refuse_documents(&blocks)?;
-    let parts = parts_of(Some(&Value::Array(blocks.clone())))?;
-    if blocks.iter().any(carries_media) {
-        return Ok(parts);
+    let parts = parts_of(Some(&Value::Array(blocks)))?;
+    if parts.is_empty() {
+        // `_parts_of` of a list that gathered no text and holds no media is the
+        // empty string `_text_of([])` answers (95-102): one empty text part.
+        return Ok(vec![ContentPart::Text(String::new())]);
     }
-    Ok(vec![ContentPart::Text(joined(&parts))])
+    Ok(parts)
 }
 
 /// A block whose `type` is one of `DOCUMENT_PARTS` (basalt @ 0db0a4faa

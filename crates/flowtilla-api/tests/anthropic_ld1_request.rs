@@ -127,6 +127,7 @@ fn part_json(part: &ContentPart) -> Value {
 fn role_word(role: Role) -> &'static str {
     match role {
         Role::System => "system",
+        Role::Developer => "developer",
         Role::User => "user",
         Role::Assistant => "assistant",
         Role::Tool => "tool",
@@ -609,17 +610,20 @@ fn the_corpus_counts_tokens_as_the_python_does() {
 /// that marks it, in corpus order. A case may only join this list with a `rust_differs`
 /// marker in `tools/ld1_fixtures.py`, so a divergence can never pass through unmarked:
 ///
-/// * `file` and `input_file` in a message - basalt @ 0db0a4faa `serve/frontend.py` 801
-///   collects only `document`, so those two spellings are dropped in silence, and
-///   Flowtilla refuses them (`DOCUMENT_PARTS`, `serve/api/documents.py` 25) rather than
-///   dropping a block the client sent;
-/// * a `developer` role after the first message - `_late_system_to_user` (557-560) maps
-///   only `system`, and Flowtilla's closed [`Role`] reads `developer` as `system`, so the
-///   late one becomes a user turn there. Pre-existing, and a followup.
+/// The list is EMPTY - every case of the corpus is compared. The three the earlier
+/// task marked are no longer divergences:
 ///
-/// A video part is NOT a divergence: IR-13's [`ContentPart::Video`] carries the item Python's
-/// `_video_item` (basalt @ 0db0a4faa `serve/frontend.py` 216-241) builds, so the video cases are
-/// compared like any other (`a_video_block_is_carried_in_a_message` and its siblings).
+/// * `file` and `input_file` in a message - basalt @ 0db0a4faa `serve/frontend.py` 801
+///   collects only `document`, so those two spellings are dropped in silence, and the
+///   translation drops them too (`a_document_block_is_refused_in_a_message_and_a_file_block_is_dropped`);
+/// * a `developer` role after the first message - `_late_system_to_user` (557-560) maps
+///   only `system`, and the translation carries the word as [`Role::Developer`], which the
+///   Qwen4 encoder renders as a system turn at any position
+///   (`serve/models/qwen4_encoding.py` 156-158);
+/// * a video part is still not a divergence: IR-13's [`ContentPart::Video`] carries the item
+///   Python's `_video_item` (basalt @ 0db0a4faa `serve/frontend.py` 216-241) builds, so the
+///   video cases are compared like any other (`a_video_block_is_carried_in_a_message` and its
+///   siblings).
 #[test]
 fn the_corpus_marks_the_divergences_it_keeps() {
     let marked: Vec<String> = cases()
@@ -628,12 +632,9 @@ fn the_corpus_marks_the_divergences_it_keeps() {
         .collect();
     assert_eq!(
         marked,
-        vec![
-            "content_file_block_python_drops: file/input_file refused (deliberate; Python drops the block in a message)",
-            "content_input_file_block_python_drops: file/input_file refused (deliberate; Python drops the block in a message)",
-            "developer_message_after_the_first: late developer role (pre-existing; followup)",
-        ],
-        "the marked cases are the divergences this task keeps"
+        Vec::<String>::new(),
+        "the marked cases are the divergences this task keeps; an empty list means every \
+         case of the corpus is compared"
     );
 }
 
@@ -695,6 +696,7 @@ fn the_first_failing_check_is_the_error() {
 /// one goes through `pin_billing_stamp`.
 #[test]
 fn the_system_is_a_first_system_message() {
+    let stamp = "x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=cli; cch=b145e;";
     let request = translates(json!({"system": "You are terse.", "messages": [{"role": "user", "content": "1+1?"}]}));
     assert_eq!(
         messages_json(messages_of(&request)),
@@ -704,27 +706,47 @@ fn the_system_is_a_first_system_message() {
             {"role": "user", "content": [{"type": "text", "text": "1+1?"}], "tool_calls": [], "tool_call_id": null},
         ])
     );
-    // Blocks: the same message, the parts joined as `_parts_of` joins them.
+    // Blocks: the same message, the parts kept one by one - `_parts_of` answers the
+    // `TextParts` `_text_of` gathers (serve/frontend.py 86-102), and the stamp does not
+    // open the joined text, so it comes back unchanged (769).
     let blocks = translates(json!({
         "system": [{"type": "text", "text": "Be brief."}, {"type": "text", "text": " Then answer."}],
         "messages": [{"role": "user", "content": "u"}]}));
     assert_eq!(
         messages_of(&blocks)[0].content,
-        vec![ContentPart::Text("Be brief. Then answer.".to_string())]
+        vec![
+            ContentPart::Text("Be brief.".to_string()),
+            ContentPart::Text(" Then answer.".to_string())
+        ]
+    );
+    // The joined text opening with the header is the one case the stamp collapses:
+    // `pin_billing_stamp` (750-751) answers the one rewritten string.
+    let joined = format!("{stamp}You are terse.");
+    let pinned = translates(json!({
+        "system": [{"type": "text", "text": stamp}, {"type": "text", "text": "You are terse."}],
+        "messages": [{"role": "user", "content": "u"}]}));
+    assert_eq!(
+        messages_of(&pinned)[0].content,
+        vec![ContentPart::Text(pin_billing_stamp(&joined))]
     );
     // A falsy system is no system message at all (`if system:`).
     for system in [json!(null), json!(""), json!([]), json!({})] {
         let request = translates(json!({"system": system, "messages": [{"role": "user", "content": "u"}]}));
         assert_eq!(messages_of(&request).len(), 1, "a falsy system is no message: {system}");
     }
-    // A system holding media is not a string, so the stamp is not pinned (778).
-    let stamp = "x-anthropic-billing-header: cc_version=2.1.170.bf4; cc_entrypoint=cli; cch=b145e;";
+    // A system holding media is not a string, so the stamp is not pinned (778),
+    // and the parts keep their own: the text stays the text it is, the image its item.
     let request = translates(json!({"system": [{"type": "text", "text": stamp},
                                                {"type": "image", "source": {"type": "base64", "data": "AA=="}}],
                                     "messages": [{"role": "user", "content": "u"}]}));
     assert_eq!(
-        messages_of(&request)[0].content[0],
-        ContentPart::Text(stamp.to_string())
+        messages_of(&request)[0].content,
+        vec![
+            ContentPart::Text(stamp.to_string()),
+            ContentPart::Image {
+                url: "data:image/png;base64,AA==".to_string()
+            },
+        ]
     );
 }
 
@@ -847,6 +869,76 @@ fn test_anthropic_mid_conversation_system() {
     assert_eq!(messages[0]["content"][0]["text"], "You are terse.");
 }
 
+/// basalt @ 0db0a4faa `serve/frontend.py` 781-783 with 557-560: the role is kept as
+/// sent. `_late_system_to_user` turns only the literal `system` after the first, so a
+/// `developer` message keeps its own role at any position - first, middle or late -
+/// while a late literal `system` still becomes a user turn, and the first system
+/// stays first. The Qwen4 encoder renders the developer turn as a system turn at any
+/// position (`serve/models/qwen4_encoding.py` 156-158), so nothing is lost by the
+/// word's journey.
+#[test]
+fn a_developer_message_keeps_its_role_at_any_position() {
+    // developer after the first: stays developer (the corpus's own case).
+    let request = translates(json!({"messages": [
+        {"role": "user", "content": "a"},
+        {"role": "developer", "content": "b"}]}));
+    assert_eq!(messages_of(&request)[1].role, Role::Developer);
+    // developer first: stays developer, and the message after it is untouched.
+    let request = translates(json!({"messages": [
+        {"role": "developer", "content": "a"},
+        {"role": "user", "content": "b"}]}));
+    assert_eq!(messages_of(&request)[0].role, Role::Developer);
+    assert_eq!(messages_of(&request)[1].role, Role::User);
+    // developer after the `system` FIELD: the field is the first message, and the
+    // developer turn at index 1 is not a literal `system`, so it stays.
+    let request = translates(json!({
+        "system": "You are terse.",
+        "messages": [{"role": "developer", "content": "mid"}]}));
+    assert_eq!(messages_of(&request)[0].role, Role::System);
+    assert_eq!(messages_of(&request)[1].role, Role::Developer);
+    // The three roles in one conversation: the first system stays, the developer in
+    // the middle stays, and the late literal system becomes a user turn in place.
+    let request = translates(json!({"messages": [
+        {"role": "system", "content": "first"},
+        {"role": "developer", "content": "mid"},
+        {"role": "system", "content": "late"}]}));
+    assert_eq!(messages_of(&request)[0].role, Role::System);
+    assert_eq!(messages_of(&request)[1].role, Role::Developer);
+    assert_eq!(messages_of(&request)[2].role, Role::User);
+    // The words are the corpus's words: the recording carries them as Python keeps them.
+    let messages = messages_json(messages_of(&request));
+    assert_eq!(
+        (
+            messages[0]["role"].clone(),
+            messages[1]["role"].clone(),
+            messages[2]["role"].clone()
+        ),
+        (json!("system"), json!("developer"), json!("user"))
+    );
+    // A developer turn's content blocks follow the same loop as any other role's:
+    // the text parts stay their own parts (801-802).
+    let request = translates(json!({"messages": [
+        {"role": "user", "content": "a"},
+        {"role": "developer", "content": [{"type": "text", "text": "x"}, {"type": "text", "text": "y"}]}]}));
+    assert_eq!(messages_of(&request)[1].role, Role::Developer);
+    assert_eq!(
+        messages_of(&request)[1].content,
+        vec![ContentPart::Text("x".to_string()), ContentPart::Text("y".to_string())]
+    );
+    // And a thinking block on a developer turn joins into `reasoning_content` like
+    // any other role's (803-807, 816-817).
+    let request = translates(json!({"messages": [
+        {"role": "user", "content": "a"},
+        {"role": "developer", "content": [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "4"}]}]}));
+    assert_eq!(messages_of(&request)[1].role, Role::Developer);
+    assert_eq!(messages_of(&request)[1].reasoning_content.as_deref(), Some("hmm"));
+    // The count route carries the same roles.
+    let (messages, _tools, _reasoning) = counted(json!({"messages": [
+        {"role": "user", "content": "a"},
+        {"role": "developer", "content": "b"}]}));
+    assert_eq!(messages[1].role, Role::Developer);
+}
+
 /// `basalt @ 0db0a4faa serve/frontend.py` 787-799: a string content is that one text part, `null` is no
 /// parts, one object is one block, and anything else is the refusal.
 #[test]
@@ -887,20 +979,26 @@ fn the_message_content_shapes() {
     );
 }
 
-/// `basalt @ 0db0a4faa serve/frontend.py` 801-802: `text`, `input_text` and no `type` are text parts,
-/// joined into the one string `_text_of` joins them when the content holds no media;
-/// an image part is an image; a video part is a [`ContentPart::Video`], carried with
-/// its source and the raw `fps`/`max_frames` the part asks for (basalt @ 0db0a4faa
-/// `serve/frontend.py` 216-241, IR-13).
+/// `basalt @ 0db0a4faa serve/frontend.py` 801-802: `text`, `input_text` and no `type` are text
+/// parts, and every text part stays its own part - `_text_of` (86-102) gathers them into a
+/// `TextParts`, the joined string carrying the parts, and the encoder reads those parts one by
+/// one (serve/models/qwen4.py 40-42), so the translation keeps one part per block; an image
+/// part is an image; a video part is a [`ContentPart::Video`], carried with its source and the
+/// raw `fps`/`max_frames` the part asks for (basalt @ 0db0a4faa `serve/frontend.py` 216-241,
+/// IR-13).
 #[test]
 fn the_content_block_kinds() {
-    // No media: the three text parts are one string.
+    // No media: the three text parts are three parts, in order; the unknown block is dropped.
     let request = translates(json!({"messages": [{"role": "user", "content": [
         {"type": "text", "text": "a"}, {"type": "input_text", "text": "b"}, {"text": "c"},
         {"type": "server_tool_use", "id": "s1"}]}]}));
     assert_eq!(
         messages_of(&request)[0].content,
-        vec![ContentPart::Text("abc".to_string())]
+        vec![
+            ContentPart::Text("a".to_string()),
+            ContentPart::Text("b".to_string()),
+            ContentPart::Text("c".to_string()),
+        ]
     );
     // Media: `_parts_of` answers its items, so every text part stays its own.
     let request = translates(json!({"messages": [{"role": "user", "content": [
@@ -1261,36 +1359,49 @@ fn a_tool_result_run_the_calls_do_not_match_is_left_alone() {
 /// through the same error path as the other block refusals.
 const DOCUMENT_REFUSAL: &str = "document content blocks are not supported yet";
 
-/// `DOCUMENT_PARTS` (basalt @ 0db0a4faa `serve/api/documents.py` 25): the three spellings
-/// of a document block, refused in a message's content.
+/// `DOCUMENT_PARTS` (basalt @ 0db0a4faa `serve/api/documents.py` 25) in a message's own blocks:
+/// the chain of `if`s (basalt @ 0db0a4faa `serve/frontend.py` 801) names only `document`, so
+/// that spelling is collected and then refused, while the `file` and `input_file` spellings
+/// fall through the chain and are dropped in silence - the message keeps its other blocks, and
+/// a message whose only blocks were one of them is not appended (815).
 #[test]
-fn a_document_block_is_refused_in_a_message() {
-    for kind in ["document", "file", "input_file"] {
-        assert_eq!(
-            refuses(json!({"messages": [{"role": "user", "content": [
-                {"type": kind, "source": {"type": "base64", "media_type": "text/plain", "data": "AA=="}}]}]})),
-            DOCUMENT_REFUSAL,
-            "kind {kind}"
-        );
-        // Beside a text part, and after one: the block is refused wherever it sits.
-        assert_eq!(
-            refuses(json!({"messages": [{"role": "user", "content": [
-                {"type": "text", "text": "here"}, {"type": kind}]}]})),
-            DOCUMENT_REFUSAL,
-            "kind {kind} beside text"
-        );
-        // Alone it is the whole message, and it is still refused.
-        assert_eq!(
-            refuses(json!({"messages": [{"role": "user", "content": [{"type": kind}]}]})),
-            DOCUMENT_REFUSAL,
-            "kind {kind} alone"
-        );
-    }
+fn a_document_block_is_refused_in_a_message_and_a_file_block_is_dropped() {
+    // `document`: refused wherever it sits in the message.
+    assert_eq!(
+        refuses(json!({"messages": [{"role": "user", "content": [
+            {"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": "AA=="}}]}]})),
+        DOCUMENT_REFUSAL
+    );
+    // Beside a text part, and after one: the block is refused wherever it sits.
+    assert_eq!(
+        refuses(json!({"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "here"}, {"type": "document"}]}]})),
+        DOCUMENT_REFUSAL
+    );
+    // Alone it is the whole message, and it is still refused.
+    assert_eq!(
+        refuses(json!({"messages": [{"role": "user", "content": [{"type": "document"}]}]})),
+        DOCUMENT_REFUSAL
+    );
     // The token-count route refuses it too: it renders the same prompt.
     assert_eq!(
         count_refuses(json!({"messages": [{"role": "user", "content": [{"type": "document"}]}]})),
         DOCUMENT_REFUSAL
     );
+    // `file` and `input_file`: dropped in silence, as Python drops them. The text part
+    // beside one stays, and the message is appended with what is left.
+    for kind in ["file", "input_file"] {
+        let request = translates(json!({"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "a"}, {"type": kind, "source": {"type": "base64", "data": "AA=="}}]}]}));
+        assert_eq!(
+            messages_of(&request)[0].content,
+            vec![ContentPart::Text("a".to_string())],
+            "kind {kind} beside text"
+        );
+        // Alone it is the whole message, and the message is not appended (815).
+        let request = translates(json!({"messages": [{"role": "user", "content": [{"type": kind}]}]}));
+        assert_eq!(messages_of(&request).len(), 0, "kind {kind} alone");
+    }
     // A block that merely mentions a document is not one.
     let request = translates(json!({"messages": [{"role": "user", "content": [
         {"type": "text", "text": "a document block"}]}]}));

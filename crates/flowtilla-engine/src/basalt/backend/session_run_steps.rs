@@ -669,10 +669,11 @@ enum MessagePrompt {
 ///
 /// The gate (C): [`GenRequest::render_ok`] is the route's word that its translation carries
 /// everything Python's render reads. A request whose route has not earned it yet - today every
-/// Anthropic and Responses request, and an `OpenAI` one whose assistant turn carries prior
-/// reasoning - is untouched here too, so the request keeps today's refusal: `spec_of`'s `Unsupported`,
-/// which each route answers through its own error table - 501 on `/v1/chat/completions`, 500 on
-/// `/v1/messages` and `/v1/responses`.
+/// Responses request (`responses/request.rs`'s `render_ok` is false), and an `OpenAI` one
+/// carrying a document part - is untouched here too, so the request keeps today's refusal:
+/// `spec_of`'s `Unsupported`, which each route answers through its own error table - 501 on
+/// `/v1/chat/completions`, 500 on `/v1/messages` and `/v1/responses`. Anthropic has earned it
+/// (LD-R slice b: `anthropic/request.rs`'s `render_ok` is true), so its message lists render.
 ///
 /// # Errors
 ///

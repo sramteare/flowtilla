@@ -7,7 +7,7 @@
 //! of the same request already carrying the form Python's rule produces, never
 //! a value copied from a run.
 
-use flowtilla_engine::basalt::render::{render, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{deepseek41, render, RenderModel, RenderTemplate};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, Role, ToolCall};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::bpe::Bpe;
@@ -270,5 +270,59 @@ fn an_echoed_reasoning_content_reaches_the_template_and_an_empty_one_does_not() 
         !bare_prompt.body.contains(&think),
         "with no reasoning there is no such span, got {}",
         bare_prompt.body
+    );
+}
+
+/// TR4: the Anthropic route keeps the `developer` word as sent
+/// (basalt @ 0db0a4faa serve/frontend.py 781-783), so the IR carries
+/// [`Role::Developer`]. The Qwen4 encoder renders it as a system turn at any
+/// position (`serve/models/qwen4_encoding.py` 156-158, the corpus case
+/// `g03_developer`), so the prompt is the prompt of the same message sent as
+/// `system` - not the joined text, not a user turn.
+#[test]
+fn a_developer_message_renders_as_a_system_turn_on_qwen4() {
+    let model = qwen4_model();
+    let request = |role: Role| GenRequest::new(Prompt::Messages(vec![text(role, "You are terse.")]), 64);
+    let (developer, _) = render(&model, &request(Role::Developer), 4096).expect("the developer turn renders");
+    let (system, _) = render(&model, &request(Role::System), 4096).expect("the system turn renders");
+    assert_eq!(
+        developer.body, system.body,
+        "the developer turn IS the system turn the Qwen4 encoder builds"
+    );
+    assert!(
+        developer.body.contains("You are terse."),
+        "the turn's text is in the prompt, got {}",
+        developer.body
+    );
+}
+
+/// The Jinja kind reads the message dicts as `openai_to_messages` writes them
+/// (serve/frontend.py 687): the role word the IR carries, so the template sees
+/// `developer` - the word the Anthropic route kept (781-783).
+#[test]
+fn the_developer_word_reaches_the_jinja_template() {
+    let model = jinja_model("{{ messages[0].role }}");
+    let request = GenRequest::new(Prompt::Messages(vec![text(Role::Developer, "hi")]), 64);
+    let (prompt, _) = render(&model, &request, 4096).expect("render");
+    assert_eq!(prompt.body, "developer", "the role word reaches the template as sent");
+}
+
+/// The `DeepSeek41` encoder knows no `developer` role and refuses it the way
+/// Python refuses it - `Unknown role: developer`
+/// (basalt @ 0db0a4faa `serve/models/deepseek41_encoding.py` 712-713) - a 400,
+/// not a render. The corpus the models crate replays carries the same refusal
+/// for the same word.
+#[test]
+fn a_developer_message_is_refused_on_deepseek41() {
+    let model = deepseek41::render_model(tok());
+    let request = GenRequest::new(Prompt::Messages(vec![text(Role::Developer, "hi")]), 64);
+    let error = render(&model, &request, 4096).expect_err("the unknown role is refused");
+    let EngineError::Failed { status, message, .. } = error else {
+        panic!("the refusal is the request's 400, got: {error:?}");
+    };
+    assert_eq!(status, Some(400), "the refusal is the request's 400");
+    assert!(
+        message.contains("Unknown role: developer"),
+        "Python's own words, got: {message}"
     );
 }
