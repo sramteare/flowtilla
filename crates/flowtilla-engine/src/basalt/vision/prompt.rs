@@ -173,6 +173,8 @@ fn refuse(why: &str) -> EngineError {
 /// `_check_images` (basalt @ 0db0a4faa `serve/service.py` 1506-1513): refuse,
 /// before anything is read, a request whose images cannot reach the prompt.
 /// `vision_on` is the engine's `--vision` (Python's `self.vision is None`).
+/// Python runs it only `if images` (service.py 1519-1520) - the caller guards
+/// the empty list, so an image-free request never meets this gate's words.
 ///
 /// # Errors
 /// [`refuse`] with the Python's text.
@@ -201,7 +203,10 @@ pub fn check_images(vision_on: bool, messages: &[ChatMessage], images: &[&MediaI
 /// `_check_videos` (basalt @ 0db0a4faa `serve/service.py` 1446-1464): refuse,
 /// before anything is read, a request whose videos cannot reach the prompt;
 /// the sampling a part asks for must be in range. `dialect` is the model's
-/// media values (Python's `self.dialect.video_pad`).
+/// media values (Python's `self.dialect.video_pad`). Python runs it only
+/// `if videos` (service.py 1521-1522) - the caller guards the empty list, so
+/// an image-only request never meets this gate's "reads no video" (the
+/// `DeepSeek41` family reads no video at all and still reads images).
 ///
 /// # Errors
 /// [`refuse`] with the Python's text, the value as Python's `repr` shows it.
@@ -257,12 +262,18 @@ pub fn check_videos(vision_on: bool, dialect: &MediaDialect, videos: &[&MediaIte
 /// reason is its own. `state` is the engine's live `VIDEO ` line (Python's
 /// `vision.video_state()`).
 ///
+/// The reason is Python's `state[4:].strip()` - a CHARACTER slice, safe over any
+/// text: a state shorter than four characters reads the empty reason, and a
+/// multi-byte character straddling the fourth byte is sliced by characters, never
+/// by bytes (`state[4..]` on bytes would panic on both).
+///
 /// # Errors
 /// [`refuse`] with the Python's text.
 pub fn check_video_state(state: Option<&str>) -> Result<(), EngineError> {
     let state = state.unwrap_or("off its encoder has not said whether it reads video");
     if !state.starts_with("on") {
-        return Err(refuse(&format!("this server cannot read video: {}", state[4..].trim())));
+        let why: String = state.chars().skip(4).collect();
+        return Err(refuse(&format!("this server cannot read video: {}", why.trim())));
     }
     Ok(())
 }
@@ -408,13 +419,19 @@ fn first_id(ids: &[u32], text: &str) -> Result<u32, EngineError> {
 /// settled against the context, the media path's own fit - the ids exist only
 /// here, so the route's unset-cap resolution does not run for them and the
 /// backend settles the cap once (no double clamp). `max_new` 0 is Python's
-/// unset (or non-positive); `ctx` is the engine's context.
+/// unset (or non-positive); `ctx` is the engine's context and `known_ctx` the
+/// last context a READY ever named - Python's failed-restart fallback (P436:
+/// `known_ctx` survives the reset, and only a context still unknown at the end
+/// of the chain raises the starting 503).
 ///
 /// # Errors
 /// [`room_error_text`] / [`overflow_error_text`] as the 400
 /// `invalid_request_error` (Python's `ValueError`s), the engine's starting 503
 /// when the context is not known.
-pub fn fit(ids_len: usize, max_new: u32, ctx: i64, fit_max_tokens: bool) -> Result<u32, EngineError> {
+pub fn fit(ids_len: usize, max_new: u32, ctx: i64, known_ctx: i64, fit_max_tokens: bool) -> Result<u32, EngineError> {
+    // service.py 1611-1617: the context the engine has not named falls back to
+    // the last known one; only a context still unknown raises the starting 503.
+    let ctx = if ctx > 0 { ctx } else { known_ctx };
     if ctx <= 0 {
         return Err(EngineError::Failed {
             status: Some(503),

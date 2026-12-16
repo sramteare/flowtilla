@@ -31,10 +31,14 @@ use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::lines::Lines;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
+use flowtilla_engine::basalt::render::deepseek41;
 use flowtilla_engine::basalt::render::{media_dialect, RenderModel, RenderTemplate};
 use flowtilla_engine::basalt::vision::prompt::{self, MediaItem, MediaKind};
 use flowtilla_engine::basalt::vision::video::VideoRows;
-use flowtilla_engine::generate::{ChatMessage, ContentPart, FinishReason, GenEvent, GenRequest, Lease, Prompt, Role};
+use flowtilla_engine::generate::{
+    ChatMessage, ContentPart, FinishReason, GenEvent, GenRequest, Lease, Prompt, ReasoningSpec, Role, ToolChoice,
+    ToolSpec,
+};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::tree;
 use flowtilla_models::bpe::{bytes_to_unicode, Bpe};
@@ -95,15 +99,18 @@ fn engine_bin(dir: &Path) -> String {
     bin.display().to_string()
 }
 
-fn options(dir: &Path) -> BasaltOptions {
+fn options(dir: &Path, vision: Vision) -> BasaltOptions {
     BasaltOptions {
         grammar: false,
         more_samplers: false,
         gbnf_grammar: false,
         debug: false,
         // MV1b slice 6: the media gates read the engine's `--vision` (Python's
-        // `self.vision is None`, service.py 1449, 1508).
-        vision: Vision::InEngine,
+        // `self.vision is None`, service.py 1449, 1508). Fix 1: the KIND -
+        // `dynamic` is the in-engine encoder the media path reads through, a
+        // sidecar mode is refused with the mode's own words and `off` with the
+        // `--vision` text.
+        vision,
         cache_dir: dir.join("cache"),
     }
 }
@@ -580,32 +587,35 @@ fn expand_without_a_start_expands_every_pad() {
 #[test]
 fn fit_settles_the_cap_the_way_prepare_does() {
     // Unset: the room the context leaves.
-    assert_eq!(prompt::fit(10, 0, 4096, false).expect("room"), 4096 - 8 - 10);
+    assert_eq!(prompt::fit(10, 0, 4096, 4096, false).expect("room"), 4096 - 8 - 10);
     // A cap that fits stands.
-    assert_eq!(prompt::fit(10, 100, 4096, false).expect("the cap stands"), 100);
+    assert_eq!(prompt::fit(10, 100, 4096, 4096, false).expect("the cap stands"), 100);
     // Over room without fit: the overflow 400, the Python's own text.
-    let err = prompt::fit(10, 4090, 4096, false).expect_err("over room");
+    let err = prompt::fit(10, 4090, 4096, 4096, false).expect_err("over room");
     assert_eq!(
         err.to_string(),
         flowtilla_engine::basalt::session::text_prompt::overflow_error_text(10, 4090, 4096)
     );
     // Over room with fit: shorten rather than 400.
-    assert_eq!(prompt::fit(10, 4090, 4096, true).expect("clamped"), 4096 - 8 - 10);
+    assert_eq!(prompt::fit(10, 4090, 4096, 4096, true).expect("clamped"), 4096 - 8 - 10);
     // A room under one: the room 400, unset or not.
-    let err = prompt::fit(4090, 0, 4096, false).expect_err("no room");
+    let err = prompt::fit(4090, 0, 4096, 4096, false).expect_err("no room");
     assert_eq!(
         err.to_string(),
         flowtilla_engine::basalt::session::text_prompt::room_error_text(4090, 4096)
     );
-    let err = prompt::fit(4090, 100, 4096, true).expect_err("no room, fit on");
+    let err = prompt::fit(4090, 100, 4096, 4096, true).expect_err("no room, fit on");
     assert_eq!(
         err.to_string(),
         flowtilla_engine::basalt::session::text_prompt::room_error_text(4090, 4096)
     );
     // The fit clamp never answers zero: a room of exactly one holds it.
-    assert_eq!(prompt::fit(4096 - 8 - 1, 100, 4096, true).expect("room of one"), 1);
+    assert_eq!(
+        prompt::fit(4096 - 8 - 1, 100, 4096, 4096, true).expect("room of one"),
+        1
+    );
     // No context: the engine is starting (the 503).
-    let err = prompt::fit(10, 0, 0, false).expect_err("no context");
+    let err = prompt::fit(10, 0, 0, 0, false).expect_err("no context");
     match err {
         EngineError::Failed { status, kind, .. } => {
             assert_eq!(status, Some(503));
@@ -680,7 +690,7 @@ fn split_results_walks_the_items_in_order() {
 struct Engine {
     backend: BasaltBackend,
     dir: PathBuf,
-    _guard: KillGuard,
+    guard: KillGuard,
 }
 
 impl Engine {
@@ -693,9 +703,15 @@ impl Engine {
 
     /// [`Engine::start`] with a chosen render.
     async fn start_with(name: &str, mode_words: &[&str], render: Option<RenderModel>) -> Self {
+        Self::start_as(name, mode_words, render, Vision::InEngine).await
+    }
+
+    /// [`Engine::start_with`] with a chosen vision kind (fix 1: the no-vision
+    /// and the sidecar refusals).
+    async fn start_as(name: &str, mode_words: &[&str], render: Option<RenderModel>, vision: Vision) -> Self {
         let dir = scratch(name);
         let bin = engine_bin(&dir);
-        let (backend, inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
+        let (backend, inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir, vision));
         let (tx, seen) = spawn_report();
         let mut all: Vec<String> = mode_words.iter().map(|word| (*word).to_string()).collect();
         all.extend(["--log".to_string(), dir.join("stdin.log").display().to_string()]);
@@ -707,11 +723,7 @@ impl Engine {
         backend
             .spawn_session_rendered(lines, &ready, REPLICA, sinks(), render.map(Arc::new))
             .expect("the task attaches to the running process");
-        Self {
-            backend,
-            dir,
-            _guard: guard,
-        }
+        Self { backend, dir, guard }
     }
 
     fn lease() -> Lease {
@@ -719,6 +731,13 @@ impl Engine {
             replica: REPLICA,
             generation: GEN,
         }
+    }
+
+    /// Kill the child now (fix 1's teardown test needs the engine gone under a
+    /// queued resolved request - `unload` would end the queues politely, the
+    /// kill opens the EOF window the loop's exit sweep covers).
+    fn kill_now(&self) {
+        let _ = Command::new("kill").args(["-9", &self.guard.pid.to_string()]).status();
     }
 
     async fn generate(&self, request: GenRequest) -> flowtilla_engine::generate::GenStream {
@@ -1191,4 +1210,550 @@ fn the_media_dialect_follows_the_templates_family() {
 /// A template that compiles for the family test above.
 fn fake_template() -> flowtilla_models::jinja::ChatTemplate {
     flowtilla_models::jinja::ChatTemplate::new("{{ m.content }}").expect("the template compiles")
+}
+
+// ================================================================ fix 1: the conditional gates
+
+/// service.py 1519-1522: `if images: _check_images`, `if videos:
+/// _check_videos` - each gate runs over ITS OWN list alone. The `DeepSeek41`
+/// family reads no video (`video_pad` "") and reads images: an image-only
+/// request on it must never meet the video gate's "this model reads no video"
+/// - it runs, and its GENI carries the expanded placeholder run.
+#[tokio::test]
+async fn an_image_only_request_on_a_model_that_reads_no_video_still_runs() {
+    let engine = Engine::start_with("ds41_image", &[], Some(deepseek41::render_model(vision_tok()))).await;
+    let messages = vec![ChatMessage::new(
+        Role::User,
+        vec![ContentPart::Text("watch ".to_string()), image(PNG)],
+    )];
+    let mut stream = engine.generate(media_request(messages)).await;
+    let reply = collect(&mut stream).await;
+    assert_eq!(reply.finish, FinishReason::Stop, "the run ends");
+    // The one ENC line (the miss) and the GENI head with the expanded run: the
+    // DS41 dialect's `image_start` is "" - every placeholder is an image row -
+    // so the fake's 7-row answer grows the placeholder into a 7-id run.
+    let encs = engine.lines_with("ENC ");
+    assert_eq!(encs.len(), 1, "every uncached image in ONE ENC line: {encs:?}");
+    let geni = engine.lines_with("GENI ");
+    assert_eq!(geni.len(), 1, "the run is a GENI: {geni:?}");
+    let fields: Vec<&str> = geni[0].split(' ').collect();
+    let run: Vec<u32> = fields[3].split(',').filter_map(|id| id.parse().ok()).collect();
+    assert!(
+        run.windows(7).any(|window| window == [DS41_PLACEHOLDER; 7]),
+        "the placeholder's run expanded to the encoder's rows: {run:?}"
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+/// Fix 1 (service.py 1521-1522): `_check_videos` runs over the videos alone -
+/// a video-only request on a no-vision server gets the VIDEO text, not the
+/// image's: the unconditional gates answered the wrong kind's words.
+#[tokio::test]
+async fn a_video_only_request_over_a_no_vision_engine_gets_the_video_refusal() {
+    let engine = Engine::start_as("no_vision_video", &[], Some(qwen4_model()), Vision::Off).await;
+    let messages = vec![ChatMessage::new(Role::User, vec![video(VIDEO)])];
+    let mut stream = engine.generate(media_request(messages)).await;
+    match bounded!(stream.next()) {
+        Some(GenEvent::Error(EngineError::Failed { status, message, .. })) => {
+            assert_eq!(status, Some(400));
+            assert_eq!(
+                message, "this server was started without image input (--vision), so it cannot read videos",
+                "the video gate's own words"
+            );
+        }
+        other => panic!("the video refusal over a no-vision engine, got {other:?}"),
+    }
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+/// The image-only mirror of the gate test above: the image gate's own words.
+#[tokio::test]
+async fn an_image_request_over_a_no_vision_engine_gets_the_image_refusal() {
+    let engine = Engine::start_as("no_vision_image", &[], Some(qwen4_model()), Vision::Off).await;
+    let messages = vec![ChatMessage::new(Role::User, vec![image(PNG)])];
+    let mut stream = engine.generate(media_request(messages)).await;
+    match bounded!(stream.next()) {
+        Some(GenEvent::Error(EngineError::Failed { status, message, .. })) => {
+            assert_eq!(status, Some(400));
+            assert_eq!(
+                message, "this server was started without image input (--vision), so it cannot read images",
+                "the image gate's own words"
+            );
+        }
+        other => panic!("the image refusal over a no-vision engine, got {other:?}"),
+    }
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+// ================================================================ fix 1: the sidecar gate
+
+/// Fix 1 (sidecar gating): a sidecar config (`--vision cpu`/a card number, the
+/// `--vision-external` word) runs Python's OTHER vision half (vision.py
+/// 512-546's `_encode_one`), which this port has not (cache.rs's
+/// `rust_differs`: phase 4) - the media path refuses it with the mode's own
+/// words, never the no-vision text: the server DOES have vision, just not the
+/// kind this path reads. The refusal lands before any read.
+#[tokio::test]
+async fn a_sidecar_vision_config_is_refused_with_the_mode_own_words() {
+    let engine = Engine::start_as("sidecar", &[], Some(qwen4_model()), Vision::Sidecar).await;
+    let messages = vec![ChatMessage::new(Role::User, vec![image(PNG)])];
+    let mut stream = engine.generate(media_request(messages)).await;
+    match bounded!(stream.next()) {
+        Some(GenEvent::Error(EngineError::Unsupported(what))) => {
+            assert_eq!(what, "the vision sidecar");
+            assert!(
+                EngineError::Unsupported(what).to_string().contains("unsupported"),
+                "the server's own words answer it: {what}"
+            );
+        }
+        other => panic!("the sidecar config is the mode's own refusal, got {other:?}"),
+    }
+    assert!(
+        !engine.stdin_log().iter().any(|line| line.starts_with("ENC")),
+        "the refusal lands before any read: {:?}",
+        engine.stdin_log()
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+// ================================================================ fix 10: the route's gate
+
+/// The gate (C) holds for media too: a message list whose route has not earned
+/// `render_ok` keeps its refusal - `spec_of`'s `Unsupported`, the chat route's
+/// 501 - even when it carries media (the media branch opens over the earned
+/// gate alone).
+#[tokio::test]
+async fn a_media_request_the_route_has_not_earned_stays_refused() {
+    let engine = Engine::start("unearned_media", &[]).await;
+    let mut request = media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]);
+    request.render_ok = false;
+    let mut stream = engine.generate(request).await;
+    match bounded!(stream.next()) {
+        Some(GenEvent::Error(EngineError::Unsupported(what))) => {
+            assert_eq!(what, "generate from a message list");
+        }
+        other => panic!("the unearned list keeps its refusal, got {other:?}"),
+    }
+    assert!(
+        !engine.stdin_log().iter().any(|line| line.starts_with("ENC")),
+        "the refusal lands before any read: {:?}",
+        engine.stdin_log()
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+// ================================================================ fix 2: the solo serialization
+
+/// Fix 2: the resolved media request re-enters the admission a text request
+/// takes - while one request's solo core is live, another's resolved admission
+/// WAITS in the solo queue (one GENI on the wire) and runs once the first
+/// ends. The pre-fix path started the core right at the pipeline's answer: two
+/// concurrent media requests could both hold a `SoloCore` on the control lines.
+#[tokio::test]
+async fn two_media_requests_serialize_on_the_solo_lines() {
+    // The run answers after --run-delay: request 1's core stays live while
+    // request 2's (cache-warm) pipeline resolves.
+    let engine = Engine::start("media_solo", &["--run-delay", "1.2"]).await;
+    let mut first = engine
+        .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
+        .await;
+    engine.wait_for_line("GENI ").await;
+    // The SAME source: request 2's pipeline skips the pipe (the cache answers
+    // it) and resolves at once - its admission must wait for the first core.
+    let mut second = engine
+        .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
+        .await;
+    // Give request 2's pipe-free pipeline every chance to resolve and try to
+    // start: the solo line must still carry only request 1.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let gens = engine.lines_with("GENI ");
+    assert_eq!(gens.len(), 1, "the second request waits for the first core: {gens:?}");
+    let encs = engine.lines_with("ENC ");
+    assert_eq!(
+        encs.len(),
+        1,
+        "the cache answered the second request without a second pipe: {encs:?}"
+    );
+    // Request 1 runs out its delay; request 2 then takes the lines.
+    let reply1 = collect(&mut first).await;
+    assert_eq!(reply1.finish, FinishReason::Stop);
+    let reply2 = collect(&mut second).await;
+    assert_eq!(reply2.finish, FinishReason::Stop);
+    let gens = engine.lines_with("GENI ");
+    assert_eq!(gens.len(), 2, "the second request ran once the first ended: {gens:?}");
+    assert!(
+        engine.combined_files().is_empty(),
+        "no combined file outlives its request: {:?}",
+        engine.combined_files()
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+// ================================================================ fix 8: the fair reservation
+
+/// Fix 8: a request already WAITING in the solo queue and an encode WAITING in
+/// the encode queue when the live core ends - the encode takes the free moment
+/// FIRST (Python's FIFO: the encode caller holds it, and `pump_solo` yields to
+/// `enc_q`), and the queued request runs after. Without the reservation the
+/// freed moment starts the queued request and the encode waits behind it - a
+/// continuously refilled `solo_q` would starve the encode queue.
+#[tokio::test]
+async fn the_waiting_encode_takes_its_turn_before_the_queued_request() {
+    let engine = Engine::start("media_fair", &["--run-delay", "1.2"]).await;
+    // Request 1: the image; its core lives through the delay.
+    let mut first = engine
+        .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
+        .await;
+    engine.wait_for_line("GENI ").await;
+    // Request 2: the SAME image - cache-warm, resolves at once, waits in the
+    // solo queue for the first core.
+    let mut second = engine
+        .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Request 3: a video - its pipeline reaches the pipe while the first core
+    // is live, so its ENCV waits in the encode queue.
+    let mut third = engine
+        .generate(media_request(vec![ChatMessage::new(Role::User, vec![video(VIDEO)])]))
+        .await;
+    let reply1 = collect(&mut first).await;
+    assert_eq!(reply1.finish, FinishReason::Stop);
+    let reply2 = collect(&mut second).await;
+    assert_eq!(reply2.finish, FinishReason::Stop);
+    let reply3 = collect(&mut third).await;
+    assert_eq!(reply3.finish, FinishReason::Stop);
+    // The wire's order: request 1's GENI, then the encode queue's turn (the
+    // reservation), then request 2's GENI, then request 3's.
+    let log = engine.stdin_log();
+    let pos = |needle: &str| {
+        log.iter()
+            .position(|line| line.starts_with(needle))
+            .unwrap_or_else(|| panic!("no `{needle}` line in {log:?}"))
+    };
+    let geni: Vec<usize> = log
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("GENI "))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(geni.len(), 3, "three GENI heads: {log:?}");
+    let encv = pos("ENCV ");
+    assert!(
+        geni[0] < encv && encv < geni[1] && geni[1] < geni[2],
+        "the encode took the freed moment before the queued request: GENI at {geni:?}, ENCV at {encv}, log {log:?}"
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+// ================================================================ fix 10: the cache reuse
+
+/// Fix 10 (cache reuse): the second request for the same source never reaches
+/// the pipe - the cache's raw-key fast path answers it - and its GENI still
+/// carries the expanded pad run (its own combined file, prompt-pathed from the
+/// cached counts).
+#[tokio::test]
+async fn the_cache_answers_the_second_request_without_a_second_pipe() {
+    let engine = Engine::start("cache_reuse", &[]).await;
+    let mut ids: Vec<Vec<u32>> = Vec::new();
+    for round in 0..2 {
+        let mut stream = engine
+            .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
+            .await;
+        let reply = collect(&mut stream).await;
+        assert_eq!(reply.finish, FinishReason::Stop, "round {round} runs");
+        let geni = engine.lines_with("GENI ").pop().expect("the run is a GENI");
+        ids.push(
+            geni.split(' ')
+                .nth(3)
+                .expect("the head carries the ids")
+                .split(',')
+                .filter_map(|id| id.parse().ok())
+                .collect(),
+        );
+    }
+    let encs = engine.lines_with("ENC ");
+    assert_eq!(encs.len(), 1, "the pipe ran once for the shared source: {encs:?}");
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1], "the cached round prompt-paths the same ids");
+    assert!(
+        engine.combined_files().is_empty(),
+        "no combined file outlives its request: {:?}",
+        engine.combined_files()
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+// ================================================================ fix 10: the force/think tail
+
+/// Fix 10 (media force/think tail): Python's `_prepare` 1531-1532 appends the
+/// force tail's ids - `nothink_lead + force`, thinking OFF alone - after the
+/// body's encode. The port's render carries the tail (`render_text`'s S1491
+/// tail) and `encode_rendered` appends it after the body: the GENI ids end
+/// with the tail's encoding.
+#[tokio::test]
+async fn a_force_under_no_thinking_carries_the_tail_into_the_geni_ids() {
+    let mut model = qwen4_model();
+    model.no_think_lead = "NO-THINK\n".to_string();
+    let engine = Engine::start_with("force_tail", &[], Some(model)).await;
+    let mut request = media_request(vec![ChatMessage::new(
+        Role::User,
+        vec![ContentPart::Text("weather? ".to_string()), image(PNG)],
+    )]);
+    request.tools = vec![ToolSpec::new(
+        "get_weather".to_string(),
+        r#"{"type": "object", "properties": {"city": {"type": "string"}}"#.to_string(),
+    )];
+    request.tool_choice = ToolChoice::Named("get_weather".to_string());
+    request.reasoning = ReasoningSpec {
+        thinking: false,
+        ..ReasoningSpec::default()
+    };
+    let mut stream = engine.generate(request).await;
+    let reply = collect(&mut stream).await;
+    assert_eq!(reply.finish, FinishReason::Stop);
+    let geni = engine.lines_with("GENI ").pop().expect("the run is a GENI");
+    let run: Vec<u32> = geni
+        .split(' ')
+        .nth(3)
+        .expect("the ids")
+        .split(',')
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    let tail = format!("NO-THINK\n{}", qwen_forced_opening(Some("get_weather")));
+    let tail_ids: Vec<u32> = vision_tok().encode(&tail, true, &[], &[]).expect("the tail encodes");
+    assert!(
+        run.ends_with(&tail_ids),
+        "the force tail rides the ids' end: ids={run:?} tail={tail_ids:?}"
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+/// The same request with thinking ON: Python appends NO tail (`run()` writes the
+/// opening once the thinking is over, service.py 1531's guard) - the ids are
+/// the render's alone, equal to the unforced request's.
+#[tokio::test]
+async fn a_force_under_thinking_carries_no_tail_into_the_geni_ids() {
+    let mut model = qwen4_model();
+    model.no_think_lead = "NO-THINK\n".to_string();
+    let engine = Engine::start_with("force_think", &[], Some(model)).await;
+    let forced = media_request(vec![ChatMessage::new(
+        Role::User,
+        vec![ContentPart::Text("weather? ".to_string()), image(PNG)],
+    )]);
+    let plain = media_request(vec![ChatMessage::new(
+        Role::User,
+        vec![ContentPart::Text("weather? ".to_string()), image(PNG)],
+    )]);
+    let ids_of = |request: GenRequest| {
+        let engine = &engine;
+        async {
+            let mut stream = engine.generate(request).await;
+            let reply = collect(&mut stream).await;
+            assert_eq!(reply.finish, FinishReason::Stop);
+            let geni = engine.lines_with("GENI ").pop().expect("the run is a GENI");
+            geni.split(' ')
+                .nth(3)
+                .expect("the ids")
+                .split(',')
+                .filter_map(|id| id.parse().ok())
+                .collect::<Vec<u32>>()
+        }
+    };
+    let mut forced = forced;
+    forced.tools = vec![ToolSpec::new(
+        "get_weather".to_string(),
+        r#"{"type": "object", "properties": {"city": {"type": "string"}}"#.to_string(),
+    )];
+    forced.tool_choice = ToolChoice::Named("get_weather".to_string());
+    forced.reasoning = ReasoningSpec {
+        thinking: true,
+        ..ReasoningSpec::default()
+    };
+    let mut plain = plain;
+    plain.tools = forced.tools.clone();
+    plain.reasoning = ReasoningSpec {
+        thinking: true,
+        ..ReasoningSpec::default()
+    };
+    let forced_ids = ids_of(forced).await;
+    let plain_ids = ids_of(plain).await;
+    assert_eq!(
+        forced_ids, plain_ids,
+        "thinking on: the force adds no tail (run() writes the opening after the thinking)"
+    );
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+// ================================================================ fix 4: the teardown of a queued resolved request
+
+/// Fix 4 (teardown): the task's exit ends every queued request with the
+/// not-sent death - and a resolved media request waiting in the solo queue
+/// owes its combined file the same unlink (no core ever takes it, service.py
+/// 1481-1485's `prepare` unlink covers every failure path).
+#[tokio::test]
+async fn the_task_exit_unlinks_a_queued_resolved_request() {
+    let engine = Engine::start("media_exit", &["--run-delay", "1.2"]).await;
+    let mut first = engine
+        .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
+        .await;
+    engine.wait_for_line("GENI ").await;
+    // Request 2: the same source - cache-warm, resolves at once, waits in the
+    // solo queue while request 1's core runs out its delay.
+    let mut second = engine
+        .generate(media_request(vec![ChatMessage::new(Role::User, vec![image(PNG)])]))
+        .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The engine goes now: the live request ends over the engine's death, the
+    // queued one over the not-sent death - and neither leaves its file behind.
+    engine.kill_now();
+    // The live request's stream may carry the figures it already earned (the
+    // `Counted` of its prompt) before the death: walk it to the terminal.
+    let mut end1 = None;
+    let mut end2 = None;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while end1.is_none() || end2.is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "both requests end over the dead engine: {end1:?} {end2:?}"
+        );
+        if end1.is_none() {
+            match bounded!(first.next()) {
+                Some(GenEvent::Error(_)) => end1 = Some(true),
+                Some(GenEvent::Done { .. }) => panic!("the dead engine ends no run with a Done"),
+                None => panic!("the live request's stream ended without its terminal"),
+                _ => {}
+            }
+        }
+        if end2.is_none() {
+            match bounded!(second.next()) {
+                Some(GenEvent::Error(EngineError::Died { note })) => {
+                    assert!(
+                        note.contains("was not sent"),
+                        "the queued request owes the not-sent death: {note}"
+                    );
+                    end2 = Some(true);
+                }
+                Some(GenEvent::Error(other)) => panic!("the queued request ends at the exit, got {other:?}"),
+                Some(GenEvent::Done { .. }) => panic!("the dead engine ends no run with a Done"),
+                None => panic!("the queued request's stream ended without its terminal"),
+                _ => {}
+            }
+        }
+        if end1.is_none() || end2.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert!(
+        engine.combined_files().is_empty(),
+        "the exit unlinked every combined file: {:?}",
+        engine.combined_files()
+    );
+}
+
+// ================================================================ fix 1: the pure ports' edges
+
+/// Fix 1 (MEDIUM): Python's `state[4:]` is a CHARACTER slice - a state
+/// shorter than four characters reads the empty reason, and a multi-byte
+/// character straddling the fourth BYTE is sliced by characters, never by
+/// bytes. The port's `state[4..]` on bytes panicked on both; the
+/// char-boundary equivalent must survive every shape a `VIDEO ` line carries.
+#[test]
+fn the_video_state_reason_survives_short_and_multibyte_states() {
+    // The engine's own words: the reason after "off ".
+    let err = prompt::check_video_state(Some("off FFmpeg was not found")).expect_err("off refuses");
+    assert_eq!(err.to_string(), "this server cannot read video: FFmpeg was not found");
+    // Shorter than the slice: Python's `state[4:]` reads "", never a panic.
+    let err = prompt::check_video_state(Some("of")).expect_err("a short state refuses");
+    assert_eq!(err.to_string(), "this server cannot read video: ");
+    let err = prompt::check_video_state(Some("")).expect_err("the empty state refuses");
+    assert_eq!(err.to_string(), "this server cannot read video: ");
+    // A multi-byte character straddling the fourth BYTE: Python slices by
+    // CHARACTERS - "offé x"[4:] is " x", whose trim is "x" - and the byte
+    // slice would have panicked mid-`é`.
+    let err = prompt::check_video_state(Some("offé x")).expect_err("the multi-byte state refuses");
+    assert_eq!(err.to_string(), "this server cannot read video: x");
+    // The state that reads: no refusal at all.
+    prompt::check_video_state(Some("on FFmpeg 8")).expect("the encoder reads video");
+}
+
+/// Fix 1 (MEDIUM, `known_ctx`): `_fit`'s context chain (service.py 1611-1617) -
+/// `max_context`, then the last known one (a failed restart keeps it,
+/// process.py P436), then the starting 503. A context the engine has not
+/// named falls back; only a context still unknown at the chain's end raises.
+#[test]
+fn fit_falls_back_to_the_known_context_before_the_starting_503() {
+    // The unnamed context falls back to the known one.
+    assert_eq!(
+        prompt::fit(10, 0, 0, 4096, false).expect("the known ctx"),
+        4096 - 8 - 10
+    );
+    // The named context stands over the known one.
+    assert_eq!(
+        prompt::fit(10, 0, 8192, 4096, false).expect("the named ctx"),
+        8192 - 8 - 10
+    );
+    // Both unknown: the engine is starting (the 503).
+    let err = prompt::fit(10, 0, 0, 0, false).expect_err("no context at all");
+    if let EngineError::Failed {
+        status: Some(503),
+        kind,
+        ..
+    } = &err
+    {
+        assert_eq!(kind, "server_error");
+    } else {
+        panic!("no context at all is the starting 503, got {err:?}");
+    }
+}
+
+/// Fix 1 (LOW): Python's `_expand_images` lookback is guarded by `j > 0`
+/// (service.py 1598) - a pad at the VERY FIRST id never follows the image
+/// start, so it is message text (the literal tokens), never an expansion.
+/// Pinned here: the j==0 guard, the same shape as Python's short-circuit.
+#[test]
+fn a_pad_at_the_very_first_id_stays_literal() {
+    let dialect = prompt::QWEN;
+    let ids = vec![IMAGE_PAD, VISION_START, IMAGE_PAD, VISION_END];
+    let out = prompt::expand_images(&ids, &[3], vision_tok(), &dialect).expect("one marker, one count");
+    let literal = vision_tok()
+        .encode(dialect.image_pad, false, &[], &[])
+        .expect("the pad's literal tokens");
+    assert_eq!(
+        &out[..literal.len()],
+        literal.as_slice(),
+        "the first pad is the literal its text spells: {out:?}"
+    );
+    assert_eq!(
+        &out[literal.len()..],
+        &[VISION_START, IMAGE_PAD, IMAGE_PAD, IMAGE_PAD, VISION_END],
+        "the marker after the start expands to the encoder's rows: {out:?}"
+    );
+}
+
+/// Fix 1 (LOW): the fit's refusal branches keep Python's order (service.py
+/// 1618-1627) - the room 400 belongs to the FIRST branch (unset, or
+/// `fit_max_tokens` with room < 1) and the overflow 400 to the second's (a
+/// set cap over the room WITHOUT `fit_max_tokens`): a set cap over a room of
+/// none without the flag is the OVERFLOW, not the room.
+#[test]
+fn the_fit_refusals_keep_the_python_branch_order() {
+    // Unset with no room: the room 400.
+    let err = prompt::fit(4088, 0, 4096, 4096, false).expect_err("unset, no room");
+    assert_eq!(
+        err.to_string(),
+        flowtilla_engine::basalt::session::text_prompt::room_error_text(4088, 4096)
+    );
+    // Set with no room and the flag: still the room 400 (the first branch's).
+    let err = prompt::fit(4088, 100, 4096, 4096, true).expect_err("set, no room, flag");
+    assert_eq!(
+        err.to_string(),
+        flowtilla_engine::basalt::session::text_prompt::room_error_text(4088, 4096)
+    );
+    // Set over the room WITHOUT the flag: the overflow 400 - even with a room
+    // of none (Python's `elif max_new > room` answers it).
+    let err = prompt::fit(4088, 100, 4096, 4096, false).expect_err("set, over room, no flag");
+    assert_eq!(
+        err.to_string(),
+        flowtilla_engine::basalt::session::text_prompt::overflow_error_text(4088, 100, 4096)
+    );
 }

@@ -42,7 +42,11 @@ impl BasaltBackend {
         // A `Prompt::Messages` is refused once the request is in: the refusal is the request's,
         // not the launch's, and it goes back on the request's own stream.
         let (stream, producer) = channel();
-        handle.submit(SessionRequest { request, producer })?;
+        handle.submit(SessionRequest {
+            request,
+            producer,
+            embeddings: None,
+        })?;
         Ok(stream)
     }
 
@@ -196,7 +200,10 @@ impl BasaltBackend {
                 render,
                 vision: Arc::clone(vision),
                 video: self.video_watch(),
-                vision_on: self.opts.vision != crate::basalt::argv::Vision::Off,
+                // Fix 1: the mode the engine was launched with - the media
+                // gates read it (a sidecar is refused with the mode's own
+                // words, `Off` with the `--vision` text).
+                vision_mode: self.opts.vision,
             },
             replica,
             generation,

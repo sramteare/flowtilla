@@ -676,6 +676,8 @@ fn batch_facts() -> EngineFacts {
         info: InfoFacts::default(),
         eos_ids: Vec::new(),
         max_context: 4096,
+        // P399/P436/P447: one READY names both figures - the same context.
+        known_ctx: 4096,
         batch: BatchFacts {
             continuous: false,
             slot_cache: true,

@@ -214,7 +214,11 @@ fn fits_submitting(handle: SessionHandle, out: std::sync::mpsc::Sender<GenStream
     Box::new(move |_parked| {
         let (stream, producer) = channel();
         let request = GenRequest::new(Prompt::Tokens(vec![65, 66, 67]), 5);
-        if let Err(e) = handle.submit(SessionRequest { request, producer }) {
+        if let Err(e) = handle.submit(SessionRequest {
+            request,
+            producer,
+            embeddings: None,
+        }) {
             panic!("the task of the live process takes the submit: {e}");
         }
         assert!(out.send(stream).is_ok(), "the test still waits for the stream");

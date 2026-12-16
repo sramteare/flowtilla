@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::basalt::session::Input;
 use crate::generate::{FinishReason, GenState, STOP_CANCEL, STOP_LEFT};
 
-use super::session_run::{Bound, Task};
+use super::session_run::{unlink_resolved, Bound, Task};
 
 impl Task {
     /// A live core whose sink asked to stop the engine (`sink_stop`, raised in `act`) whose
@@ -109,6 +109,10 @@ impl Task {
         while index < self.solo_q.len() {
             if self.solo_q[index].producer.cancelled() {
                 if let Some(request) = self.solo_q.remove(index) {
+                    // Fix 1: a queued resolved media request's combined file
+                    // goes with the cancelled one - no core ever takes it
+                    // (service.py 1481-1485's unlink).
+                    unlink_resolved(request.embeddings.as_ref());
                     request.producer.done_simple(FinishReason::Stop);
                     request.producer.end();
                 }

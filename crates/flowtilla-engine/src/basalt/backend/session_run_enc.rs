@@ -27,7 +27,7 @@ use crate::basalt::wire::EngineLine;
 use super::lines::RoutedLine;
 use super::owner_send;
 use super::session_run::Task;
-use super::session_task::{EncodeCommand, EncodeOutcome, PendingEnc, NOT_SENT};
+use super::session_task::{EncodeCommand, EncodeOutcome, PendingEnc};
 
 // Every method here is an `impl Task` one, like `session_run_ctl`: cargo-modules
 // attributes impl methods to the type's module, so an `impl` on a
@@ -41,8 +41,12 @@ impl Task {
     /// [`enc_q`](Task::enc_q): the job takes the next free moment, it is never
     /// refused for the lines being held.
     pub(super) async fn enc_job(&mut self, command: EncodeCommand) {
-        // `_encode`'s first line: `if not self.alive()` (P931).
-        if self.ctl_closed {
+        // `_encode`'s first line: `if not self.alive()` (P931). Fix 1: a
+        // RETIRED engine (an encode or command timeout - `_retire` sets
+        // `ended`, P921) is not alive either, and `ended` is set BEFORE the
+        // EOF lands: the job owes the alive refusal at once, never a write to a
+        // pipe that will not answer.
+        if self.ctl_closed || self.retired {
             let _ = command
                 .reply
                 .send(EncodeOutcome::Dead("the engine is not running".to_string()));
@@ -55,10 +59,10 @@ impl Task {
     /// Whether the lines are the encode's to take this moment: no command in
     /// flight (`ctl_take` answers `Busy` over an encode in flight, and an encode
     /// waits for a command's answer - the two never overlap), no other encode in
-    /// flight (one job per engine), and on a solo engine no live core and no
-    /// queued request either - Python's FIFO means the encode happens between
-    /// requests (P905-909's docstrings), and a solo core reads the control lines
-    /// this job's replies would land beside.
+    /// flight (one job per engine), and on a solo engine no live core - Python's
+    /// FIFO means the encode happens between requests (P905-909's docstrings),
+    /// and a solo core reads the control lines this job's replies would land
+    /// beside.
     ///
     /// A batched engine's live cores do NOT hold the encode back: they run on
     /// their slot queues (process.py:560-568), not on the control lines, so the
@@ -68,11 +72,18 @@ impl Task {
     /// its admission and prompt read (P1345-1368); the dedicated encode queue
     /// makes that wait unnecessary here - a documented divergence, the lines
     /// cannot collide either way.
+    ///
+    /// Fix 1: queued REQUESTS no longer hold the encode back either - the
+    /// reservation in [`pump_solo`](Task::pump_solo) gives a waiting encode its
+    /// turn ahead of them (Python's FIFO: the encode caller holds it, and later
+    /// requests wait behind), so a `solo_q` refilled by new arrivals cannot
+    /// starve the queue. The two rules together are the FIFO's order: a live
+    /// core first, then the encode, then the requests.
     fn enc_free(&self) -> bool {
         if self.ctl_pending.is_some() || self.enc_pending.is_some() {
             return false;
         }
-        if self.solo && (self.cores.iter().any(Option::is_some) || !self.solo_q.is_empty()) {
+        if self.solo && self.cores.iter().any(Option::is_some) {
             return false;
         }
         true
@@ -84,6 +95,20 @@ impl Task {
     /// (`ctl_take`). A failed write is Python's `_send` raising over the gone
     /// pipe (P485-491): the engine goes, the job answers its death.
     pub(super) async fn pump_enc(&mut self) {
+        // Fix 1: the engine was retired (a timeout, a failed write): the jobs
+        // still waiting never reach a pipe that would answer them - Python's
+        // `_encode` opens with the `alive()` check (P931-932) and `_retire`
+        // sets `ended` (P921), so each answers the alive refusal at once
+        // instead of queueing behind a dead door to earn "the {what} command
+        // failed" or the not-sent death.
+        if self.retired {
+            while let Some(command) = self.enc_q.pop_front() {
+                let _ = command
+                    .reply
+                    .send(EncodeOutcome::Dead("the engine is not running".to_string()));
+            }
+            return;
+        }
         while self.enc_pending.is_none() {
             let Some(command) = self.enc_q.pop_front() else {
                 return;
@@ -101,7 +126,10 @@ impl Task {
             } = command;
             if !owner_send::request_write(&self.door, &format!("{line}\n")).await {
                 // `ctl_take`'s failed write (P842-844): the engine ends, the
-                // job owes its caller the death.
+                // job owes its caller the death. Fix 1: the stop is a kill -
+                // the engine is retired from here, and the jobs still waiting
+                // owe the alive refusal, not another write to the dead pipe.
+                self.retired = true;
                 owner_send::stop_now(&self.door);
                 let _ = reply.send(EncodeOutcome::Dead(format!("the {what} command failed")));
                 continue;
@@ -170,10 +198,14 @@ impl Task {
     /// Python's `_retire` of a timed-out encode (P919-929, P951-953): the
     /// silent note FIRST - "a late reply leaves the command stream unsafe to
     /// reuse, so the next request restarts a fresh one" - then the bare kill,
-    /// and the wait loses to its death. The retired engine's late reply finds no
-    /// job in flight and is dropped ([`enc_event`](Self::enc_event)); the fresh
-    /// engine the next request starts has queues of its own, so it can never
-    /// read the old one's lines (`test_encode_timeout.py`'s shape).
+    /// and the wait loses to its death. Fix 1: the engine is RETIRED from here
+    /// (Python's `_retire` sets `ended`, P921 - `alive()` is false before the
+    /// EOF lands): the jobs still waiting owe the alive refusal ([`pump_enc`]
+    /// drains them), a new one is refused at the door ([`enc_job`]), and the
+    /// retired engine's late reply finds no job in flight and is dropped
+    /// ([`enc_event`](Self::enc_event)); the fresh engine the next request
+    /// starts has queues of its own, so it can never read the old one's lines
+    /// (`test_encode_timeout.py`'s shape).
     pub(super) fn enc_timeout(&mut self) {
         let expired = self
             .enc_pending
@@ -186,6 +218,10 @@ impl Task {
             .enc_pending
             .as_ref()
             .map_or(String::new(), |pending| pending.what.clone());
+        // P921: `ended` is set by `_retire` before the kill - the same order
+        // here, so no job submitted between the kill and the EOF is written to
+        // the dead pipe.
+        self.retired = true;
         // P924-925: the note is `why + "; the engine was retired"`, stored
         // BEFORE the kill, so the `Exited` note and `death_note` read it.
         owner_send::kill_silent(
@@ -202,14 +238,21 @@ impl Task {
     /// The encode queue's EOF (the reader's `finally` `None`, process.py:574-583):
     /// Python's `_encode` raises `EngineDied("the engine ended")` over a `None`
     /// line (P952-953), and the jobs still waiting never reached the pipe -
-    /// the not-sent death, as the queued requests get at the loop's exit
-    /// (`end_queued`).
+    /// fix 1: they answer the alive refusal, not the not-sent death: Python's
+    /// encoder over a dead engine raises `EngineDied("the engine is not
+    /// running")` at `_encode`'s first line (P931-932, `alive()` is false over
+    /// the gone process), and the not-sent text names a REQUEST's unwritten
+    /// line. The EOF also retires the engine ([`enc_job`](Self::enc_job) and
+    /// [`pump_enc`] read the flag beside `ctl_closed`).
     pub(super) fn enc_eof(&mut self) {
+        self.retired = true;
         if let Some(pending) = self.enc_pending.take() {
             let _ = pending.reply.send(EncodeOutcome::Dead("the engine ended".to_string()));
         }
         while let Some(command) = self.enc_q.pop_front() {
-            let _ = command.reply.send(EncodeOutcome::Dead(NOT_SENT.to_string()));
+            let _ = command
+                .reply
+                .send(EncodeOutcome::Dead("the engine is not running".to_string()));
         }
     }
 }

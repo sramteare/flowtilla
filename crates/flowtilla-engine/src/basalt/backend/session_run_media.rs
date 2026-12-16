@@ -1,27 +1,38 @@
 //! The session task's media book (`MV1b` slice 6): the parked media request
-//! and the pipeline that reads, normalizes, budgets and encodes its sources
-//! off the loop, run from the [`session_run`](super::session_run) loop - the
-//! run half of the split, as [`session_run_enc`](super::session_run_enc) is
-//! the encode jobs' half. Python's counterpart is `Service._prepare`'s media
-//! branch (basalt @ 0db0a4faa serve/service.py 1515-1535): the gates, the
-//! `_encode_media` read-under-policy / budget / encode, and the prompt path
-//! (splice, tokenize, expand, fit) that turns the results into the ids and
-//! the embeddings file the request runs with.
+//! and the pipeline that reads, normalizes, budgets, encodes its sources AND
+//! prompt-paths the results off the loop, run from the
+//! [`session_run`](super::session_run) loop - the run half of the split, as
+//! [`session_run_enc`](super::session_run_enc) is the encode jobs' half.
+//! Python's counterpart is `Service._prepare`'s media branch (basalt @
+//! 0db0a4faa serve/service.py 1515-1535): the gates, the `_encode_media`
+//! read-under-policy / budget / encode, and the prompt path (splice, tokenize,
+//! expand, fit) that turns the results into the ids and the embeddings file the
+//! request runs with - ONE unit, answered as one [`MediaOutcome`].
 //!
-//! The read and the encode run OFF the session loop: a slow source must not
-//! hold the turn (service.py 1545's comment), and the encode blocks its
-//! thread for the engine's replies the way the `PipeEncoder` of slice 5 does,
-//! here through the task's OWN request channel ([`TaskEncoder`]), so the
-//! job takes the same `enc_q` serialization, bound, retire and EOF as an
-//! external one. The loop stays free while it runs; the request is PARKED
-//! ([`Task::media_pending`](super::session_run::Task)) until
-//! [`Event::Media`](super::session_run::Event::Media) brings the answer.
+//! The whole of it runs OFF the session loop: a slow source must not hold the
+//! turn (service.py 1545's comment), and neither must the prompt path's BPE
+//! encode (fix 1) - the encode blocks its thread for the engine's replies the
+//! way the `PipeEncoder` of slice 5 does, here through the task's OWN request
+//! channel ([`TaskEncoder`]), so the job takes the same `enc_q` serialization,
+//! bound, retire and EOF as an external one. The loop stays free while it runs;
+//! the request is PARKED ([`Task::media_pending`](super::session_run::Task))
+//! until [`Event::Media`](super::session_run::Event::Media) brings the answer.
+//!
+//! The answer re-enters admission the way a text request does (fix 1): the
+//! cancel check of `run`'s entry (service.py 1836-1843), then
+//! [`ctl_job`](super::session_run_ctl)'s request arm - the alive check, the
+//! sleep check, the command-in-flight `Busy` and the solo queue - so two
+//! concurrent media requests serialize on the control lines exactly as two text
+//! ones do, and no `GENI` ever starts over a `VRAM`/`SLEEP`/`WAKE` command, an
+//! encode in flight or another solo core. The combined file rides the queue
+//! ([`SessionRequest::embeddings`](super::session_task::SessionRequest)) and
+//! every way out of it unlinks.
 //!
 //! It lives apart from [`session_task`](super::session_task) because the task
 //! type is the [`session_run`](super::session_run)'s and a module pair may
 //! only depend on each other one way (the cycles test): every method here is
-//! an `impl Task` one, and the cross-module calls (the resume's
-//! `start_resolved`) go through the task's own methods, never an import.
+//! an `impl Task` one, and the cross-module calls (the resume's `ctl_job`) go
+//! through the task's own methods, never an import.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,8 +40,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::basalt::render::{encode_rendered, media_dialect, render_text, RenderedText};
-use crate::basalt::session::Prompt as SessionPrompt;
+use crate::basalt::argv::Vision;
+use crate::basalt::render::{encode_rendered, media_dialect, render_text, RenderModel, RenderedText};
 use crate::basalt::vision::cache::{CacheError, MediaJob, MediaResult, VisionCache};
 use crate::basalt::vision::prompt::{self, MediaDialect, MediaItem, MediaKind};
 use crate::basalt::vision::sources::{self, ImageError};
@@ -41,7 +52,7 @@ use crate::generate::{FinishReason, GenRequest, Producer, Prompt};
 use crate::outcome::EngineError;
 
 use super::encode::TaskEncoder;
-use super::session_run::{Event, MediaOutcome, ParkedMedia, Task};
+use super::session_run::{Event, MediaOutcome, ParkedMedia, ResolvedMedia, Task};
 use super::session_task::{SessionJob, SessionRequest, NOT_SENT};
 
 // Every method here is an `impl Task` one, like `session_run_enc`: cargo-modules
@@ -52,16 +63,32 @@ use super::session_task::{SessionJob, SessionRequest, NOT_SENT};
 impl Task {
     /// One media request (`MV1b` slice 6): the gates Python's `_prepare` runs
     /// before it reads anything (service.py 1519-1522: `_check_images` /
-    /// `_check_videos`, and `_encode_media`'s `_video_state_check` at 1543-1544),
-    /// then the request PARKS and its pipeline runs off the loop. A gate
-    /// refusal ends the request at once - nothing was read, no file exists.
+    /// `_check_videos`, each ONLY over its own non-empty list, and
+    /// `_encode_media`'s `_video_state_check` at 1543-1544 over the videos),
+    /// then the request PARKS and its whole pipeline - read, encode, prompt
+    /// path - runs off the loop. A gate refusal ends the request at once -
+    /// nothing was read, no file exists.
     pub(super) fn park_media(&mut self, request: GenRequest, producer: Producer) {
-        let Some(model) = self.render.as_deref() else {
+        // The render the prompt path needs lives on the pipeline's thread
+        // (fix 1): the arc is handed over, never borrowed across the loop.
+        let Some(model) = self.render.clone() else {
             // Unreachable: the media branch only opens over a render.
             producer.error(EngineError::Unsupported("generate from a message list"));
             producer.end();
             return;
         };
+        // Fix 1 (sidecar gating): the `ENC`/`ENCV` pipe is the in-engine
+        // encoder's - Python's `EngineVision` half. A sidecar config
+        // (`--vision cpu`/a card number, `--vision-external`) runs the OTHER
+        // half (vision.py 512-546 `_encode_one`), which this port has not
+        // (cache.rs's `rust_differs`: phase 4) - so a media request on one is
+        // refused with the mode's own words, never the no-vision text: the
+        // server DOES have vision, just not the kind this path reads.
+        if self.vision_mode == Vision::Sidecar {
+            producer.error(EngineError::Unsupported("the vision sidecar"));
+            producer.end();
+            return;
+        }
         let dialect = media_dialect(&model.template);
         // Unreachable: `carries_media` only opens over a message list.
         let Prompt::Messages(messages) = &request.input else {
@@ -78,17 +105,25 @@ impl Task {
             .iter()
             .filter(|item| matches!(item.kind, MediaKind::Video { .. }))
             .collect();
-        if let Err(error) = prompt::check_images(self.vision_on, messages, &images) {
-            producer.error(error);
-            producer.end();
-            return;
-        }
-        if let Err(error) = prompt::check_videos(self.vision_on, &dialect, &videos) {
-            producer.error(error);
-            producer.end();
-            return;
+        // service.py 1519-1522: `if images: _check_images`, `if videos:
+        // _check_videos` - each gate runs over ITS OWN list alone, so an
+        // image-only `DeepSeek41` request (a family that reads no video) never
+        // meets the video gate's "this model reads no video", and a video-only
+        // request on a no-vision server gets the video text, not the image's.
+        let vision_on = self.vision_mode == Vision::InEngine;
+        if !images.is_empty() {
+            if let Err(error) = prompt::check_images(vision_on, messages, &images) {
+                producer.error(error);
+                producer.end();
+                return;
+            }
         }
         if !videos.is_empty() {
+            if let Err(error) = prompt::check_videos(vision_on, &dialect, &videos) {
+                producer.error(error);
+                producer.end();
+                return;
+            }
             // service.py 1466-1470: the encoder's own state, read live - the
             // route's check named the same watch, but the state may have
             // changed since (a restart, a late `VIDEO ` line).
@@ -112,24 +147,21 @@ impl Task {
         };
         let seq = self.media_seq;
         self.media_seq += 1;
-        self.media_pending.push((
-            seq,
-            ParkedMedia {
-                request: request.clone(),
-                producer,
-            },
-        ));
+        self.media_pending.push((seq, ParkedMedia { producer }));
         // service.py 1545: "before the fifo: a slow source must not hold the
-        // turn" - the read and the encode run on their own thread.
+        // turn" - the read, the encode AND the prompt path run on their own
+        // thread (fix 1): a BPE encode of a huge media prompt must not stall
+        // the session loop any more than the read already didn't.
         let cache = Arc::clone(&self.vision);
-        let enc_timeout = Duration::from_secs(VISION_ENCODE_S);
+        let ctx = self.facts.max_context;
+        let known_ctx = self.facts.known_ctx;
         tokio::task::spawn_blocking(move || {
-            let outcome = media_pipeline(&request, &media, &dialect, &cache, &job_tx, enc_timeout);
-            // The file an orphaned `Prepared` would leak: the loop is gone, so
+            let outcome = media_pipeline(&request, &media, &cache, &job_tx, &model, ctx, known_ctx);
+            // The file an orphaned `Resolved` would leak: the loop is gone, so
             // nobody runs the request and nobody unlinks it (Python's `prepare`
             // unlinks on every failure path, service.py 1481-1485).
             let orphan = match &outcome {
-                MediaOutcome::Prepared { path, .. } => Some(path.clone()),
+                MediaOutcome::Resolved(resolved) => Some(resolved.path.clone()),
                 MediaOutcome::Err(_) => None,
             };
             if wake.send(Event::Media(seq, outcome)).is_err() {
@@ -141,113 +173,63 @@ impl Task {
     }
 
     /// The media pipeline of one parked request answered
-    /// (`MV1b` slice 6): the request it parked resumes with the ids and the
+    /// (`MV1b` slice 6): the request it parked resumes with its ids and the
     /// embeddings file, or ends with the pipeline's error. Python's `prepare`
     /// answers `_prepare` with the ids and the file, and `run`'s entry checks
     /// the cancel after it (service.py 1836-1843) - the same order here: the
     /// pipeline's work is done either way, the cancel ends the request at its
     /// turn.
+    ///
+    /// The resolved request does NOT start here (fix 1): it re-enters the
+    /// admission a text request takes - [`ctl_job`](super::session_run_ctl)'s
+    /// request arm - so the alive check, the sleep check, the
+    /// command-in-flight `Busy`, the solo queue and the encode reservation all
+    /// hold for it exactly as they hold for every other request, and two
+    /// concurrent media requests serialize on the control lines the way two
+    /// text ones do. The combined file rides the request
+    /// ([`SessionRequest::embeddings`](super::session_task::SessionRequest));
+    /// every way out of the queue unlinks it.
     pub(super) async fn media_done(&mut self, seq: u64, outcome: MediaOutcome) {
         let Some(position) = self.media_pending.iter().position(|(id, _)| *id == seq) else {
             // Already gone: the task's exit drained it (`end_queued`), or a
             // duplicate. Nothing owes anything.
-            if let MediaOutcome::Prepared { path, .. } = &outcome {
-                workdir::unlink_quietly(path);
+            if let MediaOutcome::Resolved(resolved) = &outcome {
+                workdir::unlink_quietly(&resolved.path);
             }
             return;
         };
-        let (_, parked) = self.media_pending.remove(position);
-        let ParkedMedia { request, producer } = parked;
-        let (path, results) = match outcome {
+        let (_, ParkedMedia { producer }) = self.media_pending.remove(position);
+        let resolved = match outcome {
             MediaOutcome::Err(error) => {
                 producer.error(error);
                 producer.end();
                 return;
             }
-            MediaOutcome::Prepared { path, results } => (path, results),
-        };
-        // service.py 1836-1843: the request the consumer cancelled or left
-        // while its sources were read ends here, its file unlinked.
-        if producer.cancelled() || producer.state().consumer_left() {
-            workdir::unlink_quietly(&path);
-            producer.done_simple(FinishReason::Cancel);
-            producer.end();
-            return;
-        }
-        match self.resolve_media_prompt(&request, &results) {
-            Err(error) => {
-                // service.py 1481-1485: `prepare`'s `except BaseException`
-                // unlinks the file a failure leaves behind.
-                workdir::unlink_quietly(&path);
-                producer.error(error);
-                producer.end();
+            MediaOutcome::Resolved(resolved) => {
+                // service.py 1836-1843: the request the consumer cancelled or
+                // left while its sources were read ends here, its file
+                // unlinked.
+                if producer.cancelled() || producer.state().consumer_left() {
+                    workdir::unlink_quietly(&resolved.path);
+                    producer.done_simple(FinishReason::Cancel);
+                    producer.end();
+                    return;
+                }
+                SessionRequest {
+                    request: resolved.request,
+                    producer,
+                    embeddings: Some(resolved.path),
+                }
             }
-            Ok((request, own, _)) => {
-                self.start_resolved(SessionRequest { request, producer }, Some(own), None, Some(path))
-                    .await;
-            }
-        }
-    }
-
-    /// The media prompt path after the encode (`MV1b` slice 6): Python's
-    /// `_prepare` from service.py 1529-1535 - the videos' marker texts, the
-    /// render, the splice, the tokenize, the force tail, the image expansion
-    /// and the fit - answered with the request as `Prompt::Tokens` with the
-    /// settled cap and the session's own ids prompt. The route's unset-cap
-    /// resolution does NOT run for a media request (the ids exist only here),
-    /// so the fit is the one clamp (`prompt::fit`).
-    fn resolve_media_prompt(
-        &self,
-        request: &GenRequest,
-        results: &[MediaResult],
-    ) -> Result<(GenRequest, SessionPrompt, u32), EngineError> {
-        let Some(model) = self.render.as_deref() else {
-            return Err(EngineError::Unsupported("generate from a message list"));
         };
-        let dialect = media_dialect(&model.template);
-        let (videos, counts) = prompt::split_results(&dialect, results);
-        let ctx = self.facts.max_context;
-        // service.py 1368-1381: the render - the tail comes out with it, as
-        // [`encode_rendered`] encodes it on its own after the body (Python's
-        // media path appends the force tail's ids at service.py 1531-1532).
-        let (text, _cap) = render_text(model, request, u32::try_from(ctx).unwrap_or(u32::MAX))?;
-        // service.py 1411-1415: the videos' texts replace the template's
-        // markers before the prompt is tokenized; no videos, no splice.
-        let (body, plain, cuts) = if videos.is_empty() {
-            (text.body.clone(), text.plain.clone(), text.cuts.clone())
-        } else {
-            prompt::splice_videos(&text.body, &text.plain, &text.cuts, &videos, dialect.video_marker)?
-        };
-        let spliced = RenderedText {
-            body,
-            plain,
-            cuts,
-            tail: text.tail,
-            clip: text.clip,
-        };
-        let mut ids = encode_rendered(model, &spliced)?;
-        // service.py 1533-1534: each image's pad run expanded to the encoder's
-        // rows. Video pads are not expanded here - they arrive pre-expanded in
-        // the spliced `video_text`.
-        if !counts.is_empty() {
-            ids = prompt::expand_images(&ids, &counts, model.tok, &dialect)?;
-        }
-        // service.py 1609-1628: the fit - the one clamp of a media request.
-        let max_new = prompt::fit(ids.len(), request.max_new, ctx, model.fit_max_tokens)?;
-        let request = GenRequest {
-            input: Prompt::Tokens(ids.clone()),
-            max_new,
-            ..request.clone()
-        };
-        let own = SessionPrompt::Ids(ids.into_iter().map(i64::from).collect());
-        Ok((request, own, max_new))
+        self.ctl_job(SessionJob::Request(Box::new(resolved))).await;
     }
 }
 
 /// The request's sources as the pipeline spends them: the images' raw bytes
-/// per occurrence (the cache's `prepare` normalizes them) and the videos'
-/// bytes with their encoder options.
-type ReadSources<'a> = (Vec<(&'a str, Vec<u8>)>, Vec<(Vec<u8>, VideoOptions)>);
+/// per occurrence - the shared `Arc` the read made (fix 1), which the cache's
+/// `prepare` normalizes - and the videos' bytes with their encoder options.
+type ReadSources<'a> = (Vec<(&'a str, Arc<[u8]>)>, Vec<(Vec<u8>, VideoOptions)>);
 
 /// The request's sources read in prompt order (service.py 1546-1556): the
 /// images' raw bytes per occurrence - the cache's `prepare` normalizes them -
@@ -262,7 +244,10 @@ fn read_sources<'a>(
     media: &'a [MediaItem],
     dialect: &MediaDialect,
 ) -> Result<ReadSources<'a>, EngineError> {
-    let mut img_sources: Vec<(&str, Vec<u8>)> = Vec::new();
+    // Fix 1: the images' raw bytes ride as the shared `Arc` the read made -
+    // a repeated source never copies its bytes again (the cache's `prepare`
+    // hands the same `Arc` through its fast path).
+    let mut img_sources: Vec<(&str, Arc<[u8]>)> = Vec::new();
     let mut videos: Vec<(Vec<u8>, VideoOptions)> = Vec::new();
     let mut seen: HashMap<String, Arc<[u8]>> = HashMap::new();
     let mut video_bytes = 0u64;
@@ -279,7 +264,7 @@ fn read_sources<'a>(
                     seen.insert(source.clone(), Arc::clone(&arc));
                     arc
                 };
-                img_sources.push((source.as_str(), raw.to_vec()));
+                img_sources.push((source.as_str(), Arc::clone(&raw)));
             }
             MediaKind::Video {
                 source,
@@ -311,20 +296,29 @@ fn read_sources<'a>(
     Ok((img_sources, videos))
 }
 
-/// The pipeline one parked request runs off the loop (`MV1b` slice 6): the
-/// read under the request's policy, the normalize, the waiting budget, the
-/// encode over the task's own channel and the combined file - Python's
-/// `_encode_media` (service.py 1537-1587) minus the FIFO the dedicated encode
-/// queue already stands in for. It blocks its thread for the engine's replies
-/// (`TaskEncoder`), so it runs on a `spawn_blocking` thread.
+/// The pipeline one parked request runs off the loop (`MV1b` slice 6, fix 1):
+/// the read under the request's policy, the normalize, the waiting budget, the
+/// encode over the task's own channel, the combined file AND the prompt path -
+/// Python's `_prepare` as ONE unit (service.py 1515-1535): `_encode_media`
+/// (1537-1587) minus the FIFO the dedicated encode queue already stands in
+/// for, then the splice, the tokenize, the force tail, the image expansion and
+/// the fit (1529-1535, 1589-1628). It blocks its thread for the engine's
+/// replies (`TaskEncoder`) and for the BPE encode, so it runs on a
+/// `spawn_blocking` thread and never on the session loop.
 fn media_pipeline(
     request: &GenRequest,
     media: &[MediaItem],
-    dialect: &MediaDialect,
     cache: &VisionCache,
     job_tx: &tokio::sync::mpsc::UnboundedSender<SessionJob>,
-    enc_timeout: Duration,
+    model: &RenderModel,
+    ctx: i64,
+    known_ctx: i64,
 ) -> MediaOutcome {
+    // The dialect the render's template family carries (fix 1: the pipeline
+    // takes seven arguments - the two the model answers derive here, as the
+    // bound is the module's own constant).
+    let dialect = media_dialect(&model.template);
+    let enc_timeout = Duration::from_secs(VISION_ENCODE_S);
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return MediaOutcome::Err(EngineError::Died {
             note:
@@ -332,7 +326,7 @@ fn media_pipeline(
                     .to_string(),
         });
     };
-    let (img_sources, videos) = match read_sources(&runtime, request, media, dialect) {
+    let (img_sources, videos) = match read_sources(&runtime, request, media, &dialect) {
         Ok(sources) => sources,
         Err(error) => return MediaOutcome::Err(error),
     };
@@ -363,7 +357,7 @@ fn media_pipeline(
         Ok(encoder) => encoder,
         Err(error) => return MediaOutcome::Err(error),
     };
-    let outcome = if videos.is_empty() {
+    let combined = if videos.is_empty() {
         cache
             .encode_images_with(&images, &mut encoder)
             .map(|(path, counts)| (path, counts.into_iter().map(MediaResult::Image).collect()))
@@ -387,10 +381,88 @@ fn media_pipeline(
         cache.encode_media_with(&jobs, &mut encoder)
     };
     drop(guard);
-    match outcome {
-        Ok((path, results)) => MediaOutcome::Prepared { path, results },
-        Err(error) => MediaOutcome::Err(cache_error(error)),
+    let (path, results) = match combined {
+        Ok(pair) => pair,
+        Err(error) => return MediaOutcome::Err(cache_error(error)),
+    };
+    // Fix 1: the prompt path runs HERE, on this blocking thread - the render,
+    // the splice, the tokenize, the force tail, the expansion and the fit are
+    // Python's `_prepare` 1529-1535, and a BPE encode of a huge media prompt
+    // must not stall the session loop.
+    match resolve_prompt(model, request, &results, &dialect, ctx, known_ctx) {
+        Ok(request) => MediaOutcome::Resolved(Box::new(ResolvedMedia { request, path })),
+        Err(error) => {
+            // service.py 1481-1485: `prepare`'s `except BaseException`
+            // unlinks the file a failure leaves behind - a prompt path refusal
+            // (a fit 400, a tokenizer 500, a splice or expansion mismatch)
+            // comes after the combine, so the file goes with it.
+            workdir::unlink_quietly(&path);
+            MediaOutcome::Err(error)
+        }
     }
+}
+
+/// The media prompt path after the encode (`MV1b` slice 6, fix 1): Python's
+/// `_prepare` from service.py 1529-1535 - the videos' marker texts, the
+/// render, the splice, the tokenize, the force tail, the image expansion
+/// and the fit - answered with the request as `Prompt::Tokens` with the
+/// settled cap. The route's unset-cap resolution does NOT run for a media
+/// request (the ids exist only here), so the fit is the one clamp
+/// (`prompt::fit`). It runs on the pipeline's blocking thread, never on the
+/// session loop, and it borrows nothing of the task: the render and the
+/// context figures are handed in.
+///
+/// The request's own prompt is the ids (`Prompt::Tokens`), so the session's
+/// `own` prompt stays `None`: the spec reads the ids off the request exactly
+/// (`pass_spec_of`'s fallback), and a continuation pass replaces them with its
+/// own.
+fn resolve_prompt(
+    model: &RenderModel,
+    request: &GenRequest,
+    results: &[MediaResult],
+    dialect: &MediaDialect,
+    ctx: i64,
+    known_ctx: i64,
+) -> Result<GenRequest, EngineError> {
+    let (videos, counts) = prompt::split_results(dialect, results);
+    // Fix 1 (known_ctx): Python resolves the context the same way in
+    // `_prepare_text` and `_fit` (service.py 1494-1500, 1611-1617) -
+    // `max_context`, then the last known one, then the starting 503 - and the
+    // render plans its cap with it.
+    let ctx = if ctx > 0 { ctx } else { known_ctx };
+    // service.py 1368-1381: the render - the tail (the no-think lead plus a
+    // forced opening, thinking off alone) comes out with it, as
+    // [`encode_rendered`] encodes it on its own after the body (Python's media
+    // path appends the force tail's ids at service.py 1531-1532).
+    let (text, _cap) = render_text(model, request, u32::try_from(ctx).unwrap_or(u32::MAX))?;
+    // service.py 1411-1415: the videos' texts replace the template's
+    // markers before the prompt is tokenized; no videos, no splice.
+    let (body, plain, cuts) = if videos.is_empty() {
+        (text.body.clone(), text.plain.clone(), text.cuts.clone())
+    } else {
+        prompt::splice_videos(&text.body, &text.plain, &text.cuts, &videos, dialect.video_marker)?
+    };
+    let spliced = RenderedText {
+        body,
+        plain,
+        cuts,
+        tail: text.tail,
+        clip: text.clip,
+    };
+    let mut ids = encode_rendered(model, &spliced)?;
+    // service.py 1533-1534: each image's pad run expanded to the encoder's
+    // rows. Video pads are not expanded here - they arrive pre-expanded in
+    // the spliced `video_text`.
+    if !counts.is_empty() {
+        ids = prompt::expand_images(&ids, &counts, model.tok, dialect)?;
+    }
+    // service.py 1609-1628: the fit - the one clamp of a media request.
+    let max_new = prompt::fit(ids.len(), request.max_new, ctx, known_ctx, model.fit_max_tokens)?;
+    Ok(GenRequest {
+        input: Prompt::Tokens(ids),
+        max_new,
+        ..request.clone()
+    })
 }
 
 /// A refused or failed source: the `ImageRefused`'s log line goes to the

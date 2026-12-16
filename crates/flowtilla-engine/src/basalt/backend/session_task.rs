@@ -284,6 +284,15 @@ pub struct SessionRequest {
     pub request: GenRequest,
     /// Where the Deltas, the end and the error go.
     pub producer: Producer,
+    /// The request's combined media embeddings file (`MV1b` slice 6, fix 1): the
+    /// path a resolved media request's spec carries (`SessionSpec::embeddings`,
+    /// Python's `run` passing `embeddings` to every `engine.generate`,
+    /// process.py 1456, 1721) and the request's side unlinks when it goes
+    /// (`RequestSide`'s `Drop`). `None` for every request that carries no media:
+    /// a media request reaches the task RESOLVED - ids prompt, settled cap - so
+    /// its admission skips the render/encode steps and the file rides the queue
+    /// (`solo_q`) like any other request until a core takes it.
+    pub embeddings: Option<std::path::PathBuf>,
 }
 
 /// One thing handed to the session task on its channel: a request (R3), one

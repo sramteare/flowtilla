@@ -295,6 +295,61 @@ fn rows_framing() -> Vec<Row> {
     ]
 }
 
+/// Fix 1 (`MV1b` part 2): the `ENC ` replies' routing - the space is the
+/// payload's DELIMITER, not part of the head: a bare `ENC OK` (a truncated
+/// reply) goes to the encode queue like the whole ones, where its parse
+/// answers nothing and the line is dropped - Python's `_encode` read loop
+/// reads past a line that is neither reply (P948-962) - and `pending_ctl`
+/// never sees it for the next request's core to read as a control line.
+fn rows_enc_replies() -> Vec<Row> {
+    vec![
+        Row {
+            line: "ENC OK 7 2 2 5\n",
+            batch: 0,
+            want: routed(Dest::Enc, false, false),
+            cite: "process.py:571, 954",
+        },
+        Row {
+            line: "ENC OK 7 2 2 5\n",
+            batch: 2,
+            want: routed(Dest::Enc, true, false),
+            cite: "process.py:558-559, 571",
+        },
+        Row {
+            line: "ENC ERR cannot read the image /x\n",
+            batch: 0,
+            want: routed(Dest::Enc, false, false),
+            cite: "process.py:571, 955",
+        },
+        Row {
+            line: "ENC ERR\n",
+            batch: 0,
+            want: routed(Dest::Enc, false, false),
+            cite: "process.py:571, 955-956 (the bare refusal)",
+        },
+        Row {
+            line: "ENC OK\n",
+            batch: 0,
+            want: routed(Dest::Enc, false, false),
+            cite: "process.py:571 (the FIFO kept Python's _encode reads past)",
+        },
+        Row {
+            line: "ENC ERR\n",
+            batch: 2,
+            want: routed(Dest::Enc, true, false),
+            cite: "process.py:558-559, 571",
+        },
+    ]
+}
+
+#[test]
+fn enc_reply_routing_keeps_the_space_a_delimiter() {
+    for row in rows_enc_replies() {
+        let got = route(row.line, row.batch);
+        assert_eq!(got, row.want, "{:?} batch {} ({})", row.line, row.batch, row.cite);
+    }
+}
+
 #[test]
 fn route_matches_pump_branch_by_branch() {
     for row in rows() {

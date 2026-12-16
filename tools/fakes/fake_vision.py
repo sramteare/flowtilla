@@ -75,6 +75,10 @@ encv_times = word("--encv-times", "0.29999999999999999,1.5,2.3999999999999999")
 # one `DONE` (the verbatim fake's shapes, fake_batch.py 236-247), so a media
 # request's GENI - and a text request's GEN/GENT - can run end to end here.
 gen_tokens = int(word("--gen-tokens", "2"))
+# Fix 1 (MV1b part 2): the solo run answers after --run-delay seconds, so a
+# test can keep one request's core live while a second one's pipeline reaches
+# the pipe or its admission - the concurrency the solo queue must serialize.
+run_delay = float(word("--run-delay", "0"))
 info_text_prompt = "--text-prompt" in args
 
 _out_lock = threading.Lock()
@@ -119,6 +123,8 @@ def run_reply(n_ids):
     """The solo run's answer: `T <id>` per token, then the one `DONE` (the
     verbatim fake's shape, fake_batch.py 236-247, without its draft/window
     figures): `DONE <out> <n_ids> <prompt_ms> <decode_ms> stop 0 0 0`."""
+    if run_delay:
+        time.sleep(run_delay)
     out = 0
     for t in range(gen_tokens):
         emit(f"T {t}")

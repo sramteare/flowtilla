@@ -16,10 +16,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 use crate::backend::Ready;
+use crate::basalt::argv::Vision;
 use crate::basalt::metrics_agg::Tm9Cell;
 use crate::basalt::render::RenderModel;
 use crate::basalt::session::{EngineFacts, Now, SlotBoard};
-use crate::basalt::vision::cache::{MediaResult, VisionCache};
+use crate::basalt::vision::cache::VisionCache;
+use crate::basalt::vision::workdir;
 use crate::generate::{GenRequest, GenState, Producer};
 use crate::outcome::EngineError;
 
@@ -74,10 +76,13 @@ pub(crate) struct BackendLinks {
     /// media path's video check reads before it reads a video (Python's
     /// `vision.video_state()`, serve/service.py 1443, 1467).
     pub(crate) video: watch::Receiver<Option<String>>,
-    /// Whether the engine was started with image input at all (Python's
-    /// `self.vision is None`, serve/service.py 1449, 1508): `false` refuses
-    /// every media request with the `--vision` text.
-    pub(crate) vision_on: bool,
+    /// The engine's vision kind (fix 1): `dynamic` is the in-engine encoder the
+    /// media path reads through (`--vision`), a sidecar mode is NOT ported yet
+    /// (the sidecar's `_encode_one`, vision.py 512-546 - phase 4) and `off` is
+    /// no vision at all (Python's `self.vision is None`, serve/service.py 1449,
+    /// 1508). The media gates read it: `park_media` refuses a sidecar config
+    /// with the mode's own words and the no-vision text for `Off`.
+    pub(crate) vision_mode: Vision,
 }
 
 impl SessionTask {
@@ -200,23 +205,60 @@ pub(super) enum Event {
 }
 
 /// What one parked request's media pipeline hands back (`MV1b` slice 6): the
-/// read, the normalize, the budgets and the encode all done - Python's
-/// `_encode_media` answered with the embeddings file and the per-item results
-/// (basalt @ 0db0a4faa serve/service.py 1537-1587).
+/// WHOLE of Python's `_prepare` answered - the read, the normalize, the budgets,
+/// the encode AND the prompt path (the splice, the tokenize, the expansion and
+/// the fit, service.py 1529-1535) - as the request to run and the embeddings
+/// file it runs with. The prompt path runs ON the pipeline's blocking thread
+/// (fix 1): a BPE encode of a huge media prompt must not stall the session loop
+/// any more than the read and the encode already didn't.
 pub enum MediaOutcome {
-    /// Prepared: the request's combined embeddings file (the `.sve` every pad
-    /// run reads, `SessionSpec::embeddings`) and the per-item results in prompt
-    /// order - an image's token count, a video's rows.
-    Prepared {
-        /// The combined file's path.
-        path: PathBuf,
-        /// The per-item results, in prompt order.
-        results: Vec<MediaResult>,
-    },
+    /// Resolved: the request as `Prompt::Tokens` with the settled cap, and the
+    /// combined embeddings file's path (the `.sve` every pad run reads,
+    /// `SessionSpec::embeddings`). Admission takes it from here - the cancel
+    /// check (service.py 1836-1843), then the same queue a text request takes.
+    /// Boxed: a media request's own words ride the event channel, and the
+    /// enum's size stays the error's (the `large_enum_variant` rule).
+    Resolved(Box<ResolvedMedia>),
     /// The request's error: a refusal (400/409), the engine's death or a
     /// server error - the parked request ends with it, the file (if one was
     /// made) goes with it.
     Err(EngineError),
+}
+
+/// The resolved half of [`MediaOutcome`]: the request to run and the combined
+/// embeddings file it runs with (fix 1's answer of the media pipeline).
+pub struct ResolvedMedia {
+    /// The request to run: its ids, its settled cap, its sampling words.
+    pub request: GenRequest,
+    /// The combined file's path.
+    pub path: PathBuf,
+}
+
+/// Fix 1: every way out of a resolved media request's admission unlinks its
+/// combined file when no core will ever take it - the refusals of
+/// [`ctl_job`](super::session_run_ctl)'s request arm, the queued request's
+/// cancel (`deliver_stops`), the loop's exit (`end_queued`, `drain_requests`)
+/// and the queued [`Event::Media`]'s drain. A file whose request reached a
+/// core is the side's to unlink (`RequestSide`'s `Drop`).
+pub(super) fn unlink_resolved(embeddings: Option<&PathBuf>) {
+    if let Some(path) = embeddings {
+        workdir::unlink_quietly(path);
+    }
+}
+
+/// Fix 1: the loop's exit sweep of the event channel - a media pipeline's
+/// [`Event::Media`] queued but never processed (the loop ended over the request
+/// channel while the answer sat in the channel) owes its combined file the
+/// unlink, as every other way out does. The over-EOF exit needs no sweep (the
+/// channel answered `None`: drained and closed); a pipeline still in flight
+/// finds its send gone and unlinks its own file (the orphan arm of
+/// `park_media`).
+pub(super) fn drain_queued_media(events: &mut mpsc::UnboundedReceiver<Event>) {
+    while let Ok(event) = events.try_recv() {
+        if let Event::Media(_, MediaOutcome::Resolved(resolved)) = event {
+            workdir::unlink_quietly(&resolved.path);
+        }
+    }
 }
 
 /// Which engine channel ended.
@@ -305,8 +347,18 @@ pub(super) struct Task {
     pub(super) vision: Arc<VisionCache>,
     /// The engine's live `VIDEO ` line watch (`MV1b` slice 6).
     pub(super) video: watch::Receiver<Option<String>>,
-    /// Whether the engine was started with image input (`MV1b` slice 6).
-    pub(super) vision_on: bool,
+    /// The engine's vision kind (fix 1): the media gates read it - `InEngine`
+    /// is the kind the `ENC`/`ENCV` pipe reads through, `Sidecar` is refused
+    /// with the mode's own words (not ported yet, phase 4) and `Off` refuses
+    /// with the `--vision` text (Python's `self.vision is None`).
+    pub(super) vision_mode: Vision,
+    /// Python's `ProcessEngine.ended` (process.py P921): an encode or command
+    /// timeout RETIRED this task's engine (`_retire`), so `alive()` is false
+    /// from here on - a queued or new encode job answers the alive refusal
+    /// ("the engine is not running", P931-932) at once instead of being written
+    /// to a pipe that will never answer, and a late reply of the retired engine
+    /// finds no job in flight and is dropped ([`enc_event`](super::session_run_enc)).
+    pub(super) retired: bool,
     /// The request channel's own sender (`MV1b` slice 6): the media pipeline
     /// running off the loop submits its `ENC`/`ENCV` jobs through it
     /// (`TaskEncoder`, `encode.rs`) exactly as an external caller does, and
@@ -315,15 +367,15 @@ pub(super) struct Task {
     pub(super) job_tx: Option<mpsc::UnboundedSender<SessionJob>>,
 }
 
-/// One media request parked while its pipeline runs (`MV1b` slice 6): the
-/// request as it came and where its answer goes, waiting for the
-/// [`Event::Media`](super::session_run::Event::Media) its sequence numbers.
+/// One media request parked while its pipeline runs (`MV1b` slice 6): where its
+/// answer goes, waiting for the [`Event::Media`](super::session_run::Event::Media)
+/// its sequence numbers. The request itself rides the pipeline's closure (it
+/// leaves with the read, the encode and the prompt path), so the park holds only
+/// the producer - the cancel check at the answer's turn reads it (Python's `run`
+/// checks the cancel after `prepare`, service.py 1836-1843).
 pub(super) struct ParkedMedia {
-    /// The request: its messages, its cap, its sampling words.
-    pub(super) request: GenRequest,
     /// Where the end goes; its `GenState` is the consumer's cancel the resume
-    /// checks (Python's `run` checks the cancel after `prepare`, service.py
-    /// 1836-1843).
+    /// checks.
     pub(super) producer: Producer,
 }
 
@@ -377,7 +429,9 @@ impl Task {
             media_seq: 0,
             vision: links.vision,
             video: links.video,
-            vision_on: links.vision_on,
+            vision_mode: links.vision_mode,
+            // Fix 1: nothing has retired this task's engine yet.
+            retired: false,
             job_tx: None,
         }
     }
@@ -427,6 +481,11 @@ impl Task {
             // free moment - after every settle, so a command's answer, a core's
             // end or the previous encode's reply all let the next one start.
             self.pump_enc().await;
+            // Fix 1: the queued solo requests take the moment an encode's answer
+            // just freed - `pump_solo` yielded to the encode's reservation while
+            // it ran (and the loop is the only place that comes back around when
+            // no core ended to call it).
+            self.pump_solo().await;
             // A sink stop raised in this iteration's `act` carries no shared bit to wake
             // `stop_wake`: the task delivers it right after the batch that raised it.
             if self.sink_stop_due() {
@@ -436,6 +495,14 @@ impl Task {
                 break;
             }
         }
+        // Fix 1: a media pipeline's answer queued but never processed - the loop
+        // ended over the request channel while the `Event::Media` sat in the
+        // channel - owes its combined file the unlink (service.py 1481-1485's
+        // `prepare` unlink covers every failure path). The over-EOF exit drained
+        // the channel already (`recv` answered `None`), so this sweep only ever
+        // has work on the exits that did not; a pipeline still in flight finds
+        // its send gone and unlinks its own file (the orphan arm of `park_media`).
+        drain_queued_media(&mut events);
         // A queued solo request or a request still buffered on the channel never reached a
         // live engine: the lines are over, so it was not sent (the `Died` of `generate`'s
         // `alive()` raise, P2020,2024 / `_take_control`'s raise, P1355-1357).

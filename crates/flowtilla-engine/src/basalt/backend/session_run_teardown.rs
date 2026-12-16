@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use crate::generate::GenRequest;
 use crate::outcome::EngineError;
 
-use super::session_run::{Bound, Task};
+use super::session_run::{unlink_resolved, Bound, Task};
 use super::session_task::{not_sent_prompt_len, CtlOutcome, EncodeOutcome, SessionJob, NOT_SENT};
 
 impl Task {
@@ -66,6 +66,9 @@ impl Task {
             // `finally` (2282-2309) has nothing to add; a failed restart clears busy
             // (1882-1884). `rust_differs`: Python serves this request after a restart -
             // this port ends the task and refuses it with the not-sent `Died`.
+            // Fix 1: a queued resolved media request's combined file goes with
+            // it - no core ever takes it (service.py 1481-1485's unlink).
+            unlink_resolved(request.embeddings.as_ref());
             request.producer.error(EngineError::Died {
                 note: NOT_SENT.to_string(),
             });
@@ -95,6 +98,9 @@ impl Task {
                     // waiter (`basalt @ 0db0a4faa serve/service.py` 1826) has no `busy` yet
                     // (1852 comes after it; a failed restart clears busy, 1882-1884), so the
                     // `finally` (2282-2309) has nothing to add.
+                    // Fix 1: a resolved media request buffered on the channel owes
+                    // its combined file the same unlink - no core ever takes it.
+                    unlink_resolved(request.embeddings.as_ref());
                     request.producer.error(EngineError::Died {
                         note: NOT_SENT.to_string(),
                     });
@@ -106,9 +112,18 @@ impl Task {
                 SessionJob::Encode(command) => {
                     let _ = command.reply.send(EncodeOutcome::Dead(NOT_SENT.to_string()));
                 }
+                // Fix 1: the command's death wears the shape the task's own
+                // alive check answers (`ctl_take`: "the engine is not
+                // running") - the NOT_SENT text names a REQUEST's unwritten
+                // line, and this is a command's.
                 SessionJob::Ctl(command) => {
-                    let _ = command.reply.send(CtlOutcome::Dead(NOT_SENT.to_string()));
+                    let _ = command
+                        .reply
+                        .send(CtlOutcome::Dead("the engine is not running".to_string()));
                 }
+                // The slot table read answers nothing: its waiter reads the
+                // dropped reply as the task's end (the wiring's `Died`), and a
+                // table of a dead engine has no rows to give.
                 SessionJob::Slots(_) => {}
             }
         }

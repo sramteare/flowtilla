@@ -15,7 +15,7 @@ use crate::basalt::wire;
 use crate::outcome::EngineError;
 
 use super::owner_send;
-use super::session_run::{Channel, Event, Task};
+use super::session_run::{unlink_resolved, Channel, Event, Task};
 use super::session_run_live::prompt_len;
 use super::session_task::{CtlCommand, CtlOutcome, PendingCtl, SessionJob};
 use super::sleep_book::SuspendState;
@@ -42,6 +42,10 @@ impl Task {
                     // clears `busy` on a failed restart (`basalt @ 0db0a4faa serve/service.py`
                     // 1882-1884); the death-between race cannot be told apart here, and a
                     // retry on the new session would count the prompt twice.
+                    // Fix 1: a resolved media request's combined file goes with
+                    // the refusal - the request never reaches a core, so its
+                    // side never unlinks it (service.py 1481-1485's unlink).
+                    unlink_resolved(request.embeddings.as_ref());
                     request.producer.error(EngineError::Died {
                         note: super::session_task::NOT_SENT.to_string(),
                     });
@@ -67,6 +71,10 @@ impl Task {
                     // TM9: no figures - Python wakes first (serve/service.py 489-491) and a
                     // failed wake's GpuBusy clears `busy` before the raise (1881-1885), so
                     // its `finally` (2282) adds nothing.
+                    // Fix 1: a resolved media request refused here loses its
+                    // combined file with the refusal, as every other way out
+                    // does.
+                    unlink_resolved(request.embeddings.as_ref());
                     request.producer.error(EngineError::Asleep);
                     request.producer.end();
                     return;
@@ -75,6 +83,11 @@ impl Task {
                     // TM9: no figures - Python holds this request on the FIFO before
                     // `busy=True` (serve/service.py 1826, 1852); the `finally` never runs for
                     // a request still queued.
+                    // Fix 1: a resolved media request refused here (no `GENI`
+                    // over a command in flight) loses its combined file with
+                    // the refusal; the client's retry finds every payload in
+                    // the cache, so the pipe never runs a second time for it.
+                    unlink_resolved(request.embeddings.as_ref());
                     request.producer.error(EngineError::Busy);
                     request.producer.end();
                     return;
@@ -172,6 +185,11 @@ impl Task {
             return;
         }
         if !owner_send::request_write(&self.door, &format!("{line}\n")).await {
+            // Fix 1: `_vram_command`'s failed `_send` RETIRES the engine
+            // (`except EngineDied: self._retire(...)`, P841-843) - `ended`
+            // before the EOF lands, so the encode jobs still waiting owe the
+            // alive refusal, not a write to the dead pipe.
+            self.retired = true;
             owner_send::stop_now(&self.door);
             let _ = reply.send(CtlOutcome::Dead(format!("the {what} command failed")));
             return;
@@ -202,7 +220,11 @@ impl Task {
     }
 
     /// Python's `_retire` of a timed-out command (P860-865): the engine that did
-    /// not answer goes, and the wait loses to its death.
+    /// not answer goes, and the wait loses to its death. Fix 1: the timeout is
+    /// a `_retire` - `ended` (P921) is set BEFORE the stop, so the engine is
+    /// not alive from here: the encode jobs still waiting owe the alive refusal
+    /// ([`pump_enc`](super::session_run_enc::Task::pump_enc) drains them) and a
+    /// new one is refused at the door ([`enc_job`](super::session_run_enc::Task::enc_job)).
     pub(super) fn ctl_timeout(&mut self) {
         let expired = self
             .ctl_pending
@@ -211,6 +233,7 @@ impl Task {
         if !expired {
             return;
         }
+        self.retired = true;
         owner_send::stop_now(&self.door);
         if let Some(pending) = self.ctl_pending.take() {
             let _ = pending.reply.send(CtlOutcome::Dead(format!(

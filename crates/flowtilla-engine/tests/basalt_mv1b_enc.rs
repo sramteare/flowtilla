@@ -25,7 +25,7 @@ use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Sp
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::lines::Lines;
-use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
+use flowtilla_engine::basalt::backend::session_task::{ByteSink, EncodeOutcome, SessionHandle, SinkMaker};
 use flowtilla_engine::generate::Lease;
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::tree;
@@ -140,13 +140,21 @@ impl Drop for KillGuard {
 struct Engine {
     backend: BasaltBackend,
     dir: PathBuf,
-    _guard: KillGuard,
+    guard: KillGuard,
 }
 
 impl Engine {
     /// Start the vision fake with `mode_words`, hand its [`Lines`] to a session task and attach it.
     /// The fake's stdin is recorded to `<scratch>/stdin.log` for the wire assertions.
     async fn start(name: &str, mode_words: &[&str]) -> Self {
+        let (engine, _handle) = Self::start_handle(name, mode_words).await;
+        engine
+    }
+
+    /// [`Engine::start`] keeping the task's handle: the dropped-waiter and
+    /// engine-EOF cases (fix 1) submit through `SessionHandle::encode` itself,
+    /// the raw job seam the bridges ride.
+    async fn start_handle(name: &str, mode_words: &[&str]) -> (Self, SessionHandle) {
         let dir = scratch(name);
         let bin = engine_bin(&dir);
         let (backend, inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
@@ -158,14 +166,16 @@ impl Engine {
         let spawned = seen.try_recv().expect("on_spawn ran before start returned");
         let guard = KillGuard::new(spawned.pids[0]);
         let lines: Lines = inbox.try_recv().expect("the Lines were handed out");
-        backend
+        let handle = backend
             .spawn_session(lines, &ready, REPLICA, sinks())
             .expect("the task attaches to the running process");
-        Self {
-            backend,
-            dir,
-            _guard: guard,
-        }
+        (Self { backend, dir, guard }, handle)
+    }
+
+    /// Kill the child now (fix 1's EOF case needs the engine gone under an
+    /// in-flight encode - `unload` would end the queues politely).
+    fn kill_now(&self) {
+        let _ = Command::new("kill").args(["-9", &self.guard.pid.to_string()]).status();
     }
 
     fn lease() -> Lease {
@@ -390,4 +400,125 @@ async fn a_vram_command_over_an_encode_in_flight_is_busy() {
         matches!(err, EngineError::Died { .. }),
         "the in-flight encode ends in its death: {err:?}"
     );
+}
+
+// --------------------------------------------- fix 1: the retire's alive semantics
+
+/// Fix 1: a queued encode over a RETIRED engine answers the alive refusal at
+/// once - the first job's timeout retires the engine (Python's `_retire` sets
+/// `ended` BEFORE the kill, P921), and the job still waiting never writes to a
+/// dead pipe ("the {what} command failed") nor earns the not-sent text:
+/// `_encode` opens with the `alive()` check (P931-932), and the refusal is
+/// "the engine is not running".
+#[tokio::test]
+async fn a_queued_encode_over_a_retired_engine_answers_the_alive_refusal() {
+    let engine = Arc::new(Engine::start("enc_queued_retire", &["--enc-mode", "mute"]).await);
+    let backend = Arc::clone(&engine);
+    let lease = Engine::lease();
+    let jobs0 = vec![engine.job(0)];
+    let first = tokio::spawn(async move { backend.backend.encode_images(lease, &jobs0, SHORT_TIMEOUT).await });
+    // Let the first reach the pipe (enc_pending) before the second arrives.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let backend = Arc::clone(&engine);
+    let jobs1 = vec![engine.job(1)];
+    let queued = tokio::spawn(async move {
+        let at = tokio::time::Instant::now();
+        let answer = backend.backend.encode_images(lease, &jobs1, LONG_TIMEOUT).await;
+        (at.elapsed(), answer)
+    });
+    let first_err = bounded!(first)
+        .expect("the first task joins")
+        .expect_err("the mute times out");
+    if let EngineError::Died { note } = &first_err {
+        assert!(
+            note.contains("the engine did not answer the image command"),
+            "the in-flight job ends in its own death: {note}"
+        );
+    } else {
+        panic!("the in-flight encode is the death, got {first_err:?}");
+    }
+    let (elapsed, second) = bounded!(queued).expect("the queued task joins");
+    match second {
+        Err(EngineError::Died { note }) => assert_eq!(
+            note, "the engine is not running",
+            "the queued job answers the alive refusal"
+        ),
+        other => panic!("the queued encode is the alive refusal, got {other:?}"),
+    }
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the refusal came with the retire, not with the job's own 20 s bound: {elapsed:?}"
+    );
+}
+
+/// Fix 1: the ENCV timeout names the video - Python's `_encode` texts carry
+/// the job's noun ("the {what} command", process.py:951-953), and the mute
+/// test's image proves the noun for images; the video's here.
+#[tokio::test]
+async fn an_encv_timeout_names_the_video() {
+    let engine = Engine::start("encv_timeout", &["--enc-mode", "mute"]).await;
+    let err = engine
+        .encode_video(SHORT_TIMEOUT)
+        .await
+        .expect_err("the muted engine never answers");
+    if let EngineError::Died { note } = &err {
+        assert!(
+            note.contains("the engine did not answer the video command"),
+            "the video timeout names the video: {note}"
+        );
+    } else {
+        panic!("the video timeout is the death, got {err:?}");
+    }
+}
+
+/// Fix 1: a dropped waiter keeps the pipe clean - the encode job's receiver is
+/// gone (the cache's thread died, the caller abandoned) and the task still
+/// answers the job when the engine's reply lands (the send fails into nothing,
+/// `SessionHandle::encode`'s contract), and the NEXT job is answered as ever.
+#[tokio::test]
+async fn a_dropped_waiter_keeps_the_pipe_clean() {
+    let (engine, handle) = Engine::start_handle("dropped_waiter", &[]).await;
+    let (img, out) = engine.job(0);
+    let line = format!("ENC {} {}", img.display(), out.display());
+    let answered = handle
+        .encode(line, "image", 1, SHORT_TIMEOUT)
+        .expect("the job reaches the task");
+    // The waiter leaves; the job still runs.
+    drop(answered);
+    // The fake answered by now and the task sent into the void: the pipe stays
+    // clean, and the second job - through the same handle - is answered.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (img2, out2) = engine.job(1);
+    let line2 = format!("ENC {} {}", img2.display(), out2.display());
+    let answered2 = handle
+        .encode(line2, "image", 1, SHORT_TIMEOUT)
+        .expect("the second job reaches the task");
+    match bounded!(answered2) {
+        Ok(EncodeOutcome::Lines(payloads)) => {
+            assert_eq!(payloads.len(), 1, "the second job is answered as ever: {payloads:?}");
+        }
+        other => panic!("the dropped waiter cost the pipe nothing, got {other:?}"),
+    }
+    engine.backend.unload().await.expect("the engine unloads");
+}
+
+/// Fix 1: the in-flight encode over the engine's OWN death (the kill, not the
+/// task's retire) answers "the engine ended" - Python's `_encode` over the
+/// reader's `None` line (P952-953) - and the EOF retires the engine, so a job
+/// submitted after it owes the alive refusal, not a write to the dead pipe.
+#[tokio::test]
+async fn the_engine_ended_answers_the_in_flight_encode() {
+    // The fake sleeps out the delay, so the job is still in flight at the kill.
+    let (engine, handle) = Engine::start_handle("engine_ended", &["--enc-mode", "timeout", "--enc-delay", "5"]).await;
+    let (img, out) = engine.job(0);
+    let line = format!("ENC {} {}", img.display(), out.display());
+    let answered = handle
+        .encode(line, "image", 1, LONG_TIMEOUT)
+        .expect("the job reaches the task");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    engine.kill_now();
+    match bounded!(answered) {
+        Ok(EncodeOutcome::Dead(note)) => assert_eq!(note, "the engine ended"),
+        other => panic!("the in-flight job answers the engine's end, got {other:?}"),
+    }
 }

@@ -63,7 +63,7 @@ fn task_of_gen(tm9: &Tm9Cell, generation: u64, slots: u32) -> Task {
                 .expect("the vision scratch directory claims under the temp directory"),
         ),
         video: watch::channel(None).1,
-        vision_on: false,
+        vision_mode: crate::basalt::argv::Vision::Off,
     };
     let ready = Ready {
         slots,
@@ -114,6 +114,7 @@ fn request_of(ids: Vec<u32>) -> (crate::generate::GenStream, SessionRequest) {
                 ..GenRequest::text(String::new(), 5)
             },
             producer,
+            embeddings: None,
         },
     )
 }
@@ -136,6 +137,7 @@ async fn the_not_sent_refusal_over_closed_lines_adds_no_figures() {
             ..GenRequest::text(String::new(), 5)
         },
         producer,
+        embeddings: None,
     };
     task.ctl_job(SessionJob::Request(Box::new(request))).await;
     let end = stream.next().await;
@@ -170,6 +172,7 @@ async fn the_drained_request_of_an_ended_task_adds_no_figures() {
             ..GenRequest::text(String::new(), 300)
         },
         producer,
+        embeddings: None,
     };
     // The receiver `rx` is alive until `drain_requests` takes it, so the send
     // cannot fail; the assertions below catch a lost request.
@@ -322,4 +325,215 @@ async fn after_counted(stream: &mut crate::generate::GenStream) -> Option<GenEve
         Some(GenEvent::Counted { .. }) => stream.next().await,
         other => other,
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// MV1b part 2 fix 1: the media book's admissions, the encode's alive semantics and the
+// exit sweep - the unit side of `session_run_media`'s rework. Each pins a rule the
+// end-to-end media tests (tests/basalt_mv1b_media.rs, tests/basalt_mv1b_enc.rs) drive
+// through the fake engine: the resolved request re-enters the SAME admission a text
+// request takes, a retired engine refuses encode jobs with the alive refusal, and
+// every way out of a resolved request's queue unlinks its combined file.
+// ---------------------------------------------------------------------------------------------
+
+use crate::basalt::backend::lines::RoutedLine;
+use crate::basalt::backend::reader::Dest;
+use crate::basalt::backend::session_task::EncodeOutcome;
+use crate::basalt::session::Now;
+use crate::outcome::EngineError;
+use std::time::Duration;
+use tokio::sync::oneshot;
+
+/// A scratch `.sve` under the temp dir - the shape the media pipeline's combined
+/// file has, so the unlink assertions read on the real path.
+#[allow(clippy::expect_used)] // tools/lint-allows.toml: the scratch file is this test's own
+fn scratch_sve(tag: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("basalt-mv1b-fix1-{tag}-{}.sve", std::process::id()));
+    std::fs::write(&path, b"sve").expect("the scratch file writes under the temp dir");
+    path
+}
+
+/// One encode command of one owed reply with a bound far off: what the queue
+/// and the retire paths below hold.
+fn enc_command(line: &str, reply: oneshot::Sender<EncodeOutcome>) -> EncodeCommand {
+    EncodeCommand {
+        line: line.to_string(),
+        what: "image".to_string(),
+        replies: 1,
+        timeout: Duration::from_secs(30),
+        reply,
+    }
+}
+
+/// A resolved media request over a command in flight is the retryable `Busy` -
+/// no `GENI` ever starts over a `VRAM`/`SLEEP`/`WAKE` answer - and its combined
+/// file goes with the refusal (service.py 1481-1485's unlink). Python holds this
+/// request on the FIFO before `busy=True` (service.py 1826, 1852): the `Busy` is
+/// the client's to retry, and the cache makes the retry pipe-free.
+#[tokio::test]
+async fn a_resolved_request_over_a_command_in_flight_is_busy_and_loses_its_file() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    // A command in flight: the lines are its reply, its bound far off.
+    let (reply_tx, mut reply_rx) = oneshot::channel();
+    task.ctl_pending = Some(PendingCtl {
+        what: "VRAM".to_string(),
+        deadline: Now(task.now().0 + Duration::from_secs(60)),
+        reply: reply_tx,
+    });
+    let path = scratch_sve("busy");
+    let (mut stream, producer) = channel();
+    task.ctl_job(SessionJob::Request(Box::new(SessionRequest {
+        request: GenRequest {
+            input: Prompt::Tokens(vec![1, 2, 3]),
+            ..GenRequest::text(String::new(), 5)
+        },
+        producer,
+        embeddings: Some(path.clone()),
+    })))
+    .await;
+    match stream.next().await {
+        Some(GenEvent::Error(EngineError::Busy)) => {}
+        other => panic!("a resolved request over a command in flight is the Busy, got {other:?}"),
+    }
+    assert!(
+        !path.exists(),
+        "the refusal unlinked the combined file: {}",
+        path.display()
+    );
+    assert!(
+        reply_rx.try_recv().is_err(),
+        "the command's own answer is untouched by the refusal"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Fix 1: a RETIRED engine (an encode or command timeout - Python's `_retire`
+/// sets `ended`, P921, before the kill) refuses a new encode job at the door
+/// with the alive refusal and drains the jobs still waiting with it - never a
+/// write to the dead pipe ("the {what} command failed"), never the not-sent
+/// text (`_encode`'s first line is the `alive()` check, P931-932).
+#[tokio::test]
+async fn the_retired_engine_refuses_and_drains_the_encode_jobs() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    task.retired = true;
+    // A job at the door: refused at once, nothing queued.
+    let (reply, mut answered) = oneshot::channel();
+    task.enc_job(enc_command("ENC /img /out", reply)).await;
+    match answered.try_recv() {
+        Ok(EncodeOutcome::Dead(note)) => assert_eq!(note, "the engine is not running"),
+        other => panic!("the retired engine's alive refusal, got {other:?}"),
+    }
+    // Jobs already waiting: the drain answers each with it.
+    let (reply1, answered1) = oneshot::channel();
+    let (reply2, answered2) = oneshot::channel();
+    task.enc_q.push_back(enc_command("ENC /a /b", reply1));
+    task.enc_q.push_back(EncodeCommand {
+        what: "video".to_string(),
+        ..enc_command("ENCV /v /o", reply2)
+    });
+    task.pump_enc().await;
+    for mut answered in [answered1, answered2] {
+        match answered.try_recv() {
+            Ok(EncodeOutcome::Dead(note)) => assert_eq!(note, "the engine is not running"),
+            other => panic!("the drain answers the alive refusal, got {other:?}"),
+        }
+    }
+    assert!(task.enc_q.is_empty(), "the drain took every waiting job");
+    assert!(task.enc_pending.is_none(), "no job was written to the dead pipe");
+}
+
+/// Fix 1: the encode replies' EOF - the in-flight job answers the engine's
+/// death ("the engine ended", P952-953) and the jobs still waiting answer the
+/// alive refusal, not the not-sent text; the EOF also retires the engine, so a
+/// job submitted between the EOF and the task's end owes the refusal at once.
+#[test]
+fn the_encode_eof_answers_the_pending_and_drains_the_queued() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (reply, mut answered) = oneshot::channel();
+    task.enc_pending = Some(PendingEnc {
+        what: "image".to_string(),
+        replies: 1,
+        got: Vec::new(),
+        deadline: Now(Duration::from_secs(60)),
+        reply,
+    });
+    let (reply2, mut answered2) = oneshot::channel();
+    task.enc_q.push_back(enc_command("ENC /a /b", reply2));
+    task.enc_eof();
+    match answered.try_recv() {
+        Ok(EncodeOutcome::Dead(note)) => assert_eq!(note, "the engine ended"),
+        other => panic!("the in-flight job answers the engine's end, got {other:?}"),
+    }
+    match answered2.try_recv() {
+        Ok(EncodeOutcome::Dead(note)) => assert_eq!(note, "the engine is not running"),
+        other => panic!("the queued job answers the alive refusal, got {other:?}"),
+    }
+    assert!(task.retired, "the EOF retires the engine for the jobs that follow");
+}
+
+/// Fix 1: a late reply of a retired engine finds no job in flight and is
+/// dropped - the pipe stays clean for the next command (the FIFO kept Python's
+/// out, P919-929: "a late reply leaves the command stream unsafe to reuse"); a
+/// job in flight is answered as ever.
+#[test]
+fn a_late_reply_finds_no_job_and_is_dropped() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let late = RoutedLine {
+        text: "ENC OK 7 2 2 5".to_string(),
+        dest: Dest::Enc,
+    };
+    // No job in flight: the retired engine's reply is dropped, never a panic.
+    task.enc_event(&late);
+    // A job in flight: the same line answers it as ever.
+    let (reply, mut answered) = oneshot::channel();
+    task.enc_pending = Some(PendingEnc {
+        what: "image".to_string(),
+        replies: 1,
+        got: Vec::new(),
+        deadline: Now(Duration::from_secs(60)),
+        reply,
+    });
+    task.enc_event(&late);
+    match answered.try_recv() {
+        Ok(EncodeOutcome::Lines(lines)) => assert_eq!(lines, vec!["OK 7 2 2 5".to_string()]),
+        other => panic!("the job in flight is answered as ever, got {other:?}"),
+    }
+}
+
+/// Fix 1: the loop's exit sweep - a resolved media answer queued in the event
+/// channel when the loop ends owes its combined file the unlink, as every
+/// other way out does (service.py 1481-1485's `prepare` unlink covers every
+/// failure path). An `Err` answer owes nothing: it never made a file.
+#[test]
+#[allow(clippy::expect_used)] // tools/lint-allows.toml: the test's own sends; tests may expect
+fn the_exit_sweep_unlinks_a_queued_media_answer() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let path = scratch_sve("sweep");
+    let other = scratch_sve("sweep-err");
+    tx.send(Event::Media(
+        1,
+        MediaOutcome::Resolved(Box::new(crate::basalt::backend::session_run::ResolvedMedia {
+            request: GenRequest::text(String::new(), 1),
+            path: path.clone(),
+        })),
+    ))
+    .expect("the send lands");
+    tx.send(Event::Media(2, MediaOutcome::Err(EngineError::Busy)))
+        .expect("the send lands");
+    drop(tx);
+    drain_queued_media(&mut rx);
+    assert!(
+        !path.exists(),
+        "the sweep unlinked the queued answer's file: {}",
+        path.display()
+    );
+    assert!(
+        other.exists(),
+        "the sweep only ever unlinks; an `Err` answer owes nothing"
+    );
+    let _ = std::fs::remove_file(&other);
 }

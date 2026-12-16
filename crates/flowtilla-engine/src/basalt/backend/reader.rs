@@ -139,8 +139,13 @@ pub fn route(line: &str, batch_slots: usize) -> Routed {
     // doc): Python routes them to `self.lines` (process.py:571) behind its FIFO,
     // the progress stamp of every line past the `PROMPT ` check applies to them
     // as ever (process.py:558-559), and the batch-slot check above never matches
-    // them (`BT `/`BP `/`BDONE ` heads only).
-    if s.starts_with("ENC OK ") || s.starts_with("ENC ERR") {
+    // them (`BT `/`BP `/`BDONE ` heads only). Fix 1: the space is the payload's
+    // DELIMITER, not part of the head - a bare `ENC OK` (a truncated reply) goes
+    // to the encode queue like the rest, where its parse answers nothing and the
+    // line is dropped, exactly as Python's `_encode` read loop reads past a line
+    // that is neither reply (P948-962); sending it to `pending_ctl` instead
+    // would hand it to the next request's core as a control line.
+    if s.starts_with("ENC OK") || s.starts_with("ENC ERR") {
         return Routed {
             dest: Dest::Enc,
             progress,

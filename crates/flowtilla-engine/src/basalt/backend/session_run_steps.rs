@@ -7,7 +7,6 @@
 //! `prompt_lock` for the held-prompt answers (P1885) and `slot_thread` for a slot's queue
 //! (P2000-2007, P1749).
 
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use crate::basalt::render::{encode_rendered, render_text, RenderModel, RenderedText};
@@ -88,10 +87,17 @@ impl Task {
     /// A new request: its `SessionSpec` and its core. On a batched engine that is the
     /// `BatchCore` with the held prompt it sends first (P1417-1867, P1883-1898); on a solo one
     /// the request runs only when the control lines are free (P2017-2033 dispatches to the
-    /// inline solo path, which reads the single `self.lines` queue), so while one core lives the
-    /// request waits in [`Task::solo_q`].
+    /// inline solo path, which reads the single `self.lines` queue), so while one core lives
+    /// the request waits in [`Task::solo_q`].
+    ///
+    /// Fix 1: the queue also holds while it is NON-EMPTY and no core lives - the
+    /// reservation in [`pump_solo`](Self::pump_solo) yields the free moment to a
+    /// waiting encode, and a request arriving in that window takes its place at
+    /// the BACK of the queue (Python's FIFO order: the encode caller holds the
+    /// FIFO, the requests behind it wait in arrival order), never ahead of the
+    /// requests already waiting.
     pub(super) async fn add(&mut self, request: SessionRequest) {
-        if self.solo && self.cores.iter().any(Option::is_some) {
+        if self.solo && (self.cores.iter().any(Option::is_some) || !self.solo_q.is_empty()) {
             self.solo_q.push_back(request);
             return;
         }
@@ -101,7 +107,28 @@ impl Task {
     /// Start one request's core: batched or solo by the READY slot count, its sink, and the
     /// first outputs (the held prompt, or the solo `GEN`/`GENI`/`GENT` head, P2034-2047).
     pub(super) async fn start(&mut self, request: SessionRequest) {
-        let SessionRequest { request, producer } = request;
+        let SessionRequest {
+            request,
+            producer,
+            embeddings,
+        } = request;
+        // Fix 1: a RESOLVED media request - its prompt path is done (`MV1b`
+        // slice 6's pipeline answered: ids prompt, settled cap, the combined
+        // file's path) - skips the resolution and goes straight to the tail,
+        // the file riding along to the spec and the request's side.
+        if embeddings.is_some() {
+            self.start_resolved(
+                SessionRequest {
+                    request,
+                    producer,
+                    embeddings,
+                },
+                None,
+                None,
+            )
+            .await;
+            return;
+        }
         // S round 1c: a text prompt's unset cap and clip are resolved BEFORE the `SinkFacts`,
         // the spec and the sink are made (basalt @ 0db0a4faa, serve/handler.py 1414-1422,
         // `_completions`), so the sink's shaping sees Python's `max_new` and the spec carries
@@ -112,7 +139,8 @@ impl Task {
         // C1a round 3b: a rendered one also carries the `RenderedText` it rendered - the session
         // encodes its ids in the background and the sink waits on them at a continuation.
         // MV1b slice 6: a MEDIA-carrying one parks - its pipeline reads, encodes and
-        // prompt-paths off the loop, and [`start_resolved`] runs when it answers.
+        // prompt-paths off the loop, and re-enters admission RESOLVED (the arm
+        // above) when it answers.
         let (request, own, rendered) = match resolve_message_prompt(request, self.render.as_deref(), &self.facts) {
             Ok(MessagePrompt::Untouched(request)) => (request, own, None),
             Ok(MessagePrompt::Media(request)) => {
@@ -126,15 +154,24 @@ impl Task {
                 return;
             }
         };
-        self.start_resolved(SessionRequest { request, producer }, own, rendered, None)
-            .await;
+        self.start_resolved(
+            SessionRequest {
+                request,
+                producer,
+                embeddings: None,
+            },
+            own,
+            rendered,
+        )
+        .await;
     }
 
     /// The tail of [`start`](Self::start) from the request's resolved pieces on: the ids cell,
     /// the sink, the spec, the core and its first outputs. `own` is the session's own prompt (a
-    /// text request's resolved prompt, or - `MV1b` slice 6 - a media request's ids), `rendered`
-    /// the [`RenderedText`] a rendered prompt's background encode reads, and `embeddings` the
-    /// request's combined media file (`MV1b` slice 6): every spec this makes carries it
+    /// text request's resolved prompt; a resolved media request's ids ride the REQUEST -
+    /// `Prompt::Tokens` - and its `own` stays `None`), `rendered` the [`RenderedText`] a rendered
+    /// prompt's background encode reads, and the request's `embeddings`
+    /// (`MV1b` slice 6) the request's combined media file: every spec this makes carries it
     /// (Python's `run` passes `embeddings` to every `engine.generate`, process.py 1456, 1721),
     /// and the request's side unlinks it when it goes (`RequestSide`'s `Drop`).
     #[allow(clippy::too_many_lines)] // the tail of `start`, moved whole (the 400-line rule)
@@ -143,9 +180,12 @@ impl Task {
         request: SessionRequest,
         own: Option<SessionPrompt>,
         rendered: Option<RenderedText>,
-        embeddings: Option<PathBuf>,
     ) {
-        let SessionRequest { request, producer } = request;
+        let SessionRequest {
+            request,
+            producer,
+            embeddings,
+        } = request;
         // C1a round 3b: a rendered prompt's ids land in this cell; a prompt that was not rendered
         // has none, so its sink never waits (`shaping/sink.rs`'s `pass_step`).
         let cell: Option<PromptIdsCell> = rendered
@@ -363,6 +403,17 @@ impl Task {
         // loop's exit ends the queue that way (F1). Starting it here would hand it a dead
         // door and a stream that never speaks.
         if self.ctl_closed {
+            return;
+        }
+        // Fix 1 (fair reservation): an encode WAITING for the lines takes the next free
+        // moment AHEAD of the queued requests - Python's FIFO gives the encode its turn
+        // before later requests (process.py 934-940: the caller holds the FIFO across
+        // `_encode`), and a `solo_q` refilled by new arrivals must not starve it. A
+        // command or an encode IN FLIGHT holds the lines a solo head would write beside
+        // (fix 1: no `GENI` over `ctl_pending`/`enc_pending`), so the queue waits for
+        // both - the loop's `pump_enc` gives the encode its moment, and the `pump_solo`
+        // that follows the encode's answer starts the request.
+        if !self.enc_q.is_empty() || self.enc_pending.is_some() || self.ctl_pending.is_some() {
             return;
         }
         // A `start` that refused the request (a message prompt) made no core: take the next.
@@ -784,7 +835,15 @@ fn resolve_message_prompt(
     }
     // The text path's render: no ids are encoded HERE, so the engine counts the prompt it is
     // handed; C1a round 3b's background encode reads the `RenderedText` this hands back.
-    let (text, cap) = render_text(model, &request, u32::try_from(facts.max_context).unwrap_or(u32::MAX))?;
+    // Fix 1 (known_ctx): Python's `_prepare_text` resolves the context the same way
+    // (service.py 1494-1500) - `max_context`, then the last known one (a failed restart
+    // keeps it, process.py P436), then the starting 503 - and plans the cap with it.
+    let ctx = if facts.max_context > 0 {
+        facts.max_context
+    } else {
+        facts.known_ctx
+    };
+    let (text, cap) = render_text(model, &request, u32::try_from(ctx).unwrap_or(u32::MAX))?;
     // process.py 1889-1891: the engine gets `text = body + tail`, after the header built from the
     // plain spans and the cuts - the tail last, encoded on its own like the engine does.
     let mut body = text.body.as_bytes().to_vec();

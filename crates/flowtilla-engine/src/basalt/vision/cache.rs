@@ -262,16 +262,20 @@ impl VisionCache {
     /// the raw-key fast path handing back the raw bytes, the rest normalized,
     /// and the [`IMAGE_REQUEST_BYTES`] budget spent per source as it goes.
     ///
+    /// The sources' raw bytes ride as `Arc<[u8]>` (fix 1): the reader shares
+    /// one payload per distinct source, and the fast path hands that same
+    /// `Arc` back - no per-occurrence copy of an already-read image.
+    ///
     /// # Errors
     /// [`CacheError::Refused`] with the normalize refusal or the request's
     /// image-budget text; [`CacheError::Io`] never (the normalize is pure).
-    pub fn prepare(&self, sources: &[(&str, Vec<u8>)]) -> Result<Vec<Arc<[u8]>>, CacheError> {
+    pub fn prepare(&self, sources: &[(&str, Arc<[u8]>)]) -> Result<Vec<Arc<[u8]>>, CacheError> {
         self.prepare_within(sources, IMAGE_REQUEST_BYTES)
     }
 
     /// [`prepare`] with an injectable cap (the Python's tests shrink
     /// `IMAGE_REQUEST_BYTES`; so do these).
-    fn prepare_within(&self, sources: &[(&str, Vec<u8>)], cap: u64) -> Result<Vec<Arc<[u8]>>, CacheError> {
+    fn prepare_within(&self, sources: &[(&str, Arc<[u8]>)], cap: u64) -> Result<Vec<Arc<[u8]>>, CacheError> {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         let mut out: Vec<Arc<[u8]>> = Vec::new();
         let mut total: u64 = 0;
@@ -294,8 +298,10 @@ impl VisionCache {
                     .find(|(raw_key, _)| *raw_key == rkey)
                     .is_some_and(|(_, nkey)| state.entries.iter().any(|(k, _)| k == nkey))
             };
-            let data = if hit {
-                raw.clone()
+            // Fix 1: the fast path hands the source's own `Arc` back - the
+            // bytes are shared, never copied per occurrence.
+            let data: Arc<[u8]> = if hit {
+                Arc::clone(raw)
             } else {
                 // vision.py 326: the normalize runs outside the lock.
                 let normalized = vision::normalize(raw)?;
@@ -313,7 +319,7 @@ impl VisionCache {
                         }
                     }
                 }
-                normalized.into_owned()
+                Arc::from(normalized.into_owned())
             };
             // vision.py 333-335: the budget is spent per source - two distinct
             // sources with the same bytes each count (the dedup above is by
@@ -326,7 +332,7 @@ impl VisionCache {
                 )));
             }
             seen.insert(source, out.len());
-            out.push(Arc::from(data));
+            out.push(data);
         }
         Ok(out)
     }
@@ -1239,7 +1245,7 @@ mod tests {
         // tampered answer is detected and re-encoded, never sent.
         let cache = cache();
         let tiff = tiff_grey(1, 77);
-        let prepared = cache.prepare(&[("img", tiff.clone())]).unwrap();
+        let prepared = cache.prepare(&[("img", Arc::from(tiff.as_slice()))]).unwrap();
         assert_ne!(&*prepared[0], tiff.as_slice(), "the TIFF converted to a PNG");
         let rkey = sha256_hex(&tiff).chars().take(32).collect::<String>();
         let nkey = cache.raw_key(&rkey).expect("the raw key booked");
@@ -1247,7 +1253,7 @@ mod tests {
         let mut eng = Eng::new();
         cache.encode_images_with(&prepared, &mut eng).unwrap();
         // The fast path is live: the same raw source comes back as it was.
-        let again = cache.prepare(&[("img", tiff.clone())]).unwrap();
+        let again = cache.prepare(&[("img", Arc::from(tiff.as_slice()))]).unwrap();
         assert_eq!(&*again[0], tiff.as_slice(), "the raw-key fast path");
         // Tamper the cached answer on disk; the raw source still takes the
         // fast path into prepare, and the encode detects the tamper.
@@ -1285,7 +1291,10 @@ mod tests {
         let cache = cache();
         let tiff = tiff_grey(1, 7);
         let prepared = cache
-            .prepare(&[("a.png", tiff.clone()), ("b.png", tiff.clone())])
+            .prepare(&[
+                ("a.png", Arc::from(tiff.as_slice())),
+                ("b.png", Arc::from(tiff.as_slice())),
+            ])
             .unwrap();
         assert_eq!(prepared.len(), 2);
         assert!(!Arc::ptr_eq(&prepared[0], &prepared[1]), "two payloads");
@@ -1294,7 +1303,10 @@ mod tests {
         let one = tiff.len() as u64;
         let error = cache
             .prepare_within(
-                &[("a.png", tiff.clone()), ("b.png", tiff.clone())],
+                &[
+                    ("a.png", Arc::from(tiff.as_slice())),
+                    ("b.png", Arc::from(tiff.as_slice())),
+                ],
                 one.saturating_sub(1),
             )
             .unwrap_err();
@@ -1309,14 +1321,23 @@ mod tests {
         let cache = cache();
         let tiff = tiff_grey(1, 7);
         let prepared = cache
-            .prepare(&[("a.png", tiff.clone()), ("a.png", tiff.clone())])
+            .prepare(&[
+                ("a.png", Arc::from(tiff.as_slice())),
+                ("a.png", Arc::from(tiff.as_slice())),
+            ])
             .unwrap();
         assert_eq!(prepared.len(), 2);
         assert!(Arc::ptr_eq(&prepared[0], &prepared[1]), "one payload, shared");
         // The cap the single payload exactly fits admits the repetition.
         let one = tiff.len() as u64;
         cache
-            .prepare_within(&[("a.png", tiff.clone()), ("a.png", tiff.clone())], one)
+            .prepare_within(
+                &[
+                    ("a.png", Arc::from(tiff.as_slice())),
+                    ("a.png", Arc::from(tiff.as_slice())),
+                ],
+                one,
+            )
             .unwrap();
     }
 
@@ -1366,7 +1387,7 @@ mod tests {
         let cache = cache();
         for width in 1..=300u32 {
             let tiff = tiff_grey(width, 77);
-            cache.prepare(&[("img", tiff)]).unwrap();
+            cache.prepare(&[("img", Arc::from(tiff))]).unwrap();
         }
         assert!(cache.raw_key_count() <= RAW_KEYS_MAX);
         assert_eq!(cache.raw_key_count(), RAW_KEYS_MAX);
