@@ -176,7 +176,8 @@ const KNOWN_GAPS: [&str; 1] = ["openai-default-low-no-effort"];
 /// handler for every one of them, and the Qwen4 corpus test of `tests/basalt_c2_chat_binary.rs`
 /// compares them one by one - so there is no PROMPT to compare: driving one through a 2xx loop
 /// would assert the render reached the engine, which neither Python's handler nor this port's ever
-/// sends. The 19 are named here in corpus order; (c) drives the 148 rendered cases but these.
+/// sends. The 19 are named here, held by name rather than position; (c) drives the 148 rendered
+/// cases but these.
 const ANTHROPIC_HANDLER_REFUSALS: [&str; 19] = [
     "anthropic-a_bad_budget_is_a_400",
     "anthropic-a_bad_format_before_a_bad_stop",
@@ -992,19 +993,18 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
 /// chunked, the status and the body pinned from one read (`want`), and the recording holding NO PROMPT
 /// and NO run line - the message list never reached the engine.
 ///
-/// The refusal underneath all three is the same: `spec_of`'s
+/// The refusal underneath is `spec_of`'s
 /// `EngineError::Unsupported("generate from a message list")`
 /// (`basalt/backend/session_map.rs` 110), which no generation produces and which
-/// `routes/turn.rs`'s `engine_cause` reads as `EngineCause::Failed`. What the
-/// CLIENT sees is then each route's own table, and the three routes do not share
-/// one: the chat route answers it through `engine_error`'s no-data arm - a
-/// **501** with the server's own kind and the engine's own words - while Messages
-/// and Responses answer a start-time `Failed` through `error_map::start_error` -
-/// a **500**, Messages plain and Responses with its `param`/`code` object
-/// (`error_map.rs` 703-720, 953-966, citing `serve/handler.py` 851-856). Those
-/// tables are pre-existing and Python's own; the gate changes which route reaches
-/// them, not what they say, so each test pins what ITS route answers and the
-/// message - the one thing all three share - is pinned everywhere.
+/// `routes/turn.rs`'s `engine_cause` reads as `EngineCause::Failed`. Every route
+/// answers it in the engine's own words - `generate from a message list is
+/// unsupported by this engine` - around its own table's error object, and (d) is
+/// the one caller left: the Responses route answers the start-time `Failed`
+/// through `error_map::start_error`, a **500** with its `param`/`code` object
+/// (`error_map.rs` 703-720, 953-966, citing `serve/handler.py` 851-856), while
+/// the chat route's **501** arm is (b)'s test and the Messages route is open
+/// (LD-R slice b). Those tables are pre-existing and Python's own; the gate
+/// changes which route reaches them, not what they say.
 ///
 /// The case is the corpus's FIRST rendered one of `route` - the one (d) posts.
 fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, want: (u16, &str)) {
@@ -1052,8 +1052,10 @@ fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, want: (u
 /// PROMPT of the recording - read ONCE, after every case went out - is the i-th case's own, its
 /// header line `PROMPT <nbytes><header_words>` and its `text` body both the REAL Python's goldens
 /// over the Qwen3.8 template. The corpus's 200 `anthropic` cases carry 148 renders; the 52 Python's
-/// Qwen3.8 service refused in `prepare` (the media, the late `developer` turn) never became a
-/// PROMPT and are not driven here, and the `ANTHROPIC_HANDLER_REFUSALS` above are rendered by
+/// Qwen3.8 service refused in `prepare` - the no-vision media, the late `developer` turn the Qwen3.8
+/// template refuses, and the malformed role, message, content, tool, `tool_choice`, `max_tokens` and
+/// effort requests - never became a PROMPT and are not driven here, and the
+/// `ANTHROPIC_HANDLER_REFUSALS` above are rendered by
 /// `prepare` but refused by the handler before the engine - neither Python's handler nor this
 /// port's ever sends their render, so no loop drives them. A case that answers non-2xx or sends no
 /// PROMPT fails with its name and the response body.
