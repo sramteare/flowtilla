@@ -29,14 +29,10 @@
 //!   queue between them), the second request is sent only once the first's
 //!   `BGEN` line is in the recording, and its prompts hold `LONGREPLY` so the
 //!   fake paces its reply (`fake_batch.py` 78-84).
-//! * The Responses translation does not yet carry everything the render reads
-//!   (`render_ok: false`, `flowtilla-api` `responses/request.rs`), so a
-//!   `/v1/responses` message list stays refused at the engine
-//!   (`session_map.rs` `spec_of`'s `Unsupported`, the 500 the route answers -
-//!   `tests/basalt_c2_chat_binary.rs`'s (d)) and no slot is ever reached; its
-//!   test holds the pin header changes nothing about that answer. The pin's
-//!   journey into the spec is pinned at the unit level instead
-//!   (`session_map/tests.rs` `pass_spec_of_carries_the_requests_pin`).
+//! * The Responses route is open (LD-R slice c1: its translation now carries
+//!   everything the render reads - `render_ok: true`, `flowtilla-api`
+//!   `responses/request.rs`), so its pin test drives the same overlapping
+//!   serialization on `/v1/responses` that the chat and Messages routes show.
 //!
 //! The rules of the run are the S binary tests': no `/tmp` and no `/dev/null`
 //! (every file lives under `logs/tmp/cc1_session_cache`), free ports from
@@ -1027,37 +1023,23 @@ fn the_messages_route_pins_its_session_to_one_slot() {
     rig.ended();
 }
 
-/// The Responses route (`serve/handler.py` 1157 asks the pin too): its translation does not
-/// yet carry everything the render reads (`render_ok: false`), so the message list stays
-/// refused at the engine (`session_map.rs` `spec_of`'s `Unsupported`, the 500
-/// `tests/basalt_c2_chat_binary.rs`'s (d) pins) and no slot is ever reached - the honest hold
-/// here is that the pin header changes NOTHING about that answer, and the flag's journey into
-/// the session spec is pinned at the unit level (`session_map/tests.rs`).
+/// The pin header on the Responses route (`serve/handler.py` 1157 asks the pin too): the same
+/// serialization the chat and Messages routes show, on `/v1/responses`'s own body. The
+/// Responses translation now carries everything the render reads (LD-R slice c1, `render_ok:
+/// true`), so the message list reaches the engine and the pin's slot serialization is observable
+/// here as well.
 #[test]
-fn the_responses_route_answers_the_pin_header_as_it_answers_without_it() {
-    let mut rig = Rig::new("responses_pin", 2, "--continuous", None);
-    let body = json!({"model": ALIAS, "input": "hello", "max_output_tokens": 16});
-    let without = rig.post("/v1/responses", &body, &[]);
-    let with = rig.post(
-        "/v1/responses",
-        &body,
-        &[("x-session-id", "pi-1"), ("x-session-conversations", "1")],
-    );
-    assert_eq!(
-        (with.status, with.body.as_slice()),
-        (without.status, without.body.as_slice()),
-        "the pin header changes nothing about the route's answer"
-    );
-    assert_eq!(
-        without.status,
-        500,
-        "the render gate's refusal stands, as the c2 gate test pins: {}",
-        String::from_utf8_lossy(&without.body)
-    );
+fn the_responses_route_pins_its_session_to_one_slot() {
+    let mut rig = Rig::new("pin_responses", 2, "--continuous", None);
+    let headers = [("x-session-id", "pi-1"), ("x-session-conversations", "1")];
+    let (slots, _content) = overlapping_pair(&mut rig, "/v1/responses", &headers, responses_body);
+    // The Responses body names no `reasoning_effort`, so the default effort may think and each
+    // request may run as two passes (two run lines each) - the count is the template's, and the
+    // pin's proof is that EVERY line sits in the one slot.
+    assert!(slots.len() >= 2, "both requests ran: {slots:?}");
     assert!(
-        run_slots(&rig.recording()).is_empty(),
-        "the message list never reached a slot: {:?}",
-        commands(&rig.recording())
+        slots.windows(2).all(|pair| pair[0] == pair[1]),
+        "the pinned session serialized on its own single slot: {slots:?}"
     );
     rig.ended();
 }
@@ -1080,6 +1062,16 @@ fn messages_body(prompt: &str) -> Value {
         "model": ALIAS,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 64,
+    })
+}
+
+/// The Responses body of one overlapping pin request: `input` as the string the route turns
+/// into the conversation, the cap as `max_output_tokens`, no stream.
+fn responses_body(prompt: &str) -> Value {
+    json!({
+        "model": ALIAS,
+        "input": prompt,
+        "max_output_tokens": 64,
     })
 }
 
