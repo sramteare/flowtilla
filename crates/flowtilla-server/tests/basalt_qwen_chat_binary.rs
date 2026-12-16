@@ -39,14 +39,17 @@
 //!
 //! The gate (C), lane D: the Basalt chat render runs for any `Prompt::Messages`, but a route's
 //! translation must carry everything Python's render reads before its message list may be rendered.
-//! Only `openai` does - and since LD-R slice a its translation carries a non-empty `reasoning_content`
+//! `openai` does - and since LD-R slice a its translation carries a non-empty `reasoning_content`
 //! of ANY role down to the render (`serve/frontend.py` 690-695), so (a) drives every rendered
-//! `openai` case but the one KNOWN_GAP below, and (e) drives the reasoning witness itself. The
-//! `anthropic` and `responses` translations do not yet (prior reasoning, joined text blocks, the role
-//! mapping), so (c) and (d) hold their FIRST rendered case of each route to the refusal it gave
-//! before the render existed - `spec_of`'s `Unsupported`, worded by each route's own error table -
-//! with no PROMPT. Lane D's LD-R item opens the routes one by one; `GenRequest::render_ok` is the
-//! switch each test below reads.
+//! `openai` case but the one KNOWN_GAP below, and (e) drives the reasoning witness itself.
+//! `anthropic` does too (LD-R slice b: each text block its own part, the `developer` role as the
+//! system turn it is, a turn's thinking joined into its `reasoning_content`, the unnamed blocks
+//! dropped), so (c) drives every rendered `anthropic` case but the `ANTHROPIC_HANDLER_REFUSALS`
+//! below. The `responses` translation does not
+//! yet, so (d) holds its FIRST rendered case to the refusal it gave before the render existed -
+//! `spec_of`'s `Unsupported`, worded by the route's own error table - with no PROMPT. Lane D's
+//! LD-R item opens the routes one by one; `GenRequest::render_ok` is the switch each test below
+//! reads.
 //!
 //! The `openai` route's cases name `"model": "basalt"`; the Anthropic ones carry no `model` key at all
 //! and most Responses ones carry none either (three do, and it is `basalt`), so every case goes out
@@ -161,6 +164,40 @@ fn qwen38_pack() -> Option<PathBuf> {
 ///   golden. The other five `default-*` cases are byte-identical, request and prompt, to cases driven
 ///   below.
 const KNOWN_GAPS: [&str; 1] = ["openai-default-low-no-effort"];
+
+/// The RENDERED `anthropic` cases (c)'s loop does NOT drive, each held by the reason named here,
+/// so a case that starts to pass or fail for another reason is seen. Every one is a case Python's
+/// own handler answers **400** BEFORE the render reaches the engine - a bad budget, a bad
+/// `output_config.format`, a bad `stop`/`stop_sequences`, a sampling value out of range,
+/// `logprobs`, `mirostat` - while the corpus still records the render `prepare` made for it: the
+/// fixture generator marks a case `refused` only where `prepare` itself refused, so a case the
+/// handler refuses AFTER `prepare` rendered it carries a render all the same. Our translation
+/// answers the same 400 with the same body - slice b0's `handler_answers.json` pins Python's
+/// handler for every one of them, and the Qwen4 corpus test of `tests/basalt_c2_chat_binary.rs`
+/// compares them one by one - so there is no PROMPT to compare: driving one through a 2xx loop
+/// would assert the render reached the engine, which neither Python's handler nor this port's ever
+/// sends. The 19 are named here in corpus order; (c) drives the 148 rendered cases but these.
+const ANTHROPIC_HANDLER_REFUSALS: [&str; 19] = [
+    "anthropic-a_bad_budget_is_a_400",
+    "anthropic-a_bad_format_before_a_bad_stop",
+    "anthropic-a_bad_stop_after_a_good_everything",
+    "anthropic-format_a_ref_that_is_not_local",
+    "anthropic-format_a_schema_that_is_missing",
+    "anthropic-format_a_schema_that_is_not_an_object_root",
+    "anthropic-format_a_type_that_is_not_json_schema",
+    "anthropic-format_not_an_object",
+    "anthropic-logprobs_a_string",
+    "anthropic-mirostat_is_refused",
+    "anthropic-stop_a_list_with_a_number",
+    "anthropic-stop_a_number",
+    "anthropic-stop_sequences_a_list_with_a_number",
+    "anthropic-stop_sequences_a_string",
+    "anthropic-stop_too_many",
+    "anthropic-temperature_out_of_range",
+    "anthropic-top_logprobs_out_of_range",
+    "anthropic-top_logprobs_without_logprobs",
+    "anthropic-top_p_out_of_range",
+];
 
 /// The meta section with the `gguf_kv` (the pack writer of `tests/basalt_c2_render_of.rs`, which
 /// copies `basalt_pk1_pack/support.rs`'s `meta_json`).
@@ -774,16 +811,17 @@ fn case_wire(case: &Value) -> Vec<u8> {
         .to_vec()
 }
 
-/// (a)'s loop: ONE binary on the Qwen3.8 pack, then every RENDERED case of `route` but `skip` - its
-/// `request_wire` BYTE FOR BYTE as the body of `POST {path}`, never parsed, never re-serialized, its
-/// `"model"` (when it carries one) already the rig's alias - each answer read to its end before the
-/// next goes out; and only then the recording is read ONCE, so the i-th PROMPT is the i-th case's:
-/// its header line `PROMPT <nbytes><header_words>` (serve/engine/process.py 1889-1891) and its `text`
-/// (= `body + tail`) as UTF-8 bytes, both the REAL Python's goldens. A case that answers non-2xx, or
-/// sends no PROMPT, is a failure named with the case and its response body; none is skipped. `skip`
-/// names the cases another test drives on its own or holds - (a) and (e) between them drive every
-/// rendered `openai` case but `default-low-no-effort`, and none is driven twice. Returns every
-/// failure line in case order - empty is a pass.
+/// (a)'s and (c)'s loop: ONE binary on the Qwen3.8 pack, then every RENDERED case of `route` but
+/// `skip` - its `request_wire` BYTE FOR BYTE as the body of `POST {path}`, never parsed, never
+/// re-serialized, its `"model"` (when it carries one) already the rig's alias - each answer read to
+/// its end before the next goes out; and only then the recording is read ONCE, so the i-th PROMPT is
+/// the i-th case's: its header line `PROMPT <nbytes><header_words>` (serve/engine/process.py
+/// 1889-1891) and its `text` (= `body + tail`) as UTF-8 bytes, both the REAL Python's goldens. A
+/// case that answers non-2xx, or sends no PROMPT, is a failure named with the case and its response
+/// body; none is skipped. `skip` names the cases another test drives on its own or holds - (a) and
+/// (e) between them drive every rendered `openai` case but `default-low-no-effort`, and (c) drives
+/// every rendered `anthropic` case but `ANTHROPIC_HANDLER_REFUSALS`, and none is driven twice.
+/// Returns every failure line in case order - empty is a pass.
 fn drive_route(route: &str, path: &str, scratch: &str, skip: &[&str], want: usize) -> Vec<String> {
     let mut rig = Rig::new(scratch, pack_qwen38);
     let cases: Vec<Value> = route_cases(route)
@@ -948,7 +986,7 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
     rig.ended();
 }
 
-/// (c), (d) and (e)'s shared body - the gate (C): ONE binary on the Qwen3.8 pack, ONE case's `request_wire`
+/// (d)'s body - the gate (C): ONE binary on the Qwen3.8 pack, ONE case's `request_wire`
 /// posted BYTE FOR BYTE to `path` (never parsed, never re-serialized), and the answer is the refusal
 /// the route gave before the Basalt chat render existed: an `application/json` answer that is not
 /// chunked, the status and the body pinned from one read (`want`), and the recording holding NO PROMPT
@@ -968,19 +1006,12 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
 /// them, not what they say, so each test pins what ITS route answers and the
 /// message - the one thing all three share - is pinned everywhere.
 ///
-/// `case` is `None` for the corpus's FIRST rendered case of `route` - the one (c)
-/// and (d) post - or the name of the one case they hold.
-fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, case: Option<&str>, want: (u16, &str)) {
+/// The case is the corpus's FIRST rendered one of `route` - the one (d) posts.
+fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, want: (u16, &str)) {
     let mut rig = Rig::new(scratch, pack_qwen38);
     let cases = route_cases(route);
     assert!(!cases.is_empty(), "the corpus carries rendered {route} cases");
-    let chosen = match case {
-        Some(wanted) => cases
-            .iter()
-            .find(|candidate| case_name(candidate) == wanted)
-            .unwrap_or_else(|| panic!("the corpus carries the rendered {route} case {wanted}")),
-        None => &cases[0],
-    };
+    let chosen = &cases[0];
     let name = case_name(chosen);
     let (want_status, want_body) = want;
     let reply = rig.post(path, &case_wire(chosen));
@@ -1013,31 +1044,52 @@ fn a_message_list_stays_refused(route: &str, path: &str, scratch: &str, case: Op
     rig.ended();
 }
 
-/// (c) The gate (C): the Anthropic translation does not yet carry everything Python's render reads -
-/// it drops prior reasoning, joins text blocks and maps roles differently - so its message lists stay
-/// refused on Basalt EXACTLY as they were before the render existed. The corpus's FIRST rendered
-/// `anthropic` case (of 148) goes out BYTE FOR BYTE as the body of `POST /v1/messages`, and the answer
-/// is the route's start-time refusal of an engine error - a **500**, its body the pinned words - with
-/// NO PROMPT in the recording. Lane D's LD-R item opens this route; until its last step, this stays.
+/// (c) Every RENDERED `anthropic` corpus case but the named handler refusals through the real
+/// binary on the Qwen3.8 pack - the route is open now (LD-R slice b: the translation carries the
+/// parts, the `developer` role, the joined thinking and the silent file drop that Python's render
+/// reads), exactly as (a) drives the `openai` route: the case's `request_wire` goes out BYTE FOR
+/// BYTE as the body of `POST /v1/messages`, never parsed and never re-serialized, and the i-th
+/// PROMPT of the recording - read ONCE, after every case went out - is the i-th case's own, its
+/// header line `PROMPT <nbytes><header_words>` and its `text` body both the REAL Python's goldens
+/// over the Qwen3.8 template. The corpus's 200 `anthropic` cases carry 148 renders; the 52 Python's
+/// Qwen3.8 service refused in `prepare` (the media, the late `developer` turn) never became a
+/// PROMPT and are not driven here, and the `ANTHROPIC_HANDLER_REFUSALS` above are rendered by
+/// `prepare` but refused by the handler before the engine - neither Python's handler nor this
+/// port's ever sends their render, so no loop drives them. A case that answers non-2xx or sends no
+/// PROMPT fails with its name and the response body.
 #[test]
-fn anthropic_message_lists_stay_refused_on_basalt() {
+fn every_anthropic_corpus_case_reaches_the_engine_as_pythons_prompt() {
     if qwen38_pack().is_none() {
         println!("skipped: FLOWTILLA_QWEN38_PACK unset");
         return;
     }
-    a_message_list_stays_refused(
+    let all = route_cases("anthropic");
+    for gap in ANTHROPIC_HANDLER_REFUSALS {
+        assert!(
+            all.iter().any(|case| case_name(case) == gap),
+            "the corpus carries the rendered anthropic case {gap}"
+        );
+    }
+    let want = all.len() - ANTHROPIC_HANDLER_REFUSALS.len();
+    assert!(
+        want > 100,
+        "the corpus carries its rendered anthropic cases, got {want}"
+    );
+    let failures = drive_route(
         "anthropic",
         "/v1/messages",
-        "gate_anthropic_first",
-        None,
-        (
-            500,
-            r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
-        ),
+        "anthropic_corpus_all",
+        &ANTHROPIC_HANDLER_REFUSALS,
+        want,
+    );
+    assert!(
+        failures.is_empty(),
+        "every anthropic case reaches the engine as Python's PROMPT, but:\n{}",
+        failures.join("\n")
     );
 }
 
-/// (d) The gate (C), as (c) is over the Responses translation: the corpus's FIRST rendered `responses`
+/// (d) The gate (C) over the Responses translation: the corpus's FIRST rendered `responses`
 /// case (of 75) goes out BYTE FOR BYTE as the body of `POST /v1/responses`, and the answer is the
 /// route's own start-time refusal of an engine error - a **500** carrying the Responses `param`/`code`
 /// object around the pinned words - with NO PROMPT in the recording.
@@ -1051,7 +1103,6 @@ fn responses_message_lists_stay_refused_on_basalt() {
         "responses",
         "/v1/responses",
         "gate_responses_first",
-        None,
         (
             500,
             r#"{"error": {"message": "generate from a message list is unsupported by this engine", "type": "server_error", "param": null, "code": "server_error"}}"#,
