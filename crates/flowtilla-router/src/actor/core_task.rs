@@ -356,7 +356,16 @@ impl Actor {
                     Some(deadline) if deadline <= self.clock.now() && self.core.queue.is_empty() => {
                         let owed = self.core.ops.values().any(|record| record.deadline <= self.clock.now())
                             || !self.core.vram_wait.is_empty()
-                            || !self.core.totals_resets.is_empty();
+                            || !self.core.totals_resets.is_empty()
+                            // CC1 sleep slice B: an expired idle deadline with a
+                            // live engine is owed - the Tick is what runs the idle
+                            // check, and the check re-arms while any engine stands
+                            // live (`sleep::any_live`), so keeping it cannot spin:
+                            // with no engine live the check arms nothing and the
+                            // park below is the honest one.
+                            || ((self.core.config.idle_sleep.is_some()
+                                || self.core.config.idle_unload.is_some())
+                                && crate::sleep::any_live(&self.core));
                         owed.then_some(deadline)
                     }
                     deadline => deadline,

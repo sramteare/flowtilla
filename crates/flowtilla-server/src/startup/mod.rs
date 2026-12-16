@@ -77,7 +77,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     })
 }
 
-/// The router's `Config` the server starts with: the two fields a settings
+/// The router's `Config` the server starts with: the fields a settings
 /// option names 1:1, read off the first model's merged settings. The Python
 /// takes both off `a = settings[0][0]` (`serve/server.py:606
 /// @ basalt 0db0a4faa`) and wires them into the router's books beside
@@ -86,19 +86,168 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
 /// entry cannot set `--outside-mib`/`--co-resident`: the loader refuses them
 /// (schema.rs:865; basalt @ 0db0a4faa config.py:39), so `server_argv` + CLI
 /// is the full merge; pinned by
-/// `the_entry_level_server_options_are_refused_before_the_merge`. The rest
-/// keep the `Config` defaults this far. A negative `outside_mib` never gets
-/// this far on the server's path: [`server_config`] refuses it at start-up
-/// ([`reject_negative_outside_mib`]), so the `u64` conversion below stands
-/// for the width check alone, never a silent clamp of the Python's negative
-/// form to the off value 0.
+/// `the_entry_level_server_options_are_refused_before_the_merge`. The idle
+/// bounds (CC1 sleep slice B) read off the first model's MERGED words instead
+/// of its `args`: `--idle-sleep`/`--idle-unload` are model options
+/// (`serve/config.py:27`'s `MODEL_OPTIONS`), so a config file's entry carries
+/// its own value, and the Python's per-service `svc.idle_sleep_s =
+/// a.idle_sleep or 0` (`serve/server.py:507-508`) reads each model's own
+/// parse. The router's `Config` is one global pair, so the first model's
+/// value is the run's: with models that set DIFFERENT bounds the Python sleeps
+/// each at its own and this wires them all at the first's (the shared-sleep
+/// announce at [`idle_announce`] is where the Python says so itself;
+/// `docs/design.md`'s one-`Core` shape carries no per-model bound yet). The
+/// rest keep the `Config` defaults this far. A negative `outside_mib` never
+/// gets this far on the server's path: [`server_config`] refuses it at
+/// start-up ([`reject_negative_outside_mib`]), so the `u64` conversion below
+/// stands for the width check alone, never a silent clamp of the Python's
+/// negative form to the off value 0.
 #[must_use]
 pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config {
     flowtilla_router::api::Config {
         co_resident: settings.args.co_resident,
         outside_mib: u64::try_from(settings.args.outside_mib).unwrap_or(0),
+        idle_sleep: idle_bound(settings.idle_sleep()),
+        idle_unload: idle_bound(settings.idle_unload()),
         ..flowtilla_router::api::Config::default()
     }
+}
+
+/// The seconds an idle option gives the router's bound (Python
+/// `svc.idle_sleep_s = a.idle_sleep or 0`, `serve/server.py:507-508`, read at
+/// `serve/service.py:938, 967, 991` - a falsy 0 is the check off): `None` and
+/// 0 are the check off; a positive finite number is the bound.
+///
+/// The Python's truthy pathological forms map to the closest bound a
+/// `Duration` carries, as their `service.py` behaviour reads: a negative or
+/// NaN idle time makes `time.time() - last < idle_for` never true, so EVERY
+/// idle check sleeps - a zero bound does the same here; an infinite idle time
+/// makes it always true, so the model never sleeps - the largest duration.
+///
+/// adapted: the merge validated every occurrence as Python's `float`
+/// (`flowtilla-config`'s `check_idle_values`), so the parse cannot fail here.
+fn idle_bound(value: Option<f64>) -> Option<std::time::Duration> {
+    let seconds = value?;
+    if seconds == 0.0 {
+        return None;
+    }
+    if seconds.is_nan() || seconds < 0.0 {
+        return Some(std::time::Duration::ZERO);
+    }
+    if seconds.is_infinite() {
+        return Some(std::time::Duration::from_secs(u64::MAX));
+    }
+    Some(std::time::Duration::from_secs_f64(seconds))
+}
+
+/// One model's idle-sleep facts for [`idle_announce`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdleModel {
+    /// The name the announce names the model by - the Python's `s.model`
+    /// (`serve/server.py:500`: the alias, else the model file's name): `Some`
+    /// with several models, `None` for the single one, which the Python names
+    /// "model" (`serve/service.py:974`'s `name or 'model'`).
+    pub name: Option<String>,
+    /// The model's `--idle-sleep` in seconds off its merged words
+    /// ([`ModelSettings::idle_sleep`]); `None` is the Python's unset.
+    pub idle_sleep: Option<f64>,
+    /// Whether the model passed its checks: a refused model says nothing
+    /// (the Python's `refuse(i, ...)` skips the model before its
+    /// `start_idle_sleep`, `serve/server.py:788-790, 804 @ basalt 0db0a4faa`).
+    pub passed: bool,
+}
+
+/// The start-up idle-sleep lines (CC1 sleep slice B), in the Python's order:
+/// the shared-sleep line of several models that all sleep after the same time
+/// (`serve/server.py:751-755 @ basalt 0db0a4faa` +
+/// `serve/config.py:498-503`'s `shared_line`), then one line per model that
+/// passed - its "sleeps after N s idle" announce, or the driver-unavailable
+/// warning in its place (`serve/service.py:965-974`'s `start_idle_sleep`).
+///
+/// The lines carry no `[server]` prefix: Flowtilla's console lines are
+/// `tracing` events and the prefix is the caller's (docs/design.md line 87),
+/// and the shared line carries the sleep figure alone - the Python's line
+/// also lists the models' shared startup ITEMS (`gpu=...`, `ctx=...`), a
+/// start-up-line mechanism this build does not carry.
+///
+/// `rust_differs`: the Python prints one announce per REPLICA
+/// (`serve/server.py:804 @ basalt 0db0a4faa`), so a pool's replicas repeat
+/// the same line; this answers one line per model, the task's "without
+/// spamming". The Python's shared line also needs the models to have passed
+/// their placement checks (`ok`); [`IdleModel::passed`] carries that.
+#[must_use]
+pub fn idle_announce(models: &[IdleModel], driver_available: bool) -> Vec<String> {
+    let sleeps: Vec<f64> = models
+        .iter()
+        .filter(|m| m.passed)
+        .map(|m| m.idle_sleep.unwrap_or(0.0))
+        .collect();
+    // `shared_line` (serve/config.py:498-503): several models, every one at
+    // the same falsy-or-not 0, and that one time greater than 0. The figures
+    // compare by bits, not by `==`: the Python's set equality is exact
+    // equality of those figures, and the `> 0` below rules the 0.0/-0.0 bit
+    // difference out of the shared case.
+    let shared_sleep =
+        sleeps.len() > 1 && sleeps.windows(2).all(|pair| pair[0].to_bits() == pair[1].to_bits()) && sleeps[0] > 0.0;
+    let mut out = Vec::new();
+    if shared_sleep {
+        out.push(format!("engine sleep={}s", py_g(sleeps[0])));
+    }
+    for model in models.iter().filter(|m| m.passed) {
+        let seconds = model.idle_sleep.unwrap_or(0.0);
+        if seconds == 0.0 {
+            continue; // the Python's falsy 0 (`a.idle_sleep or 0`): no line
+        }
+        if !driver_available {
+            out.push(
+                "warning: idle sleep is not available here (the driver cannot suspend a process); \
+                 use idle_unload"
+                    .to_string(),
+            );
+            continue;
+        }
+        if !shared_sleep {
+            out.push(format!(
+                "{} sleeps after {} s idle",
+                model.name.as_deref().unwrap_or("model"),
+                py_g(seconds)
+            ));
+        }
+    }
+    out
+}
+
+/// Python's `%g` (`f"{self.idle_sleep_s:g}"`, `serve/service.py:974`): up to
+/// 6 significant digits, fixed notation with the trailing zeros dropped while
+/// the ROUNDED value's exponent stays in -4..6, exponential outside it - the
+/// `1e-05` / `1.23457e+06` forms, two exponent digits with sign, the
+/// mantissa's trailing zeros dropped as in the fixed form. The rounding comes
+/// first, as C's `%g` (and Python's) does it: `999999.5` rounds up to the
+/// exponent 6 and answers `1e+06`, not `1000000`.
+fn py_g(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".to_string();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() { "-inf" } else { "inf" }.to_string();
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    // The value rounded to 6 significant digits, as its `%e` form reads: the
+    // rounded exponent is what `%g` decides the notation on.
+    let text = format!("{value:.5e}");
+    let (mantissa, raw_ex) = text.split_once('e').unwrap_or((text.as_str(), "0"));
+    let exponent: i32 = raw_ex.parse().unwrap_or(0);
+    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+    if !(-4..6).contains(&exponent) {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        return format!("{mantissa}e{sign}{:02}", exponent.abs());
+    }
+    let rounded: f64 = text.parse().unwrap_or(value);
+    let places = usize::try_from(5 - exponent).unwrap_or(0);
+    let fixed = format!("{rounded:.places$}");
+    fixed.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// An `--api-key` among the words must carry a key (`serve/server.py:637-668
@@ -1119,5 +1268,165 @@ mod tests {
         });
         let (_cli, settings) = file_settings(&[], &without_context, "lc5-max_context_neither.json");
         assert_eq!(max_context_of(&settings), 0, "no --max-context anywhere must give 0");
+    }
+
+    fn plain_model() -> serde_json::Value {
+        serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}]
+        })
+    }
+
+    // CC1 sleep slice B: the idle options reach the router's `Config` off the
+    // first model's MERGED words - the command line, the `"server"` section
+    // and the entry's own key alike (`--idle-sleep`/`--idle-unload` are
+    // `MODEL_OPTIONS`, `serve/config.py:27`, so an entry carries its own).
+    #[test]
+    fn idle_options_reach_the_router_config() {
+        let seconds = std::time::Duration::from_secs;
+        let (_cli, settings) = file_settings(
+            &["--idle-sleep", "300", "--idle-unload", "60"],
+            &plain_model(),
+            "cc1-idle_cli.json",
+        );
+        let router = router_config(&settings);
+        assert_eq!(
+            router.idle_sleep,
+            Some(seconds(300)),
+            "--idle-sleep 300 on the command line"
+        );
+        assert_eq!(
+            router.idle_unload,
+            Some(seconds(60)),
+            "--idle-unload 60 on the command line"
+        );
+
+        // The `"engine"` section carries it to the entry (a `MODEL_OPTION`;
+        // the `"server"` section refuses model settings,
+        // `serve/config.py:306-307`); 0 is the falsy off.
+        let file = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "engine": {"idle-sleep": 120.5, "idle-unload": 0}
+        });
+        let (_cli, settings) = file_settings(&[], &file, "cc1-idle_engine_section.json");
+        let router = router_config(&settings);
+        assert_eq!(router.idle_sleep, Some(std::time::Duration::from_secs_f64(120.5)));
+        assert_eq!(
+            router.idle_unload, None,
+            "0 is the Python's falsy off (`a.idle_sleep or 0`)"
+        );
+
+        let entry = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt", "idle-sleep": 45}]
+        });
+        let (_cli, settings) = file_settings(&[], &entry, "cc1-idle_entry_key.json");
+        let router = router_config(&settings);
+        assert_eq!(
+            router.idle_sleep,
+            Some(seconds(45)),
+            "the entry's own \"idle-sleep\" key"
+        );
+        assert_eq!(router.idle_unload, None);
+
+        // The command line wins over the file, and the file's `"server"`
+        // section over nothing else (the merge's one precedence).
+        let (_cli, settings) = file_settings(
+            &["--idle-sleep", "900"],
+            &serde_json::json!({
+                "version": 2,
+                "models": [{"model": "m.basalt"}],
+                "engine": {"idle-sleep": 120}
+            }),
+            "cc1-idle_cli_wins.json",
+        );
+        assert_eq!(router_config(&settings).idle_sleep, Some(seconds(900)));
+    }
+
+    // A value that is not Python's `float` refuses the merge - the command
+    // line at the CLI parse, the config file's words at the merge
+    // (`check_idle_values`), with `argparse`'s own text
+    // (`serve/config.py:816, 829`'s `type=float`).
+    #[test]
+    fn idle_bad_values_are_refused() {
+        let want = "argument --idle-sleep: invalid float value: 'abc'";
+        match flowtilla_config::cli::parse_server_cli(&["--idle-sleep".to_string(), "abc".to_string()]) {
+            Err(err) => assert_eq!(err, want),
+            Ok(_) => panic!("--idle-sleep abc must refuse"),
+        }
+        let file = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt", "idle-sleep": "abc"}]
+        });
+        let path = key_dir().join("cc1-idle_bad_entry.json");
+        std::fs::write(&path, file.to_string()).expect("the config writes");
+        let loaded = flowtilla_config::schema::load_config_file(&path).expect("the config loads");
+        let cli = flowtilla_config::cli::parse_server_cli(&[]).expect("the empty command line");
+        match flowtilla_config::cli::model_settings(&loaded, &cli) {
+            Err(err) => assert_eq!(err, want, "the entry's bad \"idle-sleep\" refuses the merge"),
+            Ok(_) => panic!("a non-float \"idle-sleep\" must refuse the merge"),
+        }
+    }
+
+    // The start-up lines (CC1 sleep slice B): one announce per model, the
+    // shared-sleep line standing in for several models at the same time, the
+    // driver-unavailable warning in place of every announce.
+    #[test]
+    fn idle_announce_lines() {
+        let model = |name: Option<&str>, sleep: Option<f64>| IdleModel {
+            name: name.map(str::to_string),
+            idle_sleep: sleep,
+            passed: true,
+        };
+        // One model: it names itself "model" (the Python's `name or 'model'`).
+        assert_eq!(
+            idle_announce(&[model(None, Some(300.0))], true),
+            vec!["model sleeps after 300 s idle"]
+        );
+        // Several models, one at a different time: every model says its own,
+        // none shared.
+        let several = vec![model(Some("qwen"), Some(300.0)), model(Some("deepseek"), Some(600.0))];
+        assert_eq!(
+            idle_announce(&several, true),
+            vec!["qwen sleeps after 300 s idle", "deepseek sleeps after 600 s idle"]
+        );
+        // Several at the SAME time: the shared line stands in for the
+        // announces (`serve/server.py:753, 804`: `announce=not shared_sleep`).
+        let shared = vec![model(Some("qwen"), Some(300.0)), model(Some("deepseek"), Some(300.0))];
+        assert_eq!(idle_announce(&shared, true), vec!["engine sleep=300s"]);
+        // Two at 0 (the falsy off) are NOT a shared sleep (config.py:502's
+        // `> 0`), and a 0 model says nothing at all.
+        let zero = vec![model(Some("a"), Some(0.0)), model(Some("b"), None)];
+        assert!(idle_announce(&zero, true).is_empty(), "0 and unset say nothing");
+        // The driver unavailable: the warning in place of the announce, per
+        // model that asked (`serve/service.py:968-972`).
+        assert_eq!(
+            idle_announce(&[model(None, Some(300.0))], false),
+            vec![
+                "warning: idle sleep is not available here (the driver cannot suspend a process); \
+                 use idle_unload"
+            ]
+        );
+        // A refused model says nothing (`serve/server.py:788-790` refuses
+        // before `start_idle_sleep`).
+        let refused_model = IdleModel {
+            name: Some("qwen".to_string()),
+            idle_sleep: Some(300.0),
+            passed: false,
+        };
+        assert!(
+            idle_announce(&[refused_model], true).is_empty(),
+            "a refused model says nothing"
+        );
+        // The `%g` figures (`serve/service.py:974`).
+        assert_eq!(
+            idle_announce(&[model(None, Some(0.25))], true),
+            vec!["model sleeps after 0.25 s idle"]
+        );
+        assert_eq!(
+            idle_announce(&[model(None, Some(1200.0))], true),
+            vec!["model sleeps after 1200 s idle"]
+        );
     }
 }

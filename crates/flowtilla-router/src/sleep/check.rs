@@ -94,7 +94,6 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
         return effects;
     }
     let models: Vec<ModelId> = core.models.keys().copied().collect();
-    let mut any_candidate = false;
     for model in models {
         if idle_blocked(core, model) {
             continue;
@@ -110,9 +109,6 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
             .all(|(_, state)| matches!(state, ReplicaState::Asleep { external: false, .. }));
         if !all_resident && !all_asleep {
             continue;
-        }
-        if all_resident || bounds.unload.is_some() {
-            any_candidate = true;
         }
         // The idle bound is measured from the last request the grant stamped
         // (rule T7; Python: `time.time() - (self.last_request_at or
@@ -162,12 +158,58 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
             });
         }
     }
-    if any_candidate {
+    // The next round is armed while any engine stands live - resident or
+    // asleep ([`any_live`]): the Python's idle thread runs for the life of a
+    // built model whatever the engine's state (`serve/service.py` L976-982 -
+    // every period it asks `sleep(idle_for=..)`, and an asleep engine answers
+    // "asleep" with no work, `serve/service.py` L875-877), so the chain must
+    // not die the moment the last resident engine falls asleep: the round that
+    // found it asleep would otherwise leave the actor parked past an expired
+    // idle deadline. A model with nothing loaded arms no timer (the Python's
+    // thread finds "not loaded" and the core skips the model entirely).
+    if any_live(core) {
         if let Some(period) = bounds.period() {
             arm(core, now + period, now);
         }
     }
     effects
+}
+
+/// Whether any model's engine stands live - every one of a model's replicas
+/// `Resident` or asleep (not external): the state the idle chain arms for.
+/// The actor reads it beside its park decision (a deadline owed to the idle
+/// check must not park the worker while an engine could still be slept), and
+/// [`idle_check`] arms the next round on it.
+#[must_use]
+pub fn any_live(core: &Core) -> bool {
+    core.models.keys().any(|model| {
+        replica_states(core, *model).is_some_and(|states| {
+            states.iter().all(|(_, state)| {
+                matches!(state, ReplicaState::Resident { .. })
+                    || matches!(state, ReplicaState::Asleep { external: false, .. })
+            })
+        })
+    })
+}
+
+/// Arm the next idle round on an event (CC1 sleep slice B): the Python's idle
+/// threads run from a model's build on (`serve/server.py` L804, L803's
+/// `start_idle_unload`), independent of any request, so the core's first idle
+/// round must not wait for another deadline - every event that could have made
+/// a model an idle candidate arms the round a period out, and [`idle_check`]'s
+/// own arm keeps the chain while an engine stands live. `arm` keeps the earlier
+/// of a deadline already in the future, so this never pushes a nearer one back.
+pub(crate) fn ensure_idle(core: &mut Core, now: Instant) {
+    if core.stopping {
+        return;
+    }
+    let bounds = IdleBounds {
+        sleep: core.config.idle_sleep,
+        unload: core.config.idle_unload,
+    };
+    if let Some(period) = bounds.period() {
+        arm(core, now + period, now);
+    }
 }
 
 /// Whether `model` may not be slept or unloaded now (rule F10's and E1's busy

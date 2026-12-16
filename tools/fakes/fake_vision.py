@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Flowtilla MV1b slice 5: a vision-capable fake Basalt engine, for the ENC/ENCV
-# pipe tests without a GPU. VERSION: flowtilla-mv1b-vision-v1.
+# pipe tests without a GPU. VERSION: flowtilla-mv1b-vision-v2.
 #
 # This is a SEPARATE script (the deliverable's option b): the verbatim
 # conformance/fake-engine/fake_batch.py stays exactly as the Python reference
@@ -40,7 +40,26 @@
 #
 # The out bytes are deterministic per kind (--enc-bytes / --encv-bytes) so a
 # test can assert exactly what the engine wrote to each out path.
+#
+# Sleep modes (CC1 sleep slice B; the same shapes and flags as the LA4 R4
+# stub, crates/flowtilla-engine/tests/basalt_la4/sleep_engine.sh, whose reply
+# strings the engine's session task reads - process.py:783-865's VRAM/SLEEP/
+# WAKE control commands):
+#   --refuse-sleep  SLEEP answered `ERR no` - the engine's own refusal shape
+#                   (sleep_engine.sh's SLEEP branch; the caller reads it as
+#                   "the engine refused", not a transport failure).
+#   --frozen        after a SLEEP it took, the driver-frozen engine: QUIT and
+#                   a closed pipe change nothing and SIGTERM only logs "TERM"
+#                   (it cannot run) - only a KILL ends it. The process then
+#                   parks forever on purpose, so a test using it MUST kill it.
+#   --mute-sleep    a SLEEP it was asked is read and logged and NEVER answered
+#                   - the control command with no answer, which the caller's
+#                   timeout retires (process.py's control bound; the LA4 fe2
+#                   fix run drops the future while it waits).
+#   Every stdin line goes to --log as usual, so a test can assert what the
+#   engine GOT, in order (sleep_engine.sh's --log shape).
 import os
+import signal
 import sys
 import threading
 import time
@@ -80,6 +99,11 @@ gen_tokens = int(word("--gen-tokens", "2"))
 # the pipe or its admission - the concurrency the solo queue must serialize.
 run_delay = float(word("--run-delay", "0"))
 info_text_prompt = "--text-prompt" in args
+# CC1 sleep slice B: the sleep modes (sleep_engine.sh's flags, same shapes).
+refuse_sleep = "--refuse-sleep" in args
+frozen_flag = "--frozen" in args
+mute_sleep = "--mute-sleep" in args
+frozen = False
 
 _out_lock = threading.Lock()
 # Every stdin line the fake receives, in order (the wire a test asserts on - e.g.
@@ -138,21 +162,40 @@ while True:
         break
     line = raw.decode("utf-8", "replace").strip()
     note(line)
-    if line == "QUIT":
-        break
+    f = line.split()
+    if f and f[0] == "QUIT":
+        if not frozen:
+            break
+        # a frozen engine cannot even see the QUIT rung close the pipe: the
+        # line changes nothing and gets no answer (sleep_engine.sh).
+        continue
     if line == "STOP":
         stop.set()
         continue
     if line == "STATS":
         continue
-    if line.startswith("VRAM"):
-        mib = line.split()[1] if len(line.split()) > 1 else "0"
+    if f and f[0] == "VRAM":
+        mib = f[1] if len(f) > 1 else "0"
         emit(f"VRAM expert_slots=2 vram_free_mib={mib}")
         continue
-    if line == "SLEEP":
-        emit("VRAM expert_slots=0 vram_free_mib=900")
+    if f and f[0] == "SLEEP":
+        if mute_sleep:
+            # read, logged above, and never answered: the caller's SLEEP is a
+            # control command with no answer, so its future can only be
+            # abandoned (sleep_engine.sh's --mute-sleep).
+            continue
+        if frozen_flag and not refuse_sleep:
+            frozen = True
+            # a frozen engine cannot run a handler: SIGTERM only logs (the
+            # signal's own write cannot be trusted to a dead process), and
+            # only a KILL ends it (sleep_engine.sh's --frozen).
+            signal.signal(
+                signal.SIGTERM,
+                lambda _s, _f: note("TERM"),
+            )
+        emit("ERR no" if refuse_sleep else "VRAM expert_slots=0 vram_free_mib=900")
         continue
-    if line == "WAKE":
+    if f and f[0] == "WAKE":
         emit("VRAM expert_slots=8 vram_free_mib=100")
         continue
     if line.startswith("ENCV "):
@@ -220,6 +263,12 @@ while True:
     if line:
         emit("ERR unknown " + line[:20])
         continue
+
+# a frozen engine cannot even see the QUIT rung close the pipe: it waits for a
+# KILL (sleep_engine.sh's tail). A test that started it with --frozen MUST kill
+# it - parking here is the point.
+while frozen:
+    time.sleep(0.05)
 
 sys.stdout.flush()
 os._exit(0)
