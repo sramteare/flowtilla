@@ -88,6 +88,21 @@ pub fn session_key(headers: &[(String, String)], extra_headers: &[String], body:
     body_session_id(body)
 }
 
+/// Per-request opt-in to keep one conversation pinned to a single slot: the
+/// first `x-session-conversations` header line - names matched
+/// case-insensitively and the value trimmed, as [`header_value`] does - equals
+/// exactly `"1"`. Absent, blank or any other value is `false`.
+///
+/// Python: `serve/handler.py::_pin_session` (L185-L188):
+/// `(self.headers.get("x-session-conversations") or "").strip() == "1"`. The
+/// three generation routes that pass it to the engine ask this
+/// (`serve/handler.py` 1116 chat, 1157 Responses, 1617 Anthropic messages);
+/// the completions route runs raw (`run_raw`) and has no pin.
+#[must_use]
+pub fn pin_session(headers: &[(String, String)]) -> bool {
+    header_value(headers, "x-session-conversations").is_some_and(|value| value == "1")
+}
+
 /// The request body's own `session_id`, when it is a non-empty string.
 ///
 /// Python: `serve/handler.py:181-182` (`req.get("session_id")` of a JSON

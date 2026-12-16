@@ -310,6 +310,7 @@ pub fn responses_request(
             tool_choice,
             grammar,
             session,
+            pin_session: false,
             reasoning,
             // IR-9: the Responses route keeps the S1719 default true
             // (`serve/handler.py` 1155: `run(...)` without a `stream_tools` word).

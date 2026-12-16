@@ -48,7 +48,7 @@ use std::time::Duration;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
+use flowtilla_api::affinity::{pin_session, pool_prefix, session_digest, session_key};
 use flowtilla_api::anthropic::collect::collect as collect_frames;
 use flowtilla_api::anthropic::events::{self, End as MessageEnd, EventWriter, Frame};
 use flowtilla_api::anthropic::request::{count_tokens_request, messages_request, unknown_model_body};
@@ -192,7 +192,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     // (lane A) gives the request the field; until it does there is no
     // route-side workaround and none belongs here - the goldens' tool streams
     // carry the engine's own tool deltas.
-    let gen_request = match messages_request(
+    let mut gen_request = match messages_request(
         &fields,
         session_key,
         &shared.cfg.chat_defaults_of(model),
@@ -204,6 +204,9 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
             return Err(bad_request(&message));
         }
     };
+    // The per-request pin (`x-session-conversations: 1`, `serve/handler.py` 1617):
+    // the engine's slot core keeps the session on one slot when it is set.
+    gen_request.pin_session = pin_session(&headers);
     // The translation may leave no message at all - none given, or given and
     // every one dropped for holding nothing the template words - and the
     // render then raises (`chat_template.jinja` 43, `serve/frontend.py`

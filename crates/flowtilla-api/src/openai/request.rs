@@ -419,6 +419,7 @@ pub fn chat_request(
         tool_choice,
         grammar,
         session,
+        pin_session: false,
         reasoning,
         // IR-9: `serve/api/openai.py` 106 passes `stream_tools=bool(req.get("stream"))` -
         // the same `stream` read the handler's `truthy` (serve/handler.py 1053, 1061) is.
@@ -521,6 +522,7 @@ pub fn completions_request(
         tool_choice: ToolChoice::Auto,
         grammar,
         session,
+        pin_session: false,
         reasoning: ReasoningSpec {
             raw: true,
             // Python's completions run raw (`run_raw`), with no thinking at

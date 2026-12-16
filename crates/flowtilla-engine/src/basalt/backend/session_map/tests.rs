@@ -53,11 +53,12 @@ fn spec_of_sampling_bias_grammar_is_pinned() {
     );
     assert_eq!(spec.embeddings, None);
     assert_eq!(spec.session, None);
-    assert!(!spec.pin_session, "spec_of pins no session today (session_map.rs 87)");
+    assert!(!spec.pin_session, "a request that pins nothing stays unpinned");
 }
 
 /// Step 0 guard (`LE1b` r1a): the request's session key rides into the spec as it stands
-/// (`session_map.rs` 86, process.py:1455-1458), and `pin_session` stays `false` (87).
+/// (`session_map.rs` 86, process.py:1455-1458), and the request's own pin rides with it
+/// (CC1: `req.pin_session` into `SessionSpec.pin_session`, serve/service.py 1923-1927).
 #[test]
 fn spec_of_session_key_and_pin_are_pinned() {
     let mut req = GenRequest::text("go".to_string(), 8);
@@ -68,7 +69,40 @@ fn spec_of_session_key_and_pin_are_pinned() {
     assert_eq!(spec.max_new, 8);
     assert_eq!(spec.keys, "");
     assert_eq!(spec.session.as_deref(), Some("conv-1"));
-    assert!(!spec.pin_session, "spec_of pins no session today (session_map.rs 87)");
+    assert!(!spec.pin_session, "the request pins nothing, so the spec pins nothing");
+    req.pin_session = true;
+    let Ok(spec) = spec_of(&req, None) else {
+        panic!("a text request is supported");
+    };
+    assert!(spec.pin_session, "the request's pin flows through spec_of");
+}
+
+/// CC1: the pin flows through `pass_spec_of` too - every pass of a request carries the request's
+/// own pin, as Python's per-pass `engine.generate(..., pin_session=...)` does (serve/service.py
+/// 1923-1927 hands the same `pin_session` to every pass).
+#[test]
+fn pass_spec_of_carries_the_requests_pin() {
+    let mut req = GenRequest::text("go".to_string(), 8);
+    req.session = Some("conv-1".to_string());
+    req.pin_session = true;
+    let pass = PassWords {
+        prompt: None,
+        cap: 8,
+        ban_ids: Vec::new(),
+        reply_at: None,
+        grammar_at: None,
+    };
+    let Ok(spec) = pass_spec_of(&req, &pass, None) else {
+        panic!("a text request is supported");
+    };
+    assert_eq!(spec.session.as_deref(), Some("conv-1"));
+    assert!(spec.pin_session, "the pass keeps the request's pin");
+    let mut plain = GenRequest::text("go".to_string(), 8);
+    plain.pin_session = false;
+    let Ok(spec) = pass_spec_of(&plain, &pass, None) else {
+        panic!("a text request is supported");
+    };
+    assert!(!spec.pin_session, "a request that pins nothing stays unpinned");
 }
 
 /// `LE1b` r1a: a continuation pass - `prompt + seg` ids (S2258) replace the prompt, `cap` is

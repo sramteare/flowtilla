@@ -35,7 +35,7 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
+use flowtilla_api::affinity::{pin_session, pool_prefix, session_digest, session_key};
 use flowtilla_api::openai::request::{
     chat_request, messages_of, stream_options_include_usage, truthy, unknown_model_body,
 };
@@ -163,7 +163,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
     // `invalid_request_error` the route answers with, before anything joins or
     // streams (`serve/handler.py` 845-848, 863-867).
     let defaults = shared.cfg.chat_defaults_of(model);
-    let gen_request = match chat_request(&fields, session_key, &defaults, shared.cfg.gbnf_grammar) {
+    let mut gen_request = match chat_request(&fields, session_key, &defaults, shared.cfg.gbnf_grammar) {
         Ok(request) => request,
         Err(message) => {
             return Err(json_response(
@@ -172,6 +172,9 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
             ))
         }
     };
+    // The per-request pin (`x-session-conversations: 1`, `serve/handler.py` 1116):
+    // the engine's slot core keeps the session on one slot when it is set.
+    gen_request.pin_session = pin_session(&headers);
     // `stream_options.include_usage`, for the streamed answer's final chunk. The
     // translation has already refused a bad one (`serve/api/openai.py` 33-44),
     // so this only reads it; an absent flag is no usage-only chunk.
