@@ -1042,6 +1042,11 @@ owner = "RB1"
 why = "the cutover runbook and its dry run (§10.4), lane E"
 
 [[own]]
+glob = "tools/cutover/**"
+owner = "RB1"
+why = "the cutover dry-run harness and its test (runbook §8; plan §10.4), lane E"
+
+[[own]]
 glob = "docs/cutover/canary.md"
 owner = "CN1"
 why = "the optional canary (F6), lane E"
