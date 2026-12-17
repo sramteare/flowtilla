@@ -346,18 +346,36 @@ fn exited_before_ready() -> Outcome {
 
 /// Bring `model` up to a `Loading` engine on a process, so a start that exits has
 /// a process to retry on (rule R1.2: the tree is kept while it is alive).
+///
+/// The spawn is reported under the generation the load opened under - the
+/// generation the actor's `StartOp` runs the start with (`actor::core_task`'s
+/// `spawn_op` reads it off the replica's state) - so `registry::on_spawned`
+/// matches the running `Loading` and books the pid into its state (rule R1.2's
+/// `Loading.pid`), the evidence `swap::restart_load` retries on. A report of
+/// another generation is a stale spawn (M5) and books no pid on the load that is
+/// running.
 fn starting(driver: &mut Driver, model: ModelId, pid: u32) -> flowtilla_router::core::types::OpId {
     let replica = engine(driver, model);
     let mark = driver.mark();
     let _turn = driver.join(model);
     let op = last_load(driver.effects_since(mark)).expect("the swap opened a load");
-    let generation = driver.core_mut().next_generation();
+    let generation = loading_generation(driver, replica);
     driver.step(Event::Spawned {
         replica,
         generation,
         pids: vec![pid],
     });
     op
+}
+
+/// The generation the replica's running `Loading` carries, or a panic naming the
+/// state found: every start fixture below reports its spawn under it.
+fn loading_generation(driver: &Driver, replica: ReplicaId) -> flowtilla_router::core::types::Generation {
+    let state = state_of(driver, replica);
+    let ReplicaState::Loading { generation, .. } = state else {
+        panic!("the engine is {state:?}, not loading");
+    };
+    generation
 }
 
 /// Python: tests/test_server.py::SharingTheGpu::test_min_free_vram_refuses_to_load
@@ -532,6 +550,103 @@ fn restart_retries_a_start_that_fails() {
     driver.assert_invariants();
 }
 
+/// B6 (start-up race): a start that spawned a child and then exited before its
+/// READY line is retried even when the actor's `ProcessExited` report lands
+/// BEFORE the op's failure. The exit takes the pid tree out of `Core::pids`
+/// first (`registry::on_process_exited`, rule R1.2), so a retry gate that reads
+/// the tree reads "no process ever existed" and drops the try - the start-up
+/// race that killed the server. The durable evidence the engine had a process to
+/// retry on is the pid the `Loading` state carries: `registry::on_spawned` books
+/// it and `registry::on_process_exited` leaves it. Python:
+/// `ProcessEngine.restart` retries while `self.proc is not None`
+/// (`serve/engine/process.py` L723-725).
+#[test]
+fn a_start_that_exited_is_retried_when_the_exit_report_lands_first() {
+    let mut driver = driver();
+    let a = cold(&mut driver, "A");
+    let replica = engine(&driver, a);
+    let op = starting(&mut driver, a, 77);
+    let first = loading_generation(&driver, replica);
+
+    // The exit report first, the op's failure second - the order the start-up
+    // reproduction saw.
+    driver.step(Event::ProcessExited {
+        pid: 77,
+        generation: first,
+    });
+    let retry = driver.complete_op(op, Err(exited_before_ready()));
+    let second = last_load(&retry).expect("the try is taken again: {retry:?}");
+    assert_eq!(driver.core().restarts.get(&replica).map(|r| r.tries), Some(1));
+    // The retry takes a FRESH generation: the backends never reuse one
+    // (`claim_start`'s `last_generation.fetch_max` refuses a spent generation),
+    // so reusing the failed start's would turn the retry into a second failure.
+    assert_ne!(
+        loading_generation(&driver, replica),
+        first,
+        "the retry reuses the spent generation"
+    );
+
+    // The second try ends well: the model is resident and `current`.
+    let served = driver.complete_op(second, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(
+        driver.core().residents.contains(&a),
+        "the model is resident: {served:?}"
+    );
+    assert_eq!(driver.core().current, Some(a));
+    driver.assert_invariants();
+}
+
+/// B6 (start-up race): the other order - the op's failure lands before the exit
+/// report. The retry is taken the same way (the `Loading` pid is the evidence in
+/// either order, and the pid tree is still in `Core::pids` here), on a fresh
+/// generation; the exit report that follows names the spent generation and the
+/// replica the retry has already left, so it books nothing (M5).
+#[test]
+fn a_start_that_exited_is_retried_when_the_failure_lands_first() {
+    let mut driver = driver();
+    let a = cold(&mut driver, "A");
+    let replica = engine(&driver, a);
+    let op = starting(&mut driver, a, 77);
+    let first = loading_generation(&driver, replica);
+
+    // The op's failure first, the exit report second.
+    let retry = driver.complete_op(op, Err(exited_before_ready()));
+    let second = last_load(&retry).expect("the try is taken again: {retry:?}");
+    assert_ne!(
+        loading_generation(&driver, replica),
+        first,
+        "the retry reuses the spent generation"
+    );
+    driver.step(Event::ProcessExited {
+        pid: 77,
+        generation: first,
+    });
+    let served = driver.complete_op(second, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(driver.core().residents.contains(&a), "{served:?}");
+    assert_eq!(driver.core().current, Some(a));
+    driver.assert_invariants();
+}
+
+/// B6 (start-up race): a launch refused before any spawn has no process to retry
+/// on - the `Loading` state carries no pid (`registry::on_spawned` never ran) -
+/// so the failure is F1's at once, as `ProcessEngine.restart` re-raises when
+/// `self.proc is None` ("the program could not be started: a retry cannot help",
+/// `serve/engine/process.py` L723-725).
+#[test]
+fn a_start_refused_before_any_spawn_is_not_retried() {
+    let mut driver = driver();
+    let a = cold(&mut driver, "A");
+    let replica = engine(&driver, a);
+    let mark = driver.mark();
+    let _turn = driver.join(a);
+    let op = last_load(driver.effects_since(mark)).expect("the swap opened a load");
+    // No `Event::Spawned`: the launch was refused before it forked.
+    let failed = driver.complete_op(op, Err(exited_before_ready()));
+    assert!(loads(&failed).is_empty(), "nothing is retried: {failed:?}");
+    assert_eq!(driver.core().restarts.get(&replica), None, "no try is counted");
+    driver.assert_invariants();
+}
+
 /// Python: tests/test_restart_waiters.py::RestartWaiters::test_a_restart_that_fails_wakes_the_waiters
 #[test]
 fn a_restart_that_fails_wakes_the_waiters() {
@@ -579,7 +694,7 @@ fn boot_starting(driver: &mut Driver, model: ModelId, pid: u32) -> flowtilla_rou
         model,
     }));
     let op = last_load(&effects).expect("the load command opened a load");
-    let generation = driver.core_mut().next_generation();
+    let generation = loading_generation(driver, replica);
     driver.step(Event::Spawned {
         replica,
         generation,

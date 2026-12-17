@@ -61,20 +61,43 @@ impl BasaltBackend {
                 // the log - the distinct error lines, else the last
                 // meaningful line, else the default - plus the hint; the
                 // trailing stdout `ERR` stays only as the port's fallback
-                // before the default. If the child is gone the owner
-                // published it; the guard otherwise owes a child that
-                // closed its stdout but still runs.
+                // before the default.
+                //
+                // B6: the child's end is settled HERE, before the failure is
+                // answered, so a retry's claim under a fresh generation never
+                // meets a `Forked`/`Starting` state the stop is still running
+                // on - the `EngineError::Start("already starting")` a retry
+                // died on. If the owner already published `Exited` the child
+                // is gone and there is nothing to stop; otherwise the bounded
+                // ladder ends the child (dead: its reap answers at once, alive
+                // but silent: QUIT/TERM/KILL) and publishes `Exited` before the
+                // start returns Err, the way the `TimedOut` branch and
+                // [`zero_ready_failure`] already do, and the way Python's
+                // `restart` closes the previous engine before it retries.
                 if matches!(self.state(), RunState::Exited { .. }) {
                     guard.armed = false;
+                } else {
+                    guard.armed = false;
+                    let _ = send::request_stop(&guard.tx, bounds.stop()).await;
                 }
                 EngineError::Start(startfail::start_error_text(&self.log_path(), reason.as_deref()))
             }
             HandshakeFail::NoContext { unparsed } => {
                 startfail::flush_unparsed(&self.log_path(), &unparsed);
+                // B6: the engine answered READY, so the child is still up; end
+                // it on the bounded ladder before the failure is answered, so a
+                // retry's claim never meets a `Forked`/`Starting` state the
+                // asynchronous stop has not finished with.
+                guard.armed = false;
+                let _ = send::request_stop(&guard.tx, bounds.stop()).await;
                 EngineError::Start("the engine reported READY with no usable context".to_string())
             }
             HandshakeFail::NoPipe { unparsed } => {
                 startfail::flush_unparsed(&self.log_path(), &unparsed);
+                // B6: as `NoContext` - the pump died after READY, the child may
+                // still run; settle it on the bounded ladder before answering.
+                guard.armed = false;
+                let _ = send::request_stop(&guard.tx, bounds.stop()).await;
                 EngineError::Start("the READY reader ended before it handed the engine's output back".to_string())
             }
         }

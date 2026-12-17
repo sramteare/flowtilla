@@ -67,6 +67,13 @@ use serde_json::{json, Value};
 const TEST_BUDGET: Duration = Duration::from_secs(100);
 /// The bound of the start-up wait: the eager load launches the fake and waits for its `READY`.
 const BOOT_WAIT: Duration = Duration::from_secs(45);
+/// The bound of waiting for the model to SERVE after `/health` first answers 200.
+/// `/health` answers 200 the moment the model is registered (`starting_health`
+/// 503s only while registration runs), with `loaded`/`loading` riding in the
+/// body - so a first launch that has failed with its retry still in flight is
+/// past `/health` but not yet serving. The completion is polled inside this
+/// bound until the retried engine answers.
+const SERVE_WAIT: Duration = Duration::from_secs(30);
 /// The bound of the server's exit after our own SIGTERM, part of the teardown's reserve.
 const STOP_WAIT: Duration = Duration::from_secs(20);
 /// The grace the stopped binary's engine tree may take to leave this test's tree.
@@ -171,6 +178,37 @@ fn engine_bin_over(dir: &Path, slots: i64, multi: i64) -> String {
         slots = slots,
         ctx = CTX,
         multi = multi,
+    );
+    fs::write(&bin, script).expect("the wrapper script writes into the scratch dir");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("the wrapper script is executable");
+    bin.display().to_string()
+}
+
+/// [`engine_bin`]'s wrapper that FAILS ONCE - B6's server-level witness. The
+/// FIRST launch creates a marker in the scratch dir and exits before it prints
+/// anything: output closed with no `READY`, the `HandshakeFail::Died` shape the
+/// start-up race saw. Every LATER launch finds the marker and runs the tee around
+/// the fake exactly as [`engine_bin`] does, so the retry reaches READY. The eager
+/// load's first launch dies, the router retries under a fresh generation, and -
+/// with the failed start having settled the child's end - the retry claims the
+/// backend instead of being refused "already starting".
+fn failonce_engine_bin(dir: &Path) -> String {
+    let marker = dir.join("launched");
+    let rec = dir.join("stdin.bin");
+    let hold = dir.join("hold");
+    let argv_log = dir.join("engine.argv");
+    let bin = dir.join("run_engine.sh");
+    let script = format!(
+        "#!/bin/sh\nif [ ! -f \"{marker}\" ]; then\n  touch \"{marker}\"\n  exit 1\nfi\n\
+         printf '%s\\n' \"$@\" > \"{argv}\"\nexec python3 \"{tee}\" --record \"{rec}\" \
+         --hold-gen \"{hold}\" \"$@\" --max-running {slots} --ready {ctx}\n",
+        marker = marker.display(),
+        argv = argv_log.display(),
+        tee = tee().display(),
+        rec = rec.display(),
+        hold = hold.display(),
+        slots = SLOTS,
+        ctx = CTX,
     );
     fs::write(&bin, script).expect("the wrapper script writes into the scratch dir");
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("the wrapper script is executable");
@@ -2214,5 +2252,62 @@ fn a_deepseek41_pack_boots_and_generates_through_the_fake() {
     assert!(
         runs.iter().any(|line| line.starts_with("GEN")),
         "a generate run went to the engine: {runs:?}"
+    );
+}
+
+/// B6 (the start-up race) on the server, on the Basalt backend the live router
+/// uses: a fake engine that fails its FIRST launch (it exits before READY) and
+/// succeeds on the retry leaves the server UP. The eager load launches the
+/// engine, the first launch exits without answering - the `HandshakeFail::Died`
+/// shape - the router retries under a fresh generation, and because the failed
+/// start settled the child's end the retry claims the backend (instead of being
+/// refused `EngineError::Start("already starting")`), reaches READY, and the
+/// server serves. Before the fix the first failure was fatal: the retry's claim
+/// met the still-`Forked` state and was refused, the model's row read `failed`,
+/// and the server stopped with exit 1. As the DeepSeek test above, this one leans
+/// on [`Boot`]'s `Drop` to end the tree.
+#[test]
+fn a_first_basalt_launch_that_fails_once_is_retried_and_the_server_comes_up() {
+    let dir = scratch("b6_basalt_failonce");
+    let engine = failonce_engine_bin(&dir);
+    let config = write_config(&dir);
+    let mut boot = Boot::over_engine(&dir, &config, &engine);
+    // The server comes up despite the failed first launch: `wait_health` fails
+    // loudly, with the log tails, if the binary exits first. It answers 200 once
+    // the model is REGISTERED, though - and here the first launch has failed with
+    // its retry still in flight - so the load is not done yet.
+    wait_health(&mut boot, BOOT_WAIT);
+    // B6's witness, read-only: `/health`'s `loaded` figure turns true when the
+    // model's row reaches Loaded - the retried engine answered READY. Polling a
+    // COMPLETION instead would not witness this race: a request to a failed model
+    // is answered "the next request restarts it", so the lazy restart masks the
+    // very collision under test (such a test passed with the fix reverted). The
+    // health read starts nothing, so a model whose retry was refused "already
+    // starting" never loads and this runs out [`SERVE_WAIT`], named with its logs.
+    let serve_deadline = Instant::now() + SERVE_WAIT;
+    loop {
+        let reply = exchange(boot.port, &wire("GET", "/health", &[]), serve_deadline);
+        let loaded = match serde_json::from_slice::<Value>(&reply.body) {
+            Ok(body) => body.get("loaded").and_then(Value::as_bool).unwrap_or(false),
+            Err(_) => false,
+        };
+        if loaded {
+            break;
+        }
+        assert!(
+            Instant::now() < serve_deadline,
+            "the model never loaded after the failed first launch (its retry was refused, or the load gave up): {}",
+            boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The fail-once engine's first launch really ran (and failed): the marker it
+    // leaves stands. Asserted here, after `loaded`, because a loaded model means
+    // the retried engine reached READY - which required the first launch to have
+    // run and failed.
+    assert!(
+        dir.join("launched").exists(),
+        "the fail-once engine's first launch ran (and marked): {}",
+        boot.tails()
     );
 }

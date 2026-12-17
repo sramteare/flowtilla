@@ -294,7 +294,14 @@ fn a_restart_carries_the_reserve_again() {
 
     driver.join(a);
     let op = pending_op(&driver, OpKind::Load).expect("the join opened a load");
-    let generation = driver.core_mut().next_generation();
+    // The spawn is reported under the generation the load opened under - the one
+    // the actor's `StartOp` runs the start with - so `registry::on_spawned` books
+    // the pid into the `Loading` state (rule R1.2), the evidence the restart
+    // retries on (B6).
+    let generation = match driver.core().replicas.get(&replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Loading { generation, .. }) => *generation,
+        other => panic!("the join did not open a load: {other:?}"),
+    };
     driver.step(Event::Spawned {
         replica,
         generation,

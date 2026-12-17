@@ -208,7 +208,9 @@ impl BasaltBackend {
                 // collected lines go to the log before anything else, so they
                 // stand there when `start` returns.
                 owner::startfail::flush_unparsed(&self.log_path(), &ok.unparsed);
-                let result = self.after_ready(ok, &mut guard, control_tx, pids, generation).await;
+                let result = self
+                    .after_ready(ok, &mut guard, control_tx, pids, generation, bounds)
+                    .await;
                 // The restart's merge (P748 `self.info = {**info, **self.info}`) runs
                 // at the END of a successful start - after READY and the post-READY
                 // set-up. A start that failed never reaches it: the saved old map is
@@ -361,6 +363,7 @@ impl BasaltBackend {
         control_tx: tokio::sync::mpsc::UnboundedSender<lines::RoutedLine>,
         pids: Vec<u32>,
         generation: Generation,
+        bounds: Bounds,
     ) -> EngineResult<Ready> {
         // The engine reports the slots it actually runs (`INFO
         // batch_slots=N`, possibly fewer than asked, process.py:448-452).
@@ -401,8 +404,18 @@ impl BasaltBackend {
             .is_err()
         {
             // No pump: every queue of the [`Lines`](super::lines::Lines)
-            // handed out is closed (EOF reads cleanly) and the child goes
-            // with the guard.
+            // handed out is closed (EOF reads cleanly).
+            //
+            // B6: the child's end is settled HERE, before the failure is
+            // answered. The `Running` publish below never ran, so the state is
+            // still this start's `Forked`; leaving the guard armed would hand
+            // the stop to the asynchronous `StopOnDrop` and a retry's claim
+            // under a fresh generation would meet it - the
+            // `EngineError::Start("already starting")` a retry died on. The
+            // bounded ladder ends the child (it answered READY, so it is up)
+            // and publishes `Exited` before the start returns Err.
+            guard.armed = false;
+            let _ = send::request_stop(&guard.tx, bounds.stop()).await;
             return Err(EngineError::Start(
                 "the engine's reader thread could not start".to_string(),
             ));
