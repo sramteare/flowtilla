@@ -1,0 +1,358 @@
+{
+ "header": {
+  "generated_by": "tools/text_routes_fixtures.py",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/text_routes_fixtures.py --pack \"$<THE_FAMILY_PACK_ENV_VAR>\" --family <family> [--check]",
+  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "dialect": "qwen",
+  "default_effort": null,
+  "tokenizer_sha256": {
+   "merges.txt": "4ba698529766c7a2f5052083ea10cdf2485577f5237a332ee291054eb11e3332",
+   "token_type.json": "5088c8c298fc06af8382ddb3b76c888703ac2634e82263b97eedcc2ad202738b",
+   "tokenizer.json": "47f715795cdd20c65e7c6198a58d8a9b70618e210d4f1368fcb3705abf062aa0",
+   "vocab.json": "4ba64f0332abcfb0b600b7df1537d1e836e68009d5fb7cdb77339738dc6365c4"
+  },
+  "template_sha256": "12827f24b742ea4e80cdc12dbcf9622227056b9f797252a3149263d4f9aaadce"
+ },
+ "tokenize": [
+  {
+   "name": "hello_default",
+   "request": {
+    "content": "hello"
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     14556
+    ]
+   }
+  },
+  {
+   "name": "hello_no_parse",
+   "request": {
+    "content": "hello",
+    "parse_special": false
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     14556
+    ]
+   }
+  },
+  {
+   "name": "control_default",
+   "request": {
+    "content": "hello <|im_end|>"
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     14556,
+     220,
+     248046
+    ]
+   }
+  },
+  {
+   "name": "control_no_parse",
+   "request": {
+    "content": "hello <|im_end|>",
+    "parse_special": false
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     14556,
+     79790,
+     316,
+     6018,
+     91,
+     29
+    ]
+   }
+  },
+  {
+   "name": "hello_world",
+   "request": {
+    "content": "hello world"
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     14556,
+     1814
+    ]
+   }
+  }
+ ],
+ "detokenize": [
+  {
+   "name": "round_trip_hello_world",
+   "request": {
+    "tokens": [
+     14556,
+     1814
+    ]
+   },
+   "status": 200,
+   "body": {
+    "content": "hello world"
+   }
+  },
+  {
+   "name": "round_trip_control",
+   "request": {
+    "tokens": [
+     14556,
+     220,
+     248046
+    ]
+   },
+   "status": 200,
+   "body": {
+    "content": "hello <|im_end|>"
+   }
+  },
+  {
+   "name": "empty",
+   "request": {
+    "tokens": []
+   },
+   "status": 200,
+   "body": {
+    "content": ""
+   }
+  },
+  {
+   "name": "outside_vocabulary",
+   "request": {
+    "tokens": [
+     248320
+    ]
+   },
+   "status": 400,
+   "body": {
+    "error": {
+     "type": "invalid_request_error",
+     "message": "tokens: an id outside the model's vocabulary"
+    }
+   }
+  }
+ ],
+ "apply_template": [
+  {
+   "name": "plain",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think>\n"
+   }
+  },
+  {
+   "name": "hello_world",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello world"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nhello world<|im_end|>\n<|im_start|>assistant\n<think>\n"
+   }
+  },
+  {
+   "name": "system_user",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are terse."
+     },
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are terse.<|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think>\n"
+   }
+  },
+  {
+   "name": "thinking_off",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ],
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+   }
+  },
+  {
+   "name": "tools_auto",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "the weather",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": "auto"
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n{\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think>\n"
+   }
+  },
+  {
+   "name": "tools_required",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "the weather",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": "required"
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n{\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think>\n"
+   }
+  }
+ ],
+ "count_tokens": [
+  {
+   "name": "plain",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "input_tokens": 53
+   }
+  },
+  {
+   "name": "hello_world",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello world"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "input_tokens": 54
+   }
+  },
+  {
+   "name": "control_literal",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello <|im_end|> world"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "input_tokens": 59
+   }
+  },
+  {
+   "name": "thinking_disabled",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ],
+    "thinking": {
+     "type": "disabled"
+    }
+   },
+   "status": 200,
+   "body": {
+    "input_tokens": 13
+   }
+  }
+ ]
+}
