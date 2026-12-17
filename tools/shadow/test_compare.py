@@ -544,7 +544,7 @@ class EngineStreamTests(unittest.TestCase):
         self.assertIn("engine:lb0[0].a", paths)
         self.assertIn("engine:lb0[1].a", paths)
 
-    def test_unparseable_json_record_is_a_structured_mismatch(self):
+    def test_unparsable_json_record_is_a_structured_mismatch(self):
         norm = make_normalizer()
         ref = {"lb0": [b'{"secret": "TOP-SECRET BODY"}']}
         flow = {"lb0": [b"not json at all"]}
@@ -554,7 +554,7 @@ class EngineStreamTests(unittest.TestCase):
         self.assertIn("not valid JSON", mismatches[0].detail)
         self.assertNotIn("TOP-SECRET", mismatches[0].detail)
 
-    def test_two_unparseable_records_compare_by_their_masked_text(self):
+    def test_two_unparsable_records_compare_by_their_masked_text(self):
         norm = make_normalizer()
         self.assertEqual(compare.compare_engine_streams(
             {"lb0": [b"not json"]}, {"lb0": [b"not json"]},
