@@ -66,6 +66,40 @@ async fn loaded_server(facts: Option<Facts>) -> TestServer {
     .expect("server")
 }
 
+/// The one-model server showing `A` with this whole facts table - the video
+/// tests need the vision/reads-video/replica/`VIDEO `-watch tables filled the
+/// way the start-up wiring fills them, not the static facts alone.
+async fn loaded_server_with(engine: EngineFacts) -> TestServer {
+    TestServer::start_with(&["A"], Vec::new(), |cfg| {
+        cfg.engine_facts = engine;
+    })
+    .await
+    .expect("server")
+}
+
+/// The model's id in the one-model servers: the core hands ids out from 1.
+const MODEL_A: flowtilla_router::api::ModelId = flowtilla_router::api::ModelId(1);
+
+/// The replica the facts table stands the model on.
+const REPLICA: flowtilla_router::api::ReplicaId = flowtilla_router::api::ReplicaId(1);
+
+/// The facts table of a Basalt model with image input on and video reading:
+/// the vision map and the reads-video map filled, the model on `REPLICA`, and
+/// the replica's `VIDEO ` watch carrying `line`. Returns the server and the
+/// watch's sender, so a test may move the line (`None`: the engine has not
+/// said yet); the sender must stay alive through the test - a dropped sender
+/// leaves the watch readable at its last value, but a test that drives the
+/// line holds it.
+async fn video_wired_server(line: Option<&str>) -> (TestServer, tokio::sync::watch::Sender<Option<String>>) {
+    let (tx, rx) = tokio::sync::watch::channel(line.map(str::to_string));
+    let facts = EngineFacts::from_fn(|_| Some(basalt_facts()))
+        .with_vision(std::collections::BTreeMap::from([(MODEL_A, true)]))
+        .with_reads_video(std::collections::BTreeMap::from([(MODEL_A, true)]))
+        .with_video(std::collections::BTreeMap::from([(REPLICA, rx)]))
+        .with_replicas(std::collections::BTreeMap::from([(MODEL_A, REPLICA)]));
+    (loaded_server_with(facts).await, tx)
+}
+
 /// Rule 0: with no facts anywhere - the default hook - both routes answer
 /// exactly the bodies they answered before the facts existed.
 #[tokio::test]
@@ -155,12 +189,14 @@ async fn basalt_facts_answer_the_full_props() {
     );
 }
 
-/// Video on is the fifth capability, after the fixed three.
+/// Video on is the fifth capability, after the fixed three - and the LIVE
+/// rule decides it (`MV1b` slice 7): the model's engine `VIDEO ` line says
+/// `on...`, so `/props` answers `modalities.video` true and the capability
+/// list grows `video` (Python's `svc.video_on()`, `serve/handler.py` 969,
+/// 978-980).
 #[tokio::test]
 async fn video_on_adds_the_video_capability() {
-    let mut facts = basalt_facts();
-    facts.video = Some(true);
-    let server = loaded_server(Some(facts)).await;
+    let (server, _tx) = video_wired_server(Some("on FFmpeg 8")).await;
     let (status, body) = server.get_json("/props").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["modalities"]["video"], json!(true), "{body}");
@@ -171,27 +207,64 @@ async fn video_on_adds_the_video_capability() {
     );
 }
 
-/// Video with NO record stands `null`, never an invented `false` or `true`
-/// (the review's MEDIUM (2b)): vision on and no video-state source at start-up
-/// - the encoder's `VIDEO` line and the `FFmpeg` check have none, a filed LOW
-/// followup - leaves `Facts::video` `None`, so `/props` answers `null` and the
-/// `basalt` block's capability list stays at the fixed three. Python's `false`
-/// stands only where `video_on` is false BY RULE (vision none,
-/// `serve/service.py` 1441-1442), which the vision-off fact carries as
-/// `Some(false)` - never a guess.
+/// The LIVE rule's other sides (`MV1b` slice 7): the engine's `VIDEO ` line
+/// not `on...` - the silence before READY, an `off <reason>` line - and the
+/// model that reads no video all answer `modalities.video` false, never an
+/// invented true, and the capability list stays at the fixed three.
 #[tokio::test]
-async fn video_without_a_record_stands_null() {
+async fn video_off_lines_and_silence_answer_false() {
+    for line in [None, Some("off FFmpeg not found")] {
+        let (server, _tx) = video_wired_server(line).await;
+        let (status, body) = server.get_json("/props").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            body["modalities"],
+            json!({"vision": true, "video": false}),
+            "{body} line {line:?}"
+        );
+        assert_eq!(
+            body["basalt"]["capabilities"],
+            json!(["answer_now", "logprobs", "documents"]),
+            "{body} line {line:?}"
+        );
+    }
+}
+
+/// Video with NO vision record stands `null`, never an invented `false` or
+/// `true`: the generic adapter's facts carry no vision record (Flowtilla wires
+/// no vision of its own for a generic engine), and `/props` answers `null` for
+/// both modalities' records it holds none of. Python's `false` stands only
+/// where `video_on` is false BY RULE (vision none, `serve/service.py`
+/// 1441-1442), which the vision-off fact carries as `Some(false)`.
+#[tokio::test]
+async fn video_without_a_vision_record_stands_null() {
     let mut facts = basalt_facts();
+    facts.vision = None;
     facts.video = None;
     let server = loaded_server(Some(facts)).await;
     let (status, body) = server.get_json("/props").await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["modalities"], json!({"vision": true, "video": null}), "{body}");
+    assert_eq!(body["modalities"], json!({"vision": null, "video": null}), "{body}");
     assert_eq!(
         body["basalt"]["capabilities"],
         json!(["answer_now", "logprobs", "documents"]),
         "{body}"
     );
+}
+
+/// The vision on but NO dialect record (the reads-video map holds nothing for
+/// the model): Python's `not self.dialect.video_pad` reads false - the model
+/// reads no video - so `video_on` answers false by rule, never an invented
+/// figure (`MV1b` slice 7). Production's Basalt models always carry the
+/// dialect record; this is the rule's shape, not the wiring's.
+#[tokio::test]
+async fn video_without_a_dialect_record_answers_false_by_rule() {
+    let mut facts = basalt_facts();
+    facts.video = None;
+    let server = loaded_server(Some(facts)).await;
+    let (status, body) = server.get_json("/props").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["modalities"], json!({"vision": true, "video": false}), "{body}");
 }
 
 /// The `basalt` block is Basalt's own - another engine gets the `build_info`
@@ -215,7 +288,9 @@ async fn another_engine_gets_the_build_info_line_and_no_basalt_block() {
 
 /// `/v1/status` of the loaded model with the basalt facts: the two words plus
 /// the engine half in the Python's order, the concurrency floors at one (the
-/// facts carry batch 0).
+/// facts carry batch 0), and the `vision` block (Python `serve/service.py`
+/// 1327: `{"enabled": images, "available": images, "error": None}` with
+/// `images = self.vision is not None` - the facts' `Some(true)`).
 #[tokio::test]
 async fn basalt_facts_answer_the_status_of_the_loaded_model() {
     let server = loaded_server(Some(basalt_facts())).await;
@@ -236,6 +311,7 @@ async fn basalt_facts_answer_the_status_of_the_loaded_model() {
             "elastic_kv_ceiling": null,
         },
         "concurrency": {"serving": 1, "requested": 1},
+        "vision": {"enabled": true, "available": true, "error": null},
     });
     assert_eq!(body, expected, "{body}");
     let keys: Vec<&str> = body
@@ -257,7 +333,26 @@ async fn basalt_facts_answer_the_status_of_the_loaded_model() {
             "cache_max_tokens",
             "context",
             "concurrency",
+            "vision",
         ],
         "the Python's key order: {body}"
+    );
+}
+
+/// The `vision` block with the vision OFF (`MV1b` slice 7): Python's
+/// `images = self.vision is not None` reads false, so `enabled` and
+/// `available` both stand false and `error` null (Python's `vision` block
+/// never carries an error - `serve/service.py` 1327).
+#[tokio::test]
+async fn the_vision_block_answers_the_facts_vision_record() {
+    let mut facts = basalt_facts();
+    facts.vision = Some(false);
+    let server = loaded_server(Some(facts)).await;
+    let (status, body) = server.get_json("/v1/status").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["vision"],
+        json!({"enabled": false, "available": false, "error": null}),
+        "{body}"
     );
 }

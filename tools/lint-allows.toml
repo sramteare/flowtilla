@@ -438,6 +438,11 @@ lints = ["clippy::option_option"]
 reason = "the video-facts tests build the same `Option<Option<...>>` shape the route's `check_media` params carry"
 
 [[allow]]
+path = "crates/flowtilla-server/tests/mv1b_status.rs"
+lints = ["clippy::option_option"]
+reason = "the status-parity tests build the same `Option<Option<...>>` video-record shape the route's `check_media` params carry"
+
+[[allow]]
 path = "crates/flowtilla-models/src/vision/gate.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect"

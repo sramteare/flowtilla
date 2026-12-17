@@ -151,19 +151,25 @@ fn starting_health(shared: &Shared) -> Option<Response> {
 /// GET /v1/models, /models. Python: `serve/handler.py` 586-590 -
 /// `{"object": "list", "data": models, "models": models}`, the same list
 /// under both keys ("models" is what newer Codex builds decode). The rows are
-/// the Python's `Service.model_entry()` (`serve/service.py` 114-123) as far as
+/// the Python's `Service.model_entry()` (`serve/service.py` 114-124) as far as
 /// this server knows them: `owned_by` is `"basalt"` (L117), `status` is the
 /// `{"value": ...}` word `model_entry` picks from the model's state (L116,
 /// L118) - read from the core's books, `unloaded` for every state but
 /// `loaded`/`loading` and for a row the core does not hold, as the Python's
-/// ternary counts a service that neither loads nor is loaded - and
-/// `meta.n_ctx` is the engine's context (L120-121): the wired facts' `n_ctx`,
-/// the Python chain's fall-through `0` while no engine figure exists
-/// (`serve/engine/process.py` 317). The entry's `asleep`, `architecture` and
-/// `_row`'s `parked_mib` stay out of the row until their figures have a seam
-/// (`TG1a`'s scope, plan §10.2). A core read that does not answer leaves every
-/// row `unloaded` - the Python's not-loaded value; the discovery route never
-/// fails over it.
+/// ternary counts a service that neither loads nor is loaded - `asleep` is
+/// `getattr(self.engine, "asleep", False) is True` (L119), the core's state
+/// word read the way `/v1/status` reads it (`Asleep`/`Parked` stand asleep,
+/// every other state does not) - and `meta.n_ctx` is the engine's context
+/// (L120-121): the wired facts' `n_ctx`, the Python chain's fall-through `0`
+/// while no engine figure exists (`serve/engine/process.py` 317).
+/// `architecture` (L122-124) is the model's input and output modalities:
+/// `["text"]` where the facts hold no vision record or the vision is off -
+/// Python's `self.vision is None` - and `["text", "image"]` plus `"video"`
+/// where the vision is on and [`EngineFacts::video_on`] (the port of Python's
+/// `Service.video_on`, `serve/service.py` 1439-1445) says the engine reads
+/// video; `output_modalities` is `["text"]` (L124). A core read that does not
+/// answer leaves every row `unloaded` - the Python's not-loaded value; the
+/// discovery route never fails over it.
 ///
 /// With the start-up registry wired the rows are the registry's slots, in the
 /// config's order (`Router.models`, `serve/router.py` 596-602): a `READY` slot
@@ -173,10 +179,14 @@ fn starting_health(shared: &Shared) -> Option<Response> {
 /// `{"value": "starting"}`, a refused one `{"value": "failed", "error": <why>}`,
 /// so a model the pass refuses is listed as a failed row instead of vanishing,
 /// and `meta.n_ctx` is the slot's configured context where the engine's has not
-/// answered. Which slot stands where is the slot's OWN state (`SlotState`), as
-/// Python's `Router.models` reads it (`serve/router.py` 756-762): two slots may
-/// share a name, and a name lookup would answer every row with the first slot
-/// answering to it.
+/// answered. The placeholder carries NO `asleep` and NO `architecture` - the
+/// Python's `Registry.placeholder` (startup.py 112-117) writes neither for a
+/// slot with no Service. Which slot stands where is the slot's OWN state
+/// (`SlotState`), as Python's `Router.models` reads it (`serve/router.py`
+/// 756-762): two slots may share a name, and a name lookup would answer every
+/// row with the first slot answering to it. `_row`'s `parked_mib` (the model
+/// cache's figure, `serve/router.py` 775-778) stays out of the row until Flowtilla
+/// has a cache to measure.
 pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
@@ -189,17 +199,45 @@ pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Respon
         Some(status) if status.value == ModelValue::Loading => "loading",
         Some(_) | None => "unloaded",
     };
+    // Python: `serve/service.py` 119 - `getattr(self.engine, "asleep", False)
+    // is True`: the core's state word, read the way `/v1/status` reads it.
+    let asleep_of = |name: &str| {
+        matches!(
+            statuses.iter().find(|status| status.name == name),
+            Some(status) if matches!(status.value, ModelValue::Asleep | ModelValue::Parked)
+        )
+    };
+    // Python: `serve/service.py` 122-123 - the input modalities: `["text"]`
+    // where the facts hold no vision record or the vision is off (Python's
+    // `self.vision is None`), `["text", "image"]` where the vision is on, and
+    // `"video"` on top where `video_on` says the engine reads video.
+    let modalities_of = |model: ModelId| -> Vec<String> {
+        if shared.cfg.engine_facts.vision(model) == Some(true) {
+            let mut words = vec!["text".to_string(), "image".to_string()];
+            if shared.cfg.engine_facts.video_on(model) == Some(true) {
+                words.push("video".to_string());
+            }
+            words
+        } else {
+            vec!["text".to_string()]
+        }
+    };
     // A model the core holds, as `Service.model_entry()` (`serve/service.py`
-    // 114-123) writes it: Python's key order, `meta.n_ctx` the engine's context
+    // 114-124) writes it: Python's key order, `meta.n_ctx` the engine's context
     // and the Python chain's fall-through `0` while no engine figure exists.
     let held = |name: &str, model: ModelId| {
+        let modalities: Vec<String> = modalities_of(model);
+        let modalities = modalities.iter().map(|word| q(word)).collect::<Vec<_>>().join(", ");
         format!(
             "{{\"id\": {}, \"object\": \"model\", \"created\": {}, \"owned_by\": \"basalt\", \"status\": \
-             {{\"value\": {}}}, \"meta\": {{\"n_ctx\": {}}}}}",
+             {{\"value\": {}}}, \"asleep\": {}, \"meta\": {{\"n_ctx\": {}}}, \"architecture\": \
+             {{\"input_modalities\": [{}], \"output_modalities\": [\"text\"]}}}}",
             q(name),
             shared.cfg.created,
             q(value_of(name)),
+            asleep_of(name),
             shared.cfg.engine_facts.of_model(model).map_or(0, |facts| facts.n_ctx),
+            modalities,
         )
     };
     // A slot with no Service yet, as `Registry.placeholder`
@@ -566,8 +604,12 @@ fn format_of_query(req: &Request) -> Option<String> {
 /// (`serve/service.py` 1271: `"service"`, `"model"`), and when the shown model
 /// has engine facts the engine half joins them in the Python's key order
 /// (`serve/service.py` 1297-1330): the core's state words, `auto_load`,
-/// `engine`, `cache_max_tokens`, `context` and `concurrency`. Without facts
-/// the route answers the two words exactly as before the facts.
+/// `engine`, `cache_max_tokens`, `context`, `concurrency` and the `vision`
+/// block (`serve/service.py` 1327: `{"enabled": images, "available": images,
+/// "error": None}` with `images = self.vision is not None` - the facts' vision
+/// record read the way `/health` reads it, `false` where the facts hold no
+/// vision record, a generic model). Without facts the route answers the two
+/// words exactly as before the facts.
 ///
 /// Deferred with the reason: `load`, `external_sleep` and `structured_output`
 /// (which needs a constrained-decoding fact) stay phase 2; so do the
@@ -603,6 +645,12 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
         Some((ModelValue::Unloaded | ModelValue::Failed, _)) | None => (false, false, false),
     };
     let serving = facts.batch.max(1);
+    // Python: `serve/service.py` 1311, 1327 - `images = self.vision is not
+    // None`, and the `vision` block answers it twice with `error` null. The
+    // facts' vision record read the way `/health` reads it: `false` where the
+    // facts hold no vision record (a generic model - Python has no such model,
+    // and the block's word is a bool).
+    let images = facts.vision.unwrap_or(false);
     let body = json!({
         "service": "basalt",
         "model": alias,
@@ -620,6 +668,11 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
         "concurrency": {
             "serving": serving,
             "requested": serving,
+        },
+        "vision": {
+            "enabled": images,
+            "available": images,
+            "error": Value::Null,
         },
     });
     json_response(
@@ -682,7 +735,15 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
             &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}{caps}}}", q(&alias)),
         );
     };
-    json_response(StatusCode::OK, &props_body(&facts, &alias, sleeping, configured))
+    // MV1b slice 7: Python's `_props` reads `svc.video_on()` LIVE
+    // (`serve/handler.py` 969: `{"vision": svc.vision is not None, "video":
+    // svc.video_on()}`), and the model's engine `VIDEO ` line has a watch now
+    // (`MV1b` slice 1), so the video word answers the live rule
+    // ([`EngineFacts::video_on`]); the static fact's own record stands only
+    // where the live rule holds no record - the generic adapter, whose video
+    // stays "not wired" (`None`) exactly as before.
+    let video = shared.cfg.engine_facts.video_on(name).or(facts.video);
+    json_response(StatusCode::OK, &props_body(&facts, &alias, sleeping, configured, video))
 }
 
 /// The `/props` body of a model whose engine has answered: the Python's dict
@@ -693,10 +754,12 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
 ///'s docs). The `modalities` row answers the facts' own records: `vision` stands
 /// `null` where the facts hold no vision record (the generic adapter - Flowtilla
 /// wires none of its own, and the engine answers on its own), and `video` stands
-/// `null` wherever no video record exists (vision on with no encoder `VIDEO`
-/// line and `FFmpeg` source at start-up, and the generic adapter) - `false` only
-/// where Python's `video_on` is false by rule (vision none,
-/// `serve/service.py` 1441-1442) - never an invented figure. The `basalt` block
+/// the LIVE [`EngineFacts::video_on`] (Python's `svc.video_on()`,
+/// `serve/handler.py` 969) where the facts table holds a vision record for the
+/// model - `false` where Python's `video_on` is false by rule (vision none, the
+/// model reads no video, the engine's `VIDEO` line not `on...`) and `true` only
+/// where the line says `on...` - and `null` where no video record exists (the
+/// generic adapter), never an invented figure. The `basalt` block
 /// is Basalt's own (engine-agnostic: other engines get none yet - followup).
 /// The `params` row is [`generation_params`] over `configured` - the
 /// per-model sampling defaults the start-up wiring booked - where the model has
@@ -706,6 +769,7 @@ fn props_body(
     alias: &str,
     sleeping: bool,
     configured: Option<&Map<String, Value>>,
+    video: Option<bool>,
 ) -> String {
     let mut body = Map::from_iter([
         (
@@ -720,7 +784,7 @@ fn props_body(
         ("chat_template".to_string(), json!(facts.chat_template)),
         (
             "modalities".to_string(),
-            json!({"vision": facts.vision, "video": facts.video}),
+            json!({"vision": facts.vision, "video": video}),
         ),
         ("models_autoload".to_string(), json!(facts.autoload)),
         ("is_sleeping".to_string(), json!(sleeping)),
@@ -733,7 +797,7 @@ fn props_body(
         body.insert("build_info".to_string(), json!(format!("{} {}", facts.engine, version)));
     }
     if facts.engine == "basalt" {
-        body.insert("basalt".to_string(), basalt_block(facts));
+        body.insert("basalt".to_string(), basalt_block(facts, video));
     }
     serde_json::to_string(&Value::Object(body)).unwrap_or_else(|_| "{}".to_string())
 }
@@ -768,10 +832,12 @@ fn generation_params(defaults: &Map<String, Value>) -> Value {
 }
 
 /// The `basalt` block: Basalt's version and the Python's fixed capability
-/// list (`serve/handler.py` 971-980) with `video` on top when video is on.
-fn basalt_block(facts: &crate::facts::Facts) -> Value {
+/// list (`serve/handler.py` 971-980) with `video` on top when video is on -
+/// the LIVE `video` word [`props_body`] answers (Python's
+/// `["video"] if svc.video_on() else []`, `serve/handler.py` 978-980).
+fn basalt_block(facts: &crate::facts::Facts, video: Option<bool>) -> Value {
     let mut capabilities = vec![json!("answer_now"), json!("logprobs"), json!("documents")];
-    if facts.video == Some(true) {
+    if video == Some(true) {
         capabilities.push(json!("video"));
     }
     json!({
