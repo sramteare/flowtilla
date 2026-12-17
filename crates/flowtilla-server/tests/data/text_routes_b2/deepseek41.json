@@ -11,7 +11,7 @@
    "tokenizer.json": "f2dd2564efc932af1c394e9d5cc3fc384e4fe7432baedc478db1baa0e4b72990",
    "vocab.json": "2f0bf5b31f4aa191d5d0d78291927a4f28c9ceb498a5e345b97e926c4cb99c1a"
   },
-  "template_sha256": "0bafd715f47eba5e428028ee0f274e4774c9b15f4aae5bc31195b32c6eeb6b74"
+  "template_sha256": null
  },
  "tokenize": [
   {

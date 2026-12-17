@@ -41,8 +41,12 @@ Two kinds of file are written under `crates/flowtilla-server/tests/data/text_rou
 Public-repo rule: no home path, no pack base name and no local model name is recorded -
 the header carries the dialect, the default effort and the sha256 of every tokenizer
 section and of the chat template, which is what the binary test checks the pack it writes
-against. The prompts are the simple ones (`hello`, `hello world`, `You are terse.`) and one
-control-token text per family.
+against. The deepseek41 family pins NO template hash: its render ignores the pack's own
+template by design (serve/models/deepseek41.py 260-261), so a pack whose template differs
+from the recorded one's still answers the same, and hashing the template would tie the
+golden to the very pack it was recorded from (trial gate round 2). The prompts are the
+simple ones (`hello`, `hello world`, `You are terse.`) and one control-token text per
+family.
 
 What runs (the REAL functions, imported from the reference tree, never copied):
 
@@ -369,8 +373,15 @@ def pack_corpus(path: Path, family: str):
     svc, sections, dialect, template = pack_service(path, family)
     # The header hashes the four tokenizer sections and the template only - the meta
     # is not a tokenizer section, and its sha would name nothing the test checks.
+    # The DeepSeek41 dialect's render ignores the pack's own template by design (serve/
+    # models/deepseek41.py 260-261; basalt_kit::render_of's DeepSeek41 arm renders with
+    # deepseek41::render_model and never reads the template), so its golden pins no
+    # template hash: a pack whose template differs from the recorded one's answers the
+    # same, and hashing the template would tie the golden to the very pack it was
+    # recorded from (trial gate round 2).
+    hashed_template = None if family == "deepseek41" else template
     hashed = {os.path.basename(s): sections[s] for s in PACK_TOKENIZER}
-    header = header_for(dialect.name, None, hashed, template, PACK_COMMAND)
+    header = header_for(dialect.name, None, hashed, hashed_template, PACK_COMMAND)
     return json.dumps(corpus(svc, header), indent=1, ensure_ascii=False, allow_nan=False) + "\n"
 
 

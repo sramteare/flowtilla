@@ -595,10 +595,8 @@ fn live_tree() -> Vec<u32> {
         .collect()
 }
 
-/// One booted binary and its scratch dir, the fixture every test below starts from.
+/// One booted binary, the fixture every test below starts from.
 struct Rig {
-    #[allow(dead_code)]
-    dir: PathBuf,
     boot: Boot,
     deadline: Instant,
 }
@@ -619,7 +617,7 @@ impl Rig {
         // The health wait stands under what is left of the budget, [`BOOT_WAIT`] at most.
         let health_wait = deadline.saturating_duration_since(Instant::now()).min(BOOT_WAIT);
         wait_health(&mut boot, health_wait);
-        Self { dir, boot, deadline }
+        Self { boot, deadline }
     }
 
     /// `POST` to `path` with this JSON body, read to its end.
@@ -894,21 +892,39 @@ fn real_pack_test(env_var: &str, family: &str, golden_name: &str) {
             "the pack's {section} is not the section the golden was captured from"
         );
     }
-    match want_template {
-        Some(want) => {
-            let (_, template) = sections
-                .iter()
-                .find(|(name, _)| *name == TEMPLATE_SECTION)
-                .unwrap_or_else(|| panic!("the golden names a template but the pack has no {TEMPLATE_SECTION}"));
-            assert_eq!(sha256_hex(template), want, "the pack's template is not the golden's");
+    // The template check stands down for the deepseek41 dialect ALONE: its render ignores the
+    // pack's own template by design (serve/models/deepseek41.py 260-261;
+    // basalt_kit::render_of's DeepSeek41 arm renders with deepseek41::render_model and never
+    // reads the template), so its golden pins no template hash and a pack whose template differs
+    // from the recorded one's still answers the same (trial gate round 2: the gate's pack carries
+    // a template the recorded pack's does not, the four tokenizer hashes identical). The golden
+    // must still pin NO hash for this dialect - one that does would silently tie the golden to the
+    // very pack it was recorded from. Every other family keeps the full check, both directions.
+    let dialect = corpus["header"]["dialect"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the golden's header names its dialect"));
+    if dialect == "deepseek41" {
+        assert!(
+            want_template.is_none(),
+            "the deepseek41 golden must pin no template hash: its render ignores the pack's template"
+        );
+    } else {
+        match want_template {
+            Some(want) => {
+                let (_, template) = sections
+                    .iter()
+                    .find(|(name, _)| *name == TEMPLATE_SECTION)
+                    .unwrap_or_else(|| panic!("the golden names a template but the pack has no {TEMPLATE_SECTION}"));
+                assert_eq!(sha256_hex(template), want, "the pack's template is not the golden's");
+            }
+            // The golden was captured from a pack WITHOUT a template: one carrying one is a
+            // different pack, and the written pack would carry a section the golden never saw.
+            None => assert!(
+                !sections.iter().any(|(name, _)| *name == TEMPLATE_SECTION),
+                "the golden was captured from a template-less pack, but the pack at {} carries a {TEMPLATE_SECTION}",
+                source.display()
+            ),
         }
-        // The golden was captured from a pack WITHOUT a template: one carrying one is a
-        // different pack, and the written pack would carry a section the golden never saw.
-        None => assert!(
-            !sections.iter().any(|(name, _)| *name == TEMPLATE_SECTION),
-            "the golden was captured from a template-less pack, but the pack at {} carries a {TEMPLATE_SECTION}",
-            source.display()
-        ),
     }
     let mut rig = Rig::new(family, move |dir| {
         let path = dir.join("model.basalt");
