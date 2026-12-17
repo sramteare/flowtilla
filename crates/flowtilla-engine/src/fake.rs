@@ -84,6 +84,11 @@ pub enum FakeSlots {
     /// variant a failed engine read uses - the engine is alive and answered
     /// *this* read with an error), carrying the message.
     Fail(String),
+    /// The engine has no standing session: `EngineError::Died` carrying the
+    /// note - the answer of a backend whose session task is not running, the
+    /// cold/loading/exited replica (`BasaltBackend::slots_engine` answers
+    /// `NOT_SENT` for it, `crates/flowtilla-engine/src/basalt/backend/session_wiring.rs`).
+    Died(String),
     /// The read never resolves (`std::future::pending()`): a hung engine.
     Hang,
 }
@@ -809,6 +814,7 @@ impl Backend for FakeBackend {
                     kind: "slots".to_string(),
                     message: message.clone(),
                 }),
+                FakeSlots::Died(note) => Err(EngineError::Died { note: note.clone() }),
                 FakeSlots::Hang => std::future::pending().await,
             }
         }

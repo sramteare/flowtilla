@@ -336,7 +336,8 @@ async fn view_read(what: &str, send: Result<ReplyWaiter, RouterError>) -> Option
 /// empty value on any failure - an unsupported, failed or hung read is the
 /// engine that reports nothing, never an invented figure. A failed or timed-out
 /// read is logged, as the `/slots` read's is; Unsupported is not (the normal
-/// answer of an engine with neither).
+/// answer of an engine with neither), nor is Died on the slot table read (the
+/// ordinary "no engine stands" answer, B5 - see the arm below).
 async fn engine_read(handle: &RouterHandle, replica: Option<ReplicaId>) -> (Option<u32>, Option<EngineView>) {
     let Some(replica) = replica else {
         return (None, None);
@@ -347,7 +348,20 @@ async fn engine_read(handle: &RouterHandle, replica: Option<ReplicaId>) -> (Opti
     let queue = async {
         match tokio::time::timeout(READ_WAIT, Arc::clone(&backend).slot_table_op()).await {
             Ok(Ok(table)) => table.queue_depth,
-            Ok(Err(EngineError::Unsupported(_))) => None,
+            // B5: `Unsupported` is the normal answer of an engine with no slot
+            // table, and `Died` is the ordinary "no engine stands" answer of the
+            // cold, loading or already-exited replica - the state this scrape
+            // reads for EVERY configured model, loaded or not: the engine's
+            // `slots_engine` answers `Died` (NOT_SENT) while no session task
+            // runs (`crates/flowtilla-engine/src/basalt/backend/session_wiring.rs`).
+            // Python never warns in this state: `Service.metrics` reads
+            // `ProcessEngine.queue_depth`, a plain value standing 0 while no
+            // engine runs (basalt @ 0db0a4faa `serve/service.py`), and
+            // `slot_view` answers `[]` without raising when no engine stands
+            // (basalt @ 0db0a4faa `serve/engine/process.py` 1941, 2008). So both
+            // stand the empty figure silently; a real failure (`Failed`, ...) or
+            // a timeout still warns below.
+            Ok(Err(EngineError::Unsupported(_) | EngineError::Died { .. })) => None,
             Ok(Err(_)) => {
                 tracing::warn!(replica = ?replica, "the engine's slot table read failed");
                 None
