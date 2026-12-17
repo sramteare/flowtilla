@@ -2288,7 +2288,7 @@ fn a_first_basalt_launch_that_fails_once_is_retried_and_the_server_comes_up() {
     loop {
         let reply = exchange(boot.port, &wire("GET", "/health", &[]), serve_deadline);
         let loaded = match serde_json::from_slice::<Value>(&reply.body) {
-            Ok(body) => body.get("loaded").and_then(|v| v.as_bool()).unwrap_or(false),
+            Ok(body) => body.get("loaded").and_then(Value::as_bool).unwrap_or(false),
             Err(_) => false,
         };
         if loaded {
