@@ -14,12 +14,15 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
+use std::sync::mpsc::sync_channel;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{header, Method, StatusCode};
-use flowtilla_router::api::{Config, Hooks, Setup};
+use flowtilla_engine::fake::{FakeBackend, FakeSlots};
+use flowtilla_router::api::{Config, Hooks, ReplicaBackend, ReplicaId, RouterHandle, Setup};
 use flowtilla_server::routes::ServerConfig;
 use flowtilla_server::telemetry::assemble::{assemble_metrics, MetricsInput, MetricsQuery};
 use flowtilla_server::telemetry::live_input::{live_snapshot, metrics_input_json, LiveHandles, TotalsRegistry};
@@ -87,11 +90,18 @@ fn assembly_text(created: u64, model: &str) -> String {
 
 /// The bare router of the pinned state, without the HTTP app: the seam's own
 /// reads, the `TestServer`'s setup less the listener.
-fn pinned_router() -> (flowtilla_router::api::RouterHandle, ServerConfig) {
+fn pinned_router() -> (RouterHandle, ServerConfig) {
+    router_over(FakeBackend::builder("model-a").build())
+}
+
+/// The bare router over ONE scripted engine: the `TestServer`'s setup less the
+/// listener, the resident model `model-a` with the test's own backend, so the
+/// live read's engine read goes to it (B5).
+fn router_over(backend: FakeBackend) -> (RouterHandle, ServerConfig) {
     let mut setup = Setup::new(Config::default());
     let (model, replica, _generation) = setup.resident("model-a", 0, 10_000);
-    let mut backends = BTreeMap::new();
-    backends.insert(replica, fake_backend("model-a"));
+    let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+    backends.insert(replica, Arc::new(backend));
     let handle = setup.spawn(backends, None, Hooks::logging());
     let cfg = ServerConfig {
         models: vec![(model, "model-a".to_string())],
@@ -305,4 +315,130 @@ async fn the_accept_matrix_answers_prometheus_text_or_json() {
     assert_eq!(forced.status, StatusCode::OK.as_u16());
     assert_eq!(forced.content_type.as_deref(), Some(CONTENT_TYPE));
     assert!(parses_as_prometheus(&forced.text));
+}
+
+// ---------------------------------------------------------------------------
+// B5: the slot table read of a replica with no standing engine. The live read
+// asks EVERY configured model's engine for its slot table, loaded or not; a
+// cold, loading or exited engine's session answers `EngineError::Died`
+// (NOT_SENT), the state Python answers with `[]` and no warning (`slot_view`,
+// basalt @ 0db0a4faa `serve/engine/process.py` 1941, 2008; `Service.metrics`
+// reads `ProcessEngine.queue_depth`, a plain 0 while no engine runs). The read
+// stands its empty figures silently for Died, and still warns for a real
+// failure - these two tests pin both halves.
+// ---------------------------------------------------------------------------
+
+/// A `tracing_subscriber::fmt` writer that forwards every slice over a sync
+/// channel, so a test reads the captured lines back (the workspace's answer to
+/// shared-memory locks: channels, the way `main.rs`'s own test capture and
+/// `tests/logs_tm6_layer.rs` do). The capacity is one no scrape fills, so
+/// `try_send` always lands.
+#[derive(Clone)]
+struct Capture(std::sync::mpsc::SyncSender<Vec<u8>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .try_send(buf.to_vec())
+            .map_err(|_| std::io::Error::other("the capture channel is full or closed"))?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Capture {
+    type Writer = Capture;
+
+    fn make_writer(&self) -> Capture {
+        self.clone()
+    }
+}
+
+/// The live snapshot's input over the bare router, with every line the read
+/// logged captured: `(input, captured text)`.
+///
+/// The capture subscriber is set as THIS thread's default for the helper's
+/// lifetime (`tracing::subscriber::set_default`): the current-thread test
+/// runtime polls every task - the read and the router actor - on this thread,
+/// so every line the scrape logs is the capture's, and nothing sleeps.
+async fn live_input_over(handle: &RouterHandle, cfg: &ServerConfig) -> (Value, String) {
+    let (tx, rx) = sync_channel::<Vec<u8>>(4096);
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Capture(tx))
+        .finish();
+    let totals = TotalsRegistry::default();
+    let handles = LiveHandles {
+        router: handle,
+        models: &cfg.models,
+        facts: &cfg.engine_facts,
+        created: cfg.created,
+        startup: None,
+        totals: &totals,
+        telemetry: None,
+    };
+    let guard = tracing::subscriber::set_default(subscriber);
+    let (value, _floats) = metrics_input_json(&live_snapshot(&handles).await);
+    drop(guard);
+    let mut bytes = Vec::new();
+    while let Ok(chunk) = rx.try_recv() {
+        bytes.extend_from_slice(&chunk);
+    }
+    (value, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// (B5, the quiet half) A replica whose engine has no standing session: the
+/// slot table read answers `Died` (the cold/loading/exited state every
+/// configured model's scrape reads), and the read stands its empty figures -
+/// the queue depth 0 and the empty rows - WITHOUT a warning, as Python's
+/// `slot_view` answers `[]` when no engine stands.
+#[tokio::test]
+async fn a_replica_with_no_standing_engine_reads_silently_and_stands_empty() {
+    let backend = FakeBackend::builder("model-a")
+        .slots_answer(FakeSlots::Died(
+            "the engine is unavailable; this request was not sent".to_string(),
+        ))
+        .build();
+    let (handle, cfg) = router_over(backend);
+    let (input, logged) = live_input_over(&handle, &cfg).await;
+    let service = &input["services"][0];
+    assert_eq!(
+        service["slot_stats"]["queue_depth"],
+        Value::from(0),
+        "the gone engine's queue depth stands 0, as Python's idle figure"
+    );
+    assert_eq!(
+        service["slot_table"],
+        json!([[], []]),
+        "the gone engine's slot table stands empty"
+    );
+    assert!(
+        !logged.contains("the engine's slot table read failed"),
+        "a Died slot table read is the ordinary no-engine answer, never a warning:\n{logged}"
+    );
+}
+
+/// (B5, the loud half) A real slot table failure: the engine is alive and
+/// answers the read with `Failed`, and the read still warns - the scrape
+/// degrades over figures, but a real failure stays visible - and stands the
+/// same empty figures.
+#[tokio::test]
+async fn a_real_slot_table_failure_still_warns() {
+    let backend = FakeBackend::builder("model-a")
+        .slots_answer(FakeSlots::Fail("the board refused the read".to_string()))
+        .build();
+    let (handle, cfg) = router_over(backend);
+    let (input, logged) = live_input_over(&handle, &cfg).await;
+    assert!(
+        logged.contains("the engine's slot table read failed"),
+        "a Failed slot table read still warns:\n{logged}"
+    );
+    assert_eq!(
+        input["services"][0]["slot_stats"]["queue_depth"],
+        Value::from(0),
+        "the failed read still stands the empty figure"
+    );
 }
