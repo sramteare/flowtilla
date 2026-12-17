@@ -144,6 +144,59 @@ fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
     path
 }
 
+/// The B6 fail-once engine script (the reproduction's `engine.sh`, made
+/// self-contained): the FIRST launch touches the marker and exits 3 before it
+/// serves anything - the start-up race's failed first launch - and every later
+/// launch forwards the port the launcher handed to the fake. The port arrives as
+/// `$1` (the config's argv renders `{port}` into it); the marker is the scratch
+/// dir's own, so each run of the test starts with no marker.
+fn write_failonce_engine(dir: &Path, fake_port: u16) -> PathBuf {
+    let script = dir.join("engine.sh");
+    let marker = dir.join("launched");
+    let text = format!(
+        "#!/bin/sh\n\
+         # The first launch fails before it serves; every later launch forwards.\n\
+         if [ ! -f \"{marker}\" ]; then\n\
+         \x20 touch \"{marker}\"\n\
+         \x20 exit 3\n\
+         fi\n\
+         exec socat TCP-LISTEN:$1,bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}\n",
+        marker = marker.display(),
+        fake_port = fake_port,
+    );
+    fs::write(&script, text).expect("the engine script writes");
+    script
+}
+
+/// The one-profile, one-model `--config` the fail-once boot test starts on: the
+/// profile's child is the fail-once script (the first launch exits 3, every later
+/// launch forwards `{port}` to the fake), the health pair is the llama.cpp
+/// statuses, and the caps are all off. The script path is absolute (the scratch
+/// dir's own), so it resolves whatever the config's dir is.
+fn write_failonce_config(dir: &Path, fake_port: u16) -> PathBuf {
+    let script = write_failonce_engine(dir, fake_port);
+    let config = json!({
+        "version": 2,
+        "server": {},
+        "engine": {},
+        "profiles": [{
+            "name": "failonce",
+            "argv": ["sh", script.display().to_string(), "{port}"],
+            "env": [],
+            "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+            "stop": "signals",
+            "caps": {"tools": false, "grammar": false, "logprobs": false,
+                     "vision": false, "prompt_cache": false, "multi_card": "one"},
+        }],
+        "models": [{"model": "m.gguf", "alias": "m",
+                    "backend": "openai_child", "profile": "failonce"}],
+    });
+    let path = dir.join("config.json");
+    let text = serde_json::to_string_pretty(&config).expect("the config is valid JSON");
+    fs::write(&path, text).expect("the config file writes");
+    path
+}
+
 /// The last bytes of one of the binary's log files, for every assertion
 /// message: a refused start-up is visible in the test failure itself.
 fn tail(path: &Path) -> String {
@@ -260,6 +313,13 @@ impl Boot {
     /// redirected into files in the scratch dir.
     fn start(dir: &Path, fake_port: u16) -> Self {
         let config = write_config(dir, fake_port);
+        Self::spawn(dir, &config)
+    }
+
+    /// The same start over a config the test wrote itself: the binary, the free
+    /// port, the cache dir and the two log files are this test's, the config is
+    /// the caller's (the B6 fail-once profile below writes its own).
+    fn spawn(dir: &Path, config: &Path) -> Self {
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
         let out_log = dir.join("flowtilla.out.log");
@@ -273,7 +333,7 @@ impl Boot {
                 let err = fs::File::create(&err_log).expect("the stderr log opens");
                 let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
                     .arg("--config")
-                    .arg(&config)
+                    .arg(config)
                     .arg("--host")
                     .arg("127.0.0.1")
                     .arg("--port")
@@ -752,6 +812,51 @@ async fn unload_ends_the_child_and_stop_is_clean() {
     finish(&mut boot, fake).await;
     eprintln!(
         "unload_ends_the_child_and_stop_is_clean finished in {:?}",
+        started.elapsed()
+    );
+}
+
+/// B6 (the start-up race): a fake engine that fails its FIRST launch once and
+/// succeeds on the retry ends with the server up. The first launch exits 3 before
+/// it serves anything; the eager start-up load retries it - the `Loading` pid the
+/// spawn left is the evidence the engine had a process, on a fresh generation the
+/// backend has not spent - the second launch forwards to the fake and answers
+/// ready, and the server serves on instead of exiting 1.
+///
+/// Before the fix the first failure was fatal: the actor's `ProcessExited` report
+/// could take the pid tree out of the books before the op's failure was handled,
+/// the retry was dropped for want of "a process to retry on", the model's row read
+/// `failed`, and the eager load stopped the server with the Python's exit code 1
+/// (the reproduction's "the eager start-up load failed ... stopping with exit code
+/// 1"). `wait_health`/`wait_loaded` fail loudly if the binary exits first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_launch_that_fails_once_is_retried_and_the_server_comes_up() {
+    require_socat();
+    let started = std::time::Instant::now();
+    let dir = scratch("a_first_launch_that_fails_once_is_retried_and_the_server_comes_up");
+    let chat = sse_steps(&engine_fixture("chat_stream_ok.sse"));
+    let fake = start(vec![health_route(), Route::post("/v1/chat/completions", vec![chat])]);
+    let config = write_failonce_config(&dir, fake.port);
+    let mut boot = Boot::spawn(&dir, &config);
+    // The server comes up despite the failed first launch: the retry lands and the
+    // model loads. A binary that died on the first failure fails here, naming its
+    // log tails.
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    // And it really serves: a streamed chat rides the SSE through the retried
+    // engine's socat forwarder to the fake and back.
+    let answer = chat_stream(
+        &boot,
+        r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+        b"[DONE]",
+    )
+    .await;
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    assert_eq!(status_of(&answer), Some(200), "the streamed chat answered: {text}");
+    assert!(text.contains("[DONE]"), "the stream completed: {text}");
+    finish(&mut boot, fake).await;
+    eprintln!(
+        "a_first_launch_that_fails_once_is_retried_and_the_server_comes_up finished in {:?}",
         started.elapsed()
     );
 }

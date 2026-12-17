@@ -495,9 +495,23 @@ fn waking_credit(core: &Core, model: ModelId) -> u64 {
 /// `None` where there is no try left, or where the engine never had a process to
 /// retry on: `ProcessEngine.restart` re-raises when `self.proc is None` ("the
 /// program could not be started: a retry cannot help",
-/// `serve/engine/process.py` L723-725), and at Core level the tree a replica owns
-/// is `Core::pids` (rule R1.2: it is kept while the process is alive), so a replica
-/// no `Event::Spawned` ever named has nothing to retry.
+/// `serve/engine/process.py` L723-725). The evidence at Core level is the pid the
+/// replica's `Loading` state carries (rule R1.2's `Loading.pid`, "the process, once
+/// it was spawned"): `registry::on_spawned` books it when the start forks, and it
+/// is the one book that survives the start's end. `Core::pids` is NOT it - the
+/// actor's `Event::ProcessExited` can take the tree out of the books before the
+/// op's `OpDone(Err)` is handled (the two reports race, design.md §3.1), and a
+/// gate that reads the tree then reads "no process ever existed" and drops the try
+/// - the start-up race a failed first launch died on (B6). A replica no
+/// `Event::Spawned` ever named - a launch refused before it forked - carries no
+/// pid and has nothing to retry.
+///
+/// The retry runs under a FRESH generation, never the failed start's: the engines
+/// refuse a reused one (`OpenAiChildBackend::start_engine` /
+/// `BasaltBackend::claim_start`'s `last_generation.fetch_max`, "generation ... was
+/// already used"), so reusing it would turn the retry into a second failure and
+/// spend the last try on a refusal no engine ever saw (design.md §4.1: generations
+/// are never reused).
 ///
 /// `None` is the caller's to fail.
 pub(crate) fn restart_load(
@@ -508,13 +522,19 @@ pub(crate) fn restart_load(
     now: Instant,
 ) -> Option<Vec<Effect>> {
     let model = core.replicas.get(&replica).map(|entry| entry.model)?;
-    if !core.pids.contains_key(&replica) {
+    let state = core.replicas.get(&replica).map(|entry| entry.state.clone())?;
+    // The engine had a process to retry on exactly where the load's own state names
+    // one: the pid `registry::on_spawned` booked, which outlives the start's end
+    // (B6). A state that is not a load carrying a pid - a launch refused before it
+    // forked - has nothing to retry.
+    if !matches!(&state, ReplicaState::Loading { pid: Some(_), .. }) {
         return None;
     }
     let (tries, at) = vram::next_try(core, replica, now)?;
     core.ops.remove(&op);
-    let state = core.replicas.get(&replica).map(|entry| entry.state.clone())?;
-    let generation = crate::core::transitions::replica_generation(&state).unwrap_or_else(|| core.next_generation());
+    // A fresh generation, never the spent one (B6): the backends refuse a reused
+    // generation, so the retry must draw a new one here.
+    let generation = core.next_generation();
     let next = core.next_op();
     if let Some(entry) = core.replicas.get_mut(&replica) {
         entry.state = ReplicaState::Loading {
@@ -543,7 +563,7 @@ pub(crate) fn restart_load(
     let mut effects = vec![
         Effect::Log {
             line: format!(
-                "{name} did not start ({error}); the engine did not start (try {tries} of                  {RESTART_TRIES}), retrying"
+                "{name} did not start ({error}); the engine did not start (try {tries} of {RESTART_TRIES}), retrying"
             ),
         },
         Effect::StartOp {
