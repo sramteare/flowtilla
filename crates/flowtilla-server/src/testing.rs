@@ -334,6 +334,14 @@ impl TestServer {
         self.handle.registry()
     }
 
+    /// The router handle the app was built with (B3): a test that stands
+    /// beside the server - the card sampler reports into the same actor with
+    /// it - takes the handle to reach that actor.
+    #[must_use]
+    pub fn handle(&self) -> RouterHandle {
+        self.handle.clone()
+    }
+
     /// Drive one request through the app in-process (axum's tower `oneshot`).
     pub async fn request(&self, req: Request) -> (u16, Value) {
         let response = self.app.clone().oneshot(req).await;

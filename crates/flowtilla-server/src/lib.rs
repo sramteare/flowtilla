@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod basalt_kit;
+pub mod cards_sampler;
 pub mod facts;
 pub mod media;
 pub mod model_text;
