@@ -146,13 +146,16 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
             &err_body("server_error", "the model's tokenizer is not loaded here"),
         );
     };
-    let prompt = match port.render(&messages, &tools, &reasoning) {
-        Ok(prompt) => prompt,
+    // The count itself is the port's `count_tokens` (B2): Python's
+    // `len(svc.encode_prompt(messages, tools, kw))` (1589) - the rendered
+    // prompt encoded with its plain spans and cuts, not the prompt tokenized
+    // whole - which the port answers and whose refusals are the 400s below.
+    let input_tokens = match port.count_tokens(&messages, &tools, &reasoning) {
+        Ok(counted) => counted,
         // The template's own refusal, the 400 its raise reaches as a
         // `ValueError` (`serve/handler.py` 863-867).
         Err(refusal) => return bad_request(&refusal),
     };
-    let input_tokens = port.tokenize(&prompt, true).len();
     json_response(StatusCode::OK, &format!("{{\"input_tokens\": {input_tokens}}}"))
 }
 
@@ -275,20 +278,24 @@ fn unknown_model_404(name: &str, answer: Response) -> Response {
     json_response(StatusCode::NOT_FOUND, &unknown_model_body(Some(name)))
 }
 
-/// The prompt the model would run, counted: the text port's render of the
-/// request's own messages, tools and thinking words, tokenized with special
-/// tokens read as tokens - the count `serve/api/anthropic.py` 22-25 makes
-/// before the stream opens. None where the model has no port (IR-4) or the
-/// template refuses; a stream with no count writes 0.
+/// The prompt the model would run, counted: the text port's `count_tokens` of
+/// the request's own messages, tools and thinking words (B2: the same count the
+/// `/v1/messages/count_tokens` route answers - Python's `encode_prompt`, the
+/// rendered prompt with its plain spans and cuts - the count
+/// `serve/api/anthropic.py` 22-25 makes before the stream opens). None where
+/// the model has no port (IR-4) or the template refuses; a stream with no count
+/// writes 0. The port counts the ask's rendering with its own tool choice
+/// (`ToolChoice::Auto`: the count routes discard the forced opening), so a
+/// forced call's no-think tail - which Python's `prepare` counts with the
+/// prompt - is not in this figure; IR-4 already reads the figure as
+/// best-effort.
 fn prompt_count(shared: &Shared, ask: &Ask) -> Option<u32> {
     let port = shared.cfg.model_text.get(&ask.model)?;
     let Prompt::Messages(messages) = &ask.gen_request.input else {
         return None;
     };
-    let prompt = port
-        .render(messages, &ask.gen_request.tools, &ask.gen_request.reasoning)
-        .ok()?;
-    u32::try_from(port.tokenize(&prompt, true).len()).ok()
+    port.count_tokens(messages, &ask.gen_request.tools, &ask.gen_request.reasoning)
+        .ok()
 }
 
 /// The body as `serve/handler.py` 631 reads it: `json.loads(self._body() or

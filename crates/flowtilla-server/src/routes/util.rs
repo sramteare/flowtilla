@@ -16,7 +16,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
-use flowtilla_api::openai::request::{completions_request, template_request, truthy, unknown_model_body, ChatDefaults};
+use flowtilla_api::openai::request::{completions_request, template_request, truthy, unknown_model_body};
 use flowtilla_api::openai::response::openai_finish;
 use flowtilla_engine::generate::{Delta, FinishReason, Usage};
 use flowtilla_router::api::{ModelId, TurnId};
@@ -611,14 +611,19 @@ fn port_not_loaded() -> Response {
 /// What the three text routes share before their own field is read: the gates
 /// ([`gates::api_gates`] runs the foreign-page check for `/tokenize` and
 /// `/detokenize`, as `serve/handler.py:620-627` does, and not for
-/// `/apply-template`), the JSON body, the [`raw_optional_model`] resolution and
-/// the model's [`ModelText`] port - the last being [`port_not_loaded`] when the
-/// model has none. `Err` is the answer to send instead.
+/// `/apply-template`), the JSON body, the [`raw_optional_model`] resolution,
+/// the resolved model (B2: [`apply_template`] reads the model's own
+/// chat defaults off it, as the generation routes do) and the model's
+/// [`ModelText`] port - the last being [`port_not_loaded`] when the model has
+/// none. `Err` is the answer to send instead.
 ///
 /// The order is Python's `do_POST` (795-812): the model resolves before the
 /// route reads its body field, so a bad model outranks the `content` / `tokens`
 /// / `messages` 400 the route itself raises (863-867).
-async fn text_front(shared: &Shared, req: Request) -> Result<(Arc<dyn ModelText>, Map<String, Value>), Response> {
+async fn text_front(
+    shared: &Shared,
+    req: Request,
+) -> Result<(ModelId, Arc<dyn ModelText>, Map<String, Value>), Response> {
     let path = req.uri().path().to_string();
     let (parts, body) = req.into_parts();
     gates::api_gates(shared, &path, &parts.headers)?;
@@ -626,7 +631,7 @@ async fn text_front(shared: &Shared, req: Request) -> Result<(Arc<dyn ModelText>
     let fields = turn::json_chat_body(req, shared.cfg.max_payload).await?;
     let model = raw_optional_model(shared, &fields).await?;
     let port = shared.cfg.model_text.get(&model).cloned().ok_or_else(port_not_loaded)?;
-    Ok((port, fields))
+    Ok((model, port, fields))
 }
 
 /// The 400 `invalid_request_error` of `serve/handler.py:863-867` (`except
@@ -640,7 +645,7 @@ fn text_error(message: &str) -> Response {
 /// false. `content` is checked first (`1558-1559`), then `parse_special`
 /// (1560-1561), and the answer is `{"tokens": [...]}` (1562).
 pub(crate) async fn tokenize(State(shared): State<Shared>, req: Request) -> Response {
-    let (port, fields) = match text_front(&shared, req).await {
+    let (_model, port, fields) = match text_front(&shared, req).await {
         Ok(front) => front,
         Err(answer) => return answer,
     };
@@ -664,7 +669,7 @@ pub(crate) async fn tokenize(State(shared): State<Shared>, req: Request) -> Resp
 /// `decode` raising, or one past what the port can hold - is the second
 /// (1570-1572). The answer is `{"content": ...}` (1572).
 pub(crate) async fn detokenize(State(shared): State<Shared>, req: Request) -> Response {
-    let (port, fields) = match text_front(&shared, req).await {
+    let (_model, port, fields) = match text_front(&shared, req).await {
         Ok(front) => front,
         Err(answer) => return answer,
     };
@@ -698,12 +703,18 @@ pub(crate) async fn detokenize(State(shared): State<Shared>, req: Request) -> Re
 /// `openai_to_messages` + `forced_call` + `thinking_kwargs` (1579-1580) and the
 /// port's `render` is `svc.render_text` (1581); either refusal is the
 /// `invalid_request_error` 400 of 863-867, and the answer is `{"prompt": ...}`.
+///
+/// `thinking_kwargs` (B2) reads the SERVER's default effort (`--reasoning-effort`,
+/// `serve/service.py:1397-1405`): a request that names no effort and no thinking
+/// switch renders with the model's default, so the defaults are the model's own
+/// (`shared.cfg.chat_defaults_of`), as every generation route passes them -
+/// the neutral ones would render the request's ask alone.
 pub(crate) async fn apply_template(State(shared): State<Shared>, req: Request) -> Response {
-    let (port, fields) = match text_front(&shared, req).await {
+    let (model, port, fields) = match text_front(&shared, req).await {
         Ok(front) => front,
         Err(answer) => return answer,
     };
-    let (messages, tools, reasoning) = match template_request(&fields, &ChatDefaults::default()) {
+    let (messages, tools, reasoning) = match template_request(&fields, &shared.cfg.chat_defaults_of(model)) {
         Ok(request) => request,
         Err(message) => return text_error(&message),
     };

@@ -56,6 +56,7 @@ use flowtilla_server::basalt_kit::{
     deepseek41_shape_model, qwen4_shape_model, qwen_shape_model, render_of, KitSettings,
 };
 use flowtilla_server::media;
+use flowtilla_server::model_text::{BasaltText, ModelText};
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
 use flowtilla_server::telemetry;
@@ -1815,6 +1816,13 @@ struct CheckedBackend {
     template_source: String,
     reads_video: Option<bool>,
     video: Option<tokio::sync::watch::Receiver<Option<String>>>,
+    /// The model's [`ModelText`] port (B2): what `/tokenize`, `/detokenize`,
+    /// `/apply-template` and `/v1/messages/count_tokens` read. `Some` for a
+    /// Basalt model - the pack's leaked tokenizer and its render, the SAME two
+    /// pieces the backend above carries - and `None` for the generic adapter,
+    /// which has no Basalt pack and no tokenizer of its own (its models keep
+    /// answering the port-less 503).
+    text: Option<Arc<dyn ModelText>>,
 }
 
 /// The parked-footprint reader every Basalt engine gets (CC1 sleep slice A):
@@ -1917,6 +1925,9 @@ fn check_model(
                 template_source: String::new(),
                 reads_video: None,
                 video: None,
+                // B2: the generic adapter has no Basalt pack and no tokenizer
+                // of its own, so its models keep the port-less 503.
+                text: None,
             }
         }
     };
@@ -2012,25 +2023,30 @@ fn checked_books(
         {
             fit.insert(entry.model);
         }
-        let outcome = check_model(
+        match check_model(
             &loaded.models[entry.index],
             settings.get(entry.index),
             log_dir,
             entry.replica,
             multi,
             hardware,
-        );
-        match outcome {
+        ) {
             Ok(CheckedBackend {
                 backend,
                 caps,
                 template_source,
                 reads_video: model_reads_video,
                 video: model_video,
+                text: model_text,
             }) => {
                 if !caps.is_empty() {
                     render_caps.insert(entry.model, caps);
                 }
+                // B2: the model's text port, keyed by the booked model - the four
+                // text routes (`/tokenize`, `/detokenize`, `/apply-template`,
+                // `/v1/messages/count_tokens`) read it from `cfg.model_text`, and a
+                // model whose checks failed has no backend and so no port either.
+                model_text.map(|port| cfg.model_text.insert(entry.model, port));
                 if let Some(watch) = backend.live_facts() {
                     live.insert(entry.replica, watch);
                 }
@@ -2064,7 +2080,6 @@ fn checked_books(
                 // facts carry no vision record, so `EngineFacts::vision` stays
                 // `None` and the media check skips, as before the static facts),
                 // its sampling defaults the booking's own ordered map.
-                let facts_vision = vision.get(&entry.model).copied();
                 statics.insert(
                     entry.model,
                     booked_facts(
@@ -2072,7 +2087,7 @@ fn checked_books(
                         settings.get(entry.index),
                         &template_source,
                         cfg.sampling_defaults.get(&entry.model),
-                        facts_vision,
+                        vision.get(&entry.model).copied(),
                         fit.contains(&entry.model),
                     ),
                 );
@@ -2267,7 +2282,11 @@ fn basalt_backend(
     // (basalt @ 0db0a4faa serve/server.py 495-498: `dialect_for(arch, template, chat_protocol)`);
     // any other dialect, or a pack this cannot read, gets no render, so its message lists stay
     // refused until that dialect is ported.
-    let render = render_of(Path::new(&spec.entry.path), kit_tok);
+    // B2: the render is leaked ONCE behind an `Arc` and SHARED - the served
+    // backend renders with it (`ServedBasalt::with_render`) and the model's
+    // [`ModelText`] port below reads the same one, so the tokenizer and the
+    // template are never built twice for one model.
+    let render = render_of(Path::new(&spec.entry.path), kit_tok).map(Arc::new);
     // The sleep wiring (CC1 sleep slice A): the real CUDA checkpoint driver -
     // `available()` false off Linux or without `libcuda.so.1`, so installing it
     // unconditionally is safe - and the parked-footprint reader (Python measures
@@ -2291,16 +2310,22 @@ fn basalt_backend(
     // The `/props` `chat_template` the model's render answers (ENGINE-FACTS P3:
     // Python's `svc.template.source`, `serve/handler.py` 968).
     let template_source = template_source_of(render.as_ref().map(|render| &render.template));
-    let served = match render {
-        Some(render) => served.with_render(Arc::new(render)),
+    let served = match render.clone() {
+        Some(render) => served.with_render(render),
         None => served,
     };
+    // B2: the model's text port from the SAME leaked tokenizer (`kit_tok`, the
+    // kit's one leak) and the SAME render the served backend above carries -
+    // `/tokenize`, `/detokenize`, `/apply-template` and
+    // `/v1/messages/count_tokens` read it through `cfg.model_text`.
+    let text = Arc::new(BasaltText::new(kit_tok, render)) as Arc<dyn ModelText>;
     Ok(CheckedBackend {
         backend: Arc::new(served) as Arc<dyn ReplicaBackend>,
         caps,
         template_source,
         reads_video,
         video: Some(video),
+        text: Some(text),
     })
 }
 
@@ -4102,6 +4127,60 @@ mod tests {
         assert!(
             !cfg.engine_facts.fit_max_tokens(nofit),
             "a model without the switch is not in the set"
+        );
+        Ok(())
+    }
+
+    /// B2: `checked_books` wires each checked Basalt model's text port into
+    /// `cfg.model_text`, keyed by the booked model - the table the four text
+    /// routes (`/tokenize`, `/detokenize`, `/apply-template`,
+    /// `/v1/messages/count_tokens`) read - and a model whose checks failed has
+    /// no backend and so no port either (its routes keep the port-less 503).
+    /// The first model's pack is [`efp3a_pack`]'s tiny qwen4 pack, whose kit
+    /// builds for real, so the wired port is the production one; the second is
+    /// a pack that does not exist, whose check refuses the model alone.
+    #[test]
+    fn the_text_port_table_holds_one_port_per_checked_model_and_none_for_a_failed_one() -> Result<(), String> {
+        let pack = efp3a_pack("b2ports")?;
+        let text = format!(r#"{{"models": [{{"model": "{pack}"}}, {{"model": "packs/ghost.basalt"}}]}}"#);
+        let (loaded, path) = write_config(&text, "b2_ports.json")?;
+        let mut words = vec!["--config".to_string(), path.display().to_string()];
+        words.push("--engine-bin".to_string());
+        words.push("/nowhere/basalt".to_string());
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/b2_ports_logs");
+        let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
+        let (_books, _backends, failures) =
+            checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)?;
+        let (checked, failed) = (cfg.models[0].0, cfg.models[1].0);
+        assert!(failures[0].is_none(), "the tiny pack's model checks: {:?}", failures[0]);
+        assert!(
+            failures[1].is_some(),
+            "the missing pack refuses its model: {:?}",
+            failures[1]
+        );
+        assert_eq!(
+            cfg.model_text.len(),
+            1,
+            "one port per checked model, none for a failed one"
+        );
+        let port = cfg
+            .model_text
+            .get(&checked)
+            .ok_or_else(|| "the checked model's port is wired".to_string())?;
+        // The wired port is the production one: the pack's own tokenizer
+        // answers (the tiny qwen4 vocab's "hello" is five byte tokens).
+        assert_eq!(
+            port.tokenize("hello", true),
+            vec![104, 101, 108, 108, 111],
+            "the wired port tokenizes with the pack's tokenizer"
+        );
+        assert!(
+            !cfg.model_text.contains_key(&failed),
+            "a model whose checks failed carries no port"
         );
         Ok(())
     }
