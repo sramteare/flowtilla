@@ -386,6 +386,15 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
             return REFUSED;
         }
     };
+    // The card sampler (B3, `docs/design.md` §3.4): the periodic reading
+    // that keeps `/v1/cards`'s free MiB current while the server serves -
+    // the boot reading above is the one the view shows until the first tick
+    // lands. After every start-up refusal above, as the telemetry sampler at
+    // step m is: no `return REFUSED` leaves it running. It is the server's
+    // own, beside the telemetry hub and not through it: `FLOWTILLA_TELEMETRY=off`
+    // changes telemetry only, so the card view refreshes with it off alike.
+    // Stopped at the end of the stop below.
+    let cards_sampler = spawn_cards_sampler(&handle, &hardware);
     // m. the telemetry hub and the hardware sampler (TM10b-1): Python starts one
     // sampler at server start (`serve/server.py:816 @ basalt 0db0a4faa` ->
     // `serve/router.py:1377-1385`), every 1.0 s (`serve/util/telemetry.py:371 @
@@ -455,6 +464,10 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // future (`stop_after_first`).
     let (stop, force) = (stop_factory(handle), kill_engine_children);
     let rc = stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await;
+    // The card sampler ends with the router it reads for (B3): the stop has
+    // ended, so no reading is filed after it - the signal ends the task at
+    // its next wait, and the join proves it is gone.
+    cards_sampler.stop().await;
     // The hub joins after the drain and the router stop, as Python's sampler
     // stops with the server (`serve/server.py:816 @ basalt 0db0a4faa`): the
     // sampler first, so no send races the hub's end. Its answer says whether the
@@ -2838,13 +2851,29 @@ fn signal_pair() -> Result<(Signal, Signal), String> {
 
 /// One reading of `reader` at `now`, the way [`MachineReader::snapshot`]
 /// composes it: cards that cannot be read contribute none, RAM that cannot be
-/// read contributes `None`, never an error of its own.
+/// read contributes `None`, never an error of its own. The card sampler
+/// ([`flowtilla_server::cards_sampler`]) reads with the same function, so the
+/// boot reading and every tick after it are composed alike.
 fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
-    Snapshot {
-        taken_at: now,
-        cards: reader.cards().unwrap_or_default(),
-        available_ram_mib: reader.available_ram_mib().ok(),
-    }
+    flowtilla_server::cards_sampler::read_machine(reader, now)
+}
+
+/// The card sampler's start-up wiring (B3, `docs/design.md` §3.4): the task
+/// that reads the machine on [`CARDS_SAMPLE_PERIOD`](flowtilla_server::cards_sampler::CARDS_SAMPLE_PERIOD)
+/// and files each reading as `Event::Hw`, so `/v1/cards` reflects the
+/// current card memory while the server serves. `run` calls this after
+/// every start-up refusal and stops the sampler at the end of the stop; the
+/// start-up test calls this same function, so the wiring the server runs is
+/// the wiring the test proves.
+fn spawn_cards_sampler(
+    handle: &RouterHandle,
+    hardware: &Arc<dyn Hardware>,
+) -> flowtilla_server::cards_sampler::CardsSampler {
+    flowtilla_server::cards_sampler::CardsSampler::spawn(
+        handle.clone(),
+        Arc::clone(hardware),
+        flowtilla_server::cards_sampler::CARDS_SAMPLE_PERIOD,
+    )
 }
 
 #[cfg(test)]
@@ -2852,10 +2881,11 @@ mod tests {
     use super::{
         basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model,
         checked_books, config_multi, configured_context, drain_deadline, eager_may_start, eager_outcome,
-        eager_poll_name, first_card, first_event, first_of, grammar_on, guarded, guarded_books, kill_engine_children,
-        lazy_vision, parked_footprint_reader, placement_launch, report_slots, startup_registry, stop_after_first,
-        stop_step, vision_of, Act, BasaltOptions, CheckedBackend, CudaDriver, Duration, EagerRow, First, Future,
-        PackInfo, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
+        eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded, guarded_books,
+        kill_engine_children, lazy_vision, parked_footprint_reader, placement_launch, report_slots,
+        spawn_cards_sampler, startup_registry, stop_after_first, stop_step, vision_of, Act, BasaltOptions,
+        CheckedBackend, CudaDriver, Duration, EagerRow, First, Future, Instant, PackInfo, Phase, StopEvent, StopState,
+        Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -4290,6 +4320,74 @@ mod tests {
         machine.fail_next_cards();
         let reader = parked_footprint_reader(&fake_machine(machine));
         assert_eq!(reader(7), Vec::<(u32, u64)>::new(), "a failed reading measures nothing");
+    }
+
+    /// B3 (`docs/design.md` §3.4): the wiring `run` uses for the card
+    /// sampler - [`spawn_cards_sampler`] over the machine and the router
+    /// handle - refreshes the router's card view from a scripted machine:
+    /// the boot reading ([`first_snapshot`], the same composition the
+    /// sampler reads with) stands until the first tick, and the tick's
+    /// reading replaces it in the view the `/v1/cards` route reads. The test
+    /// drives the production wiring function itself with a fake machine and
+    /// one resident model, through the router's own view door - no HTTP, no
+    /// real cards, no telemetry.
+    #[tokio::test]
+    async fn the_run_cards_wiring_refreshes_the_cards_view() -> Result<(), String> {
+        // A router with one resident model and the boot reading `run` pushes.
+        let mut setup = Setup::new(Config::default());
+        let (_model, _replica, _generation) = setup.resident("wired", 0, 4242);
+        let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+        let boot_machine: Arc<dyn Hardware> = fake_machine({
+            let boot = FakeHardware::new();
+            boot.set_card_count(1);
+            boot.set_cards(vec![CardReading {
+                nvml_index: 0,
+                cuda_index: Some(0),
+                total_mib: Some(24_576),
+                free_mib: Some(20_000),
+                processes: Some(Vec::new()),
+            }]);
+            boot
+        });
+        handle
+            .hw(first_snapshot(&boot_machine, Instant::now()))
+            .map_err(|err| err.to_string())?;
+
+        // The scripted machine - the resident's card at a different figure -
+        // and the sampler wiring `run` runs.
+        let machine: Arc<dyn Hardware> = fake_machine({
+            let scripted = FakeHardware::new();
+            scripted.set_card_count(1);
+            scripted.set_cards(vec![CardReading {
+                nvml_index: 0,
+                cuda_index: Some(0),
+                total_mib: Some(24_576),
+                free_mib: Some(11_111),
+                processes: Some(Vec::new()),
+            }]);
+            scripted
+        });
+        let sampler = spawn_cards_sampler(&handle, &machine);
+
+        // The view follows the first tick's reading, bounded: the production
+        // period is a second, so the wait stands well past one tick.
+        for _ in 0..1200 {
+            let waiter = handle.views(Views::Cards).map_err(|err| err.to_string())?;
+            let reply = tokio::time::timeout(Duration::from_secs(5), waiter)
+                .await
+                .map_err(|_| "the actor never answered the views read".to_string())?
+                .map_err(|err| err.to_string())?;
+            let Reply::Cards(rows) = reply else {
+                return Err("the views read answers with its figures".to_string());
+            };
+            if rows.iter().any(|row| row.card == 0 && row.free_mib == Some(11_111)) {
+                sampler.stop().await;
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        sampler.stop().await;
+        Err("the cards view never carried the scripted reading".to_string())
     }
 
     /// CC1 sleep slice A: what this proves is the capability/driver WIRING -
