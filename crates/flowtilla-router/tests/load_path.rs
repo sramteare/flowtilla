@@ -359,7 +359,7 @@ fn starting(driver: &mut Driver, model: ModelId, pid: u32) -> flowtilla_router::
     let mark = driver.mark();
     let _turn = driver.join(model);
     let op = last_load(driver.effects_since(mark)).expect("the swap opened a load");
-    let generation = loading_generation(&driver, replica);
+    let generation = loading_generation(driver, replica);
     driver.step(Event::Spawned {
         replica,
         generation,
@@ -371,10 +371,11 @@ fn starting(driver: &mut Driver, model: ModelId, pid: u32) -> flowtilla_router::
 /// The generation the replica's running `Loading` carries, or a panic naming the
 /// state found: every start fixture below reports its spawn under it.
 fn loading_generation(driver: &Driver, replica: ReplicaId) -> flowtilla_router::core::types::Generation {
-    match state_of(driver, replica) {
-        ReplicaState::Loading { generation, .. } => generation,
-        other => panic!("the engine is {other:?}, not loading"),
-    }
+    let state = state_of(driver, replica);
+    let ReplicaState::Loading { generation, .. } = state else {
+        panic!("the engine is {state:?}, not loading");
+    };
+    generation
 }
 
 /// Python: tests/test_server.py::SharingTheGpu::test_min_free_vram_refuses_to_load
@@ -693,7 +694,7 @@ fn boot_starting(driver: &mut Driver, model: ModelId, pid: u32) -> flowtilla_rou
         model,
     }));
     let op = last_load(&effects).expect("the load command opened a load");
-    let generation = loading_generation(&driver, replica);
+    let generation = loading_generation(driver, replica);
     driver.step(Event::Spawned {
         replica,
         generation,

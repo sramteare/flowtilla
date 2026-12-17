@@ -501,8 +501,8 @@ fn waking_credit(core: &Core, model: ModelId) -> u64 {
 /// is the one book that survives the start's end. `Core::pids` is NOT it - the
 /// actor's `Event::ProcessExited` can take the tree out of the books before the
 /// op's `OpDone(Err)` is handled (the two reports race, design.md §3.1), and a
-/// gate that reads the tree then reads "no process ever existed" and drops the try
-/// - the start-up race a failed first launch died on (B6). A replica no
+/// gate that reads the tree then reads "no process ever existed" and drops the try -
+/// the start-up race a failed first launch died on (B6). A replica no
 /// `Event::Spawned` ever named - a launch refused before it forked - carries no
 /// pid and has nothing to retry.
 ///
