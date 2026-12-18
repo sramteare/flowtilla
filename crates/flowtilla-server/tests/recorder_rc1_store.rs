@@ -95,6 +95,186 @@ fn a_store_in_a_git_checkout_is_refused() {
     assert!(err.contains(".git"), "{err}");
 }
 
+/// A store path whose tail is missing but whose `..` walks back into a git
+/// checkout is still refused: the fallback resolves `..` component by component
+/// (Python's non-strict `os.path.realpath`), so the store's real path is the one
+/// inside the checkout and the `.git` walk finds it. Nothing is created.
+#[test]
+fn a_dotdot_store_into_a_git_checkout_is_refused() {
+    let scratch = Scratch::new("dotdot_git");
+    let repo = scratch.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("the .git");
+    // `new` does not exist: the path's deepest existing prefix is the scratch
+    // root, so the fallback canonicalises that and re-appends the rest, `..`
+    // popping `new` as Python's realpath would.
+    let store = scratch.join("new").join("..").join("repo").join("store");
+    let err = check_store(&store).expect_err("a .. into a git checkout is refused");
+    assert!(err.contains(".git"), "{err}");
+    assert!(
+        !scratch.join("new").exists(),
+        "the missing prefix is never created: {}",
+        scratch.join("new").display()
+    );
+    assert!(
+        !repo.join("store").exists(),
+        "the store is never created inside the checkout: {}",
+        repo.join("store").display()
+    );
+}
+
+/// A dangling symlink pointing into a git checkout (its target missing) is
+/// still refused, also after a `..` and with a `..` after it: the fallback reads
+/// the link as Python's realpath does. Nothing is created.
+#[test]
+fn a_dangling_symlink_into_a_git_checkout_is_refused() {
+    let scratch = Scratch::new("dangling_link_git");
+    let repo = scratch.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("the .git");
+    std::os::unix::fs::symlink(repo.join("missing"), scratch.join("lnk")).expect("the link");
+    for store in [
+        scratch.join("lnk").join("store"),
+        scratch.join("new").join("..").join("lnk").join("store"),
+        scratch.join("new").join("..").join("lnk").join("..").join("store"),
+    ] {
+        let err = check_store(&store).expect_err("a dangling link into a git checkout is refused");
+        assert!(err.contains(".git"), "{}: {err}", store.display());
+    }
+    assert!(!scratch.join("new").exists(), "the missing prefix is never created");
+    assert!(!repo.join("missing").exists(), "nothing is created inside the checkout");
+    assert!(!repo.join("store").exists(), "nothing is created inside the checkout");
+}
+
+/// A chain of 45 dangling-ended symlinks into a git checkout is followed to
+/// its end, as Python's realpath follows it (no depth cap), and refused.
+#[test]
+fn a_long_symlink_chain_into_a_git_checkout_is_refused() {
+    let scratch = Scratch::new("long_chain_git");
+    let repo = scratch.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("the .git");
+    std::os::unix::fs::symlink(repo.join("missing"), scratch.join("l45")).expect("the last link");
+    for n in (1..45).rev() {
+        std::os::unix::fs::symlink(scratch.join(&format!("l{}", n + 1)), scratch.join(&format!("l{n}")))
+            .expect("a chain link");
+    }
+    let store = scratch.join("new").join("..").join("l1").join("store");
+    let err = check_store(&store).expect_err("a long chain into a git checkout is refused");
+    assert!(err.contains(".git"), "{err}");
+    assert!(!repo.join("missing").exists(), "nothing is created inside the checkout");
+}
+
+/// A symlink reached after a `..` past a missing component, pointing inside a
+/// git checkout, is still refused: the fallback follows it as Python's realpath
+/// does, so the `.git` walk starts inside the checkout. Nothing is created.
+#[test]
+fn a_symlink_after_dotdot_into_a_git_checkout_is_refused() {
+    let scratch = Scratch::new("dotdot_link_git");
+    let repo = scratch.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("the .git");
+    std::fs::create_dir_all(repo.join("inner")).expect("the inner dir");
+    std::os::unix::fs::symlink(repo.join("inner"), scratch.join("lnk")).expect("the link");
+    let store = scratch.join("new").join("..").join("lnk").join("store");
+    let err = check_store(&store).expect_err("a link after .. into a git checkout is refused");
+    assert!(err.contains(".git"), "{err}");
+    assert!(!scratch.join("new").exists(), "the missing prefix is never created");
+    assert!(
+        !repo.join("inner").join("store").exists(),
+        "the store is never created inside the checkout"
+    );
+}
+
+/// The golden: for a store path with a missing tail, the Rust fallback resolves
+/// exactly as Python's non-strict `os.path.realpath` does - an existing symlink
+/// is followed, `..` pops the last resolved component even past a component that
+/// does not exist, `.` is skipped. Every expected path comes from `python3`
+/// itself, so the test is the oracle, not a guess.
+#[test]
+fn realpath_matches_python_for_missing_tails() {
+    let scratch = Scratch::new("realpath_golden");
+    // The scratch root must be outside every git checkout for check_store to
+    // answer Ok at all; the system temp dir is, but the test proves it.
+    let mut candidate = scratch.0.as_path();
+    loop {
+        assert!(
+            std::fs::symlink_metadata(candidate.join(".git")).is_err(),
+            "the scratch root is inside a git checkout at {}",
+            candidate.display()
+        );
+        match candidate.parent() {
+            Some(parent) if parent != candidate => candidate = parent,
+            _ => break,
+        }
+    }
+    std::fs::create_dir_all(scratch.join("a")).expect("the a dir");
+    std::os::unix::fs::symlink(scratch.join("a"), scratch.join("link")).expect("the link");
+    std::os::unix::fs::symlink(scratch.join("nowhere").join("deeper"), scratch.join("dangling"))
+        .expect("the dangling link");
+    std::os::unix::fs::symlink("nowhere2", scratch.join("relative")).expect("the relative link");
+    std::os::unix::fs::symlink("selfloop", scratch.join("selfloop")).expect("the loop");
+    std::os::unix::fs::symlink("twice/../twice", scratch.join("twice")).expect("the double loop");
+
+    let cases = [
+        // `..` past a missing component: pops `missing`, lands in `a`.
+        scratch.join("missing").join("..").join("a").join("store"),
+        // Two `..` past two missing components.
+        scratch
+            .join("missing")
+            .join("deeper")
+            .join("..")
+            .join("..")
+            .join("a")
+            .join("store"),
+        // A missing tail after an existing prefix.
+        scratch.join("a").join("missing").join("..").join("store"),
+        // A symlink in the existing part is followed before the `..` pops.
+        scratch.join("link").join("missing").join("..").join("store"),
+        // `.` components are skipped, as Components normalises them.
+        scratch.join("a").join(".").join("missing").join(".").join("store"),
+        // A symlink reached only after a `..` past a missing component is
+        // still followed.
+        scratch.join("missing").join("..").join("link").join("store"),
+        // A dangling symlink (absolute target, missing) is read and followed,
+        // also when a `..` comes after it.
+        scratch.join("missing").join("..").join("dangling").join("store"),
+        scratch
+            .join("missing")
+            .join("..")
+            .join("dangling")
+            .join("..")
+            .join("store"),
+        // A dangling symlink with a relative target resolves against its own
+        // directory.
+        scratch.join("missing").join("..").join("relative").join("store"),
+        // A symlink loop keeps the path as written.
+        scratch.join("missing").join("..").join("selfloop").join("store"),
+        // A loop that re-enters itself twice through `..` ends (each link is
+        // resolved once).
+        scratch.join("missing").join("..").join("twice").join("store"),
+    ];
+    for case in &cases {
+        let expected = python_realpath(case);
+        let real = check_store(case).unwrap_or_else(|err| panic!("{} must pass: {err}", case.display()));
+        assert_eq!(real, expected, "{} resolves as Python does", case.display());
+    }
+}
+
+/// Python's non-strict `os.path.realpath` for one path: the golden oracle the
+/// Rust fallback is held to.
+fn python_realpath(path: &Path) -> PathBuf {
+    let output = std::process::Command::new("python3")
+        .args(["-I", "-c", "import os,sys; print(os.path.realpath(sys.argv[1]))"])
+        .arg(path)
+        .output()
+        .unwrap_or_else(|err| panic!("python3 runs: {err}"));
+    assert!(
+        output.status.success(),
+        "python3 realpath of {} succeeds: {}",
+        path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).expect("python3 writes UTF-8");
+    PathBuf::from(text.trim_end_matches('\n'))
+}
+
 /// A symlink at the store path is refused rather than followed, even when its
 /// target is clean.
 #[test]
