@@ -361,8 +361,8 @@ change, no exceptions; #41, #46, #49 and #50 got theirs after the merge) and a g
 
 The last open item of phase 2's "done when" (§5), the real-GPU smoke run per adapter via GPU-QUEUE, PASSED on 2026-12-18, built
 from phase1 590572ff (llama-server through the generic adapter = LS1b, GPU-QUEUE row 26b, 12/12; Basalt with Qwen4-35B-A3B MXFP8 =
-LC5b's checklist, `tools/smoke/basalt_smoke.sh`, row 30, 12/12; row 26b was also the first card reservation on the live Flowtilla, the card freed in 5 s and
-given back after the run; row 30 reused the freed card). Earlier: LS1's first real-GPU run (GPU-QUEUE row 26, 2026-12-10) passed 11 of 13 checks: chat needed a reasoning budget of 0 and the VRAM-back check a poll, both fixed in LS1b (PR #142); the run also found P1-F1.
+LC5b's checklist, `tools/smoke/basalt_smoke.sh`, row 30, 12/12; row 26b was also the first card reservation on the live Flowtilla, the card cleared for the job 5 s after the
+reservation and given back after the run; row 30 reused the freed card). Earlier: LS1's first real-GPU run (GPU-QUEUE row 26, 2026-12-10) passed 11 of 13 checks: chat needed a reasoning budget of 0 and the VRAM-back check a poll, both fixed in LS1b (PR #142); the run also found P1-F1.
 
 Lanes (2026-12-10): A Basalt adapter; B/C generic adapter, server wiring, security; D the MVP APIs and chat formats;
 E the cutover tooling and docs; F (new) telemetry.
