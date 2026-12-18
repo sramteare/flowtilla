@@ -193,8 +193,12 @@ class StubRouter:
         self.snapshot_status = snapshot_status or {}
         self.stream_bytes = stream_bytes
         self.hold = hold
-        self._release = threading.Event()
-        self._held = threading.Event()
+        self._hold_lock = threading.Lock()
+        self._held_slots = {}
+        self._next_slot = 0
+        self._active_lock = threading.Lock()
+        self._active = 0
+        self.max_active = 0
         self._stopping = threading.Event()
         self._register_engine()
         self._start()
@@ -280,17 +284,50 @@ class StubRouter:
                                json.dumps({"error": "model not found",
                                            "model": named}))
                     return
-                with open(stub.stream_file, "ab") as handle:
-                    handle.write(stub.stream_bytes)
-                if stub.hold:
-                    stub._held.set()
-                    stub._release.wait(timeout=30)
-                    stub._release.clear()
-                    stub._held.clear()
-                self._send(stub.response_status, stub.response_headers,
-                           stub.response_body)
+                with stub._active_lock:
+                    stub._active += 1
+                    stub.max_active = max(stub.max_active, stub._active)
+                try:
+                    with open(stub.stream_file, "ab") as handle:
+                        handle.write(stub.stream_bytes)
+                    if stub.hold:
+                        _slot, released = stub._begin_hold()
+                        released.wait(timeout=30)
+                    self._send(stub.response_status, stub.response_headers,
+                               stub.response_body)
+                finally:
+                    with stub._active_lock:
+                        stub._active -= 1
 
         return Handler
+
+    def _begin_hold(self):
+        """Register one held request and return its slot and release event.
+        A request's hold exists in STATUS until RELEASE, so concurrent requests
+        get distinct slots the driver can release one at a time."""
+        with self._hold_lock:
+            slot = self._next_slot
+            self._next_slot += 1
+            released = threading.Event()
+            self._held_slots[slot] = released
+            return slot, released
+
+    def _held_map(self):
+        with self._hold_lock:
+            return dict(self._held_slots)
+
+    def _release_slots(self, slot=None):
+        with self._hold_lock:
+            if slot is None:
+                slots = list(self._held_slots)
+            elif slot in self._held_slots:
+                slots = [slot]
+            else:
+                slots = []
+            events = [self._held_slots.pop(s) for s in slots]
+        for event in events:
+            event.set()
+        return slots
 
     def _ctl_loop(self):
         while not self._stopping.is_set():
@@ -311,15 +348,19 @@ class StubRouter:
                 words = line.decode("utf-8", "replace").split()
                 head = words[0].upper() if words else ""
                 if head == "STATUS":
-                    held = self._held.is_set()
-                    status = {"mode": "solo", "solo_held": held,
-                              "solo_held_lines": 1 if held else 0,
-                              "slots": {}, "pending_slots": {},
-                              "released_slots": [], "child_pid": self.pid + 1,
+                    held = self._held_map()
+                    status = {"mode": "batch", "solo_held": False,
+                              "solo_held_lines": 0,
+                              "slots": {str(slot): 1 for slot in sorted(held)},
+                              "pending_slots": {}, "released_slots": [],
+                              "child_pid": self.pid + 1,
                               "child_alive": True, "wrapper_pid": self.pid}
                     conn.sendall(("OK " + json.dumps(status)).encode() + b"\n")
                 elif head == "RELEASE":
-                    self._release.set()
+                    if len(words) == 2 and words[1].isdigit():
+                        self._release_slots(int(words[1]))
+                    else:
+                        self._release_slots()
                     conn.sendall(b"OK\n")
                 else:
                     conn.sendall(b"ERR unknown control command\n")
@@ -333,7 +374,7 @@ class StubRouter:
 
     def stop(self):
         self._stopping.set()
-        self._release.set()
+        self._release_slots()
         try:
             self._http.shutdown()
         except OSError:
@@ -1457,6 +1498,88 @@ class TestDriverClean(DriverTest):
             self.assertEqual(results[0].ref_answer.status, 204)
             self.assertEqual(results[0].ref_answer.body, "")
             self.assertEqual(results[0].flow_answer.status, 204)
+        finally:
+            harness.close()
+
+
+class TestDriverConcurrent(DriverTest):
+    """The concurrent replay (SH1 slice 2): overlapping recorded requests stay
+    in flight together, each holds its own batch slot, a release frees only its
+    request's slot, and snapshots/engine-stream windows are compared per event."""
+
+    def _concurrent_session(self, harness):
+        harness.session.overlap = True
+        harness.session.timeout = 10.0
+
+    def test_overlapping_requests_are_in_flight_together(self):
+        harness = DriverHarness(self)
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=1000),
+                make_rec("b", "2026-12-17T10:00:01.100Z", end_ms=1000),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual([r.record.id for r in results], ["a", "b"])
+            self.assertTrue(all(not r.mismatches for r in results))
+            self.assertGreaterEqual(harness.python_stub.max_active, 2)
+            self.assertGreaterEqual(harness.flowtilla_stub.max_active, 2)
+            self.assertTrue(all(r.held_ref and r.held_flow for r in results))
+            data = harness.report.to_dict()
+            cell = data["cells"]["openai-chat / %s" % MODEL]
+            self.assertEqual(cell["matched"], 2)
+            self.assertEqual(cell["total"], 2)
+        finally:
+            harness.close()
+
+    def test_non_overlapping_requests_stay_sequential(self):
+        harness = DriverHarness(self)
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=100),
+                make_rec("b", "2026-12-17T10:00:02.000Z", end_ms=100),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual(len(results), 2)
+            self.assertTrue(all(not r.mismatches for r in results))
+            self.assertEqual(harness.python_stub.max_active, 1)
+            self.assertEqual(harness.flowtilla_stub.max_active, 1)
+        finally:
+            harness.close()
+
+    def test_concurrent_planted_answer_mismatch_is_reported(self):
+        harness = DriverHarness(self,
+                                flowtilla_kw={"response_body": default_chat_body(MODEL).replace("hello", "bye")})
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=1000),
+                make_rec("b", "2026-12-17T10:00:01.100Z", end_ms=1000),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual(len(results), 2)
+            self.assertTrue(any(r.mismatches for r in results))
+            self.assertTrue(all(r.mismatches for r in results))
+            report = harness.report.to_dict()
+            self.assertEqual(len(report["mismatches"]), 2)
+        finally:
+            harness.close()
+
+    def test_concurrent_engine_stream_window_mismatch_is_reported(self):
+        harness = DriverHarness(self, flowtilla_kw={"stream_bytes": b"PROMPT 5\nDIFFERENT\n"})
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=1000),
+                make_rec("b", "2026-12-17T10:00:01.100Z", end_ms=1000),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            kinds = [m.kind for r in results for m in r.mismatches]
+            self.assertIn("engine-stream", kinds)
+            report = harness.report.to_dict()
+            cell = report["cells"]["openai-chat / %s" % MODEL]
+            self.assertEqual(cell["matched"], 0)
         finally:
             harness.close()
 

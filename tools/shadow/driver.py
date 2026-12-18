@@ -1366,6 +1366,54 @@ class Server:
             return scrub(str(exc), self.api_key), replies
         return None, replies
 
+    def hold_tokens(self, handle: EngineHandle) -> set:
+        """The holds this wrapper currently shows as immutable tokens: the
+        solo hold as ``("solo", None)`` and each held batch slot as
+        ``("slot", n)``. Used by the concurrent replay to map one request to
+        the one hold that appeared for it and release only that hold."""
+        try:
+            status = self.status(handle)
+        except DriverError:
+            return set()
+        if not status:
+            return set()
+        tokens = {("solo", None)} if status.get("solo_held") else set()
+        tokens.update(("slot", slot) for slot in held_slots(status))
+        return tokens
+
+    def wait_new_hold(self, handle: EngineHandle, before: set,
+                      timeout: float, done: threading.Event | None = None):
+        """Wait for one new hold token on `handle` beyond `before`. Returns
+        the token, or None when the request finished without holding (`done`)
+        or the bound passed. This is the concurrent replay's hold wait: the
+        sequential :meth:`wait_held` only needs to know that some hold exists."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            new = self.hold_tokens(handle) - set(before)
+            if new:
+                return sorted(new)[0]
+            if done is not None and done.is_set():
+                return None
+            time.sleep(POLL)
+        return None
+
+    def release_token(self, handle: EngineHandle, token):
+        """Release exactly one hold token (``("solo", None)`` or
+        ``("slot", n)``). Returns ``(error, reply)`` like :meth:`release`; an
+        already-gone hold or a failed socket is reported, not raised."""
+        if token is None or handle is None:
+            return None, None
+        if token[0] == "solo":
+            command = "RELEASE"
+        elif token[0] == "slot" and isinstance(token[1], int):
+            command = "RELEASE %d" % token[1]
+        else:
+            return "unknown hold token %r" % (token,), None
+        try:
+            return None, control_call(handle.control_sock, command)
+        except DriverError as exc:
+            return scrub(str(exc), self.api_key), None
+
     # -- the engine-stream record ------------------------------------------
     def stream_window(self, handle: EngineHandle | None, offset: int) -> bytes:
         if handle is None:
@@ -1586,7 +1634,8 @@ class ReplaySession:
                  normalizer: compare.Normalizer, timeout: float,
                  pace: str = "asap", speed: float = 1.0,
                  report: "ShadowReport", quiet: float = QUIET_WAIT,
-                 model_map: ModelMap | None = None, api_key: str | None = None):
+                 model_map: ModelMap | None = None, api_key: str | None = None,
+                 overlap: bool = False):
         self.reference = reference
         self.flowtilla = flowtilla
         self.normalizer = normalizer
@@ -1597,6 +1646,7 @@ class ReplaySession:
         self.quiet = quiet
         self.model_map = model_map
         self.api_key = api_key
+        self.overlap = overlap
         self._t0 = time.monotonic()
         self._lock = threading.Lock()
 
@@ -1669,10 +1719,12 @@ class ReplaySession:
                 found = self.reference.wait_engine_for_path(model_path, self.timeout, ref_done)
                 mismatches.extend(self._ambiguity_mismatches(found, [], cell, event))
                 ref_handle = found[0] if found else None
+                hold_before["reference"] = set()
             if flow_handle is None:
                 found = self.flowtilla.wait_engine_for_path(model_path, self.timeout, flow_done)
                 mismatches.extend(self._ambiguity_mismatches([], found, cell, event))
                 flow_handle = found[0] if found else None
+                hold_before["flowtilla"] = set()
         held_ref = self.reference.wait_held(ref_handle, self.timeout, ref_done) if ref_handle else False
         held_flow = self.flowtilla.wait_held(flow_handle, self.timeout, flow_done) if flow_handle else False
 
@@ -1808,10 +1860,308 @@ class ReplaySession:
             clean_ref, clean_flow, self.normalizer, cell=cell, event=event))
         return out
 
+    # -- concurrent replay --------------------------------------------------
+    @staticmethod
+    def _engine_marks(server: "Server") -> dict:
+        """The current stream file and byte offset of every live engine of one
+        router, grouped by a privacy-safe engine label (the model file's base
+        name). The concurrent replay takes one mark set before each event and
+        compares the bytes appended by each side through the event's quiet wait."""
+        marks = {}
+        for handle in server.engines():
+            model = engine_model_arg(handle.argv)
+            label = pathlib.Path(model).name if model else "engine"
+            marks.setdefault(label, []).append((handle.stream_file, stream_offset(handle)))
+        return marks
+
+    @staticmethod
+    def _read_stream_bytes(path, offset: int) -> bytes:
+        try:
+            data = pathlib.Path(path).read_bytes()
+        except OSError:
+            return b""
+        return data[offset:]
+
+    @classmethod
+    def _event_streams(cls, before: dict, server: "Server") -> dict:
+        """The bytes each engine label appended since `before`: the marked
+        files from their offsets, plus every engine file that appeared after
+        the marks (a load during the event starts at zero)."""
+        after = cls._engine_marks(server)
+        out = {}
+        for label in set(before) | set(after):
+            parts = []
+            seen = set()
+            for path, offset in before.get(label, []):
+                path = pathlib.Path(path)
+                parts.append(cls._read_stream_bytes(path, offset))
+                seen.add(path)
+            for path, _offset in after.get(label, []):
+                path = pathlib.Path(path)
+                if path not in seen:
+                    parts.append(cls._read_stream_bytes(path, 0))
+            out[label] = b"".join(parts)
+        return out
+
+    def _compare_event_streams(self, ref_before: dict, flow_before: dict,
+                               ref_cell: str, event: str) -> list:
+        """Compare the engine-stream window of one event across both sides,
+        per engine label and without comparing the order across engines."""
+        ref_windows = self._event_streams(ref_before, self.reference)
+        flow_windows = self._event_streams(flow_before, self.flowtilla)
+        out = []
+        for label in sorted(set(ref_windows) | set(flow_windows)):
+            out.extend(compare.compare_engine_streams(
+                {label: [ref_windows.get(label, b"")]},
+                {label: [flow_windows.get(label, b"")]},
+                cell=ref_cell, event=event))
+        return out
+
+    def _event_snapshot(self, cell: str, event: str) -> list:
+        """Take and compare the four snapshot routes for one event; returns the
+        structured mismatches."""
+        ref_snapshot = self.reference.snapshot()
+        flow_snapshot = self.flowtilla.snapshot()
+        return self._compare_snapshots(ref_snapshot, flow_snapshot, cell, event)
+
+    def _stream_handles(self, extra=()) -> list:
+        """Every live engine wrapper of both sides (plus any explicit handles),
+        for the quiet wait across all engine streams."""
+        handles = list(self.reference.engines()) + list(self.flowtilla.engines())
+        for handle in extra:
+            if handle is not None and handle not in handles:
+                handles.append(handle)
+        return handles
+
+    @staticmethod
+    def _event_name(record: Record) -> str:
+        return "req:%s" % (record.id if record.id is not None else record.lineno)
+
+    def _launch_concurrent(self, record: Record) -> dict:
+        """Start one recorded request on both sides without waiting for its
+        body to end. The request threads block on the held first token; this
+        returns the per-request state once both sides either hold (a token) or
+        have answered without a hold (an error/admin/model-not-found path)."""
+        cell = (record.api, record.model or "-")
+        event = self._event_name(record)
+        mismatches = []
+        model_path = self.model_map.path_for(record.model) if self.model_map else None
+        expect_engine = (record.api in GENERATION_APIS and model_path is not None
+                         and not record.admin)
+        ref_matches = self.reference.engines_for_path(model_path) if expect_engine else []
+        flow_matches = self.flowtilla.engines_for_path(model_path) if expect_engine else []
+        mismatches.extend(self._ambiguity_mismatches(ref_matches, flow_matches, cell, event))
+        ref_handle = ref_matches[0] if ref_matches else None
+        flow_handle = flow_matches[0] if flow_matches else None
+        # What each engine already held before this request started: a new
+        # hold token is the one that appeared for this request, never an
+        # earlier request's still-held slot.
+        hold_before = {
+            "reference": self.reference.hold_tokens(ref_handle) if ref_handle else set(),
+            "flowtilla": self.flowtilla.hold_tokens(flow_handle) if flow_handle else set(),
+        }
+
+        ref_box: dict = {}
+        flow_box: dict = {}
+        ref_done = threading.Event()
+        flow_done = threading.Event()
+
+        def serve(server: Server, box: dict, done: threading.Event):
+            try:
+                box["answer"] = server.request(
+                    record.method, record.path_url, record.headers,
+                    record.body, self.timeout)
+            except Exception as exc:  # a bad header must not leak a key or abort
+                box["answer"] = Response(
+                    status=0,
+                    error=scrub("%s: %s" % (type(exc).__name__, exc), self.api_key))
+            finally:
+                done.set()
+
+        threads = [
+            threading.Thread(target=serve, args=(self.reference, ref_box, ref_done), daemon=True),
+            threading.Thread(target=serve, args=(self.flowtilla, flow_box, flow_done), daemon=True),
+        ]
+        for thread in threads:
+            thread.start()
+
+        if expect_engine:
+            if ref_handle is None:
+                found = self.reference.wait_engine_for_path(model_path, self.timeout, ref_done)
+                mismatches.extend(self._ambiguity_mismatches(found, [], cell, event))
+                ref_handle = found[0] if found else None
+            if flow_handle is None:
+                found = self.flowtilla.wait_engine_for_path(model_path, self.timeout, flow_done)
+                mismatches.extend(self._ambiguity_mismatches([], found, cell, event))
+                flow_handle = found[0] if found else None
+
+        holds = {"reference": None, "flowtilla": None}
+        held_flags = {"reference": False, "flowtilla": False}
+        if expect_engine:
+            for side, server, handle, done in (
+                    ("reference", self.reference, ref_handle, ref_done),
+                    ("flowtilla", self.flowtilla, flow_handle, flow_done)):
+                if handle is None:
+                    continue
+                token = server.wait_new_hold(handle, hold_before[side], self.timeout, done)
+                holds[side] = token
+                held_flags[side] = token is not None
+
+        return {
+            "record": record, "cell": cell, "event": event,
+            "threads": threads, "boxes": {"reference": ref_box, "flowtilla": flow_box},
+            "dones": {"reference": ref_done, "flowtilla": flow_done},
+            "handles": {"reference": ref_handle, "flowtilla": flow_handle},
+            "holds": holds, "held": held_flags, "mismatches": mismatches,
+        }
+
+    def _answer_only(self, active: dict, ref_answer, flow_answer) -> list:
+        """The pass-bar answer comparison (status, tracked/CORS headers, body)
+        without the snapshots or engine-stream windows, which the event loop
+        accounts per event."""
+        out = []
+        cell = active["cell"]
+        event = active["event"]
+        record = active["record"]
+        ref_bad = ref_answer.status == 0 or ref_answer.error is not None
+        flow_bad = flow_answer.status == 0 or flow_answer.error is not None
+        if ref_bad:
+            out.append(compare.Mismatch(
+                "transport", cell, event, "reference",
+                scrub(ref_answer.error or "no answer", self.api_key)))
+        if flow_bad:
+            out.append(compare.Mismatch(
+                "transport", cell, event, "flowtilla",
+                scrub(flow_answer.error or "no answer", self.api_key)))
+        if not ref_bad and not flow_bad:
+            out.extend(compare.compare_answers(
+                ref_answer.answer(), flow_answer.answer(), self.normalizer,
+                request_headers=record.headers, cell=cell, event=event))
+        return out
+
+    def _finish_concurrent(self, active: dict, ref_before: dict, flow_before: dict) -> RequestResult:
+        """Release one request's own hold tokens, wait for its two answers,
+        take the post-completion snapshot and compare everything left. The
+        release event's engine-stream window is compared against the marks
+        taken just before the release; mismatches from the arrival event are
+        already in ``active["mismatches"]``."""
+        record = active["record"]
+        cell = active["cell"]
+        event = active["event"]
+        mismatches = active["mismatches"]
+
+        # Release only the holds that appeared for this request (a batch slot
+        # number or the solo hold), never another in-flight request's slot.
+        for side, server in (("reference", self.reference), ("flowtilla", self.flowtilla)):
+            handle = active["handles"][side]
+            token = active["holds"][side]
+            if handle is None or token is None:
+                continue
+            error, _reply = server.release_token(handle, token)
+            if error:
+                mismatches.append(compare.Mismatch(
+                    "control", cell, event, side, "release failed: %s" % error))
+
+        for thread in active["threads"]:
+            thread.join(timeout=self.timeout)
+        ref_answer = active["boxes"]["reference"].get("answer", Response(status=0, error="no answer"))
+        flow_answer = active["boxes"]["flowtilla"].get("answer", Response(status=0, error="no answer"))
+
+        wait_quiet_streams(self._stream_handles(active["handles"].values()), self.quiet)
+        mismatches.extend(self._event_snapshot(cell, "%s:done" % event))
+        mismatches.extend(self._answer_only(active, ref_answer, flow_answer))
+        mismatches.extend(self._compare_event_streams(
+            ref_before, flow_before, cell, "%s:done" % event))
+
+        with self._lock:
+            self.report.add_request(cell, kind=record.kind,
+                                    request_id=record.id if record.id is not None
+                                    else "%s:%d" % (record.path, record.lineno),
+                                    matched=not mismatches)
+            for mismatch in mismatches:
+                self.report.add_mismatch(mismatch)
+        ref_snap = active.get("ref_snapshot") or {}
+        flow_snap = active.get("flow_snapshot") or {}
+        return RequestResult(record=record, ref_answer=ref_answer,
+                             flow_answer=flow_answer, ref_stream=b"",
+                             flow_stream=b"", ref_snapshot=ref_snap,
+                             flow_snapshot=flow_snap, mismatches=mismatches,
+                             held_ref=active["held"]["reference"],
+                             held_flow=active["held"]["flowtilla"])
+
+    def run_concurrent(self, records: list) -> list:
+        """Replay recorded requests on their recorded timeline: overlapping
+        requests are in flight together, each held at its first token until its
+        own release event; snapshots are taken after every arrival and release
+        event and engine-stream windows are compared per event."""
+        events = []
+        results_by_index = {}
+        vision = []
+        for index, record in enumerate(records):
+            if record.is_vision:
+                vision.append((index, record))
+                self.report.vision_skipped += 1
+                self.report.add_request(
+                    (record.api, record.model or "-"), kind="vision-skipped",
+                    request_id=record.id if record.id is not None
+                    else "%s:%d" % (record.path, record.lineno),
+                    matched=False)
+                continue
+            start = record.offset if record.offset is not None else 0.0
+            end_ms = record.rec.get("end_ms")
+            if not isinstance(end_ms, (int, float)) or isinstance(end_ms, bool) or end_ms < 0:
+                duration = 0.0
+            else:
+                duration = end_ms / 1000.0
+            events.append((start, 0, index, "arrive", record))
+            events.append((start + duration, 1, index, "release", record))
+        events.sort(key=lambda item: (item[0], item[1], item[2]))
+        active_by_index = {}
+        for when, _order, index, kind, record in events:
+            if self.pace == "recorded":
+                target = self._t0 + when / self.speed
+                delay = target - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+            if kind == "arrive":
+                event = self._event_name(record)
+                cell = (record.api, record.model or "-")
+                log("replaying %s %s" % (record.method, record.path_url.split("?", 1)[0]))
+                ref_before = self._engine_marks(self.reference)
+                flow_before = self._engine_marks(self.flowtilla)
+                active = self._launch_concurrent(record)
+                wait_quiet_streams(self._stream_handles(active["handles"].values()), self.quiet)
+                active["mismatches"].extend(self._event_snapshot(cell, event))
+                active["mismatches"].extend(
+                    self._compare_event_streams(ref_before, flow_before, cell, event))
+                active_by_index[index] = active
+            else:
+                active = active_by_index.pop(index, None)
+                if active is None:
+                    continue
+                event = active["event"]
+                cell = active["cell"]
+                ref_before = self._engine_marks(self.reference)
+                flow_before = self._engine_marks(self.flowtilla)
+                # The release itself writes the answer's tail; take the marks
+                # before releasing so the whole release window is compared once,
+                # before the request's matched count and mismatches are reported.
+                result = self._finish_concurrent(active, ref_before, flow_before)
+                results_by_index[index] = result
+        results = []
+        for index in sorted(results_by_index):
+            results.append(results_by_index[index])
+        # Vision indices have no result (as in the sequential slice); results
+        # stay in record order for the non-vision records.
+        _ = vision
+        return results
+
     # -- the run ------------------------------------------------------------
     def run(self, records: list) -> list:
-        """Replay `records` one at a time; vision requests are counted and
-        skipped. Returns the per-request results."""
+        """Replay `records`; vision requests are counted and skipped. Returns
+        the per-request results in record order."""
+        if self.overlap:
+            return self.run_concurrent(records)
         results = []
         for record in records:
             if record.is_vision:
