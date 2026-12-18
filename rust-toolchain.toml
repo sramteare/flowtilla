@@ -1,7 +1,8 @@
-# The toolchain every build, test and gate uses (tools/versions.txt records the same version).
+# The toolchain builds, tests and gates use (tools/versions.txt records the same version); the miri and fuzz steps
+# of tools/check.sh still run `+nightly`.
 # Pinned 2026-12-17: stable 1.100 adds clippy lints (map_unwrap_or) the code base does not meet yet; move the pin
 # and fix the new lints in one change.
 [toolchain]
 channel = "1.99.1"
-components = ["clippy", "rustfmt"]
+components = ["clippy", "rustfmt", "llvm-tools"]
 profile = "minimal"
