@@ -6,7 +6,12 @@ use tracing_subscriber::EnvFilter;
 
 use crate::telemetry::logs::TracingLogLayer;
 
-#[cfg(feature = "otel")]
+/// The `tracing` target of the swap log events the durable file keeps (SWAPLOG
+/// r2): the router actor's `swap start` / `swap end` lines. The events layer's
+/// filter admits only this target, at `INFO` and up.
+const SWAP_TARGET: &str = "flowtilla::swap";
+
+use tracing_appender::rolling::{Builder, Rotation};
 use tracing_subscriber::filter::{LevelFilter, Targets};
 
 #[cfg(feature = "otel")]
@@ -125,6 +130,21 @@ impl Drop for Telemetry {
 /// spans at `INFO` whatever `RUST_LOG` says. A filter on the registry would
 /// reach both layers and would let a quiet console silence the collector.
 ///
+/// Two more environment variables (read through the same `var` lookup) drive the
+/// optional durable swap-events file (SWAPLOG r2):
+///
+/// - `FLOWTILLA_EVENTS_DIR`: when set (trimmed, non-blank), the `flowtilla::swap`
+///   events at `INFO` and up are written as JSON lines - timestamp, level, target
+///   and the event's fields flattened to the top level - into that directory, one
+///   `swaps.YYYY-MM-DD.jsonl` per day. The directory is created if missing. When
+///   unset there is no events layer and no file (the behaviour before r2).
+/// - `FLOWTILLA_EVENTS_KEEP_DAYS`: how many of those daily files are kept before
+///   the oldest is removed; default `30`. `0` and non-numbers are refused.
+///
+/// The events layer carries its OWN filter - only the `flowtilla::swap` target at
+/// `INFO` and up - so `RUST_LOG` does not silence it, and the rolling appender is
+/// written directly (never `non_blocking`), so a crash cannot drop buffered lines.
+///
 /// Call it BEFORE a tokio runtime is built (`main.rs` will do so in a later
 /// run): with an endpoint the exporter's blocking reqwest client is created
 /// here, and reqwest's blocking client panics when built inside a runtime.
@@ -133,6 +153,8 @@ impl Drop for Telemetry {
 ///
 /// - `RUST_LOG` does not parse as an `EnvFilter`;
 /// - the exporter half fails to build (`otlp_provider`'s text);
+/// - `FLOWTILLA_EVENTS_KEEP_DAYS` is `0` or not a number;
+/// - `FLOWTILLA_EVENTS_DIR` names a directory that cannot be created or written;
 /// - a subscriber is already installed: `"telemetry is already set up"`.
 pub fn init_telemetry(var: impl Fn(&str) -> Option<String>) -> Result<Telemetry, String> {
     init_telemetry_with(var, None)
@@ -146,8 +168,9 @@ pub fn init_telemetry(var: impl Fn(&str) -> Option<String>) -> Result<Telemetry,
 ///
 /// # Errors
 ///
-/// As [`init_telemetry`]: the same three refusals, the tee changing none of
-/// them.
+/// As [`init_telemetry`]: the same refusals - including the two
+/// `FLOWTILLA_EVENTS_KEEP_DAYS` / `FLOWTILLA_EVENTS_DIR` ones - the tee changing
+/// none of them.
 pub fn init_telemetry_with(
     var: impl Fn(&str) -> Option<String>,
     srv_tee: Option<TracingLogLayer>,
@@ -166,6 +189,53 @@ pub fn init_telemetry_with(
     #[cfg(not(feature = "otel"))]
     let otel_layer: Option<Identity> = None;
 
+    // SWAPLOG r2: the durable daily swap-events file, optional. `FLOWTILLA_EVENTS_DIR`
+    // set: the `flowtilla::swap` events at INFO and up are written as JSON lines -
+    // timestamp, level, target and the event's fields flattened to the top level -
+    // one `swaps.YYYY-MM-DD.jsonl` per day, into that directory (created if missing).
+    // The layer carries its OWN filter - only `SWAP_TARGET` at INFO and up, no other
+    // target - so `RUST_LOG` cannot silence it, exactly as the OTel layer's and the
+    // srv tee's are their own. The appender is used directly as the writer (it
+    // implements `MakeWriter`), never wrapped in `non_blocking`: a crash must not drop
+    // buffered lines, and swaps are rare. `FLOWTILLA_EVENTS_DIR` unset: no layer, no
+    // file (today's behaviour).
+    let keep_days = match var("FLOWTILLA_EVENTS_KEEP_DAYS") {
+        Some(value) => {
+            let days = value
+                .trim()
+                .parse::<usize>()
+                .map_err(|err| format!("FLOWTILLA_EVENTS_KEEP_DAYS: {err}"))?;
+            if days == 0 {
+                return Err("FLOWTILLA_EVENTS_KEEP_DAYS: 0 is refused; at least one day must be kept".to_owned());
+            }
+            days
+        }
+        None => 30,
+    };
+    let events_layer = match var("FLOWTILLA_EVENTS_DIR")
+        .map(|dir| dir.trim().to_owned())
+        .filter(|dir| !dir.is_empty())
+    {
+        None => None,
+        Some(dir) => {
+            std::fs::create_dir_all(&dir).map_err(|err| format!("FLOWTILLA_EVENTS_DIR {dir}: {err}"))?;
+            let appender = Builder::new()
+                .rotation(Rotation::DAILY)
+                .filename_prefix("swaps")
+                .filename_suffix("jsonl")
+                .max_log_files(keep_days)
+                .build(&dir)
+                .map_err(|err| format!("FLOWTILLA_EVENTS_DIR {dir}: {err}"))?;
+            Some(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .flatten_event(true)
+                    .with_writer(appender)
+                    .with_filter(Targets::new().with_target(SWAP_TARGET, LevelFilter::INFO)),
+            )
+        }
+    };
+
     let subscriber = tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
@@ -173,6 +243,7 @@ pub fn init_telemetry_with(
                 .with_filter(filter),
         )
         .with(otel_layer)
+        .with(events_layer)
         .with(srv_tee.map(|layer| layer.with_filter(crate::telemetry::logs::srv_targets())));
     subscriber
         .try_init()

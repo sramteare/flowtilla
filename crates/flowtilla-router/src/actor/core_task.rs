@@ -38,8 +38,8 @@ use crate::bounds::{HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, 
 use crate::core::state::Core;
 use crate::core::transitions::{carried_placement, replica_generation};
 use crate::core::types::{
-    Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState, Reply,
-    TurnId,
+    Card, Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
+    Reply, TurnId,
 };
 use crate::registry::{Await, Registry, StartupView};
 
@@ -93,6 +93,83 @@ impl Clock {
     pub(crate) fn until(&self, at: Instant) -> Duration {
         at.saturating_duration_since(self.now())
     }
+}
+
+/// One engine op's swap log record (SWAPLOG r1): everything the op's `swap
+/// end` line needs, written at the op's `swap start` and kept in
+/// [`Actor::swap_log`] until the end line is. The actor's own book, like
+/// `pending_reserve`: the core stays pure and never sees the log.
+pub(crate) struct SwapLogEntry {
+    /// What the op does, for the end line's kind word.
+    kind: OpKind,
+    /// The model's name, as the `[server] ...` lines say it (`-` where the
+    /// core's books do not carry the replica's model).
+    model: String,
+    /// The replica the op runs on.
+    replica: ReplicaId,
+    /// The cards both lines list, `[0, 1]` style, `[]` where unknown.
+    cards: String,
+    /// The swap target both lines say, `-` where no swap under way names
+    /// another model. Read at the op's start and carried to the end line.
+    target: String,
+    /// When the start line was written, on the actor's clock, so a paused
+    /// clock test reads the exact duration back.
+    started: Instant,
+}
+
+/// The kind word the swap log lines say (SWAPLOG r1): one fixed lower-case
+/// word per [`OpKind`].
+fn swap_kind_word(kind: OpKind) -> &'static str {
+    match kind {
+        OpKind::Load => "load",
+        OpKind::Unload => "unload",
+        OpKind::Park => "park",
+        OpKind::Evict => "evict",
+        OpKind::Sleep => "sleep",
+        OpKind::WakeFromSleep => "wake",
+    }
+}
+
+/// The cards a swap log line lists for `replica` (SWAPLOG r1): the cards of
+/// the placement the model stands on (`core.models[..].active` ->
+/// `core.placements[..].cards`), else the replica's own `cards`, empty where
+/// both are unknown - the `[0, 1]` style of `choice::placed_line`, whose
+/// `None` placement says `[]`.
+fn swap_cards(core: &Core, replica: ReplicaId) -> String {
+    let cards = core
+        .replicas
+        .get(&replica)
+        .and_then(|entry| core.models.get(&entry.model).and_then(|model| model.active))
+        .and_then(|placement| core.placements.get(&placement).and_then(|one| one.cards.clone()))
+        .or_else(|| core.replicas.get(&replica).and_then(|entry| entry.cards.clone()));
+    match cards {
+        Some(cards) => cards.iter().map(Card::to_string).collect::<Vec<_>>().join(", "),
+        None => String::new(),
+    }
+}
+
+/// The `<target>` a swap log line says for the op on `model` (SWAPLOG r1):
+/// the swap under way's target model's NAME when a swap is in flight and its
+/// target is NOT `model` (`/v1/load`-style swaps say the model they load),
+/// `-` otherwise.
+fn swap_target(core: &Core, model: ModelId) -> String {
+    match &core.swap {
+        Some(swap) if swap.target != model => core
+            .models
+            .get(&swap.target)
+            .map_or_else(|| "-".to_string(), |entry| entry.name.clone()),
+        _ => "-".to_string(),
+    }
+}
+
+/// The model name a swap log line says for the op on `replica` (SWAPLOG r1):
+/// `core.replicas[replica].model`'s name, `-` where the books do not carry
+/// the replica or its model.
+fn swap_model_name(core: &Core, replica: ReplicaId) -> String {
+    core.replicas
+        .get(&replica)
+        .and_then(|entry| core.models.get(&entry.model))
+        .map_or_else(|| "-".to_string(), |entry| entry.name.clone())
 }
 
 /// The router actor: the only writer of the [`Core`] (design.md §3.1). Built
@@ -201,6 +278,28 @@ pub(crate) struct Actor {
     /// keeps the figure of record in `Core::vram_reserve`; this is only the
     /// wait for an engine.
     pub pending_reserve: BTreeMap<ReplicaId, u64>,
+    /// The ops whose `swap start` line is written and whose `swap end` line
+    /// waits for the op's `Event::OpDone` (SWAPLOG r1): keyed by the op's id,
+    /// the record removed when the end line is written. Every end path - the
+    /// normal end, the engine's error, the panic, the overrun and the
+    /// no-backend early report - comes back as that one `OpDone`, so one map
+    /// and one writing site cover them all. Actor-local like
+    /// `pending_reserve`: the core stays pure and never sees the log.
+    pub swap_log: BTreeMap<OpId, SwapLogEntry>,
+    /// The op effect tasks' own ids, keyed by the task's `tokio::task::Id`
+    /// (SWAPLOG r4): `spawn_op` stores the id of the task it spawns here, and
+    /// the op's `Event::OpDone` drops it again when the end line is written. A
+    /// task that dies instead of reporting leaves its id here, and a
+    /// `JoinError` names exactly one task, so the death is traced back to the op
+    /// and its `swap_log` record ended as lost. This is what keys the lost end on
+    /// the task's own death rather than on the op leaving the core's table (the
+    /// r3 review's finding): an op the core's deadline sweep or a failure path
+    /// took out of `core.ops` can still have its live task report the real
+    /// result, and that result is the end line - "not in `core.ops`" does not
+    /// mean "the task is gone". The no-backend early report spawns no task, so
+    /// it has no id here and needs none (its `OpDone` comes through the Report).
+    /// Actor-local like `swap_log`: the core stays pure and never sees the log.
+    pub swap_task: BTreeMap<tokio::task::Id, OpId>,
 }
 
 impl Actor {
@@ -316,7 +415,11 @@ impl Actor {
                 Inbox::Work(None) => self.cmd_open = false,
                 // The stop drain aborted it: it was still running when the
                 // bound ran out, and that bound already reported it failed.
-                Inbox::EffectTask(Some(Err(err))) if err.is_cancelled() => {}
+                Inbox::EffectTask(Some(Err(err))) if err.is_cancelled() => {
+                    // SWAPLOG r4: the aborted task's op gets its end line
+                    // (`aborted: ...`), keyed on the task's own death.
+                    self.end_lost_task(&err, self.clock.now());
+                }
                 Inbox::EffectTask(Some(Err(err))) => {
                     // design.md §3.3's JoinSet half: an effect task that died
                     // without reporting. This is a worker error (F5), and the
@@ -341,6 +444,11 @@ impl Actor {
                     let error = Outcome::EngineStuck {
                         message: format!("an effect task died without reporting its op: {err}"),
                     };
+                    // SWAPLOG r4: the dead task's op gets its end line
+                    // (`lost: ...`), keyed on the task's own death, before the
+                    // core is driven - a restart the worker error earns starts a
+                    // fresh op, and its start line must follow this end.
+                    self.end_lost_task(&err, self.clock.now());
                     self.on_event(Event::WorkerError { head, error }, None, None);
                 }
                 Inbox::EffectTask(None) => {}
@@ -375,6 +483,18 @@ impl Actor {
     /// check and the action it guards are one step").
     fn on_event(&mut self, event: Event, waiter: Option<oneshot::Sender<Reply>>, owner: Option<ReplyOwner>) {
         let now = self.clock.now();
+        // SWAPLOG r1: the one place every op's end is seen. The normal end,
+        // the engine's error, the panic, the overrun and the no-backend early
+        // report all come back as this op's `Event::OpDone`, so the end line
+        // is written here and nowhere else, and the record leaves the map
+        // with it - one start, one end, per op. The duration is the actor's
+        // clock's, so a paused-clock test reads the exact seconds back.
+        // SWAPLOG r5: the writing is factored into `end_reported_op`, which the
+        // stop drain's post-abort reap calls too, so a task that had already
+        // reported when the bound ran out still ends its start.
+        if let Event::OpDone { op, result } = &event {
+            self.end_reported_op(*op, result, now);
+        }
         if matches!(event, Event::Stop) && !self.draining {
             // F11: the core records the stop; the actor drains its effect
             // tasks bounded and ends (docs/design.md §3.3).
@@ -449,6 +569,125 @@ impl Actor {
         // A hold that carries a pid is watched from now on (rules R2.3, R2.7),
         // and one that lost its pid or was released stops the watch.
         self.refresh_holder_beat(now);
+    }
+
+    /// SWAPLOG r5: the end line of an op that reported - the writing factored
+    /// out of [`Actor::on_event`]'s `Event::OpDone` arm, so the stop drain's
+    /// post-abort reap can end a task that had already reported when the bound
+    /// ran out (its `Ok(Event::OpDone)` was joined there and dropped, leaving
+    /// the start without an end). The normal end, the engine's error, the
+    /// panic, the overrun and the no-backend early report all come back as this
+    /// op's `Event::OpDone`, so this is the one writing site: the record leaves
+    /// `swap_log` with the line, one start and one end per op, and the op's
+    /// task-id leaves `swap_task` (SWAPLOG r4: the task ended and reported, so
+    /// it is never seen as lost). The duration is the actor's clock's, so a
+    /// paused-clock test reads the exact seconds back. A late report for an op
+    /// whose record is already gone writes nothing and drops the task-id
+    /// mapping, which is a no-op: the map went with the record.
+    fn end_reported_op(&mut self, op: OpId, result: &Result<OpResult, Outcome>, now: Instant) {
+        if let Some(entry) = self.swap_log.remove(&op) {
+            let after = now.saturating_duration_since(entry.started).as_secs_f64();
+            match result {
+                Ok(_) => tracing::info!(
+                    target: "flowtilla::swap",
+                    event = "end",
+                    op = op.0,
+                    kind = swap_kind_word(entry.kind),
+                    model = %entry.model,
+                    replica = entry.replica.0,
+                    cards = %entry.cards,
+                    for_model = %entry.target,
+                    duration_s = after,
+                    result = "ok",
+                    "swap end: {} {} replica {} cards [{}] for {} after {:.1} s: ok",
+                    swap_kind_word(entry.kind),
+                    entry.model,
+                    entry.replica.0,
+                    entry.cards,
+                    entry.target,
+                    after,
+                ),
+                Err(outcome) => tracing::info!(
+                    target: "flowtilla::swap",
+                    event = "end",
+                    op = op.0,
+                    kind = swap_kind_word(entry.kind),
+                    model = %entry.model,
+                    replica = entry.replica.0,
+                    cards = %entry.cards,
+                    for_model = %entry.target,
+                    duration_s = after,
+                    result = "failed",
+                    error = %outcome,
+                    "swap end: {} {} replica {} cards [{}] for {} after {:.1} s: failed: {outcome}",
+                    swap_kind_word(entry.kind),
+                    entry.model,
+                    entry.replica.0,
+                    entry.cards,
+                    entry.target,
+                    after,
+                ),
+            }
+        }
+        // SWAPLOG r4: the op's task ended and reported, so it is never seen as
+        // lost - drop its id from the task-id map. (A late `OpDone` for an op
+        // whose record is already gone writes nothing above, and drops the
+        // mapping here too, which is a no-op: the map went with the record.)
+        self.swap_task.retain(|_task, task_op| *task_op != op);
+    }
+
+    /// SWAPLOG r4: the end of an op whose effect task died without reporting -
+    /// the one place a `JoinError` is turned into a swap end line. The task's
+    /// own id names the op (`swap_task`), so the lost end is keyed on the task's
+    /// death, not on the op leaving the core's table: an op the core's deadline
+    /// sweep or a failure path took out of `core.ops` while its task was still
+    /// running is NOT lost here - the task will still report the real result,
+    /// and that `OpDone` writes the end (the r3 review's finding: "not in
+    /// `core.ops`" does not mean "the task is gone"). Only a task that actually
+    /// died (a `JoinError`, cancelled or not) reaches this. If the op still has
+    /// a `swap_log` record, the record and the task-id mapping leave together
+    /// and one end event is written, shaped exactly like the failed end above -
+    /// same target, same fields, `result = "failed"` - with the death's error:
+    /// `lost: ...` for a task that died on its own, `aborted: ...` for one the
+    /// shutdown aborted. An op whose record is already gone (its `OpDone` was
+    /// handled, or an earlier death ended it) writes nothing.
+    fn end_lost_task(&mut self, err: &JoinError, now: Instant) {
+        let Some(op) = self.swap_task.get(&err.id()).copied() else {
+            return;
+        };
+        // SWAPLOG r5: the mapping leaves with the lookup, before the record's
+        // early return - a task-id mapping never outlives the record it names,
+        // so an op already ended leaves no stale id behind.
+        self.swap_task.remove(&err.id());
+        let Some(entry) = self.swap_log.remove(&op) else {
+            return;
+        };
+        let error = if err.is_cancelled() {
+            "aborted: the op's task was aborted at shutdown".to_string()
+        } else {
+            format!("lost: the op's task died without a report: {err}")
+        };
+        let after = now.saturating_duration_since(entry.started).as_secs_f64();
+        tracing::info!(
+            target: "flowtilla::swap",
+            event = "end",
+            op = op.0,
+            kind = swap_kind_word(entry.kind),
+            model = %entry.model,
+            replica = entry.replica.0,
+            cards = %entry.cards,
+            for_model = %entry.target,
+            duration_s = after,
+            result = "failed",
+            error = %error,
+            "swap end: {} {} replica {} cards [{}] for {} after {:.1} s: failed: {error}",
+            swap_kind_word(entry.kind),
+            entry.model,
+            entry.replica.0,
+            entry.cards,
+            entry.target,
+            after,
+        );
     }
 
     /// Hand the HTTP layer the generation each replica's engine runs under,
@@ -884,6 +1123,44 @@ impl Actor {
     /// deadline timer; the task is aborted"). A `Load` also arms the
     /// `exited()` watcher that reports `Event::ProcessExited`.
     fn spawn_op(&mut self, op: OpId, replica: ReplicaId, kind: OpKind, now: Instant) {
+        // SWAPLOG r1: one line for every engine op the router runs. The start
+        // is written here, before anything can fail - the no-backend report
+        // below comes back as this op's `Event::OpDone` through the same
+        // channel the loop reaps, and the end line is written from the record
+        // this leaves for it. The core stays pure: the line and the record
+        // are the actor's own.
+        let model = self
+            .core
+            .replicas
+            .get(&replica)
+            .map_or(ModelId::default(), |entry| entry.model);
+        let name = swap_model_name(&self.core, replica);
+        let cards = swap_cards(&self.core, replica);
+        let target = swap_target(&self.core, model);
+        tracing::info!(
+            target: "flowtilla::swap",
+            event = "start",
+            op = op.0,
+            kind = swap_kind_word(kind),
+            model = %name,
+            replica = replica.0,
+            cards = %cards,
+            for_model = %target,
+            "swap start: {} {name} replica {} cards [{cards}] for {target}",
+            swap_kind_word(kind),
+            replica.0,
+        );
+        self.swap_log.insert(
+            op,
+            SwapLogEntry {
+                kind,
+                model: name,
+                replica,
+                cards,
+                target,
+                started: now,
+            },
+        );
         let Some(backend) = self.backends.get(&replica).cloned() else {
             tracing::error!("replica {replica:?} has no backend; op {op:?} fails");
             let _ = self.report_tx.send(Event::OpDone {
@@ -920,7 +1197,7 @@ impl Actor {
             pid_slot: Arc::new(AtomicU32::new(0)),
             hardware: self.hardware.clone(),
         });
-        self.op_tasks.spawn(async move {
+        let task = self.op_tasks.spawn(async move {
             // `CatchPanic` is design.md §3.3's catch: the panic is polled away
             // here, where the op it belongs to is still known, so the core's op
             // state machine takes its failure transition instead of losing the
@@ -942,6 +1219,10 @@ impl Actor {
             // without an answer is seen where the answer would have been.
             Event::OpDone { op, result }
         });
+        // SWAPLOG r4: the task's own id, so a `JoinError` that names this task
+        // can be traced back to the op and its `swap_log` record ended when the
+        // task dies without reporting. The op's `OpDone` drops it again.
+        self.swap_task.insert(task.id(), op);
         if kind == OpKind::Load {
             // The worker's wait on the child (design.md §3.1): the process
             // going is `Event::ProcessExited`, generation echoed as the
@@ -1134,8 +1415,17 @@ impl Actor {
             while let Some(done) = self.op_tasks.join_next().await {
                 match done {
                     Ok(event) => self.on_event(event, None, None),
-                    Err(err) if err.is_cancelled() => {}
-                    Err(err) => tracing::error!("an effect task died during the stop drain: {err}"),
+                    Err(err) if err.is_cancelled() => {
+                        // SWAPLOG r4: the aborted task's op gets its end line
+                        // (`aborted: ...`), keyed on the task's own death.
+                        self.end_lost_task(&err, self.clock.now());
+                    }
+                    Err(err) => {
+                        // SWAPLOG r4: the dead task's op gets its end line
+                        // (`lost: ...`), keyed on the task's own death.
+                        self.end_lost_task(&err, self.clock.now());
+                        tracing::error!("an effect task died during the stop drain: {err}");
+                    }
                 }
             }
         })
@@ -1148,9 +1438,24 @@ impl Actor {
         }
         self.op_tasks.abort_all();
         while let Some(done) = self.op_tasks.join_next().await {
-            if let Err(err) = done {
-                if !err.is_cancelled() {
-                    tracing::error!("an op task died during the stop drain: {err}");
+            match done {
+                // SWAPLOG r5: a task that had already finished with its op's
+                // report when the bound ran out is joined as `Ok` here. The
+                // abort left it standing, but the core is not driven after the
+                // bound ran out (as today), so only its end line is written -
+                // a start the op opened must not be left without an end.
+                Ok(Event::OpDone { op, result }) => self.end_reported_op(op, &result, self.clock.now()),
+                // Any other completion is ignored, as before.
+                Ok(_) => {}
+                // SWAPLOG r4: every task the abort left that died is an op that
+                // never reported - its end line (`aborted: ...` for the
+                // shutdown's abort, `lost: ...` for one that died on its own)
+                // is keyed on the task's own death here.
+                Err(err) => {
+                    self.end_lost_task(&err, self.clock.now());
+                    if !err.is_cancelled() {
+                        tracing::error!("an op task died during the stop drain: {err}");
+                    }
                 }
             }
         }

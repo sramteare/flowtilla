@@ -61,7 +61,14 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
   "env-filter",
   "fmt",
+  "json",
 ] }
+# SWAPLOG r2: the durable daily swap-events file. `tracing-appender`'s
+# `RollingFileAppender` is the writer of the `flowtilla::swap` events layer
+# (one `swaps.YYYY-MM-DD.jsonl` per day); it is used directly as the layer's
+# MakeWriter, never wrapped in `non_blocking` (a crash must not drop buffered
+# lines; swaps are rare).
+tracing-appender = "0.2"
 # OTLP over http/proto with the BLOCKING reqwest client (the provider is
 # built before the tokio runtime exists, where the async client's runtime
 # would be the problem); `grpc-tonic` (and tonic itself) is never asked for.
