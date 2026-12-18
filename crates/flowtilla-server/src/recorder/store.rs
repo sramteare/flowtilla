@@ -27,7 +27,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -41,9 +41,10 @@ pub type Day = (i64, u32, u32);
 /// (`recorder.py` 52-55), and of a store path that is a symlink.
 ///
 /// Returns the store's real path (symlinks resolved, the deepest existing prefix
-/// canonicalised and the rest re-appended, so a store not created yet is still
-/// checked). A refusal is the Python's sentence plus, for the symlink, the link
-/// rule; the caller turns it into the start-up refusal (rc 2).
+/// canonicalised and the rest resolved component by component - `..` included -
+/// so a store not created yet is still checked). A refusal is the Python's
+/// sentence plus, for the symlink, the link rule; the caller turns it into the
+/// start-up refusal (rc 2).
 ///
 /// # Errors
 ///
@@ -266,10 +267,13 @@ fn remove_record_file(full: &Path, deleted: &mut Vec<String>) -> bool {
 }
 
 /// `os.path.realpath` for a path that may not exist yet: canonicalise it when it
-/// exists, else canonicalise the deepest existing prefix and re-append the rest.
-/// A relative path resolves against the current directory. Symlinks in the
-/// resolved part are followed (the store path itself was already refused as a
-/// symlink by [`check_store`]).
+/// exists, else canonicalise the deepest existing prefix and resolve the rest the
+/// way Python's non-strict `os.path.realpath` does: normal components are
+/// appended, a `.` is skipped, and a `..` pops the last component resolved so
+/// far - even past a component that does not exist - never above `/`. A relative
+/// path resolves against the current directory. Symlinks in the resolved part
+/// are followed (the store path itself was already refused as a symlink by
+/// [`check_store`]).
 fn realpath(path: &Path) -> std::io::Result<PathBuf> {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return Ok(canonical);
@@ -282,18 +286,29 @@ fn realpath(path: &Path) -> std::io::Result<PathBuf> {
     if let Ok(canonical) = std::fs::canonicalize(&absolute) {
         return Ok(canonical);
     }
-    let components: Vec<OsString> = absolute
-        .components()
-        .map(|component| component.as_os_str().to_os_string())
-        .collect();
+    let components: Vec<Component<'_>> = absolute.components().collect();
     for end in (1..=components.len()).rev() {
         let mut prefix = PathBuf::new();
         for component in &components[..end] {
-            prefix.push(component);
+            prefix.push(component.as_os_str());
         }
         if let Ok(mut canonical) = std::fs::canonicalize(&prefix) {
+            // Resolve the missing tail component by component, as Python's
+            // non-strict realpath does: a `..` pops the last component resolved
+            // so far (never above `/`, where `pop` is a no-op), a `.` is
+            // skipped, and anything else is appended. Pushing the tail raw
+            // would keep a `..` that walks back into a git checkout.
             for component in &components[end..] {
-                canonical.push(component);
+                match component {
+                    Component::ParentDir => {
+                        canonical.pop();
+                    }
+                    // `.` is skipped; `Prefix` and `RootDir` are the path's head
+                    // - always part of the canonicalised prefix, since the tail
+                    // starts at component 1 - so nothing is appended for them.
+                    Component::CurDir | Component::Prefix(_) | Component::RootDir => {}
+                    Component::Normal(_) => canonical.push(component.as_os_str()),
+                }
             }
             return Ok(canonical);
         }

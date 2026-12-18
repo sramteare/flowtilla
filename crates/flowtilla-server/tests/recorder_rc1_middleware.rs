@@ -28,7 +28,7 @@ use std::time::Duration;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
 use flowtilla_router::api::ReplicaBackend;
-use flowtilla_server::recorder::record::is_hop_by_hop;
+use flowtilla_server::recorder::record::{is_hop_by_hop, REDACTED};
 use flowtilla_server::recorder::{
     Recorder, RecorderConfig, DEFAULT_MAX_BYTES, DEFAULT_RECORD_CAP, DEFAULT_RETAIN_DAYS,
 };
@@ -442,6 +442,65 @@ async fn a_gate_refusal_is_recorded_with_an_empty_body() {
         records[0]["req_body"], "",
         "the gate refused before the body was read: {records:?}"
     );
+}
+
+/// The wire path redacts: a keyed server asked with its key in every secret
+/// spelling answers 200, and the record it files shows `<redacted>` for
+/// `authorization`, `x-api-key` and `cookie` - the key's bytes appear nowhere in
+/// the day file's raw text, read as bytes.
+#[tokio::test]
+async fn secret_headers_are_redacted_on_the_wire_path() {
+    const KEY: &str = "rc1b-r2-key-7f3a";
+    let scratch = Scratch::new("redaction");
+    let recorder = make_recorder(&scratch, "store", DEFAULT_RECORD_CAP);
+    let recorder_for_server = Arc::clone(&recorder);
+    let server = TestServer::start_with(&["A"], vec![fake_backend("A")], move |cfg| {
+        cfg.api_key = KEY.to_owned();
+        cfg.recorder = Some(recorder_for_server);
+    })
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engines start");
+    let port = port_of(&server);
+
+    let body = chat("A").to_string();
+    let extra = format!(
+        "Authorization: Bearer {KEY}\r\nx-api-key: {KEY}\r\ncookie: c={KEY}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    let (headers, _wire_body) = raw_request(port, "POST", "/v1/chat/completions", &extra, &body).await;
+    assert!(
+        headers.starts_with("HTTP/1.1 200"),
+        "the keyed server accepts the key: {headers}"
+    );
+
+    let records = wait_for_records(&recorder, 1).await;
+    let record = &records[0];
+    assert_eq!(record["status"], 200, "{record}");
+    for name in ["authorization", "x-api-key", "cookie"] {
+        assert_eq!(
+            header_of(record, "req_headers", name).as_deref(),
+            Some(REDACTED),
+            "{name} is redacted in the record: {record}"
+        );
+    }
+    // The key's bytes appear nowhere in the day file's raw text.
+    let mut files: Vec<PathBuf> = std::fs::read_dir(recorder.store_path())
+        .expect("the store reads")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "the store holds a day file");
+    for file in files {
+        let raw = std::fs::read(&file).expect("the day file reads as bytes");
+        assert!(
+            !raw.windows(KEY.len()).any(|window| window == KEY.as_bytes()),
+            "the key leaked into {}: {}",
+            file.display(),
+            String::from_utf8_lossy(&raw)
+        );
+    }
 }
 
 /// A 5xx is recorded like any other answer: a streamed request to a server whose
