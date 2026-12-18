@@ -29,7 +29,6 @@
 #![allow(
     clippy::doc_markdown,
     clippy::expect_used,
-    clippy::manual_let_else,
     clippy::too_many_lines,
     clippy::unwrap_used
 )]
@@ -156,12 +155,11 @@ fn rust_log_error_still_writes_the_swap_event() {
 #[test]
 fn keep_days_zero_is_refused_naming_the_variable() {
     let dir = tmpdir("keep_days_zero");
-    let err = match try_install(&[
+    let Err(err) = try_install(&[
         ("FLOWTILLA_EVENTS_DIR", dir.to_str().expect("utf-8")),
         ("FLOWTILLA_EVENTS_KEEP_DAYS", "0"),
-    ]) {
-        Err(err) => err,
-        Ok(_) => panic!("KEEP_DAYS=0 must be refused"),
+    ]) else {
+        panic!("KEEP_DAYS=0 must be refused");
     };
     assert!(
         err.contains("FLOWTILLA_EVENTS_KEEP_DAYS"),
@@ -173,12 +171,11 @@ fn keep_days_zero_is_refused_naming_the_variable() {
 #[test]
 fn keep_days_non_number_is_refused_naming_the_variable() {
     let dir = tmpdir("keep_days_abc");
-    let err = match try_install(&[
+    let Err(err) = try_install(&[
         ("FLOWTILLA_EVENTS_DIR", dir.to_str().expect("utf-8")),
         ("FLOWTILLA_EVENTS_KEEP_DAYS", "abc"),
-    ]) {
-        Err(err) => err,
-        Ok(_) => panic!("a non-number KEEP_DAYS must be refused"),
+    ]) else {
+        panic!("a non-number KEEP_DAYS must be refused");
     };
     assert!(
         err.contains("FLOWTILLA_EVENTS_KEEP_DAYS"),
@@ -196,9 +193,8 @@ fn unwritable_dir_is_refused_naming_the_path() {
     std::fs::write(&regular_file, b"x").expect("the regular file is written");
     let unwritable = regular_file.join("subdir");
 
-    let err = match try_install(&[("FLOWTILLA_EVENTS_DIR", unwritable.to_str().expect("utf-8"))]) {
-        Err(err) => err,
-        Ok(_) => panic!("an unwritable dir must be refused"),
+    let Err(err) = try_install(&[("FLOWTILLA_EVENTS_DIR", unwritable.to_str().expect("utf-8"))]) else {
+        panic!("an unwritable dir must be refused");
     };
     assert!(
         err.contains(unwritable.to_str().expect("utf-8")),

@@ -586,6 +586,64 @@ impl Actor {
         // A hold that carries a pid is watched from now on (rules R2.3, R2.7),
         // and one that lost its pid or was released stops the watch.
         self.refresh_holder_beat(now);
+        // SWAPLOG r3: an op can leave the core's op table without its
+        // `Event::OpDone` ever arriving - the deadline sweep takes an op whose
+        // effect task died (the task's death arm does not know the op id, and
+        // the core keeps the op until its deadline), and the sweep is then the
+        // only remover. The entry would stay in the map for ever and the file
+        // would show a start with no end, so every entry whose op id is no
+        // longer a key of `core.ops` leaves the map here with one end event.
+        // The `OpDone` path above removed its own entry first, so a normal end
+        // is never seen as lost.
+        self.sweep_lost_ops(now);
+    }
+
+    /// SWAPLOG r3: the end of every op that left the core's op table without
+    /// its `Event::OpDone` arriving. Called at the end of [`Actor::on_event`],
+    /// after the core has handled the event and its effects ran: the op's
+    /// booking left `core.ops` before its `StartOp` was ever produced (every
+    /// `Effect::StartOp` site books first - `park::book`, `open_unload`'s
+    /// `contains_key` guard, `claim_load_engine`, `open_op`, `book_evict`, the
+    /// swap restart's insert), so an entry whose op id is gone from `core.ops`
+    /// is an op the table took back without a report: the deadline sweep of an
+    /// op nobody reports (a dead effect task's op), or a completion that
+    /// arrived after the sweep already took the op. Each gets one end event
+    /// shaped exactly like the failed end above - same target, same fields,
+    /// `result = "failed"` - with the lost error.
+    fn sweep_lost_ops(&mut self, now: Instant) {
+        let error = "lost: the op left the router's table without a report";
+        let lost: Vec<OpId> = self
+            .swap_log
+            .keys()
+            .copied()
+            .filter(|op| !self.core.ops.contains_key(op))
+            .collect();
+        for op in lost {
+            let Some(entry) = self.swap_log.remove(&op) else {
+                continue;
+            };
+            let after = now.saturating_duration_since(entry.started).as_secs_f64();
+            tracing::info!(
+                target: "flowtilla::swap",
+                event = "end",
+                op = op.0,
+                kind = swap_kind_word(entry.kind),
+                model = %entry.model,
+                replica = entry.replica.0,
+                cards = %entry.cards,
+                for_model = %entry.target,
+                duration_s = after,
+                result = "failed",
+                error = error,
+                "swap end: {} {} replica {} cards [{}] for {} after {:.1} s: failed: {error}",
+                swap_kind_word(entry.kind),
+                entry.model,
+                entry.replica.0,
+                entry.cards,
+                entry.target,
+                after,
+            );
+        }
     }
 
     /// Hand the HTTP layer the generation each replica's engine runs under,

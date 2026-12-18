@@ -14,8 +14,11 @@
 //! The end paths one test per end path covers (the path list is in
 //! `logs/swaplog-report.md`): the normal end (a successful load, with the
 //! paused-clock duration a held start measures), the engine's error (a start
-//! the engine fails), the overrun (a start held past the op's deadline), and
-//! the no-backend early report (an op the actor starts with no backend wired).
+//! the engine fails), the overrun (a start held past the op's deadline), the
+//! no-backend early report (an op the actor starts with no backend wired), and
+//! the lost end (SWAPLOG r3: an effect task that dies without reporting its
+//! op - the core keeps the op until its deadline and the sweep takes it, so
+//! the start ends with the `lost:` error and no `OpDone` is ever seen).
 //! The swap test carries a swap's target on the ending model's lines and `-`
 //! on the loading model's, and the sleep/wake test pins the `sleep` and `wake`
 //! kind words - the fake backend supports both (`can_sleep`).
@@ -29,16 +32,23 @@
 #![allow(
     clippy::doc_markdown,
     clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::too_many_lines
+    clippy::manual_async_fn,
+    clippy::too_many_lines,
+    clippy::unwrap_used
 )]
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flowtilla_engine::backend::{
+    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+};
+use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
+use flowtilla_engine::outcome::{EngineError, EngineResult};
 
 use flowtilla_router::actor::{Hooks, ReplicaBackend, Router};
 use flowtilla_router::bounds;
@@ -929,6 +939,167 @@ async fn an_op_with_no_backend_says_failed_with_the_no_backend_message() {
             ("duration_s", json!(0.0)),
             ("result", json!("failed")),
             ("error", json!("no backend was wired for replica ReplicaId(1)")),
+        ],
+    );
+    assert_paired(&messages);
+
+    handle.stop().await.expect("the actor stops");
+}
+
+// ---------------------------------------------------------------------------
+// 7. A lost op (SWAPLOG r3): an effect task that dies without reporting - the
+//    core keeps the op until its deadline, the sweep takes it, and the start
+//    ends with the `lost:` error.
+// ---------------------------------------------------------------------------
+
+/// The guard the dying engine's start future holds: the actor's bound drops
+/// the op future where it stands (design.md §3.3), and the guard's drop is a
+/// panic - outside the op task's panic catch, which covers the poll and not
+/// the drop - so the task dies with a JoinError instead of reporting its op.
+/// That is the dead-task arm (`Inbox::EffectTask`'s `Err`): the op id is
+/// unknown there, the core keeps the op, and the core's own deadline sweep is
+/// what takes it out of the table.
+struct DyingOnDrop;
+
+impl Drop for DyingOnDrop {
+    fn drop(&mut self) {
+        panic!("the effect task died holding its op's start");
+    }
+}
+
+/// An engine whose start never answers: the future parks, and the actor's
+/// bound drops it - the drop is the panic above, so the op task dies instead
+/// of reporting. Every other call is the supervision tests' minimal engine.
+struct DyingEngine;
+
+impl Backend for DyingEngine {
+    fn start(
+        &self,
+        _spec: &LaunchSpec,
+        _generation: EngineGeneration,
+        _on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        async move {
+            let _guard = DyingOnDrop;
+            std::future::pending::<EngineResult<Ready>>().await
+        }
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        async { Ok(()) }
+    }
+
+    fn park(&self, _fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        async { Err(EngineError::Unsupported("this engine does not park")) }
+    }
+
+    fn wake(&self, _free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        async { Ok(()) }
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        async { Ok(()) }
+    }
+
+    fn sleep(&self, _fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        async { Err(EngineError::Unsupported("this engine does not sleep")) }
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        async { Ok(()) }
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        std::future::pending::<Exit>()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::new().with_can_unload(true)
+    }
+
+    fn death_note(&self) -> Option<String> {
+        None
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        None
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        "swap-log dying".to_string()
+    }
+}
+
+/// The dead task's op (SWAPLOG r3): the engine's start parks, the actor's
+/// bound drops it where it stands, and the drop's panic kills the task - so
+/// no `OpDone` ever comes for the op. The core keeps the op until its
+/// deadline and the sweep takes it out of the table; the start says its end
+/// there, as a failed end with the `lost:` error, and the turn the op ran for
+/// is answered with the worker error's failure.
+#[tokio::test(start_paused = true)]
+async fn a_dead_effect_task_leaves_its_start_saying_the_lost_end() {
+    let (_guard, rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core, "A", None);
+    let engine = Arc::new(DyingEngine);
+    let handle = Router::spawn(core, one_backend(replica, engine), None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, model, true, false, None, String::new())
+        .expect("the join is accepted");
+    drive().await;
+
+    // Past the op's deadline: the actor's bound drops the start future where
+    // it stands, the task dies with it, and the core's sweep takes the op the
+    // dead task left in the table.
+    tokio::time::advance(bounds::OP_DEADLINE + Duration::from_secs(1)).await;
+    drive().await;
+
+    let reply = settle(waiter).await.expect("the dead op's turn is answered");
+    assert!(
+        matches!(reply, Reply::Failed { .. } | Reply::Error { .. }),
+        "the dead op's turn is refused, not granted: {reply:?}"
+    );
+    drive().await;
+
+    let text = captured_text(&rx);
+    let messages = swap_messages(&text);
+    assert_eq!(
+        messages,
+        vec![
+            "swap start: load A replica 1 cards [] for -",
+            "swap end: load A replica 1 cards [] for - after 1801.0 s: failed: lost: the op left the router's table without a report",
+        ],
+        "one start and one end, the end the sweep writes for the op nobody reported"
+    );
+    let events = swap_events(&text);
+    assert_eq!(events.len(), 2, "one start and one end");
+    assert_fields(
+        &events[0],
+        &[
+            ("event", json!("start")),
+            ("op", json!(1)),
+            ("kind", json!("load")),
+            ("model", json!("A")),
+            ("replica", json!(1)),
+            ("cards", json!("")),
+            ("for_model", json!("-")),
+        ],
+    );
+    assert_fields(
+        &events[1],
+        &[
+            ("event", json!("end")),
+            ("op", json!(1)),
+            ("kind", json!("load")),
+            ("model", json!("A")),
+            ("replica", json!(1)),
+            ("cards", json!("")),
+            ("for_model", json!("-")),
+            ("duration_s", json!(1801.0)),
+            ("result", json!("failed")),
+            ("error", json!("lost: the op left the router's table without a report")),
         ],
     );
     assert_paired(&messages);
