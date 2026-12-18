@@ -26,6 +26,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use flowtilla_router::api::{Await, ModelId, RouterHandle, StartupView, QUEUE_BEAT_S, REGISTER_WAIT_S, RETRY_AFTER_S};
 use tokio::sync::watch;
+use tower::Layer as _;
 
 mod body;
 mod cards;
@@ -157,6 +158,12 @@ pub struct ServerConfig {
     /// the 8192 default); the resolution after this option belongs to the media
     /// path, which is where the dialect and the default live.
     pub video_max_tokens: std::collections::BTreeMap<ModelId, u32>,
+    /// The in-server request recorder (`RC1b`, `docs/plan.md` row RC1): `None` -
+    /// the default - records nothing and [`app`] mounts no recorder layer, so
+    /// every existing test and the default server pay nothing. `Some` records
+    /// every request to the store; the binary builds it from the
+    /// `FLOWTILLA_RECORD_*` environment at start-up (`crate::recorder`).
+    pub recorder: Option<Arc<crate::recorder::Recorder>>,
 }
 
 /// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`;
@@ -203,6 +210,7 @@ impl Default for ServerConfig {
             sampling_defaults: std::collections::BTreeMap::default(),
             image_sources: flowtilla_engine::media::ImageSources::default(),
             video_max_tokens: std::collections::BTreeMap::default(),
+            recorder: None,
         }
     }
 }
@@ -260,6 +268,9 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .totals
         .clone()
         .map(|registry| pricing::PricingRoutes::new(handle.clone(), cfg.clone(), registry));
+    // RC1b: the recorder is taken before `cfg` moves into `Shared`; `None` (the
+    // default) mounts no recorder layer at all.
+    let recorder = cfg.recorder.clone();
     let startup = handle.startup();
     let shared = Shared {
         handle,
@@ -314,10 +325,26 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     if let Some(routes) = live_totals {
         app = app.merge(pricing::gated_router(routes).with_state(()));
     }
-    app.fallback(fallback)
+    let app = app
+        .fallback(fallback)
         .method_not_allowed_fallback(fallback)
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
-        .with_state(shared)
+        .with_state(shared);
+    // RC1b: the recorder wraps the whole app from outside every method router,
+    // so it sees every request - the generation, control and status routes, the
+    // web UI, and the 404/405/5xx and gate refusals - and every header the
+    // answer carries on the wire, including the `Allow` axum appends to a
+    // preflight or 405 after the route's own layers. With no recorder (the
+    // default) this is the app exactly as before: no wrapper, no body copy, no
+    // overhead.
+    match recorder {
+        Some(recorder) => {
+            let wrapped =
+                axum::middleware::from_fn_with_state(recorder, crate::recorder::capture::middleware).layer(app);
+            Router::new().fallback_service(wrapped)
+        }
+        None => app,
+    }
 }
 
 /// Python: `serve/handler.py` 50-54 `POST_ONLY_PATHS` - a GET on one of these is

@@ -238,6 +238,48 @@ fn machine_hardware() -> Arc<dyn Hardware> {
     }
 }
 
+/// `RC1b`: the in-server recorder's start-up, read once from the environment in
+/// the `FLOWTILLA_TELEMETRY` style. Chained onto [`startup::server_config`] with
+/// `and_then` so the config and the recorder are built in one step, and a refusal
+/// (an invalid setting, or a refused store) travels the same error path as every
+/// other start-up refusal. With `FLOWTILLA_RECORD_STORE` unset, empty or
+/// whitespace-only the recorder is OFF and `cfg.recorder` stays `None` (the
+/// default, and the app then carries no recorder layer at all). Otherwise the
+/// four `FLOWTILLA_RECORD_*` settings are read, the store validated and prepared
+/// (a store in a git checkout, or a symlink at the store path, is refused), the
+/// first retention pass run, the hourly retention thread started, and the
+/// recorder set on `cfg` for [`routes::app`] to mount.
+///
+/// # Errors
+///
+/// A clear sentence, naming the variable or the store, when a setting is not a
+/// whole number >= 1 or the store is refused; the caller turns it into the
+/// start-up refusal (rc 2). Never panics on a bad setting.
+fn recorder_start_up(mut cfg: ServerConfig) -> Result<ServerConfig, String> {
+    let Some(config) = flowtilla_server::recorder::RecorderConfig::from_env(|key| std::env::var(key).ok())? else {
+        return Ok(cfg);
+    };
+    let recorder = Arc::new(flowtilla_server::recorder::Recorder::new(config)?);
+    let deleted = recorder.expire();
+    if !deleted.is_empty() {
+        tracing::info!("recorder: start-up retention deleted {} day file(s)", deleted.len());
+    }
+    flowtilla_server::recorder::Recorder::spawn_expiry_hourly(&recorder);
+    tracing::info!("recording requests to {}", recorder.store_path().display());
+    cfg.recorder = Some(recorder);
+    Ok(cfg)
+}
+
+/// `RC1b`: drain the bounded recorder queue at graceful stop and pass `rc` through.
+fn recorder_shut_down(recorder: Option<&flowtilla_server::recorder::Recorder>, rc: u8) -> u8 {
+    if let Some(recorder) = recorder {
+        if !recorder.shutdown() {
+            tracing::warn!("the recorder writer did not drain its queued records");
+        }
+    }
+    rc
+}
+
 /// The runtime-side steps (task LC5 e-l): the machine, the config, the router
 /// books, the bind, the actor, serving, the eager first load and the stop.
 /// The answer is the exit code: the Python's `rc` - 2 for a refused start-up,
@@ -285,7 +327,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
             return REFUSED;
         }
     };
-    let mut cfg = match startup::server_config(cli, first) {
+    let mut cfg = match startup::server_config(cli, first).and_then(recorder_start_up) {
         Ok(cfg) => cfg,
         Err(err) => {
             tracing::error!("{err}");
@@ -411,7 +453,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // /metrics read of the books are exactly the ON server's.
     cfg.live.totals = Some(totals);
     let api_key = cfg.api_key.clone();
-    let app = routes::app(handle.clone(), cfg);
+    let (recorder, app) = (cfg.recorder.clone(), routes::app(handle.clone(), cfg));
     ready_line(&host, port, &api_key);
     // j. the registration pass (rule 12c, prep 2 / HOOK R1): the Python's
     // `register` thread (`serve/server.py:729-819 @ basalt 0db0a4faa`), AFTER
@@ -479,7 +521,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
             tracing::warn!("the telemetry hub did not stop within its bound");
         }
     }
-    rc
+    recorder_shut_down(recorder.as_deref(), rc)
 }
 
 /// The wait for the first stop event, in the order a tie is decided:

@@ -82,7 +82,7 @@
 # acyclicity gate sees the concrete `routes` -> `telemetry` edge). Its handlers
 # are `super`-children that reach it back via the up-navigation rule, not
 # listed here, so it reaches no handler.
-routes = ["security", "model_text", "facts", "telemetry"]
+routes = ["security", "model_text", "facts", "telemetry", "recorder"]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
 # retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`
@@ -282,3 +282,11 @@ startup = ["routes", "security", "startup::hooks", "startup::telemetry"]
 # the graph acyclic. `testing`'s ancestor is the crate root, so this is NOT an
 # ancestor edge and must be listed.
 testing = ["routes"]
+# RC1b: the in-server HTTP recorder. `routes` mounts its middleware and holds
+# the `ServerConfig.recorder` handle; the recorder root owns the writer and the
+# record shape, and its submodules only reach the leave helpers below.
+recorder = ["recorder::record", "recorder::store", "recorder::clock"]
+"recorder::capture" = ["recorder::record", "recorder::clock"]
+"recorder::record" = []
+"recorder::store" = ["recorder::clock"]
+"recorder::clock" = []
