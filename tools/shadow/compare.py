@@ -1294,6 +1294,7 @@ class _CellCounts:
         self.total = 0
         self.synthetic = 0
         self.kinds = set()
+        self.kind_counts = {}
 
 
 class Report:
@@ -1347,12 +1348,13 @@ class Report:
             raise ValueError("duplicate register row id %s" % row.id)
         self._register_rows[row.id] = row
 
-    def add_request(self, cell, *, kind=None, synthetic: bool = False,
+    def add_request(self, cell, *, kind=None, kinds=(), synthetic: bool = False,
                     request_id=None, matched: bool = True) -> None:
         """Count one distinct request of a cell. `request_id` dedupes:
         replaying the same request again does not add to the cell
-        (pass bar §1.3); without one every call counts. `kinds` are recorded
-        for matched requests only."""
+        (pass bar §1.3); without one every call counts. `kind`/`kinds` are
+        recorded for matched requests only; each distinct request increments
+        each exhibited kind's count once."""
         counts = self._cells.setdefault(cell, _CellCounts())
         if request_id is not None:
             key = (cell, request_id)
@@ -1364,8 +1366,12 @@ class Report:
             counts.synthetic += 1
         if matched:
             counts.matched += 1
+            exhibited = set(kinds or ())
             if kind is not None:
-                counts.kinds.add(kind)
+                exhibited.add(kind)
+            for item in exhibited:
+                counts.kinds.add(item)
+                counts.kind_counts[item] = counts.kind_counts.get(item, 0) + 1
 
     def add_kind(self, cell, kind) -> None:
         """Add one coverage kind to an already-counted cell (one request can
@@ -1373,14 +1379,17 @@ class Report:
         counts = self._cells.get(cell)
         if counts is not None and kind is not None:
             counts.kinds.add(kind)
+            counts.kind_counts[kind] = counts.kind_counts.get(kind, 0) + 1
 
     def cell_counts(self, cell) -> dict:
         """Read one coverage cell's matched/total/synthetic counts and kinds."""
         counts = self._cells.get(cell)
         if counts is None:
-            return {"matched": 0, "total": 0, "synthetic": 0, "kinds": set()}
+            return {"matched": 0, "total": 0, "synthetic": 0, "kinds": set(),
+                    "kind_counts": {}}
         return {"matched": counts.matched, "total": counts.total,
-                "synthetic": counts.synthetic, "kinds": set(counts.kinds)}
+                "synthetic": counts.synthetic, "kinds": set(counts.kinds),
+                "kind_counts": dict(counts.kind_counts)}
 
     def add_scripted_row(self, row, *, matched: int = 0, runs: int = 0) -> None:
         """Add (or grow) one scripted row's matched and total run counts."""
@@ -1427,6 +1436,13 @@ class Report:
             if missing:
                 details.append("cell %s: kinds missing: %s"
                                % (_cell_label(cell), ", ".join(missing)))
+            kind_min = spec.get("kind_min")
+            if kind_min is not None and counts:
+                for kind in spec.get("kinds", ()):
+                    having = counts.kind_counts.get(kind, 0)
+                    if having < kind_min:
+                        details.append("cell %s: kind %s: %d matched requests, %d required"
+                                       % (_cell_label(cell), kind, having, kind_min))
             if counts and not spec.get("allow_all_synthetic", False) \
                     and counts.synthetic * 2 > counts.matched:
                 details.append("cell %s: %d synthetic of %d matched requests (more than half)"

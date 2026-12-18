@@ -835,6 +835,26 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(counts["synthetic"], 1)
         self.assertEqual(counts["kinds"], ["streamed", "tool-call"])
 
+    def test_kind_minimum_requires_each_kind_count_and_multiple_kinds_per_request(self):
+        spec = {("errors", "-"): {"min": 10, "kinds": ["a", "b"],
+                                  "kind_min": 5, "allow_all_synthetic": True}}
+        report = self.make_report(coverage=spec)
+        for i in range(6):
+            report.add_request(("errors", "-"), kind="a", request_id="a%d" % i)
+        for i in range(4):
+            report.add_request(("errors", "-"), kind="b", request_id="b%d" % i)
+        verdict = report.verdict()
+        self.assertFalse(verdict["pass"])
+        self.assertIn("kind b: 4 matched requests, 5 required", " ".join(verdict["reasons"]))
+        report.add_request(("errors", "-"), kind="b", request_id="b4")
+        self.assertTrue(report.verdict()["pass"])
+        # one request can exhibit several kinds and is counted once per kind
+        report.add_request(("openai-chat", "m1"), kinds={"streamed", "tool-call-one"},
+                           request_id="r1")
+        counts = report.cell_counts(("openai-chat", "m1"))
+        self.assertEqual(counts["kind_counts"],
+                         {"streamed": 1, "tool-call-one": 1})
+
     def test_verdict_pass_when_everything_is_met(self):
         report = self.make_report(
             coverage={("/v1/chat/completions", "m1"): {"min": 2, "kinds": ["streamed"]}},

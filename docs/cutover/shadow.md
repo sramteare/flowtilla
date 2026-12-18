@@ -1,11 +1,14 @@
 # MVP cutover: the shadow (design)
 
-Status: DESIGN (SH1, 2026-12-10), implemented in code (2026-12-17): `tools/shadow/compare.py`, `wrapper/`,
-`fakehw/` and `driver.py` run the full-G1 driver path (concurrent replay, synthetic coverage fill and the scripted
-rows); `driver.py --sequential` keeps the slice-1 sequential mode. The real-router G1 run over a recording set and
-the vision cells in the G2 window remain to be run. It implements G1 of the pass bar ([pass-bar.md](pass-bar.md)
-§1): recorded traffic replayed into the Python router and into Flowtilla, both over fake engines and fake hardware,
-and compared request by request.
+Status: DESIGN (SH1, 2026-12-10), implementation in progress (2026-12-17): `tools/shadow/compare.py`, `wrapper/`,
+`fakehw/` and `driver.py` implement the full-G1 driver path (concurrent replay, synthetic coverage fill and the
+scripted rows); `driver.py --sequential` keeps the slice-1 sequential mode. Known limits are recorded in the
+report's own limitations: the quiet wait approximates the full timer-aware rule (the declared hardware settle is
+applied after hardware-changing scripted rows); scripted and synthetic coverage run after the recorded timeline;
+the model-to-engine pairing is one engine per model; and the real-router G1 run over a recording set, the vision
+cells in the G2 window and the real-GPU perf/soak window remain to be run. It implements G1 of the pass bar
+([pass-bar.md](pass-bar.md) §1): recorded traffic replayed into the Python router and into Flowtilla, both over fake
+engines and fake hardware, and compared request by request.
 
 ## 1. What runs
 

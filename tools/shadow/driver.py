@@ -443,6 +443,31 @@ def request_kind(rec: dict, api: str) -> str:
     return "streamed" if streamed else "unstreamed"
 
 
+def cancel_cut_limit(rec: dict):
+    """The recorded byte count at which a client-disconnected stream is cut
+    (`tools/recorder/README.md`: the replay cuts the answer at the bytes the
+    recorder captured). None for any other record."""
+    if rec.get("error") != "client disconnected":
+        return None
+    import base64
+    total = 0
+    b64 = bool(rec.get("chunks_b64"))
+    for item in rec.get("chunks") or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        piece = item[1]
+        if not isinstance(piece, str):
+            continue
+        if b64:
+            try:
+                total += len(base64.b64decode(piece, validate=True))
+            except Exception:
+                total += len(piece.encode("utf-8"))
+        else:
+            total += len(piece.encode("utf-8"))
+    return total
+
+
 @dataclasses.dataclass
 class Record:
     """One loaded recording record, ready to replay: the request bytes and
@@ -468,14 +493,22 @@ class Record:
     cell_override: tuple | None = None
     #: Send the body with Transfer-Encoding: chunked (synthetic security row).
     chunked: bool = False
+    #: A recorded client-disconnected stream is cut here (bytes read before
+    #: closing the client socket), None otherwise.
+    cancel_after: int | None = None
 
     @property
     def id(self):
         return self.rec.get("id")
 
     def report_cell(self):
-        """The coverage cell this request counts in."""
-        return self.cell_override or (self.api, self.model or "-")
+        """The coverage cell this request counts in. An admin/router route is
+        never per model, even when its body names one."""
+        if self.cell_override:
+            return self.cell_override
+        if self.admin:
+            return (self.api, "-")
+        return (self.api, self.model or "-")
 
 
 def _parse_start(value):
@@ -530,7 +563,8 @@ def build_record(path: str, lineno: int, rec: dict, api_key: str | None) -> Reco
         start=_parse_start(rec.get("start")), offset=None,
         method=method, path_url=path_url, headers=headers, body=body,
         is_vision=is_vision, model=request_model(rec), api=api,
-        kind=request_kind(rec, api), admin=is_admin(method, path_url))
+        kind=request_kind(rec, api), admin=is_admin(method, path_url),
+        cancel_after=cancel_cut_limit(rec))
 
 
 def load_records(paths: list, api_key: str | None = None) -> list:
@@ -1187,7 +1221,7 @@ class Response:
 def http_roundtrip(host: str, port: int, method: str, path: str,
                    headers=(), body: bytes | None = None,
                    timeout: float = 60.0, api_key: str | None = None,
-                   chunked: bool = False) -> Response:
+                   chunked: bool = False, cut_after: int | None = None) -> Response:
     """One request to a loopback port, the answer read to completion. Bodies are
     never printed. A transport failure answers status 0 with the error (scrubbed
     of the API key).
@@ -1223,7 +1257,21 @@ def http_roundtrip(host: str, port: int, method: str, path: str,
         else:
             conn.endheaders(body)
         resp = conn.getresponse()
-        data = resp.read()
+        if cut_after is None:
+            data = resp.read()
+        else:
+            # A recorded client disconnect: read exactly the recorded number
+            # of body bytes and close the socket, so the server sees the
+            # client leave mid-stream (tools/recorder/README.md).
+            parts = []
+            left = max(0, int(cut_after))
+            while left > 0:
+                chunk = resp.read1(min(65536, left))
+                if not chunk:
+                    break
+                parts.append(chunk)
+                left -= len(chunk)
+            data = b"".join(parts)
         return Response(status=resp.status,
                         headers=tuple((name, value) for name, value in resp.getheaders()),
                         body=data.decode("utf-8", "surrogateescape"))
@@ -1241,8 +1289,10 @@ def fetch_snapshot(host: str, port: int, timeout: float = 10.0,
     non-200, answered without a body, or answered with a body that is not JSON -
     instead of silently skipping it."""
     out = {}
+    auth = [("Authorization", "Bearer " + api_key)] if api_key else []
     for route in SNAPSHOT_ROUTES:
-        resp = http_roundtrip(host, port, "GET", route, timeout=timeout, api_key=api_key)
+        resp = http_roundtrip(host, port, "GET", route, headers=auth,
+                              timeout=timeout, api_key=api_key)
         out[route] = {"status": resp.status, "body": resp.body, "error": resp.error}
     return out
 
@@ -1442,10 +1492,12 @@ class Server:
 
     # -- HTTP ---------------------------------------------------------------
     def request(self, method: str, path: str, headers, body: bytes | None,
-                timeout: float, chunked: bool = False) -> Response:
+                timeout: float, chunked: bool = False,
+                cut_after: int | None = None) -> Response:
         return http_roundtrip(self.host, self.port, method, path,
                               headers=headers, body=body, timeout=timeout,
-                              api_key=self.api_key, chunked=chunked)
+                              api_key=self.api_key, chunked=chunked,
+                              cut_after=cut_after)
 
     def snapshot(self, timeout: float = 10.0) -> dict:
         return fetch_snapshot(self.host, self.port, timeout=timeout,
@@ -1683,15 +1735,27 @@ class ReplaySession:
         if delay > 0:
             time.sleep(delay)
 
-    def _tag_kinds(self, record: Record, cell) -> None:
-        """Add the pass-bar coverage kinds this request exhibits to its cell.
-        Imported lazily so the slice-1 replay path stays independent of g1."""
+    def _record_coverage(self, record: Record, answer, matched: bool,
+                         request_id) -> None:
+        """Count the request in its coverage cell(s) with the kinds its own
+        answer actually exhibited. Recorded errors/security also earn their
+        non-per-model cell; the count is only credited when the request matched
+        (an unmatched request gets no kinds)."""
         try:
             import g1
         except Exception:
+            self.report.add_request(record.report_cell(), kind=record.kind,
+                                    synthetic=record.synthetic,
+                                    request_id=request_id, matched=matched)
             return
-        for kind in g1.record_kinds(record):
-            self.report.add_kind(cell, kind)
+        known = set(self.model_map._by_name) if self.model_map else None
+        tags = g1.coverage_tags(record, answer, known_models=known)
+        self.report.add_request(tags["cell"], kinds=tags["kinds"],
+                                synthetic=record.synthetic,
+                                request_id=request_id, matched=matched)
+        for cell, kind in tags["extras"]:
+            self.report.add_request(cell, kind=kind, synthetic=False,
+                                    request_id=request_id, matched=matched)
 
     # -- one request --------------------------------------------------------
     def replay_one(self, record: Record) -> RequestResult:
@@ -1727,7 +1791,8 @@ class ReplaySession:
             try:
                 box["answer"] = server.request(
                     record.method, record.path_url, record.headers,
-                    record.body, self.timeout, chunked=record.chunked)
+                    record.body, self.timeout, chunked=record.chunked,
+                    cut_after=record.cancel_after)
             except Exception as exc:  # a bad header must not leak a key or abort
                 box["answer"] = Response(
                     status=0,
@@ -1750,12 +1815,10 @@ class ReplaySession:
                 found = self.reference.wait_engine_for_path(model_path, self.timeout, ref_done)
                 mismatches.extend(self._ambiguity_mismatches(found, [], cell, event))
                 ref_handle = found[0] if found else None
-                hold_before["reference"] = set()
             if flow_handle is None:
                 found = self.flowtilla.wait_engine_for_path(model_path, self.timeout, flow_done)
                 mismatches.extend(self._ambiguity_mismatches([], found, cell, event))
                 flow_handle = found[0] if found else None
-                hold_before["flowtilla"] = set()
         held_ref = self.reference.wait_held(ref_handle, self.timeout, ref_done) if ref_handle else False
         held_flow = self.flowtilla.wait_held(flow_handle, self.timeout, flow_done) if flow_handle else False
 
@@ -1796,11 +1859,9 @@ class ReplaySession:
                                         ref_snapshot, flow_snapshot,
                                         ref_snapshot_done, flow_snapshot_done))
         with self._lock:
-            self.report.add_request(cell, kind=record.kind, synthetic=record.synthetic,
-                                    request_id=record.id if record.id is not None
-                                    else "%s:%d" % (record.path, record.lineno),
-                                    matched=not mismatches)
-            self._tag_kinds(record, cell)
+            request_id = (record.id if record.id is not None
+                          else "%s:%d" % (record.path, record.lineno))
+            self._record_coverage(record, ref_answer, not mismatches, request_id)
             for mismatch in mismatches:
                 self.report.add_mismatch(mismatch)
         return RequestResult(record=record, ref_answer=ref_answer,
@@ -1894,15 +1955,29 @@ class ReplaySession:
 
     # -- concurrent replay --------------------------------------------------
     @staticmethod
-    def _engine_marks(server: "Server") -> dict:
+    def _engine_label(handle) -> str:
+        """A privacy-safe, collision-resistant engine label: a digest of the
+        canonical model path, never its file name (which can be private) and
+        never just a basename that collides across model directories."""
+        import hashlib
+        model = engine_model_arg(handle.argv)
+        if not model:
+            return "engine"
+        try:
+            canonical = os.path.realpath(model)
+        except OSError:
+            canonical = model
+        return "engine-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+    @classmethod
+    def _engine_marks(cls, server: "Server") -> dict:
         """The current stream file and byte offset of every live engine of one
-        router, grouped by a privacy-safe engine label (the model file's base
-        name). The concurrent replay takes one mark set before each event and
-        compares the bytes appended by each side through the event's quiet wait."""
+        router, grouped by a privacy-safe engine label. The concurrent replay
+        takes one mark set before each event and compares the bytes appended
+        by each side through the event's quiet wait."""
         marks = {}
         for handle in server.engines():
-            model = engine_model_arg(handle.argv)
-            label = pathlib.Path(model).name if model else "engine"
+            label = cls._engine_label(handle)
             marks.setdefault(label, []).append((handle.stream_file, stream_offset(handle)))
         return marks
 
@@ -1969,11 +2044,44 @@ class ReplaySession:
     def _event_name(record: Record) -> str:
         return "req:%s" % (record.id if record.id is not None else record.lineno)
 
-    def _launch_concurrent(self, record: Record) -> dict:
+    @staticmethod
+    def _engine_capacity(handle) -> int | None:
+        """The fake engine's concurrent batch slot count from its serve argv.
+        A solo engine (or one with no --max-running/--fit >= 2) exposes one
+        token, so a second overlapping request must wait for it to be freed."""
+        argv = list(getattr(handle, "argv", None) or ())
+        for flag in ("--max-running", "--fit"):
+            if flag in argv:
+                index = argv.index(flag)
+                if index + 1 < len(argv):
+                    try:
+                        value = int(argv[index + 1])
+                    except (TypeError, ValueError):
+                        continue
+                    if value >= 2:
+                        return value
+        return None
+
+    def _can_wait_for_hold(self, server, handle, tokens_before) -> bool:
+        """Whether a new arrival can expect a free hold now. A solo engine
+        already holding its one token, or a batch engine whose slots are all
+        occupied, must not block the event loop waiting for a release that only
+        a later event can send."""
+        status = server.status(handle)
+        mode = (status or {}).get("mode", "batch")
+        if mode == "solo":
+            return not (status or {}).get("solo_held") and not tokens_before
+        capacity = self._engine_capacity(handle)
+        if capacity is not None and len(tokens_before) >= capacity:
+            return False
+        return True
+
+    def _launch_concurrent(self, record: Record, allow_block: bool = True) -> dict:
         """Start one recorded request on both sides without waiting for its
-        body to end. The request threads block on the held first token; this
-        returns the per-request state once both sides either hold (a token) or
-        have answered without a hold (an error/admin/model-not-found path)."""
+        body to end. When `allow_block` is False (another request is already in
+        flight) an unavailable engine slot is left unclaimed: `_reconcile_holds`
+        assigns its token when a release event frees one. The request threads
+        block on the held first token; this returns the per-request state."""
         cell = record.report_cell()
         event = self._event_name(record)
         mismatches = []
@@ -1983,14 +2091,13 @@ class ReplaySession:
         ref_matches = self.reference.engines_for_path(model_path) if expect_engine else []
         flow_matches = self.flowtilla.engines_for_path(model_path) if expect_engine else []
         mismatches.extend(self._ambiguity_mismatches(ref_matches, flow_matches, cell, event))
-        ref_handle = ref_matches[0] if ref_matches else None
-        flow_handle = flow_matches[0] if flow_matches else None
-        # What each engine already held before this request started: a new
-        # hold token is the one that appeared for this request, never an
-        # earlier request's still-held slot.
+        handles = {
+            "reference": ref_matches[0] if ref_matches else None,
+            "flowtilla": flow_matches[0] if flow_matches else None,
+        }
         hold_before = {
-            "reference": self.reference.hold_tokens(ref_handle) if ref_handle else set(),
-            "flowtilla": self.flowtilla.hold_tokens(flow_handle) if flow_handle else set(),
+            "reference": self.reference.hold_tokens(handles["reference"]) if handles["reference"] else set(),
+            "flowtilla": self.flowtilla.hold_tokens(handles["flowtilla"]) if handles["flowtilla"] else set(),
         }
 
         ref_box: dict = {}
@@ -2002,7 +2109,8 @@ class ReplaySession:
             try:
                 box["answer"] = server.request(
                     record.method, record.path_url, record.headers,
-                    record.body, self.timeout, chunked=record.chunked)
+                    record.body, self.timeout, chunked=record.chunked,
+                    cut_after=record.cancel_after)
             except Exception as exc:  # a bad header must not leak a key or abort
                 box["answer"] = Response(
                     status=0,
@@ -2017,23 +2125,28 @@ class ReplaySession:
         for thread in threads:
             thread.start()
 
-        if expect_engine:
-            if ref_handle is None:
-                found = self.reference.wait_engine_for_path(model_path, self.timeout, ref_done)
-                mismatches.extend(self._ambiguity_mismatches(found, [], cell, event))
-                ref_handle = found[0] if found else None
-            if flow_handle is None:
-                found = self.flowtilla.wait_engine_for_path(model_path, self.timeout, flow_done)
-                mismatches.extend(self._ambiguity_mismatches([], found, cell, event))
-                flow_handle = found[0] if found else None
+        if expect_engine and allow_block:
+            for side, server, done in (
+                    ("reference", self.reference, ref_done),
+                    ("flowtilla", self.flowtilla, flow_done)):
+                if handles[side] is None:
+                    found = server.wait_engine_for_path(model_path, self.timeout, done)
+                    mismatches.extend(self._ambiguity_mismatches(
+                        found if side == "reference" else [],
+                        found if side == "flowtilla" else [], cell, event))
+                    handles[side] = found[0] if found else None
 
         holds = {"reference": None, "flowtilla": None}
         held_flags = {"reference": False, "flowtilla": False}
         if expect_engine:
-            for side, server, handle, done in (
-                    ("reference", self.reference, ref_handle, ref_done),
-                    ("flowtilla", self.flowtilla, flow_handle, flow_done)):
+            for side, server, done in (
+                    ("reference", self.reference, ref_done),
+                    ("flowtilla", self.flowtilla, flow_done)):
+                handle = handles[side]
                 if handle is None:
+                    continue
+                if not allow_block and not self._can_wait_for_hold(
+                        server, handle, hold_before[side]):
                     continue
                 token = server.wait_new_hold(handle, hold_before[side], self.timeout, done)
                 holds[side] = token
@@ -2043,9 +2156,57 @@ class ReplaySession:
             "record": record, "cell": cell, "event": event,
             "threads": threads, "boxes": {"reference": ref_box, "flowtilla": flow_box},
             "dones": {"reference": ref_done, "flowtilla": flow_done},
-            "handles": {"reference": ref_handle, "flowtilla": flow_handle},
-            "holds": holds, "held": held_flags, "mismatches": mismatches,
+            "handles": handles, "holds": holds, "held": held_flags,
+            "mismatches": mismatches, "model_path": model_path,
+            "expect_engine": expect_engine, "order": 0,
         }
+
+    def _reconcile_holds(self, active_by_index: dict) -> None:
+        """Assign newly appeared engine handles and free hold tokens to queued
+        active requests, in arrival order. This is what makes solo-token reuse
+        and saturating overlap work: no event blocks until a release event has
+        freed a token."""
+        for side, server in (("reference", self.reference),
+                             ("flowtilla", self.flowtilla)):
+            groups = {}
+            for index in sorted(active_by_index):
+                active = active_by_index[index]
+                if not active.get("expect_engine"):
+                    continue
+                handle = active["handles"][side]
+                if handle is None and active.get("model_path") is not None:
+                    found = server.engines_for_path(active["model_path"])
+                    if found:
+                        handle = found[0]
+                        active["handles"][side] = handle
+                        if len(found) > 1:
+                            active["mismatches"].extend(
+                                self._ambiguity_mismatches(
+                                    found if side == "reference" else [],
+                                    found if side == "flowtilla" else [],
+                                    active["cell"], active["event"]))
+                if handle is None:
+                    continue
+                groups.setdefault(str(handle.control_sock), []).append(
+                    (index, active, handle))
+            for items in groups.values():
+                handle = items[0][2]
+                tokens = server.hold_tokens(handle)
+                assigned = set()
+                for _index, active, _handle in items:
+                    token = active["holds"][side]
+                    if token is not None and token in tokens:
+                        assigned.add(token)
+                free = set(tokens) - assigned
+                for index, active, _handle in items:
+                    if active["holds"][side] is not None:
+                        continue
+                    if active["dones"][side].is_set() or not free:
+                        continue
+                    token = sorted(free)[0]
+                    active["holds"][side] = token
+                    active["held"][side] = True
+                    free.remove(token)
 
     def _answer_only(self, active: dict, ref_answer, flow_answer) -> list:
         """The pass-bar answer comparison (status, tracked/CORS headers, body)
@@ -2090,6 +2251,7 @@ class ReplaySession:
             if handle is None or token is None:
                 continue
             error, _reply = server.release_token(handle, token)
+            active["holds"][side] = None
             if error:
                 mismatches.append(compare.Mismatch(
                     "control", cell, event, side, "release failed: %s" % error))
@@ -2106,11 +2268,9 @@ class ReplaySession:
             ref_before, flow_before, cell, "%s:done" % event))
 
         with self._lock:
-            self.report.add_request(cell, kind=record.kind, synthetic=record.synthetic,
-                                    request_id=record.id if record.id is not None
-                                    else "%s:%d" % (record.path, record.lineno),
-                                    matched=not mismatches)
-            self._tag_kinds(record, cell)
+            request_id = (record.id if record.id is not None
+                          else "%s:%d" % (record.path, record.lineno))
+            self._record_coverage(record, ref_answer, not mismatches, request_id)
             for mismatch in mismatches:
                 self.report.add_mismatch(mismatch)
         ref_snap = active.get("ref_snapshot") or {}
@@ -2162,13 +2322,20 @@ class ReplaySession:
                 log("replaying %s %s" % (record.method, record.path_url.split("?", 1)[0]))
                 ref_before = self._engine_marks(self.reference)
                 flow_before = self._engine_marks(self.flowtilla)
-                active = self._launch_concurrent(record)
+                active = self._launch_concurrent(
+                    record, allow_block=not active_by_index)
+                active["order"] = index
+                active_by_index[index] = active
+                self._reconcile_holds(active_by_index)
                 wait_quiet_streams(self._stream_handles(active["handles"].values()), self.quiet)
                 active["mismatches"].extend(self._event_snapshot(cell, event))
                 active["mismatches"].extend(
                     self._compare_event_streams(ref_before, flow_before, cell, event))
-                active_by_index[index] = active
+                # A previously queued request may have acquired a handle/token
+                # while this arrival settled; record it for its own release.
+                self._reconcile_holds(active_by_index)
             else:
+                self._reconcile_holds(active_by_index)
                 active = active_by_index.pop(index, None)
                 if active is None:
                     continue
@@ -2219,9 +2386,10 @@ SLICE_LIMITATIONS = [
     "no two-snapshots-a-timer-period-apart equality check and no full decision-timer "
     "margins (shadow.md §2's quiet rule is approximated by a short stream "
     "quiet-wait, not the full timer-aware settle)",
-    "client-cancel records are replayed as ordinary requests: they are not cut "
-    "at the recorded byte count and no BSTOP is sent, so a cancel's mid-stream "
-    "behaviour is not yet compared",
+    "client-cancel streams are cut at the recorded byte count by closing the "
+    "client socket; the router's own disconnect handling is compared through "
+    "answers/snapshots/engine streams, but the cancel record has no separate "
+    "timing trace",
     "vision requests are counted and skipped, not compared (G2 window)",
     "the fake hardware scripts no --gpu-plan rules by default: a real Basalt "
     "run must supply them through --hw-state or the run stops at the first "
@@ -2503,7 +2671,10 @@ def run_shadow(args) -> int:
             # Synthetic coverage fills each cell's shortfall (never more than
             # half a cell, except the error cells), then the scripted rows run
             # against the same running routers and fake hardware.
-            g1.fill_coverage(session, coverage, report, model_info)
+            context = g1.server_context(py_cfg)
+            context["cards"] = state.get("cards") or []
+            g1.fill_coverage(session, coverage, report, model_info,
+                             context=context)
             scripted = g1.ScriptedRunner(
                 session, models=model_info, hw_states=states, meminfo=meminfo,
                 base_state=state, idle_unload=effective_idle_unload,
@@ -2523,7 +2694,7 @@ def run_shadow(args) -> int:
             % (len(results), report.vision_skipped, total,
                "pass" if report.complete_g1 else "incomplete"))
         if full_g1:
-            return 0 if total == 0 and verdict["pass"] else 1
+            return 0 if verdict["pass"] else 1
         return 0 if total == 0 else 1
     finally:
         for server in servers:
