@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
-"""The SH1 shadow driver - slice 1: sequential replay of a recording set.
+"""
+The SH1 shadow driver - slice 2: concurrent recorded replay, synthetic
+coverage and scripted rows (docs/cutover/shadow.md, pass bar §1).
 
-This is the first slice of the two-server shadow (docs/cutover/shadow.md). It
-launches the reference Python router and Flowtilla on free loopback ports, both
-over the engine wrapper (tools/shadow/wrapper) and the fake hardware
-(tools/shadow/fakehw), replays a recorded request set **one request at a time**,
-takes and compares the post-event snapshots, compares the answers and the
-engine-stream windows, and writes a privacy-safe report.
+It launches the reference Python router and Flowtilla on free loopback ports,
+both over the engine wrapper (tools/shadow/wrapper) and the fake hardware
+(tools/shadow/fakehw), replays a recorded request set on its recorded timeline
+(overlapping requests are in flight together), fills coverage gaps with
+synthetic requests, runs the pass-bar scripted rows, compares answers, engine
+streams and per-event snapshots, and writes a privacy-safe report.
 
-Design boundaries of this slice (stated so nothing over-claims):
+Design boundaries (nothing over-claimed):
 
-- **Sequential records only.** The replay is one request at a time: no
-  concurrent overlapping requests, no scripted rows (pass bar §1.3), and no
-  full coverage/verdict claim. Overlapping recorded requests are serialized -
-  each is driven to completion before the next starts - even under ``--pace
-  recorded``; the recorded offsets only decide when each request *begins*.
-- **G1 is not complete.** The report exposes ``complete_g1: false`` and lists
-  what remains (concurrent/overlapping traffic, the scripted rows, the vision
-  window, the coverage table). A clean run of this slice is not a G1 pass.
 - **Vision is left out** (shadow.md §5 decision 3): a recorded request carrying
   an image/video part is counted and skipped, never replayed, because the
   wrapper refuses ``ENC``.
@@ -31,26 +25,25 @@ Design boundaries of this slice (stated so nothing over-claims):
   as ``--api-key-file <path>`` naming a mode-0600 scratch file - a config file
   refuses any ``api-key*`` key, and the key itself never sits in a config, in
   argv, in the report or in a log - scrubbed from every stored error string.
+- **``--sequential``** restores slice-1 mode (one request at a time, no
+  synthetic fill or scripted rows, never complete G1). The default is full G1;
+  ``complete_g1`` becomes true only when the report verdict passes (every cell
+  and scripted row meets its minimum and no unexplained mismatch remains).
 
-How a request is driven (shadow.md §2, simplified for the sequential slice):
+How a recorded request is driven (shadow.md §2): the same request goes to both
+routers; the driver waits for each router's engine wrapper to hold it at its
+first token (a batch slot or the solo hold), takes an after-arrival snapshot,
+releases only that request's hold token, reads the answers to completion, takes
+a post-completion snapshot and compares the answers, per-event engine-stream
+windows and snapshots with ``compare.py``. A transport failure on either side
+(status 0, a dead connection, a bad header) and a snapshot route that did not
+answer 200 with a JSON body are structured mismatches - never a silent match.
+Overlapping recorded requests stay held together; each release frees only its
+own slot, so one request never ends early because another was released.
 
-1. the same request is sent to both routers concurrently (threads);
-2. the driver waits until each router's engine wrapper holds the answer at its
-   first token (the wrapper control socket's ``STATUS``), then a quiet wait
-   across **both** routers' engine-stream files;
-3. the after-arrival snapshot (``/slots``, ``/v1/cards``, ``/v1/status``,
-   ``/v1/models``) is taken from both;
-4. the holds are released (``RELEASE`` / ``RELEASE <slot>``) and both answers
-   are read to completion (or the timeout cancels them);
-5. a post-completion snapshot is taken from both after a second quiet wait;
-6. the answers, the engine-stream windows and both snapshots are compared with
-   ``compare.py`` and recorded in the report. A transport failure on either side
-   (status 0, a dead connection, a bad header) and a snapshot route that did not
-   answer 200 with a JSON body are each a structured mismatch - never a silent
-   match, even when both sides fail at once.
-
-The exit code is 0 when the replay completed with no mismatches, 1 when it
-completed with mismatches, and 2 on a refusal.
+The exit code is 0 when G1 passes (or, in ``--sequential`` mode, when the replay
+has no mismatches), 1 when the run completed with mismatches or an incomplete
+verdict, and 2 on a refusal.
 
 Python 3 standard library only. No GPU, no live engine, no network beyond
 loopback. Scratch lives under ``logs/tmp/sh1-driver/`` (git-ignored), never
@@ -104,11 +97,14 @@ runtime = _load_runtime()
 # Constants and small helpers
 # --------------------------------------------------------------------------
 
-DRIVER_VERSION = "sh1-slice1"
+DRIVER_VERSION = "sh1-slice2"
+#: The declared shadow-only idle-unload override (shadow.md §5 decision 2);
+#: the driver applies it to both routers unless --idle-unload names another.
+SHADOW_IDLE_UNLOAD_S = 2.0
 
 DEFAULT_SCRATCH = REPO_ROOT / "logs" / "tmp" / "sh1-driver"
 WRAPPER_BIN = HERE / "wrapper" / "engine_bin.py"
-FAKE_ENGINE = REPO_ROOT / "conformance" / "fake-engine" / "fake_batch.py"
+FAKE_ENGINE = REPO_ROOT / "tools" / "shadow" / "fakehw" / "fake_batch_cached.py"
 
 POLL = 0.05
 #: The quiet wait after a hold is seen (shadow.md §2: 200 ms without an engine
@@ -334,6 +330,8 @@ VISION_TYPES = frozenset([
 ADMIN_PATHS = frozenset([
     "/v1/load", "/v1/unload", "/load", "/unload",
     "/models/load", "/models/unload", "/sleep", "/wake",
+    "/v1/models", "/health", "/v1/status", "/slots", "/v1/cards",
+    "/props", "/metrics", "/tokenize", "/detokenize", "/apply-template",
 ])
 
 
@@ -447,6 +445,31 @@ def request_kind(rec: dict, api: str) -> str:
     return "streamed" if streamed else "unstreamed"
 
 
+def cancel_cut_limit(rec: dict):
+    """The recorded byte count at which a client-disconnected stream is cut
+    (`tools/recorder/README.md`: the replay cuts the answer at the bytes the
+    recorder captured). None for any other record."""
+    if rec.get("error") != "client disconnected":
+        return None
+    import base64
+    total = 0
+    b64 = bool(rec.get("chunks_b64"))
+    for item in rec.get("chunks") or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        piece = item[1]
+        if not isinstance(piece, str):
+            continue
+        if b64:
+            try:
+                total += len(base64.b64decode(piece, validate=True))
+            except Exception:
+                total += len(piece.encode("utf-8"))
+        else:
+            total += len(piece.encode("utf-8"))
+    return total
+
+
 @dataclasses.dataclass
 class Record:
     """One loaded recording record, ready to replay: the request bytes and
@@ -466,10 +489,28 @@ class Record:
     api: str
     kind: str
     admin: bool
+    #: A synthetic coverage request (pass bar §1.3): counted with the
+    #: synthetic flag and allowed to carry a cell other than (api, model).
+    synthetic: bool = False
+    cell_override: tuple | None = None
+    #: Send the body with Transfer-Encoding: chunked (synthetic security row).
+    chunked: bool = False
+    #: A recorded client-disconnected stream is cut here (bytes read before
+    #: closing the client socket), None otherwise.
+    cancel_after: int | None = None
 
     @property
     def id(self):
         return self.rec.get("id")
+
+    def report_cell(self):
+        """The coverage cell this request counts in. An admin/router route is
+        never per model, even when its body names one."""
+        if self.cell_override:
+            return self.cell_override
+        if self.admin:
+            return (self.api, "-")
+        return (self.api, self.model or "-")
 
 
 def _parse_start(value):
@@ -524,7 +565,8 @@ def build_record(path: str, lineno: int, rec: dict, api_key: str | None) -> Reco
         start=_parse_start(rec.get("start")), offset=None,
         method=method, path_url=path_url, headers=headers, body=body,
         is_vision=is_vision, model=request_model(rec), api=api,
-        kind=request_kind(rec, api), admin=is_admin(method, path_url))
+        kind=request_kind(rec, api), admin=is_admin(method, path_url),
+        cancel_after=cancel_cut_limit(rec))
 
 
 def load_records(paths: list, api_key: str | None = None) -> list:
@@ -676,6 +718,18 @@ def prepare_config(config_path: pathlib.Path, router: str, scratch: pathlib.Path
     conv_record = rewrite_conversation_dirs(
         cfg, lambda i, model: str(conv_root / ("model-%d" % i)))
     idle_record = apply_idle_overrides(cfg, idle_unload, idle_sleep)
+    # Card holds (pass-bar §1.3's router/admin row and its scripted row) need
+    # co-residency; the live server option defaults off, so the shadow copy
+    # declares the same override on both sides (reported in the header).
+    server = cfg.setdefault("server", {})
+    if not isinstance(server, dict):
+        raise DriverError('the config\'s "server" section must be an object')
+    if server.get("co-resident") is not True:
+        _drop_key(server, "co-resident")
+        server["co-resident"] = True
+        coresident_record = {"co-resident": True}
+    else:
+        coresident_record = {"co-resident": True}
     out_dir = scratch / router
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "config.json"
@@ -687,6 +741,7 @@ def prepare_config(config_path: pathlib.Path, router: str, scratch: pathlib.Path
         "conversation_dirs": "fresh per-model dir under the scratch (%s)" % conv_root,
         "conversation_rewritten": conv_record["rewrote"],
         "idle_overrides": idle_record["applied"],
+        "server_overrides": coresident_record,
     }
     return out_path, overrides, cfg
 
@@ -1180,7 +1235,8 @@ class Response:
 
 def http_roundtrip(host: str, port: int, method: str, path: str,
                    headers=(), body: bytes | None = None,
-                   timeout: float = 60.0, api_key: str | None = None) -> Response:
+                   timeout: float = 60.0, api_key: str | None = None,
+                   chunked: bool = False, cut_after: int | None = None) -> Response:
     """One request to a loopback port, the answer read to completion. Bodies are
     never printed. A transport failure answers status 0 with the error (scrubbed
     of the API key).
@@ -1195,15 +1251,42 @@ def http_roundtrip(host: str, port: int, method: str, path: str,
     """
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
-        conn.putrequest(method, path, skip_accept_encoding=True)
-        if body is not None:
+        # A synthetic host-refusal request carries its own Host header; let it
+        # be the only one (the default Host auto-header is skipped then).
+        has_host = any(str(name).lower() == "host" for name, _ in headers)
+        conn.putrequest(method, path, skip_host=has_host, skip_accept_encoding=True)
+        if chunked:
+            conn.putheader("Transfer-Encoding", "chunked")
+        elif body is not None:
             conn.putheader("Content-Length", str(len(body)))
         conn.putheader("Connection", "close")
         for name, value in headers:
             conn.putheader(name, value)
-        conn.endheaders(body)
+        if chunked:
+            conn.endheaders()
+            payload = body or b""
+            for start in range(0, len(payload), 8192):
+                part = payload[start:start + 8192]
+                conn.send(("%X\r\n" % len(part)).encode("ascii") + part + b"\r\n")
+            conn.send(b"0\r\n\r\n")
+        else:
+            conn.endheaders(body)
         resp = conn.getresponse()
-        data = resp.read()
+        if cut_after is None:
+            data = resp.read()
+        else:
+            # A recorded client disconnect: read exactly the recorded number
+            # of body bytes and close the socket, so the server sees the
+            # client leave mid-stream (tools/recorder/README.md).
+            parts = []
+            left = max(0, int(cut_after))
+            while left > 0:
+                chunk = resp.read1(min(65536, left))
+                if not chunk:
+                    break
+                parts.append(chunk)
+                left -= len(chunk)
+            data = b"".join(parts)
         return Response(status=resp.status,
                         headers=tuple((name, value) for name, value in resp.getheaders()),
                         body=data.decode("utf-8", "surrogateescape"))
@@ -1221,8 +1304,10 @@ def fetch_snapshot(host: str, port: int, timeout: float = 10.0,
     non-200, answered without a body, or answered with a body that is not JSON -
     instead of silently skipping it."""
     out = {}
+    auth = [("Authorization", "Bearer " + api_key)] if api_key else []
     for route in SNAPSHOT_ROUTES:
-        resp = http_roundtrip(host, port, "GET", route, timeout=timeout, api_key=api_key)
+        resp = http_roundtrip(host, port, "GET", route, headers=auth,
+                              timeout=timeout, api_key=api_key)
         out[route] = {"status": resp.status, "body": resp.body, "error": resp.error}
     return out
 
@@ -1366,6 +1451,54 @@ class Server:
             return scrub(str(exc), self.api_key), replies
         return None, replies
 
+    def hold_tokens(self, handle: EngineHandle) -> set:
+        """The holds this wrapper currently shows as immutable tokens: the
+        solo hold as ``("solo", None)`` and each held batch slot as
+        ``("slot", n)``. Used by the concurrent replay to map one request to
+        the one hold that appeared for it and release only that hold."""
+        try:
+            status = self.status(handle)
+        except DriverError:
+            return set()
+        if not status:
+            return set()
+        tokens = {("solo", None)} if status.get("solo_held") else set()
+        tokens.update(("slot", slot) for slot in held_slots(status))
+        return tokens
+
+    def wait_new_hold(self, handle: EngineHandle, before: set,
+                      timeout: float, done: threading.Event | None = None):
+        """Wait for one new hold token on `handle` beyond `before`. Returns
+        the token, or None when the request finished without holding (`done`)
+        or the bound passed. This is the concurrent replay's hold wait: the
+        sequential :meth:`wait_held` only needs to know that some hold exists."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            new = self.hold_tokens(handle) - set(before)
+            if new:
+                return sorted(new)[0]
+            if done is not None and done.is_set():
+                return None
+            time.sleep(POLL)
+        return None
+
+    def release_token(self, handle: EngineHandle, token):
+        """Release exactly one hold token (``("solo", None)`` or
+        ``("slot", n)``). Returns ``(error, reply)`` like :meth:`release`; an
+        already-gone hold or a failed socket is reported, not raised."""
+        if token is None or handle is None:
+            return None, None
+        if token[0] == "solo":
+            command = "RELEASE"
+        elif token[0] == "slot" and isinstance(token[1], int):
+            command = "RELEASE %d" % token[1]
+        else:
+            return "unknown hold token %r" % (token,), None
+        try:
+            return None, control_call(handle.control_sock, command)
+        except DriverError as exc:
+            return scrub(str(exc), self.api_key), None
+
     # -- the engine-stream record ------------------------------------------
     def stream_window(self, handle: EngineHandle | None, offset: int) -> bytes:
         if handle is None:
@@ -1374,10 +1507,12 @@ class Server:
 
     # -- HTTP ---------------------------------------------------------------
     def request(self, method: str, path: str, headers, body: bytes | None,
-                timeout: float) -> Response:
+                timeout: float, chunked: bool = False,
+                cut_after: int | None = None) -> Response:
         return http_roundtrip(self.host, self.port, method, path,
                               headers=headers, body=body, timeout=timeout,
-                              api_key=self.api_key)
+                              api_key=self.api_key, chunked=chunked,
+                              cut_after=cut_after)
 
     def snapshot(self, timeout: float = 10.0) -> dict:
         return fetch_snapshot(self.host, self.port, timeout=timeout,
@@ -1572,9 +1707,10 @@ class RequestResult:
 
 
 class ReplaySession:
-    """Drives a sequential replay: one request at a time through both routers,
-    comparing the answers, the engine-stream windows and the snapshots, and
-    recording the outcome in a :class:`ShadowReport`.
+    """Drives a recorded replay through both routers: concurrent (the default
+    slice-2 timeline, overlapping requests held at once) or sequential
+    (`overlap=False`, the slice-1 path). Answers, per-event engine-stream
+    windows and snapshots are compared and recorded in a :class:`ShadowReport`.
 
     ``model_map`` resolves a request's ``model`` field (an API alias) to the
     model file path its engine is started with, so an engine is found by its
@@ -1586,7 +1722,8 @@ class ReplaySession:
                  normalizer: compare.Normalizer, timeout: float,
                  pace: str = "asap", speed: float = 1.0,
                  report: "ShadowReport", quiet: float = QUIET_WAIT,
-                 model_map: ModelMap | None = None, api_key: str | None = None):
+                 model_map: ModelMap | None = None, api_key: str | None = None,
+                 overlap: bool = False):
         self.reference = reference
         self.flowtilla = flowtilla
         self.normalizer = normalizer
@@ -1597,6 +1734,7 @@ class ReplaySession:
         self.quiet = quiet
         self.model_map = model_map
         self.api_key = api_key
+        self.overlap = overlap
         self._t0 = time.monotonic()
         self._lock = threading.Lock()
 
@@ -1612,10 +1750,32 @@ class ReplaySession:
         if delay > 0:
             time.sleep(delay)
 
+    def _record_coverage(self, record: Record, answer, matched: bool,
+                         request_id) -> None:
+        """Count the request in its coverage cell(s) with the kinds its own
+        answer actually exhibited. Recorded errors/security also earn their
+        non-per-model cell; the count is only credited when the request matched
+        (an unmatched request gets no kinds)."""
+        try:
+            import g1
+        except Exception:
+            self.report.add_request(record.report_cell(), kind=record.kind,
+                                    synthetic=record.synthetic,
+                                    request_id=request_id, matched=matched)
+            return
+        known = set(self.model_map._by_name) if self.model_map else None
+        tags = g1.coverage_tags(record, answer, known_models=known)
+        self.report.add_request(tags["cell"], kinds=tags["kinds"],
+                                synthetic=record.synthetic,
+                                request_id=request_id, matched=matched)
+        for cell, kind in tags["extras"]:
+            self.report.add_request(cell, kind=kind, synthetic=False,
+                                    request_id=request_id, matched=matched)
+
     # -- one request --------------------------------------------------------
     def replay_one(self, record: Record) -> RequestResult:
         self._wait_pace(record)
-        cell = (record.api, record.model or "-")
+        cell = record.report_cell()
         event = "req:%s" % (record.id if record.id is not None else record.lineno)
         mismatches = []
 
@@ -1646,7 +1806,8 @@ class ReplaySession:
             try:
                 box["answer"] = server.request(
                     record.method, record.path_url, record.headers,
-                    record.body, self.timeout)
+                    record.body, self.timeout, chunked=record.chunked,
+                    cut_after=record.cancel_after)
             except Exception as exc:  # a bad header must not leak a key or abort
                 box["answer"] = Response(
                     status=0,
@@ -1713,10 +1874,9 @@ class ReplaySession:
                                         ref_snapshot, flow_snapshot,
                                         ref_snapshot_done, flow_snapshot_done))
         with self._lock:
-            self.report.add_request(cell, kind=record.kind,
-                                    request_id=record.id if record.id is not None
-                                    else "%s:%d" % (record.path, record.lineno),
-                                    matched=not mismatches)
+            request_id = (record.id if record.id is not None
+                          else "%s:%d" % (record.path, record.lineno))
+            self._record_coverage(record, ref_answer, not mismatches, request_id)
             for mismatch in mismatches:
                 self.report.add_mismatch(mismatch)
         return RequestResult(record=record, ref_answer=ref_answer,
@@ -1808,10 +1968,415 @@ class ReplaySession:
             clean_ref, clean_flow, self.normalizer, cell=cell, event=event))
         return out
 
+    # -- concurrent replay --------------------------------------------------
+    @staticmethod
+    def _engine_label(handle) -> str:
+        """A privacy-safe, collision-resistant engine label: a digest of the
+        canonical model path, never its file name (which can be private) and
+        never just a basename that collides across model directories."""
+        import hashlib
+        model = engine_model_arg(handle.argv)
+        if not model:
+            return "engine"
+        try:
+            canonical = os.path.realpath(model)
+        except OSError:
+            canonical = model
+        return "engine-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+    @classmethod
+    def _engine_marks(cls, server: "Server") -> dict:
+        """The current stream file and byte offset of every live engine of one
+        router, grouped by a privacy-safe engine label. The concurrent replay
+        takes one mark set before each event and compares the bytes appended
+        by each side through the event's quiet wait."""
+        marks = {}
+        for handle in server.engines():
+            label = cls._engine_label(handle)
+            marks.setdefault(label, []).append((handle.stream_file, stream_offset(handle)))
+        return marks
+
+    @staticmethod
+    def _read_stream_bytes(path, offset: int) -> bytes:
+        try:
+            data = pathlib.Path(path).read_bytes()
+        except OSError:
+            return b""
+        return data[offset:]
+
+    @classmethod
+    def _event_streams(cls, before: dict, server: "Server") -> dict:
+        """The bytes each engine label appended since `before`: the marked
+        files from their offsets, plus every engine file that appeared after
+        the marks (a load during the event starts at zero)."""
+        after = cls._engine_marks(server)
+        out = {}
+        for label in set(before) | set(after):
+            parts = []
+            seen = set()
+            for path, offset in before.get(label, []):
+                path = pathlib.Path(path)
+                parts.append(cls._read_stream_bytes(path, offset))
+                seen.add(path)
+            for path, _offset in after.get(label, []):
+                path = pathlib.Path(path)
+                if path not in seen:
+                    parts.append(cls._read_stream_bytes(path, 0))
+            out[label] = b"".join(parts)
+        return out
+
+    def _compare_event_streams(self, ref_before: dict, flow_before: dict,
+                               ref_cell: str, event: str) -> list:
+        """Compare the engine-stream window of one event across both sides,
+        per engine label and without comparing the order across engines."""
+        ref_windows = self._event_streams(ref_before, self.reference)
+        flow_windows = self._event_streams(flow_before, self.flowtilla)
+        out = []
+        for label in sorted(set(ref_windows) | set(flow_windows)):
+            out.extend(compare.compare_engine_streams(
+                {label: [ref_windows.get(label, b"")]},
+                {label: [flow_windows.get(label, b"")]},
+                cell=ref_cell, event=event))
+        return out
+
+    def _event_snapshot(self, cell: str, event: str) -> list:
+        """Take and compare the four snapshot routes for one event; returns the
+        structured mismatches."""
+        ref_snapshot = self.reference.snapshot()
+        flow_snapshot = self.flowtilla.snapshot()
+        return self._compare_snapshots(ref_snapshot, flow_snapshot, cell, event)
+
+    def _stream_handles(self, extra=()) -> list:
+        """Every live engine wrapper of both sides (plus any explicit handles),
+        for the quiet wait across all engine streams."""
+        handles = list(self.reference.engines()) + list(self.flowtilla.engines())
+        for handle in extra:
+            if handle is not None and handle not in handles:
+                handles.append(handle)
+        return handles
+
+    @staticmethod
+    def _event_name(record: Record) -> str:
+        return "req:%s" % (record.id if record.id is not None else record.lineno)
+
+    @staticmethod
+    def _engine_capacity(handle) -> int | None:
+        """The fake engine's concurrent batch slot count from its serve argv.
+        A solo engine (or one with no --max-running/--fit >= 2) exposes one
+        token, so a second overlapping request must wait for it to be freed."""
+        argv = list(getattr(handle, "argv", None) or ())
+        for flag in ("--max-running", "--fit"):
+            if flag in argv:
+                index = argv.index(flag)
+                if index + 1 < len(argv):
+                    try:
+                        value = int(argv[index + 1])
+                    except (TypeError, ValueError):
+                        continue
+                    if value >= 2:
+                        return value
+        return None
+
+    def _can_wait_for_hold(self, server, handle, tokens_before) -> bool:
+        """Whether a new arrival can expect a free hold now. A solo engine
+        already holding its one token, or a batch engine whose slots are all
+        occupied, must not block the event loop waiting for a release that only
+        a later event can send."""
+        status = server.status(handle)
+        mode = (status or {}).get("mode", "batch")
+        if mode == "solo":
+            return not (status or {}).get("solo_held") and not tokens_before
+        capacity = self._engine_capacity(handle)
+        if capacity is not None and len(tokens_before) >= capacity:
+            return False
+        return True
+
+    def _launch_concurrent(self, record: Record, allow_block: bool = True) -> dict:
+        """Start one recorded request on both sides without waiting for its
+        body to end. When `allow_block` is False (another request is already in
+        flight) an unavailable engine slot is left unclaimed: `_reconcile_holds`
+        assigns its token when a release event frees one. The request threads
+        block on the held first token; this returns the per-request state."""
+        cell = record.report_cell()
+        event = self._event_name(record)
+        mismatches = []
+        model_path = self.model_map.path_for(record.model) if self.model_map else None
+        expect_engine = (record.api in GENERATION_APIS and model_path is not None
+                         and not record.admin)
+        ref_matches = self.reference.engines_for_path(model_path) if expect_engine else []
+        flow_matches = self.flowtilla.engines_for_path(model_path) if expect_engine else []
+        mismatches.extend(self._ambiguity_mismatches(ref_matches, flow_matches, cell, event))
+        handles = {
+            "reference": ref_matches[0] if ref_matches else None,
+            "flowtilla": flow_matches[0] if flow_matches else None,
+        }
+        hold_before = {
+            "reference": self.reference.hold_tokens(handles["reference"]) if handles["reference"] else set(),
+            "flowtilla": self.flowtilla.hold_tokens(handles["flowtilla"]) if handles["flowtilla"] else set(),
+        }
+
+        ref_box: dict = {}
+        flow_box: dict = {}
+        ref_done = threading.Event()
+        flow_done = threading.Event()
+
+        def serve(server: Server, box: dict, done: threading.Event):
+            try:
+                box["answer"] = server.request(
+                    record.method, record.path_url, record.headers,
+                    record.body, self.timeout, chunked=record.chunked,
+                    cut_after=record.cancel_after)
+            except Exception as exc:  # a bad header must not leak a key or abort
+                box["answer"] = Response(
+                    status=0,
+                    error=scrub("%s: %s" % (type(exc).__name__, exc), self.api_key))
+            finally:
+                done.set()
+
+        threads = [
+            threading.Thread(target=serve, args=(self.reference, ref_box, ref_done), daemon=True),
+            threading.Thread(target=serve, args=(self.flowtilla, flow_box, flow_done), daemon=True),
+        ]
+        for thread in threads:
+            thread.start()
+
+        if expect_engine and allow_block:
+            for side, server, done in (
+                    ("reference", self.reference, ref_done),
+                    ("flowtilla", self.flowtilla, flow_done)):
+                if handles[side] is None:
+                    found = server.wait_engine_for_path(model_path, self.timeout, done)
+                    mismatches.extend(self._ambiguity_mismatches(
+                        found if side == "reference" else [],
+                        found if side == "flowtilla" else [], cell, event))
+                    handles[side] = found[0] if found else None
+
+        holds = {"reference": None, "flowtilla": None}
+        held_flags = {"reference": False, "flowtilla": False}
+        if expect_engine:
+            for side, server, done in (
+                    ("reference", self.reference, ref_done),
+                    ("flowtilla", self.flowtilla, flow_done)):
+                handle = handles[side]
+                if handle is None:
+                    continue
+                if not allow_block and not self._can_wait_for_hold(
+                        server, handle, hold_before[side]):
+                    continue
+                token = server.wait_new_hold(handle, hold_before[side], self.timeout, done)
+                holds[side] = token
+                held_flags[side] = token is not None
+
+        return {
+            "record": record, "cell": cell, "event": event,
+            "threads": threads, "boxes": {"reference": ref_box, "flowtilla": flow_box},
+            "dones": {"reference": ref_done, "flowtilla": flow_done},
+            "handles": handles, "holds": holds, "held": held_flags,
+            "mismatches": mismatches, "model_path": model_path,
+            "expect_engine": expect_engine, "order": 0,
+        }
+
+    def _reconcile_holds(self, active_by_index: dict) -> None:
+        """Assign newly appeared engine handles and free hold tokens to queued
+        active requests, in arrival order. This is what makes solo-token reuse
+        and saturating overlap work: no event blocks until a release event has
+        freed a token."""
+        for side, server in (("reference", self.reference),
+                             ("flowtilla", self.flowtilla)):
+            groups = {}
+            for index in sorted(active_by_index):
+                active = active_by_index[index]
+                if not active.get("expect_engine"):
+                    continue
+                handle = active["handles"][side]
+                if handle is None and active.get("model_path") is not None:
+                    found = server.engines_for_path(active["model_path"])
+                    if found:
+                        handle = found[0]
+                        active["handles"][side] = handle
+                        if len(found) > 1:
+                            active["mismatches"].extend(
+                                self._ambiguity_mismatches(
+                                    found if side == "reference" else [],
+                                    found if side == "flowtilla" else [],
+                                    active["cell"], active["event"]))
+                if handle is None:
+                    continue
+                groups.setdefault(str(handle.control_sock), []).append(
+                    (index, active, handle))
+            for items in groups.values():
+                handle = items[0][2]
+                tokens = server.hold_tokens(handle)
+                assigned = set()
+                for _index, active, _handle in items:
+                    token = active["holds"][side]
+                    if token is not None and token in tokens:
+                        assigned.add(token)
+                free = set(tokens) - assigned
+                for index, active, _handle in items:
+                    if active["holds"][side] is not None:
+                        continue
+                    if active["dones"][side].is_set() or not free:
+                        continue
+                    token = sorted(free)[0]
+                    active["holds"][side] = token
+                    active["held"][side] = True
+                    free.remove(token)
+
+    def _answer_only(self, active: dict, ref_answer, flow_answer) -> list:
+        """The pass-bar answer comparison (status, tracked/CORS headers, body)
+        without the snapshots or engine-stream windows, which the event loop
+        accounts per event."""
+        out = []
+        cell = active["cell"]
+        event = active["event"]
+        record = active["record"]
+        ref_bad = ref_answer.status == 0 or ref_answer.error is not None
+        flow_bad = flow_answer.status == 0 or flow_answer.error is not None
+        if ref_bad:
+            out.append(compare.Mismatch(
+                "transport", cell, event, "reference",
+                scrub(ref_answer.error or "no answer", self.api_key)))
+        if flow_bad:
+            out.append(compare.Mismatch(
+                "transport", cell, event, "flowtilla",
+                scrub(flow_answer.error or "no answer", self.api_key)))
+        if not ref_bad and not flow_bad:
+            out.extend(compare.compare_answers(
+                ref_answer.answer(), flow_answer.answer(), self.normalizer,
+                request_headers=record.headers, cell=cell, event=event))
+        return out
+
+    def _finish_concurrent(self, active: dict, ref_before: dict, flow_before: dict) -> RequestResult:
+        """Release one request's own hold tokens, wait for its two answers,
+        take the post-completion snapshot and compare everything left. The
+        release event's engine-stream window is compared against the marks
+        taken just before the release; mismatches from the arrival event are
+        already in ``active["mismatches"]``."""
+        record = active["record"]
+        cell = active["cell"]
+        event = active["event"]
+        mismatches = active["mismatches"]
+
+        # Release only the holds that appeared for this request (a batch slot
+        # number or the solo hold), never another in-flight request's slot.
+        for side, server in (("reference", self.reference), ("flowtilla", self.flowtilla)):
+            handle = active["handles"][side]
+            token = active["holds"][side]
+            if handle is None or token is None:
+                continue
+            error, _reply = server.release_token(handle, token)
+            active["holds"][side] = None
+            if error:
+                mismatches.append(compare.Mismatch(
+                    "control", cell, event, side, "release failed: %s" % error))
+
+        for thread in active["threads"]:
+            thread.join(timeout=self.timeout)
+        ref_answer = active["boxes"]["reference"].get("answer", Response(status=0, error="no answer"))
+        flow_answer = active["boxes"]["flowtilla"].get("answer", Response(status=0, error="no answer"))
+
+        wait_quiet_streams(self._stream_handles(active["handles"].values()), self.quiet)
+        mismatches.extend(self._event_snapshot(cell, "%s:done" % event))
+        mismatches.extend(self._answer_only(active, ref_answer, flow_answer))
+        mismatches.extend(self._compare_event_streams(
+            ref_before, flow_before, cell, "%s:done" % event))
+
+        with self._lock:
+            request_id = (record.id if record.id is not None
+                          else "%s:%d" % (record.path, record.lineno))
+            self._record_coverage(record, ref_answer, not mismatches, request_id)
+            for mismatch in mismatches:
+                self.report.add_mismatch(mismatch)
+        ref_snap = active.get("ref_snapshot") or {}
+        flow_snap = active.get("flow_snapshot") or {}
+        return RequestResult(record=record, ref_answer=ref_answer,
+                             flow_answer=flow_answer, ref_stream=b"",
+                             flow_stream=b"", ref_snapshot=ref_snap,
+                             flow_snapshot=flow_snap, mismatches=mismatches,
+                             held_ref=active["held"]["reference"],
+                             held_flow=active["held"]["flowtilla"])
+
+    def run_concurrent(self, records: list) -> list:
+        """Replay recorded requests on their recorded timeline: overlapping
+        requests are in flight together, each held at its first token until its
+        own release event; snapshots are taken after every arrival and release
+        event and engine-stream windows are compared per event."""
+        events = []
+        results_by_index = {}
+        vision = []
+        for index, record in enumerate(records):
+            if record.is_vision:
+                vision.append((index, record))
+                self.report.vision_skipped += 1
+                self.report.add_request(
+                    (record.api, record.model or "-"), kind="vision-skipped",
+                    request_id=record.id if record.id is not None
+                    else "%s:%d" % (record.path, record.lineno),
+                    matched=False)
+                continue
+            start = record.offset if record.offset is not None else 0.0
+            end_ms = record.rec.get("end_ms")
+            if not isinstance(end_ms, (int, float)) or isinstance(end_ms, bool) or end_ms < 0:
+                duration = 0.0
+            else:
+                duration = end_ms / 1000.0
+            events.append((start, 0, index, "arrive", record))
+            events.append((start + duration, 1, index, "release", record))
+        events.sort(key=lambda item: (item[0], item[1], item[2]))
+        active_by_index = {}
+        for when, _order, index, kind, record in events:
+            if self.pace == "recorded":
+                target = self._t0 + when / self.speed
+                delay = target - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+            if kind == "arrive":
+                event = self._event_name(record)
+                cell = record.report_cell()
+                log("replaying %s %s" % (record.method, record.path_url.split("?", 1)[0]))
+                ref_before = self._engine_marks(self.reference)
+                flow_before = self._engine_marks(self.flowtilla)
+                active = self._launch_concurrent(
+                    record, allow_block=not active_by_index)
+                active["order"] = index
+                active_by_index[index] = active
+                self._reconcile_holds(active_by_index)
+                wait_quiet_streams(self._stream_handles(active["handles"].values()), self.quiet)
+                active["mismatches"].extend(self._event_snapshot(cell, event))
+                active["mismatches"].extend(
+                    self._compare_event_streams(ref_before, flow_before, cell, event))
+                # A previously queued request may have acquired a handle/token
+                # while this arrival settled; record it for its own release.
+                self._reconcile_holds(active_by_index)
+            else:
+                self._reconcile_holds(active_by_index)
+                active = active_by_index.pop(index, None)
+                if active is None:
+                    continue
+                event = active["event"]
+                cell = active["cell"]
+                ref_before = self._engine_marks(self.reference)
+                flow_before = self._engine_marks(self.flowtilla)
+                # The release itself writes the answer's tail; take the marks
+                # before releasing so the whole release window is compared once,
+                # before the request's matched count and mismatches are reported.
+                result = self._finish_concurrent(active, ref_before, flow_before)
+                results_by_index[index] = result
+        results = []
+        for index in sorted(results_by_index):
+            results.append(results_by_index[index])
+        # Vision indices have no result (as in the sequential slice); results
+        # stay in record order for the non-vision records.
+        _ = vision
+        return results
+
     # -- the run ------------------------------------------------------------
     def run(self, records: list) -> list:
-        """Replay `records` one at a time; vision requests are counted and
-        skipped. Returns the per-request results."""
+        """Replay `records`; vision requests are counted and skipped. Returns
+        the per-request results in record order."""
+        if self.overlap:
+            return self.run_concurrent(records)
         results = []
         for record in records:
             if record.is_vision:
@@ -1833,19 +2398,13 @@ class ReplaySession:
 # --------------------------------------------------------------------------
 
 SLICE_LIMITATIONS = [
-    "sequential replay only: one request at a time; overlapping recorded "
-    "requests are serialized, never driven concurrently",
-    "no two-snapshots-a-timer-period-apart equality check and no decision-timer "
+    "no two-snapshots-a-timer-period-apart equality check and no full decision-timer "
     "margins (shadow.md §2's quiet rule is approximated by a short stream "
     "quiet-wait, not the full timer-aware settle)",
-    "client-cancel records are replayed as ordinary requests: they are not cut "
-    "at the recorded byte count and no BSTOP is sent, so a cancel's mid-stream "
-    "behaviour is not yet compared",
-    "no scripted rows (pass bar §1.3): no load-that-makes-room, RAM-guard "
-    "refusal, card hold, wake, idle unload, engine death or conversation-cache "
-    "rows yet",
-    "no coverage table or verdict: complete_g1 is false until the coverage "
-    "rows, the scripted rows and the concurrent replay land",
+    "client-cancel streams are cut at the recorded byte count by closing the "
+    "client socket; the router's own disconnect handling is compared through "
+    "answers/snapshots/engine streams, but the cancel record has no separate "
+    "timing trace",
     "vision requests are counted and skipped, not compared (G2 window)",
     "the fake hardware scripts no --gpu-plan rules by default: a real Basalt "
     "run must supply them through --hw-state or the run stops at the first "
@@ -1856,6 +2415,9 @@ SLICE_LIMITATIONS = [
     "the unit clean/planted tests drive stub routers: they prove the driver's "
     "replay and comparison logic, not the real wrapper / fake-hardware "
     "integration, which the env-gated real smoke covers",
+    "scripted rows and synthetic coverage requests run after the recorded "
+    "replay, not interleaved into its event timeline; a scripted row whose "
+    "config lacks the models/cards it needs is reported unmatched",
 ]
 
 
@@ -1863,24 +2425,41 @@ class ShadowReport:
     """A thin, privacy-safe wrapper around :class:`compare.Report`.
 
     It keeps the comparison report's counts, kinds, mismatch paths, register
-    rows and commits, and adds what this slice must state but ``Report`` does
-    not carry: the config-override header, the recording file names and count,
-    the vision-skipped count, the slice's limitations, and an explicit
-    ``complete_g1: false``. It never renders a body, prompt or answer.
+    rows and commits, and adds what this slice states but ``Report`` does not
+    carry: the config-override header, the recording file names and count, the
+    vision-skipped count, the limitations, and ``complete_g1`` (true only when
+    the coverage/scripted verdict passes in full-G1 mode off the slice-1
+    sequential path). It never renders a body, prompt or answer.
     """
 
     def __init__(self, *, reference_commit=None, flowtilla_commit=None,
-                 recording=None, config_overrides=None, limitations=None):
+                 recording=None, config_overrides=None, limitations=None,
+                 coverage=None, required_scripted=None, scripted_min=5, g1=False):
         self.report = compare.Report(reference_commit=reference_commit,
                                      flowtilla_commit=flowtilla_commit,
-                                     recording=recording or {})
+                                     recording=recording or {},
+                                     coverage=coverage,
+                                     scripted_min=scripted_min,
+                                     required_scripted=required_scripted)
         self.config_overrides = config_overrides or {}
         self.limitations = list(limitations if limitations is not None else SLICE_LIMITATIONS)
         self.vision_skipped = 0
+        self.g1_enabled = bool(g1)
         self.complete_g1 = False
 
     def add_request(self, cell, **kwargs):
         self.report.add_request(cell, **kwargs)
+
+    def add_kind(self, cell, kind):
+        self.report.add_kind(cell, kind)
+
+    def refresh_g1(self):
+        """Set complete_g1 from the configured verdict; a verdict without a
+        coverage table (the slice-1 sequential mode) can never be complete."""
+        self.complete_g1 = bool(self.g1_enabled and self.report.verdict()["pass"])
+
+    def add_scripted_row(self, row, *, matched=0, runs=0):
+        self.report.add_scripted_row(row, matched=matched, runs=runs)
 
     def add_mismatch(self, mismatch, register_row=None, scripted_row=None):
         self.report.add_mismatch(mismatch, register_row=register_row,
@@ -2037,12 +2616,14 @@ def run_shadow(args) -> int:
     servers = []
     try:
         # Per-router config copies and engine launchers.
+        effective_idle_unload = (args.idle_unload if args.idle_unload is not None
+                                 else SHADOW_IDLE_UNLOAD_S)
         py_config, py_overrides, py_cfg = prepare_config(
             config_path, "python", scratch,
-            idle_unload=args.idle_unload, idle_sleep=args.idle_sleep)
+            idle_unload=effective_idle_unload, idle_sleep=args.idle_sleep)
         ft_config, ft_overrides, _ = prepare_config(
             config_path, "flowtilla", scratch,
-            idle_unload=args.idle_unload, idle_sleep=args.idle_sleep)
+            idle_unload=effective_idle_unload, idle_sleep=args.idle_sleep)
         if key_file is not None:
             note = ("the key file %s (mode 0600), handed to the router as "
                     "--api-key-file; the key itself never sits in a config, in "
@@ -2084,21 +2665,143 @@ def run_shadow(args) -> int:
         servers.append(ft_server)
 
         normalizer = compare.Normalizer.load_rules()
+        full_g1 = not getattr(args, "sequential", False)
+        import g1
+        model_info = g1.config_models(py_cfg)
+        coverage = g1.coverage_spec(model_info) if full_g1 else None
         report = ShadowReport(
             reference_commit=reference_commit, flowtilla_commit=flowtilla_commit,
             recording=recording_meta(records, recording_paths),
-            config_overrides={"python": py_overrides, "flowtilla": ft_overrides})
+            config_overrides={"python": py_overrides, "flowtilla": ft_overrides},
+            coverage=coverage,
+            required_scripted=g1.SCRIPTED_ROWS if full_g1 else None,
+            g1=full_g1)
         session = ReplaySession(
             reference=py_server, flowtilla=ft_server, normalizer=normalizer,
             timeout=args.timeout, pace=args.pace, speed=args.speed, report=report,
-            model_map=model_map, api_key=api_key)
+            model_map=model_map, api_key=api_key, overlap=full_g1)
         results = session.run(records)
+
+        if full_g1:
+            # Synthetic coverage fills each cell's shortfall (never more than
+            # half a cell, except the error cells), then the scripted rows run
+            # against the same running routers and fake hardware.
+            context = g1.server_context(py_cfg)
+            context["cards"] = state.get("cards") or []
+            # Under an API key the Host check is moot in both routers
+            # (Python handler.py 205; Flowtilla gates.rs): fill every kind the
+            # keyed profile can observe and leave Host-not-allowed (kind_min=5)
+            # to the keyless profile below, reserving synthetic allowance for
+            # it so profile A cannot consume the cumulative half.
+            if api_key is not None:
+                host_min = (coverage.get(("security", "-"), {}) or {}).get("kind_min", 5)
+                context["skip_kinds"] = {"host-not-allowed"}
+                context["reserve_synthetic"] = {"security": host_min}
+            else:
+                # A keyless live config can observe Host refusal but not API
+                # key refusal; keep Host in this profile and skip auth kinds.
+                context["skip_kinds"] = set(g1.SECURITY_KINDS) - {"host-not-allowed"}
+            g1.fill_coverage(session, coverage, report, model_info,
+                             context=context)
+            scripted = g1.ScriptedRunner(
+                session, models=model_info, hw_states=states, meminfo=meminfo,
+                base_state=state, idle_unload=effective_idle_unload,
+                runs=getattr(args, "scripted_runs", 5))
+            scripted.run()
+            if api_key is not None:
+                # The pass bar's security cell has one pair of kinds that
+                # cannot coexist in one server config: auth refusals need a
+                # key, Host-not-allowed needs no key. Run the same two routers
+                # in a declared second keyless profile for the Host kind; both
+                # routers see the same config profile, so parity is unchanged.
+                for server in servers:
+                    server.stop()
+                servers.clear()
+                b_scratch = scratch / "security-keyless"
+                check_sock_path(b_scratch / "python" / "engines")
+                check_sock_path(b_scratch / "flowtilla" / "engines")
+                b_scratch.mkdir(parents=True, exist_ok=True)
+                b_py_config, b_py_over, b_py_cfg = prepare_config(
+                    config_path, "python", b_scratch,
+                    idle_unload=effective_idle_unload, idle_sleep=args.idle_sleep)
+                b_ft_config, b_ft_over, _ = prepare_config(
+                    config_path, "flowtilla", b_scratch,
+                    idle_unload=effective_idle_unload, idle_sleep=args.idle_sleep)
+                b_states = write_router_states(b_scratch, state)
+                b_py_launcher = write_launcher(
+                    b_scratch / "python" / "engine-bin", router="python",
+                    hw_state=b_states["python"],
+                    engine_dir=b_scratch / "python" / "engines",
+                    fake_engine=FAKE_ENGINE, real_engine=real_engine,
+                    python=sys.executable)
+                b_ft_launcher = write_launcher(
+                    b_scratch / "flowtilla" / "engine-bin", router="flowtilla",
+                    hw_state=b_states["flowtilla"],
+                    engine_dir=b_scratch / "flowtilla" / "engines",
+                    fake_engine=FAKE_ENGINE, real_engine=real_engine,
+                    python=sys.executable)
+                b_py_port = free_port()
+                b_ft_port = free_port()
+                while b_ft_port == b_py_port:
+                    b_ft_port = free_port()
+                b_py = launch_router(
+                    name="python-keyless",
+                    argv=router_argv(
+                        [str(ref_python(pathlib.Path(args.basalt_ref))), "-m",
+                         "serve.server", "--config", str(b_py_config),
+                         "--engine-bin", str(b_py_launcher), "--port",
+                         str(b_py_port), "--host", "127.0.0.1"]),
+                    cwd=pathlib.Path(args.basalt_ref),
+                    env=runtime.router_env(fake, b_states["python"]),
+                    scratch=b_scratch, meminfo=meminfo,
+                    hw_state=b_states["python"],
+                    engine_dir=b_scratch / "python" / "engines",
+                    port=b_py_port, api_key=None)
+                servers.append(b_py)
+                b_ft = launch_router(
+                    name="flowtilla-keyless",
+                    argv=router_argv(
+                        [str(pathlib.Path(args.flowtilla)), "--config",
+                         str(b_ft_config), "--engine-bin", str(b_ft_launcher),
+                         "--port", str(b_ft_port), "--host", "127.0.0.1"]),
+                    cwd=scratch, env=runtime.router_env(fake, b_states["flowtilla"]),
+                    scratch=b_scratch, meminfo=meminfo,
+                    hw_state=b_states["flowtilla"],
+                    engine_dir=b_scratch / "flowtilla" / "engines",
+                    port=b_ft_port, api_key=None)
+                servers.append(b_ft)
+                b_session = ReplaySession(
+                    reference=b_py, flowtilla=b_ft, normalizer=normalizer,
+                    timeout=args.timeout, pace="asap", speed=args.speed,
+                    report=report, model_map=model_map, api_key=None,
+                    overlap=False)
+                context_b = dict(context)
+                context_b["skip_kinds"] = set(g1.SECURITY_KINDS) - {"host-not-allowed"}
+                context_b["reserve_synthetic"] = {}
+                g1.fill_coverage(b_session, coverage, report, model_info,
+                                 context=context_b)
+                report.config_overrides["security_profile_b"] = {
+                    "reason": "Host-not-allowed is active only without an API key; "
+                              "the keyed profile covers the auth kinds",
+                    "api_key": "none",
+                    "server_overrides": b_py_over.get("server_overrides"),
+                    "idle_overrides": b_py_over.get("idle_overrides"),
+                }
+            report.refresh_g1()
+        else:
+            # The slice-1 report never claims G1 complete without a coverage
+            # table or scripted rows; its exit code stays the mismatch count.
+            report.complete_g1 = False
 
         _write_report(report, args,
                       blocked=[str(pathlib.Path(p).parent) for p in recording_paths])
-        total = sum(len(r.mismatches) for r in results)
-        log("done: %d requests replayed, %d vision skipped, %d mismatches"
-            % (len(results), report.vision_skipped, total))
+        total = len(report.to_dict()["mismatches"])
+        verdict = report.report.verdict()
+        log("done: %d requests replayed, %d vision skipped, %d mismatches, G1=%s"
+            % (len(results), report.vision_skipped, total,
+               "pass" if report.complete_g1 else "incomplete"))
+        if full_g1:
+            return 0 if verdict["pass"] else 1
         return 0 if total == 0 else 1
     finally:
         for server in servers:
@@ -2156,9 +2859,10 @@ def _write_report(report: ShadowReport, args, blocked=()) -> None:
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         prog="driver.py",
-        description="The SH1 shadow driver, slice 1: sequential replay of a "
-                    "recording set into the reference Python router and "
-                    "Flowtilla over the fake engine wrapper and fake hardware.",
+        description="The SH1 shadow driver: concurrent replay of a recording "
+                    "set plus synthetic coverage and scripted rows into the "
+                    "reference Python router and Flowtilla over the fake engine "
+                    "wrapper and fake hardware.",
         epilog="The API key is taken from the environment variable "
                "FLOWTILLA_REPLAY_KEY (as tools/recorder/replay.py does) and sent "
                "as 'Authorization: Bearer <key>'; it is never logged, never "
@@ -2207,6 +2911,11 @@ def parse_args(argv=None):
                     help="the shadow-only idle-unload override, both routers")
     ap.add_argument("--idle-sleep", type=float, default=None, metavar="S",
                     help="the shadow-only idle-sleep override, both routers")
+    ap.add_argument("--sequential", action="store_true",
+                    help="replay one request at a time without coverage or "
+                         "scripted rows (the slice-1 mode; never complete G1)")
+    ap.add_argument("--scripted-runs", type=int, default=5, metavar="N",
+                    help="runs per scripted row (the pass bar needs 5)")
     args = ap.parse_args(argv)
     if len(args.store) != len(args.date):
         ap.error("--store and --date must appear in equal numbers")

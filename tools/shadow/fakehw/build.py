@@ -17,6 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "fake_nvml.c"
+CUDA_SOURCE = HERE / "fake_cuda.c"
 CC_TIMEOUT_S = 120
 #: the marker beside a build: the exact compiler command that produced it. A
 #: build is reused only while the marker matches, so a different compiler (or
@@ -63,29 +64,38 @@ def build_fake_nvml(out_dir, cc=None, force=False):
     out_dir.mkdir(parents=True, exist_ok=True)
     lib_path = out_dir / "libnvidia-ml.so.1"
     so_path = out_dir / "libnvidia-ml.so"
+    cuda_path = out_dir / "libcuda.so.1"
     if not SOURCE.is_file():
         raise BuildError(f"{SOURCE} is not there")
+    if not CUDA_SOURCE.is_file():
+        raise BuildError(f"{CUDA_SOURCE} is not there")
     command = [_compiler(cc), "-std=c11", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra",
                "-o", str(lib_path), str(SOURCE)]
+    cuda_command = [_compiler(cc), "-std=c11", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra",
+                    "-o", str(cuda_path), str(CUDA_SOURCE)]
     stamp_path = out_dir / STAMP
-    stamp = repr(command)
-    if (not force and lib_path.is_file() and _alias_resolves(so_path, lib_path)
+    stamp = repr(command) + "\n" + repr(cuda_command)
+    if (not force and lib_path.is_file() and cuda_path.is_file()
+            and _alias_resolves(so_path, lib_path)
             and lib_path.stat().st_mtime >= SOURCE.stat().st_mtime
+            and cuda_path.stat().st_mtime >= CUDA_SOURCE.stat().st_mtime
             and stamp_path.is_file() and stamp_path.read_text(encoding="utf-8") == stamp):
         return Build(out_dir, lib_path, so_path)
-    try:
-        proc = subprocess.run(command, capture_output=True, text=True, timeout=CC_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise BuildError(f"running the C compiler {command[0]!r} failed: {e}") from e
-    if proc.returncode != 0:
-        raise BuildError(f"{command[0]} exited {proc.returncode}:\n{proc.stderr.strip()}")
+    for build_command in (command, cuda_command):
+        try:
+            proc = subprocess.run(build_command, capture_output=True, text=True,
+                                  timeout=CC_TIMEOUT_S)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise BuildError(f"running the C compiler {build_command[0]!r} failed: {e}") from e
+        if proc.returncode != 0:
+            raise BuildError(f"{build_command[0]} exited {proc.returncode}:\n{proc.stderr.strip()}")
+        if proc.stderr.strip():
+            # the compiler's warnings stay visible even on a build that succeeded
+            print(f"{build_command[0]} said:\n{proc.stderr.strip()}", file=sys.stderr)
     if so_path.is_symlink() or so_path.exists():
         so_path.unlink()
     os.symlink(lib_path.name, so_path)
     stamp_path.write_text(stamp, encoding="utf-8")
-    if proc.stderr.strip():
-        # the compiler's warnings stay visible even on a build that succeeded
-        print(f"{command[0]} said:\n{proc.stderr.strip()}", file=sys.stderr)
     return Build(out_dir, lib_path, so_path)
 
 
@@ -97,7 +107,8 @@ def locate_fake_nvml(out_dir):
     out_dir = Path(out_dir)
     lib_path = out_dir / "libnvidia-ml.so.1"
     so_path = out_dir / "libnvidia-ml.so"
-    if lib_path.is_file() and _alias_resolves(so_path, lib_path):
+    cuda_path = out_dir / "libcuda.so.1"
+    if lib_path.is_file() and cuda_path.is_file() and _alias_resolves(so_path, lib_path):
         return Build(out_dir, lib_path, so_path)
     return None
 

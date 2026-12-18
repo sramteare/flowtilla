@@ -911,6 +911,13 @@ class TestBuildAndStage(unittest.TestCase):
         built = runtime.build.build_fake_nvml(out)
         self.assertTrue(built.lib_path.is_file())
         self.assertTrue(built.so_path.is_symlink())
+        cuda = out / "libcuda.so.1"
+        self.assertTrue(cuda.is_file(), "the fake CUDA checkpoint driver is staged")
+        import ctypes
+        driver = ctypes.CDLL(str(cuda))
+        self.assertEqual(driver.cuInit(0), 0)
+        driver.cuCheckpointProcessLock.argtypes = [ctypes.c_int, ctypes.c_void_p]
+        self.assertEqual(driver.cuCheckpointProcessLock(os.getpid(), None), 0)
         again = runtime.build.build_fake_nvml(out)                  # reused, not older than the source
         self.assertEqual(again, built)
         found = runtime.build.locate_fake_nvml(out)

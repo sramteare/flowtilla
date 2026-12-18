@@ -10,7 +10,7 @@ source is compiled at run time (the host's `cc`), never committed as a binary.
 
 | file | does |
 | --- | --- |
-| `fake_nvml.c` | the fake `libnvidia-ml.so.1`: C11, reads the state document fresh on every call |
+| `fake_nvml.c (the NVML shim) and fake_cuda.c (a minimal CUDA checkpoint driver for the sleep/wake rows)` | the fake `libnvidia-ml.so.1`: C11, reads the state document fresh on every call |
 | `build.py` | compiles it into a caller-chosen directory as `libnvidia-ml.so.1` (+ `.so` alias); reports compiler errors |
 | `fake_nvidia_smi.py` | the fake `nvidia-smi`: the query forms the routers and the driver use, over the same state |
 | `runtime.py` | the driver's API: stage the fakes, build the router environment, write the fake meminfo, the bwrap prefix |

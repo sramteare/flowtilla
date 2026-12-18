@@ -172,10 +172,18 @@ class StubRouter:
                  model_path=MODEL_PATH,
                  response_status=200, response_body=None, response_headers=None,
                  snapshot_docs=None, snapshot_status=None,
-                 stream_bytes=b"PROMPT 5\nhello\n", hold=True):
+                 stream_bytes=b"PROMPT 5\nhello\n", hold=True,
+                 capacity=2, mode="batch", api_key=None):
         self.name = name
         self.model = model
         self.model_path = model_path
+        self.capacity = int(capacity)
+        self.mode = mode
+        self.api_key = api_key
+        self._killed = False
+        self._loaded = {}
+        self._mibs = {}
+        self._engine_seq = 0
         self.hw_state = pathlib.Path(hw_state)
         self.engine_dir = pathlib.Path(engine_dir)
         self.engine_dir.mkdir(parents=True, exist_ok=True)
@@ -193,20 +201,84 @@ class StubRouter:
         self.snapshot_status = snapshot_status or {}
         self.stream_bytes = stream_bytes
         self.hold = hold
-        self._release = threading.Event()
-        self._held = threading.Event()
+        self._hold_lock = threading.Lock()
+        self._hold_cv = threading.Condition(self._hold_lock)
+        self._held_slots = {}
+        self._next_slot = 0
+        self._active_lock = threading.Lock()
+        self._active = 0
+        self.max_active = 0
         self._stopping = threading.Event()
         self._register_engine()
         self._start()
 
     # -- fake-hardware registration ----------------------------------------
-    def _register_engine(self):
+    def _path_for(self, alias):
+        if alias == self.model:
+            return self.model_path
+        return "/fake-models/%s.basalt" % alias
+
+    def _write_engines(self):
         doc = driver.read_state_doc(self.hw_state)
-        doc.setdefault("engines", []).append({
-            "pid": self.pid, "child_pid": self.pid + 1, "cards": [0], "mib": 1024,
-            "argv": ["--serve", "--model", self.model_path],
-            "started": "2026-12-17T00:00:00.000Z"})
+        entries = []
+        for alias, model_path in self._loaded.items():
+            entries.append({
+                "pid": self.pid, "child_pid": self.pid + 1, "cards": [0],
+                "mib": int(self._mibs.get(alias, 1024)),
+                "argv": (["--serve", "--model", model_path]
+                         + (["--max-running", str(self.capacity)]
+                            if self.mode == "batch" else [])),
+                "started": "2026-12-17T00:00:00.%06dZ" % self._engine_seq})
+        doc["engines"] = entries
         self.hw_state.write_text(json.dumps(doc), encoding="utf-8")
+
+    def _register_engine(self):
+        self._loaded[self.model] = self.model_path
+        self._mibs[self.model] = 1024
+        self._write_engines()
+
+    def _admin_load(self, alias):
+        self._killed = False
+        doc = driver.read_state_doc(self.hw_state)
+        ram = doc.get("ram") if isinstance(doc.get("ram"), dict) else {}
+        available = ram.get("MemAvailable")
+        if isinstance(available, (int, float)) and available < 1024 * 1024:
+            return (503, [("Content-Type", "application/json"),
+                          ("Retry-After", "5")],
+                    json.dumps({"error": {"type": "server_error",
+                                          "message": "RAM below floor"}}))
+        if alias is not None and alias not in self._loaded:
+            self._loaded.clear()
+            self._mibs.clear()
+        if alias is not None:
+            self._loaded[alias] = self._path_for(alias)
+            self._mibs[alias] = 1024
+        self._engine_seq += 1
+        self._write_engines()
+        return 200, [("Content-Type", "application/json")], "{}"
+
+    def _admin_unload(self, alias=None):
+        if alias is None:
+            self._loaded.clear()
+            self._mibs.clear()
+        else:
+            self._loaded.pop(alias, None)
+            self._mibs.pop(alias, None)
+        self._engine_seq += 1
+        self._write_engines()
+        return 200, [("Content-Type", "application/json")], "{}"
+
+    def _admin_sleep(self):
+        for alias in list(self._loaded):
+            self._mibs[alias] = 0
+        self._write_engines()
+        return 200, [("Content-Type", "application/json")], "{}"
+
+    def _admin_wake(self):
+        for alias in list(self._loaded):
+            self._mibs[alias] = 1024
+        self._write_engines()
+        return 200, [("Content-Type", "application/json")], "{}"
 
     # -- servers ------------------------------------------------------------
     def _start(self):
@@ -244,6 +316,19 @@ class StubRouter:
 
             def do_GET(self):
                 route = self.path.split("?", 1)[0]
+                allowed_hosts = ("127.0.0.1:%d" % stub.port,
+                                 "localhost:%d" % stub.port)
+                if (stub.api_key is None
+                        and self.headers.get("Host", "") not in allowed_hosts):
+                    self._send(403, [("Content-Type", "application/json")],
+                               json.dumps({"error": "Host not allowed"}))
+                    return
+                if (stub.api_key is not None and route.startswith("/v1/")
+                        and self.headers.get("Authorization")
+                        != "Bearer " + stub.api_key):
+                    self._send(401, [("Content-Type", "application/json")],
+                               json.dumps({"error": "unauthorized"}))
+                    return
                 if route == "/health":
                     self._send(200, [("Content-Type", "application/json")], "{}")
                 elif route in stub.snapshot_docs:
@@ -261,11 +346,47 @@ class StubRouter:
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length else b""
                 route = self.path.split("?", 1)[0]
+                allowed_hosts = ("127.0.0.1:%d" % stub.port,
+                                 "localhost:%d" % stub.port)
+                if (stub.api_key is None
+                        and self.headers.get("Host", "") not in allowed_hosts):
+                    self._send(403, [("Content-Type", "application/json")],
+                               json.dumps({"error": "Host not allowed"}))
+                    return
+                if (stub.api_key is not None and route.startswith("/v1/")
+                        and self.headers.get("Authorization")
+                        != "Bearer " + stub.api_key):
+                    self._send(401, [("Content-Type", "application/json")],
+                               json.dumps({"error": "unauthorized"}))
+                    return
                 if driver.is_admin("POST", route):
-                    # An admin route holds no engine: answered at once.
-                    self._send(200, [("Content-Type", "application/json")], "{}")
+                    try:
+                        admin_body = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+                    except ValueError:
+                        admin_body = {}
+                    alias = admin_body.get("model") if isinstance(admin_body, dict) else None
+                    if route == "/v1/load":
+                        status, headers, body = stub._admin_load(alias)
+                        self._send(status, headers, body)
+                    elif route == "/v1/unload":
+                        status, headers, body = stub._admin_unload(alias)
+                        self._send(status, headers, body)
+                    elif route == "/sleep":
+                        status, headers, body = stub._admin_sleep()
+                        self._send(status, headers, body)
+                    elif route == "/wake":
+                        status, headers, body = stub._admin_wake()
+                        self._send(status, headers, body)
+                    elif route == "/v1/cards":
+                        busy = bool(stub._held_map())
+                        self._send(202 if busy else 200,
+                                   [("Content-Type", "application/json")],
+                                   json.dumps({"status": "pending" if busy else "ok"}))
+                    else:
+                        self._send(200, [("Content-Type", "application/json")], "{}")
                     return
                 named = None
+                obj = None
                 try:
                     obj = json.loads(raw.decode("utf-8", "replace"))
                     if isinstance(obj, dict):
@@ -280,17 +401,93 @@ class StubRouter:
                                json.dumps({"error": "model not found",
                                            "model": named}))
                     return
-                with open(stub.stream_file, "ab") as handle:
-                    handle.write(stub.stream_bytes)
-                if stub.hold:
-                    stub._held.set()
-                    stub._release.wait(timeout=30)
-                    stub._release.clear()
-                    stub._held.clear()
-                self._send(stub.response_status, stub.response_headers,
-                           stub.response_body)
+                if route in ("/v1/chat/completions", "/v1/messages") and not (
+                        isinstance(obj, dict) and isinstance(obj.get("messages"), list)):
+                    self._send(400, [("Content-Type", "application/json")],
+                               json.dumps({"error": "missing messages"}))
+                    return
+                with stub._active_lock:
+                    stub._active += 1
+                    stub.max_active = max(stub.max_active, stub._active)
+                try:
+                    # A generation request auto-loads an unloaded model.
+                    if stub.model not in stub._loaded:
+                        stub._killed = False
+                        stub._loaded[stub.model] = stub.model_path
+                        stub._mibs[stub.model] = 1024
+                        stub._engine_seq += 1
+                        stub._write_engines()
+                    messages = obj.get("messages") if isinstance(obj, dict) else None
+                    continuation = (isinstance(messages, list)
+                                    and len(messages) > 1
+                                    and any(isinstance(m, dict)
+                                            and m.get("role") == "assistant"
+                                            for m in messages))
+                    suffix = b"PMATCH 1 1:5\n" if continuation else b""
+                    with open(stub.stream_file, "ab") as handle:
+                        handle.write(stub.stream_bytes + suffix)
+                    if stub.hold:
+                        _slot, released = stub._begin_hold()
+                        released.wait(timeout=30)
+                    if stub._killed:
+                        self._send(500, [("Content-Type", "application/json")],
+                                   json.dumps({"error": {
+                                       "type": "server_error",
+                                       "message": "engine died"}}))
+                        return
+                    body = stub.response_body
+                    if continuation:
+                        try:
+                            value = json.loads(body)
+                        except (ValueError, TypeError):
+                            value = None
+                        if isinstance(value, dict):
+                            usage = value.setdefault("usage", {})
+                            if isinstance(usage, dict):
+                                usage["prompt_tokens_details"] = {"cached_tokens": 5}
+                            body = json.dumps(value)
+                    self._send(stub.response_status, stub.response_headers, body)
+                finally:
+                    with stub._active_lock:
+                        stub._active -= 1
 
         return Handler
+
+    def _begin_hold(self):
+        """Register one held request and return its slot and release event.
+        A request's hold exists in STATUS until RELEASE; in batch mode at most
+        `capacity` requests hold at once (the rest queue until a slot frees),
+        and in solo mode one request holds the solo token."""
+        with self._hold_cv:
+            limit = 1
+            if self.mode == "batch":
+                limit = max(1, self.capacity)
+            while len(self._held_slots) >= limit and not self._stopping.is_set():
+                self._hold_cv.wait(timeout=0.05)
+            slot = self._next_slot
+            self._next_slot += 1
+            released = threading.Event()
+            self._held_slots[slot] = released
+            return slot, released
+
+    def _held_map(self):
+        with self._hold_lock:
+            return dict(self._held_slots)
+
+    def _release_slots(self, slot=None):
+        with self._hold_cv:
+            if slot is None:
+                slots = list(self._held_slots)
+            elif slot in self._held_slots:
+                slots = [slot]
+            else:
+                slots = []
+            events = [self._held_slots.pop(s) for s in slots]
+        for event in events:
+            event.set()
+        with self._hold_cv:
+            self._hold_cv.notify_all()
+        return slots
 
     def _ctl_loop(self):
         while not self._stopping.is_set():
@@ -311,16 +508,40 @@ class StubRouter:
                 words = line.decode("utf-8", "replace").split()
                 head = words[0].upper() if words else ""
                 if head == "STATUS":
-                    held = self._held.is_set()
-                    status = {"mode": "solo", "solo_held": held,
-                              "solo_held_lines": 1 if held else 0,
-                              "slots": {}, "pending_slots": {},
-                              "released_slots": [], "child_pid": self.pid + 1,
-                              "child_alive": True, "wrapper_pid": self.pid}
+                    held = self._held_map()
+                    if self.mode == "solo":
+                        status = {"mode": "solo", "solo_held": bool(held),
+                                  "solo_held_lines": 1 if held else 0,
+                                  "slots": {}, "pending_slots": {},
+                                  "released_slots": [],
+                                  "child_pid": self.pid + 1,
+                                  "child_alive": True, "wrapper_pid": self.pid}
+                    else:
+                        status = {"mode": "batch", "solo_held": False,
+                                  "solo_held_lines": 0,
+                                  "slots": {str(slot): 1 for slot in sorted(held)},
+                                  "pending_slots": {}, "released_slots": [],
+                                  "child_pid": self.pid + 1,
+                                  "child_alive": True, "wrapper_pid": self.pid}
                     conn.sendall(("OK " + json.dumps(status)).encode() + b"\n")
                 elif head == "RELEASE":
-                    self._release.set()
+                    if len(words) == 2 and words[1].isdigit():
+                        self._release_slots(int(words[1]))
+                    else:
+                        self._release_slots()
                     conn.sendall(b"OK\n")
+                elif head == "KILL":
+                    # The stub is the test process: never signal it. Mark the
+                    # fake engine dead, remove its registered entry (as the
+                    # real wrapper does when its child dies), and release the
+                    # held request so both routers answer with the failure.
+                    self._killed = True
+                    self._loaded.clear()
+                    self._mibs.clear()
+                    self._engine_seq += 1
+                    self._write_engines()
+                    self._release_slots()
+                    conn.sendall(b"OK killing SIGKILL\n")
                 else:
                     conn.sendall(b"ERR unknown control command\n")
         except (OSError, ValueError):
@@ -333,7 +554,9 @@ class StubRouter:
 
     def stop(self):
         self._stopping.set()
-        self._release.set()
+        with self._hold_cv:
+            self._hold_cv.notify_all()
+        self._release_slots()
         try:
             self._http.shutdown()
         except OSError:
@@ -362,7 +585,8 @@ class DriverHarness:
     the whole ``scratch/e/ctl.<pid>.sock`` path has to stay under it (the real
     driver guards this too - see ``driver.check_sock_path``)."""
 
-    def __init__(self, test, *, python_kw=None, flowtilla_kw=None):
+    def __init__(self, test, *, python_kw=None, flowtilla_kw=None,
+                 api_key=None):
         self.scratch = test._scratch
         self.scratch.mkdir(parents=True, exist_ok=True)
         states = driver.write_router_states(self.scratch, driver.default_hw_state())
@@ -372,18 +596,25 @@ class DriverHarness:
         self.ft_engines = self.scratch / "f"
         driver.check_sock_path(self.py_engines)
         driver.check_sock_path(self.ft_engines)
+        py_kw = dict(python_kw or {})
+        ft_kw = dict(flowtilla_kw or {})
+        if api_key is not None:
+            py_kw.setdefault("api_key", api_key)
+            ft_kw.setdefault("api_key", api_key)
         self.python_stub = StubRouter(
             name="python", hw_state=self.py_state,
-            engine_dir=self.py_engines, **(python_kw or {}))
+            engine_dir=self.py_engines, **py_kw)
         self.flowtilla_stub = StubRouter(
             name="flowtilla", hw_state=self.ft_state,
-            engine_dir=self.ft_engines, **(flowtilla_kw or {}))
+            engine_dir=self.ft_engines, **ft_kw)
         self.reference = driver.Server(
             "python", host="127.0.0.1", port=self.python_stub.port,
-            hw_state=self.py_state, engine_dir=self.py_engines, proc=None)
+            hw_state=self.py_state, engine_dir=self.py_engines, proc=None,
+            api_key=api_key)
         self.flowtilla = driver.Server(
             "flowtilla", host="127.0.0.1", port=self.flowtilla_stub.port,
-            hw_state=self.ft_state, engine_dir=self.ft_engines, proc=None)
+            hw_state=self.ft_state, engine_dir=self.ft_engines, proc=None,
+            api_key=api_key)
         self.cfg = {"version": 2, "models": [{"model": MODEL_PATH, "alias": MODEL}]}
         self.model_map = driver.ModelMap.from_config(self.cfg)
         self.report = driver.ShadowReport(
@@ -393,7 +624,8 @@ class DriverHarness:
         self.session = driver.ReplaySession(
             reference=self.reference, flowtilla=self.flowtilla,
             normalizer=compare.Normalizer.load_rules(), timeout=15.0,
-            pace="asap", report=self.report, model_map=self.model_map)
+            pace="asap", report=self.report, model_map=self.model_map,
+            api_key=api_key)
 
     def close(self):
         self.python_stub.stop()
@@ -865,6 +1097,110 @@ class TestSnapshotNormalization(DriverTest):
 # Unit tests: config preparation
 # --------------------------------------------------------------------------
 
+class TestDriverHelpers(DriverTest):
+    def test_cancel_cut_limit_counts_chunk_bytes(self):
+        rec = {"error": "client disconnected",
+               "chunks": [[0, "abcd"], [1, "ef"]], "chunks_b64": False}
+        self.assertEqual(driver.cancel_cut_limit(rec), 6)
+        rec_b64 = {"error": "client disconnected", "chunks_b64": True,
+                   "chunks": [[0, "YWJj"]]}
+        self.assertEqual(driver.cancel_cut_limit(rec_b64), 3)
+        self.assertIsNone(driver.cancel_cut_limit({"error": None, "chunks": []}))
+
+    def test_cached_fake_engine_persists_conversation_across_restart(self):
+        import select
+        cache = self._scratch / "conv-cache"
+        fake = HERE / "fakehw" / "fake_batch_cached.py"
+
+        def start():
+            return subprocess.Popen(
+                [sys.executable, str(fake), "--max-running", "2",
+                 "--conversation-cache-dir", str(cache.resolve())],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE)
+
+        def read_until(proc, predicate):
+            lines = []
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if not hasattr(proc, "_rbuf"):
+                    proc._rbuf = b""
+                while b"\n" in proc._rbuf:
+                    raw, proc._rbuf = proc._rbuf.split(b"\n", 1)
+                    line = raw.decode("utf-8", "replace")
+                    lines.append(line)
+                    if predicate(line):
+                        return lines
+                ready, _, _ = select.select([proc.stdout], [], [], 0.5)
+                if not ready:
+                    continue
+                chunk = os.read(proc.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                proc._rbuf += chunk
+            raise AssertionError("fake engine produced no matching line: %r" % lines)
+
+        def send(proc, text):
+            proc.stdin.write((text + "\n").encode())
+            proc.stdin.flush()
+
+        first = start()
+        try:
+            read_until(first, lambda l: l.startswith("READY"))
+            send(first, "BGEN 0 1 104,101,108,108,111")
+            lines = read_until(first, lambda l: l.startswith("BADM 0"))
+            self.assertTrue(any(l.startswith("DONE ") for l in lines), lines)
+            send(first, "QUIT")
+            first.wait(timeout=5)
+        finally:
+            if first.poll() is None:
+                first.kill()
+                first.wait(timeout=5)
+            for stream in (first.stdin, first.stdout, first.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        saved = json.loads((cache / "shadow-conversations.json").read_text())
+        self.assertIn("0", saved["held_slot"])
+        second = start()
+        try:
+            read_until(second, lambda l: l.startswith("READY"))
+            second.stdin.write(b"PROMPT 7\n")
+            second.stdin.flush()
+            second.stdin.write(b"hellokX")
+            second.stdin.flush()
+            read_until(second, lambda l: l.startswith("PROMPT "))
+            send(second, "PMATCH 1")
+            pmatch = read_until(second, lambda l: l.startswith("PMATCH "))
+            self.assertIn("PMATCH 1", pmatch[-1])
+            self.assertNotEqual(pmatch[-1].split()[2], "0:5")
+            send(second, "BGEN 0 1 104,101,108,108,111,107,88")
+            lines = read_until(second, lambda l: l.startswith("BADM 0"))
+            done = [l for l in lines if l.startswith("DONE ")][-1]
+            self.assertNotEqual(done.split()[8], "0")
+            send(second, "QUIT")
+            second.wait(timeout=5)
+        finally:
+            if second.poll() is None:
+                second.kill()
+                second.wait(timeout=5)
+            for stream in (second.stdin, second.stdout, second.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def test_engine_label_hides_model_basename_and_collisions(self):
+        handle = driver.EngineHandle(1, pathlib.Path("/x/ctl"), pathlib.Path("/x/s"),
+                                     ["--serve", "--model", "/private/secret-name.basalt"])
+        label = driver.ReplaySession._engine_label(handle)
+        self.assertNotIn("secret-name", label)
+        self.assertNotIn("private", label)
+        other = driver.EngineHandle(2, pathlib.Path("/x/ctl2"), pathlib.Path("/x/s2"),
+                                    ["--serve", "--model", "/private/other/secret-name.basalt"])
+        self.assertNotEqual(label, driver.ReplaySession._engine_label(other))
+
 class TestConfig(DriverTest):
     def _write_cfg(self, cfg):
         cfg_dir = self._scratch / "origcfg"
@@ -1316,6 +1652,16 @@ class TestCli(DriverTest):
             driver.parse_args(["--config", "c", "--basalt-ref", "r",
                                "--flowtilla", "f", "--recording", "x"])
 
+    def test_parse_args_full_g1_default_and_sequential_flag(self):
+        argv = ["--config", "c", "--basalt-ref", "r", "--flowtilla", "f",
+                "--real-engine", "/bin/true"]
+        args = driver.parse_args(argv)
+        self.assertFalse(args.sequential)
+        self.assertEqual(args.scripted_runs, 5)
+        args = driver.parse_args(argv + ["--sequential", "--scripted-runs", "2"])
+        self.assertTrue(args.sequential)
+        self.assertEqual(args.scripted_runs, 2)
+
     def test_parse_args_store_date_must_pair(self):
         with self.assertRaises(SystemExit):
             driver.parse_args(["--config", "c", "--basalt-ref", "r",
@@ -1373,6 +1719,41 @@ class TestDriverClean(DriverTest):
             blob = json.dumps(data) + harness.report.render_markdown()
             self.assertNotIn("PROMPT-SECRET-r1", blob)
             self.assertNotIn("chatcmpl-abc123", blob)
+        finally:
+            harness.close()
+
+    def test_sequential_auto_loads_engine_after_request_starts(self):
+        harness = DriverHarness(self)
+        try:
+            for stub in (harness.python_stub, harness.flowtilla_stub):
+                stub._loaded.clear()
+                stub._mibs.clear()
+                stub._write_engines()
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("r1", "2026-12-17T10:00:01.000Z")])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].mismatches, [])
+            self.assertTrue(results[0].ref_answer.status, 200)
+        finally:
+            harness.close()
+
+    def test_client_disconnect_cut_at_recorded_bytes_credits_cancel(self):
+        harness = DriverHarness(self,
+                                python_kw={"response_body": "0123456789"},
+                                flowtilla_kw={"response_body": "0123456789"})
+        try:
+            rec = make_rec("c1", "2026-12-17T10:00:01.000Z", stream=True,
+                           error="client disconnected")
+            rec["chunks"] = [[0, "01234"]]
+            path = write_recording(harness.scratch / "rec.jsonl", [rec])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].mismatches, [])
+            self.assertEqual(results[0].ref_answer.body, "01234")
+            cell = harness.report.to_dict()["cells"]["openai-chat / %s" % MODEL]
+            self.assertIn("client-cancel", cell["kinds"])
+            self.assertEqual(cell["matched"], 1)
         finally:
             harness.close()
 
@@ -1461,9 +1842,128 @@ class TestDriverClean(DriverTest):
             harness.close()
 
 
+class TestDriverConcurrent(DriverTest):
+    """The concurrent replay (SH1 slice 2): overlapping recorded requests stay
+    in flight together, each holds its own batch slot, a release frees only its
+    request's slot, and snapshots/engine-stream windows are compared per event."""
+
+    def _concurrent_session(self, harness):
+        harness.session.overlap = True
+        harness.session.timeout = 10.0
+
+    def test_overlapping_requests_are_in_flight_together(self):
+        harness = DriverHarness(self)
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=1000),
+                make_rec("b", "2026-12-17T10:00:01.100Z", end_ms=1000),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual([r.record.id for r in results], ["a", "b"])
+            self.assertTrue(all(not r.mismatches for r in results))
+            self.assertGreaterEqual(harness.python_stub.max_active, 2)
+            self.assertGreaterEqual(harness.flowtilla_stub.max_active, 2)
+            self.assertTrue(all(r.held_ref and r.held_flow for r in results))
+            data = harness.report.to_dict()
+            cell = data["cells"]["openai-chat / %s" % MODEL]
+            self.assertEqual(cell["matched"], 2)
+            self.assertEqual(cell["total"], 2)
+        finally:
+            harness.close()
+
+    def test_non_overlapping_requests_stay_sequential(self):
+        harness = DriverHarness(self)
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=100),
+                make_rec("b", "2026-12-17T10:00:02.000Z", end_ms=100),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual(len(results), 2)
+            self.assertTrue(all(not r.mismatches for r in results))
+            self.assertEqual(harness.python_stub.max_active, 1)
+            self.assertEqual(harness.flowtilla_stub.max_active, 1)
+        finally:
+            harness.close()
+
+    def test_concurrent_planted_answer_mismatch_is_reported(self):
+        harness = DriverHarness(self,
+                                flowtilla_kw={"response_body": default_chat_body(MODEL).replace("hello", "bye")})
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=1000),
+                make_rec("b", "2026-12-17T10:00:01.100Z", end_ms=1000),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual(len(results), 2)
+            self.assertTrue(any(r.mismatches for r in results))
+            self.assertTrue(all(r.mismatches for r in results))
+            report = harness.report.to_dict()
+            self.assertEqual(len(report["mismatches"]), 2)
+        finally:
+            harness.close()
+
+    def test_concurrent_engine_stream_window_mismatch_is_reported(self):
+        harness = DriverHarness(self, flowtilla_kw={"stream_bytes": b"PROMPT 5\nDIFFERENT\n"})
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=1000),
+                make_rec("b", "2026-12-17T10:00:01.100Z", end_ms=1000),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            kinds = [m.kind for r in results for m in r.mismatches]
+            self.assertIn("engine-stream", kinds)
+            report = harness.report.to_dict()
+            cell = report["cells"]["openai-chat / %s" % MODEL]
+            self.assertEqual(cell["matched"], 0)
+        finally:
+            harness.close()
+
+
 # --------------------------------------------------------------------------
 # Driver-level tests: two stub routers, planted mismatches
 # --------------------------------------------------------------------------
+
+    def test_solo_engine_queues_overlap_without_deadlock(self):
+        harness = DriverHarness(self, python_kw={"mode": "solo"},
+                                flowtilla_kw={"mode": "solo"})
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=1000),
+                make_rec("b", "2026-12-17T10:00:01.100Z", end_ms=1000),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual([r.record.id for r in results], ["a", "b"])
+            self.assertTrue(all(not r.mismatches for r in results),
+                            [r.mismatches for r in results])
+            self.assertTrue(all(r.held_ref and r.held_flow for r in results))
+        finally:
+            harness.close()
+
+    def test_saturated_batch_engine_queues_overlap_without_deadlock(self):
+        harness = DriverHarness(self,
+                                python_kw={"capacity": 2},
+                                flowtilla_kw={"capacity": 2})
+        try:
+            self._concurrent_session(harness)
+            path = write_recording(harness.scratch / "rec.jsonl", [
+                make_rec("a", "2026-12-17T10:00:01.000Z", end_ms=1000),
+                make_rec("b", "2026-12-17T10:00:01.100Z", end_ms=1000),
+                make_rec("c", "2026-12-17T10:00:01.200Z", end_ms=1000),
+            ])
+            results = harness.session.run(driver.load_records([path]))
+            self.assertEqual([r.record.id for r in results], ["a", "b", "c"])
+            self.assertTrue(all(not r.mismatches for r in results),
+                            [r.mismatches for r in results])
+            self.assertTrue(all(r.held_ref and r.held_flow for r in results))
+            self.assertGreaterEqual(harness.python_stub.max_active, 3)
+        finally:
+            harness.close()
 
 class TestDriverPlanted(DriverTest):
     def test_planted_status_mismatch(self):

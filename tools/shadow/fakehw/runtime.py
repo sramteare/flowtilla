@@ -121,6 +121,21 @@ def router_env(fake, hw_state, base_env=None):
     return env
 
 
+def _meminfo_payload(ram):
+    missing = [field for field in MEMINFO_REQUIRED if not isinstance(ram, dict) or field not in ram]
+    if missing:
+        raise ValueError(f"the state's ram object is missing {', '.join(missing)}")
+    lines = []
+    written = set()
+    for field in MEMINFO_FIELDS:
+        value = ram.get(field, 0)
+        lines.append(f"{field + ':':<16}{value:>10} kB")
+        written.add(field)
+    for field in sorted(k for k in ram if k not in written):
+        lines.append(f"{field + ':':<16}{ram[field]:>10} kB")
+    return "\n".join(lines) + "\n"
+
+
 def write_meminfo(path, ram):
     """Write a fake /proc/meminfo document at `path` from the state's `ram`
     object and return the path.
@@ -137,18 +152,7 @@ def write_meminfo(path, ram):
     existing mode (0644 when there is none), then os.replace'd into place; a
     failure removes the temp file and leaves whatever was at `path` whole.
     """
-    missing = [field for field in MEMINFO_REQUIRED if not isinstance(ram, dict) or field not in ram]
-    if missing:
-        raise ValueError(f"the state's ram object is missing {', '.join(missing)}")
-    lines = []
-    written = set()
-    for field in MEMINFO_FIELDS:
-        value = ram.get(field, 0)
-        lines.append(f"{field + ':':<16}{value:>10} kB")
-        written.add(field)
-    for field in sorted(k for k in ram if k not in written):
-        lines.append(f"{field + ':':<16}{ram[field]:>10} kB")
-    payload = "\n".join(lines) + "\n"
+    payload = _meminfo_payload(ram)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -202,3 +206,20 @@ def meminfo_bwrap(command, meminfo_path, extra_args=None):
     if extra_args:
         prefix.extend(str(arg) for arg in extra_args)
     return prefix + ["--"] + [str(part) for part in command]
+
+def rewrite_meminfo(path, ram):
+    """Rewrite the fake /proc/meminfo at `path` IN PLACE (same inode), so a
+    running router whose mount namespace bind-mounts this file over
+    /proc/meminfo sees the new values. `write_meminfo` replaces the file
+    atomically and is the right initial write before the routers start; a
+    bind mount keeps the old inode after a replace, so the scripted RAM-guard
+    row uses this same-inode rewrite while the routers run."""
+    payload = _meminfo_payload(ram).encode("ascii")
+    path = Path(path)
+    with open(path, "r+b") as out:
+        out.seek(0)
+        out.write(payload)
+        out.truncate()
+        out.flush()
+        os.fsync(out.fileno())
+    return path

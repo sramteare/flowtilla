@@ -1,9 +1,14 @@
 # MVP cutover: the shadow (design)
 
-Status: DESIGN (SH1, 2026-12-10). The driver is built after its depends (RC1a, TG1, LC5b) land; this note fixes what it
-does so the pieces it needs can be asked for early. It implements G1 of the pass bar ([pass-bar.md](pass-bar.md)
-§1): recorded traffic replayed into the Python router and into Flowtilla, both over fake engines and fake hardware,
-and compared request by request.
+Status: DESIGN (SH1, 2026-12-10), implementation in progress (2026-12-17): `tools/shadow/compare.py`, `wrapper/`,
+`fakehw/` and `driver.py` implement the full-G1 driver path (concurrent replay, synthetic coverage fill and the
+scripted rows); `driver.py --sequential` keeps the slice-1 sequential mode. Known limits are recorded in the
+report's own limitations: the quiet wait approximates the full timer-aware rule (the declared hardware settle is
+applied after hardware-changing scripted rows); scripted and synthetic coverage run after the recorded timeline;
+the model-to-engine pairing is one engine per model; and the real-router G1 run over a recording set, the vision
+cells in the G2 window and the real-GPU perf/soak window remain to be run. It implements G1 of the pass bar
+([pass-bar.md](pass-bar.md) §1): recorded traffic replayed into the Python router and into Flowtilla, both over fake
+engines and fake hardware, and compared request by request.
 
 ## 1. What runs
 
@@ -32,17 +37,21 @@ and compared request by request.
     (flag names only). `--gpu-plan` is **built** from the fake hardware state (below), in the real answer's format,
     keyed by the exact argv: a recorded answer would carry the real cards' count, identities and free memory and
     disagree with the fake hardware. An argv it has no rule for fails loudly, and the run stops;
-  - otherwise starts the fake engine (`conformance/fake-engine/fake_batch.py` for Basalt models) with the same
-    words, sets the fake's parent-death signal so a SIGKILL of the wrapper (both routers stop engines that way)
-    takes the fake with it, and exits with the fake's own status (the engine-death event kills the fake);
+  - otherwise starts the fake engine (`tools/shadow/fakehw/fake_batch_cached.py`, the conformance
+    `conformance/fake-engine/fake_batch.py` with conversation-cache persistence through the real
+    `--conversation-cache-dir` flag) with the same words, sets the fake's parent-death signal so a SIGKILL of the
+    wrapper (both routers stop engines that way) takes the fake with it, and exits with the fake's own status (the
+    engine-death event kills the fake);
   - copies every byte the router writes to the fake's stdin into the engine-stream record;
   - **answers the engine commands the fake does not know** (`VRAM`, `SLEEP`, `WAKE`, `TRACE`; `fake_batch.py`
     answers only `QUIT`, `BYIELD`, `STATS`, `BSTOP`, `PFREE`, `PMATCH` and the generate commands), with replies built
     from the fake hardware state in the real engine's formats, taken from replies recorded from the real engine (by
     RC1's engine tee in a GPU window) and from the engine's own protocol source, never from the shapes a router's
-    tests use (both routers would then accept the same wrong reply and the rows would prove nothing). So sleep,
-    wake, parking and a conversation continued after sleep can run. `ENC` (image input) is not answered: vision is
-    out of G1 (decision 3, §5). If the fakes' owners later add these, the wrapper passes them through instead;
+    tests use (both routers would then accept the same wrong reply and the rows would prove nothing). The fake
+    hardware also stages a small `libcuda.so.1` (`fakehw/fake_cuda.c`) whose `cuInit` and `cuCheckpointProcess*`
+    succeed, so both routers' sleep capability and `/sleep`/`/wake` routes run over the fake engines; sleep, wake
+    and parking therefore run without a real GPU driver. `ENC` (image input) is not answered: vision is out of G1
+    (decision 3, §5). If the fakes' owners later add these, the wrapper passes them through instead;
   - **holds an answer open**: after the first token line of a request it forwards nothing more for it until the
     driver releases it over a control socket. It holds by slot in batch mode (`BT`/`BP`/`BDONE <slot>`) and by
     request in solo mode (`T`/`DONE`), and always passes `BWAIT`, `BADM` and `PMATCH` through; a `BSTOP` from the
@@ -138,9 +147,14 @@ Its row's test: **a planted difference is reported; a clean replay passes.**
    | --- | --- | --- |
    | (none yet) | | |
 
-2. **Idle timers**: a declared shadow-only config override, the same values in both routers' configs, written in the
-   shadow report's header. The order of the timers is kept (unload after sleep where both exist) and both stay well
-   above a turn's length, so the shortening changes timing only, not which event happens.
+2. **Idle timers and co-residency**: declared shadow-only config overrides, the same values in both routers'
+   configs, written in the shadow report's header. The idle timers keep their order (unload after sleep where both
+   exist) and stay well above a turn's length, so the shortening changes timing only, not which event happens. The
+   copied config enables `server.co-resident` so the pass bar's card-hold coverage and its scripted row can run.
+   The security cell also uses a declared second **keyless profile** (same two routers, no API key) for
+   `host-not-allowed`: both routers skip the Host check when an API key is configured (Python handler.py 205,
+   Flowtilla gates.rs), while missing/wrong-key refusals require a key; the keyed profile covers the auth kinds and
+   the keyless profile covers the Host kind, both reported in the header.
 3. **Vision**: the vision cells are out of G1 and are checked in the real-GPU window (pass bar G2). No fake image
    path.
 4. **The generic adapter**: LB0's scripted HTTP fake behind the same wrapper idea; low priority, since the live config
