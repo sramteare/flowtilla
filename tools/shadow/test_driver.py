@@ -316,6 +316,13 @@ class StubRouter:
 
             def do_GET(self):
                 route = self.path.split("?", 1)[0]
+                allowed_hosts = ("127.0.0.1:%d" % stub.port,
+                                 "localhost:%d" % stub.port)
+                if (stub.api_key is None
+                        and self.headers.get("Host", "") not in allowed_hosts):
+                    self._send(403, [("Content-Type", "application/json")],
+                               json.dumps({"error": "Host not allowed"}))
+                    return
                 if (stub.api_key is not None and route.startswith("/v1/")
                         and self.headers.get("Authorization")
                         != "Bearer " + stub.api_key):
@@ -339,6 +346,13 @@ class StubRouter:
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length else b""
                 route = self.path.split("?", 1)[0]
+                allowed_hosts = ("127.0.0.1:%d" % stub.port,
+                                 "localhost:%d" % stub.port)
+                if (stub.api_key is None
+                        and self.headers.get("Host", "") not in allowed_hosts):
+                    self._send(403, [("Content-Type", "application/json")],
+                               json.dumps({"error": "Host not allowed"}))
+                    return
                 if (stub.api_key is not None and route.startswith("/v1/")
                         and self.headers.get("Authorization")
                         != "Bearer " + stub.api_key):

@@ -345,6 +345,38 @@ class TestCoverageObserved(G1Test):
         finally:
             harness.close()
 
+    def test_two_security_profiles_reserve_and_release_host_allowance(self):
+        harness = td.DriverHarness(self, api_key="shadow-api-key")
+        try:
+            for i in range(6):
+                harness.report.add_request(("security", "-"), kind="cors-refused",
+                                           request_id="rec-sec-%d" % i, matched=True)
+            spec = {("security", "-"): {
+                "min": 0, "kinds": ["missing-key-openai-chat", "host-not-allowed"],
+                "kind_min": 5, "allow_all_synthetic": False}}
+            # Profile A: keyed, Host skipped, 5-slot reserve left for B.
+            g1.fill_coverage(
+                harness.session, spec, harness.report,
+                [{"alias": td.MODEL, "path": td.MODEL_PATH}],
+                context={"skip_kinds": {"host-not-allowed"},
+                         "reserve_synthetic": {"security": 5}})
+            a_counts = harness.report.report.cell_counts(("security", "-"))
+            self.assertEqual(a_counts["kind_counts"].get("missing-key-openai-chat"), 1)
+            # Profile B: keyless, only Host; reserve must not be inherited.
+            harness.session.api_key = None
+            harness.python_stub.api_key = None
+            harness.flowtilla_stub.api_key = None
+            g1.fill_coverage(
+                harness.session, spec, harness.report,
+                [{"alias": td.MODEL, "path": td.MODEL_PATH}],
+                context={"skip_kinds": set(g1.SECURITY_KINDS) - {"host-not-allowed"},
+                         "reserve_synthetic": {}})
+            b_counts = harness.report.report.cell_counts(("security", "-"))
+            self.assertEqual(b_counts["kind_counts"].get("host-not-allowed"), 5)
+            self.assertLessEqual(b_counts["synthetic"], b_counts["matched"] // 2)
+        finally:
+            harness.close()
+
     def test_fill_security_cell_uses_recorded_allowance_and_observed_auth(self):
         harness = td.DriverHarness(self, api_key="shadow-api-key")
         try:

@@ -2777,6 +2777,7 @@ def run_shadow(args) -> int:
                     overlap=False)
                 context_b = dict(context)
                 context_b["skip_kinds"] = set(g1.SECURITY_KINDS) - {"host-not-allowed"}
+                context_b["reserve_synthetic"] = {}
                 g1.fill_coverage(b_session, coverage, report, model_info,
                                  context=context_b)
                 report.config_overrides["security_profile_b"] = {
