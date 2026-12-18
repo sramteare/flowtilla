@@ -38,8 +38,8 @@ use crate::bounds::{HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, 
 use crate::core::state::Core;
 use crate::core::transitions::{carried_placement, replica_generation};
 use crate::core::types::{
-    Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState, Reply,
-    TurnId,
+    Card, Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
+    Reply, TurnId,
 };
 use crate::registry::{Await, Registry, StartupView};
 
@@ -93,6 +93,83 @@ impl Clock {
     pub(crate) fn until(&self, at: Instant) -> Duration {
         at.saturating_duration_since(self.now())
     }
+}
+
+/// One engine op's swap log record (SWAPLOG r1): everything the op's `swap
+/// end` line needs, written at the op's `swap start` and kept in
+/// [`Actor::swap_log`] until the end line is. The actor's own book, like
+/// `pending_reserve`: the core stays pure and never sees the log.
+pub(crate) struct SwapLogEntry {
+    /// What the op does, for the end line's kind word.
+    kind: OpKind,
+    /// The model's name, as the `[server] ...` lines say it (`-` where the
+    /// core's books do not carry the replica's model).
+    model: String,
+    /// The replica the op runs on.
+    replica: ReplicaId,
+    /// The cards both lines list, `[0, 1]` style, `[]` where unknown.
+    cards: String,
+    /// The swap target both lines say, `-` where no swap under way names
+    /// another model. Read at the op's start and carried to the end line.
+    target: String,
+    /// When the start line was written, on the actor's clock, so a paused
+    /// clock test reads the exact duration back.
+    started: Instant,
+}
+
+/// The kind word the swap log lines say (SWAPLOG r1): one fixed lower-case
+/// word per [`OpKind`].
+fn swap_kind_word(kind: OpKind) -> &'static str {
+    match kind {
+        OpKind::Load => "load",
+        OpKind::Unload => "unload",
+        OpKind::Park => "park",
+        OpKind::Evict => "evict",
+        OpKind::Sleep => "sleep",
+        OpKind::WakeFromSleep => "wake",
+    }
+}
+
+/// The cards a swap log line lists for `replica` (SWAPLOG r1): the cards of
+/// the placement the model stands on (`core.models[..].active` ->
+/// `core.placements[..].cards`), else the replica's own `cards`, empty where
+/// both are unknown - the `[0, 1]` style of `choice::placed_line`, whose
+/// `None` placement says `[]`.
+fn swap_cards(core: &Core, replica: ReplicaId) -> String {
+    let cards = core
+        .replicas
+        .get(&replica)
+        .and_then(|entry| core.models.get(&entry.model).and_then(|model| model.active))
+        .and_then(|placement| core.placements.get(&placement).and_then(|one| one.cards.clone()))
+        .or_else(|| core.replicas.get(&replica).and_then(|entry| entry.cards.clone()));
+    match cards {
+        Some(cards) => cards.iter().map(Card::to_string).collect::<Vec<_>>().join(", "),
+        None => String::new(),
+    }
+}
+
+/// The `<target>` a swap log line says for the op on `model` (SWAPLOG r1):
+/// the swap under way's target model's NAME when a swap is in flight and its
+/// target is NOT `model` (`/v1/load`-style swaps say the model they load),
+/// `-` otherwise.
+fn swap_target(core: &Core, model: ModelId) -> String {
+    match &core.swap {
+        Some(swap) if swap.target != model => core
+            .models
+            .get(&swap.target)
+            .map_or_else(|| "-".to_string(), |entry| entry.name.clone()),
+        _ => "-".to_string(),
+    }
+}
+
+/// The model name a swap log line says for the op on `replica` (SWAPLOG r1):
+/// `core.replicas[replica].model`'s name, `-` where the books do not carry
+/// the replica or its model.
+fn swap_model_name(core: &Core, replica: ReplicaId) -> String {
+    core.replicas
+        .get(&replica)
+        .and_then(|entry| core.models.get(&entry.model))
+        .map_or_else(|| "-".to_string(), |entry| entry.name.clone())
 }
 
 /// The router actor: the only writer of the [`Core`] (design.md §3.1). Built
@@ -201,6 +278,14 @@ pub(crate) struct Actor {
     /// keeps the figure of record in `Core::vram_reserve`; this is only the
     /// wait for an engine.
     pub pending_reserve: BTreeMap<ReplicaId, u64>,
+    /// The ops whose `swap start` line is written and whose `swap end` line
+    /// waits for the op's `Event::OpDone` (SWAPLOG r1): keyed by the op's id,
+    /// the record removed when the end line is written. Every end path - the
+    /// normal end, the engine's error, the panic, the overrun and the
+    /// no-backend early report - comes back as that one `OpDone`, so one map
+    /// and one writing site cover them all. Actor-local like
+    /// `pending_reserve`: the core stays pure and never sees the log.
+    pub swap_log: BTreeMap<OpId, SwapLogEntry>,
 }
 
 impl Actor {
@@ -375,6 +460,58 @@ impl Actor {
     /// check and the action it guards are one step").
     fn on_event(&mut self, event: Event, waiter: Option<oneshot::Sender<Reply>>, owner: Option<ReplyOwner>) {
         let now = self.clock.now();
+        // SWAPLOG r1: the one place every op's end is seen. The normal end,
+        // the engine's error, the panic, the overrun and the no-backend early
+        // report all come back as this op's `Event::OpDone`, so the end line
+        // is written here and nowhere else, and the record leaves the map
+        // with it - one start, one end, per op. The duration is the actor's
+        // clock's, so a paused-clock test reads the exact seconds back.
+        if let Event::OpDone { op, result } = &event {
+            if let Some(entry) = self.swap_log.remove(op) {
+                let after = now.saturating_duration_since(entry.started).as_secs_f64();
+                match result {
+                    Ok(_) => tracing::info!(
+                        target: "flowtilla::swap",
+                        event = "end",
+                        op = op.0,
+                        kind = swap_kind_word(entry.kind),
+                        model = %entry.model,
+                        replica = entry.replica.0,
+                        cards = %entry.cards,
+                        for_model = %entry.target,
+                        duration_s = after,
+                        result = "ok",
+                        "swap end: {} {} replica {} cards [{}] for {} after {:.1} s: ok",
+                        swap_kind_word(entry.kind),
+                        entry.model,
+                        entry.replica.0,
+                        entry.cards,
+                        entry.target,
+                        after,
+                    ),
+                    Err(outcome) => tracing::info!(
+                        target: "flowtilla::swap",
+                        event = "end",
+                        op = op.0,
+                        kind = swap_kind_word(entry.kind),
+                        model = %entry.model,
+                        replica = entry.replica.0,
+                        cards = %entry.cards,
+                        for_model = %entry.target,
+                        duration_s = after,
+                        result = "failed",
+                        error = %outcome,
+                        "swap end: {} {} replica {} cards [{}] for {} after {:.1} s: failed: {outcome}",
+                        swap_kind_word(entry.kind),
+                        entry.model,
+                        entry.replica.0,
+                        entry.cards,
+                        entry.target,
+                        after,
+                    ),
+                }
+            }
+        }
         if matches!(event, Event::Stop) && !self.draining {
             // F11: the core records the stop; the actor drains its effect
             // tasks bounded and ends (docs/design.md §3.3).
@@ -884,6 +1021,44 @@ impl Actor {
     /// deadline timer; the task is aborted"). A `Load` also arms the
     /// `exited()` watcher that reports `Event::ProcessExited`.
     fn spawn_op(&mut self, op: OpId, replica: ReplicaId, kind: OpKind, now: Instant) {
+        // SWAPLOG r1: one line for every engine op the router runs. The start
+        // is written here, before anything can fail - the no-backend report
+        // below comes back as this op's `Event::OpDone` through the same
+        // channel the loop reaps, and the end line is written from the record
+        // this leaves for it. The core stays pure: the line and the record
+        // are the actor's own.
+        let model = self
+            .core
+            .replicas
+            .get(&replica)
+            .map_or(ModelId::default(), |entry| entry.model);
+        let name = swap_model_name(&self.core, replica);
+        let cards = swap_cards(&self.core, replica);
+        let target = swap_target(&self.core, model);
+        tracing::info!(
+            target: "flowtilla::swap",
+            event = "start",
+            op = op.0,
+            kind = swap_kind_word(kind),
+            model = %name,
+            replica = replica.0,
+            cards = %cards,
+            for_model = %target,
+            "swap start: {} {name} replica {} cards [{cards}] for {target}",
+            swap_kind_word(kind),
+            replica.0,
+        );
+        self.swap_log.insert(
+            op,
+            SwapLogEntry {
+                kind,
+                model: name,
+                replica,
+                cards,
+                target,
+                started: now,
+            },
+        );
         let Some(backend) = self.backends.get(&replica).cloned() else {
             tracing::error!("replica {replica:?} has no backend; op {op:?} fails");
             let _ = self.report_tx.send(Event::OpDone {

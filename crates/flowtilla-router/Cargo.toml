@@ -59,3 +59,13 @@ tokio = { version = "1", features = [
 # dev-dependency on itself with `internals` on - the only edge that may take
 # the feature (see [features] above and the crate root's note).
 flowtilla-router = { path = ".", features = ["internals"] }
+# SWAPLOG r1/r2: the swap log tests capture the actor's `flowtilla::swap`
+# lines with a `tracing_subscriber::fmt` writer into a buffer (the workspace's
+# capture pattern, `flowtilla-server`'s `metrics_tm10_live.rs`). Same version
+# and style as `flowtilla-server`'s entry; `env-filter` is not asked for. r2
+# adds the `json` feature so the tests capture the events as JSON lines and
+# assert their named fields.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = [
+  "fmt",
+  "json",
+] }

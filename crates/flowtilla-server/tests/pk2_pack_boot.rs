@@ -475,7 +475,7 @@ fn a_conversation_folder_held_by_a_live_process_is_refused_naming_the_model() {
     drop(guard);
     let refusal = err
         .lines()
-        .find(|line| line.contains("is in use by process"))
+        .find(|line| line.contains("the eager start-up load failed for model"))
         .unwrap_or_else(|| panic!("the live-folder check refused the start: {err}"));
     assert!(
         refusal.contains(&conv.display().to_string()),

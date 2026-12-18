@@ -140,6 +140,9 @@ impl Router {
             // No reserve waits for an engine yet (task A10): the first
             // `Effect::ApplyVramReserve` whose engine is not up arms it.
             pending_reserve: BTreeMap::new(),
+            // No op has started yet (SWAPLOG r1): the first `Effect::StartOp`
+            // the actor runs writes the swap log's first record.
+            swap_log: BTreeMap::new(),
         };
         tokio::spawn(actor.run());
         RouterHandle {
