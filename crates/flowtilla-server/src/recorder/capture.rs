@@ -172,37 +172,64 @@ impl RequestCapture {
     }
 }
 
-impl HttpBody for RequestCapture {
-    type Data = Bytes;
-    type Error = axum::Error;
+/// The shared `HttpBody` forwarding half of both tees: call `on_data` for a
+/// data frame (keeping the frame's bytes), `on_error` for a stream error, and
+/// pass everything else through unchanged. The two wrappers differ only in
+/// those two hooks, so the forwarding and size methods live here once.
+macro_rules! tee_body {
+    (
+        $wrapper:ty,
+        |$this:ident, $data:ident| $on_data:expr,
+        |$e_this:ident, $err:ident| $on_error:expr,
+        |$d_this:ident| $on_end:expr
+    ) => {
+        impl HttpBody for $wrapper {
+            type Data = Bytes;
+            type Error = axum::Error;
 
-    fn poll_frame(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
-        let this = self.get_mut();
-        match std::pin::Pin::new(&mut this.inner).poll_frame(cx) {
-            std::task::Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
-                Ok(data) => {
-                    this.capture(&data);
-                    std::task::Poll::Ready(Some(Ok(Frame::data(data))))
+            fn poll_frame(
+                self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+                let $this = self.get_mut();
+                match std::pin::Pin::new(&mut $this.inner).poll_frame(cx) {
+                    std::task::Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
+                        Ok($data) => {
+                            $on_data;
+                            std::task::Poll::Ready(Some(Ok(Frame::data($data))))
+                        }
+                        Err(trailer) => std::task::Poll::Ready(Some(Ok(trailer))),
+                    },
+                    std::task::Poll::Ready(Some(Err($err))) => {
+                        $on_error;
+                        std::task::Poll::Ready(Some(Err($err)))
+                    }
+                    std::task::Poll::Ready(None) => {
+                        let $d_this = &mut *$this;
+                        $on_end;
+                        std::task::Poll::Ready(None)
+                    }
+                    std::task::Poll::Pending => std::task::Poll::Pending,
                 }
-                Err(trailer) => std::task::Poll::Ready(Some(Ok(trailer))),
-            },
-            std::task::Poll::Ready(Some(Err(err))) => std::task::Poll::Ready(Some(Err(err))),
-            std::task::Poll::Ready(None) => std::task::Poll::Ready(None),
-            std::task::Poll::Pending => std::task::Poll::Pending,
+            }
+
+            fn size_hint(&self) -> SizeHint {
+                self.inner.size_hint()
+            }
+
+            fn is_end_stream(&self) -> bool {
+                self.inner.is_end_stream()
+            }
         }
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
-    }
+    };
 }
+
+tee_body!(
+    RequestCapture,
+    |this, data| this.capture(&data),
+    |_this, _err| {},
+    |_this| {}
+);
 
 /// Everything a record needs that is known when the request arrives, plus the
 /// request-body channel receiver. Taken out of [`PendingRecord`] once the app
@@ -362,52 +389,22 @@ impl ResponseCapture {
     }
 }
 
-impl HttpBody for ResponseCapture {
-    type Data = Bytes;
-    type Error = axum::Error;
-
-    fn poll_frame(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
-        let this = self.get_mut();
-        match std::pin::Pin::new(&mut this.inner).poll_frame(cx) {
-            std::task::Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
-                Ok(data) => {
-                    this.record_chunk(&data);
-                    std::task::Poll::Ready(Some(Ok(Frame::data(data))))
-                }
-                Err(trailer) => std::task::Poll::Ready(Some(Ok(trailer))),
-            },
-            std::task::Poll::Ready(Some(Err(err))) => {
-                // A body stream error is the answer's own stream failing after
-                // headers went out: RC1a's `"upstream: ..."`, not a client cancel.
-                let message = err.to_string();
-                let detail = if message.is_empty() {
-                    "upstream: error".to_owned()
-                } else {
-                    format!("upstream: {message}")
-                };
-                this.finalize(Some(detail));
-                std::task::Poll::Ready(Some(Err(err)))
-            }
-            std::task::Poll::Ready(None) => {
-                // The answer ended: the record's `error` is null.
-                this.finalize(None);
-                std::task::Poll::Ready(None)
-            }
-            std::task::Poll::Pending => std::task::Poll::Pending,
-        }
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
-    }
-}
+tee_body!(
+    ResponseCapture,
+    |this, data| this.record_chunk(&data),
+    |this, err| {
+        // A body stream error is the answer's own stream failing after
+        // headers went out: RC1a's `"upstream: ..."`, not a client cancel.
+        let message = err.to_string();
+        let detail = if message.is_empty() {
+            "upstream: error".to_owned()
+        } else {
+            format!("upstream: {message}")
+        };
+        this.finalize(Some(detail));
+    },
+    |this| this.finalize(None)
+);
 
 impl Drop for ResponseCapture {
     fn drop(&mut self) {
@@ -465,7 +462,8 @@ fn sent_response_headers(
     }
     let explicit_length = headers.contains_key(header::CONTENT_LENGTH);
     let explicit_encoding = headers.contains_key(header::TRANSFER_ENCODING);
-    if !explicit_encoding && !(explicit_length && !body_end) {
+    let explicit_length_written = explicit_length && !body_end;
+    if !explicit_encoding && !explicit_length_written {
         if let Some(length) = implicit_content_length(body, method, status) {
             pairs.push(("content-length".to_owned(), length));
         }

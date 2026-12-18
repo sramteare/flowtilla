@@ -270,6 +270,16 @@ fn recorder_start_up(mut cfg: ServerConfig) -> Result<ServerConfig, String> {
     Ok(cfg)
 }
 
+/// `RC1b`: drain the bounded recorder queue at graceful stop and pass `rc` through.
+fn recorder_shut_down(recorder: Option<&flowtilla_server::recorder::Recorder>, rc: u8) -> u8 {
+    if let Some(recorder) = recorder {
+        if !recorder.shutdown() {
+            tracing::warn!("the recorder writer did not drain its queued records");
+        }
+    }
+    rc
+}
+
 /// The runtime-side steps (task LC5 e-l): the machine, the config, the router
 /// books, the bind, the actor, serving, the eager first load and the stop.
 /// The answer is the exit code: the Python's `rc` - 2 for a refused start-up,
@@ -317,12 +327,6 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
             return REFUSED;
         }
     };
-    // RC1b: the in-server recorder is wired onto the config here - before the
-    // books and the bind - through [`recorder_start_up`], so a refused setting or
-    // a refused store (a store in a git checkout, a symlink at the store path)
-    // refuses the start (rc 2) through this same error path, before anything is
-    // started. With `FLOWTILLA_RECORD_STORE` unset the recorder is off and
-    // `cfg.recorder` stays `None`; `routes::app` then mounts no capture layer.
     let mut cfg = match startup::server_config(cli, first).and_then(recorder_start_up) {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -449,10 +453,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // /metrics read of the books are exactly the ON server's.
     cfg.live.totals = Some(totals);
     let api_key = cfg.api_key.clone();
-    // RC1b: keep the recorder's handle for the graceful stop below; `cfg` moves
-    // into the app with its clone. It is None when recording is off.
-    let recorder = cfg.recorder.clone();
-    let app = routes::app(handle.clone(), cfg);
+    let (recorder, app) = (cfg.recorder.clone(), routes::app(handle.clone(), cfg));
     ready_line(&host, port, &api_key);
     // j. the registration pass (rule 12c, prep 2 / HOOK R1): the Python's
     // `register` thread (`serve/server.py:729-819 @ basalt 0db0a4faa`), AFTER
@@ -520,15 +521,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
             tracing::warn!("the telemetry hub did not stop within its bound");
         }
     }
-    // RC1b: the HTTP drain and the router stop have ended, so no answer is still
-    // producing a record; close the bounded queue and wait for the writer to
-    // write every queued record before the process exits.
-    if let Some(recorder) = recorder {
-        if !recorder.shutdown() {
-            tracing::warn!("the recorder writer did not drain its queued records");
-        }
-    }
-    rc
+    recorder_shut_down(recorder.as_deref(), rc)
 }
 
 /// The wait for the first stop event, in the order a tie is decided:
