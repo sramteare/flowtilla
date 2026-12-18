@@ -2690,9 +2690,17 @@ def run_shadow(args) -> int:
             context["cards"] = state.get("cards") or []
             # Under an API key the Host check is moot in both routers
             # (Python handler.py 205; Flowtilla gates.rs): fill every kind the
-            # keyed profile can observe and leave Host-not-allowed to the
-            # keyless profile below.
-            context["skip_kinds"] = {"host-not-allowed"}
+            # keyed profile can observe and leave Host-not-allowed (kind_min=5)
+            # to the keyless profile below, reserving synthetic allowance for
+            # it so profile A cannot consume the cumulative half.
+            if api_key is not None:
+                host_min = (coverage.get(("security", "-"), {}) or {}).get("kind_min", 5)
+                context["skip_kinds"] = {"host-not-allowed"}
+                context["reserve_synthetic"] = {"security": host_min}
+            else:
+                # A keyless live config can observe Host refusal but not API
+                # key refusal; keep Host in this profile and skip auth kinds.
+                context["skip_kinds"] = set(g1.SECURITY_KINDS) - {"host-not-allowed"}
             g1.fill_coverage(session, coverage, report, model_info,
                              context=context)
             scripted = g1.ScriptedRunner(

@@ -568,9 +568,16 @@ def observed_kinds(record, response=None, known_models=None) -> set:
         if (has_function and has_output and isinstance(status, int)
                 and 200 <= status < 300):
             kinds.add("function-tool-round-trip")
-        if (req.get("previous_response_id") and isinstance(status, int)
-                and 200 <= status < 300):
-            kinds.add("previous-response-id")
+        if req.get("previous_response_id") and isinstance(status, int):
+            if 200 <= status < 300:
+                kinds.add("previous-response-id")
+            elif status == 400 and (
+                    "previous_response_id" in (text or "")
+                    or "unsupported_parameter" in (text or "")):
+                # The routers are stateless and refuse previous_response_id
+                # with 400 unsupported_parameter; that observed refusal is
+                # Python's own behaviour and is the pass-bar kind.
+                kinds.add("previous-response-id")
         if incomplete:
             kinds.add("incomplete-stream")
         if (isinstance(status, int) and status == 404
@@ -918,16 +925,19 @@ def synthetic_ask(
         if route in ("/sleep", "/wake"):
             return SyntheticAsk("POST", route + "?probe=%d" % index, b"{}",
                                 headers, model=alias)
-        if route in ("/tokenize", "/detokenize", "/apply-template"):
-            body = {
-                "model": alias,
-                "text": prompt,
-                "prompt": prompt,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-            return SyntheticAsk(
-                "POST", route, _json_body(body), headers, model=alias
-            )
+        if route == "/tokenize":
+            body = {"model": alias, "content": prompt}
+            return SyntheticAsk("POST", route, _json_body(body), headers,
+                                model=alias)
+        if route == "/detokenize":
+            body = {"model": alias, "tokens": [0] * (index + 1)}
+            return SyntheticAsk("POST", route, _json_body(body), headers,
+                                model=alias)
+        if route == "/apply-template":
+            body = {"model": alias,
+                    "messages": [{"role": "user", "content": prompt}]}
+            return SyntheticAsk("POST", route, _json_body(body), headers,
+                                model=alias)
         if route == "/slots":
             if index % 3 == 0:
                 path = "/slots?probe=%d" % index
@@ -1102,10 +1112,7 @@ def synthetic_ask(
         elif kind == "reasoning":
             body["reasoning"] = {"effort": "high"}
         elif kind == "previous-response-id":
-            # A valid previous_response_id needs a prior stored response; this
-            # single-request synthesizer has none, so it does not fake the kind
-            # (a recording with a real previous_response_id can satisfy it).
-            return None
+            body["previous_response_id"] = "resp_shadow"
         elif kind == "incomplete-stream":
             body["stream"] = True
             body["max_output_tokens"] = 1
@@ -1203,6 +1210,7 @@ def fill_coverage(session, spec: dict, report, models: list[dict],
     default_model = models[0]["alias"] if models else None
     context = dict(context or {})
     profile_skip = set(context.get("skip_kinds") or ())
+    reserve_map = context.get("reserve_synthetic") or {}
     attempted = 0
     for cell, entry in spec.items():
         kinds = list(entry.get("kinds") or [])
@@ -1221,7 +1229,8 @@ def fill_coverage(session, spec: dict, report, models: list[dict],
             max_attempts = total_needed + kind_needed + len(kinds) + 8
         else:
             recorded = counts["matched"] - counts["synthetic"]
-            allowance = max(0, recorded - counts["synthetic"])
+            reserve = int(reserve_map.get(cell[0], 0) or 0)
+            allowance = max(0, recorded - counts["synthetic"] - reserve)
             max_attempts = min(allowance, total_needed + kind_needed + len(kinds) + 8)
         skipped = set(profile_skip)
         for attempt in range(max_attempts):

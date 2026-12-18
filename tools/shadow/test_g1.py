@@ -269,6 +269,10 @@ class TestCoverageObserved(G1Test):
         self.assertNotIn("previous-response-id",
                          g1.observed_kinds(prev_rec, driver.Response(404, (), "{}")))
         self.assertIn("previous-response-id",
+                      g1.observed_kinds(prev_rec, driver.Response(
+                          400, (), '{"error":{"code":"unsupported_parameter",'
+                                   '"param":"previous_response_id"}}')))
+        self.assertIn("previous-response-id",
                       g1.observed_kinds(prev_rec, driver.Response(200, (), "{}")))
         fn = {"model": "A", "input": [
                   {"type": "function_call_output", "call_id": "c1", "output": "ok"}],
@@ -317,6 +321,12 @@ class TestCoverageObserved(G1Test):
         self.assertTrue(any("model=" in x for x in slots))
         self.assertTrue(all("X-Shadow-Request" not in dict(a.headers)
                             for a in cards))
+        tok = g1.synthetic_ask(("/tokenize", "-"), "admin", "A", 0, context={})
+        self.assertIn(b'"content"', tok.body)
+        detok = g1.synthetic_ask(("/detokenize", "-"), "admin", "A", 3, context={})
+        self.assertIn(b'"tokens":[0,0,0,0]', detok.body)
+        templ = g1.synthetic_ask(("/apply-template", "-"), "admin", "A", 0, context={})
+        self.assertIn(b'"messages"', templ.body)
 
     def test_fill_error_cell_reaches_five_of_each_kind(self):
         harness = td.DriverHarness(self)
