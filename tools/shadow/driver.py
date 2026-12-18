@@ -104,7 +104,7 @@ SHADOW_IDLE_UNLOAD_S = 2.0
 
 DEFAULT_SCRATCH = REPO_ROOT / "logs" / "tmp" / "sh1-driver"
 WRAPPER_BIN = HERE / "wrapper" / "engine_bin.py"
-FAKE_ENGINE = REPO_ROOT / "conformance" / "fake-engine" / "fake_batch.py"
+FAKE_ENGINE = REPO_ROOT / "tools" / "shadow" / "fakehw" / "fake_batch_cached.py"
 
 POLL = 0.05
 #: The quiet wait after a hold is seen (shadow.md §2: 200 ms without an engine
@@ -2688,6 +2688,11 @@ def run_shadow(args) -> int:
             # against the same running routers and fake hardware.
             context = g1.server_context(py_cfg)
             context["cards"] = state.get("cards") or []
+            # Under an API key the Host check is moot in both routers
+            # (Python handler.py 205; Flowtilla gates.rs): fill every kind the
+            # keyed profile can observe and leave Host-not-allowed to the
+            # keyless profile below.
+            context["skip_kinds"] = {"host-not-allowed"}
             g1.fill_coverage(session, coverage, report, model_info,
                              context=context)
             scripted = g1.ScriptedRunner(
@@ -2695,6 +2700,84 @@ def run_shadow(args) -> int:
                 base_state=state, idle_unload=effective_idle_unload,
                 runs=getattr(args, "scripted_runs", 5))
             scripted.run()
+            if api_key is not None:
+                # The pass bar's security cell has one pair of kinds that
+                # cannot coexist in one server config: auth refusals need a
+                # key, Host-not-allowed needs no key. Run the same two routers
+                # in a declared second keyless profile for the Host kind; both
+                # routers see the same config profile, so parity is unchanged.
+                for server in servers:
+                    server.stop()
+                servers.clear()
+                b_scratch = scratch / "security-keyless"
+                check_sock_path(b_scratch / "python" / "engines")
+                check_sock_path(b_scratch / "flowtilla" / "engines")
+                b_scratch.mkdir(parents=True, exist_ok=True)
+                b_py_config, b_py_over, b_py_cfg = prepare_config(
+                    config_path, "python", b_scratch,
+                    idle_unload=effective_idle_unload, idle_sleep=args.idle_sleep)
+                b_ft_config, b_ft_over, _ = prepare_config(
+                    config_path, "flowtilla", b_scratch,
+                    idle_unload=effective_idle_unload, idle_sleep=args.idle_sleep)
+                b_states = write_router_states(b_scratch, state)
+                b_py_launcher = write_launcher(
+                    b_scratch / "python" / "engine-bin", router="python",
+                    hw_state=b_states["python"],
+                    engine_dir=b_scratch / "python" / "engines",
+                    fake_engine=FAKE_ENGINE, real_engine=real_engine,
+                    python=sys.executable)
+                b_ft_launcher = write_launcher(
+                    b_scratch / "flowtilla" / "engine-bin", router="flowtilla",
+                    hw_state=b_states["flowtilla"],
+                    engine_dir=b_scratch / "flowtilla" / "engines",
+                    fake_engine=FAKE_ENGINE, real_engine=real_engine,
+                    python=sys.executable)
+                b_py_port = free_port()
+                b_ft_port = free_port()
+                while b_ft_port == b_py_port:
+                    b_ft_port = free_port()
+                b_py = launch_router(
+                    name="python-keyless",
+                    argv=router_argv(
+                        [str(ref_python(pathlib.Path(args.basalt_ref))), "-m",
+                         "serve.server", "--config", str(b_py_config),
+                         "--engine-bin", str(b_py_launcher), "--port",
+                         str(b_py_port), "--host", "127.0.0.1"]),
+                    cwd=pathlib.Path(args.basalt_ref),
+                    env=runtime.router_env(fake, b_states["python"]),
+                    scratch=b_scratch, meminfo=meminfo,
+                    hw_state=b_states["python"],
+                    engine_dir=b_scratch / "python" / "engines",
+                    port=b_py_port, api_key=None)
+                servers.append(b_py)
+                b_ft = launch_router(
+                    name="flowtilla-keyless",
+                    argv=router_argv(
+                        [str(pathlib.Path(args.flowtilla)), "--config",
+                         str(b_ft_config), "--engine-bin", str(b_ft_launcher),
+                         "--port", str(b_ft_port), "--host", "127.0.0.1"]),
+                    cwd=scratch, env=runtime.router_env(fake, b_states["flowtilla"]),
+                    scratch=b_scratch, meminfo=meminfo,
+                    hw_state=b_states["flowtilla"],
+                    engine_dir=b_scratch / "flowtilla" / "engines",
+                    port=b_ft_port, api_key=None)
+                servers.append(b_ft)
+                b_session = ReplaySession(
+                    reference=b_py, flowtilla=b_ft, normalizer=normalizer,
+                    timeout=args.timeout, pace="asap", speed=args.speed,
+                    report=report, model_map=model_map, api_key=None,
+                    overlap=False)
+                context_b = dict(context)
+                context_b["skip_kinds"] = set(g1.SECURITY_KINDS) - {"host-not-allowed"}
+                g1.fill_coverage(b_session, coverage, report, model_info,
+                                 context=context_b)
+                report.config_overrides["security_profile_b"] = {
+                    "reason": "Host-not-allowed is active only without an API key; "
+                              "the keyed profile covers the auth kinds",
+                    "api_key": "none",
+                    "server_overrides": b_py_over.get("server_overrides"),
+                    "idle_overrides": b_py_over.get("idle_overrides"),
+                }
             report.refresh_g1()
         else:
             # The slice-1 report never claims G1 complete without a coverage

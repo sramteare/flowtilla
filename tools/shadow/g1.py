@@ -1202,6 +1202,7 @@ def fill_coverage(session, spec: dict, report, models: list[dict],
     whose recorded half leaves room)."""
     default_model = models[0]["alias"] if models else None
     context = dict(context or {})
+    profile_skip = set(context.get("skip_kinds") or ())
     attempted = 0
     for cell, entry in spec.items():
         kinds = list(entry.get("kinds") or [])
@@ -1222,7 +1223,7 @@ def fill_coverage(session, spec: dict, report, models: list[dict],
             recorded = counts["matched"] - counts["synthetic"]
             allowance = max(0, recorded - counts["synthetic"])
             max_attempts = min(allowance, total_needed + kind_needed + len(kinds) + 8)
-        skipped = set()
+        skipped = set(profile_skip)
         for attempt in range(max_attempts):
             counts = report.report.cell_counts(cell)
             if not entry.get("allow_all_synthetic"):

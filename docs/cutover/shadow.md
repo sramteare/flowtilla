@@ -37,9 +37,11 @@ engines and fake hardware, and compared request by request.
     (flag names only). `--gpu-plan` is **built** from the fake hardware state (below), in the real answer's format,
     keyed by the exact argv: a recorded answer would carry the real cards' count, identities and free memory and
     disagree with the fake hardware. An argv it has no rule for fails loudly, and the run stops;
-  - otherwise starts the fake engine (`conformance/fake-engine/fake_batch.py` for Basalt models) with the same
-    words, sets the fake's parent-death signal so a SIGKILL of the wrapper (both routers stop engines that way)
-    takes the fake with it, and exits with the fake's own status (the engine-death event kills the fake);
+  - otherwise starts the fake engine (`tools/shadow/fakehw/fake_batch_cached.py`, the conformance
+    `conformance/fake-engine/fake_batch.py` with conversation-cache persistence through the real
+    `--conversation-cache-dir` flag) with the same words, sets the fake's parent-death signal so a SIGKILL of the
+    wrapper (both routers stop engines that way) takes the fake with it, and exits with the fake's own status (the
+    engine-death event kills the fake);
   - copies every byte the router writes to the fake's stdin into the engine-stream record;
   - **answers the engine commands the fake does not know** (`VRAM`, `SLEEP`, `WAKE`, `TRACE`; `fake_batch.py`
     answers only `QUIT`, `BYIELD`, `STATS`, `BSTOP`, `PFREE`, `PMATCH` and the generate commands), with replies built
@@ -149,6 +151,10 @@ Its row's test: **a planted difference is reported; a clean replay passes.**
    configs, written in the shadow report's header. The idle timers keep their order (unload after sleep where both
    exist) and stay well above a turn's length, so the shortening changes timing only, not which event happens. The
    copied config enables `server.co-resident` so the pass bar's card-hold coverage and its scripted row can run.
+   The security cell also uses a declared second **keyless profile** (same two routers, no API key) for
+   `host-not-allowed`: both routers skip the Host check when an API key is configured (Python handler.py 205,
+   Flowtilla gates.rs), while missing/wrong-key refusals require a key; the keyed profile covers the auth kinds and
+   the keyless profile covers the Host kind, both reported in the header.
 3. **Vision**: the vision cells are out of G1 and are checked in the real-GPU window (pass bar G2). No fake image
    path.
 4. **The generic adapter**: LB0's scripted HTTP fake behind the same wrapper idea; low priority, since the live config

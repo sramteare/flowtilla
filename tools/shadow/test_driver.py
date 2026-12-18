@@ -1093,6 +1093,90 @@ class TestDriverHelpers(DriverTest):
         self.assertEqual(driver.cancel_cut_limit(rec_b64), 3)
         self.assertIsNone(driver.cancel_cut_limit({"error": None, "chunks": []}))
 
+    def test_cached_fake_engine_persists_conversation_across_restart(self):
+        import select
+        cache = self._scratch / "conv-cache"
+        fake = HERE / "fakehw" / "fake_batch_cached.py"
+
+        def start():
+            return subprocess.Popen(
+                [sys.executable, str(fake), "--max-running", "2",
+                 "--conversation-cache-dir", str(cache.resolve())],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE)
+
+        def read_until(proc, predicate):
+            lines = []
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if not hasattr(proc, "_rbuf"):
+                    proc._rbuf = b""
+                while b"\n" in proc._rbuf:
+                    raw, proc._rbuf = proc._rbuf.split(b"\n", 1)
+                    line = raw.decode("utf-8", "replace")
+                    lines.append(line)
+                    if predicate(line):
+                        return lines
+                ready, _, _ = select.select([proc.stdout], [], [], 0.5)
+                if not ready:
+                    continue
+                chunk = os.read(proc.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                proc._rbuf += chunk
+            raise AssertionError("fake engine produced no matching line: %r" % lines)
+
+        def send(proc, text):
+            proc.stdin.write((text + "\n").encode())
+            proc.stdin.flush()
+
+        first = start()
+        try:
+            read_until(first, lambda l: l.startswith("READY"))
+            send(first, "BGEN 0 1 104,101,108,108,111")
+            lines = read_until(first, lambda l: l.startswith("BADM 0"))
+            self.assertTrue(any(l.startswith("DONE ") for l in lines), lines)
+            send(first, "QUIT")
+            first.wait(timeout=5)
+        finally:
+            if first.poll() is None:
+                first.kill()
+                first.wait(timeout=5)
+            for stream in (first.stdin, first.stdout, first.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        saved = json.loads((cache / "shadow-conversations.json").read_text())
+        self.assertIn("0", saved["held_slot"])
+        second = start()
+        try:
+            read_until(second, lambda l: l.startswith("READY"))
+            second.stdin.write(b"PROMPT 7\n")
+            second.stdin.flush()
+            second.stdin.write(b"hellokX")
+            second.stdin.flush()
+            read_until(second, lambda l: l.startswith("PROMPT "))
+            send(second, "PMATCH 1")
+            pmatch = read_until(second, lambda l: l.startswith("PMATCH "))
+            self.assertIn("PMATCH 1", pmatch[-1])
+            self.assertNotEqual(pmatch[-1].split()[2], "0:5")
+            send(second, "BGEN 0 1 104,101,108,108,111,107,88")
+            lines = read_until(second, lambda l: l.startswith("BADM 0"))
+            done = [l for l in lines if l.startswith("DONE ")][-1]
+            self.assertNotEqual(done.split()[8], "0")
+            send(second, "QUIT")
+            second.wait(timeout=5)
+        finally:
+            if second.poll() is None:
+                second.kill()
+                second.wait(timeout=5)
+            for stream in (second.stdin, second.stdout, second.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
     def test_engine_label_hides_model_basename_and_collisions(self):
         handle = driver.EngineHandle(1, pathlib.Path("/x/ctl"), pathlib.Path("/x/s"),
                                      ["--serve", "--model", "/private/secret-name.basalt"])
