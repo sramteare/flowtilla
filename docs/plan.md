@@ -359,10 +359,10 @@ change, no exceptions; #41, #46, #49 and #50 got theirs after the merge) and a g
 - Working rules (user, 2026-12-10): review-fix rounds 1-3 run as briefed (Qwen4-35B-A3B, or the lane's Claude under the step-in rule); from round 4 an item's review fixes go to Qwen3.8 as exact-edit briefs (old and new text per change, plants spelled out); reviews, the DeepSeek check and the mistake ledger are unchanged. A HIGH or MEDIUM blocks a merge; the user waived that twice, each for one item only and recorded in its PR body: LS1 (#88, MEDIUMs confined to the script's own `--self-test`) and the paths gate (#89, the documented ordinary-word-username limit).
 - Cancelled: IR-10 (the chat render moved into the Basalt adapter as LE4; GenRequest does not change).
 
-Phase 2's "done when" (§5) holds since 2026-12-18: the real-GPU smoke run per adapter via GPU-QUEUE PASSED, built
+The last open item of phase 2's "done when" (§5), the real-GPU smoke run per adapter via GPU-QUEUE, PASSED on 2026-12-18, built
 from phase1 590572ff (llama-server through the generic adapter = LS1b, GPU-QUEUE row 26b, 12/12; Basalt with Qwen4-35B-A3B MXFP8 =
-LC5b's checklist, `tools/smoke/basalt_smoke.sh`, row 30, 12/12; both runs also the first card reservation on the live Flowtilla, freed in 5 s
-and given back). Earlier: LS1's first real-GPU run (GPU-QUEUE row 26, 2026-12-10) passed 11 of 13 checks: chat needed a reasoning budget of 0 and the VRAM-back check a poll, both fixed in LS1b, which waits for merge behind telemetry; the run also found P1-F1.
+LC5b's checklist, `tools/smoke/basalt_smoke.sh`, row 30, 12/12; row 26b was also the first card reservation on the live Flowtilla, the card freed in 5 s and
+given back after the run; row 30 reused the freed card). Earlier: LS1's first real-GPU run (GPU-QUEUE row 26, 2026-12-10) passed 11 of 13 checks: chat needed a reasoning budget of 0 and the VRAM-back check a poll, both fixed in LS1b (PR #142); the run also found P1-F1.
 
 Lanes (2026-12-10): A Basalt adapter; B/C generic adapter, server wiring, security; D the MVP APIs and chat formats;
 E the cutover tooling and docs; F (new) telemetry.
