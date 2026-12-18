@@ -122,11 +122,28 @@ fn a_dotdot_store_into_a_git_checkout_is_refused() {
     );
 }
 
-/// The golden: for a store path with a missing tail, the Rust fallback resolves
-/// exactly as Python's non-strict `os.path.realpath` does - an existing symlink
-/// is followed, `..` pops the last resolved component even past a component that
-/// does not exist, `.` is skipped. Every expected path comes from `python3`
-/// itself, so the test is the oracle, not a guess.
+/// A dangling symlink pointing into a git checkout (its target missing) is
+/// still refused, also after a `..` and with a `..` after it: the fallback reads
+/// the link as Python's realpath does. Nothing is created.
+#[test]
+fn a_dangling_symlink_into_a_git_checkout_is_refused() {
+    let scratch = Scratch::new("dangling_link_git");
+    let repo = scratch.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("the .git");
+    std::os::unix::fs::symlink(repo.join("missing"), scratch.join("lnk")).expect("the link");
+    for store in [
+        scratch.join("lnk").join("store"),
+        scratch.join("new").join("..").join("lnk").join("store"),
+        scratch.join("new").join("..").join("lnk").join("..").join("store"),
+    ] {
+        let err = check_store(&store).expect_err("a dangling link into a git checkout is refused");
+        assert!(err.contains(".git"), "{}: {err}", store.display());
+    }
+    assert!(!scratch.join("new").exists(), "the missing prefix is never created");
+    assert!(!repo.join("missing").exists(), "nothing is created inside the checkout");
+    assert!(!repo.join("store").exists(), "nothing is created inside the checkout");
+}
+
 /// A symlink reached after a `..` past a missing component, pointing inside a
 /// git checkout, is still refused: the fallback follows it as Python's realpath
 /// does, so the `.git` walk starts inside the checkout. Nothing is created.
@@ -147,6 +164,11 @@ fn a_symlink_after_dotdot_into_a_git_checkout_is_refused() {
     );
 }
 
+/// The golden: for a store path with a missing tail, the Rust fallback resolves
+/// exactly as Python's non-strict `os.path.realpath` does - an existing symlink
+/// is followed, `..` pops the last resolved component even past a component that
+/// does not exist, `.` is skipped. Every expected path comes from `python3`
+/// itself, so the test is the oracle, not a guess.
 #[test]
 fn realpath_matches_python_for_missing_tails() {
     let scratch = Scratch::new("realpath_golden");
@@ -166,6 +188,10 @@ fn realpath_matches_python_for_missing_tails() {
     }
     std::fs::create_dir_all(scratch.join("a")).expect("the a dir");
     std::os::unix::fs::symlink(scratch.join("a"), scratch.join("link")).expect("the link");
+    std::os::unix::fs::symlink(scratch.join("nowhere").join("deeper"), scratch.join("dangling"))
+        .expect("the dangling link");
+    std::os::unix::fs::symlink("nowhere2", scratch.join("relative")).expect("the relative link");
+    std::os::unix::fs::symlink("selfloop", scratch.join("selfloop")).expect("the loop");
 
     let cases = [
         // `..` past a missing component: pops `missing`, lands in `a`.
@@ -187,6 +213,20 @@ fn realpath_matches_python_for_missing_tails() {
         // A symlink reached only after a `..` past a missing component is
         // still followed.
         scratch.join("missing").join("..").join("link").join("store"),
+        // A dangling symlink (absolute target, missing) is read and followed,
+        // also when a `..` comes after it.
+        scratch.join("missing").join("..").join("dangling").join("store"),
+        scratch
+            .join("missing")
+            .join("..")
+            .join("dangling")
+            .join("..")
+            .join("store"),
+        // A dangling symlink with a relative target resolves against its own
+        // directory.
+        scratch.join("missing").join("..").join("relative").join("store"),
+        // A symlink loop keeps the path as written.
+        scratch.join("missing").join("..").join("selfloop").join("store"),
     ];
     for case in &cases {
         let expected = python_realpath(case);

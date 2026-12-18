@@ -275,6 +275,15 @@ fn remove_record_file(full: &Path, deleted: &mut Vec<String>) -> bool {
 /// are followed (the store path itself was already refused as a symlink by
 /// [`check_store`]).
 fn realpath(path: &Path) -> std::io::Result<PathBuf> {
+    realpath_at(path, 0)
+}
+
+/// How deep [`resolve_last`] follows symlinks whose targets are missing before
+/// it keeps the path as written (a loop, or a chain this long).
+const MAX_LINK_DEPTH: u32 = 40;
+
+/// [`realpath`] at a given symlink depth (see [`resolve_last`]).
+fn realpath_at(path: &Path, depth: u32) -> std::io::Result<PathBuf> {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return Ok(canonical);
     }
@@ -309,13 +318,7 @@ fn realpath(path: &Path) -> std::io::Result<PathBuf> {
                     Component::CurDir | Component::Prefix(_) | Component::RootDir => {}
                     Component::Normal(_) => {
                         canonical.push(component.as_os_str());
-                        // A `..` may have led back to directories that exist:
-                        // resolve again whenever the path so far exists, so a
-                        // symlink reached after a `..` is followed, as Python's
-                        // realpath follows it.
-                        if let Ok(resolved) = std::fs::canonicalize(&canonical) {
-                            canonical = resolved;
-                        }
+                        canonical = resolve_last(canonical, depth);
                     }
                 }
             }
@@ -326,4 +329,26 @@ fn realpath(path: &Path) -> std::io::Result<PathBuf> {
         std::io::ErrorKind::NotFound,
         "no existing ancestor to resolve the store path",
     ))
+}
+
+/// The path so far with its last component resolved as Python's non-strict
+/// `realpath` resolves it. A path that exists is canonicalised, so a symlink
+/// reached after a `..` is followed. A symlink whose target is missing is read
+/// and its target resolved in turn (a relative target against the link's
+/// directory), so a dangling link into a git checkout still leads the `.git`
+/// walk there. A symlink loop, or a chain deeper than [`MAX_LINK_DEPTH`], keeps
+/// the path as written, as Python keeps a loop.
+fn resolve_last(path: PathBuf, depth: u32) -> PathBuf {
+    if let Ok(resolved) = std::fs::canonicalize(&path) {
+        return resolved;
+    }
+    let is_link = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink());
+    if !is_link || depth >= MAX_LINK_DEPTH {
+        return path;
+    }
+    let Ok(target) = std::fs::read_link(&path) else {
+        return path;
+    };
+    let base = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+    realpath_at(&base.join(target), depth + 1).unwrap_or(path)
 }
