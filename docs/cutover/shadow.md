@@ -45,9 +45,11 @@ engines and fake hardware, and compared request by request.
     answers only `QUIT`, `BYIELD`, `STATS`, `BSTOP`, `PFREE`, `PMATCH` and the generate commands), with replies built
     from the fake hardware state in the real engine's formats, taken from replies recorded from the real engine (by
     RC1's engine tee in a GPU window) and from the engine's own protocol source, never from the shapes a router's
-    tests use (both routers would then accept the same wrong reply and the rows would prove nothing). So sleep,
-    wake, parking and a conversation continued after sleep can run. `ENC` (image input) is not answered: vision is
-    out of G1 (decision 3, §5). If the fakes' owners later add these, the wrapper passes them through instead;
+    tests use (both routers would then accept the same wrong reply and the rows would prove nothing). The fake
+    hardware also stages a small `libcuda.so.1` (`fakehw/fake_cuda.c`) whose `cuInit` and `cuCheckpointProcess*`
+    succeed, so both routers' sleep capability and `/sleep`/`/wake` routes run over the fake engines; sleep, wake
+    and parking therefore run without a real GPU driver. `ENC` (image input) is not answered: vision is out of G1
+    (decision 3, §5). If the fakes' owners later add these, the wrapper passes them through instead;
   - **holds an answer open**: after the first token line of a request it forwards nothing more for it until the
     driver releases it over a control socket. It holds by slot in batch mode (`BT`/`BP`/`BDONE <slot>`) and by
     request in solo mode (`T`/`DONE`), and always passes `BWAIT`, `BADM` and `PMATCH` through; a `BSTOP` from the
@@ -143,9 +145,10 @@ Its row's test: **a planted difference is reported; a clean replay passes.**
    | --- | --- | --- |
    | (none yet) | | |
 
-2. **Idle timers**: a declared shadow-only config override, the same values in both routers' configs, written in the
-   shadow report's header. The order of the timers is kept (unload after sleep where both exist) and both stay well
-   above a turn's length, so the shortening changes timing only, not which event happens.
+2. **Idle timers and co-residency**: declared shadow-only config overrides, the same values in both routers'
+   configs, written in the shadow report's header. The idle timers keep their order (unload after sleep where both
+   exist) and stay well above a turn's length, so the shortening changes timing only, not which event happens. The
+   copied config enables `server.co-resident` so the pass bar's card-hold coverage and its scripted row can run.
 3. **Vision**: the vision cells are out of G1 and are checked in the real-GPU window (pass bar G2). No fake image
    path.
 4. **The generic adapter**: LB0's scripted HTTP fake behind the same wrapper idea; low priority, since the live config

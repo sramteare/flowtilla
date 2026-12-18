@@ -330,6 +330,8 @@ VISION_TYPES = frozenset([
 ADMIN_PATHS = frozenset([
     "/v1/load", "/v1/unload", "/load", "/unload",
     "/models/load", "/models/unload", "/sleep", "/wake",
+    "/v1/models", "/health", "/v1/status", "/slots", "/v1/cards",
+    "/props", "/metrics", "/tokenize", "/detokenize", "/apply-template",
 ])
 
 
@@ -716,6 +718,18 @@ def prepare_config(config_path: pathlib.Path, router: str, scratch: pathlib.Path
     conv_record = rewrite_conversation_dirs(
         cfg, lambda i, model: str(conv_root / ("model-%d" % i)))
     idle_record = apply_idle_overrides(cfg, idle_unload, idle_sleep)
+    # Card holds (pass-bar §1.3's router/admin row and its scripted row) need
+    # co-residency; the live server option defaults off, so the shadow copy
+    # declares the same override on both sides (reported in the header).
+    server = cfg.setdefault("server", {})
+    if not isinstance(server, dict):
+        raise DriverError('the config\'s "server" section must be an object')
+    if server.get("co-resident") is not True:
+        _drop_key(server, "co-resident")
+        server["co-resident"] = True
+        coresident_record = {"co-resident": True}
+    else:
+        coresident_record = {"co-resident": True}
     out_dir = scratch / router
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "config.json"
@@ -727,6 +741,7 @@ def prepare_config(config_path: pathlib.Path, router: str, scratch: pathlib.Path
         "conversation_dirs": "fresh per-model dir under the scratch (%s)" % conv_root,
         "conversation_rewritten": conv_record["rewrote"],
         "idle_overrides": idle_record["applied"],
+        "server_overrides": coresident_record,
     }
     return out_path, overrides, cfg
 

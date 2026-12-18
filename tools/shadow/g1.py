@@ -558,11 +558,18 @@ def observed_kinds(record, response=None, known_models=None) -> set:
         if custom:
             kinds.add("custom-tool")
         tools = req.get("tools")
-        if isinstance(tools, list):
-            for tool in tools:
-                if isinstance(tool, dict) and tool.get("type") == "function":
-                    kinds.add("function-tool-round-trip")
-        if req.get("previous_response_id"):
+        has_function = isinstance(tools, list) and any(
+            isinstance(tool, dict) and tool.get("type") == "function"
+            for tool in tools)
+        items = req.get("input")
+        has_output = isinstance(items, list) and any(
+            isinstance(item, dict) and item.get("type") == "function_call_output"
+            for item in items)
+        if (has_function and has_output and isinstance(status, int)
+                and 200 <= status < 300):
+            kinds.add("function-tool-round-trip")
+        if (req.get("previous_response_id") and isinstance(status, int)
+                and 200 <= status < 300):
             kinds.add("previous-response-id")
         if incomplete:
             kinds.add("incomplete-stream")
@@ -663,6 +670,21 @@ def security_kind(record, response=None):
     return None
 
 
+def _admin_kinds(route, response):
+    """The admin coverage kind is earned only by an answered admin request:
+    a 2xx, or the 404 route variants the pass bar names for /slots and
+    /metrics. A failing 400/500 matched on both sides is not route coverage."""
+    if response is None:
+        status = 200
+    else:
+        status = getattr(response, "status", 200)
+    if isinstance(status, int) and 200 <= status < 300:
+        return {"admin"}
+    if route in ("/slots", "/metrics") and status == 404:
+        return {"admin"}
+    return set()
+
+
 def coverage_tags(record, response=None, known_models=None) -> dict:
     """How one replayed request counts in the report: its primary cell and
     kinds plus any error/security cell counts it earns by observed behaviour.
@@ -677,12 +699,14 @@ def coverage_tags(record, response=None, known_models=None) -> dict:
             kind = security_kind(record, response)
             return {"cell": cell, "kinds": {kind} if kind else set(), "extras": []}
         if cell[0] in ROUTER_ADMIN_ROUTES:
-            return {"cell": cell, "kinds": {"admin"}, "extras": []}
+            return {"cell": cell, "kinds": _admin_kinds(cell[0], response),
+                    "extras": []}
         return {"cell": cell,
                 "kinds": observed_kinds(record, response, known_models),
                 "extras": []}
     if record.admin:
-        return {"cell": (record.api, "-"), "kinds": {"admin"}, "extras": []}
+        return {"cell": (record.api, "-"),
+                "kinds": _admin_kinds(record.api, response), "extras": []}
     kinds = observed_kinds(record, response, known_models)
     extras = []
     ek = error_kind(record, response, known_models)
@@ -1078,7 +1102,10 @@ def synthetic_ask(
         elif kind == "reasoning":
             body["reasoning"] = {"effort": "high"}
         elif kind == "previous-response-id":
-            body["previous_response_id"] = "resp_shadow"
+            # A valid previous_response_id needs a prior stored response; this
+            # single-request synthesizer has none, so it does not fake the kind
+            # (a recording with a real previous_response_id can satisfy it).
+            return None
         elif kind == "incomplete-stream":
             body["stream"] = True
             body["max_output_tokens"] = 1
@@ -1571,13 +1598,15 @@ class ScriptedRunner:
         mismatches += self._load(second, "script:load-second")
         self._wait_quiet()
         first_path = self.session.model_map.path_for(first)
-        still_first = (self.session.reference.engines_for_path(first_path)
-                       or self.session.flowtilla.engines_for_path(first_path))
-        if still_first:
+        first_mibs = self._engine_mibs(first)
+        still_claiming = any(any(m > 0 for m in mibs)
+                             for mibs in first_mibs.values())
+        if still_claiming:
             mismatches.append(compare_mismatch(
                 "scripted-expect", ("scripted", "load-makes-room"),
                 "script:load-makes-room:settled", "both",
-                "the first model's engine was not parked or unloaded to make room"))
+                "the first model's engine still claimed VRAM (not parked or "
+                "unloaded to make room): %s" % first_mibs))
         mismatches += self.session._event_snapshot(
             ("scripted", "load-makes-room"), "script:load-makes-room:settled")
         return mismatches
@@ -1749,6 +1778,7 @@ class ScriptedRunner:
         active = session._launch_concurrent(chat)
         active["cell"] = ("scripted", "engine-death-mid-stream")
         active["event"] = "script:engine-death"
+        mismatches += list(active.get("mismatches") or [])
         if active["handles"]["reference"] is None or active["handles"]["flowtilla"] is None:
             mismatches.append(compare_mismatch(
                 "scripted-setup", active["cell"], active["event"], "both",

@@ -256,6 +256,32 @@ class TestCoverageObserved(G1Test):
         self.assertIn((("errors", "-"), "unknown-model"), tags["extras"])
         self.assertEqual(tags["cell"], ("openai-chat", "nope"))
 
+    def test_admin_post_tokenize_and_responses_observed_kinds(self):
+        tokenize = self._rec(path="/tokenize", body={"model": "A", "text": "hi"})
+        self.assertEqual(tokenize.report_cell(), ("/tokenize", "-"))
+        tags = g1.coverage_tags(tokenize, driver.Response(200, (), "{}"),{"A"})
+        self.assertEqual(tags["cell"], ("/tokenize", "-"))
+        self.assertEqual(tags["kinds"], {"admin"})
+        failed = g1.coverage_tags(tokenize, driver.Response(500, (), "{}"), {"A"})
+        self.assertNotIn("admin", failed["kinds"])
+        prev = {"model": "A", "previous_response_id": "resp_1", "input": "hi"}
+        prev_rec = self._rec(path="/v1/responses", body=prev)
+        self.assertNotIn("previous-response-id",
+                         g1.observed_kinds(prev_rec, driver.Response(404, (), "{}")))
+        self.assertIn("previous-response-id",
+                      g1.observed_kinds(prev_rec, driver.Response(200, (), "{}")))
+        fn = {"model": "A", "input": [
+                  {"type": "function_call_output", "call_id": "c1", "output": "ok"}],
+              "tools": [{"type": "function", "name": "t",
+                         "parameters": {"type": "object"}}]}
+        fn_rec = self._rec(path="/v1/responses", body=fn)
+        self.assertIn("function-tool-round-trip",
+                      g1.observed_kinds(fn_rec, driver.Response(200, (), "{}")))
+        no_out = dict(fn, input="hi")
+        self.assertNotIn("function-tool-round-trip",
+                         g1.observed_kinds(self._rec(path="/v1/responses", body=no_out),
+                                           driver.Response(200, (), "{}")))
+
     def test_synthetic_kinds_credit_only_observed_answers(self):
         rec, _ = g1.synthetic_record(("openai-chat", "A"), "tool-call-one",
                                      "A", 0, None, context={})
