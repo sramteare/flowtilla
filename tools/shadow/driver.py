@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
-"""The SH1 shadow driver - slice 1: sequential replay of a recording set.
+"""
+The SH1 shadow driver - slice 2: concurrent recorded replay, synthetic
+coverage and scripted rows (docs/cutover/shadow.md, pass bar §1).
 
-This is the first slice of the two-server shadow (docs/cutover/shadow.md). It
-launches the reference Python router and Flowtilla on free loopback ports, both
-over the engine wrapper (tools/shadow/wrapper) and the fake hardware
-(tools/shadow/fakehw), replays a recorded request set **one request at a time**,
-takes and compares the post-event snapshots, compares the answers and the
-engine-stream windows, and writes a privacy-safe report.
+It launches the reference Python router and Flowtilla on free loopback ports,
+both over the engine wrapper (tools/shadow/wrapper) and the fake hardware
+(tools/shadow/fakehw), replays a recorded request set on its recorded timeline
+(overlapping requests are in flight together), fills coverage gaps with
+synthetic requests, runs the pass-bar scripted rows, compares answers, engine
+streams and per-event snapshots, and writes a privacy-safe report.
 
-Design boundaries of this slice (stated so nothing over-claims):
+Design boundaries (nothing over-claimed):
 
-- **Sequential records only.** The replay is one request at a time: no
-  concurrent overlapping requests, no scripted rows (pass bar §1.3), and no
-  full coverage/verdict claim. Overlapping recorded requests are serialized -
-  each is driven to completion before the next starts - even under ``--pace
-  recorded``; the recorded offsets only decide when each request *begins*.
-- **G1 is not complete.** The report exposes ``complete_g1: false`` and lists
-  what remains (concurrent/overlapping traffic, the scripted rows, the vision
-  window, the coverage table). A clean run of this slice is not a G1 pass.
 - **Vision is left out** (shadow.md §5 decision 3): a recorded request carrying
   an image/video part is counted and skipped, never replayed, because the
   wrapper refuses ``ENC``.
@@ -31,26 +25,25 @@ Design boundaries of this slice (stated so nothing over-claims):
   as ``--api-key-file <path>`` naming a mode-0600 scratch file - a config file
   refuses any ``api-key*`` key, and the key itself never sits in a config, in
   argv, in the report or in a log - scrubbed from every stored error string.
+- **``--sequential``** restores slice-1 mode (one request at a time, no
+  synthetic fill or scripted rows, never complete G1). The default is full G1;
+  ``complete_g1`` becomes true only when the report verdict passes (every cell
+  and scripted row meets its minimum and no unexplained mismatch remains).
 
-How a request is driven (shadow.md §2, simplified for the sequential slice):
+How a recorded request is driven (shadow.md §2): the same request goes to both
+routers; the driver waits for each router's engine wrapper to hold it at its
+first token (a batch slot or the solo hold), takes an after-arrival snapshot,
+releases only that request's hold token, reads the answers to completion, takes
+a post-completion snapshot and compares the answers, per-event engine-stream
+windows and snapshots with ``compare.py``. A transport failure on either side
+(status 0, a dead connection, a bad header) and a snapshot route that did not
+answer 200 with a JSON body are structured mismatches - never a silent match.
+Overlapping recorded requests stay held together; each release frees only its
+own slot, so one request never ends early because another was released.
 
-1. the same request is sent to both routers concurrently (threads);
-2. the driver waits until each router's engine wrapper holds the answer at its
-   first token (the wrapper control socket's ``STATUS``), then a quiet wait
-   across **both** routers' engine-stream files;
-3. the after-arrival snapshot (``/slots``, ``/v1/cards``, ``/v1/status``,
-   ``/v1/models``) is taken from both;
-4. the holds are released (``RELEASE`` / ``RELEASE <slot>``) and both answers
-   are read to completion (or the timeout cancels them);
-5. a post-completion snapshot is taken from both after a second quiet wait;
-6. the answers, the engine-stream windows and both snapshots are compared with
-   ``compare.py`` and recorded in the report. A transport failure on either side
-   (status 0, a dead connection, a bad header) and a snapshot route that did not
-   answer 200 with a JSON body are each a structured mismatch - never a silent
-   match, even when both sides fail at once.
-
-The exit code is 0 when the replay completed with no mismatches, 1 when it
-completed with mismatches, and 2 on a refusal.
+The exit code is 0 when G1 passes (or, in ``--sequential`` mode, when the replay
+has no mismatches), 1 when the run completed with mismatches or an incomplete
+verdict, and 2 on a refusal.
 
 Python 3 standard library only. No GPU, no live engine, no network beyond
 loopback. Scratch lives under ``logs/tmp/sh1-driver/`` (git-ignored), never
@@ -104,7 +97,10 @@ runtime = _load_runtime()
 # Constants and small helpers
 # --------------------------------------------------------------------------
 
-DRIVER_VERSION = "sh1-slice1"
+DRIVER_VERSION = "sh1-slice2"
+#: The declared shadow-only idle-unload override (shadow.md §5 decision 2);
+#: the driver applies it to both routers unless --idle-unload names another.
+SHADOW_IDLE_UNLOAD_S = 2.0
 
 DEFAULT_SCRATCH = REPO_ROOT / "logs" / "tmp" / "sh1-driver"
 WRAPPER_BIN = HERE / "wrapper" / "engine_bin.py"
@@ -466,10 +462,18 @@ class Record:
     api: str
     kind: str
     admin: bool
+    #: A synthetic coverage request (pass bar §1.3): counted with the
+    #: synthetic flag and allowed to carry a cell other than (api, model).
+    synthetic: bool = False
+    cell_override: tuple | None = None
 
     @property
     def id(self):
         return self.rec.get("id")
+
+    def report_cell(self):
+        """The coverage cell this request counts in."""
+        return self.cell_override or (self.api, self.model or "-")
 
 
 def _parse_start(value):
@@ -1662,10 +1666,20 @@ class ReplaySession:
         if delay > 0:
             time.sleep(delay)
 
+    def _tag_kinds(self, record: Record, cell) -> None:
+        """Add the pass-bar coverage kinds this request exhibits to its cell.
+        Imported lazily so the slice-1 replay path stays independent of g1."""
+        try:
+            import g1
+        except Exception:
+            return
+        for kind in g1.record_kinds(record):
+            self.report.add_kind(cell, kind)
+
     # -- one request --------------------------------------------------------
     def replay_one(self, record: Record) -> RequestResult:
         self._wait_pace(record)
-        cell = (record.api, record.model or "-")
+        cell = record.report_cell()
         event = "req:%s" % (record.id if record.id is not None else record.lineno)
         mismatches = []
 
@@ -1765,10 +1779,11 @@ class ReplaySession:
                                         ref_snapshot, flow_snapshot,
                                         ref_snapshot_done, flow_snapshot_done))
         with self._lock:
-            self.report.add_request(cell, kind=record.kind,
+            self.report.add_request(cell, kind=record.kind, synthetic=record.synthetic,
                                     request_id=record.id if record.id is not None
                                     else "%s:%d" % (record.path, record.lineno),
                                     matched=not mismatches)
+            self._tag_kinds(record, cell)
             for mismatch in mismatches:
                 self.report.add_mismatch(mismatch)
         return RequestResult(record=record, ref_answer=ref_answer,
@@ -1942,7 +1957,7 @@ class ReplaySession:
         body to end. The request threads block on the held first token; this
         returns the per-request state once both sides either hold (a token) or
         have answered without a hold (an error/admin/model-not-found path)."""
-        cell = (record.api, record.model or "-")
+        cell = record.report_cell()
         event = self._event_name(record)
         mismatches = []
         model_path = self.model_map.path_for(record.model) if self.model_map else None
@@ -2074,10 +2089,11 @@ class ReplaySession:
             ref_before, flow_before, cell, "%s:done" % event))
 
         with self._lock:
-            self.report.add_request(cell, kind=record.kind,
+            self.report.add_request(cell, kind=record.kind, synthetic=record.synthetic,
                                     request_id=record.id if record.id is not None
                                     else "%s:%d" % (record.path, record.lineno),
                                     matched=not mismatches)
+            self._tag_kinds(record, cell)
             for mismatch in mismatches:
                 self.report.add_mismatch(mismatch)
         ref_snap = active.get("ref_snapshot") or {}
@@ -2125,7 +2141,7 @@ class ReplaySession:
                     time.sleep(delay)
             if kind == "arrive":
                 event = self._event_name(record)
-                cell = (record.api, record.model or "-")
+                cell = record.report_cell()
                 log("replaying %s %s" % (record.method, record.path_url.split("?", 1)[0]))
                 ref_before = self._engine_marks(self.reference)
                 flow_before = self._engine_marks(self.flowtilla)
@@ -2183,19 +2199,12 @@ class ReplaySession:
 # --------------------------------------------------------------------------
 
 SLICE_LIMITATIONS = [
-    "sequential replay only: one request at a time; overlapping recorded "
-    "requests are serialized, never driven concurrently",
-    "no two-snapshots-a-timer-period-apart equality check and no decision-timer "
+    "no two-snapshots-a-timer-period-apart equality check and no full decision-timer "
     "margins (shadow.md §2's quiet rule is approximated by a short stream "
     "quiet-wait, not the full timer-aware settle)",
     "client-cancel records are replayed as ordinary requests: they are not cut "
     "at the recorded byte count and no BSTOP is sent, so a cancel's mid-stream "
     "behaviour is not yet compared",
-    "no scripted rows (pass bar §1.3): no load-that-makes-room, RAM-guard "
-    "refusal, card hold, wake, idle unload, engine death or conversation-cache "
-    "rows yet",
-    "no coverage table or verdict: complete_g1 is false until the coverage "
-    "rows, the scripted rows and the concurrent replay land",
     "vision requests are counted and skipped, not compared (G2 window)",
     "the fake hardware scripts no --gpu-plan rules by default: a real Basalt "
     "run must supply them through --hw-state or the run stops at the first "
@@ -2206,6 +2215,9 @@ SLICE_LIMITATIONS = [
     "the unit clean/planted tests drive stub routers: they prove the driver's "
     "replay and comparison logic, not the real wrapper / fake-hardware "
     "integration, which the env-gated real smoke covers",
+    "scripted rows and synthetic coverage requests run after the recorded "
+    "replay, not interleaved into its event timeline; a scripted row whose "
+    "config lacks the models/cards it needs is reported unmatched",
 ]
 
 
@@ -2220,17 +2232,33 @@ class ShadowReport:
     """
 
     def __init__(self, *, reference_commit=None, flowtilla_commit=None,
-                 recording=None, config_overrides=None, limitations=None):
+                 recording=None, config_overrides=None, limitations=None,
+                 coverage=None, required_scripted=None, scripted_min=5, g1=False):
         self.report = compare.Report(reference_commit=reference_commit,
                                      flowtilla_commit=flowtilla_commit,
-                                     recording=recording or {})
+                                     recording=recording or {},
+                                     coverage=coverage,
+                                     scripted_min=scripted_min,
+                                     required_scripted=required_scripted)
         self.config_overrides = config_overrides or {}
         self.limitations = list(limitations if limitations is not None else SLICE_LIMITATIONS)
         self.vision_skipped = 0
+        self.g1_enabled = bool(g1)
         self.complete_g1 = False
 
     def add_request(self, cell, **kwargs):
         self.report.add_request(cell, **kwargs)
+
+    def add_kind(self, cell, kind):
+        self.report.add_kind(cell, kind)
+
+    def refresh_g1(self):
+        """Set complete_g1 from the configured verdict; a verdict without a
+        coverage table (the slice-1 sequential mode) can never be complete."""
+        self.complete_g1 = bool(self.g1_enabled and self.report.verdict()["pass"])
+
+    def add_scripted_row(self, row, *, matched=0, runs=0):
+        self.report.add_scripted_row(row, matched=matched, runs=runs)
 
     def add_mismatch(self, mismatch, register_row=None, scripted_row=None):
         self.report.add_mismatch(mismatch, register_row=register_row,
@@ -2387,12 +2415,14 @@ def run_shadow(args) -> int:
     servers = []
     try:
         # Per-router config copies and engine launchers.
+        effective_idle_unload = (args.idle_unload if args.idle_unload is not None
+                                 else SHADOW_IDLE_UNLOAD_S)
         py_config, py_overrides, py_cfg = prepare_config(
             config_path, "python", scratch,
-            idle_unload=args.idle_unload, idle_sleep=args.idle_sleep)
+            idle_unload=effective_idle_unload, idle_sleep=args.idle_sleep)
         ft_config, ft_overrides, _ = prepare_config(
             config_path, "flowtilla", scratch,
-            idle_unload=args.idle_unload, idle_sleep=args.idle_sleep)
+            idle_unload=effective_idle_unload, idle_sleep=args.idle_sleep)
         if key_file is not None:
             note = ("the key file %s (mode 0600), handed to the router as "
                     "--api-key-file; the key itself never sits in a config, in "
@@ -2434,21 +2464,48 @@ def run_shadow(args) -> int:
         servers.append(ft_server)
 
         normalizer = compare.Normalizer.load_rules()
+        full_g1 = not getattr(args, "sequential", False)
+        import g1
+        model_info = g1.config_models(py_cfg)
+        coverage = g1.coverage_spec(model_info) if full_g1 else None
         report = ShadowReport(
             reference_commit=reference_commit, flowtilla_commit=flowtilla_commit,
             recording=recording_meta(records, recording_paths),
-            config_overrides={"python": py_overrides, "flowtilla": ft_overrides})
+            config_overrides={"python": py_overrides, "flowtilla": ft_overrides},
+            coverage=coverage,
+            required_scripted=g1.SCRIPTED_ROWS if full_g1 else None,
+            g1=full_g1)
         session = ReplaySession(
             reference=py_server, flowtilla=ft_server, normalizer=normalizer,
             timeout=args.timeout, pace=args.pace, speed=args.speed, report=report,
-            model_map=model_map, api_key=api_key)
+            model_map=model_map, api_key=api_key, overlap=full_g1)
         results = session.run(records)
+
+        if full_g1:
+            # Synthetic coverage fills each cell's shortfall (never more than
+            # half a cell, except the error cells), then the scripted rows run
+            # against the same running routers and fake hardware.
+            g1.fill_coverage(session, coverage, report, model_info)
+            scripted = g1.ScriptedRunner(
+                session, models=model_info, hw_states=states, meminfo=meminfo,
+                base_state=state, idle_unload=effective_idle_unload,
+                runs=getattr(args, "scripted_runs", 5))
+            scripted.run()
+            report.refresh_g1()
+        else:
+            # The slice-1 report never claims G1 complete without a coverage
+            # table or scripted rows; its exit code stays the mismatch count.
+            report.complete_g1 = False
 
         _write_report(report, args,
                       blocked=[str(pathlib.Path(p).parent) for p in recording_paths])
-        total = sum(len(r.mismatches) for r in results)
-        log("done: %d requests replayed, %d vision skipped, %d mismatches"
-            % (len(results), report.vision_skipped, total))
+        total = len(report.to_dict()["mismatches"])
+        verdict = report.report.verdict()
+        log("done: %d requests replayed, %d vision skipped, %d mismatches, G1=%s"
+            % (len(results), report.vision_skipped, total,
+               "pass" if report.complete_g1 else "incomplete"))
+        if full_g1:
+            return 0 if total == 0 and verdict["pass"] else 1
         return 0 if total == 0 else 1
     finally:
         for server in servers:
@@ -2506,9 +2563,10 @@ def _write_report(report: ShadowReport, args, blocked=()) -> None:
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         prog="driver.py",
-        description="The SH1 shadow driver, slice 1: sequential replay of a "
-                    "recording set into the reference Python router and "
-                    "Flowtilla over the fake engine wrapper and fake hardware.",
+        description="The SH1 shadow driver: concurrent replay of a recording "
+                    "set plus synthetic coverage and scripted rows into the "
+                    "reference Python router and Flowtilla over the fake engine "
+                    "wrapper and fake hardware.",
         epilog="The API key is taken from the environment variable "
                "FLOWTILLA_REPLAY_KEY (as tools/recorder/replay.py does) and sent "
                "as 'Authorization: Bearer <key>'; it is never logged, never "
@@ -2557,6 +2615,11 @@ def parse_args(argv=None):
                     help="the shadow-only idle-unload override, both routers")
     ap.add_argument("--idle-sleep", type=float, default=None, metavar="S",
                     help="the shadow-only idle-sleep override, both routers")
+    ap.add_argument("--sequential", action="store_true",
+                    help="replay one request at a time without coverage or "
+                         "scripted rows (the slice-1 mode; never complete G1)")
+    ap.add_argument("--scripted-runs", type=int, default=5, metavar="N",
+                    help="runs per scripted row (the pass bar needs 5)")
     args = ap.parse_args(argv)
     if len(args.store) != len(args.date):
         ap.error("--store and --date must appear in equal numbers")

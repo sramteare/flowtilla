@@ -1367,6 +1367,21 @@ class Report:
             if kind is not None:
                 counts.kinds.add(kind)
 
+    def add_kind(self, cell, kind) -> None:
+        """Add one coverage kind to an already-counted cell (one request can
+        exhibit several kinds: streamed and a tool call, say)."""
+        counts = self._cells.get(cell)
+        if counts is not None and kind is not None:
+            counts.kinds.add(kind)
+
+    def cell_counts(self, cell) -> dict:
+        """Read one coverage cell's matched/total/synthetic counts and kinds."""
+        counts = self._cells.get(cell)
+        if counts is None:
+            return {"matched": 0, "total": 0, "synthetic": 0, "kinds": set()}
+        return {"matched": counts.matched, "total": counts.total,
+                "synthetic": counts.synthetic, "kinds": set(counts.kinds)}
+
     def add_scripted_row(self, row, *, matched: int = 0, runs: int = 0) -> None:
         """Add (or grow) one scripted row's matched and total run counts."""
         entry = self._scripted.setdefault(row, {"matched": 0, "runs": 0})

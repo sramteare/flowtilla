@@ -362,6 +362,12 @@ class StubRouter:
                     else:
                         self._release_slots()
                     conn.sendall(b"OK\n")
+                elif head == "KILL":
+                    # The stub is the test process: never signal it. Release
+                    # the held requests so the engine-death row's answer
+                    # threads can finish and the comparison can run.
+                    self._release_slots()
+                    conn.sendall(b"OK killing SIGKILL\n")
                 else:
                     conn.sendall(b"ERR unknown control command\n")
         except (OSError, ValueError):
