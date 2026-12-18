@@ -98,6 +98,8 @@ class TestCoverage(G1Test):
         self.assertFalse(ask.include_key)
         self.assertTrue(any(k.lower() == "authorization" for k, _ in ask.headers))
         self.assertIsNotNone(g1.synthetic_ask(("/health", "-"), "admin", "A", 0))
+        chunked = g1.synthetic_ask(("security", "-"), "chunked-body", "A", 0)
+        self.assertTrue(chunked.chunked)
         self.assertIsNone(g1.synthetic_ask(cell, "client-cancel", "A", 0))
 
     def test_fill_coverage_respects_half_synthetic_and_errors(self):

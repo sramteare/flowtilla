@@ -1363,6 +1363,16 @@ class TestCli(DriverTest):
             driver.parse_args(["--config", "c", "--basalt-ref", "r",
                                "--flowtilla", "f", "--recording", "x"])
 
+    def test_parse_args_full_g1_default_and_sequential_flag(self):
+        argv = ["--config", "c", "--basalt-ref", "r", "--flowtilla", "f",
+                "--real-engine", "/bin/true"]
+        args = driver.parse_args(argv)
+        self.assertFalse(args.sequential)
+        self.assertEqual(args.scripted_runs, 5)
+        args = driver.parse_args(argv + ["--sequential", "--scripted-runs", "2"])
+        self.assertTrue(args.sequential)
+        self.assertEqual(args.scripted_runs, 2)
+
     def test_parse_args_store_date_must_pair(self):
         with self.assertRaises(SystemExit):
             driver.parse_args(["--config", "c", "--basalt-ref", "r",

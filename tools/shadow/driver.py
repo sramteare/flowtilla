@@ -466,6 +466,8 @@ class Record:
     #: synthetic flag and allowed to carry a cell other than (api, model).
     synthetic: bool = False
     cell_override: tuple | None = None
+    #: Send the body with Transfer-Encoding: chunked (synthetic security row).
+    chunked: bool = False
 
     @property
     def id(self):
@@ -1184,7 +1186,8 @@ class Response:
 
 def http_roundtrip(host: str, port: int, method: str, path: str,
                    headers=(), body: bytes | None = None,
-                   timeout: float = 60.0, api_key: str | None = None) -> Response:
+                   timeout: float = 60.0, api_key: str | None = None,
+                   chunked: bool = False) -> Response:
     """One request to a loopback port, the answer read to completion. Bodies are
     never printed. A transport failure answers status 0 with the error (scrubbed
     of the API key).
@@ -1199,13 +1202,26 @@ def http_roundtrip(host: str, port: int, method: str, path: str,
     """
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
-        conn.putrequest(method, path, skip_accept_encoding=True)
-        if body is not None:
+        # A synthetic host-refusal request carries its own Host header; let it
+        # be the only one (the default Host auto-header is skipped then).
+        has_host = any(str(name).lower() == "host" for name, _ in headers)
+        conn.putrequest(method, path, skip_host=has_host, skip_accept_encoding=True)
+        if chunked:
+            conn.putheader("Transfer-Encoding", "chunked")
+        elif body is not None:
             conn.putheader("Content-Length", str(len(body)))
         conn.putheader("Connection", "close")
         for name, value in headers:
             conn.putheader(name, value)
-        conn.endheaders(body)
+        if chunked:
+            conn.endheaders()
+            payload = body or b""
+            for start in range(0, len(payload), 8192):
+                part = payload[start:start + 8192]
+                conn.send(("%X\r\n" % len(part)).encode("ascii") + part + b"\r\n")
+            conn.send(b"0\r\n\r\n")
+        else:
+            conn.endheaders(body)
         resp = conn.getresponse()
         data = resp.read()
         return Response(status=resp.status,
@@ -1426,10 +1442,10 @@ class Server:
 
     # -- HTTP ---------------------------------------------------------------
     def request(self, method: str, path: str, headers, body: bytes | None,
-                timeout: float) -> Response:
+                timeout: float, chunked: bool = False) -> Response:
         return http_roundtrip(self.host, self.port, method, path,
                               headers=headers, body=body, timeout=timeout,
-                              api_key=self.api_key)
+                              api_key=self.api_key, chunked=chunked)
 
     def snapshot(self, timeout: float = 10.0) -> dict:
         return fetch_snapshot(self.host, self.port, timeout=timeout,
@@ -1624,9 +1640,10 @@ class RequestResult:
 
 
 class ReplaySession:
-    """Drives a sequential replay: one request at a time through both routers,
-    comparing the answers, the engine-stream windows and the snapshots, and
-    recording the outcome in a :class:`ShadowReport`.
+    """Drives a recorded replay through both routers: concurrent (the default
+    slice-2 timeline, overlapping requests held at once) or sequential
+    (`overlap=False`, the slice-1 path). Answers, per-event engine-stream
+    windows and snapshots are compared and recorded in a :class:`ShadowReport`.
 
     ``model_map`` resolves a request's ``model`` field (an API alias) to the
     model file path its engine is started with, so an engine is found by its
@@ -1710,7 +1727,7 @@ class ReplaySession:
             try:
                 box["answer"] = server.request(
                     record.method, record.path_url, record.headers,
-                    record.body, self.timeout)
+                    record.body, self.timeout, chunked=record.chunked)
             except Exception as exc:  # a bad header must not leak a key or abort
                 box["answer"] = Response(
                     status=0,
@@ -1985,7 +2002,7 @@ class ReplaySession:
             try:
                 box["answer"] = server.request(
                     record.method, record.path_url, record.headers,
-                    record.body, self.timeout)
+                    record.body, self.timeout, chunked=record.chunked)
             except Exception as exc:  # a bad header must not leak a key or abort
                 box["answer"] = Response(
                     status=0,
@@ -2225,10 +2242,11 @@ class ShadowReport:
     """A thin, privacy-safe wrapper around :class:`compare.Report`.
 
     It keeps the comparison report's counts, kinds, mismatch paths, register
-    rows and commits, and adds what this slice must state but ``Report`` does
-    not carry: the config-override header, the recording file names and count,
-    the vision-skipped count, the slice's limitations, and an explicit
-    ``complete_g1: false``. It never renders a body, prompt or answer.
+    rows and commits, and adds what this slice states but ``Report`` does not
+    carry: the config-override header, the recording file names and count, the
+    vision-skipped count, the limitations, and ``complete_g1`` (true only when
+    the coverage/scripted verdict passes in full-G1 mode off the slice-1
+    sequential path). It never renders a body, prompt or answer.
     """
 
     def __init__(self, *, reference_commit=None, flowtilla_commit=None,

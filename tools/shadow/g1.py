@@ -389,6 +389,7 @@ class SyntheticAsk:
     headers: tuple
     include_key: bool = True
     model: str | None = None
+    chunked: bool = False
 
 
 def _json_body(value) -> bytes:
@@ -524,6 +525,12 @@ def synthetic_ask(
                 _json_headers(),
                 model=alias,
             )
+        if kind == "chunked-body":
+            body = {"model": alias,
+                    "messages": [{"role": "user", "content": prompt}]}
+            return SyntheticAsk("POST", "/v1/chat/completions",
+                                _json_body(body), _json_headers(),
+                                model=alias, chunked=True)
         return None
     if cell[0] in ROUTER_ADMIN_ROUTES:
         route = cell[0]
@@ -767,6 +774,7 @@ def synthetic_record(
         admin=driver.is_admin(ask.method, ask.path),
         synthetic=True,
         cell_override=cell,
+        chunked=ask.chunked,
     )
     return record, kind
 
@@ -907,7 +915,8 @@ class ScriptedRunner:
 
     def _set_card_totals(self, totals: list) -> None:
         def mutate(doc):
-            for card, total in zip(doc.get("cards", []), totals):
+            for index, card in enumerate(doc.get("cards", [])):
+                total = totals[index] if index < len(totals) else 0
                 card["total_mib"] = int(total)
 
         self._mutate_states(mutate)
@@ -1109,8 +1118,9 @@ class ScriptedRunner:
         active = session._launch_concurrent(chat)
         active["cell"] = ("scripted", "card-hold-wait")
         active["event"] = "script:card-hold-busy"
+        card_word = (self.base_state.get("cards") or [{}])[0].get("smi", 0)
         cards_rec = self._record("POST", "/v1/cards",
-                                 {"reserve": [0], "holder": "shadow-hold"}, model=None)
+                                 {"reserve": [card_word], "holder": "shadow-hold"}, model=None)
         card_active = session._launch_concurrent(cards_rec)
         card_active["cell"] = ("scripted", "card-hold-wait")
         card_active["event"] = "script:card-reserve"
@@ -1129,10 +1139,16 @@ class ScriptedRunner:
         mismatches += session._event_snapshot(card_active["cell"],
                                               "script:card-reserve:done")
         mismatches += session._answer_only(card_active, card_ref, card_flow)
+        for side, answer in (("reference", card_ref), ("flowtilla", card_flow)):
+            if answer.status != 200:
+                mismatches.append(compare_mismatch(
+                    "scripted-expect", ("scripted", "card-hold-wait"),
+                    "script:card-reserve", side,
+                    "card reserve answered %s; expected a granted hold" % answer.status))
         # Release the card hold for the next row; a 200 or already-free answer
         # is only a comparison, never a hidden match.
         mismatches += self._exchange(
-            "POST", "/v1/cards", {"release": [0], "holder": "shadow-hold"},
+            "POST", "/v1/cards", {"release": [card_word], "holder": "shadow-hold"},
             model=None, event="script:card-release")
         return mismatches
 

@@ -1,7 +1,9 @@
 # MVP cutover: the shadow (design)
 
-Status: DESIGN (SH1, 2026-12-10). The driver is built after its depends (RC1a, TG1, LC5b) land; this note fixes what it
-does so the pieces it needs can be asked for early. It implements G1 of the pass bar ([pass-bar.md](pass-bar.md)
+Status: DESIGN (SH1, 2026-12-10), implemented in code (2026-12-17): `tools/shadow/compare.py`, `wrapper/`,
+`fakehw/` and `driver.py` run the full-G1 driver path (concurrent replay, synthetic coverage fill and the scripted
+rows); `driver.py --sequential` keeps the slice-1 sequential mode. The real-router G1 run over a recording set and
+the vision cells in the G2 window remain to be run. It implements G1 of the pass bar ([pass-bar.md](pass-bar.md)
 §1): recorded traffic replayed into the Python router and into Flowtilla, both over fake engines and fake hardware,
 and compared request by request.
 
