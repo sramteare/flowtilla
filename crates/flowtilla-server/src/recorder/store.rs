@@ -25,6 +25,7 @@
 //! Day arithmetic is [`clock`]'s day count since the epoch, which compares dates
 //! the way Python compares `datetime.date` objects.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -267,23 +268,10 @@ fn remove_record_file(full: &Path, deleted: &mut Vec<String>) -> bool {
 }
 
 /// `os.path.realpath` for a path that may not exist yet: canonicalise it when it
-/// exists, else canonicalise the deepest existing prefix and resolve the rest the
-/// way Python's non-strict `os.path.realpath` does: normal components are
-/// appended, a `.` is skipped, and a `..` pops the last component resolved so
-/// far - even past a component that does not exist - never above `/`. A relative
-/// path resolves against the current directory. Symlinks in the resolved part
-/// are followed (the store path itself was already refused as a symlink by
-/// [`check_store`]).
+/// exists, else resolve it as Python's non-strict `os.path.realpath` does (see
+/// [`python_realpath`]). A relative path resolves against the current directory.
+/// The store path itself was already refused as a symlink by [`check_store`].
 fn realpath(path: &Path) -> std::io::Result<PathBuf> {
-    realpath_at(path, 0)
-}
-
-/// How deep [`resolve_last`] follows symlinks whose targets are missing before
-/// it keeps the path as written (a loop, or a chain this long).
-const MAX_LINK_DEPTH: u32 = 40;
-
-/// [`realpath`] at a given symlink depth (see [`resolve_last`]).
-fn realpath_at(path: &Path, depth: u32) -> std::io::Result<PathBuf> {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return Ok(canonical);
     }
@@ -292,63 +280,82 @@ fn realpath_at(path: &Path, depth: u32) -> std::io::Result<PathBuf> {
     } else {
         std::env::current_dir()?.join(path)
     };
-    if let Ok(canonical) = std::fs::canonicalize(&absolute) {
-        return Ok(canonical);
-    }
-    let components: Vec<Component<'_>> = absolute.components().collect();
-    for end in (1..=components.len()).rev() {
-        let mut prefix = PathBuf::new();
-        for component in &components[..end] {
-            prefix.push(component.as_os_str());
-        }
-        if let Ok(mut canonical) = std::fs::canonicalize(&prefix) {
-            // Resolve the missing tail component by component, as Python's
-            // non-strict realpath does: a `..` pops the last component resolved
-            // so far (never above `/`, where `pop` is a no-op), a `.` is
-            // skipped, and anything else is appended. Pushing the tail raw
-            // would keep a `..` that walks back into a git checkout.
-            for component in &components[end..] {
-                match component {
-                    Component::ParentDir => {
-                        canonical.pop();
-                    }
-                    // `.` is skipped; `Prefix` and `RootDir` are the path's head
-                    // - always part of the canonicalised prefix, since the tail
-                    // starts at component 1 - so nothing is appended for them.
-                    Component::CurDir | Component::Prefix(_) | Component::RootDir => {}
-                    Component::Normal(_) => {
-                        canonical.push(component.as_os_str());
-                        canonical = resolve_last(canonical, depth);
-                    }
-                }
-            }
-            return Ok(canonical);
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::NotFound,
-        "no existing ancestor to resolve the store path",
-    ))
+    Ok(python_realpath(&absolute))
 }
 
-/// The path so far with its last component resolved as Python's non-strict
-/// `realpath` resolves it. A path that exists is canonicalised, so a symlink
-/// reached after a `..` is followed. A symlink whose target is missing is read
-/// and its target resolved in turn (a relative target against the link's
-/// directory), so a dangling link into a git checkout still leads the `.git`
-/// walk there. A symlink loop, or a chain deeper than [`MAX_LINK_DEPTH`], keeps
-/// the path as written, as Python keeps a loop.
-fn resolve_last(path: PathBuf, depth: u32) -> PathBuf {
-    if let Ok(resolved) = std::fs::canonicalize(&path) {
-        return resolved;
+/// One entry of [`python_realpath`]'s stack: a path part still to resolve, or
+/// the marker that a symlink's target has been fully resolved.
+enum Part {
+    Name(OsString),
+    Resolved(PathBuf),
+}
+
+/// A port of `CPython` 3.14's `posixpath.realpath` with `strict=False`, for an
+/// absolute path. Parts are resolved one at a time from a stack: `..` drops the
+/// last resolved component (never above `/`), a part that is not a symlink (or
+/// cannot be read) is appended, and a symlink's target parts are pushed onto the
+/// stack, so a dangling link is still followed to where it points. `seen` maps
+/// each symlink to its resolved target, or to `None` while it is being resolved:
+/// a link met again while unresolved is a loop and is kept as written, and each
+/// link is resolved at most once, so the walk always ends.
+fn python_realpath(absolute: &Path) -> PathBuf {
+    let mut rest: Vec<Part> = Vec::new();
+    push_parts(&mut rest, absolute);
+    let mut path = PathBuf::from("/");
+    let mut seen: BTreeMap<PathBuf, Option<PathBuf>> = BTreeMap::new();
+    while let Some(part) = rest.pop() {
+        let name = match part {
+            Part::Resolved(link) => {
+                seen.insert(link, Some(path.clone()));
+                continue;
+            }
+            Part::Name(name) => name,
+        };
+        if name == ".." {
+            path.pop();
+            continue;
+        }
+        let newpath = path.join(&name);
+        let is_link = std::fs::symlink_metadata(&newpath).is_ok_and(|meta| meta.file_type().is_symlink());
+        if !is_link {
+            path = newpath;
+            continue;
+        }
+        match seen.get(&newpath) {
+            Some(Some(resolved)) => {
+                path.clone_from(resolved);
+                continue;
+            }
+            Some(None) => {
+                path = newpath;
+                continue;
+            }
+            None => {}
+        }
+        let Ok(target) = std::fs::read_link(&newpath) else {
+            path = newpath;
+            continue;
+        };
+        if target.is_absolute() {
+            path = PathBuf::from("/");
+        }
+        seen.insert(newpath.clone(), None);
+        rest.push(Part::Resolved(newpath));
+        push_parts(&mut rest, &target);
     }
-    let is_link = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink());
-    if !is_link || depth >= MAX_LINK_DEPTH {
-        return path;
-    }
-    let Ok(target) = std::fs::read_link(&path) else {
-        return path;
-    };
-    let base = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-    realpath_at(&base.join(target), depth + 1).unwrap_or(path)
+    path
+}
+
+/// Pushes `path`'s parts onto the stack so the first part is popped first;
+/// the root and `.` parts are dropped, `..` is kept.
+fn push_parts(rest: &mut Vec<Part>, path: &Path) {
+    let parts: Vec<OsString> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some(OsString::from("..")),
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => None,
+        })
+        .collect();
+    rest.extend(parts.into_iter().rev().map(Part::Name));
 }

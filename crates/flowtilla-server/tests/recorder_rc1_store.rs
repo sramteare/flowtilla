@@ -144,6 +144,24 @@ fn a_dangling_symlink_into_a_git_checkout_is_refused() {
     assert!(!repo.join("store").exists(), "nothing is created inside the checkout");
 }
 
+/// A chain of 45 dangling-ended symlinks into a git checkout is followed to
+/// its end, as Python's realpath follows it (no depth cap), and refused.
+#[test]
+fn a_long_symlink_chain_into_a_git_checkout_is_refused() {
+    let scratch = Scratch::new("long_chain_git");
+    let repo = scratch.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("the .git");
+    std::os::unix::fs::symlink(repo.join("missing"), scratch.join("l45")).expect("the last link");
+    for n in (1..45).rev() {
+        std::os::unix::fs::symlink(scratch.join(&format!("l{}", n + 1)), scratch.join(&format!("l{n}")))
+            .expect("a chain link");
+    }
+    let store = scratch.join("new").join("..").join("l1").join("store");
+    let err = check_store(&store).expect_err("a long chain into a git checkout is refused");
+    assert!(err.contains(".git"), "{err}");
+    assert!(!repo.join("missing").exists(), "nothing is created inside the checkout");
+}
+
 /// A symlink reached after a `..` past a missing component, pointing inside a
 /// git checkout, is still refused: the fallback follows it as Python's realpath
 /// does, so the `.git` walk starts inside the checkout. Nothing is created.
@@ -192,6 +210,7 @@ fn realpath_matches_python_for_missing_tails() {
         .expect("the dangling link");
     std::os::unix::fs::symlink("nowhere2", scratch.join("relative")).expect("the relative link");
     std::os::unix::fs::symlink("selfloop", scratch.join("selfloop")).expect("the loop");
+    std::os::unix::fs::symlink("twice/../twice", scratch.join("twice")).expect("the double loop");
 
     let cases = [
         // `..` past a missing component: pops `missing`, lands in `a`.
@@ -227,6 +246,9 @@ fn realpath_matches_python_for_missing_tails() {
         scratch.join("missing").join("..").join("relative").join("store"),
         // A symlink loop keeps the path as written.
         scratch.join("missing").join("..").join("selfloop").join("store"),
+        // A loop that re-enters itself twice through `..` ends (each link is
+        // resolved once).
+        scratch.join("missing").join("..").join("twice").join("store"),
     ];
     for case in &cases {
         let expected = python_realpath(case);

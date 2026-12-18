@@ -90,14 +90,14 @@ echo "== P1: realpath pushes '..' raw again"
 restore_all
 MD5_BEFORE=$(md5_of "$STORE")
 echo "P1 md5 before: $MD5_BEFORE ($STORE)"
-if [[ $(grep -c 'canonical\.pop();' "$STORE") -ne 1 ]]; then
+if [[ $(grep -cF '            path.pop();' "$STORE") -ne 1 ]]; then
     echo "PLANT P1: APPLY FAILED - the pop line is not there as expected"
     FAILED=1
 else
-    sed -i 's/canonical\.pop();/canonical.push(component.as_os_str());/' "$STORE"
-    # The pushed-raw `..` arm is the only line ending `);` (the normal arm
-    # ends `),`), so this single-line grep proves the sed landed.
-    if ! grep -qF 'canonical.push(component.as_os_str());' "$STORE"; then
+    sed -i 's/^            path\.pop();$/            path.push(\&name);/' "$STORE"
+    # The planted line exists only after the sed (the file has no other
+    # `path.push(&name);`), so this grep proves the sed landed.
+    if [[ $(grep -cF '            path.push(&name);' "$STORE") -ne 1 ]]; then
         echo "PLANT P1: APPLY FAILED - the sed did not land"
         FAILED=1
     else
