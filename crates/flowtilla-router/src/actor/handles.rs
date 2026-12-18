@@ -143,6 +143,9 @@ impl Router {
             // No op has started yet (SWAPLOG r1): the first `Effect::StartOp`
             // the actor runs writes the swap log's first record.
             swap_log: BTreeMap::new(),
+            // No op task has been spawned yet (SWAPLOG r4): the first op with a
+            // backend stores its task's id here, dropped with the op's `OpDone`.
+            swap_task: BTreeMap::new(),
         };
         tokio::spawn(actor.run());
         RouterHandle {

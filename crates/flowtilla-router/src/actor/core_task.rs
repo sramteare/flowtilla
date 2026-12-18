@@ -286,6 +286,20 @@ pub(crate) struct Actor {
     /// and one writing site cover them all. Actor-local like
     /// `pending_reserve`: the core stays pure and never sees the log.
     pub swap_log: BTreeMap<OpId, SwapLogEntry>,
+    /// The op effect tasks' own ids, keyed by the task's `tokio::task::Id`
+    /// (SWAPLOG r4): `spawn_op` stores the id of the task it spawns here, and
+    /// the op's `Event::OpDone` drops it again when the end line is written. A
+    /// task that dies instead of reporting leaves its id here, and a
+    /// `JoinError` names exactly one task, so the death is traced back to the op
+    /// and its `swap_log` record ended as lost. This is what keys the lost end on
+    /// the task's own death rather than on the op leaving the core's table (the
+    /// r3 review's finding): an op the core's deadline sweep or a failure path
+    /// took out of `core.ops` can still have its live task report the real
+    /// result, and that result is the end line - "not in `core.ops`" does not
+    /// mean "the task is gone". The no-backend early report spawns no task, so
+    /// it has no id here and needs none (its `OpDone` comes through the Report).
+    /// Actor-local like `swap_log`: the core stays pure and never sees the log.
+    pub swap_task: BTreeMap<tokio::task::Id, OpId>,
 }
 
 impl Actor {
@@ -401,7 +415,11 @@ impl Actor {
                 Inbox::Work(None) => self.cmd_open = false,
                 // The stop drain aborted it: it was still running when the
                 // bound ran out, and that bound already reported it failed.
-                Inbox::EffectTask(Some(Err(err))) if err.is_cancelled() => {}
+                Inbox::EffectTask(Some(Err(err))) if err.is_cancelled() => {
+                    // SWAPLOG r4: the aborted task's op gets its end line
+                    // (`aborted: ...`), keyed on the task's own death.
+                    self.end_lost_task(&err, self.clock.now());
+                }
                 Inbox::EffectTask(Some(Err(err))) => {
                     // design.md §3.3's JoinSet half: an effect task that died
                     // without reporting. This is a worker error (F5), and the
@@ -426,6 +444,11 @@ impl Actor {
                     let error = Outcome::EngineStuck {
                         message: format!("an effect task died without reporting its op: {err}"),
                     };
+                    // SWAPLOG r4: the dead task's op gets its end line
+                    // (`lost: ...`), keyed on the task's own death, before the
+                    // core is driven - a restart the worker error earns starts a
+                    // fresh op, and its start line must follow this end.
+                    self.end_lost_task(&err, self.clock.now());
                     self.on_event(Event::WorkerError { head, error }, None, None);
                 }
                 Inbox::EffectTask(None) => {}
@@ -511,6 +534,11 @@ impl Actor {
                     ),
                 }
             }
+            // SWAPLOG r4: the op's task ended and reported, so it is never seen
+            // as lost - drop its id from the task-id map. (A late `OpDone` for an
+            // op whose record is already gone writes nothing above, and drops the
+            // mapping here too, which is a no-op: the map went with the record.)
+            self.swap_task.retain(|_task, task_op| *task_op != *op);
         }
         if matches!(event, Event::Stop) && !self.draining {
             // F11: the core records the stop; the actor drains its effect
@@ -586,64 +614,57 @@ impl Actor {
         // A hold that carries a pid is watched from now on (rules R2.3, R2.7),
         // and one that lost its pid or was released stops the watch.
         self.refresh_holder_beat(now);
-        // SWAPLOG r3: an op can leave the core's op table without its
-        // `Event::OpDone` ever arriving - the deadline sweep takes an op whose
-        // effect task died (the task's death arm does not know the op id, and
-        // the core keeps the op until its deadline), and the sweep is then the
-        // only remover. The entry would stay in the map for ever and the file
-        // would show a start with no end, so every entry whose op id is no
-        // longer a key of `core.ops` leaves the map here with one end event.
-        // The `OpDone` path above removed its own entry first, so a normal end
-        // is never seen as lost.
-        self.sweep_lost_ops(now);
     }
 
-    /// SWAPLOG r3: the end of every op that left the core's op table without
-    /// its `Event::OpDone` arriving. Called at the end of [`Actor::on_event`],
-    /// after the core has handled the event and its effects ran: the op's
-    /// booking left `core.ops` before its `StartOp` was ever produced (every
-    /// `Effect::StartOp` site books first - `park::book`, `open_unload`'s
-    /// `contains_key` guard, `claim_load_engine`, `open_op`, `book_evict`, the
-    /// swap restart's insert), so an entry whose op id is gone from `core.ops`
-    /// is an op the table took back without a report: the deadline sweep of an
-    /// op nobody reports (a dead effect task's op), or a completion that
-    /// arrived after the sweep already took the op. Each gets one end event
-    /// shaped exactly like the failed end above - same target, same fields,
-    /// `result = "failed"` - with the lost error.
-    fn sweep_lost_ops(&mut self, now: Instant) {
-        let error = "lost: the op left the router's table without a report";
-        let lost: Vec<OpId> = self
-            .swap_log
-            .keys()
-            .copied()
-            .filter(|op| !self.core.ops.contains_key(op))
-            .collect();
-        for op in lost {
-            let Some(entry) = self.swap_log.remove(&op) else {
-                continue;
-            };
-            let after = now.saturating_duration_since(entry.started).as_secs_f64();
-            tracing::info!(
-                target: "flowtilla::swap",
-                event = "end",
-                op = op.0,
-                kind = swap_kind_word(entry.kind),
-                model = %entry.model,
-                replica = entry.replica.0,
-                cards = %entry.cards,
-                for_model = %entry.target,
-                duration_s = after,
-                result = "failed",
-                error = error,
-                "swap end: {} {} replica {} cards [{}] for {} after {:.1} s: failed: {error}",
-                swap_kind_word(entry.kind),
-                entry.model,
-                entry.replica.0,
-                entry.cards,
-                entry.target,
-                after,
-            );
-        }
+    /// SWAPLOG r4: the end of an op whose effect task died without reporting -
+    /// the one place a `JoinError` is turned into a swap end line. The task's
+    /// own id names the op (`swap_task`), so the lost end is keyed on the task's
+    /// death, not on the op leaving the core's table: an op the core's deadline
+    /// sweep or a failure path took out of `core.ops` while its task was still
+    /// running is NOT lost here - the task will still report the real result,
+    /// and that `OpDone` writes the end (the r3 review's finding: "not in
+    /// `core.ops`" does not mean "the task is gone"). Only a task that actually
+    /// died (a `JoinError`, cancelled or not) reaches this. If the op still has
+    /// a `swap_log` record, the record and the task-id mapping leave together
+    /// and one end event is written, shaped exactly like the failed end above -
+    /// same target, same fields, `result = "failed"` - with the death's error:
+    /// `lost: ...` for a task that died on its own, `aborted: ...` for one the
+    /// shutdown aborted. An op whose record is already gone (its `OpDone` was
+    /// handled, or an earlier death ended it) writes nothing.
+    fn end_lost_task(&mut self, err: &JoinError, now: Instant) {
+        let Some(op) = self.swap_task.get(&err.id()).copied() else {
+            return;
+        };
+        let Some(entry) = self.swap_log.remove(&op) else {
+            return;
+        };
+        self.swap_task.remove(&err.id());
+        let error = if err.is_cancelled() {
+            "aborted: the op's task was aborted at shutdown".to_string()
+        } else {
+            format!("lost: the op's task died without a report: {err}")
+        };
+        let after = now.saturating_duration_since(entry.started).as_secs_f64();
+        tracing::info!(
+            target: "flowtilla::swap",
+            event = "end",
+            op = op.0,
+            kind = swap_kind_word(entry.kind),
+            model = %entry.model,
+            replica = entry.replica.0,
+            cards = %entry.cards,
+            for_model = %entry.target,
+            duration_s = after,
+            result = "failed",
+            error = %error,
+            "swap end: {} {} replica {} cards [{}] for {} after {:.1} s: failed: {error}",
+            swap_kind_word(entry.kind),
+            entry.model,
+            entry.replica.0,
+            entry.cards,
+            entry.target,
+            after,
+        );
     }
 
     /// Hand the HTTP layer the generation each replica's engine runs under,
@@ -1153,7 +1174,7 @@ impl Actor {
             pid_slot: Arc::new(AtomicU32::new(0)),
             hardware: self.hardware.clone(),
         });
-        self.op_tasks.spawn(async move {
+        let task = self.op_tasks.spawn(async move {
             // `CatchPanic` is design.md §3.3's catch: the panic is polled away
             // here, where the op it belongs to is still known, so the core's op
             // state machine takes its failure transition instead of losing the
@@ -1175,6 +1196,10 @@ impl Actor {
             // without an answer is seen where the answer would have been.
             Event::OpDone { op, result }
         });
+        // SWAPLOG r4: the task's own id, so a `JoinError` that names this task
+        // can be traced back to the op and its `swap_log` record ended when the
+        // task dies without reporting. The op's `OpDone` drops it again.
+        self.swap_task.insert(task.id(), op);
         if kind == OpKind::Load {
             // The worker's wait on the child (design.md §3.1): the process
             // going is `Event::ProcessExited`, generation echoed as the
@@ -1367,8 +1392,17 @@ impl Actor {
             while let Some(done) = self.op_tasks.join_next().await {
                 match done {
                     Ok(event) => self.on_event(event, None, None),
-                    Err(err) if err.is_cancelled() => {}
-                    Err(err) => tracing::error!("an effect task died during the stop drain: {err}"),
+                    Err(err) if err.is_cancelled() => {
+                        // SWAPLOG r4: the aborted task's op gets its end line
+                        // (`aborted: ...`), keyed on the task's own death.
+                        self.end_lost_task(&err, self.clock.now());
+                    }
+                    Err(err) => {
+                        // SWAPLOG r4: the dead task's op gets its end line
+                        // (`lost: ...`), keyed on the task's own death.
+                        self.end_lost_task(&err, self.clock.now());
+                        tracing::error!("an effect task died during the stop drain: {err}");
+                    }
                 }
             }
         })
@@ -1382,6 +1416,11 @@ impl Actor {
         self.op_tasks.abort_all();
         while let Some(done) = self.op_tasks.join_next().await {
             if let Err(err) = done {
+                // SWAPLOG r4: every task the abort left is an op that never
+                // reported - its end line (`aborted: ...` for the shutdown's
+                // abort, `lost: ...` for one that died on its own) is keyed on
+                // the task's own death here.
+                self.end_lost_task(&err, self.clock.now());
                 if !err.is_cancelled() {
                     tracing::error!("an op task died during the stop drain: {err}");
                 }
