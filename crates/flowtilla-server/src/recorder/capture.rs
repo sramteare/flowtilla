@@ -455,9 +455,17 @@ fn sent_response_headers(
         .filter(|(name, _)| !record::is_hop_by_hop(name.as_str()))
         .map(|(name, value)| (name.as_str().to_owned(), header_value(value)))
         .collect();
+    let body_end = body.is_end_stream();
+    // Hyper's encode skips an explicit content-length on an empty body except
+    // for HEAD (its `None` body branch keeps the header for HEAD and skips it
+    // otherwise); an empty response can still get the implicit
+    // `content-length: 0` below.
+    if body_end && method != Method::HEAD {
+        pairs.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
+    }
     let explicit_length = headers.contains_key(header::CONTENT_LENGTH);
     let explicit_encoding = headers.contains_key(header::TRANSFER_ENCODING);
-    if !explicit_length && !explicit_encoding {
+    if !explicit_encoding && !(explicit_length && !body_end) {
         if let Some(length) = implicit_content_length(body, method, status) {
             pairs.push(("content-length".to_owned(), length));
         }

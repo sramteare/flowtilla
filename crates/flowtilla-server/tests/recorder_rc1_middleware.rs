@@ -725,6 +725,12 @@ async fn a_real_http_json_answer_is_recorded_as_ended_with_sent_headers() {
         None,
         "hop-by-hop connection is dropped: {record}"
     );
+    let wire_count = wire.iter().filter(|(name, _)| !is_hop_by_hop(name)).count();
+    assert_eq!(
+        record["resp_headers"].as_array().map(Vec::len),
+        Some(wire_count),
+        "the record carries every sent non-hop header and no extra one: {record}; wire: {headers}"
+    );
 }
 
 /// A streamed answer read to completion over a real connection records
@@ -809,6 +815,15 @@ async fn head_and_preflight_are_recorded_as_ended_without_chunks() {
             );
         }
     }
+    let head_wire_count = wire_header_pairs(&head_headers)
+        .iter()
+        .filter(|(name, _)| !is_hop_by_hop(name))
+        .count();
+    assert_eq!(
+        head["resp_headers"].as_array().map(Vec::len),
+        Some(head_wire_count),
+        "HEAD record headers equal the wire set: {head}; wire: {head_headers}"
+    );
     let preflight = records
         .iter()
         .find(|record| record["method"] == "OPTIONS")
@@ -837,6 +852,15 @@ async fn head_and_preflight_are_recorded_as_ended_without_chunks() {
             );
         }
     }
+    let options_wire_count = wire_header_pairs(&options_headers)
+        .iter()
+        .filter(|(name, _)| !is_hop_by_hop(name))
+        .count();
+    assert_eq!(
+        preflight["resp_headers"].as_array().map(Vec::len),
+        Some(options_wire_count),
+        "OPTIONS record headers equal the wire set: {preflight}; wire: {options_headers}"
+    );
 }
 
 /// A real client that closes its socket mid-stream leaves the response body
