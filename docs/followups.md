@@ -2,6 +2,17 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Durable traces with OpenTelemetry (the user, 2026-12-17)
+
+- Spans per request (TM11, `telemetry/spans.rs`) and the OTLP exporter (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, server
+  feature `otel`, on by default) exist, but nothing collects them: run a local trace store (an OTLP collector into
+  Jaeger or Grafana Tempo, with retention) and set the endpoint on the live server.
+- Add spans for the router's engine ops (load, unload, park, evict, sleep, wake) and link a request's span to the swap
+  it waited on, so a slow request shows the swap that delayed it. Today the swaps are only in the `flowtilla::swap`
+  log events and their JSONL file (SWAPLOG).
+- Do it after the cutover sign-off (B8); it touches the request path and adds a service.
+
+
 ## TM10b-1 review LOWs (lane A, 2026-12-11, agent review of 231618b)
 
 - TM10b-2a, REQUIRED (not deferrable; a /metrics parity gap): a card hold never opens a Rust `Swap`, so `views::telemetry_of` answers `swap: None` during a hold's drain; Python
