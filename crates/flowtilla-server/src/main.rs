@@ -238,6 +238,38 @@ fn machine_hardware() -> Arc<dyn Hardware> {
     }
 }
 
+/// `RC1b`: the in-server recorder's start-up, read once from the environment in
+/// the `FLOWTILLA_TELEMETRY` style. Chained onto [`startup::server_config`] with
+/// `and_then` so the config and the recorder are built in one step, and a refusal
+/// (an invalid setting, or a refused store) travels the same error path as every
+/// other start-up refusal. With `FLOWTILLA_RECORD_STORE` unset, empty or
+/// whitespace-only the recorder is OFF and `cfg.recorder` stays `None` (the
+/// default, and the app then carries no recorder layer at all). Otherwise the
+/// four `FLOWTILLA_RECORD_*` settings are read, the store validated and prepared
+/// (a store in a git checkout, or a symlink at the store path, is refused), the
+/// first retention pass run, the hourly retention thread started, and the
+/// recorder set on `cfg` for [`routes::app`] to mount.
+///
+/// # Errors
+///
+/// A clear sentence, naming the variable or the store, when a setting is not a
+/// whole number >= 1 or the store is refused; the caller turns it into the
+/// start-up refusal (rc 2). Never panics on a bad setting.
+fn recorder_start_up(mut cfg: ServerConfig) -> Result<ServerConfig, String> {
+    let Some(config) = flowtilla_server::recorder::RecorderConfig::from_env(|key| std::env::var(key).ok())? else {
+        return Ok(cfg);
+    };
+    let recorder = Arc::new(flowtilla_server::recorder::Recorder::new(config)?);
+    let deleted = recorder.expire();
+    if !deleted.is_empty() {
+        tracing::info!("recorder: start-up retention deleted {} day file(s)", deleted.len());
+    }
+    flowtilla_server::recorder::Recorder::spawn_expiry_hourly(&recorder);
+    tracing::info!("recording requests to {}", recorder.store_path().display());
+    cfg.recorder = Some(recorder);
+    Ok(cfg)
+}
+
 /// The runtime-side steps (task LC5 e-l): the machine, the config, the router
 /// books, the bind, the actor, serving, the eager first load and the stop.
 /// The answer is the exit code: the Python's `rc` - 2 for a refused start-up,
@@ -285,7 +317,13 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
             return REFUSED;
         }
     };
-    let mut cfg = match startup::server_config(cli, first) {
+    // RC1b: the in-server recorder is wired onto the config here - before the
+    // books and the bind - through [`recorder_start_up`], so a refused setting or
+    // a refused store (a store in a git checkout, a symlink at the store path)
+    // refuses the start (rc 2) through this same error path, before anything is
+    // started. With `FLOWTILLA_RECORD_STORE` unset the recorder is off and
+    // `cfg.recorder` stays `None`; `routes::app` then mounts no capture layer.
+    let mut cfg = match startup::server_config(cli, first).and_then(recorder_start_up) {
         Ok(cfg) => cfg,
         Err(err) => {
             tracing::error!("{err}");
@@ -411,6 +449,9 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // /metrics read of the books are exactly the ON server's.
     cfg.live.totals = Some(totals);
     let api_key = cfg.api_key.clone();
+    // RC1b: keep the recorder's handle for the graceful stop below; `cfg` moves
+    // into the app with its clone. It is None when recording is off.
+    let recorder = cfg.recorder.clone();
     let app = routes::app(handle.clone(), cfg);
     ready_line(&host, port, &api_key);
     // j. the registration pass (rule 12c, prep 2 / HOOK R1): the Python's
@@ -477,6 +518,14 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     if let Some(telemetry) = telemetry {
         if !telemetry.shutdown() {
             tracing::warn!("the telemetry hub did not stop within its bound");
+        }
+    }
+    // RC1b: the HTTP drain and the router stop have ended, so no answer is still
+    // producing a record; close the bounded queue and wait for the writer to
+    // write every queued record before the process exits.
+    if let Some(recorder) = recorder {
+        if !recorder.shutdown() {
+            tracing::warn!("the recorder writer did not drain its queued records");
         }
     }
     rc

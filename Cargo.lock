@@ -611,6 +611,7 @@ name = "flowtilla-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "flowtilla-api",
  "flowtilla-config",
  "flowtilla-engine",
@@ -618,10 +619,12 @@ dependencies = [
  "flowtilla-models",
  "flowtilla-router",
  "futures-util",
+ "http-body",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "rustix",
+ "serde",
  "serde_json",
  "sha2",
  "tokio",
