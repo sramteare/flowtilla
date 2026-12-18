@@ -127,6 +127,26 @@ fn a_dotdot_store_into_a_git_checkout_is_refused() {
 /// is followed, `..` pops the last resolved component even past a component that
 /// does not exist, `.` is skipped. Every expected path comes from `python3`
 /// itself, so the test is the oracle, not a guess.
+/// A symlink reached after a `..` past a missing component, pointing inside a
+/// git checkout, is still refused: the fallback follows it as Python's realpath
+/// does, so the `.git` walk starts inside the checkout. Nothing is created.
+#[test]
+fn a_symlink_after_dotdot_into_a_git_checkout_is_refused() {
+    let scratch = Scratch::new("dotdot_link_git");
+    let repo = scratch.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("the .git");
+    std::fs::create_dir_all(repo.join("inner")).expect("the inner dir");
+    std::os::unix::fs::symlink(repo.join("inner"), scratch.join("lnk")).expect("the link");
+    let store = scratch.join("new").join("..").join("lnk").join("store");
+    let err = check_store(&store).expect_err("a link after .. into a git checkout is refused");
+    assert!(err.contains(".git"), "{err}");
+    assert!(!scratch.join("new").exists(), "the missing prefix is never created");
+    assert!(
+        !repo.join("inner").join("store").exists(),
+        "the store is never created inside the checkout"
+    );
+}
+
 #[test]
 fn realpath_matches_python_for_missing_tails() {
     let scratch = Scratch::new("realpath_golden");
@@ -164,6 +184,9 @@ fn realpath_matches_python_for_missing_tails() {
         scratch.join("link").join("missing").join("..").join("store"),
         // `.` components are skipped, as Components normalises them.
         scratch.join("a").join(".").join("missing").join(".").join("store"),
+        // A symlink reached only after a `..` past a missing component is
+        // still followed.
+        scratch.join("missing").join("..").join("link").join("store"),
     ];
     for case in &cases {
         let expected = python_realpath(case);

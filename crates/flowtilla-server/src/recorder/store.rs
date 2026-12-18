@@ -307,7 +307,16 @@ fn realpath(path: &Path) -> std::io::Result<PathBuf> {
                     // - always part of the canonicalised prefix, since the tail
                     // starts at component 1 - so nothing is appended for them.
                     Component::CurDir | Component::Prefix(_) | Component::RootDir => {}
-                    Component::Normal(_) => canonical.push(component.as_os_str()),
+                    Component::Normal(_) => {
+                        canonical.push(component.as_os_str());
+                        // A `..` may have led back to directories that exist:
+                        // resolve again whenever the path so far exists, so a
+                        // symlink reached after a `..` is followed, as Python's
+                        // realpath follows it.
+                        if let Ok(resolved) = std::fs::canonicalize(&canonical) {
+                            canonical = resolved;
+                        }
+                    }
                 }
             }
             return Ok(canonical);
