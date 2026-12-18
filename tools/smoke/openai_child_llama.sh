@@ -979,6 +979,50 @@ st_s12() {
   return 0
 }
 
+# st_loaded: the row rule of metrics_loaded on five bodies of its own: the
+# captured /metrics row passes; the same row at status "loading", the same row
+# asked for under another alias, the old name/value shape and a non-JSON body
+# all fail.
+st_loaded() {
+  local dir="$WORK/st-loaded"
+  local row='{"id": "deepseek-v4.1-flash", "object": "model", "created": 1797529301, "owned_by": "basalt", "status": {"value": "loaded"}, "asleep": false, "meta": {"n_ctx": 716800}}'
+  if ! mkdir -p "$dir" 2>>"$SINK"; then
+    st_bad "st_loaded: could not make $dir (see $SINK)"
+    return 0
+  fi
+  printf '{"models": [%s]}\n' "$row" >"$dir/a-loaded.json" || return 0
+  printf '{"models": [{"id": "deepseek-v4.1-flash", "object": "model", "created": 1797529301, "owned_by": "basalt", "status": {"value": "loading"}, "asleep": false, "meta": {"n_ctx": 716800}}]}\n' >"$dir/b-loading.json" || return 0
+  cp "$dir/a-loaded.json" "$dir/c-other-alias.json" || return 0
+  printf '{"models": [{"name": "deepseek-v4.1-flash", "value": "loaded"}]}\n' >"$dir/d-old-shape.json" || return 0
+  printf 'not json\n' >"$dir/e-not-json.json" || return 0
+  if metrics_loaded "$dir/a-loaded.json" "deepseek-v4.1-flash"; then
+    st_ok "st_loaded: (a) the captured row - id deepseek-v4.1-flash, status.value loaded - passes"
+  else
+    st_bad "st_loaded: (a) the captured row must pass, but metrics_loaded failed on it"
+  fi
+  if metrics_loaded "$dir/b-loading.json" "deepseek-v4.1-flash"; then
+    st_bad "st_loaded: (b) the same row at status loading must fail, but metrics_loaded passed it"
+  else
+    st_ok "st_loaded: (b) the same row with status value loading fails"
+  fi
+  if metrics_loaded "$dir/c-other-alias.json" "other"; then
+    st_bad "st_loaded: (c) the row asked for under another alias must fail, but metrics_loaded passed it"
+  else
+    st_ok "st_loaded: (c) the captured row asked for the alias other fails"
+  fi
+  if metrics_loaded "$dir/d-old-shape.json" "deepseek-v4.1-flash"; then
+    st_bad "st_loaded: (d) the old name/value shape must fail, but metrics_loaded passed it"
+  else
+    st_ok "st_loaded: (d) the old name/value shape fails"
+  fi
+  if metrics_loaded "$dir/e-not-json.json" "deepseek-v4.1-flash"; then
+    st_bad "st_loaded: (e) a non-JSON body must fail, but metrics_loaded passed it"
+  else
+    st_ok "st_loaded: (e) a non-JSON body fails"
+  fi
+  return 0
+}
+
 st_main() {
   if ((ST_PRINT_WAIT == 1)); then
     printf '%s\n' "$VRAM_BACK_WAIT"
@@ -1013,12 +1057,40 @@ st_main() {
   st_s10
   st_s11
   st_s12
+  st_loaded
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
     return 1
   fi
   return 0
+}
+
+# metrics_loaded <metrics-body-file> <alias>: the row rule of the start step's
+# wait, on its own, so the self-test can feed it bodies. It passes only on a
+# row whose "id" equals the alias and whose "status" is a dict reading
+# {"value": "loaded"}; everything else fails - no such row, another id, a
+# status value that is not "loaded", the old {"name": ..., "value": ...}
+# shape, a body that is not JSON. Defined here, before the self-test dispatch,
+# because the self-test's st_loaded calls it.
+metrics_loaded() {
+  python3 - "$1" "$2" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+        body = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(1)
+rows = body.get("models", []) if isinstance(body, dict) else []
+if not isinstance(rows, list):
+    rows = []
+row = next((r for r in rows
+            if isinstance(r, dict) and r.get("id") == sys.argv[2]), None)
+status = row.get("status") if row is not None else None
+raise SystemExit(0 if isinstance(status, dict) and status.get("value") == "loaded" else 1)
+PY
 }
 
 if ((SELF_TEST == 1)); then
@@ -1415,35 +1487,34 @@ PY
 # 1. start: boot flowtilla on the config and wait for the model to read loaded
 # --------------------------------------------------------------------------------
 
-# What "loaded" means here, from the routes (crates/flowtilla-server/src/routes/status.rs):
-#   - GET /v1/models (status.rs:91-112) lists ids only: it carries no state.
-#   - GET /v1/status does have a `loaded` figure (status.rs:332-337), but the
-#     whole state half is printed only when the model has engine facts, and the
-#     binary leaves `ServerConfig::engine_facts` at the default `no_facts`
-#     (crates/flowtilla-server/src/routes/mod.rs:148-150; main.rs sets no
-#     facts), so /v1/status answers just `{"service", "model"}`
-#     (status.rs:308-316).
-#   - GET /metrics (status.rs:209-286) answers the core's own state word per
-#     model, `{"models": [{"name": <alias>, "value": "loaded"}, ...]}`
-#     (status.rs:234-240; the words are `ModelValue::as_str`,
-#     crates/flowtilla-router/src/core/types.rs:791-797).
-# So the wait is: GET /health 200 (status.rs:28-41 - the start-up 503 while the
-# registration runs, 200 once a model is shown) AND the model's /metrics row
-# says "loaded". The same pair the LC5 boot test polls.
+# What "loaded" means here, from the routes
+# (crates/flowtilla-server/src/routes/status.rs):
+#   - GET /v1/models lists ids only: it carries no state.
+#   - GET /v1/status does have a `loaded` figure, but the whole state half is
+#     printed only when the model has engine facts, and the binary leaves
+#     `ServerConfig::engine_facts` at the default `no_facts`
+#     (crates/flowtilla-server/src/routes/mod.rs; main.rs sets no facts), so
+#     /v1/status answers just `{"service", "model"}`.
+#   - GET /metrics answers the core's own state word per model: each row of
+#     its `models` list is `{"id": <alias>, "object": "model", ..., "status":
+#     {"value": <word>}, ...}` - a row captured from a live server reads
+#     `{"id": "deepseek-v4.1-flash", "object": "model", "created": 1797529301,
+#     "owned_by": "basalt", "status": {"value": "loaded"}, "asleep": false,
+#     "meta": {"n_ctx": 716800}}` - the word one of `ModelValue::as_str`
+#     (crates/flowtilla-router/src/core/types.rs): "loaded" once the model is
+#     up, "loading" while it comes up, "failed" if it was refused.
+# So the wait is: GET /health 200 (the start-up 503 while the registration
+# runs, 200 once a model is shown) AND the model's /metrics row - the one
+# whose "id" is the alias - reading status.value "loaded". The same pair the
+# LC5 boot test polls. The row rule lives in metrics_loaded above, before the
+# self-test dispatch, so the self-test's st_loaded can call it.
+
 health_and_metrics_loaded() {
   local code
   code=$(http GET /health "$WORK/health.body" "" 10)
   [[ $code == 200 ]] || return 1
   http GET /metrics "$WORK/metrics.body" "" 10 >>"$SINK" || return 1
-  python3 - "$WORK/metrics.body" "$ALIAS" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
-    rows = json.load(handle).get("models", [])
-row = next((r for r in rows if r.get("name") == sys.argv[2]), None)
-raise SystemExit(0 if row and row.get("value") == "loaded" else 1)
-PY
+  metrics_loaded "$WORK/metrics.body" "$ALIAS"
 }
 
 STARTED=0

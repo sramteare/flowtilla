@@ -999,9 +999,11 @@ st_s12() {
 # st_config: write_config must produce the version-2, one-model config the start
 # step boots on. With a fake work dir, card 3, the pack logs/fake.basalt and the
 # alias st, the written JSON has exactly the top-level keys version, server,
-# engine and models (nothing else), a server that parks no model, one model with
-# the pack, the alias, vision off, card 3 as its "gpu" and no placements key,
-# and a conversation-cache-dir under the work dir.
+# engine and models (nothing else), an empty engine, a server whose only key is
+# model-cache-mib 0, and one model whose keys are exactly model, alias, vision,
+# max-context, max-running, conversation-cache-dir and gpu - the pack, the
+# alias, vision off, 32768, 1, card 3 as its "gpu", no placements key - with a
+# conversation-cache-dir under the work dir.
 st_config() {
   local cfg_dir="$WORK/st-config" pack="logs/fake.basalt" reason=""
   local saved_work=$WORK saved_model=$MODEL saved_alias=$ALIAS saved_gpu=$GPU
@@ -1028,7 +1030,11 @@ if cfg.get("version") != 2:
 if set(cfg) != {"version", "server", "engine", "models"}:
     errs.append("top-level keys are %s, not exactly version/server/engine/models"
                 % (sorted(cfg),))
+if cfg.get("engine") != {}:
+    errs.append("engine is %r, not {}" % (cfg.get("engine"),))
 server = cfg.get("server", {})
+if set(server) != {"model-cache-mib"}:
+    errs.append("server's keys are %s, not exactly model-cache-mib" % (sorted(server),))
 if server.get("model-cache-mib") != 0:
     errs.append("server.model-cache-mib is %r, not 0" % (server.get("model-cache-mib"),))
 models = cfg.get("models", [])
@@ -1036,14 +1042,22 @@ if len(models) != 1:
     errs.append("%d models, not 1" % (len(models),))
 else:
     m = models[0]
+    if set(m) != {"model", "alias", "vision", "max-context", "max-running",
+                  "conversation-cache-dir", "gpu"}:
+        errs.append("the entry's keys are %s, not exactly model/alias/vision/"
+                    "max-context/max-running/conversation-cache-dir/gpu" % (sorted(m),))
     if m.get("model") != pack:
         errs.append("model is %r, not the pack %r" % (m.get("model"), pack))
     if m.get("alias") != "st":
         errs.append("alias is %r, not 'st'" % (m.get("alias"),))
     if m.get("vision") != "off":
         errs.append("vision is %r, not 'off'" % (m.get("vision"),))
+    if m.get("max-context") != 32768:
+        errs.append("max-context is %r, not 32768" % (m.get("max-context"),))
+    if m.get("max-running") != 1:
+        errs.append("max-running is %r, not 1" % (m.get("max-running"),))
     if "placements" in m:
-        errs.append("the entry has a placements key: flowtilla refuses a one-item placements list")
+        errs.append("the entry has a placements key: a one-item placements list is only read for a shape such as any/all, so the one-card smoke places the engine with the entry's int gpu")
     if m.get("gpu") != 3:
         errs.append("gpu is %r, not 3" % (m.get("gpu"),))
     conv = str(m.get("conversation-cache-dir", ""))
@@ -1054,11 +1068,79 @@ if errs:
     raise SystemExit(1)
 PY
   ); then
-    st_ok "st_config: the written config is version 2 with exactly the keys version/server/engine/models, a server that parks nothing, and the pack, alias, vision off, gpu 3 on the entry, no placements, and the conversation-cache-dir all right"
+    st_ok "st_config: the written config is version 2 with exactly the keys version/server/engine/models, an empty engine, a server whose only key is model-cache-mib 0, and the entry's keys exactly model/alias/vision/max-context/max-running/conversation-cache-dir/gpu - the pack, alias st, vision off, max-context 32768, max-running 1, gpu 3, no placements, and the conversation-cache-dir under the work dir"
   else
     st_bad "st_config: $reason"
   fi
   WORK=$saved_work MODEL=$saved_model ALIAS=$saved_alias GPU=$saved_gpu
+  return 0
+}
+
+# st_loaded: the row rule of metrics_loaded on five bodies of its own: the
+# captured /metrics row passes; the same row at status "loading", the same row
+# asked for under another alias, the old name/value shape and a non-JSON body
+# all fail.
+st_loaded() {
+  local dir="$WORK/st-loaded"
+  local row='{"id": "deepseek-v4.1-flash", "object": "model", "created": 1797529301, "owned_by": "basalt", "status": {"value": "loaded"}, "asleep": false, "meta": {"n_ctx": 716800}}'
+  if ! mkdir -p "$dir" 2>>"$SINK"; then
+    st_bad "st_loaded: could not make $dir (see $SINK)"
+    return 0
+  fi
+  printf '{"models": [%s]}\n' "$row" >"$dir/a-loaded.json" || return 0
+  printf '{"models": [{"id": "deepseek-v4.1-flash", "object": "model", "created": 1797529301, "owned_by": "basalt", "status": {"value": "loading"}, "asleep": false, "meta": {"n_ctx": 716800}}]}\n' >"$dir/b-loading.json" || return 0
+  cp "$dir/a-loaded.json" "$dir/c-other-alias.json" || return 0
+  printf '{"models": [{"name": "deepseek-v4.1-flash", "value": "loaded"}]}\n' >"$dir/d-old-shape.json" || return 0
+  printf 'not json\n' >"$dir/e-not-json.json" || return 0
+  if metrics_loaded "$dir/a-loaded.json" "deepseek-v4.1-flash"; then
+    st_ok "st_loaded: (a) the captured row - id deepseek-v4.1-flash, status.value loaded - passes"
+  else
+    st_bad "st_loaded: (a) the captured row must pass, but metrics_loaded failed on it"
+  fi
+  if metrics_loaded "$dir/b-loading.json" "deepseek-v4.1-flash"; then
+    st_bad "st_loaded: (b) the same row at status loading must fail, but metrics_loaded passed it"
+  else
+    st_ok "st_loaded: (b) the same row with status value loading fails"
+  fi
+  if metrics_loaded "$dir/c-other-alias.json" "other"; then
+    st_bad "st_loaded: (c) the row asked for under another alias must fail, but metrics_loaded passed it"
+  else
+    st_ok "st_loaded: (c) the captured row asked for the alias other fails"
+  fi
+  if metrics_loaded "$dir/d-old-shape.json" "deepseek-v4.1-flash"; then
+    st_bad "st_loaded: (d) the old name/value shape must fail, but metrics_loaded passed it"
+  else
+    st_ok "st_loaded: (d) the old name/value shape fails"
+  fi
+  if metrics_loaded "$dir/e-not-json.json" "deepseek-v4.1-flash"; then
+    st_bad "st_loaded: (e) a non-JSON body must fail, but metrics_loaded passed it"
+  else
+    st_ok "st_loaded: (e) a non-JSON body fails"
+  fi
+  return 0
+}
+
+# st_args: a value flag with no value is an argument error: the script exits 2
+# with "expected a value" on stderr, before any other work. It runs the script
+# itself as a child, so the real argument parsing is what is checked; the
+# children's stderr is kept under the self-test WORK.
+st_args() {
+  local dir="$WORK/st-args" flag rc
+  if ! mkdir -p "$dir" 2>>"$SINK"; then
+    st_bad "st_args: could not make $dir (see $SINK)"
+    return 0
+  fi
+  for flag in --gpu --flowtilla; do
+    rc=0
+    bash "$0" "$flag" 2>"$dir/$flag.err" || rc=$?
+    if ((rc != 2)); then
+      st_bad "st_args: $flag with no value exited $rc, not 2 (see $dir/$flag.err)"
+    elif ! grep -q "expected a value" "$dir/$flag.err"; then
+      st_bad "st_args: $flag with no value exited 2 but its stderr names no \"expected a value\" (see $dir/$flag.err)"
+    else
+      st_ok "st_args: $flag with no value exits 2 and names it on stderr"
+    fi
+  done
   return 0
 }
 
@@ -1097,6 +1179,8 @@ st_main() {
   st_s11
   st_s12
   st_config
+  st_loaded
+  st_args
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
@@ -1112,9 +1196,10 @@ st_main() {
 # dispatch, because the self-test's st_config calls it.
 #
 # The card is the entry's "gpu", a plain card number. flowtilla's config takes
-# "placements" only as a list of at least two placements, in the order of
-# preference (crates/flowtilla-config/src/placements.rs:205), so a one-card
-# smoke uses the entry's "gpu" and gives no "placements" key, which may not
+# "placements" as a list of at least two placements, in the order of
+# preference; a one-item list is read only when its item is a shape such as
+# "any" or "all" (crates/flowtilla-config/src/placements.rs), so a one-card
+# smoke uses the entry's int "gpu" and gives no "placements" key, which may not
 # stand beside the top-level "gpu" either (`load_model_entry`,
 # crates/flowtilla-config/src/schema.rs:871-885). The Basalt adapter sets the
 # child's CUDA_VISIBLE_DEVICES itself from the booked cards (`child_env`,
@@ -1153,6 +1238,33 @@ config = {
 with open(os.environ["CFG_PATH"], "w", encoding="utf-8") as handle:
     json.dump(config, handle, indent=2)
     handle.write("\n")
+PY
+}
+
+# metrics_loaded <metrics-body-file> <alias>: the row rule of the start step's
+# wait, on its own, so the self-test can feed it bodies. It passes only on a
+# row whose "id" equals the alias and whose "status" is a dict reading
+# {"value": "loaded"}; everything else fails - no such row, another id, a
+# status value that is not "loaded", the old {"name": ..., "value": ...}
+# shape, a body that is not JSON. Defined here, before the self-test dispatch,
+# because the self-test's st_loaded calls it.
+metrics_loaded() {
+  python3 - "$1" "$2" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+        body = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(1)
+rows = body.get("models", []) if isinstance(body, dict) else []
+if not isinstance(rows, list):
+    rows = []
+row = next((r for r in rows
+            if isinstance(r, dict) and r.get("id") == sys.argv[2]), None)
+status = row.get("status") if row is not None else None
+raise SystemExit(0 if isinstance(status, dict) and status.get("value") == "loaded" else 1)
 PY
 }
 
@@ -1488,35 +1600,34 @@ PY
 # 1. start: boot flowtilla on the config and wait for the model to read loaded
 # --------------------------------------------------------------------------------
 
-# What "loaded" means here, from the routes (crates/flowtilla-server/src/routes/status.rs):
-#   - GET /v1/models (status.rs:91-112) lists ids only: it carries no state.
-#   - GET /v1/status does have a `loaded` figure (status.rs:332-337), but the
-#     whole state half is printed only when the model has engine facts, and the
-#     binary leaves `ServerConfig::engine_facts` at the default `no_facts`
-#     (crates/flowtilla-server/src/routes/mod.rs:148-150; main.rs sets no
-#     facts), so /v1/status answers just `{"service", "model"}`
-#     (status.rs:308-316).
-#   - GET /metrics (status.rs:209-286) answers the core's own state word per
-#     model, `{"models": [{"name": <alias>, "value": "loaded"}, ...]}`
-#     (status.rs:234-240; the words are `ModelValue::as_str`,
-#     crates/flowtilla-router/src/core/types.rs:791-797).
-# So the wait is: GET /health 200 (status.rs:28-41 - the start-up 503 while the
-# registration runs, 200 once a model is shown) AND the model's /metrics row
-# says "loaded". The same pair the LC5 boot test polls.
+# What "loaded" means here, from the routes
+# (crates/flowtilla-server/src/routes/status.rs):
+#   - GET /v1/models lists ids only: it carries no state.
+#   - GET /v1/status does have a `loaded` figure, but the whole state half is
+#     printed only when the model has engine facts, and the binary leaves
+#     `ServerConfig::engine_facts` at the default `no_facts`
+#     (crates/flowtilla-server/src/routes/mod.rs; main.rs sets no facts), so
+#     /v1/status answers just `{"service", "model"}`.
+#   - GET /metrics answers the core's own state word per model: each row of
+#     its `models` list is `{"id": <alias>, "object": "model", ..., "status":
+#     {"value": <word>}, ...}` - a row captured from a live server reads
+#     `{"id": "deepseek-v4.1-flash", "object": "model", "created": 1797529301,
+#     "owned_by": "basalt", "status": {"value": "loaded"}, "asleep": false,
+#     "meta": {"n_ctx": 716800}}` - the word one of `ModelValue::as_str`
+#     (crates/flowtilla-router/src/core/types.rs): "loaded" once the model is
+#     up, "loading" while it comes up, "failed" if it was refused.
+# So the wait is: GET /health 200 (the start-up 503 while the registration
+# runs, 200 once a model is shown) AND the model's /metrics row - the one
+# whose "id" is the alias - reading status.value "loaded". The same pair the
+# LC5 boot test polls. The row rule lives in metrics_loaded above, before the
+# self-test dispatch, so the self-test's st_loaded can call it.
+
 health_and_metrics_loaded() {
   local code
   code=$(http GET /health "$WORK/health.body" "" 10)
   [[ $code == 200 ]] || return 1
   http GET /metrics "$WORK/metrics.body" "" 10 >>"$SINK" || return 1
-  python3 - "$WORK/metrics.body" "$ALIAS" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
-    rows = json.load(handle).get("models", [])
-row = next((r for r in rows if r.get("name") == sys.argv[2]), None)
-raise SystemExit(0 if row and row.get("value") == "loaded" else 1)
-PY
+  metrics_loaded "$WORK/metrics.body" "$ALIAS"
 }
 
 STARTED=0
@@ -1575,11 +1686,13 @@ if ((FAILED == 0)); then
   if ((listed != 0)); then
     fail start "pid $FLOWTILLA_PID is not listed in the scope $unit (it reads $SCOPE_STATE: ${SCOPE_PIDS[*]-}): $(log_tail)"
   else
-    # 600 s is the bound of a big Basalt pack's first load; the poll step is
-    # 2 s. An unknown read keeps the poll going: only a read that proves
-    # flowtilla gone ends it early.
+    # 900 s is flowtilla's own bound of a big Basalt pack's first load
+    # (ENGINE_READY_S, crates/flowtilla-engine/src/bounds.rs), so the smoke
+    # waits as long as flowtilla itself does; the poll step is 2 s. An unknown
+    # read keeps the poll going: only a read that proves flowtilla gone ends
+    # it early.
     loaded_at=0
-    deadline=$((SECONDS + 600))
+    deadline=$((SECONDS + 900))
     while ((SECONDS < deadline)); do
       alive=0
       in_scope "$SCOPE" "$FLOWTILLA_PID" || alive=$?
@@ -1608,7 +1721,7 @@ if ((FAILED == 0)); then
     elif ((alive == 1)); then
       fail start "flowtilla (pid $FLOWTILLA_PID) left its scope before the model loaded: $(log_tail)"
     else
-      fail start "no loaded model within 600 s: health body [$(body_of "$WORK/health.body")] metrics body [$(body_of "$WORK/metrics.body")]"
+      fail start "no loaded model within 900 s: health body [$(body_of "$WORK/health.body")] metrics body [$(body_of "$WORK/metrics.body")]"
     fi
   fi
   fi
