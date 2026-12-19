@@ -859,6 +859,38 @@ fn a_video_part_is_carried_in_a_developer_message() {
     assert_eq!(video_of(&conversation[0]), vec![(MP4_DATA.to_string(), None, None)]);
 }
 
+/// TR3: several text parts stay separate parts through the translation. The
+/// Responses translator (`responses_content`, basalt @ 0db0a4faa
+/// `serve/api/responses.py` 56-118) keeps one [`ContentPart::Text`] per text part
+/// instead of joining them into one string, as Python's `_text_of` answers a
+/// `TextParts` - the joined string carrying `.parts` (`serve/frontend.py` 86-102) -
+/// and the Qwen4 encoder tokenizes each part on its own (`serve/models/qwen4.py`
+/// 41-42). The engine's Qwen4 render keeps the parts and tokenizes per part
+/// (flowtilla-engine `basalt_le4_render_route.rs` pins that against the golden). The
+/// golden corpus comparison reads the joined text (`text_of`), because that is the
+/// form the template reads; this pins the parts the translation really carries. The
+/// leading system/developer message is the one exception - Python's own
+/// leading-system merge joins it (`serve/api/responses.py` 250-254, pinned by
+/// `leading_developer_messages_join_the_system_message_and_later_ones_become_user`).
+#[test]
+fn several_text_parts_stay_separate_parts() {
+    let ask = translates(json!({
+        "input": [
+            {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "Be brief."},
+                         {"type": "input_text", "text": " Then answer."}]},
+        ]
+    }));
+    assert_eq!(
+        messages(&ask)[0].content,
+        vec![
+            ContentPart::Text("Be brief.".to_string()),
+            ContentPart::Text(" Then answer.".to_string()),
+        ],
+        "each text part is its own ContentPart::Text, not one joined string"
+    );
+}
+
 /// A video's source with the raw `fps`/`max_frames` a message carries, in order.
 fn video_of(message: &ChatMessage) -> Vec<(String, Option<Value>, Option<Value>)> {
     message
