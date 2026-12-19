@@ -77,6 +77,21 @@ lints = ["clippy::disallowed_types"]
 reason = "the fakes share state across tasks with a std Mutex; not router code"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/sidecar.rs"
+lints = ["clippy::disallowed_types", "clippy::needless_pass_by_value"]
+reason = "the sidecar's process table (its Child, stdin, the reader's line channel, the per-generation death flag) is owned by the encoder lifecycle, not by one router task; the state mutex is never held across an await and only bounds non-blocking pipe reads, as the registry's reap gate is, and the reader thread's body owns its pipe, sender and death flag"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/vision/sidecar.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/session_run_media.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "media_pipeline takes the parked request's eight distinct inputs: the request, its media, the shared cache, the session job channel, the resolved sidecar, the render model, and the two context figures"
+
+[[allow]]
 path = "crates/flowtilla-hw/src/card_stats.rs"
 lints = ["clippy::disallowed_types"]
 reason = "KeptCards' std Mutex guards only the kept card list; no await is held under it; its only caller is the card_stats sampler on TM7's own thread"

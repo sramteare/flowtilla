@@ -64,6 +64,8 @@ fn task_of_gen(tm9: &Tm9Cell, generation: u64, slots: u32) -> Task {
         ),
         video: watch::channel(None).1,
         vision_mode: crate::basalt::argv::Vision::Off,
+        // Phase 4: no sidecar - these unit tasks never reach a media request.
+        sidecar: None,
     };
     let ready = Ready {
         slots,

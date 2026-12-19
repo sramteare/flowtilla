@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{Ready, SlotTable};
+use crate::basalt::argv::Vision;
 use crate::basalt::render::RenderModel;
 use crate::generate::{channel, GenRequest, GenStream, Lease};
 use crate::outcome::{EngineError, EngineResult};
@@ -189,6 +190,13 @@ impl BasaltBackend {
         let Ok(vision) = self.vision() else {
             return None;
         };
+        // Phase 4: the RESOLVED vision kind of this start (the spec's own
+        // `--vision` over the model-wide option) and the sidecar encoder it
+        // claimed, when the kind is one. The gates read the resolved kind - a
+        // placement that overrides the model's vision reaches them - and the
+        // media pipeline encodes through the sidecar's pipe when there is one.
+        let resolved = self.resolved_vision();
+        let sidecar = (resolved == Vision::Sidecar).then(|| self.sidecar()).flatten();
         let handle = SessionTask::spawn(
             lines,
             ready,
@@ -200,10 +208,11 @@ impl BasaltBackend {
                 render,
                 vision: Arc::clone(vision),
                 video: self.video_watch(),
-                // Fix 1: the mode the engine was launched with - the media
-                // gates read it (a sidecar is refused with the mode's own
-                // words, `Off` with the `--vision` text).
-                vision_mode: self.opts.vision,
+                // Phase 4: the resolved kind the engine launched with (Fix 1's
+                // gates read it; `Off` is the no-vision text, a sidecar now
+                // ENCODES through its own process instead of being refused).
+                vision_mode: resolved,
+                sidecar,
             },
             replica,
             generation,
