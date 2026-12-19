@@ -30,8 +30,8 @@ use serde_json::{json, Map, Value};
 use tokio::net::TcpStream;
 
 use crate::generate::{
-    ChatMessage, ContentPart, Delta, FinishReason, GenRequest, Producer, Prompt, Role, Sampling, Timings, TokenLogprob,
-    ToolCallDelta, ToolChoice, ToolSpec, Usage,
+    document_frame, ChatMessage, ContentPart, Delta, FinishReason, GenRequest, Producer, Prompt, Role, Sampling,
+    Timings, TokenLogprob, ToolCallDelta, ToolChoice, ToolSpec, Usage,
 };
 use crate::outcome::EngineError;
 
@@ -597,9 +597,9 @@ fn put_sampling(body: &mut Map<String, Value>, s: &Sampling) {
 }
 
 /// One message in the `OpenAI` shape: the role word; `content` as a string
-/// when it is one text part, else the `{"type":"text"}` /
-/// `{"type":"image_url"}` / `{"type":"video_url"}` array; the tool words when
-/// present.
+/// when it is one text part (or one document part, whose frame is its text),
+/// else the `{"type":"text"}` / `{"type":"image_url"}` / `{"type":"video_url"}`
+/// array; the tool words when present.
 fn message_json(m: &ChatMessage) -> Value {
     let role = match m.role {
         Role::System => "system",
@@ -611,6 +611,9 @@ fn message_json(m: &ChatMessage) -> Value {
     let one_text = if m.content.len() == 1 {
         match &m.content[0] {
             ContentPart::Text(t) => Some(json!(t)),
+            // A document goes to the child as its text: the `<document>` frame
+            // the render expands it into (TR2, generate.rs `document_frame`).
+            ContentPart::Document { name, text } => Some(json!(document_frame(name, text))),
             ContentPart::Image { .. } | ContentPart::Video { .. } => None,
         }
     } else {
@@ -622,6 +625,10 @@ fn message_json(m: &ChatMessage) -> Value {
                 .iter()
                 .map(|p| match p {
                     ContentPart::Text(t) => json!({"type": "text", "text": t}),
+                    // as the one-text arm above: the document's frame, a text item
+                    ContentPart::Document { name, text } => {
+                        json!({"type": "text", "text": document_frame(name, text)})
+                    }
                     ContentPart::Image { url } => {
                         json!({"type": "image_url", "image_url": {"url": url}})
                     }

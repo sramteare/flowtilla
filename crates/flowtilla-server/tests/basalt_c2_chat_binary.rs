@@ -34,11 +34,11 @@
 //! `reasoning_content`, the unnamed blocks dropped), so (c) drives ALL of its corpus cases against
 //! Python's own HTTP answers. `responses` does too since LD-R slice c1: the translation carries what
 //! the render reads, so (d) drives ALL of its corpus cases against Python's own HTTP answers - the
-//! two named TR2 document cases (`DOCUMENT_GAPS` below) excepted, which still answer the 400
-//! refusal with no PROMPT until `expand_documents` is ported, and the two named `--more-samplers`
-//! cases (`MORE_SAMPLER_GAPS` below), whose handler answer is a 400 this port does not give - it
-//! answers them 200, the pre-existing horde-sampler gate gap. Lane D's LD-R item opens the routes
-//! one by one; `GenRequest::render_ok` is the switch each test below reads.
+//! two named `--more-samplers` cases (`MORE_SAMPLER_GAPS` below), whose handler answer is a 400 this
+//! port does not give - it answers them 200, the pre-existing horde-sampler gate gap - excepted.
+//! TR2's document cases are no longer an exception: the translation reads a text document's
+//! `file_data` and the render frames it, so they answer 200 with the corpus's own PROMPT. Lane D's
+//! LD-R item opens the routes one by one; `GenRequest::render_ok` is the switch each test below reads.
 //!
 //! The `openai` route's cases name `"model": "basalt"`; the Anthropic ones carry no `model` key at all
 //! and most Responses ones carry none either (three do, and it is `basalt`), so every case goes out
@@ -1199,33 +1199,6 @@ fn every_anthropic_corpus_case_answers_as_python_does() {
     );
 }
 
-/// The two Python-200 document cases that are the named TR2 gap: Python's handler expands the
-/// `input_file` to its document text and page images and answers 200, but this port's translation
-/// refuses an `input_file` carrying bytes/url with a 400 before a `GenRequest` is built (TR2's
-/// `expand_documents`, `serve/api/documents.py` 52-70, is unported), so - unlike every other
-/// Python-200 case - these two answer the refusal and add NO PROMPT. Each entry is a case name;
-/// the test asserts the handler answers 200 for it, that this binary answers 400 with the
-/// Responses `error` object, and that no PROMPT reaches the engine. These two are the only
-/// exceptions; every other case is held to the handler answer.
-const DOCUMENT_GAPS: [&str; 2] = [
-    "responses-content-input-file-with-data",
-    "responses-content-input-file-with-data-in-tool-output",
-];
-
-/// The `param` a document-gap case's 400 refusal names: the `input_file` part's position in the
-/// request, exactly as `responses/request.rs`'s `record_unfreezable` records it - the message's
-/// first content part, or the tool output's wrapped first part. Verified against
-/// `responses_ld3_request.rs`'s `an_input_file_is_refused_in_a_message` and
-/// `an_input_file_is_refused_in_a_function_call_output`, and the route answers a `ResponsesError`
-/// through `error_body`, whose `param` is this.
-fn document_gap_param(name: &str) -> &'static str {
-    match name {
-        "responses-content-input-file-with-data" => "input[0].content[0]",
-        "responses-content-input-file-with-data-in-tool-output" => "input[1].output[0]",
-        other => panic!("{other} is not a document gap in DOCUMENT_GAPS"),
-    }
-}
-
 /// The two rendered `responses` cases that are a PRE-EXISTING horde-samplers gap, held here so the
 /// loop does not fail on a divergence this slice cannot fix. Python's handler gates the horde
 /// samplers behind the server's `--more-samplers` and answers a request that carries one above its
@@ -1237,7 +1210,7 @@ fn document_gap_param(name: &str) -> &'static str {
 /// answer really is the `--more-samplers` gate for the case's own sampler ([`sampling_gate`]), so
 /// the list cannot silently hide a different refusal. `responses-more-samplers-off-is-not-refused`
 /// (xtc_probability 0, the off value) is not one of these - both sides answer it 200. This is the
-/// one exception beside `DOCUMENT_GAPS`, forced by a gap that predates this slice.
+/// one exception, forced by a gap that predates this slice.
 const MORE_SAMPLER_GAPS: [&str; 2] = ["responses-more-samplers-tfs", "responses-more-samplers-xtc-probability"];
 
 /// The `--more-samplers` gate refusal Python's handler answers for one horde sampler above its off
@@ -1269,12 +1242,11 @@ fn sampling_gate(sampler: &str) -> Value {
 /// against the PROMPT(s) its OWN request added, so a case that sends none shifts nothing after it.
 /// A case Python answered 200 must answer 200 here and send the PROMPT whose header line
 /// `PROMPT <nbytes><header_words>` and body are the corpus's own; a case Python answered 400 must
-/// answer 400 here with the same parsed JSON body. Two named exceptions are held to the corpus
-/// render instead of the handler: the `DOCUMENT_GAPS` (Python answered them 200, but this binary
-/// answers the 400 document refusal with no PROMPT) and the `MORE_SAMPLER_GAPS` (Python's handler
-/// answered them 400 behind its `--more-samplers` gate, but this port does not gate the horde
-/// samplers and answers 200). Every mismatch is collected with its case name and both sides, and
-/// the test fails once at the end listing them all - never on the first.
+/// answer 400 here with the same parsed JSON body. One named exception is held to the corpus
+/// render instead of the handler: the `MORE_SAMPLER_GAPS` (Python's handler answered them 400
+/// behind its `--more-samplers` gate, but this port does not gate the horde samplers and answers
+/// 200). Every mismatch is collected with its case name and both sides, and the test fails once at
+/// the end listing them all - never on the first.
 #[test]
 fn every_responses_corpus_case_answers_as_python_does() {
     let mut rig = Rig::new("responses_corpus_all", pack_a);
@@ -1315,57 +1287,6 @@ fn every_responses_corpus_case_answers_as_python_does() {
             .unwrap_or_else(|| panic!("{name}: handler_answers carries a responses answer for it"));
         let python_status = python.get("status").and_then(Value::as_u64).unwrap_or(0);
         let added = &prompts[marks[index]..marks[index + 1]];
-        if DOCUMENT_GAPS.contains(&name.as_str()) {
-            // The named TR2 gap: Python's handler expands the document and answers 200, but this
-            // binary refuses the `input_file` with a 400 before a `GenRequest` is built, so it
-            // answers the refusal and sends no PROMPT.
-            assert_eq!(
-                python_status, 200,
-                "{name}: DOCUMENT_GAPS lists a case the handler answers 200, but it answered {python_status}"
-            );
-            if reply.status == 400 {
-                let ours: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
-                let error = &ours["error"];
-                if error["message"] != "input_file content parts are not supported yet" {
-                    failures.push(format!(
-                        "{name}: the 400's message is {}, want the document refusal's",
-                        error["message"]
-                    ));
-                }
-                if error["type"] != "invalid_request_error" {
-                    failures.push(format!(
-                        "{name}: the 400's type is {}, want invalid_request_error",
-                        error["type"]
-                    ));
-                }
-                if error["code"] != "unsupported_parameter" {
-                    failures.push(format!(
-                        "{name}: the 400's code is {}, want unsupported_parameter",
-                        error["code"]
-                    ));
-                }
-                let want_param = document_gap_param(&name);
-                if error["param"] != want_param {
-                    failures.push(format!(
-                        "{name}: the 400's param is {}, want {want_param}",
-                        error["param"]
-                    ));
-                }
-            } else {
-                failures.push(format!(
-                    "{name}: answered {} (want the 400 document refusal), body {}",
-                    reply.status,
-                    String::from_utf8_lossy(&reply.body)
-                ));
-            }
-            if !added.is_empty() {
-                failures.push(format!(
-                    "{name}: the document refusal added {} PROMPT(s) to the recording, want none",
-                    added.len()
-                ));
-            }
-            continue;
-        }
         // The horde-samplers gap: Python's handler answers these two 400 (its --more-samplers gate
         // refuses a horde sampler above its off value), but this port does not gate the horde
         // samplers and answers 200, rendering the case - so they are held to the corpus render,

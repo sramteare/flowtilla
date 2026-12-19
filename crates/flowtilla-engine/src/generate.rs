@@ -127,9 +127,13 @@ pub enum Role {
 /// One piece of a message's content.
 ///
 /// Python: the items of `_parts_of` (`serve/frontend.py` L206-216): a string
-/// without images is text, else its list of text, image and video items; the
-/// document item is the API layer's to expand (phase 3), so the frozen part
-/// is text, image and video (IR-13).
+/// without images is text, else its list of text, image and video items. A
+/// document part is the API layer's to read - `expand_documents`
+/// (`serve/api/documents.py` 52-70) turns it into its text and image items
+/// before the template - so the IR carries the text document's read result as
+/// [`ContentPart::Document`] (TR2) and the render frames it into the
+/// `<document>` text; the parts that stay frozen are text, image and video
+/// (IR-13).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentPart {
     /// A text part.
@@ -155,6 +159,84 @@ pub enum ContentPart {
         /// `max_frames` as the client sent it, raw.
         max_frames: Option<serde_json::Value>,
     },
+    /// A text document part (TR2): the bytes an `input_file` part's `file_data`
+    /// carries, read as the text document basalt @ 0db0a4faa
+    /// `serve/api/documents.py` reads it (`_document_items` 111-128, `_read`'s
+    /// text branch 240-245: a media type read as text, the bytes decoded
+    /// UTF-8 with a leading BOM dropped, `_clean` 514-517). The render frames
+    /// it as the [`document_frame`] text and sets it off from a part beside it
+    /// by blank lines (`expand_documents` 52-70). A PDF, an Office file and a
+    /// part named by URL are not one of these - the translation refuses them.
+    Document {
+        /// The document's name: the part's `filename` when it is a non-empty
+        /// string, else `"document"` (`_given(spec.get("filename")) or
+        /// "document"`, documents.py 118).
+        name: String,
+        /// The document's text: the bytes decoded and cleaned, ready to frame.
+        text: String,
+    },
+}
+
+/// A text document's `<document>` frame (TR2): basalt @ 0db0a4faa
+/// `serve/api/documents.py` `_wrap` 531-535 over the name `_quoted` 520-522
+/// does - the `<document name="...">` header line, the text, the
+/// `</document>` close - with no pages, no context and no part count, the text
+/// document's shape (`_wrap(name, None, None, body)`). The name is quoted the
+/// Python's way: runs of the control characters and DEL become one space, a
+/// `"` becomes a `'`, and the whole sits inside double quotes.
+#[must_use]
+pub fn document_frame(name: &str, text: &str) -> String {
+    let mut quoted = String::with_capacity(name.len() + 2);
+    quoted.push('"');
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if is_document_control(c) {
+            // `re.sub(r"[\x00-\x1f\x7f]+", " ", name)`: a run is one space.
+            quoted.push(' ');
+            while chars.peek().is_some_and(|next| is_document_control(*next)) {
+                chars.next();
+            }
+        } else if c == '"' {
+            quoted.push('\'');
+        } else {
+            quoted.push(c);
+        }
+    }
+    quoted.push('"');
+    format!("<document name={quoted}>\n{text}\n</document>")
+}
+
+/// One character of `[\x00-\x1f\x7f]`, the set `_quoted` collapses (documents.py 520-522).
+fn is_document_control(c: char) -> bool {
+    c <= '\u{1f}' || c == '\u{7f}'
+}
+
+/// `expand_documents` (basalt @ 0db0a4faa, serve/api/documents.py 52-70) for
+/// the text documents the IR carries: each [`ContentPart::Document`] becomes
+/// its [`document_frame`] text, set off from a part beside it by blank lines -
+/// "\n\n" before when a part precedes it, "\n\n" after when a part follows -
+/// so a tool result's caption and the document text stay apart. The Python
+/// applies the same two rules to the first and the last text item of a
+/// document's expanded items; a text document's items are the one frame, so
+/// the rules land on the frame as a whole. The other parts pass through.
+#[must_use]
+pub fn expand_documents(parts: &[ContentPart]) -> Vec<ContentPart> {
+    let mut out: Vec<ContentPart> = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        let ContentPart::Document { name, text } = part else {
+            out.push(part.clone());
+            continue;
+        };
+        let mut framed = document_frame(name, text);
+        if index > 0 {
+            framed = format!("\n\n{framed}");
+        }
+        if index + 1 < parts.len() {
+            framed.push_str("\n\n");
+        }
+        out.push(ContentPart::Text(framed));
+    }
+    out
 }
 
 /// One conversation message.
@@ -1320,5 +1402,68 @@ mod tests {
                 panic!("the end was {other:?}")
             }
         }
+    }
+
+    /// TR2: `document_frame` is the Python's `_wrap` over `_quoted`
+    /// (documents.py 520-535), checked against the reference tree's own words:
+    /// the header line, the text, the close, the name quoted - a `"` a `'`, a
+    /// run of control characters and DEL one space.
+    #[test]
+    fn document_frame_is_the_python_wrap_over_the_quoted_name() {
+        assert_eq!(
+            document_frame("a.txt", "hello document"),
+            "<document name=\"a.txt\">\nhello document\n</document>"
+        );
+        assert_eq!(
+            document_frame("wei\"rd", "x"),
+            "<document name=\"wei'rd\">\nx\n</document>"
+        );
+        assert_eq!(
+            document_frame("na\tme\x00here", "y"),
+            "<document name=\"na me here\">\ny\n</document>"
+        );
+        assert_eq!(
+            document_frame("del\x7fete", "z"),
+            "<document name=\"del ete\">\nz\n</document>"
+        );
+    }
+
+    /// TR2: `expand_documents` turns each document part into its frame, set off
+    /// from a part beside it by blank lines (documents.py 52-70), and leaves
+    /// the other parts as they are.
+    #[test]
+    fn expand_documents_frames_each_document_and_sets_it_off() {
+        let document = || ContentPart::Document {
+            name: "a.txt".into(),
+            text: "hello document".into(),
+        };
+        let frame = "<document name=\"a.txt\">\nhello document\n</document>";
+        // The alone document: the frame, no blank lines.
+        assert_eq!(expand_documents(&[document()]), vec![ContentPart::Text(frame.into())]);
+        // A part before: the frame carries "\n\n" before; a part after: "\n\n"
+        // after; both: each.
+        let text = || ContentPart::Text("t".into());
+        assert_eq!(
+            expand_documents(&[text(), document()]),
+            vec![ContentPart::Text("t".into()), ContentPart::Text(format!("\n\n{frame}"))]
+        );
+        assert_eq!(
+            expand_documents(&[document(), text()]),
+            vec![ContentPart::Text(format!("{frame}\n\n")), ContentPart::Text("t".into())]
+        );
+        assert_eq!(
+            expand_documents(&[text(), document(), text()]),
+            vec![
+                ContentPart::Text("t".into()),
+                ContentPart::Text(format!("\n\n{frame}\n\n")),
+                ContentPart::Text("t".into()),
+            ]
+        );
+        // An image part is not a document and passes through.
+        let image = ContentPart::Image { url: "u".into() };
+        assert_eq!(
+            expand_documents(&[image.clone(), document()]),
+            vec![image, ContentPart::Text(format!("\n\n{frame}"))]
+        );
     }
 }
