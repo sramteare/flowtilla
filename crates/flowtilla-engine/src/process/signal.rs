@@ -1,7 +1,7 @@
 //! The signals the supervisor sends: QUIT, TERM and KILL to the child's
 //! process group, to the child itself through the pidfd pinned to it, and to
 //! the members of the pid tree - plus the one place, [`rung`], where a rung's
-//! signals are put together.
+//! signals are put together and its pure decision, [`targets`].
 //!
 //! Both halves go through rustix's safe wrappers (`kill_process`,
 //! `kill_process_group`, `test_kill_process`, `test_kill_process_group`): the
@@ -34,6 +34,13 @@
 //!   matches ([`tree::Member::still_there`]). Once the leader is reaped the
 //!   group signal is never sent (review R3-REM): the snapshot's members,
 //!   verified and most of them pinned, carry the engine's workers.
+//!
+//! Plan P1-F1: each rung signals a process at most once. While the group is
+//! ours a non-KILL signal goes to the group alone, which carries it to the
+//! leader and every worker that shares the group, plus the `setsid` members
+//! that left it; once the group is gone the leader's pidfd and the other
+//! members carry it instead. KILL keeps its earlier sends: a repeated KILL
+//! is harmless and the last rung must reach every recorded member.
 //!
 //! [`rung`] is the one place a rung's signals are sent.
 
@@ -147,7 +154,107 @@ pub fn to_pidfd(pidfd: &OwnedFd, signal: Signal) -> io::Result<()> {
     }
 }
 
+/// One destination of a rung: the group, the leader through its pidfd or its
+/// pid, or a snapshot member whose pidfd-or-pid choice and liveness check the
+/// send keeps.
+#[derive(Debug)]
+enum Target<'a> {
+    Group(u32),
+    Pidfd(u32, &'a OwnedFd),
+    Process(u32),
+    Member(&'a tree::Member),
+}
+
+/// The pure decision behind [`rung`] (plan P1-F1): which targets a rung
+/// sends, before any process is read or signalled.
+///
+/// A non-KILL signal goes to the group alone while the group is ours - the
+/// group carries it to the leader and every worker that shares the group -
+/// plus the `setsid` members that left it. When the group is not ours (the
+/// leader was reaped), the leader's pidfd when there is one and the other
+/// members carry the signal instead, and no group signal goes. KILL keeps
+/// its earlier targets: the leader (its pidfd, or its pid while unreaped),
+/// the group while it is ours, and every snapshot member.
+///
+/// A member target is still gated by [`tree::Member::still_there`] when
+/// [`rung`] sends it; `targets` itself only decides which sends are tried.
+/// Snapshot records are coalesced by process identity (`pid`, `starttime`) to
+/// the latest recorded group, so a worker that left the group after an
+/// earlier snapshot is targeted as a member and not left to the group signal.
+#[must_use]
+fn targets<'a>(
+    pidfd: Option<&'a OwnedFd>,
+    pid: u32,
+    reaped: bool,
+    members: &'a [tree::Member],
+    signal: Signal,
+) -> Vec<Target<'a>> {
+    let group_ours = group_is_ours(reaped, members, pid);
+    let mut targets = Vec::new();
+    if signal == Signal::KILL {
+        match pidfd {
+            Some(pidfd) => targets.push(Target::Pidfd(pid, pidfd)),
+            None if reaped => {}
+            None => targets.push(Target::Process(pid)),
+        }
+        if group_ours {
+            targets.push(Target::Group(pid));
+        }
+        targets.extend(members.iter().map(Target::Member));
+        return targets;
+    }
+    let latest = latest_members(members);
+    if group_ours {
+        targets.push(Target::Group(pid));
+        for member in latest {
+            if member.pid == pid || member.pgid == pid {
+                continue;
+            }
+            targets.push(Target::Member(member));
+        }
+        return targets;
+    }
+    if let Some(pidfd) = pidfd {
+        targets.push(Target::Pidfd(pid, pidfd));
+    }
+    for member in latest {
+        if member.pid == pid {
+            continue;
+        }
+        targets.push(Target::Member(member));
+    }
+    targets
+}
+
+/// One record per process identity (`pid`, `starttime`), the latest snapshot
+/// record winning: a worker whose group changed between snapshots keeps both
+/// records (`tree::Member::eq` includes the group), and the newer one was
+/// appended later by the snapshot merge.
+fn latest_members<'a>(members: &'a [tree::Member]) -> Vec<&'a tree::Member> {
+    let mut latest: Vec<&'a tree::Member> = Vec::new();
+    for member in members {
+        if let Some(existing) = latest
+            .iter_mut()
+            .find(|seen| seen.pid == member.pid && seen.starttime == member.starttime)
+        {
+            *existing = member;
+        } else {
+            latest.push(member);
+        }
+    }
+    latest
+}
+
 /// One rung's signal to the engine (review R3, R7).
+///
+/// [`targets`] chooses the sends (plan P1-F1). For a non-KILL signal each
+/// process is signalled at most once: while the group is ours the group
+/// alone carries it to the leader and every worker that shares the group,
+/// and the `setsid` members are signalled individually; once the leader is
+/// reaped the group is no longer ours, so the leader's pidfd (or its pid
+/// while unreaped) and the other members carry it instead. KILL keeps its
+/// earlier sends: the leader, the group while it is ours, and every snapshot
+/// member.
 ///
 /// - the **leader** through its pidfd when the supervisor opened one, so a
 ///   recycled pid cannot take the signal, and through its pid only while it
@@ -170,43 +277,31 @@ pub fn to_pidfd(pidfd: &OwnedFd, signal: Signal) -> io::Result<()> {
 #[must_use]
 pub fn rung(pidfd: Option<&OwnedFd>, pid: u32, reaped: bool, members: &[tree::Member], signal: Signal) -> Vec<u32> {
     let mut refused = Vec::new();
-    match pidfd {
-        Some(pidfd) => {
-            if to_pidfd(pidfd, signal).is_err() {
-                refused.push(pid);
+    for target in targets(pidfd, pid, reaped, members, signal) {
+        let (target_pid, signalled) = match target {
+            Target::Group(group) => (group, to_group(group, signal)),
+            Target::Pidfd(pid, pidfd) => (pid, to_pidfd(pidfd, signal)),
+            Target::Process(target) => (target, to_process(target, signal)),
+            Target::Member(member) => {
+                if !member.still_there() {
+                    continue;
+                }
+                // The signal goes through the member's pidfd when it has one
+                // (review F3): the descriptor names the process and not the
+                // number, so a pid the kernel recycled between the liveness
+                // reading and this signal cannot take it - a descriptor whose
+                // process is gone answers ESRCH, "gone", not a stranger's
+                // inbox. A member recorded where the kernel gave no descriptor
+                // keeps the by-number path.
+                let signalled = match &member.pidfd {
+                    Some(pidfd) => to_pidfd(pidfd, signal),
+                    None => to_process(member.pid, signal),
+                };
+                (member.pid, signalled)
             }
-        }
-        // Reaped and no pidfd: the number may be a stranger's, and the
-        // process is gone anyway.
-        None if reaped => {}
-        None => {
-            if to_process(pid, signal).is_err() {
-                refused.push(pid);
-            }
-        }
-    }
-    // The group, only while the leader is unreaped (review R3-REM).
-    if group_is_ours(reaped, members, pid) && to_group(pid, signal).is_err() {
-        refused.push(pid);
-    }
-    // Every member the snapshot verified: a worker that left the group with
-    // `setsid` is reached only this way (review B1). The signal goes through
-    // the member's pidfd when it has one (review F3): the descriptor names
-    // the process and not the number, so a pid the kernel recycled between
-    // the liveness reading and this signal cannot take it - a descriptor
-    // whose process is gone answers ESRCH, "gone", not a stranger's inbox.
-    // A member recorded where the kernel gave no descriptor keeps the
-    // by-number path.
-    for member in members {
-        if !member.still_there() {
-            continue;
-        }
-        let signalled = match &member.pidfd {
-            Some(pidfd) => to_pidfd(pidfd, signal),
-            None => to_process(member.pid, signal),
         };
         if signalled.is_err() {
-            refused.push(member.pid);
+            refused.push(target_pid);
         }
     }
     refused
@@ -416,5 +511,161 @@ mod tests {
         };
         assert!(signalled.is_ok(), "the pinned child takes the signal");
         assert_eq!(status.signal(), Some(9), "SIGKILL must end it");
+    }
+
+    fn tree_member(pid: u32, group: u32) -> tree::Member {
+        tree::Member {
+            pid,
+            pgid: group,
+            starttime: 1,
+            pidfd: None,
+        }
+    }
+
+    fn target_pids(sent: &[Target<'_>]) -> Vec<u32> {
+        sent.iter()
+            .map(|target| match target {
+                Target::Group(pid) | Target::Pidfd(pid, _) | Target::Process(pid) => *pid,
+                Target::Member(member) => member.pid,
+            })
+            .collect()
+    }
+
+    fn assert_unique_targets(sent: &[Target<'_>]) {
+        let mut seen = Vec::new();
+        for target in sent {
+            let pid = match target {
+                Target::Group(pid) | Target::Pidfd(pid, _) | Target::Process(pid) => *pid,
+                Target::Member(member) => member.pid,
+            };
+            assert!(!seen.contains(&pid), "pid {pid} is targeted twice");
+            seen.push(pid);
+        }
+    }
+
+    fn own_pidfd() -> OwnedFd {
+        match open(std::process::id()) {
+            Ok(pidfd) => pidfd,
+            Err(e) => panic!("opening the own pidfd: {e}"),
+        }
+    }
+
+    /// A stop rung snapshots a member once while it still shares the
+    /// leader's group and again after it became a setsid member (pgid change).
+    /// Since the snapshot keeps both records for the same pid/starttime, the
+    /// latest record's group wins: the group signal only reaches the leader
+    /// and the group, so the setsid member must be added once to reach it.
+    #[test]
+    fn non_kill_targets_use_the_latest_group_for_a_member_that_changed_group() {
+        let leader = 4400;
+        let worker = 4401;
+        let members = [
+            tree::Member {
+                pid: leader,
+                starttime: 1,
+                pgid: leader,
+                pidfd: None,
+            },
+            tree::Member {
+                pid: worker,
+                starttime: 7,
+                pgid: leader,
+                pidfd: None,
+            },
+            tree::Member {
+                pid: worker,
+                starttime: 7,
+                pgid: worker,
+                pidfd: None,
+            },
+        ];
+        let sent = targets(None, leader, false, &members, Signal::TERM);
+        assert_eq!(target_pids(&sent), vec![leader, worker]);
+        assert!(matches!(&sent[0], Target::Group(pid) if *pid == leader));
+        assert!(
+            matches!(&sent[1], Target::Member(member) if member.pid == worker && member.pgid == worker),
+            "the current snapshot's setsid record is the one sent"
+        );
+        assert_eq!(
+            sent.iter()
+                .filter(|target| matches!(target, Target::Member(member) if member.pid == worker))
+                .count(),
+            1,
+            "the member gets exactly one TERM"
+        );
+    }
+
+    /// Plan P1-F1: while the group is ours a TERM goes to the group and the
+    /// setsid member alone. The leader's pidfd and the member loop do not
+    /// repeat it; a plant restoring the triple send fails here.
+    #[test]
+    fn non_kill_targets_signal_each_pid_once_while_group_is_ours() {
+        let pid = 4100;
+        let worker = 4101;
+        let setsid = 4102;
+        let members = [
+            tree_member(pid, pid),
+            tree_member(worker, pid),
+            tree_member(setsid, setsid),
+        ];
+        let pidfd = own_pidfd();
+        let sent = targets(Some(&pidfd), pid, false, &members, Signal::TERM);
+        assert_eq!(target_pids(&sent), vec![pid, setsid]);
+        assert!(matches!(&sent[0], Target::Group(group) if *group == pid));
+        assert!(matches!(&sent[1], Target::Member(member) if member.pid == setsid));
+        assert!(sent
+            .iter()
+            .all(|target| !matches!(target, Target::Pidfd(..) | Target::Process(_))));
+        assert_unique_targets(&sent);
+    }
+
+    /// Plan P1-F1: once the leader is reaped the group is not ours, so TERM
+    /// goes to the leader's pidfd and every other member once - by number
+    /// only for members without a pidfd, and not at all for a reaped leader
+    /// with no pidfd.
+    #[test]
+    fn non_kill_targets_signal_each_pid_once_without_ours_group() {
+        let pid = 4200;
+        let worker = 4201;
+        let setsid = 4202;
+        let members = [
+            tree_member(pid, pid),
+            tree_member(worker, pid),
+            tree_member(setsid, setsid),
+        ];
+        let pidfd = own_pidfd();
+        let with_pidfd = targets(Some(&pidfd), pid, true, &members, Signal::TERM);
+        assert_eq!(target_pids(&with_pidfd), vec![pid, worker, setsid]);
+        assert!(matches!(&with_pidfd[0], Target::Pidfd(target, _) if *target == pid));
+        assert!(with_pidfd.iter().all(|target| !matches!(target, Target::Group(_))));
+        assert_unique_targets(&with_pidfd);
+        let without_pidfd = targets(None, pid, true, &members, Signal::TERM);
+        assert_eq!(target_pids(&without_pidfd), vec![worker, setsid]);
+        assert!(without_pidfd.iter().all(|target| matches!(target, Target::Member(_))));
+        assert_unique_targets(&without_pidfd);
+    }
+
+    /// Plan P1-F1: KILL keeps the earlier sends - the leader, the group while
+    /// it is ours, and every snapshot member - while TERM is deduplicated.
+    #[test]
+    fn kill_targets_keep_the_earlier_sends() {
+        let pid = 4300;
+        let worker = 4301;
+        let setsid = 4302;
+        let members = [
+            tree_member(pid, pid),
+            tree_member(worker, pid),
+            tree_member(setsid, setsid),
+        ];
+        let pidfd = own_pidfd();
+        let kept = targets(Some(&pidfd), pid, false, &members, Signal::KILL);
+        assert_eq!(target_pids(&kept), vec![pid, pid, pid, worker, setsid]);
+        assert!(matches!(&kept[0], Target::Pidfd(target, _) if *target == pid));
+        assert!(matches!(&kept[1], Target::Group(group) if *group == pid));
+        assert_eq!(kept.len(), 5);
+        let reaped = targets(Some(&pidfd), pid, true, &members, Signal::KILL);
+        assert_eq!(target_pids(&reaped), vec![pid, pid, worker, setsid]);
+        assert!(matches!(&reaped[0], Target::Pidfd(target, _) if *target == pid));
+        assert!(reaped.iter().all(|target| !matches!(target, Target::Group(_))));
     }
 }
