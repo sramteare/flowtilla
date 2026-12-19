@@ -15,6 +15,12 @@
 //! It is reload-based: the engine is ended and loaded again; nothing moves in
 //! place.
 //!
+//! The same flag also drives the SHRINK ([`shrink_mark`]): a resident model on a
+//! multi-card placement whose cards another model's load (a swap's olds) or a
+//! reserve is about to take moves to a smaller free placement of its instead of
+//! staying unloaded - the ending the newcomer opens ends it, the [`reload`] step
+//! queues its preload and the pick lands it on the smaller placement.
+//!
 //! THE CACHE RULE: a re-place ends the engine, so every conversation cache the
 //! engine held for the model (its slots' KV and its prefix cache) is dropped;
 //! nothing is carried to the new placement, and the first request after the
@@ -26,21 +32,127 @@ use crate::bounds::QUEUE_DEADLINE;
 use crate::choice::{self, Reason};
 use crate::core::state::{Core, ReplaceKind};
 use crate::core::transitions::{hold_is_terminal, may_end_model};
-use crate::core::types::{Effect, HoldState, ModelId, ReplicaId, ReplicaState, Turn, TurnKind, TurnState};
+use crate::core::types::{Effect, HoldState, ModelId, PlacementId, ReplicaId, ReplicaState, Turn, TurnKind, TurnState};
 
 /// Run after every event that decides (before the worker pass).
 ///
 /// With the flag off (`Config::replace_grace` is `None`) this returns no
-/// effects at all and writes no field; otherwise it first folds the re-place
-/// under way ([`reload`]) and then looks for a model to move ([`grow`]).
+/// effects at all and writes no field; otherwise it first marks the models a
+/// newcomer is about to shrink ([`shrink_mark`]), then folds the re-place under
+/// way ([`reload`]) and then looks for a model to move ([`grow`]).
 pub fn after_event(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     let Some(grace) = core.config.replace_grace else {
         return effects;
     };
+    shrink_mark(core, &mut effects);
     reload(core, now, &mut effects);
     grow(core, now, grace, &mut effects);
     effects
+}
+
+/// Mark a resident model for a SHRINK: it stands on a multi-card placement whose
+/// cards a newcomer is about to take (the swap's olds, or a reserve), and it has
+/// another placement with FEWER cards that is free once the newcomer stands. The
+/// existing [`reload`] step then queues its preload once its engine is ended, and
+/// the pick lands it on the smaller placement.
+///
+/// One model is marked at a time per event (the first that qualifies wins). The
+/// model must not already be in [`Core::replacing`]: a re-place under way is left
+/// alone.
+fn shrink_mark(core: &mut Core, effects: &mut Vec<Effect>) {
+    let models: Vec<ModelId> = core.models.keys().copied().collect();
+    for model in models {
+        let Some(entry) = core.models.get(&model) else {
+            continue;
+        };
+        if entry.pool || entry.placements.len() < 2 {
+            continue;
+        }
+        let Some(p) = entry.active else {
+            continue;
+        };
+        if !core.residents.contains(&model) {
+            continue;
+        }
+        if core.replacing.contains_key(&model) {
+            continue;
+        }
+        if !displaced(core, model, p) {
+            continue;
+        }
+        // The newcomers the pick must not take a card from: the swap's target
+        // (when it is not O), then the non-resident models with a queued turn.
+        let mut before: Vec<ModelId> = Vec::new();
+        if let Some(swap) = core.swap.as_ref() {
+            if swap.target != model && !before.contains(&swap.target) {
+                before.push(swap.target);
+            }
+        }
+        for id in waiting(core) {
+            if !before.contains(&id) {
+                before.push(id);
+            }
+        }
+        // A hold's stand-in model is not one the core holds: it is not in
+        // `core.models`, so its cards read as unknown, and unknown clashes with
+        // every placement - it would name nothing Free. The hold already holds
+        // its cards, which `pick` reads through `held`, so the stand-in is not a
+        // waiter whose cards the pick must avoid, and it is left out.
+        before.retain(|id| core.models.contains_key(id));
+        let Some((q, reason)) = choice::pick(core, model, &before) else {
+            continue;
+        };
+        if !matches!(reason, Reason::Free | Reason::Only) || q == p {
+            continue;
+        }
+        // The smaller placement: q's card count strictly under p's, both known.
+        let p_cards = core.placements.get(&p).and_then(|pl| pl.cards.as_ref());
+        let q_cards = core.placements.get(&q).and_then(|pl| pl.cards.as_ref());
+        let (Some(p_cards), Some(q_cards)) = (p_cards, q_cards) else {
+            continue;
+        };
+        if q_cards.len() >= p_cards.len() {
+            continue;
+        }
+        core.replacing.insert(model, ReplaceKind::Shrink);
+        let name = name_of(core, model);
+        let placements: Vec<_> = core
+            .models
+            .get(&model)
+            .map_or_else(Vec::new, |entry| entry.placements.clone());
+        let count = placements.len();
+        let j = placements.iter().position(|id| *id == q).map_or(1, |pos| pos + 1);
+        effects.push(Effect::Log {
+            line: format!("[server] {name}: will reload on placement {j} of {count} once it is ended (shrink)"),
+        });
+    }
+}
+
+/// True where a newcomer is about to END `model` and take one of `placement`'s
+/// cards: a swap whose olds contain `model` and whose target is not `model`, or a
+/// hold that is not terminal and not Resident whose cards meet `placement`'s.
+#[must_use]
+fn displaced(core: &Core, model: ModelId, placement: PlacementId) -> bool {
+    if let Some(swap) = core.swap.as_ref() {
+        if swap.olds.contains(&model) && swap.target != model {
+            return true;
+        }
+    }
+    let p_cards = core.placements.get(&placement).and_then(|pl| pl.cards.as_ref());
+    for hold in core.holds.values() {
+        if hold_is_terminal(&hold.state) || matches!(hold.state, HoldState::Resident) {
+            continue;
+        }
+        let meets = match p_cards {
+            None => true,
+            Some(pc) => hold.cards.iter().any(|card| pc.contains(card)),
+        };
+        if meets {
+            return true;
+        }
+    }
+    false
 }
 
 /// Fold the re-place under way: every model in [`Core::replacing`], whose
@@ -53,6 +165,10 @@ pub fn after_event(core: &mut Core, now: Instant) -> Vec<Effect> {
 ///   preload turn is queued so the load picks again and lands on the preferred
 ///   placement, unless every placement is held ([`choice::nowhere`]), in which
 ///   case the re-place gives up.
+/// - Else a Shrink entry: the model cache parked it instead of ending it (a
+///   replica `Parked` or `Asleep`), the entry goes; or the model is still
+///   resident with every engine Resident and nothing needs its cards any more
+///   ([`displaced`] is false), the entry goes.
 /// - Else the model is resident with every engine Resident and no claim under
 ///   way: the ending failed or never opened, so a Grow entry gives up.
 /// - Otherwise the ending is in flight: the entry stays.
@@ -116,6 +232,45 @@ fn reload(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
                 line: format!("[server] {name}: reloading after re-place"),
             });
             continue;
+        }
+        if kind == ReplaceKind::Shrink {
+            // The model cache parked it instead of ending it: the ending never
+            // runs, so the shrink cannot - drop it.
+            let parked = core.models.get(&model).is_some_and(|entry| {
+                entry.replicas.iter().any(|replica| {
+                    core.replicas
+                        .get(replica)
+                        .is_some_and(|replica_entry| {
+                            matches!(
+                                replica_entry.state,
+                                ReplicaState::Parked { .. } | ReplicaState::Asleep { .. }
+                            )
+                        })
+                })
+            });
+            if parked {
+                core.replacing.remove(&model);
+                let name = name_of(core, model);
+                effects.push(Effect::Log {
+                    line: format!("[server] {name}: shrink dropped, the model was parked"),
+                });
+                continue;
+            }
+            // Still resident with every engine Resident and nothing needs its
+            // cards any more (the newcomer went away): drop it. `displaced` is
+            // the same test `shrink_mark` marked it by.
+            let standing = core.models.get(&model).and_then(|entry| entry.active);
+            if all_resident
+                && resident
+                && core.unloading != Some(model)
+                && standing.is_some_and(|standing| !displaced(core, model, standing))
+            {
+                core.replacing.remove(&model);
+                let name = name_of(core, model);
+                effects.push(Effect::Log {
+                    line: format!("[server] {name}: shrink dropped, nothing needs its cards now"),
+                });
+            }
         }
         if all_resident && resident && core.unloading != Some(model) && kind == ReplaceKind::Grow {
             // The ending failed or never opened: give up.
