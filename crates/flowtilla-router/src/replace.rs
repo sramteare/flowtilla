@@ -28,11 +28,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::bounds::QUEUE_DEADLINE;
 use crate::choice::{self, Reason};
 use crate::core::state::{Core, ReplaceKind};
 use crate::core::transitions::{hold_is_terminal, may_end_model};
-use crate::core::types::{Effect, HoldState, ModelId, PlacementId, ReplicaId, ReplicaState, Turn, TurnKind, TurnState};
+use crate::core::types::{Effect, HoldState, ModelId, PlacementId, ReplicaId, ReplicaState, Turn, TurnKind};
 
 /// Run after every event that decides (before the worker pass).
 ///
@@ -223,20 +222,7 @@ fn reload(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
             let turn = core.next_turn();
             core.turns.insert(
                 turn,
-                Turn {
-                    model,
-                    kind: TurnKind::Preload,
-                    holds: false,
-                    own_generation: false,
-                    state: TurnState::Queued {
-                        at: now,
-                        deadline: now + QUEUE_DEADLINE,
-                    },
-                    error: None,
-                    session: None,
-                    prefix: String::new(),
-                    live: None,
-                },
+                Turn::queued_bare(model, TurnKind::Preload, now),
             );
             core.queue.push_back(turn);
             effects.push(Effect::Log {
