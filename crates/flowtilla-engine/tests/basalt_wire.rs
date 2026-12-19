@@ -359,7 +359,9 @@ fn kinds_prompt_reads_batch_and_replies() {
         panic!("got {got:?}");
     }
     assert!(matches!(parse("TRACE ERR the recorder is off"), TraceErr(s) if s == "the recorder is off"));
-    assert!(matches!(parse("ENC OK 3 640 480 12.5"), EncOk(s) if s == "3 640 480 12.5"));
+    // `ENC OK <n> ...` keeps `line[4:]` (process.py:954): the `ENC ` tag comes off,
+    // `OK <n> ...` stays - the `OK` the vision cache's `reply_tokens` (vision.py:730) reads.
+    assert!(matches!(parse("ENC OK 3 640 480 12.5"), EncOk(s) if s == "OK 3 640 480 12.5"));
     assert!(matches!(parse("ENC ERR cannot read it"), EncErr(s) if s == "cannot read it"));
     for (line, kind) in [("XSLOT 0 run=1 tok=12", 0), ("XMAP 0 1 2", 1), ("XGAP 0 1.5", 2)] {
         let got = parse(line);

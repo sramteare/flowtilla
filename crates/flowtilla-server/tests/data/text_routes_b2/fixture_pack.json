@@ -1,0 +1,402 @@
+{
+ "header": {
+  "generated_by": "tools/text_routes_fixtures.py",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/text_routes_fixtures.py [--check]",
+  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "dialect": "qwen4",
+  "default_effort": "low",
+  "tokenizer_sha256": {
+   "merges.txt": "c8687a08aa5d6ed2044328fa6a697ab8e96dc34291e8c2034ae8c38e6fcc6d65",
+   "token_type.json": "270e5ae9bbe8643a680d43eeeba967ac661a79f605d9f55a8d28bc472e000c22",
+   "tokenizer.json": "70b6271da2492ebc86c40e1ece2e6e8c09cf32cef0c58128858d15e0139ef70d",
+   "vocab.json": "5bc1b611292d6e3ab75e4b0baed56c221d4a2f1d40286fda373f7a6a48bcb939"
+  },
+  "template_sha256": null
+ },
+ "tokenize": [
+  {
+   "name": "hello_default",
+   "request": {
+    "content": "hello"
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     104,
+     101,
+     108,
+     108,
+     111
+    ]
+   }
+  },
+  {
+   "name": "hello_no_parse",
+   "request": {
+    "content": "hello",
+    "parse_special": false
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     104,
+     101,
+     108,
+     108,
+     111
+    ]
+   }
+  },
+  {
+   "name": "control_default",
+   "request": {
+    "content": "hello <|im_end|>"
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     104,
+     101,
+     108,
+     108,
+     111,
+     32,
+     256
+    ]
+   }
+  },
+  {
+   "name": "control_no_parse",
+   "request": {
+    "content": "hello <|im_end|>",
+    "parse_special": false
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     104,
+     101,
+     108,
+     108,
+     111,
+     32,
+     60,
+     124,
+     105,
+     109,
+     95,
+     101,
+     110,
+     100,
+     124,
+     62
+    ]
+   }
+  },
+  {
+   "name": "hello_world",
+   "request": {
+    "content": "hello world"
+   },
+   "status": 200,
+   "body": {
+    "tokens": [
+     104,
+     101,
+     108,
+     108,
+     111,
+     32,
+     119,
+     111,
+     114,
+     108,
+     100
+    ]
+   }
+  }
+ ],
+ "detokenize": [
+  {
+   "name": "round_trip_hello_world",
+   "request": {
+    "tokens": [
+     104,
+     101,
+     108,
+     108,
+     111,
+     32,
+     119,
+     111,
+     114,
+     108,
+     100
+    ]
+   },
+   "status": 200,
+   "body": {
+    "content": "hello world"
+   }
+  },
+  {
+   "name": "round_trip_control",
+   "request": {
+    "tokens": [
+     104,
+     101,
+     108,
+     108,
+     111,
+     32,
+     256
+    ]
+   },
+   "status": 200,
+   "body": {
+    "content": "hello <|im_end|>"
+   }
+  },
+  {
+   "name": "empty",
+   "request": {
+    "tokens": []
+   },
+   "status": 200,
+   "body": {
+    "content": ""
+   }
+  },
+  {
+   "name": "outside_vocabulary",
+   "request": {
+    "tokens": [
+     262
+    ]
+   },
+   "status": 400,
+   "body": {
+    "error": {
+     "type": "invalid_request_error",
+     "message": "tokens: an id outside the model's vocabulary"
+    }
+   }
+  }
+ ],
+ "apply_template": [
+  {
+   "name": "plain",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think>"
+   }
+  },
+  {
+   "name": "hello_world",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello world"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nhello world<|im_end|>\n<|im_start|>assistant\n<think>"
+   }
+  },
+  {
+   "name": "system_user",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are terse."
+     },
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think>"
+   }
+  },
+  {
+   "name": "thinking_off",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ],
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think></think>"
+   }
+  },
+  {
+   "name": "tools_auto",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "the weather",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": "auto"
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to low.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think>"
+   }
+  },
+  {
+   "name": "tools_required",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "the weather",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": "required"
+   },
+   "status": 200,
+   "body": {
+    "prompt": "<|im_start|>system\nReasoning effort is set to low.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"the weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n<think>"
+   }
+  }
+ ],
+ "count_tokens": [
+  {
+   "name": "plain",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "input_tokens": 99
+   }
+  },
+  {
+   "name": "hello_world",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello world"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "input_tokens": 105
+   }
+  },
+  {
+   "name": "control_literal",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello <|im_end|> world"
+     }
+    ]
+   },
+   "status": 200,
+   "body": {
+    "input_tokens": 116
+   }
+  },
+  {
+   "name": "thinking_disabled",
+   "request": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hello"
+     }
+    ],
+    "thinking": {
+     "type": "disabled"
+    }
+   },
+   "status": 200,
+   "body": {
+    "input_tokens": 100
+   }
+  }
+ ]
+}

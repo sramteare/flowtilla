@@ -8,9 +8,11 @@
 //! back-pressure, never an unbounded wait.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use flowtilla_engine::backend::LaunchSpec;
 use flowtilla_hw::hardware::{Hardware, PidIdentity, Snapshot};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -21,9 +23,10 @@ use crate::actor::core_task::{Actor, Clock, ReplyRouter};
 use crate::bounds::{STOP_WAIT, WORK_QUEUE_CAPACITY};
 use crate::core::state::Core;
 use crate::core::types::{
-    Card, Event, Generation, IdSource, Join, Load, ModelId, Preload, Release, ReplicaId, Reserve, SleepControl, TurnId,
-    Unload, Views,
+    Card, Event, Generation, IdSource, Join, Load, ModelId, PlacementId, Preload, Release, ReplicaId, Reserve,
+    SleepControl, TurnId, TurnStart, Unload, Views,
 };
+use crate::records::RequestSummary;
 use crate::registry::{Checked, Registry, StartupView};
 
 /// The router's one actor: [`Router::spawn`] takes the `Core` and its backends
@@ -46,7 +49,7 @@ impl Router {
         hardware: Option<Arc<dyn Hardware>>,
         hooks: Hooks,
     ) -> RouterHandle {
-        Self::spawn_with_registry(core, None, backends, hardware, hooks)
+        Self::spawn_inner(core, None, BTreeMap::new(), backends, hardware, hooks)
     }
 
     /// Start the actor with the start-up registry (rule 12c, task 12c's
@@ -63,6 +66,26 @@ impl Router {
     pub fn spawn_with_registry(
         core: Core,
         registry: Option<Registry>,
+        backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
+        hardware: Option<Arc<dyn Hardware>>,
+        hooks: Hooks,
+    ) -> RouterHandle {
+        Self::spawn_inner(core, registry, BTreeMap::new(), backends, hardware, hooks)
+    }
+
+    /// The spawn behind the two public ones: `launch_specs` is the launch-spec
+    /// store keyed by `(model, placement)` - the model-wide specs the start-up
+    /// wiring fills through [`crate::api::Setup::launch_spec`] (task 12c) and
+    /// the per-placement ones through
+    /// [`crate::api::Setup::placement_launch_spec`] (`PL1a`) - and that
+    /// [`Actor::launch_spec`] reads when it builds a replica's launch spec
+    /// (the placement's first, then the model-wide one); [`Router::spawn`] and
+    /// [`Router::spawn_with_registry`] keep their signatures and pass the empty
+    /// store.
+    pub(crate) fn spawn_inner(
+        core: Core,
+        registry: Option<Registry>,
+        launch_specs: BTreeMap<(ModelId, Option<PlacementId>), LaunchSpec>,
         backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
         hardware: Option<Arc<dyn Hardware>>,
         hooks: Hooks,
@@ -84,6 +107,9 @@ impl Router {
         let backends = Arc::new(backends);
         let published = Actor::seed_generations(&core);
         let (generations_tx, generations) = watch::channel(published.clone());
+        // F11's `stopping`: one atomic shared by the actor and this handle,
+        // false until a `Stop` is filed with the actor.
+        let stopping = Arc::new(AtomicBool::new(false));
         let actor = Actor {
             core,
             clock: Clock::new(),
@@ -100,18 +126,26 @@ impl Router {
             side_tasks: tokio::task::JoinSet::new(),
             cmd_open: true,
             draining: false,
+            stopping: Arc::clone(&stopping),
             drain_at: None,
             stopped_tx,
             registry,
             reg_rx,
             startup_tx: startup.as_ref().map(|(tx, _rx)| tx.clone()),
             reg_waiting: BTreeMap::new(),
+            launch_specs,
             // No hold carries a pid yet, so the holder-pid beat is not armed
             // (rules R2.3, R2.7): the first reserve that names one arms it.
             holder_beat_at: None,
             // No reserve waits for an engine yet (task A10): the first
             // `Effect::ApplyVramReserve` whose engine is not up arms it.
             pending_reserve: BTreeMap::new(),
+            // No op has started yet (SWAPLOG r1): the first `Effect::StartOp`
+            // the actor runs writes the swap log's first record.
+            swap_log: BTreeMap::new(),
+            // No op task has been spawned yet (SWAPLOG r4): the first op with a
+            // backend stores its task's id here, dropped with the op's `OpDone`.
+            swap_task: BTreeMap::new(),
         };
         tokio::spawn(actor.run());
         RouterHandle {
@@ -120,6 +154,7 @@ impl Router {
             ids,
             alive,
             stopped,
+            stopping,
             registry_ctl: RegistryCtl { tx: reg_tx },
             startup: startup.map(|(_tx, rx)| rx),
             backends,
@@ -225,6 +260,9 @@ pub struct RouterHandle {
     #[allow(dead_code)]
     alive: Arc<AliveGuard>,
     stopped: watch::Receiver<Option<Arc<Core>>>,
+    /// F11's `stopping`, shared with the actor: true once a `Stop` has been
+    /// filed with it (see [`RouterHandle::stopping`]).
+    stopping: Arc<AtomicBool>,
     /// The registration pass's seam to the actor (rule 12c); inert on a
     /// router started without the registry, whose actor says so in the log.
     registry_ctl: RegistryCtl,
@@ -254,6 +292,18 @@ impl RouterHandle {
         let backend = self.backends.get(&replica)?.clone();
         let generation = *self.generations.borrow().get(&replica)?;
         Some(GrantedEngine { backend, generation })
+    }
+
+    /// One replica's backend for a READ-ONLY figure read, whether or not an
+    /// engine stands on it (TM10b-2a, pulled forward from TM10b-3): the
+    /// `/metrics` input reads a cold or loading replica's engine view (the INFO
+    /// map's BUILD.json `version` seed, basalt @ 0db0a4faa
+    /// serve/engine/process.py 330-333) and load progress through it. Never a
+    /// grant: a request still goes through [`Self::engine`] and its generation.
+    /// `None` for a replica the router has no backend for.
+    #[must_use]
+    pub fn backend(&self, replica: ReplicaId) -> Option<Arc<dyn ReplicaBackend>> {
+        self.backends.get(&replica).cloned()
     }
     /// The core's never-reused id source (design.md §3.2: "a handler
     /// allocates a `TurnId` (a never-reused u64 from an atomic counter)"): a
@@ -439,18 +489,73 @@ impl RouterHandle {
 
     /// The engine session's word that a request ended and the engine released
     /// it (design.md §3.2: the session names the turn, the replica and the
-    /// generation the request ran on).
+    /// generation the request ran on). The summary the route reports, if it
+    /// reports one, rides along: the router stores it on the record and never
+    /// reads it.
     ///
     /// # Errors
     ///
     /// [`RouterError::Closed`] once the actor has ended; the unbounded
     /// channel it rides never answers busy.
-    pub fn request_ended(&self, turn: TurnId, replica: ReplicaId, generation: Generation) -> Result<(), RouterError> {
+    pub fn request_ended(
+        &self,
+        turn: TurnId,
+        replica: ReplicaId,
+        generation: Generation,
+        summary: Option<RequestSummary>,
+    ) -> Result<(), RouterError> {
         self.report(Event::RequestEnded {
             turn,
             replica,
             generation,
+            summary: summary.map(Box::new),
         })
+    }
+
+    /// Reset `model`'s totals (TM10b-2a, `/api/totals-reset`): the core zeroes
+    /// its `requests_done` and hands `ticket` to the accounting hook in the
+    /// order of the accounted requests. Rides the report channel: never
+    /// dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn totals_reset(&self, model: ModelId, ticket: u64) -> Result<(), RouterError> {
+        self.report(Event::TotalsReset { model, ticket })
+    }
+
+    /// The accounting hook's outcome of the totals reset `ticket`
+    /// (TM10b-2a M2, [`Event::TotalsResetDone`]): `ok` when the books and the
+    /// file were reset. Rides the report channel: never dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn totals_reset_done(&self, ticket: u64, ok: bool) -> Result<(), RouterError> {
+        self.report(Event::TotalsResetDone { ticket, ok })
+    }
+
+    /// The route stamped a granted request's start (TG1b-2): the report
+    /// channel, as `request_ended` rides it, so the start is never dropped,
+    /// never waits, and always reaches the core before the turn's own end.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn turn_started(&self, turn: TurnId, start: TurnStart) -> Result<(), RouterError> {
+        self.report(Event::TurnStarted { turn, start })
+    }
+
+    /// A `/slots` read saw an engine row owned by `turn` (TG1b-2): the report
+    /// channel, as `turn_started` rides it - never dropped, never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn slot_seen(&self, turn: TurnId, slot: u32) -> Result<(), RouterError> {
+        self.report(Event::SlotSeen { turn, slot })
     }
 
     /// A holder's process was observed gone (R2.7).
@@ -509,6 +614,14 @@ impl RouterHandle {
             Ok(Err(_gone)) => Err(RouterError::Closed),
             Ok(Ok(())) => stopped.borrow_and_update().clone().ok_or(RouterError::Closed),
         }
+    }
+
+    /// Whether the router is stopping (F11): turns true once a `Stop` has been
+    /// filed with the actor, and never back - the Python's `router.stopping`,
+    /// the restart hint the HTTP layer reads (serve/handler.py 449-451).
+    #[must_use]
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// One command on the bounded channel: a full queue answers

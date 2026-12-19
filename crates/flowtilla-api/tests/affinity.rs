@@ -8,7 +8,7 @@
 
 use serde_json::json;
 
-use flowtilla_api::affinity::{parse_session_headers, pool_prefix, session_key, POOL_PREFIX_CHARS};
+use flowtilla_api::affinity::{parse_session_headers, pin_session, pool_prefix, session_key, POOL_PREFIX_CHARS};
 
 fn hs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
@@ -343,4 +343,56 @@ fn the_prefix_cuts_whole_characters() {
     let messages = vec![json!({"role": "user", "content": "é".repeat(POOL_PREFIX_CHARS)})];
     let text = pool_prefix(Some(&messages), "");
     assert_eq!(text.chars().count(), POOL_PREFIX_CHARS + 1);
+}
+
+// ---- the pin header: x-session-conversations ----------------------------------------------------------------------
+
+/// Python: `serve/handler.py::_pin_session` (L185-L188): the first
+/// `x-session-conversations` line, trimmed, equals exactly `"1"`.
+#[test]
+fn a_conversations_header_of_one_pins_the_session() {
+    assert!(pin_session(&hs(&[("x-session-conversations", "1")])));
+    // trimmed, as Python's `.strip()` does (handler.py:188).
+    assert!(pin_session(&hs(&[("x-session-conversations", "  1  ")])));
+    // names are case-insensitive, as `header_value` matches them (handler.py:178).
+    assert!(pin_session(&hs(&[("X-Session-Conversations", "1")])));
+    assert!(pin_session(&hs(&[("x-SESSION-conversations", "1")])));
+}
+
+#[test]
+fn an_absent_blank_or_other_conversations_header_does_not_pin() {
+    assert!(!pin_session(&hs(&[])));
+    assert!(!pin_session(&hs(&[("x-session-id", "s1")])));
+    // blank and whitespace-only: `(v or "").strip()` is not "1" (handler.py:188).
+    assert!(!pin_session(&hs(&[("x-session-conversations", "")])));
+    assert!(!pin_session(&hs(&[("x-session-conversations", "   ")])));
+    // any other value: only exactly "1" pins.
+    assert!(!pin_session(&hs(&[("x-session-conversations", "0")])));
+    assert!(!pin_session(&hs(&[("x-session-conversations", "true")])));
+    assert!(!pin_session(&hs(&[("x-session-conversations", "11")])));
+    assert!(!pin_session(&hs(&[("x-session-conversations", "1x")])));
+    assert!(!pin_session(&hs(&[("x-session-conversations", "-1")])));
+}
+
+/// Python: `headers.get` answers the FIRST line of a repeated header
+/// (handler.py:188), so a repeated pin header answers with its first line.
+#[test]
+fn a_repeated_conversations_header_answers_with_the_first() {
+    let pinned_first = hs(&[("x-session-conversations", "1"), ("x-session-conversations", "0")]);
+    assert!(pin_session(&pinned_first));
+    let not_first = hs(&[("x-session-conversations", "0"), ("x-session-conversations", "1")]);
+    assert!(!pin_session(&not_first));
+}
+
+/// The pin header is not a session header: it carries no conversation id, so
+/// it never names a session key on its own (`SESSION_HEADERS` never lists it,
+/// handler.py:173-174).
+#[test]
+fn the_pin_header_alone_names_no_session() {
+    let headers = hs(&[("x-session-conversations", "1")]);
+    assert_eq!(session_key(&headers, &extra(&[]), None), None);
+    // beside a real session header it pins that session (handler.py:1116).
+    let both = hs(&[("x-session-id", "pi-1"), ("x-session-conversations", "1")]);
+    assert_eq!(session_key(&both, &extra(&[]), None).as_deref(), Some("pi-1"));
+    assert!(pin_session(&both));
 }

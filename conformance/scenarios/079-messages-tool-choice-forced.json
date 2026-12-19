@@ -1,0 +1,40 @@
+{
+  "name": "079-messages-tool-choice-forced",
+  "server_args": ["--script", "I will check the weather now."],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "messages": [{"role": "user", "content": "weather?"}],
+        "tools": [{"name": "get_weather", "description": "weather in a city", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}],
+        "tool_choice": {"type": "any"}
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "messages": [{"role": "user", "content": "weather?"}],
+        "tools": [{"name": "get_weather", "description": "weather in a city", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}],
+        "thinking": {"type": "disabled"},
+        "tool_choice": {"type": "tool", "name": "get_weather"}
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "messages": [{"role": "user", "content": "weather?"}],
+        "tools": [{"name": "get_weather", "description": "weather in a city", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}],
+        "tool_choice": {"type": "tool", "name": "no_such_tool"}
+      }
+    }
+  ]
+}

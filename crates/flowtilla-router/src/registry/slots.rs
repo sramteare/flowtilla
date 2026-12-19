@@ -300,6 +300,39 @@ impl Registry {
         }
     }
 
+    /// The registry of entries that already carry their model's id
+    /// ([`Setup::startup_for`](crate::api::Setup::startup_for) over
+    /// [`Setup::stage_model`](crate::api::Setup::stage_model)'s ids): the
+    /// slots stand over the STAGED ids, so a `Join` for a staged model parks
+    /// at its own slot and the READY registration installs the staged entry
+    /// under it (`registry::on_registered`). No fresh reservation is drawn -
+    /// one would book a second model per name, which is exactly what the
+    /// Python's `add_service` avoids by joining the books only at READY
+    /// (`serve/router.py` 699-713 @ basalt 0db0a4faa).
+    pub fn with_ids(entries: impl IntoIterator<Item = (ModelId, SlotEntry)>) -> Self {
+        let slots = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, (model, entry))| Slot {
+                index,
+                name: entry.name,
+                file: entry.file,
+                max_context: entry.max_context,
+                state: SlotState::Starting,
+                error: None,
+                model,
+                names: Vec::new(),
+            })
+            .collect();
+        Self {
+            slots,
+            done: false,
+            fatal: None,
+            front: None,
+            waiters: Vec::new(),
+        }
+    }
+
     /// The slots, in the config's order.
     #[must_use]
     pub fn slots(&self) -> &[Slot] {

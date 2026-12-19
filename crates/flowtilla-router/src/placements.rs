@@ -121,6 +121,7 @@ pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
             error: None,
             session: None,
             prefix: String::new(),
+            live: None,
         },
     );
     core.queue.push_back(load.turn);
@@ -146,6 +147,19 @@ pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
 /// `schedule::coresident::waiting_before` reads it (that list is private to the
 /// worker; this is the one read outside it, and `tests/card_choice.rs` pins the
 /// worker's).
+///
+/// `PL1a` (R1.8): Python's `_place` calls `svc.use(placement)` right after it
+/// records its choice (`serve/router.py` L622-640 @ basalt 0db0a4faa), so the
+/// placement's cards - and the engine of the placement it leaves - move with
+/// the choice and a fresh load takes the placement's cards. `choice::place`
+/// stays the pure reading (`tools/router-layers.toml`: the choice never reaches
+/// back into `placements`), so the `use` half of `_place` is composed here,
+/// where the lifecycle lives: [`choice::place`] records the choice and moves
+/// `active` when and only when it places, so a model whose placement moved is
+/// handed to [`use_placement`] - the one that ends the placement it leaves and
+/// joins the replica's cards to the placement's - and a model that stands where
+/// it stands is moved by nothing (no Kill, no encoder change;
+/// `tests/placements.rs` pins both halves).
 pub fn place(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
     if let Some(message) = choice::nowhere(core, model) {
         return vec![Effect::Reply(Reply::Error {
@@ -157,7 +171,16 @@ pub fn place(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
     }
     let mut effects = Vec::new();
     crate::park::evict::end_held_parked(core, model, now, &mut effects);
+    let standing = core.models.get(&model).and_then(|entry| entry.active);
     effects.extend(choice::place(core, model, &waiting_before(core, model)));
+    // `choice::place` moves `active` only when it places: the same reading is
+    // the signal that `_place` reached `svc.use` (PL1a, R1.8).
+    let moved = core.models.get(&model).and_then(|entry| entry.active);
+    if moved != standing {
+        if let Some(placement) = moved {
+            effects.extend(use_placement(core, model, placement));
+        }
+    }
     effects
 }
 

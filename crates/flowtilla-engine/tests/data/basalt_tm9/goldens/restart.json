@@ -1,0 +1,53 @@
+[
+ {
+  "name": "restart_engine_survives",
+  "old_version": null,
+  "old_lines": [
+   "INFO engine=old alpha=1 beta=2"
+  ],
+  "new_version": null,
+  "new_lines": [
+   "INFO alpha=9 gamma=3"
+  ],
+  "merged": {
+   "version": null,
+   "engine": "old",
+   "alpha": 9,
+   "beta": 2,
+   "gamma": 3
+  }
+ },
+ {
+  "name": "restart_engine_new",
+  "old_version": null,
+  "old_lines": [
+   "INFO engine=old alpha=1"
+  ],
+  "new_version": null,
+  "new_lines": [
+   "INFO engine=new2 delta=4"
+  ],
+  "merged": {
+   "version": "new2",
+   "engine": "new2",
+   "alpha": 1,
+   "delta": 4
+  }
+ },
+ {
+  "name": "restart_plain",
+  "old_version": null,
+  "old_lines": [
+   "INFO alpha=1"
+  ],
+  "new_version": null,
+  "new_lines": [
+   "INFO beta=2 alpha=3"
+  ],
+  "merged": {
+   "version": null,
+   "alpha": 3,
+   "beta": 2
+  }
+ }
+]

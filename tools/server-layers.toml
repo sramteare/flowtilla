@@ -32,15 +32,16 @@
 #     §3), so axum/tokio/... use inside it is a crate-level fact, not an edge.
 #
 # Intended direction (the point of this table): the HTTP HANDLERS are
-# routes::{cards,chat,control,status}; the SHARED HELPERS they sit on are the
-# `routes` root (shared handle + model-name helpers), `routes::body` (every
-# response is built through it) and `routes::gates` (the request gates), with
-# `security` (the Host/Origin name sets) a leaf below them. Handlers reach the
-# shared helpers (their ancestor `routes`, and the explicit body/gates/security
-# siblings); shared helpers never reach a handler and no handler reaches another
-# handler. The edges below are exactly the code's, and every runtime edge obeys
-# handler -> helper (see the per-entry notes and the C5 report): there is NO
-# handler -> handler or helper -> handler edge in the tree.
+# routes::{cards,chat,control,logs,monitor,pricing,status}; the SHARED HELPERS
+# they sit on are the `routes` root (shared handle + model-name helpers),
+# `routes::body` (every response is built through it) and `routes::gates` (the
+# request gates), with `security` (the Host/Origin name sets) a leaf below
+# them. Handlers reach the shared helpers (their ancestor `routes`, and the
+# explicit body/gates/security siblings); shared helpers never reach a handler
+# and no handler reaches another handler. The edges below are exactly the
+# code's, and every runtime edge obeys handler -> helper (see the per-entry
+# notes and the C5 report): there is NO handler -> handler or helper ->
+# handler edge in the tree.
 #
 # The two edges that are not a plain handler -> shared-helper, and why each
 # stands (both are TEST-support wiring, so they add no runtime dependency and
@@ -63,19 +64,25 @@
 # crate's module graph at all.
 #
 # The allowed-edge graph below is acyclic: handlers point at body/gates/security,
-# `routes` points at security, `testing` points at routes, `gates` points at
-# body/security/testing, and no target points back at a handler (`security` and
-# `routes::body` are leaves over this table; the implicit ancestor edges to the
-# `routes` root are not table edges). tests/layers.rs checks acyclicity for this
-# table with NO cycle waivers.
+# `routes` points at security and model_text, `testing` points at routes, `gates`
+# points at body/security/testing, and no target points back at a handler
+# (`security`, `model_text` and `routes::body` are leaves over this table; the
+# implicit ancestor edges to the `routes` root are not table edges).
+# tests/layers.rs checks acyclicity for this table with NO cycle waivers.
 
 [layers]
 # The `routes` root owns the `Shared` handle, `ServerConfig`, the `app` router
-# builder and the model-name helpers every handler reads. Its only table edge is
-# to `security`, where `ServerConfig::default` computes the start-up Host names
-# (helper -> helper). Its handlers are `super`-children that reach it back via
-# the up-navigation rule, not listed here, so it reaches no handler.
-routes = ["security"]
+# builder and the model-name helpers every handler reads. Its table edges are to
+# `security`, where `ServerConfig::default` computes the start-up Host names, to
+# `model_text`, whose port trait `ServerConfig` holds per model, to `facts`,
+# whose `EngineFacts` closure `ServerConfig` holds (all helper -> helper / leaf),
+# and to `telemetry`, whose `LiveRoutes` fields carry the start-up's
+# `telemetry::live_input::TotalsRegistry` and the hub's root `TelemetryHandle`
+# (TM10's `/metrics` wiring; the entry covers the root and its parts - the
+# acyclicity gate sees the concrete `routes` -> `telemetry` edge). Its handlers
+# are `super`-children that reach it back via the up-navigation rule, not
+# listed here, so it reaches no handler.
+routes = ["security", "model_text", "facts", "telemetry", "recorder"]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
 # retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`
@@ -85,11 +92,66 @@ routes = ["security"]
 
 # The handlers. Each reaches the `routes` root implicitly (up-navigation) and the
 # shared helpers `routes::body` and `routes::gates` explicitly. `chat` also
-# reaches `security`. No handler reaches another handler.
+# reaches the shared turn machinery `routes::turn` - which, like `body` and
+# `gates`, is a helper and not a handler. Both `chat` and `util` also reach the
+# answer table `routes::error_map`, a helper, to strip `_died`'s restart hint from
+# a death's message while the router stops. `util` also reaches `model_text`, the
+# per-model tokenizer/template port the `/tokenize`, `/detokenize` and
+# `/apply-template` routes it holds read (a helper reaching the leaf). No handler
+# reaches another handler.
 "routes::cards" = ["routes::body", "routes::gates"]
-"routes::chat" = ["routes::body", "routes::gates", "security"]
+
+# The one table of (route, phase, cause) -> answer: pure data over the
+# turn machinery's `Cause`, rendered by `routes::messages` and `routes::responses`
+# and read for `_died`'s restart hint by the two `OpenAI` routes (`routes::chat`,
+# `routes::util`) through `error_map::Stopping` / `strip_died_hint`. Still a
+# helper: `error_map` reaches only `turn`, never a handler, so these stay
+# handler -> helper.
+"routes::error_map" = ["routes::turn"]
+"routes::chat" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::gates",
+  "routes::turn",
+]
+"routes::messages" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::gates",
+  "routes::pyjson",
+  "routes::turn",
+]
 "routes::control" = ["routes::body", "routes::gates"]
-"routes::status" = ["routes::body", "routes::gates"]
+"routes::responses" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::gates",
+  "routes::pyjson",
+  "routes::turn",
+]
+"routes::pyjson" = []
+# The `/metrics` route (TM10): the handler reaches the pure assembly it answers
+# through (`telemetry::assemble`), the live-input seam that shapes the request's
+# corpus `input` from the server state (`telemetry::live_input`) and the Accept
+# matrix's `wants_prometheus` + 0.0.4 content type (`telemetry::prom`). All
+# three are telemetry parts the handler reads - handler -> helper, the table's
+# direction; `telemetry::assemble` stays pure (it gains no `facts` edge: the
+# live read carries the facts in the input it shapes).
+"routes::status" = [
+  "routes::body",
+  "routes::gates",
+  "facts",
+  "telemetry::assemble",
+  "telemetry::live_input",
+  "telemetry::prom",
+]
+"routes::util" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::gates",
+  "routes::turn",
+  "model_text",
+]
 
 # `gates` is a shared helper (the Python's `_authorized`, `_foreign_page`,
 # `_own_page`, `_control_body` order: key, page, same-origin, body). It reaches
@@ -100,9 +162,117 @@ routes = ["security"]
 # `gates`). It reaches the `routes` root up-navigationally, never a handler.
 "routes::gates" = ["routes::body", "security", "testing"]
 
+# `turn` is the shared turn machinery a generation route drives (task LC2): the
+# join, the grant, the engine call under the lease, the collect and the SSE
+# stream, with the route's frame shapes behind the `Format` it is handed. It
+# reaches `body` for the answers it builds and `security` for the body cap's size
+# text (both helper -> helper), and the `routes` root up-navigationally for the
+# `Shared` handle its helpers take. It reaches no handler and no gates: a route
+# gates its own request before it hands the turn over. Its reach into
+# `routes::media` is the image check `start_generation_inner` runs at the call;
+# its reach into `media` (MV1b slice 1) is the per-request image-access stamp
+# `stamp_media` builds for the generating routes - the same helper -> policy
+# direction as `security`. Its reach into `telemetry` is TM10b-2's
+# finished-request feed: the turn guard carries the hub's `TelemetryHandle` (the
+# `routes` root's `LiveRoutes.telemetry` field, `None` with telemetry OFF) and
+# the model's alias, and sends `TelemetryMsg::RequestFinished` where the request
+# ends - helper -> telemetry, the table's direction, and the same edge the
+# `routes` root already carries.
+"routes::turn" = [
+  "routes::body",
+  "routes::media",
+  "media",
+  "security",
+  "telemetry",
+]
+
+# `model_text` is the per-model tokenizer/chat-template port the three text
+# routes read: a leaf like `security` - the port trait, reaching no other module.
+model_text = []
+
+# `facts` is one model's engine facts (`Facts`, the `EngineFacts` closure the
+# status routes read): a leaf like `model_text` - plain data, reaching no module.
+facts = []
+
+# `media` (MV1b slice 1) is the per-connection image-access policy: the peer
+# classification (`peer`, the port of `serve/security.py` 178-221) and the
+# operator settings + the per-request fold (`access`, the port of
+# `serve/engine/image_source.py` 101-132 and `serve/handler.py` 320-323). The
+# root re-exports its two parts; `access` reads `peer`'s classification, and
+# nothing here reaches a route, a handler or the server state - the routes reach
+# it, it reaches none of them (the `routes::turn` -> `media` edge above is the
+# one runtime reach, the stamp `turn.rs` builds for the generating routes).
+media = ["media::access", "media::peer"]
+"media::access" = ["media::peer"]
+
 # `security` is the Host/Origin/api-key name sets - a leaf over this table. It
 # reaches no other server module; helpers reach it, it reaches nothing.
 security = []
+
+# Telemetry (lane F): `telemetry` is the hub on its own thread, its submodules
+# the parts. The hub owns the registry: the `telemetry` root reaches
+# `telemetry::registry` (its hub task holds the `Registry`), as `startup`
+# reaches its own parts. `assemble` reads the parts it renders the `/metrics`
+# answer from, `hw` reads the registry, the rest are leaves; nothing here
+# reaches a handler.
+telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
+"telemetry::assemble" = [
+  "telemetry::hw",
+  "telemetry::monitor",
+  "telemetry::prom",
+  "telemetry::registry",
+  "telemetry::totals",
+]
+"telemetry::hw" = ["telemetry::registry"]
+# `live_input` turns the live state into the `/metrics` input (TM10b, lane A):
+# it reads the engine facts and keeps the per-model totals over `totals`'s file
+# functions; it takes the handles it reads as arguments and reaches no handler.
+# `telemetry::registry` is the zero-state Prometheus snapshot's bucket bounds -
+# the reference's own bounds (`serve/prometheus.py` 12-14), owned by the
+# registry's histograms alone (TM10's `/metrics` wiring: the input's `prom`
+# field is required, and the hub feeds no finished request yet, so the snapshot
+# stands at the registry's zero state). The registry is a leaf: the edge keeps
+# the graph acyclic.
+"telemetry::live_input" = [
+  "facts",
+  "telemetry::hw",
+  "telemetry::registry",
+  "telemetry::totals",
+]
+"telemetry::logs" = []
+"telemetry::monitor" = []
+"telemetry::prom" = []
+"telemetry::registry" = []
+"telemetry::spans" = []
+"telemetry::totals" = []
+
+# The lane F handlers (logs, monitor, pricing): handlers as the ones above -
+# the shared `routes::body`/`routes::gates` plus their telemetry part.
+"routes::logs" = ["routes::body", "routes::gates", "telemetry::logs"]
+"routes::monitor" = ["routes::body", "routes::gates", "telemetry::monitor"]
+"routes::pricing" = [
+  "routes::body",
+  "routes::gates",
+  "telemetry::live_input",
+  "telemetry::totals",
+]
+
+# TM5b: the monitor page and the files it loads - a handler as above, but it
+# asks no gate (Python checks no key before the page and the file branches,
+# `serve/handler.py` 466-503) and holds its own embedded-files table, so its
+# one edge is the shared `routes::body` the app's fallback 404 goes through.
+"routes::web" = ["routes::body"]
+
+# `startup` is the start-up settings (`serve/server.py:637-668`, LC5): it
+# builds the `ServerConfig` that lives in the `routes` root from the parsed
+# cli through the `security` helpers (both helper-facing, like `routes`' own
+# edge to `security`). Its ancestor is the crate root, so reaching `routes`
+# must be listed; nothing reaches `startup` but the binary, so no handler
+# depends on it and the graph stays acyclic.
+startup = ["routes", "security", "startup::hooks", "startup::telemetry"]
+# The start-up root re-exports its two leaf submodules, which reach no other server module.
+"startup::hooks" = []
+"startup::telemetry" = ["telemetry::logs"]
 
 # `testing` is the shared integration-test harness (builds the axum `app`, drives
 # a `TestServer`), so it reaches the `routes` root to mount and start the app.
@@ -112,3 +282,11 @@ security = []
 # the graph acyclic. `testing`'s ancestor is the crate root, so this is NOT an
 # ancestor edge and must be listed.
 testing = ["routes"]
+# RC1b: the in-server HTTP recorder. `routes` mounts its middleware and holds
+# the `ServerConfig.recorder` handle; the recorder root owns the writer and the
+# record shape, and its submodules only reach the leave helpers below.
+recorder = ["recorder::record", "recorder::store", "recorder::clock"]
+"recorder::capture" = ["recorder::record", "recorder::clock"]
+"recorder::record" = []
+"recorder::store" = ["recorder::clock"]
+"recorder::clock" = []

@@ -1,0 +1,30 @@
+{
+  "name": "070-messages-tool-result",
+  "server_args": ["--script", "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>", "--script", "Checked.</think>\n\nSunny and 21C in Paris."],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "messages": [{"role": "user", "content": "weather?"}],
+        "tools": [{"name": "get_weather", "description": "weather in a city", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "messages": [
+          {"role": "user", "content": "weather?"},
+          {"role": "assistant", "content": [{"type": "tool_use", "id": "call_0123456789abcdef0123456789", "name": "get_weather", "input": {"city": "Paris"}}]},
+          {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_0123456789abcdef0123456789", "content": "Sunny and 21C."}]}
+        ],
+        "tools": [{"name": "get_weather", "description": "weather in a city", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}]
+      }
+    }
+  ]
+}

@@ -47,7 +47,8 @@ use crate::outcome::{EngineError, EngineResult};
 use crate::process::exit::ExitSummary;
 use crate::process::logs::death_note_of;
 use crate::process::port::{is_reserved, pick_port};
-use crate::process::spawn::{spawn, SpawnRequest, Stdin, Supervised};
+use crate::process::reaper::{sweep, Scope};
+use crate::process::spawn::{spawn, SpawnRequest, Stdin, Stdout, Supervised};
 use crate::process::stop::{stop, StopBounds, StopOutcome};
 use crate::process::tree::read_tree;
 
@@ -364,6 +365,12 @@ impl OpenAiChildBackend {
     /// EADDRINUSE retry calls this yet (`process::port::is_address_in_use`
     /// has no caller); a picked port taken between the pick and the child's
     /// bind fails the start.
+    ///
+    /// The ALIAS is settled at the same place and by the same rule, because
+    /// `{alias}` renders FROM the spec too: a launch the router gave no alias
+    /// gets the model's name rendered into argv/env, so a profile that writes
+    /// `--alias {alias}` (llama-server's word) launches instead of being
+    /// refused, and an alias the spec did give wins.
     fn plan_launch(&self, spec: &LaunchSpec) -> LaunchPlan {
         let port = match spec.port {
             Some(port) => {
@@ -377,10 +384,22 @@ impl OpenAiChildBackend {
             }
             None => pick_port().map_err(|e| format!("no free port for the engine: {e}"))?,
         };
-        let planned = spec.clone().with_port(Some(port));
+        // The alias is filled exactly where the port is filled, for the
+        // rendered argv/env AND for the fingerprint spec, with the same default
+        // the served name takes in `start_engine` (`spec.alias.clone()
+        // .unwrap_or_else(|| spec.model.clone())`, this file's line 530): the
+        // child is told to serve under the name the router reports, and an
+        // explicit `spec.alias` wins over it.
+        let planned = spec
+            .clone()
+            .with_port(Some(port))
+            .with_alias(Some(spec.alias.clone().unwrap_or_else(|| spec.model.clone())));
         let argv = render_argv(&self.profile, &planned)?;
         let env = render_env(&self.profile, &planned)?;
-        let named = spec.clone().with_port(Some(spec.port.unwrap_or(0)));
+        let named = spec
+            .clone()
+            .with_port(Some(spec.port.unwrap_or(0)))
+            .with_alias(Some(spec.alias.clone().unwrap_or_else(|| spec.model.clone())));
         let fingerprint = fingerprint_of(
             &render_argv(&self.profile, &named)?,
             &render_env(&self.profile, &named)?,
@@ -453,6 +472,9 @@ impl OpenAiChildBackend {
             log_name: self.log_name.clone(),
             // The generic HTTP child reads no commands on stdin (plan §6 P1).
             stdin: Stdin::Null,
+            // Its stdout stays in the log: the pipe is the Basalt adapter's
+            // opt-in (`Stdout::Piped`), not this child's (LA4).
+            stdout: Stdout::Log,
             // The working directory the profile names (Maya runs its launcher
             // from its checkout); `None` inherits the router's cwd. The owner
             // thread forks with it: `spawn` refuses a cwd that does not exist
@@ -674,54 +696,18 @@ impl OpenAiChildBackend {
             | EngineError::Stuck { .. }
             | EngineError::WakeBlocked { .. }
             | EngineError::Unsupported(_)
-            | EngineError::Busy => false,
+            | EngineError::Busy
+            | EngineError::Asleep => false,
         }
     }
 
-    /// The owner thread's report that its child ended, waiting at most
-    /// [`DEATH_WAIT`] for it (the owner reaps on a [`REAP_POLL`] tick, so a
-    /// death that is already written is published within one tick). `None` when
-    /// the window ran out with the process still `Running` — the child lives and
-    /// the caller reports the call's own error.
-    async fn exit_within_reap_window(&self) -> Option<Exit> {
-        let mut states = self.run.subscribe();
-        let published = tokio::time::timeout(DEATH_WAIT, states.wait_for(|s| matches!(s, RunState::Exited { .. })))
-            .await
-            .is_ok_and(|seen| seen.is_ok());
-        if !published {
-            return None;
-        }
-        // Cloned out first: the borrow must not outlive the local it is read
-        // from, and nothing here may hold one across an await.
-        let state = states.borrow_and_update().clone();
-        match state {
-            RunState::Exited { exit, .. } => Some(exit),
-            RunState::Down | RunState::Starting { .. } | RunState::Running { .. } => None,
-        }
-    }
-
-    /// The adapter's own answer for a data-plane call that failed: the probe's
-    /// error while the process lives, `Died` with the death note once the owner
-    /// thread has published the child's end — including the end it publishes
-    /// within [`DEATH_WAIT`] after the call failed, so a process that died
-    /// DURING the call is reported as the death that caused the error and not
-    /// as the transport error itself.
+    /// The adapter's own answer for a data-plane call that failed:
+    /// [`error_or_death`] on the backend's own run state — the probe's error
+    /// while the process lives, `Died` with the death note once the owner
+    /// thread has published the child's end, including the end it publishes
+    /// within [`DEATH_WAIT`] after the call failed.
     async fn probe_error_or_death(&self, e: EngineError) -> EngineError {
-        match self.state() {
-            RunState::Exited { exit, .. } => return EngineError::Died { note: exit.note },
-            RunState::Down | RunState::Starting { .. } => {
-                return EngineError::Died {
-                    note: "not running".to_string(),
-                };
-            }
-            RunState::Running { .. } => {}
-        }
-        if Self::error_may_mean_death(&e) {
-            if let Some(exit) = self.exit_within_reap_window().await {
-                return EngineError::Died { note: exit.note };
-            }
-        }
-        e
+        error_or_death(self.run.subscribe(), e).await
     }
 
     /// The recovery of a sleep that ran out [`LifeBounds::stall`]: with
@@ -757,7 +743,13 @@ impl OpenAiChildBackend {
     /// process names a launch this engine has left, and one of a NEWER
     /// generation names a process that does not exist yet — both are `Died`.
     /// The request then goes to the child's own port through
-    /// [`stream::forward`](super::stream::forward): the per-frame bound is
+    /// [`stream::forward_with_death`](super::stream::forward_with_death),
+    /// whose death map is [`error_or_death`] on a `subscribe` clone of the
+    /// run state: a child that dies DURING the request ends the stream
+    /// `Died`, not the status-less `Failed` its broken connection leaves
+    /// (which since `LB3b` would answer 500, while a death is Python's 503
+    /// with the restart hint, basalt @ 0db0a4faa serve/handler.py 876-877).
+    /// The per-frame bound is
     /// [`LifeBounds::stall`], the wait for the response head (a long prefill
     /// included) [`LifeBounds::first_token`]. The served model name is the
     /// one the launch rendered: the spec's `--alias`, else its model.
@@ -801,8 +793,23 @@ impl OpenAiChildBackend {
             .map_or_else(|| self.profile.name.clone(), |launch| launch.served.clone());
         let (stream, producer) = crate::generate::channel();
         let bounds = self.bounds;
+        // The run-state clone the death map waits on: an owned receiver,
+        // taken here because the spawned task cannot hold `&self`.
+        let run_states = self.run.subscribe();
         tokio::spawn(async move {
-            stream::forward(addr, &model, &request, producer, bounds.stall, bounds.first_token).await;
+            stream::forward_with_death(
+                addr,
+                &model,
+                &request,
+                producer,
+                bounds.stall,
+                bounds.first_token,
+                move |e| {
+                    let states = run_states.clone();
+                    async move { error_or_death(states, e).await }
+                },
+            )
+            .await;
         });
         Ok(stream)
     }
@@ -1159,6 +1166,9 @@ impl Owner {
             }
         };
         let pid = child.pid();
+        // The engine's tree marker: at its end the sweep ends the orphans its
+        // tree left reparented to this server (the engine-tree reaper).
+        let marker = child.marker().to_string();
         // The tree: the engine plus the children it forked (an engine's own
         // worker/sidecar processes), so the report covers them and the ladder
         // signals the whole group. A tree that cannot be read reports the
@@ -1192,6 +1202,7 @@ impl Owner {
                         Err(note) => Err(note.clone()),
                     });
                     if ended {
+                        let _ = sweep(&Scope::Engine(marker.clone()));
                         return;
                     }
                 }
@@ -1209,6 +1220,7 @@ impl Owner {
                             by_request: false,
                         })
                         .ok();
+                        let _ = sweep(&Scope::Engine(marker.clone()));
                         return;
                     }
                 }
@@ -1217,6 +1229,7 @@ impl Owner {
                     // A `std` thread is immune to the runtime's shutdown —
                     // this is the path that makes the drop clean.
                     let _ = stop_owned(&mut child, pid, generation, &bounds, &log_path, &run);
+                    let _ = sweep(&Scope::Engine(marker.clone()));
                     return;
                 }
             }
@@ -1442,9 +1455,163 @@ impl Backend for OpenAiChildBackend {
     }
 }
 
+/// The owner thread's report that its child ended, waited for at most
+/// [`DEATH_WAIT`] on the run-state watch receiver (the owner reaps on a
+/// [`REAP_POLL`] tick, so a death that is already written is published within
+/// one tick). `None` when the window ran out with the process still `Running`
+/// — the child lives and the caller reports the call's own error.
+/// [`OpenAiChildBackend`]'s reap window as a free function over a `subscribe`
+/// clone, so the spawned generate task can wait on it without `&self`.
+async fn exit_within_reap_window(states: &mut watch::Receiver<RunState>) -> Option<Exit> {
+    let published = tokio::time::timeout(DEATH_WAIT, states.wait_for(|s| matches!(s, RunState::Exited { .. })))
+        .await
+        .is_ok_and(|seen| seen.is_ok());
+    if !published {
+        return None;
+    }
+    // Cloned out first: the borrow must not outlive the local it is read
+    // from, and nothing here may hold one across an await.
+    let state = states.borrow_and_update().clone();
+    match state {
+        RunState::Exited { exit, .. } => Some(exit),
+        RunState::Down | RunState::Starting { .. } | RunState::Running { .. } => None,
+    }
+}
+
+/// A data-plane error as the adapter's own answer: the error while the
+/// process lives, `Died` with the death note once the owner thread has
+/// published the child's end — including the end it publishes within
+/// [`DEATH_WAIT`] after the call failed — so a process that died DURING the
+/// call is reported as the death that caused the error and not as the
+/// transport error itself (basalt @ 0db0a4faa serve/handler.py 876-877:
+/// `EngineDied` answers 503 with the restart hint). [`OpenAiChildBackend::probe_error_or_death`]
+/// runs this on the backend's own run state; the spawned generate task runs
+/// it on the `subscribe` clone it took before the spawn, as the stream
+/// client's death map ([`super::stream::forward_with_death`]).
+async fn error_or_death(mut states: watch::Receiver<RunState>, e: EngineError) -> EngineError {
+    // Cloned out first: no watch borrow may reach the awaits below.
+    match states.borrow_and_update().clone() {
+        RunState::Exited { exit, .. } => return EngineError::Died { note: exit.note },
+        RunState::Down | RunState::Starting { .. } => {
+            return EngineError::Died {
+                note: "not running".to_string(),
+            };
+        }
+        RunState::Running { .. } => {}
+    }
+    if OpenAiChildBackend::error_may_mean_death(&e) {
+        if let Some(exit) = exit_within_reap_window(&mut states).await {
+            return EngineError::Died { note: exit.note };
+        }
+    }
+    e
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flowtilla_config::profile::parse_profiles;
+    use serde_json::json;
+
+    /// The LB5 profile: a child whose argv needs `--alias {alias}` — the shape
+    /// `llama-server` launches with (`--alias NAME`), and the one the real-GPU
+    /// smoke hit. Built by the one parser the built-ins go through, so the
+    /// placeholders are the config's own and not a hand-written struct's.
+    fn alias_profile() -> EngineProfile {
+        let section = json!([{
+            "name": "aliaschild",
+            "argv": ["llama-server", "--model", "{model_path}", "--alias", "{alias}", "--port", "{port}"],
+            "env": [],
+            "health": {"path": "/health", "loading_status": [], "ready_status": 200},
+            "stop": "signals",
+            "caps": {"tools": false, "grammar": false, "logprobs": false, "vision": false,
+                     "prompt_cache": false, "multi_card": "one"}
+        }]);
+        let Ok(profiles) = parse_profiles("profiles", &section) else {
+            panic!("the test profile parses");
+        };
+        match profiles.into_values().next() {
+            Some(profile) => profile,
+            None => panic!("the test profile carries the one profile it wrote"),
+        }
+    }
+
+    /// A backend for [`alias_profile`]. Its log home is never touched:
+    /// [`OpenAiChildBackend::plan_launch`] renders and fingerprints only, the
+    /// log file belongs to the fork this test never runs.
+    fn alias_backend() -> OpenAiChildBackend {
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lb5-alias-unit");
+        OpenAiChildBackend::new(alias_profile(), log_dir, "lb5-alias")
+    }
+
+    /// The plan of one launch, or the refusal's text: a test that cannot plan
+    /// has nothing to compare, so the refusal is the failure.
+    fn planned(backend: &OpenAiChildBackend, spec: &LaunchSpec) -> (Vec<String>, String) {
+        match backend.plan_launch(spec) {
+            Ok((argv, _env, _port, fingerprint)) => (argv, fingerprint),
+            Err(note) => panic!("the launch plans: {note}"),
+        }
+    }
+
+    /// The word that follows `--alias` in a rendered argv, `None` when the argv
+    /// carries no such flag.
+    fn alias_word(argv: &[String]) -> Option<&str> {
+        argv.iter()
+            .zip(argv.iter().skip(1))
+            .find(|(flag, _)| *flag == "--alias")
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The launch every alias test renders: one model, one pack, one explicit
+    /// port (a picked port would differ between two calls and blur what is
+    /// under test here), no alias.
+    fn alias_spec() -> LaunchSpec {
+        LaunchSpec::new("m", "/m/x.gguf").with_port(Some(18123))
+    }
+
+    /// (a) A profile whose argv carries `--alias {alias}` launches when the
+    /// spec has no alias: the backend fills the alias where it fills the port,
+    /// with the model's name.
+    #[test]
+    fn a_profile_needing_an_alias_renders_the_models_name() {
+        let backend = alias_backend();
+        let (argv, _fingerprint) = planned(&backend, &alias_spec());
+        assert_eq!(
+            alias_word(&argv),
+            Some("m"),
+            "the rendered argv carries the model's name where {{alias}} was: {argv:?}"
+        );
+    }
+
+    /// (b) An explicit alias wins: the spec's own word is what the child is
+    /// told to serve under, never the model's name.
+    #[test]
+    fn an_explicit_alias_wins_over_the_models_name() {
+        let backend = alias_backend();
+        let spec = alias_spec().with_alias(Some("served".to_string()));
+        let (argv, _fingerprint) = planned(&backend, &spec);
+        assert_eq!(
+            alias_word(&argv),
+            Some("served"),
+            "the rendered argv carries the spec's alias: {argv:?}"
+        );
+    }
+
+    /// (c) The default is the same launch: a spec with no alias and one whose
+    /// alias IS the model's name fingerprint alike — two starts of one launch
+    /// never split into two resident identities — while another alias is a
+    /// different launch.
+    #[test]
+    fn the_alias_default_does_not_split_the_launch_identity() {
+        let backend = alias_backend();
+        let named = alias_spec().with_alias(Some("m".to_string()));
+        let other = alias_spec().with_alias(Some("other".to_string()));
+        let (_argv, plain) = planned(&backend, &alias_spec());
+        let (_argv, as_name) = planned(&backend, &named);
+        let (_argv, elsewhere) = planned(&backend, &other);
+        assert_eq!(plain, as_name, "the default alias is the model's name, so one launch");
+        assert_ne!(plain, elsewhere, "another alias is another launch");
+    }
 
     /// The stamp arithmetic that used to run through a `u32` and broke past
     /// 71 min of uptime: a stamp taken at `born + 2 h` must still compare

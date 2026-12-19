@@ -1,0 +1,17 @@
+{
+  "name": "087-responses-previous-response-id",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "basalt",
+        "input": "hi",
+        "previous_response_id": "resp_abc123"
+      }
+    }
+  ]
+}

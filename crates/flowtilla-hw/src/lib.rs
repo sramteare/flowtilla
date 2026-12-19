@@ -4,8 +4,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod card_stats;
 pub mod fake;
 pub mod hardware;
 #[cfg(feature = "nvml")]
 pub mod nvml;
+#[cfg(feature = "nvml")]
+mod nvml_read;
 pub mod procfs;

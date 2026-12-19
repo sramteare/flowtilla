@@ -1,0 +1,19 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": {
+        "error": {
+          "code": "not_found",
+          "message": "this server keeps no responses (stateless); send the whole conversation to POST /v1/responses",
+          "param": null,
+          "type": "invalid_request_error"
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 404
+    }
+  ]
+}

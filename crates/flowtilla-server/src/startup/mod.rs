@@ -1,0 +1,1123 @@
+//! The server settings at start-up as one pure function over the parsed
+//! command line and the merged model settings: the port of
+//! `serve/server.py:637-668 @ basalt 0db0a4faa`.
+//!
+//! Every refusal is an `Err` carrying the Python's own sentence without its
+//! `[server] error: ` prefix (the Python prints that prefix through
+//! `SystemExit`; the caller of this function prints the text). `models`,
+//! `card_count` and `slot_rows` keep their defaults: a later run fills them.
+//!
+//! The `telemetry` submodule also holds the logging start-up (plan §12 item 3,
+//! docs/design.md line 9): `tracing` with `OpenTelemetry` (OTLP export)
+//! through [`init_telemetry`]. Basalt's `[server]` console lines are not kept
+//! (docs/design.md line 87: no tool parses them) - nothing here prints, every
+//! line is a `tracing` event.
+//!
+//! And the `hooks` submodule holds the router's production machine hooks
+//! (plan §12 item 5): [`KillTree`] ends the processes `Effect::Kill` names,
+//! [`LedgerFile`] writes `ram-needs.json`, [`ledger_path`] says where that
+//! ledger lives and [`read_ledger`] reads it into a
+//! [`flowtilla_router::api::Setup`], and [`production_hooks`] assembles the
+//! pair the server spawns the actor with.
+
+mod hooks;
+mod telemetry;
+
+pub use hooks::{
+    direct_child_pids, engine_child_pids, ledger_path, production_hooks, read_ledger, KillTree, LedgerFile,
+};
+pub use telemetry::{init_telemetry, init_telemetry_with, otlp_endpoint, traces_endpoint, Telemetry};
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use flowtilla_api::openai::request::{AnswerRoom, ChatDefaults};
+use flowtilla_config::cli::{AnswerRoom as SettingAnswerRoom, Cli, ModelSettings};
+use flowtilla_config::placements::Placement;
+use flowtilla_config::sampling::{self, ModelDefault, SamplingValue};
+use flowtilla_engine::generate::Sampling;
+use serde_json::{Map, Value};
+
+use crate::routes::ServerConfig;
+use crate::security;
+
+/// The refusal of a negative `--outside-mib` (see [`reject_negative_outside_mib`]).
+const OUTSIDE_MIB_REFUSAL: &str =
+    "--outside-mib must be >= 0; Python's negative 'every outside process counts' form is not supported yet";
+
+/// The [`ServerConfig`] the server starts with (the order of
+/// `serve/server.py:637-668 @ basalt 0db0a4faa`): the empty-key word check,
+/// the payload cap, the key (option or file), the CORS origins, the session
+/// headers, the allowed hosts and the host names.
+///
+/// # Errors
+///
+/// One of the Python's start-up refusals, as its text names it, or the
+/// negative `--outside-mib` guard's own text.
+pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig, String> {
+    // `serve/server.py:637-668 @ basalt 0db0a4faa`, in the Python's order.
+    reject_empty_api_key_word(&cli.words)?;
+    reject_negative_outside_mib(settings)?;
+    let max_payload = max_payload_bytes(settings)?;
+    let raw_key = key_from_cli(cli)?;
+    let api_key = security::api_key_of(&raw_key).map_err(|e| format!("{e}: give a key, or leave --api-key out"))?;
+    let cors_origins = cors_origins_of(settings)?;
+    let session_headers = session_headers_of(settings);
+    let allowed_hosts = allowed_hosts_of(settings)?;
+    let host_names = host_names_of(settings, &allowed_hosts);
+    Ok(ServerConfig {
+        api_key,
+        cors_origins,
+        session_headers,
+        allowed_hosts,
+        host_names,
+        max_payload,
+        co_resident: settings.args.co_resident,
+        ..ServerConfig::default()
+    })
+}
+
+/// The router's `Config` the server starts with: the two fields a settings
+/// option names 1:1, read off the first model's merged settings. The Python
+/// takes both off `a = settings[0][0]` (`serve/server.py:606
+/// @ basalt 0db0a4faa`) and wires them into the router's books beside
+/// `outside_mib` (`serve/server.py:686-687 @ basalt 0db0a4faa`) - the config
+/// file's `"server"` section included, not the command line alone. A model
+/// entry cannot set `--outside-mib`/`--co-resident`: the loader refuses them
+/// (schema.rs:865; basalt @ 0db0a4faa config.py:39), so `server_argv` + CLI
+/// is the full merge; pinned by
+/// `the_entry_level_server_options_are_refused_before_the_merge`. The rest
+/// keep the `Config` defaults this far. A negative `outside_mib` never gets
+/// this far on the server's path: [`server_config`] refuses it at start-up
+/// ([`reject_negative_outside_mib`]), so the `u64` conversion below stands
+/// for the width check alone, never a silent clamp of the Python's negative
+/// form to the off value 0.
+#[must_use]
+pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config {
+    flowtilla_router::api::Config {
+        co_resident: settings.args.co_resident,
+        outside_mib: u64::try_from(settings.args.outside_mib).unwrap_or(0),
+        ..flowtilla_router::api::Config::default()
+    }
+}
+
+/// An `--api-key` among the words must carry a key (`serve/server.py:637-668
+/// @ basalt 0db0a4faa`): the word `--api-key` followed by a blank word, or
+/// the word `--api-key=` after trimming, is the Python's refusal. Leaving the
+/// flag out is the "no key" path and passes.
+fn reject_empty_api_key_word(words: &[String]) -> Result<(), String> {
+    for (i, word) in words.iter().enumerate() {
+        let w = word.trim();
+        let next = words.get(i + 1).map_or("", String::as_str);
+        if w == "--api-key=" || (w == "--api-key" && next.trim().is_empty()) {
+            return Err("--api-key is empty (give a key, or leave it out)".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// A negative `--outside-mib` (command line or the config file's `"server"`
+/// section - both land in the merged settings' `outside_mib`) is a refused
+/// start, not a clamp: the Python reads a negative value as the outside-
+/// process detection staying ON with every outside process counting
+/// (`serve/router.py:451-454 @ basalt 0db0a4faa`), while the router's
+/// `Config.outside_mib` is a `u64` whose 0 switches the reading off
+/// (`flowtilla-router` `core/state.rs`'s `Config`, `choice.rs:203-204`), so
+/// clamping a negative value there would turn the detection OFF - the
+/// Python's opposite. This build does not carry the negative form through to
+/// the router, so the start refuses with [`OUTSIDE_MIB_REFUSAL`].
+fn reject_negative_outside_mib(settings: &ModelSettings) -> Result<(), String> {
+    if settings.args.outside_mib < 0 {
+        return Err(OUTSIDE_MIB_REFUSAL.to_owned());
+    }
+    Ok(())
+}
+
+/// The request body cap in bytes (`serve/server.py:643-645
+/// @ basalt 0db0a4faa`): `--max-payload-mib` (`serve/config.py:809`'s default
+/// 256) parsed as a whole number of MiB, at least 1, shifted by 20.
+fn max_payload_bytes(settings: &ModelSettings) -> Result<usize, String> {
+    let word = settings.get("--max-payload-mib").unwrap_or("256");
+    let given = word.trim();
+    let n: i64 = given
+        .parse()
+        .map_err(|_| format!("--max-payload-mib: '{given}' is not a whole number"))?;
+    if n < 1 {
+        return Err(format!("--max-payload-mib {n} must be at least 1"));
+    }
+    let mib = usize::try_from(n).map_err(|_| format!("--max-payload-mib {n} must be at least 1"))?;
+    Ok(mib << 20)
+}
+
+/// The key as given (`serve/server.py:637-668 @ basalt 0db0a4faa`): a key
+/// file and an `--api-key` together is the Python's refusal; a key file gives
+/// its raw first line ([`security::api_key_from_file`]), which the caller
+/// trims; otherwise the `--api-key` value itself.
+fn key_from_cli(cli: &Cli) -> Result<String, String> {
+    if !cli.args.api_key_file.is_empty() {
+        if !cli.args.api_key.is_empty() {
+            return Err("give --api-key or --api-key-file, not both".to_owned());
+        }
+        return security::api_key_from_file(Path::new(&cli.args.api_key_file));
+    }
+    Ok(cli.args.api_key.clone())
+}
+
+/// The trusted web origins (`serve/server.py:646-652 @ basalt 0db0a4faa`):
+/// the `--cors-origin` values through [`security::origins_of`], wildcards
+/// allowed.
+fn cors_origins_of(settings: &ModelSettings) -> Result<Vec<String>, String> {
+    let items: Vec<String> = settings.cors_origin().into_iter().map(str::to_owned).collect();
+    security::origins_of(&items, "--cors-origin", true)
+}
+
+/// The session headers (`serve/server.py:639 @ basalt 0db0a4faa`):
+/// `--session-headers` split on commas, each name trimmed and lowercased,
+/// the empty ones dropped.
+fn session_headers_of(settings: &ModelSettings) -> Vec<String> {
+    settings
+        .get("--session-headers")
+        .unwrap_or("")
+        .split(',')
+        .map(|h| h.trim().to_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect()
+}
+
+/// The `--allowed-host` names (`security.py:109-127 @ basalt 0db0a4faa`,
+/// fed from `serve/server.py:637-668`): through
+/// [`security::allowed_hosts_of`].
+fn allowed_hosts_of(settings: &ModelSettings) -> Result<Vec<String>, String> {
+    let items: Vec<String> = settings
+        .values("--allowed-host")
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    security::allowed_hosts_of(&items)
+}
+
+/// Every non-IP name this server answers to (`serve/server.py:653-656
+/// @ basalt 0db0a4faa` calls `security.py:130-146` from
+/// `serve/handler.py:1685`): [`security::host_names_for`] over the bind
+/// address and the allowed hosts - `trusted_origins` is always empty in the
+/// Python's production path, so the list stays empty here.
+fn host_names_of(settings: &ModelSettings, allowed_hosts: &[String]) -> BTreeSet<String> {
+    security::host_names_for(
+        settings.host(),
+        allowed_hosts,
+        &[],
+        security::pc_name().as_deref(),
+        &security::lan_addresses(),
+    )
+}
+
+/// The cards the hardware sampler watches: every configured model's `--gpu`
+/// cards, in config order, first sight of a card winning and the order never
+/// sorted.
+///
+/// Python: a plain model's engine cards are set at start-up with
+/// `svc.gpu_indices = gpus_in_play(cfg, ...)` - "the cards /metrics reads"
+/// (`serve/server.py:514 @ basalt 0db0a4faa`) - and the sampler's list is the
+/// union `cards = list(dict.fromkeys(i for svc in self.engines for i in
+/// _watched_cards(svc)))` (`serve/router.py:1382 @ basalt 0db0a4faa`): every
+/// engine in order, `_watched_cards` per engine (`serve/router.py:119-129`, a
+/// plain engine's is `getattr(svc, "gpu_indices", None) or [0]`), the
+/// `dict.fromkeys` the dedup - first seen first, never a sort.
+///
+/// The cards come from the model SETTINGS, not the router books: at telemetry
+/// start the books hold every model STAGED (the registration installs them at
+/// READY, after the sampler has its list), and a plain model's replica is
+/// booked on its FIRST `--gpu` card only (`first_card` in `main.rs`), so the
+/// books would give neither a placed model's every placement nor `--gpu 1,0`'s
+/// card 0. (`flowtilla_router::views::watched_union` stays the books' union
+/// over the registered models.)
+///
+/// The `--gpu` word is read the way this build's engine start reads it: the
+/// FIRST `--gpu` word of the merged words, the choice `first_card` (`main.rs`)
+/// makes with `values("--gpu").next()`; `basalt_backend` and the launch spec
+/// read no other `--gpu`.
+#[must_use]
+pub fn watched_cards(settings: &[ModelSettings]) -> Vec<u32> {
+    let mut watched: Vec<u32> = Vec::new();
+    for model in settings {
+        for card in model_watched_cards(model) {
+            if !watched.contains(&card) {
+                watched.push(card);
+            }
+        }
+    }
+    watched
+}
+
+/// One model's watched cards (`_watched_cards`, `serve/router.py:119-129 @
+/// basalt 0db0a4faa`): a model with placements, every placement's - the router
+/// picks between them and the engine's cards follow only the one loaded - each
+/// placement's watched on [`placement_folded_cards`]'s cards, sorted, and card
+/// 0 where a placement names no cards; a plain model's is [`model_cards`].
+fn model_watched_cards(model: &ModelSettings) -> Vec<u32> {
+    if model.placements.is_empty() {
+        return model_cards(model);
+    }
+    let mut out: Vec<u32> = Vec::new();
+    for (one, variant) in model.placements.iter().zip(&model.variants) {
+        if one.cards.is_empty() {
+            // `_placement_cards` is None for a placement with no `gpu_indices`
+            // - encoder card or not - and `_watched_cards` watches card 0.
+            out.push(0);
+            continue;
+        }
+        let mut cards = placement_folded_cards(one, variant);
+        cards.sort_unstable();
+        out.extend(cards);
+    }
+    out
+}
+
+/// The cards a placement is BOOKED and watched on: its own with its encoder
+/// card folded in - Python `_placement_cards` (`serve/router.py:87-97 @ basalt
+/// 0db0a4faa`, `vision_gpu` joins `gpu_indices` as ONE set for conflicts and
+/// watching). The encoder card is the one the VARIANT's merged `--vision`
+/// words name: Python builds each variant from the entry's words, the
+/// placement's and the command line's, last word winning (`serve/config.py`
+/// `model_settings` @ basalt 0db0a4faa), so the entry's or the command line's
+/// encoder card reaches every placement that writes none. Only a card number
+/// is an encoder card: `"dynamic"`, `"cpu"` and `"off"` name none. A placement
+/// that names no cards stays empty - unknown, encoder card or not, conflicting
+/// with everything. The ENGINE's cards stay separate: the placement's launch
+/// spec carries [`Placement::cards`] alone.
+#[must_use]
+pub fn placement_folded_cards(one: &Placement, variant: &ModelSettings) -> Vec<u32> {
+    if one.cards.is_empty() {
+        return Vec::new();
+    }
+    let mut cards = one.cards.clone();
+    if let Some(card) = vision_card_of(variant.get("--vision")) {
+        if !cards.contains(&card) {
+            cards.push(card);
+        }
+    }
+    cards
+}
+
+/// The encoder card a `--vision` mode text names: a card number as nvidia-smi
+/// numbers them, ASCII digits only (the config's own rule,
+/// `flowtilla_config::placements::card_number`); None for the modes that name
+/// no card and for a text that is not a card.
+fn vision_card_of(mode: Option<&str>) -> Option<u32> {
+    let text = mode?.trim();
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// A PLAIN model's cards: `gpus_in_play` of its `--gpu` word (`serve/engine/
+/// vision.py:800-805 @ basalt 0db0a4faa`). Its `gpu_smi` reading is ALWAYS
+/// empty in this build - `gpu_smi` is set only by Python's placement/plan paths
+/// (`serve/server.py:181, 299 @ basalt 0db0a4faa`), which this build does not
+/// run (a placed model's cards come from its placements,
+/// [`model_watched_cards`]) - so the cards are `gpu_list` of the word: `gpu_text` trims it ("" when
+/// absent, `serve/engine/vision.py:741-747`), `gpu_list` splits on commas,
+/// trims each item and drops the empty ones ("" or "all" name none,
+/// `serve/engine/vision.py:788-793`), and `gpus_in_play` keeps the numbers
+/// only - `isinstance(i, int)`, so a UUID item drops - or `[0]` when none is.
+fn model_cards(model: &ModelSettings) -> Vec<u32> {
+    let text = gpu_text(model.values("--gpu").into_iter().next());
+    if text.is_empty() || text == "all" {
+        return vec![0];
+    }
+    let cards: Vec<u32> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .filter(|item| item.chars().all(|c| c.is_ascii_digit()))
+        .filter_map(|item| item.parse::<u32>().ok())
+        .collect();
+    if cards.is_empty() {
+        vec![0]
+    } else {
+        cards
+    }
+}
+
+/// Python's `gpu_text` (`serve/engine/vision.py:741-747 @ basalt 0db0a4faa`)
+/// for the one shape this build's settings carry: the value is a single word or
+/// absent, never a list - the config schema joins a list `gpu` into one comma
+/// word (`flowtilla-config` `schema.rs` `option_words`) - so the list branch is
+/// unreachable and the value is the word trimmed, "" when absent.
+#[must_use]
+fn gpu_text(value: Option<&str>) -> String {
+    value.map(str::trim).unwrap_or_default().to_string()
+}
+
+/// The thinking-loop guard's default (`--thinking-loop-tokens`, 256, 0 never:
+/// `basalt @ 0db0a4faa, serve/config.py:864`), the number `main.rs`'s `kit_settings` reads
+/// the same flag with.
+const DEFAULT_THINKING_LOOP_TOKENS: u32 = 256;
+
+/// The words `--reasoning-effort` takes (`serve/config.py:857`: `type=str.lower, choices=(...)`).
+const REASONING_EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+
+/// One model's chat defaults: what every request of that model starts from before its own
+/// body is read - the per-model `svc` fields `basalt @ 0db0a4faa, serve/server.py:509-512`
+/// sets at start-up, over the `sampling_defaults` merge of `serve/server.py:440`.
+///
+/// `pack_sampling` is the model PACK's own sampling metadata, not the `--config` file's:
+/// `serve/engine/modelfile.py` 56-59 and 109 set `cfg["sampling"]` from the GGUF's
+/// `general.sampling.*` keys, and that `cfg` is what `serve/server.py:440` reads the first side
+/// of the merge from. It goes through [`flowtilla_config::sampling::sampling_defaults_from_config`],
+/// so a null value and a `top_k` of 0 (no top-k cut, `serve/config.py:611`) leave their key out
+/// and a value outside `SAMPLING_KEYS`' range refuses the start (`serve/config.py:607-628`).
+/// [`ModelSettings::sampling_launch`] goes over that, the launch flag's winning for a key both
+/// gave, and a launch `top_k` of 0 stands (`serve/config.py:416`: every flag the parse gave a
+/// value for). `None` is a pack that names no sampling metadata, or none was read: `main.rs`'s
+/// `pack_sampling_of` passes the `PackInfo.sampling` of a Basalt model's pack.
+///
+/// # Errors
+///
+/// The Python's `argparse` text for a sampling value, a slot count, a budget or an answer room
+/// the model's words give badly - the re-parse of the merged words `serve/config.py` runs, which
+/// [`flowtilla_config::sampling::check_launch_values`] ports. The merge refuses those before a
+/// `ModelSettings` exists, so this is the guard for a settings pair built another way - and the
+/// pack's own bad value, which [`flowtilla_config::sampling::sampling_defaults_from_config`]
+/// answers as the start-up refusal. A value Python takes and the engine's types cannot carry is refused
+/// too, naming the flag and the value (a declared `rust_differs`): an answer room, a budget or a loop
+/// guard above `u32`, a seed above `i64`.
+pub fn chat_defaults(
+    model: &ModelSettings,
+    pack_sampling: Option<&Map<String, Value>>,
+) -> Result<ChatDefaults, String> {
+    sampling::check_launch_values(&model.argv)?;
+    let merged = sampling_defaults_map(model, pack_sampling)?;
+    // rust_differs: Python takes a seed in -2**63 <= seed < 2**64 (`serve/config.py:540`); the engine's
+    // typed `Sampling.seed` is an `i64`, so a seed above it is refused, never dropped.
+    if let Some(seed) = merged
+        .get("seed")
+        .and_then(Value::as_u64)
+        .filter(|n| i64::try_from(*n).is_err())
+    {
+        return Err(format!(
+            "seed {seed}: a seed above {} cannot be carried (rust_differs: Python takes any seed below 2**64)",
+            i64::MAX
+        ));
+    }
+    Ok(ChatDefaults {
+        reasoning_effort: effort_of(model)?,
+        reasoning_budget_tokens: budget_tokens(model)?,
+        sampling: sampling_from_map(&merged),
+        grammar: grammar_on(model),
+        answer_room: answer_room_of(model.answer_room())?,
+        thinking_loop_tokens: thinking_loop_tokens(model)?,
+    })
+}
+
+/// The `/props` sampling params of a model's merged sampling defaults
+/// (`basalt @ 0db0a4faa, serve/handler.py:962-966`): the nine sampling keys the props route
+/// reports, two of them renamed the way the engine names them (`repetition_penalty` ->
+/// `repeat_penalty`, `penalty_last_n` -> `repeat_last_n`), and `n_predict` -1 - the props
+/// answer carries no generation length of its own.
+///
+/// The keys stand in the order `defaults` carries them, because that is the order the route's
+/// own comprehension walks (`serve/handler.py:963`: `for k, v in svc.sampling_defaults.items()`),
+/// and Python writes the body with `json.dumps` and no `sort_keys` (`serve/handler.py:439`):
+/// the body's key order IS the merged dict's insertion order. `defaults` is the ordered map
+/// [`sampling_defaults_map`] answers, so the filter keeps that order and appends `n_predict`
+/// last.
+#[must_use]
+pub fn sampling_params(defaults: &Map<String, Value>) -> Map<String, Value> {
+    let mut out: Map<String, Value> = Map::new();
+    for (name, value) in defaults {
+        let Some(name) = prop_name(name) else {
+            continue;
+        };
+        out.insert(name, value.clone());
+    }
+    out.insert("n_predict".to_owned(), Value::from(-1_i64));
+    out
+}
+
+/// The `/props` name of a sampling key, or `None` for a key the route does not report. The two
+/// renames are `serve/handler.py` 962's `names` table; the nine kept keys are its filter.
+fn prop_name(name: &str) -> Option<String> {
+    let renamed = match name {
+        "repetition_penalty" => "repeat_penalty",
+        "penalty_last_n" => "repeat_last_n",
+        "temperature" | "top_p" | "top_k" | "min_p" | "seed" | "presence_penalty" | "frequency_penalty" => name,
+        _ => return None,
+    };
+    Some(renamed.to_owned())
+}
+
+/// The merged sampling defaults as Python's `sampling_defaults` dict, in ITS insertion order
+/// (`serve/server.py:440`: `{**sampling_defaults_from_config(cfg), **a.sampling_launch}`). The
+/// pack's keys come first in the pack map's own order; each launch key overrides IN PLACE - a
+/// key the pack named keeps the pack's position with the launch's value - and a key the pack did
+/// not name is appended, in `SAMPLING_KEYS` order, which [`ModelSettings::sampling_launch`]
+/// already answers them in (`serve/config.py:416`). `serde_json`'s `preserve_order` is on in this
+/// crate, so the [`Map`] keeps that insertion order.
+///
+/// # Errors
+///
+/// The start-up refusal for a pack value `SAMPLING_KEYS`' range does not hold
+/// (`serve/config.py:607-628`: a bad pack value refuses to start).
+pub fn sampling_defaults_map(
+    model: &ModelSettings,
+    pack_sampling: Option<&Map<String, Value>>,
+) -> Result<Map<String, Value>, String> {
+    let mut out: Map<String, Value> = Map::new();
+    for (name, value) in pack_defaults(pack_sampling)? {
+        out.insert(name, value_to_json(value));
+    }
+    for (name, value) in model.sampling_launch() {
+        out.insert(name.to_owned(), value_to_json(value));
+    }
+    Ok(out)
+}
+
+/// A [`SamplingValue`] as the JSON value the merged dict carries: a whole number stands as an
+/// integer, a decimal as a float, a `Flag` as a bool - the way Python's `json.dumps` writes the
+/// `int` and `float` `SAMPLING_KEYS` produces.
+fn value_to_json(value: SamplingValue) -> Value {
+    match value {
+        SamplingValue::Whole(n) => {
+            if let Ok(i) = i64::try_from(n) {
+                Value::Number(serde_json::Number::from(i))
+            } else if let Ok(u) = u64::try_from(n) {
+                Value::Number(serde_json::Number::from(u))
+            } else {
+                // Unreachable: the config's range check (`serve/config.py:540`) bounds a seed to
+                // -2**63 <= seed < 2**64, so every whole number that got this far fits i64 or u64.
+                Value::Number(serde_json::Number::from(i64::MAX))
+            }
+        }
+        SamplingValue::Decimal(f) => number(f),
+        SamplingValue::Flag(on) => Value::Bool(on),
+    }
+}
+
+/// A sampling number as JSON. Every value that got this far is finite - the check that let it
+/// in is `SAMPLING_KEYS`' `ok` lambda (`serve/config.py:530-551`) - so a non-finite one would
+/// stand as `null` rather than panic.
+fn number(value: f64) -> Value {
+    serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+/// The pack's own sampling metadata as the merge's first side: the GGUF `general.sampling.*`
+/// keys `serve/engine/modelfile.py` 56-59 collects into `cfg["sampling"]`, wrapped as the
+/// `{"sampling": ...}` block [`flowtilla_config::sampling::sampling_defaults_from_config`]
+/// reads. `None` - a pack whose metadata names no sampling key - leaves the launch flags the
+/// whole answer.
+///
+/// # Errors
+///
+/// The start-up refusal for a pack value `SAMPLING_KEYS`' range does not hold
+/// (`serve/config.py:607-628`: a bad pack value refuses to start).
+fn pack_defaults(pack_sampling: Option<&Map<String, Value>>) -> Result<Vec<(String, SamplingValue)>, String> {
+    let Some(pack) = pack_sampling else {
+        return Ok(Vec::new());
+    };
+    let mut cfg: Map<String, Value> = Map::new();
+    cfg.insert("sampling".to_owned(), Value::Object(Map::clone(pack)));
+    let pairs = sampling::sampling_defaults_from_config(&Value::Object(cfg))?;
+    Ok(pairs
+        .into_iter()
+        .map(|(name, default)| (name, sampled(default)))
+        .collect())
+}
+
+/// A [`ModelDefault`] as the value the merge carries: a `SAMPLING_KEYS` field's own, or
+/// `experimental_speed_projection`'s bool - the one key the pack's block can name that is not
+/// a number.
+fn sampled(default: ModelDefault) -> SamplingValue {
+    match default {
+        ModelDefault::Sampled(value) => value,
+        ModelDefault::Projection(on) => SamplingValue::Flag(on),
+    }
+}
+
+/// The merged sampling dict as [`Sampling`]: the fields the engine knows by name
+/// (`serve/config.py:530-551`'s `SAMPLING_KEYS` past the common ones), and every other key -
+/// the horde samplers, `relaxed_drafting`, the speed projection - carried as given by
+/// [`Sampling::extra`], never dropped. The map is [`sampling_defaults_map`]'s, so the engine
+/// reads the same keys and values the `/props` route reports, in the same order.
+fn sampling_from_map(map: &Map<String, Value>) -> Sampling {
+    let mut sampling = Sampling::default();
+    let mut extra: BTreeMap<String, SamplingValue> = BTreeMap::new();
+    for (name, value) in map {
+        match name.as_str() {
+            "temperature" => sampling.temperature = value.as_f64(),
+            "top_p" => sampling.top_p = value.as_f64(),
+            "min_p" => sampling.min_p = value.as_f64(),
+            "presence_penalty" => sampling.presence_penalty = value.as_f64(),
+            "frequency_penalty" => sampling.frequency_penalty = value.as_f64(),
+            "repetition_penalty" => sampling.repeat_penalty = value.as_f64(),
+            "top_k" => sampling.top_k = value.as_i64(),
+            "penalty_last_n" => sampling.penalty_last_n = value.as_i64(),
+            "seed" => sampling.seed = value.as_i64(),
+            other => {
+                extra.insert(other.to_owned(), json_to_sampling_value(value));
+            }
+        }
+    }
+    sampling.extra = extra;
+    sampling
+}
+
+/// A JSON value of the merged dict back as a [`SamplingValue`], for the keys [`Sampling`] names
+/// no field for: a number stands as whole when it is one and as a decimal when it is not, a bool
+/// as a `Flag`.
+fn json_to_sampling_value(value: &Value) -> SamplingValue {
+    match value {
+        Value::Number(n) => n.as_i64().map_or_else(
+            || SamplingValue::Decimal(n.as_f64().unwrap_or(0.0)),
+            |i| SamplingValue::Whole(i128::from(i)),
+        ),
+        Value::Bool(on) => SamplingValue::Flag(*on),
+        Value::Null | Value::String(_) | Value::Array(_) | Value::Object(_) => SamplingValue::Decimal(0.0),
+    }
+}
+
+/// The default reasoning effort: EVERY `--reasoning-effort` word is lower-cased and checked, as argparse checks each
+/// occurrence (`serve/config.py:857`: `type=str.lower, choices=(...)`), and the last one stands.
+fn effort_of(model: &ModelSettings) -> Result<Option<String>, String> {
+    let mut last = None;
+    for word in model.values("--reasoning-effort") {
+        let lowered = word.to_lowercase();
+        if !REASONING_EFFORTS.contains(&lowered.as_str()) {
+            return Err(format!(
+                "argument --reasoning-effort: invalid choice: '{lowered}' (choose from {})",
+                REASONING_EFFORTS.join(", ")
+            ));
+        }
+        last = Some(lowered);
+    }
+    Ok(last)
+}
+
+/// Whether the server's grammar switch is on for a model's merged words: the last `--grammar`
+/// against the last `--no-grammar`, whichever stands later winning, and on when neither word
+/// is there. The reading `main.rs`'s `grammar_on` gives (`argparse`'s `BooleanOptionalAction`
+/// keeps the last of the pair, `basalt @ 0db0a4faa, serve/config.py:33` `GRAMMAR_DEFAULT`:
+/// grammar on by default); this build repeats it here because `main.rs` is the binary's own
+/// and the library cannot call into it.
+fn grammar_on(model: &ModelSettings) -> bool {
+    let yes = model.argv.iter().rposition(|w| w == "--grammar");
+    let no = model.argv.iter().rposition(|w| w == "--no-grammar");
+    match (yes, no) {
+        (Some(yes), Some(no)) => yes > no,
+        (Some(_) | None, None) => true,
+        (None, Some(_)) => false,
+    }
+}
+
+/// The answer room the chat defaults carry (`--answer-room`,
+/// `basalt @ 0db0a4faa, serve/config.py:867`, read off the merged settings by
+/// `serve/server.py:510`): `auto` leaves the reserve to the cap, a whole number fixes it. A
+/// number past `u32` is REFUSED, naming the flag and the value (`rust_differs`: Python takes any
+/// whole number >= 0, `serve/config.py:696-704`; the engine's field is a `u32`).
+fn answer_room_of(room: SettingAnswerRoom) -> Result<AnswerRoom, String> {
+    match room {
+        SettingAnswerRoom::Auto => Ok(AnswerRoom::Auto),
+        SettingAnswerRoom::Tokens(n) => u32::try_from(n).map(AnswerRoom::Fixed).map_err(|_| {
+            format!(
+                "--answer-room {n}: a fixed answer room above {} tokens cannot be carried (rust_differs: Python takes any whole number)",
+                u32::MAX
+            )
+        }),
+    }
+}
+
+/// The thinking-loop guard (`--thinking-loop-tokens`, default 256, 0 never:
+/// `basalt @ 0db0a4faa, serve/config.py:864`, carried by `serve/server.py:512`), read the way
+/// `main.rs`'s `kit_settings` reads it - the merged words' last value, the default when the
+/// flag is not there. The merge refused a value that is not a whole number >= 0
+/// (`flowtilla_config::sampling::budget_count`); one above `u32` is REFUSED, naming the flag and
+/// the value (`rust_differs`: Python takes any whole number; the engine's field is a `u32`).
+fn thinking_loop_tokens(model: &ModelSettings) -> Result<u32, String> {
+    let Some(text) = model.get("--thinking-loop-tokens") else {
+        return Ok(DEFAULT_THINKING_LOOP_TOKENS);
+    };
+    let n = sampling::budget_count(text)?;
+    u32::try_from(n).map_err(|_| {
+        format!(
+            "--thinking-loop-tokens {n}: a loop guard above {} tokens cannot be carried (rust_differs: Python takes any whole number)",
+            u32::MAX
+        )
+    })
+}
+
+/// The default thinking budget (`--reasoning-budget-tokens`,
+/// `basalt @ 0db0a4faa, serve/config.py:851`, carried by `serve/server.py:509`:
+/// `a.reasoning_budget_tokens or 0`). 0 is none, so it leaves the default out; a budget past
+/// `u32` is REFUSED, naming the flag and the value (`rust_differs`: [`ChatDefaults`]' field is the
+/// engine's `u32`, Python takes any whole number).
+fn budget_tokens(model: &ModelSettings) -> Result<Option<u32>, String> {
+    match model.reasoning_budget_tokens() {
+        None | Some(0) => Ok(None),
+        Some(n) => u32::try_from(n).map(Some).map_err(|_| {
+            format!(
+                "--reasoning-budget-tokens {n}: a budget above {} tokens cannot be carried (rust_differs: Python takes any whole number)",
+                u32::MAX
+            )
+        }),
+    }
+}
+
+/// The words the registration pass gives up with, verbatim from
+/// `serve/server.py:802, 851 @ basalt 0db0a4faa`: the last one is what
+/// `give_up` aborts with when it was given nothing to say, and the first two
+/// are the reasons `register` hands it when no model survived its checks.
+pub const NO_MODEL_PASSED: &str = "no model passed its checks";
+/// The reason a crash inside the check pass is given up with
+/// (`serve/server.py:848-851 @ basalt 0db0a4faa`).
+pub const CHECKS_CRASHED: &str = "the model checks crashed";
+/// The reason `give_up` aborts with when it was given nothing to say
+/// (`serve/server.py:846 @ basalt 0db0a4faa`: `registry.abort(why or "start
+/// failed")`).
+pub const START_FAILED: &str = "start failed";
+
+/// One configured model's slot: the id `/v1/models` lists, the model file's
+/// name, and the configured context (`flowtilla_router::api::SlotEntry`).
+///
+/// Python: `serve/server.py:681-684 @ basalt 0db0a4faa`, the list
+/// comprehension `serve()` builds the registry from, in the config's order:
+///
+/// ```text
+/// registry = Registry([(m.alias or (Path(m.model).name if m.model else "basalt"),
+///                       Path(m.model).name if m.model else "basalt",
+///                       int(flag_value(cli_engine, "--max-context")
+///                           or flag_value(file_engine, "--max-context") or 0))
+///                      for m, _, file_engine, cli_engine in settings])
+/// ```
+///
+/// The three readings of the formula, each where the Python's own truth test
+/// puts it:
+///
+/// - the NAME is the `--alias` when there is one, else the model file's name,
+///   else `"basalt"`. An empty alias is the Python's falsy `""` and falls
+///   through; a whitespace one is truthy there and stands as written here, so
+///   nothing is trimmed. The model file's name is `Path(m.model).name`, the
+///   last component of the path - `Path::file_name`, which reads a `/`
+///   separator on every platform, so the Python's own `C:/m/...` case names
+///   `DeepSeek.gguf` here too. A path whose last component is empty is the
+///   Python's `Path("/").name == ""`; [`flowtilla_config::schema`]'s loader
+///   refuses an empty `model` and `model_file_problems` refuses a model file
+///   that is a directory, so neither reaches this, and a `None` file name
+///   reads as no model at all - `"basalt"`.
+/// - the FILE is the same last component, `None`/empty standing for `"basalt"`
+///   exactly as the name's does.
+/// - the CONTEXT is `--max-context` off the command line's engine words first
+///   and the file's engine words after (`cli_engine or file_engine`, the two
+///   `parse_settings` hands the settings row at `serve/config.py:404`), 0 when
+///   neither gives one. The Python's `int()` raises on a word that is not a
+///   whole number; here one that does not parse reads as 0, the same as no word
+///   at all, and a negative one cannot stand in a `u64` and reads as 0 too.
+///
+/// Pinned by `crates/flowtilla-server/tests/registry_pass_config.rs` against
+/// `tests/data/registry_pass/goldens.json`, written by
+/// `tools/registry_pass_fixtures.py` from the real reference tree.
+#[must_use]
+pub fn slot_entries(settings: &[ModelSettings]) -> Vec<flowtilla_router::api::SlotEntry> {
+    settings
+        .iter()
+        .map(|model| {
+            let file = model_file_name(model);
+            let name = model
+                .alias()
+                .filter(|alias| !alias.is_empty())
+                .map_or_else(|| file.clone(), str::to_owned);
+            flowtilla_router::api::SlotEntry::new(name, file, max_context_of(model))
+        })
+        .collect()
+}
+
+/// The `"basalt"` a model with no model file names its slot after
+/// (`serve/server.py:682 @ basalt 0db0a4faa`).
+const BASALT_SLOT_NAME: &str = "basalt";
+
+/// The model file's name: `Path(m.model).name`, and `"basalt"` with no model
+/// file at all (`serve/server.py:682 @ basalt 0db0a4faa`).
+fn model_file_name(model: &ModelSettings) -> String {
+    model
+        .path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(BASALT_SLOT_NAME)
+        .to_owned()
+}
+
+/// One model's configured context: `--max-context` off the command line's
+/// engine words, then the file's, then 0 (`serve/server.py:683 @ basalt
+/// 0db0a4faa`). Python's `int(a or b or 0)`: an EMPTY word is falsy and falls
+/// through to the next side, so an empty (or all-whitespace) word is skipped at
+/// each step before parsing.
+fn max_context_of(model: &ModelSettings) -> u64 {
+    let cli_word =
+        flowtilla_config::schema::flag_value(&model.cli_words, "--max-context").filter(|word| !word.trim().is_empty());
+    let file_word =
+        flowtilla_config::schema::flag_value(&model.file_words, "--max-context").filter(|word| !word.trim().is_empty());
+    cli_word
+        .or(file_word)
+        .and_then(|word| word.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// One refused model's stderr line (`serve/server.py:838-841 @ basalt
+/// 0db0a4faa`): `refuse` names the SLOT - the name `/v1/models` lists, which
+/// after a `ready` is the Service's own model name - and carries the reason
+/// the check gave. The `[server] ` prefix is the Python's; this build's
+/// console lines are `tracing` events (`docs/design.md` line 87), so the
+/// caller logs this text and the subscriber's own prefix stands in front.
+#[must_use]
+pub fn refuse_line(name: &str, why: &str) -> String {
+    format!("[server] error: model '{name}': {why}")
+}
+
+/// A failed start's stderr line (`serve/server.py:843-846 @ basalt 0db0a4faa`):
+/// `give_up` says the reason only when it was given one - an empty reason is
+/// the `fail()`-already-printed path, which says nothing more - and aborts
+/// with [`START_FAILED`] when it had none.
+#[must_use]
+pub fn give_up_line(why: &str) -> String {
+    format!("[server] error: {why}")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// The two inputs the way `flowtilla-config` builds them:
+    /// `parse_server_cli` over the words, `model_settings` over the empty
+    /// config file behind them (cli.rs's own merge path).
+    fn start(words: &[&str]) -> Result<ServerConfig, String> {
+        let given: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+        let cli = flowtilla_config::cli::parse_server_cli(&given).expect("the words parse");
+        let settings = flowtilla_config::cli::model_settings(&flowtilla_config::schema::ConfigFile::default(), &cli)
+            .expect("the settings merge")
+            .into_iter()
+            .next()
+            .expect("the empty file leaves the command line's one model");
+        server_config(&cli, &settings)
+    }
+
+    /// The refusal text of a start-up that must fail (`ServerConfig` carries
+    /// an `Arc` and is not `Debug`, so `expect_err` is out of reach).
+    fn refused(words: &[&str]) -> String {
+        match start(words) {
+            Err(err) => err,
+            Ok(_) => panic!("{} must be refused", words.join(" ")),
+        }
+    }
+
+    /// The key files live under `logs/tmp/` (the way `security.rs`'s own
+    /// tests keep them), one file per test.
+    fn key_dir() -> std::path::PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
+        std::fs::create_dir_all(&dir).expect("logs/tmp exists");
+        dir
+    }
+
+    // The empty `--api-key` word: `--api-key ""` and `--api-key=`.
+    #[test]
+    fn empty_api_key_is_refused() {
+        for words in [vec!["--api-key", ""], vec!["--api-key="]] {
+            let err = refused(&words);
+            assert_eq!(err, "--api-key is empty (give a key, or leave it out)", "{words:?}");
+        }
+    }
+
+    // A key option and a key file at once.
+    #[test]
+    fn key_and_key_file_are_not_both() {
+        let err = refused(&["--api-key", "k", "--api-key-file", "f"]);
+        assert_eq!(err, "give --api-key or --api-key-file, not both");
+    }
+
+    // The key file's first line is the key; a missing file names its path.
+    #[test]
+    fn key_file_gives_its_first_line() {
+        let path = key_dir().join("lc5-key_file_gives_its_first_line.txt");
+        std::fs::write(&path, "secret\n").expect("the key file writes");
+        let shown = path.to_str().expect("the path is utf-8").to_owned();
+        let cfg = start(&["--api-key-file", &shown]).expect("the key file reads");
+        assert_eq!(cfg.api_key, "secret");
+        let missing = format!("{shown}.missing");
+        let err = refused(&["--api-key-file", &missing]);
+        assert!(err.starts_with("--api-key-file"), "{err}");
+        assert!(err.contains("lc5-key_file_gives_its_first_line.txt.missing"), "{err}");
+    }
+
+    // The payload cap: the Python's default 256 (`serve/config.py:809`),
+    // at least 1, and the given MiB.
+    #[test]
+    fn max_payload_default_minimum_and_given() {
+        assert_eq!(start(&[]).expect("no word parses").max_payload, 256 * 1_048_576);
+        let err = refused(&["--max-payload-mib", "0"]);
+        assert_eq!(err, "--max-payload-mib 0 must be at least 1");
+        assert_eq!(
+            start(&["--max-payload-mib", "2"]).expect("2 MiB parses").max_payload,
+            2 * 1_048_576
+        );
+    }
+
+    // `--session-headers` split on commas, trimmed, lowercased, blanks out.
+    #[test]
+    fn session_headers_split_trim_lower() {
+        let cfg = start(&["--session-headers", " X-A , ,x-b"]).expect("the headers parse");
+        assert_eq!(cfg.session_headers, ["x-a", "x-b"]);
+    }
+
+    // `--cors-origin` through `security::origins_of`: an origin stands, a
+    // bad one is refused naming the flag.
+    #[test]
+    fn cors_origin_good_and_bad() {
+        let cfg = start(&["--cors-origin", "https://a.example"]).expect("the origin parses");
+        assert_eq!(cfg.cors_origins, ["https://a.example"]);
+        let err = refused(&["--cors-origin", "https://a.example/x"]);
+        assert!(err.contains("--cors-origin"), "{err}");
+    }
+
+    // `--allowed-host` lands in `allowed_hosts` and in `host_names`.
+    #[test]
+    fn allowed_host_enters_hosts_and_names() {
+        let cfg = start(&["--allowed-host", "foo.example"]).expect("the host parses");
+        assert_eq!(cfg.allowed_hosts, ["foo.example"]);
+        assert!(cfg.host_names.contains("foo.example"));
+    }
+
+    // `--co-resident` passes through to `ServerConfig`.
+    #[test]
+    fn co_resident_flag_passes() {
+        assert!(!start(&[]).expect("no word parses").co_resident);
+        assert!(start(&["--co-resident"]).expect("the flag parses").co_resident);
+    }
+
+    /// The `Cli` and the first model's merged `ModelSettings` behind a config
+    /// file, built the way `flowtilla-config`'s own tests build a `ConfigFile`
+    /// with a `"server"` section
+    /// (`tests/parity_sweep3.rs::test_the_config_file_sets_it`): the JSON
+    /// written under `logs/tmp/`, one file per test like the key files above,
+    /// read back through `load_config_file`, then merged over the command line
+    /// exactly like `main.rs` does.
+    fn file_settings(
+        words: &[&str],
+        file: &serde_json::Value,
+        name: &str,
+    ) -> (flowtilla_config::cli::Cli, ModelSettings) {
+        let given: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+        let cli = flowtilla_config::cli::parse_server_cli(&given).expect("the words parse");
+        let path = key_dir().join(name);
+        std::fs::write(&path, file.to_string()).expect("the config writes");
+        let loaded = flowtilla_config::schema::load_config_file(&path).expect("the config loads");
+        let settings = flowtilla_config::cli::model_settings(&loaded, &cli)
+            .expect("the settings merge")
+            .into_iter()
+            .next()
+            .expect("the file leaves its one model");
+        (cli, settings)
+    }
+
+    /// A `"server"` section with the two settings the router's books read, and
+    /// a command line that gives neither flag.
+    fn server_section() -> serde_json::Value {
+        serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"co-resident": true, "outside-mib": 1234}
+        })
+    }
+
+    // Python `serve/server.py:606 @ basalt 0db0a4faa`: the server's settings
+    // are `a = settings[0][0]`, the first model's merged settings - config
+    // file plus command line - so a `"server": {"co-resident": true}` in the
+    // file reaches `ServerConfig` without the flag on the command line.
+    #[test]
+    fn the_server_section_reaches_the_server_config() {
+        let (cli, settings) = file_settings(&[], &server_section(), "lc5-server_section_server_config.json");
+        let cfg = server_config(&cli, &settings).expect("the merged settings make a server config");
+        assert!(
+            cfg.co_resident,
+            "\"server\": {{\"co-resident\": true}} must reach ServerConfig"
+        );
+    }
+
+    // The same `a` feeds the router's books (`serve/server.py:686-687
+    // @ basalt 0db0a4faa`): both settings must reach the router's `Config`
+    // from the merged settings, not from the command line alone.
+    #[test]
+    fn the_server_section_reaches_the_router_config() {
+        let (_cli, settings) = file_settings(&[], &server_section(), "lc5-server_section_router_config.json");
+        let router = router_config(&settings);
+        assert!(
+            router.co_resident,
+            "\"server\": {{\"co-resident\": true}} must reach the router Config"
+        );
+        assert_eq!(
+            router.outside_mib, 1234,
+            "\"server\": {{\"outside-mib\": 1234}} must reach the router Config"
+        );
+    }
+
+    // The command line still wins over the file for both (`parse_server_args`
+    // merges with the command line's words last).
+    #[test]
+    fn the_command_line_still_wins_over_the_server_section() {
+        let (_cli, settings) = file_settings(
+            &["--outside-mib", "7"],
+            &server_section(),
+            "lc5-server_section_cli_win.json",
+        );
+        let router = router_config(&settings);
+        assert!(router.co_resident, "the file's co-resident stands without a --no- form");
+        assert_eq!(
+            router.outside_mib, 7,
+            "the command line's --outside-mib wins over the file's"
+        );
+    }
+
+    // A negative `--outside-mib` is a refused start, on the command line and
+    // from the `"server"` section alike: clamping it to the router `Config`'s
+    // 0 would turn the outside-process detection OFF, while the Python's
+    // negative value keeps it ON with every outside process counting
+    // (`serve/router.py:451-454 @ basalt 0db0a4faa`) - the opposite.
+    #[test]
+    fn negative_outside_mib_is_refused() {
+        let want = concat!(
+            "--outside-mib must be >= 0; Python's negative ",
+            "'every outside process counts' form is not supported yet"
+        );
+        assert_eq!(refused(&["--outside-mib", "-1"]), want);
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"outside-mib": -1}
+        });
+        let (cli, settings) = file_settings(&[], &given, "lc5-negative_outside_mib_file.json");
+        match server_config(&cli, &settings) {
+            Err(err) => assert_eq!(err, want, "\"server\": {{\"outside-mib\": -1}}"),
+            Ok(_) => panic!("\"server\": {{\"outside-mib\": -1}} must be refused"),
+        }
+    }
+
+    // X2 (integrator's DeepSeek re-check): the first model's `a` is one parse
+    // of `server_argv + entry.argv + cli` (`serve/config.py:390`, parsing the
+    // file's words with the command line's behind them at
+    // `serve/config.py:413-414`: the command line over the entry, the entry
+    // over the `"server"` section) - but the entry's rung of that precedence
+    // is pinned UNREACHABLE here with the loader's own refusal (red first:
+    // the three files below did not load at all): `outside-mib` and
+    // `co-resident` are server options, not `MODEL_OPTIONS`
+    // (`serve/config.py:26-30`), and a model entry refuses a server option
+    // (`serve/config.py:338-339`, `schema.rs:865` - the refusal
+    // `flowtilla-config`'s parity test pins at `tests/every_option.rs:331`).
+    // No config file can give an entry these two flags, so `entry.argv`
+    // carries neither and `server_argv` + CLI is the full merge
+    // [`router_config`] and [`server_config`] read.
+
+    // An entry's `"outside-mib"` - either sign - and `"co-resident"` are
+    // refused by the loader before anything reads them: the negative form
+    // never reaches [`reject_negative_outside_mib`] from an entry either.
+    #[test]
+    fn the_entry_level_server_options_are_refused_before_the_merge() {
+        for (key, value, name) in [
+            (
+                "outside-mib",
+                serde_json::json!(512),
+                "lc5-entry_level_outside_mib.json",
+            ),
+            (
+                "outside-mib",
+                serde_json::json!(-1),
+                "lc5-entry_level_negative_outside_mib.json",
+            ),
+            (
+                "co-resident",
+                serde_json::json!(true),
+                "lc5-entry_level_co_resident.json",
+            ),
+        ] {
+            let given = serde_json::json!({
+                "version": 2,
+                "models": [{ "model": "m.basalt", (key): value }]
+            });
+            let path = key_dir().join(name);
+            std::fs::write(&path, given.to_string()).expect("the config writes");
+            let err = flowtilla_config::schema::load_config_file(&path)
+                .expect_err("an entry-level server option must be refused");
+            assert!(err.contains("models[0]"), "{name}: {err}");
+            assert!(
+                err.contains("a server option, set it under \"server\""),
+                "{name}: {err}"
+            );
+        }
+    }
+
+    // End to end through one loading file: the command line gives both flags
+    // and they reach the router's books off the `server_argv` + CLI parse,
+    // the same words `serve/config.py:413-414` merges with the command line
+    // last.
+    #[test]
+    fn the_merged_words_feed_the_router_config() {
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}]
+        });
+        let (_cli, settings) = file_settings(
+            &["--outside-mib", "9", "--co-resident"],
+            &given,
+            "lc5-merged_words_router_config.json",
+        );
+        let router = router_config(&settings);
+        assert_eq!(
+            router.outside_mib, 9,
+            "the command line's --outside-mib must reach the router through the merged words"
+        );
+        assert!(
+            router.co_resident,
+            "the command line's --co-resident must reach the router through the merged words"
+        );
+    }
+
+    // L3 (prep 2, lane E): Python's `int(a or b or 0)`
+    // (`serve/server.py:683`) - an EMPTY `--max-context` word is falsy and
+    // falls through to the file's, a real command-line word wins over the
+    // file's, and neither side gives one reads 0.
+    #[test]
+    fn an_empty_max_context_word_falls_through_to_the_file() {
+        let with_context = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt", "max-context": "4096"}]
+        });
+        let (_cli, settings) = file_settings(
+            &["--max-context", ""],
+            &with_context,
+            "lc5-max_context_empty_cli_word.json",
+        );
+        assert_eq!(
+            max_context_of(&settings),
+            4096,
+            "the command line's empty --max-context word must fall through to the file's 4096"
+        );
+        let (_cli, settings) = file_settings(
+            &["--max-context", "8192"],
+            &with_context,
+            "lc5-max_context_cli_wins.json",
+        );
+        assert_eq!(
+            max_context_of(&settings),
+            8192,
+            "the command line's --max-context must win over the file's 4096"
+        );
+        let without_context = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}]
+        });
+        let (_cli, settings) = file_settings(&[], &without_context, "lc5-max_context_neither.json");
+        assert_eq!(max_context_of(&settings), 0, "no --max-context anywhere must give 0");
+    }
+}

@@ -142,6 +142,27 @@ pub trait Hardware: Send + Sync {
     ///
     /// [`HwError`] when the identity cannot be read.
     fn pid_identity(&self, pid: u32) -> Result<Option<PidIdentity>, HwError>;
+
+    /// Every listed card's statistics for telemetry (NVML indices). A card that
+    /// cannot be read keeps its place with its failed fields `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`HwError::Unsupported`] where the reader has no cards (the default).
+    fn card_stats(&self, indices: &[u32]) -> Result<Vec<crate::card_stats::CardStats>, HwError> {
+        let _ = indices;
+        Err(HwError::Unsupported)
+    }
+
+    /// The static machine block, read once (basalt @ 0db0a4faa serve/util/telemetry.py 287-296).
+    ///
+    /// # Errors
+    ///
+    /// [`HwError::Unsupported`] where the reader has no cards (the default).
+    fn card_static(&self, indices: &[u32]) -> Result<crate::card_stats::StaticInfo, HwError> {
+        let _ = indices;
+        Err(HwError::Unsupported)
+    }
 }
 
 /// A [`Hardware`] whose card readings are reused for [`FREE_CACHE_S`], per
@@ -264,5 +285,13 @@ impl<C: Hardware, R: Hardware> Hardware for MachineReader<C, R> {
 
     fn pid_identity(&self, pid: u32) -> Result<Option<PidIdentity>, HwError> {
         self.ram_reader.pid_identity(pid)
+    }
+
+    fn card_stats(&self, indices: &[u32]) -> Result<Vec<crate::card_stats::CardStats>, HwError> {
+        self.card_reader.card_stats(indices)
+    }
+
+    fn card_static(&self, indices: &[u32]) -> Result<crate::card_stats::StaticInfo, HwError> {
+        self.card_reader.card_static(indices)
     }
 }

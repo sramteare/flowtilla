@@ -379,6 +379,7 @@ fn hooks(kill: Arc<Killed>) -> Hooks {
     Hooks {
         kill,
         persist: Hooks::logging().persist,
+        accounting: Hooks::logging().accounting,
     }
 }
 
@@ -448,6 +449,7 @@ async fn a_panicking_op_is_reported_failed_and_the_actor_goes_on() {
         | Reply::Slots(_)
         | Reply::Metrics(_)
         | Reply::History(_)
+        | Reply::Telemetry(_)
         | Reply::Stopped
         | Reply::Error { .. }) => {
             panic!("the panicking load answered its waiter with {other:?}, not with the failure")
@@ -561,7 +563,9 @@ fn a_stale_opdone_is_ignored_with_a_log_and_moves_no_book() {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
-            | Effect::ApplyVramReserve { .. }) => {
+            | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }) => {
                 panic!("a stale completion answered with {other:?}, not with a log")
             }
         }

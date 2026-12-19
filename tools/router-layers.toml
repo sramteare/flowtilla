@@ -26,7 +26,7 @@
 [layers]
 # core (and its submodules) may use other core modules and the bounds.
 core = ["core", "bounds"]
-"core::types" = ["core", "bounds"]
+"core::types" = ["core", "bounds", "records"]
 "core::state" = ["core", "bounds"]
 # The one upward edge (plan §3): `Core::handle` is the single match over
 # `Event`, and every arm hands the event to the feature module that owns its
@@ -71,6 +71,7 @@ schedule = [
   "holds",
   "park",
   "placements",
+  "records",
   "schedule",
 ]
 "schedule::grant" = ["core", "schedule::coresident", "schedule::pool"]
@@ -171,6 +172,10 @@ ram = ["core", "bounds", "ram", "ram_store"]
 "ram::needs" = ["core", "bounds", "ram_store"]
 "ram::room" = ["core", "bounds", "ram"]
 ram_store = ["core", "bounds"]
+# `records` (lane F, TM8): the route's per-request summary, plain data the
+# router stores and never reads - a leaf, so the router reaches no telemetry
+# logic through it.
+records = []
 park = ["core", "bounds"]
 # `park` split into submodules (task 11a, the file grew past ~400 lines once the
 # rules landed); a submodule reaches the core, the bounds and its siblings.

@@ -71,10 +71,11 @@ fn grammar_value(req: &GenRequest) -> Value {
 }
 
 /// The tools grammar one plain tool `f` asks for.
+/// Python: `_as_function`/`grammar_spec` (serve/api/grammar.py 28-31, 49, serve/frontend.py 716-717) - no description in, no description key out.
 fn tools_grammar_one() -> Value {
     json!({
         "kind": "tools",
-        "tools": [{"type": "function", "function": {"name": "f", "description": null, "parameters": {}}}],
+        "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}],
         "tool_choice": "auto",
     })
 }
@@ -210,13 +211,13 @@ fn roles_keep_their_order_and_a_late_system_becomes_user() {
     assert_eq!(roles, vec![Role::User, Role::User]);
 }
 
-/// Python: `openai_to_messages` (serve/frontend.py 686-691) - `reasoning_content`
-/// is a string or a 400; null and absent are nothing to check. The check stores
-/// nothing (`ChatMessage` carries no reasoning field), so a turn that passes keeps
-/// its role and its content parts as sent.
+/// Python: `openai_to_messages` (serve/frontend.py 686-695) - `reasoning_content`
+/// is a string or a 400; null and absent are nothing to check. A non-empty string
+/// is stored on the turn (`if rc:`, TR1), a null stores nothing, and a turn that
+/// passes keeps its role and its content parts as sent.
 #[test]
 fn reasoning_content_must_be_a_string_or_nothing() {
-    for reasoning in [json!("x"), Value::Null] {
+    for (reasoning, stored) in [(json!("x"), Some("x".to_string())), (Value::Null, None)] {
         let req = chat(json!({"messages": [
             {"role": "user", "content": "hi", "reasoning_content": reasoning}
         ]}));
@@ -228,6 +229,7 @@ fn reasoning_content_must_be_a_string_or_nothing() {
             vec![ContentPart::Text("hi".to_string())],
             "{reasoning}"
         );
+        assert_eq!(messages[0].reasoning_content, stored, "{reasoning}");
     }
     assert_eq!(
         refusal(json!({"messages": [{"role": "user", "content": "hi", "reasoning_content": 5}]})),
@@ -284,14 +286,22 @@ fn image_parts_carry_their_source() {
     );
 }
 
-/// Python: `_parts_of` - video and document parts are phase 3 (P0a's
-/// `ContentPart` is text and image only) and are skipped here.
+/// Python: `_parts_of` - a video part becomes a `_video_item` (basalt @
+/// 0db0a4faa `serve/frontend.py` 216-241): its source and the `fps`/`max_frames`
+/// the part asks for, here neither, carried as [`ContentPart::Video`].
 #[test]
-fn video_parts_carry_no_frozen_part() {
+fn video_parts_carry_a_video_part() {
     let req = chat(json!({"messages": [{"role": "user", "content": [
         {"type": "video_url", "video_url": "http://v/x.mp4"},
     ]}]}));
-    assert_eq!(request_messages(&req)[0].content, Vec::new());
+    assert_eq!(
+        request_messages(&req)[0].content,
+        vec![ContentPart::Video {
+            url: "http://v/x.mp4".to_string(),
+            fps: None,
+            max_frames: None,
+        }]
+    );
 }
 
 /// Python: `_text_of` - `input_text` is a text part's type too.
@@ -356,9 +366,8 @@ fn tools_are_taken_as_offered() {
     assert_eq!(
         req.tools,
         vec![ToolSpec {
-            name: "f".to_string(),
             description: Some("d".to_string()),
-            parameters_json: "{\"type\":\"object\"}".to_string(),
+            ..ToolSpec::new("f".to_string(), "{\"type\":\"object\"}".to_string())
         }]
     );
 }
@@ -610,7 +619,7 @@ fn a_json_format_with_tools_merges_the_answer() {
         grammar_value(&req),
         json!({
             "kind": "json_object",
-            "tools": [{"type": "function", "function": {"name": "f", "description": null, "parameters": {}}}],
+            "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}],
         })
     );
 }

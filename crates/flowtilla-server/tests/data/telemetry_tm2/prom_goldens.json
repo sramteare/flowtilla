@@ -1,0 +1,657 @@
+{
+ "source": "basalt @ 0db0a4faa serve/prometheus.py 12-14 (buckets), 18-38 (Histogram), 41-76 (PromStats)",
+ "histograms": [
+  {
+   "family": "ttft",
+   "values": [
+    0.0,
+    0.01,
+    0.025,
+    0.5,
+    1.0,
+    60.0,
+    0.001,
+    100.0,
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    -1.0,
+    -0.5
+   ],
+   "expected": [
+    [
+     0.01,
+     0.025,
+     0.05,
+     0.1,
+     0.25,
+     0.5,
+     1.0,
+     2.5,
+     5.0,
+     10.0,
+     30.0,
+     60.0
+    ],
+    [
+     3,
+     4,
+     4,
+     4,
+     4,
+     5,
+     6,
+     6,
+     6,
+     6,
+     6,
+     7,
+     8
+    ],
+    161.536,
+    8
+   ]
+  },
+  {
+   "family": "e2e",
+   "values": [
+    0.1,
+    0.25,
+    5.0,
+    300.0,
+    301.0,
+    0.05,
+    "Infinity",
+    "NaN",
+    -1.0
+   ],
+   "expected": [
+    [
+     0.1,
+     0.25,
+     0.5,
+     1.0,
+     2.5,
+     5.0,
+     10.0,
+     30.0,
+     60.0,
+     120.0,
+     300.0
+    ],
+    [
+     2,
+     3,
+     3,
+     3,
+     3,
+     4,
+     4,
+     4,
+     4,
+     4,
+     5,
+     6
+    ],
+    606.4,
+    6
+   ]
+  },
+  {
+   "family": "tpot",
+   "values": [
+    0.002,
+    0.005,
+    0.01,
+    1.0,
+    0.001,
+    2.0,
+    0.0,
+    "-Infinity",
+    "NaN",
+    -1.0
+   ],
+   "expected": [
+    [
+     0.002,
+     0.005,
+     0.01,
+     0.02,
+     0.05,
+     0.1,
+     0.25,
+     0.5,
+     1.0
+    ],
+    [
+     3,
+     4,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     6,
+     7
+    ],
+    3.018,
+    7
+   ]
+  }
+ ],
+ "records": [
+  {
+   "note": "the empty finish counts as unknown, in first-seen order",
+   "calls": [
+    {
+     "finish": "",
+     "ttft_s": 0.5,
+     "duration_s": 1.0,
+     "decode_ms": 10.0,
+     "output_tokens": 20,
+     "drafts_offered": null,
+     "drafts_accepted": null
+    },
+    {
+     "finish": "stop",
+     "ttft_s": 0.02,
+     "duration_s": 2.0,
+     "decode_ms": 30.0,
+     "output_tokens": 10,
+     "drafts_offered": null,
+     "drafts_accepted": null
+    },
+    {
+     "finish": "",
+     "ttft_s": null,
+     "duration_s": null,
+     "decode_ms": 0.0,
+     "output_tokens": 5,
+     "drafts_offered": null,
+     "drafts_accepted": null
+    }
+   ],
+   "expected": {
+    "ttft": [
+     [
+      0.01,
+      0.025,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0
+     ],
+     [
+      0,
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+     ],
+     0.52,
+     2
+    ],
+    "e2e": [
+     [
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0,
+      120.0,
+      300.0
+     ],
+     [
+      0,
+      0,
+      0,
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+     ],
+     3.0,
+     2
+    ],
+    "tpot": [
+     [
+      0.002,
+      0.005,
+      0.01,
+      0.02,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0
+     ],
+     [
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+     ],
+     0.0035,
+     2
+    ],
+    "finished": {
+     "unknown": 2,
+     "stop": 1
+    },
+    "drafts_offered": 0,
+    "drafts_accepted": 0
+   }
+  },
+  {
+   "note": "the tpot rule observes nothing at output_tokens 0, decode_ms 0, None or below",
+   "calls": [
+    {
+     "finish": "stop",
+     "ttft_s": null,
+     "duration_s": null,
+     "decode_ms": 5.0,
+     "output_tokens": 0,
+     "drafts_offered": null,
+     "drafts_accepted": null
+    },
+    {
+     "finish": "stop",
+     "ttft_s": null,
+     "duration_s": null,
+     "decode_ms": 0.0,
+     "output_tokens": 5,
+     "drafts_offered": null,
+     "drafts_accepted": null
+    },
+    {
+     "finish": "stop",
+     "ttft_s": null,
+     "duration_s": null,
+     "decode_ms": null,
+     "output_tokens": 5,
+     "drafts_offered": null,
+     "drafts_accepted": null
+    },
+    {
+     "finish": "stop",
+     "ttft_s": null,
+     "duration_s": null,
+     "decode_ms": -3.0,
+     "output_tokens": 5,
+     "drafts_offered": null,
+     "drafts_accepted": null
+    },
+    {
+     "finish": "stop",
+     "ttft_s": null,
+     "duration_s": null,
+     "decode_ms": 8.0,
+     "output_tokens": 4,
+     "drafts_offered": null,
+     "drafts_accepted": null
+    }
+   ],
+   "expected": {
+    "ttft": [
+     [
+      0.01,
+      0.025,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "e2e": [
+     [
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0,
+      120.0,
+      300.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "tpot": [
+     [
+      0.002,
+      0.005,
+      0.01,
+      0.02,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0
+     ],
+     [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     0.002,
+     1
+    ],
+    "finished": {
+     "stop": 5
+    },
+    "drafts_offered": 0,
+    "drafts_accepted": 0
+   }
+  },
+  {
+   "note": "the falsy drafts counters skip, and None latencies observe nothing",
+   "calls": [
+    {
+     "finish": "length",
+     "ttft_s": null,
+     "duration_s": null,
+     "decode_ms": null,
+     "output_tokens": 0,
+     "drafts_offered": 3,
+     "drafts_accepted": 1
+    },
+    {
+     "finish": "length",
+     "ttft_s": null,
+     "duration_s": null,
+     "decode_ms": null,
+     "output_tokens": 0,
+     "drafts_offered": 0,
+     "drafts_accepted": null
+    }
+   ],
+   "expected": {
+    "ttft": [
+     [
+      0.01,
+      0.025,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "e2e": [
+     [
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0,
+      120.0,
+      300.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "tpot": [
+     [
+      0.002,
+      0.005,
+      0.01,
+      0.02,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "finished": {
+     "length": 2
+    },
+    "drafts_offered": 3,
+    "drafts_accepted": 1
+   }
+  },
+  {
+   "note": "a negative ttft is skipped, a zero duration is observed, and one second per token lands on the last tpot bound",
+   "calls": [
+    {
+     "finish": "error",
+     "ttft_s": -1.0,
+     "duration_s": 0.0,
+     "decode_ms": 1000.0,
+     "output_tokens": 1,
+     "drafts_offered": null,
+     "drafts_accepted": null
+    }
+   ],
+   "expected": {
+    "ttft": [
+     [
+      0.01,
+      0.025,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     0.0,
+     0
+    ],
+    "e2e": [
+     [
+      0.1,
+      0.25,
+      0.5,
+      1.0,
+      2.5,
+      5.0,
+      10.0,
+      30.0,
+      60.0,
+      120.0,
+      300.0
+     ],
+     [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     0.0,
+     1
+    ],
+    "tpot": [
+     [
+      0.002,
+      0.005,
+      0.01,
+      0.02,
+      0.05,
+      0.1,
+      0.25,
+      0.5,
+      1.0
+     ],
+     [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1
+     ],
+     1.0,
+     1
+    ],
+    "finished": {
+     "error": 1
+    },
+    "drafts_offered": 0,
+    "drafts_accepted": 0
+   }
+  }
+ ]
+}

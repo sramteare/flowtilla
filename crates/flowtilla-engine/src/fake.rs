@@ -25,12 +25,14 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SpawnReport, Spawned,
+    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SlotRow, SlotTable,
+    SpawnReport, Spawned,
 };
 use crate::capabilities::Capabilities;
 use crate::fake_api::{FakeLog, FaultInjector, FaultOp, Gate, LogEvent, GATE_WAIT_S};
-use crate::generate::{channel, FinishReason, GenRequest, GenStream, Lease, Timings, Usage};
+use crate::generate::{channel, FinishReason, GenRequest, GenStream, Lease, Producer, Prompt, Timings, Usage};
 use crate::outcome::{EngineError, EngineResult, ShortCard};
+use crate::shaping::CTX_SLACK;
 
 /// The configured behaviours of one [`FakeBackend`].
 // The bools are the switches that select a Python fake engine (`up` flags of
@@ -61,6 +63,51 @@ struct Config {
     load_status: BTreeMap<String, String>,
     /// The scripted reply a generation answers with, token by token.
     reply: Vec<String>,
+    /// What the generations say about the prompt count (IR-11).
+    count: FakeCount,
+    /// The scripted answer of `Backend::slots` (TG1b-1 round 2, hook 2).
+    slots_answer: FakeSlots,
+    /// The queue depth `Backend::slot_table` reports (TG1b-1 round 4).
+    queue_depth: Option<u32>,
+}
+
+/// What the fake's `Backend::slots` answers (TG1b-1 round 2, hook 2): the
+/// scripted slot table a test drives the `/slots` read with.
+#[derive(Clone, Debug)]
+pub enum FakeSlots {
+    /// The engine has no slot table: `EngineError::Unsupported("slots")`,
+    /// exactly the trait default, so every existing test keeps its behaviour.
+    Unsupported,
+    /// The engine answers these rows.
+    Rows(Vec<SlotRow>),
+    /// The engine answers the read with an error: `EngineError::Failed` (the
+    /// variant a failed engine read uses - the engine is alive and answered
+    /// *this* read with an error), carrying the message.
+    Fail(String),
+    /// The engine has no standing session: `EngineError::Died` carrying the
+    /// note - the answer of a backend whose session task is not running, the
+    /// cold/loading/exited replica (`BasaltBackend::slots_engine` answers
+    /// `NOT_SENT` for it, `crates/flowtilla-engine/src/basalt/backend/session_wiring.rs`).
+    Died(String),
+    /// The read never resolves (`std::future::pending()`): a hung engine.
+    Hang,
+}
+
+/// IR-11: what the fake's generations say about the prompt count, before any token.
+///
+/// Python: `primed` (`basalt @ 0db0a4faa`, `serve/prompt.py` 136-162) - the stream
+/// waits for the engine's prompt count, and the count can refuse the request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FakeCount {
+    /// Say nothing (an engine that cannot tell) - the default, today's behaviour.
+    #[default]
+    Skip,
+    /// Send `Counted { prompt_tokens }` before the first token.
+    Sent(u32),
+    /// Refuse at the count: `Error(Failed { status: Some(400), kind: "invalid_request_error", .. })` with
+    /// Python's `overflow_error` message (`basalt @ 0db0a4faa, serve/prompt.py 22-29`) carrying the
+    /// request's own prompt length and cap, no Counted, no token.
+    Refuse,
 }
 
 /// The lifecycle state of one [`FakeBackend`].
@@ -167,6 +214,9 @@ impl FakeBackend {
                 vram_used: Vec::new(),
                 load_status: BTreeMap::new(),
                 reply: default_reply(model),
+                count: FakeCount::default(),
+                slots_answer: FakeSlots::Unsupported,
+                queue_depth: None,
             },
             log: None,
             faults: None,
@@ -749,6 +799,35 @@ impl Backend for FakeBackend {
         std::future::ready(Ok(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
+    /// The scripted slot table (TG1b-1 round 2, hook 2): [`FakeSlots`] says
+    /// what the engine answers [`Backend::slots`] with. The default
+    /// [`FakeSlots::Unsupported`] is exactly the trait default, so a fake a
+    /// test never scripts keeps answering `Err(Unsupported("slots"))`.
+    fn slots(&self) -> impl Future<Output = EngineResult<Vec<SlotRow>>> + Send {
+        let cfg = Arc::clone(&self.cfg);
+        async move {
+            match &cfg.slots_answer {
+                FakeSlots::Unsupported => Err(EngineError::Unsupported("slots")),
+                FakeSlots::Rows(rows) => Ok(rows.clone()),
+                FakeSlots::Fail(message) => Err(EngineError::Failed {
+                    status: None,
+                    kind: "slots".to_string(),
+                    message: message.clone(),
+                }),
+                FakeSlots::Died(note) => Err(EngineError::Died { note: note.clone() }),
+                FakeSlots::Hang => std::future::pending().await,
+            }
+        }
+    }
+
+    /// The scripted slot table (TG1b-1 round 4): the rows `slots` answers,
+    /// with the builder's queue depth.
+    fn slot_table(&self) -> impl Future<Output = EngineResult<SlotTable>> + Send {
+        let queue_depth = self.cfg.queue_depth;
+        let rows = self.slots();
+        async move { rows.await.map(|rows| SlotTable { rows, queue_depth }) }
+    }
+
     /// Python: the worker's wait for its child: the fake's `exited` resolves
     /// as soon as the process is gone (died by itself, killed, or ended),
     /// once per process; a new start makes the next call wait again.
@@ -812,6 +891,7 @@ impl Backend for FakeBackend {
             note_gen(&shared, &cfg, &log);
             let (stream, producer) = channel();
             let tokens = cfg.reply.clone();
+            let count = cfg.count.clone();
             let running = Arc::clone(&shared);
             let running_cfg = Arc::clone(&cfg);
             let running_log = Arc::clone(&log);
@@ -827,6 +907,14 @@ impl Backend for FakeBackend {
                         producer.end();
                         return;
                     }
+                }
+                // IR-11: the count comes before any token, as `primed` reads
+                // the engine's count before a stream's headers go out
+                // (`serve/prompt.py` 136-162).
+                if speak_of_the_count(&producer, &count, &request, running_cfg.max_context) {
+                    note_done(&running, &running_cfg, &running_log);
+                    producer.end();
+                    return;
                 }
                 let mut capped = false;
                 let mut stopped = false;
@@ -874,6 +962,8 @@ impl Backend for FakeBackend {
                         prompt_tokens: 0,
                         completion_tokens: sent_tokens,
                         cached_tokens: 0,
+                        // IR-2: no thinking here - the fake's reply is one block.
+                        reasoning_tokens: 0,
                     },
                     Timings::default(),
                 );
@@ -900,6 +990,54 @@ impl Backend for FakeBackend {
 
     fn launch_fingerprint(&self) -> String {
         self.cfg.fingerprint.clone()
+    }
+}
+
+/// IR-11: what a generation says about the prompt count before its first
+/// token, per the [`FakeCount`] knob. `true` means the request ended at the
+/// count - a refusal - and no token follows.
+fn speak_of_the_count(producer: &Producer, count: &FakeCount, request: &GenRequest, max_context: u32) -> bool {
+    match count {
+        FakeCount::Skip => false,
+        FakeCount::Sent(prompt_tokens) => {
+            let _ = producer.counted(*prompt_tokens);
+            false
+        }
+        FakeCount::Refuse => {
+            // F1: the words are Python's `overflow_error` (basalt @
+            // 0db0a4faa, serve/prompt.py 22-29) with the request's own prompt
+            // length and cap; `room` is Python's `ctx - CTX_SLACK - n` floored
+            // at 0 (`max(0, room)`, serve/prompt.py 23, 26).
+            let prompt_tokens = fake_prompt_len(&request.input);
+            let max_new = request.max_new;
+            let room = (i64::from(max_context) - CTX_SLACK - i64::from(prompt_tokens)).max(0);
+            producer.error(EngineError::Failed {
+                status: Some(400),
+                kind: "invalid_request_error".to_string(),
+                message: format!(
+                    "request exceeds the context window: prompt ({prompt_tokens} tokens) + max tokens \
+                     ({max_new}) exceeds the context ({max_context}); requests are never truncated. Send a \
+                     smaller max_tokens (at most {room} here), or start the server with --fit-max-tokens \
+                     (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the \
+                     --config file) to shorten it to the room left"
+                ),
+            });
+            true
+        }
+    }
+}
+
+/// The prompt's length in the tokens the fake counts: ids count themselves
+/// (Python settles on `len(ids)` for an ids prompt, `serve/prompt.py`
+/// 115-117), text counts one token per UTF-8 byte (the `ByteTokenizer`
+/// convention, "ids 0..=255 are single UTF-8 bytes",
+/// `flowtilla_models::byte_tok`), and messages the fake cannot render count
+/// as nothing - the same honesty as the `Done`'s `prompt_tokens: 0`.
+fn fake_prompt_len(input: &Prompt) -> u32 {
+    match input {
+        Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
+        Prompt::Text(text) => u32::try_from(text.len()).unwrap_or(u32::MAX),
+        Prompt::Messages(_) => 0,
     }
 }
 
@@ -1063,6 +1201,33 @@ impl FakeBackendBuilder {
     #[must_use]
     pub fn reply(mut self, tokens: Vec<String>) -> Self {
         self.cfg.reply = tokens;
+        self
+    }
+
+    /// IR-11: what the fake's generations say about the prompt count, before
+    /// any token. The default is [`FakeCount::Skip`]: today's behaviour.
+    #[must_use]
+    pub fn count(mut self, count: FakeCount) -> Self {
+        self.cfg.count = count;
+        self
+    }
+
+    /// The scripted answer of `Backend::slots` (TG1b-1 round 2, hook 2): the
+    /// slot table a `/slots` read of this engine answers with. The default is
+    /// [`FakeSlots::Unsupported`]: the trait default, so every existing test
+    /// keeps its behaviour.
+    #[must_use]
+    pub fn slots_answer(mut self, answer: FakeSlots) -> Self {
+        self.cfg.slots_answer = answer;
+        self
+    }
+
+    /// The queue depth `Backend::slot_table` reports beside the scripted
+    /// rows (TG1b-1 round 4). The default is `None`: an engine that reports
+    /// no queue depth.
+    #[must_use]
+    pub fn queue_depth(mut self, depth: Option<u32>) -> Self {
+        self.cfg.queue_depth = depth;
         self
     }
 

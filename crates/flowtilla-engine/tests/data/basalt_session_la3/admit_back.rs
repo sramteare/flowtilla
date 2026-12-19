@@ -22,7 +22,10 @@ fn the_claim_after_the_slot_wait_takes_the_lines_again_and_sends() {
     board.busy[0] = true; // another session runs in the only slot
     let (mut core, _start) = BatchCore::start(&spec_in("hello", 1, "A"), &facts(300.0), t(1.0));
     let out = prompt_and_match(&mut core, &mut board, 2.0);
-    assert_eq!(out, vec![Output::Send(Command::PMatch { handle: 1 })]);
+    assert_eq!(
+        out,
+        vec![Output::Counted { n: 5 }, Output::Send(Command::PMatch { handle: 1 })]
+    );
     assert!(!core.finished(), "P1622: waiting for the free slot");
     assert!(board.ctl_free, "P1619: the wait gave the lines back");
     board.busy[0] = false; // the other session ends...

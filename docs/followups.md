@@ -2,6 +2,83 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Durable traces with OpenTelemetry (the user, 2026-12-17)
+
+- Spans per request (TM11, `telemetry/spans.rs`) and the OTLP exporter (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, server
+  feature `otel`, on by default) exist, but nothing collects them: run a local trace store (an OTLP collector into
+  Jaeger or Grafana Tempo, with retention) and set the endpoint on the live server.
+- Add spans for the router's engine ops (load, unload, park, evict, sleep, wake) and link a request's span to the swap
+  it waited on, so a slow request shows the swap that delayed it. Today the swaps are only in the `flowtilla::swap`
+  log events and their JSONL file (SWAPLOG).
+- Do it after the cutover sign-off (B8); it touches the request path and adds a service.
+
+
+## TM10b-1 review LOWs (lane A, 2026-12-11, agent review of 231618b)
+
+- TM10b-2a, REQUIRED (not deferrable; a /metrics parity gap): a card hold never opens a Rust `Swap`, so `views::telemetry_of` answers `swap: None` during a hold's drain; Python
+  sets `self.swap` with the CardHold as `svc`, so `swap_status` shows `{"to": "hold:<holder>", "phase": "unloading"}`
+  (basalt @ 0db0a4faa serve/router.py 293, 1552). The TM10b-2a view must report the hold drain as Python's swap block does.
+- `EngineView`'s maps are JSON `Value`s, so a non-finite conversation float is `null` there; Python's `/metrics` writes
+  `Infinity`/`NaN`. TM10b-2 carries non-finite floats in its pointer list and must take them from the figures, not
+  from the view's nulls.
+- `tests/data/views_tm10b/plants.sh` has no plant on `SwapPhase::half()` itself: lane D planted its `Failing` arm ->
+  `Loading` by hand in core/types.rs and golden 04 caught it (the failed marker reaches the Failing path). Add that
+  plant to the script (it needs a types.rs backup beside the views.rs one). (lane D, 2026-12-11)
+- flowtilla-engine relies on serde_json `preserve_order` arriving through flowtilla-config/flowtilla-models for its
+  key-order behaviour (INFO words, conversation figures); it does not enable the feature itself.
+- `tests/data/basalt_tm10b_engine_view/gen.py` retypes the pump's inline 6-line merge (process.py 532-541): it has no
+  callable entry point; the golden would not follow a change to it.
+
+## TM10b-1 SwapHalf (lane A, 2026-12-11)
+
+- `schedule/fail.rs` `cleanup_opened`'s Failing->Failing branch (the `answered` keep and the `during` carry-over) and
+  a standing `Failing { during: Unloading }` are unreachable at the event level today: every entry into `Failing`
+  releases the target's load claims (`release_load_claims`), a standing `Failing` swap is held by its cleanup op
+  (`FailingSwapIdle`), and `Unloading` has no `Resident` target. Kept as defensive (it matches Python if a second
+  end ever opens). Its 3 plants (always-`Loading` at the `fail_swap` and `cleanup_opened` writes, `answered=false`
+  in `cleanup_opened`) are uncaught by construction (`tests/swap_half_tm10b.rs`). Revisit if a path ever opens a
+  second end on a `Failing` swap.
+
+## IR-11 GenEvent::Counted (2026-12-09, agent review)
+
+- `tests/basalt_la4_fix_la4_fb1_solo_die.rs` `terminal()` returns any non-Delta event, so a Basalt engine that
+  sends Counted (LE1b/LE4) would hand it back as the end and `died()` would panic: skip Counted there when Basalt
+  starts sending it.
+- `Producer::counted` checks and sends in two steps and does not look at a requested cancel: a Counted can follow a
+  cancel (consumers ignore it). Fine for one producer per request; revisit if a Producer is ever shared.
+
+## IR-1 / IR-2 / IR-9 (2026-12-09, agent review)
+
+- DONE: Anthropic `stop_reason: "stop_sequence"` (LD5, #54) and Responses `output_tokens_details.reasoning_tokens`
+  (LD6b, #53) now carry the engine's values; the IR-1/IR-2 marks are gone.
+- The openai_child path sets `reasoning_tokens: 0` and no stop string: a child engine that reports either loses it.
+- DONE: the Anthropic mapper sets `stream_tools` = `bool(stream)` (LD-IR129, #49).
+- `tests/basalt_le1_hooks.rs` is 437 lines after the LE1 r5 + IR-1/2 merge: split the sink-stop tests out.
+- An engine DONE "error"/"room" now ends as `EngineError::Failed { status: None, .. }` (service.py 2130-2137). The
+  API maps that to 503 `server_error` (flowtilla-api errors.rs, LB3); Python's handler answers an `EngineError`
+  with 500 `server_error` (handler.py 852-856). SETTLED: LB3b (#55) answers 500 for a live engine's failure, as Python; the conformance fake cannot write a
+  DONE "error"/"room", so the session wiring is pinned at the unit level only (`engine_end_error`).
+
+## LE1 ShaperSink (2026-12-09, agent review + DeepSeek ds-le1a/b)
+
+- **ShapeDialect gaps (one row for all three; IR-6's `minimal_off` and LD-IR6 point here):** `ShapeDialect` has no
+  `forced_opening`, `none_effort` or `minimal_effort`. So the sink's forced call opens with the Qwen default
+  (`forced_call(.., None)`; Python passes `dialect.forced_opening`, serve/handler.py 1091), a template with its own
+  `none` level does not still open a block (service.py 1388-1389), and `minimal` is not turned off for a template
+  without that level (service.py 1391-1395). Pinned by `le1_gap_dialect_effort_levels_are_not_applied`. Correct
+  today for the Qwen family only.
+- `has_grammar` is `req.grammar.is_some()`: Python also counts the injected non-thinking grammar guard (S1729-1737),
+  which differs only for a `thinks_in_blocks` dialect (none ported), and requires a JSON object (`isinstance(dict)`).
+- `grammar_at0` is always 0: Python's pass-0 grammar offset into the assembled prompt (LE1b).
+- Unannounced `tool_args` (no `tool_start` first) open a new call index; Python raises KeyError (openai.py 137).
+- An engine error before the first token drops a forced call's held opening; Python yields it before the error.
+- The raw path reports the engine's own Stop when no stop string or stop id ended it; run_raw keeps "length"
+  (S2399) unless one did - unreachable while the engine's stop ids are the dialect's.
+- Logprobs are not carried into `Delta.logprobs` (no `wire::Logprobs` -> `TokenLogprob` conversion yet).
+- Text prompts reach the sink with `prompt_len` 0 (IR-8), pinned by `le1_gap_text_prompt_has_no_prompt_length`.
+- The sink-stop tests (`basalt_le1_hooks.rs`) run the fake with no `--max-running`, so only the solo core is
+  exercised; the batch core shares `Task::finish` but has no test of its own for the sink-stop tail.
+
 ## Static checks (2026-12-07, Claude + DeepSeek reviews of tools/check.sh)
 
 - `clippy.toml` bans `std`/`tokio`/`parking_lot` Mutex workspace-wide; plan §7 scopes the ban to the router, and
@@ -59,7 +136,7 @@ LOW review findings that did not block a commit. Newest first.
 
 - integration-todo: park/wake.rs:72 a failed Wake from `Waking` re-parks with held_mib 0 (the cache book holds 0 MiB); read the figure from `Swap::waking` or the claim, or guard it — MEDIUM — DONE p1/a9 (the branch was unreachable and is removed)
 - integration-todo: the VRAM reserve (`Core::vram_reserve`, /vram) reaches no engine: core/transitions.rs:154 `reserve_note` only logs "applying/re-applying", no Effect or Backend call carries it (start, restart, wake) — MEDIUM — DONE p1/a10 (`Backend::vram`)
-- integration-todo: RAM-needs ledger start-up wiring: nothing calls `ram::load_ledger` at start and the only persist hook is `LogPersist` (actor/backend.rs:166), so ram-needs.json is never read or written; belongs to LC5 wiring — LOW
+- integration-todo: RAM-needs ledger start-up wiring: nothing calls `ram::load_ledger` at start and the only persist hook is `LogPersist` (actor/backend.rs:166), so ram-needs.json is never read or written; belongs to LC5 wiring — LOW — DONE LC5a (`startup::read_ledger` at start, `startup::production_hooks` persists via `LedgerFile`)
 - integration-todo: `Capabilities::can_unload` has no Core home; holds/booking.rs:665-669 reads `ReplicaState::Stuck` as its proxy; add a capability field on Replica — LOW
 - integration-todo: the single-model half of F10 /v1/unload (Python keeps the model resident, clears `active` only) has no Core path (no multi flag); tests/placements.rs:399 `emulate_single_unload` still moves state by hand — LOW
 - integration-todo: flowtilla-api openai.rs `prompt_of` (moved from server routes/chat.rs by C3) is a placeholder for the chat template (phase 2, Basalt adapter) — LOW
@@ -71,7 +148,7 @@ LOW review findings that did not block a commit. Newest first.
 - lane-a prep (LOW): sampling_keys.json header says 'the reference converts' logit_bias keys; it is the generator that converts {int(k): float(v)}. Fix the wording with LA1.
 - DONE (p1/lintreason): lint_allows.py crashes on an attribute with `reason = "..."` (e.g. #[expect(dead_code, reason = "...")]), reported by lane-bc: the lint list parser must skip key = value items (MEDIUM: the gate crashes instead of judging; blocks #[expect(.., reason)] use).
 - LC3 LOWs (lane-bc review, merged 7ed32d1): (1) gates.rs own_page/same_host read Origin/Host with to_str - a non-ASCII Origin skips the own-page check on /load,/unload,/sleep,/wake (read lossily like foreign_page); (2) trim_ascii_whitespace doc claims VT trimming it does not do, and differs from Python .strip() over Latin-1 (fails closed; fix doc, record the deviation); (3) an empty Origin gives 403 on /v1 POSTs where Python skips the check (handler.py:304); (4) 'Content-Length: 5, 5' skips the pre-check where Python answers 400 'invalid Content-Length'; (5) absolute-form targets are routed with CORS where Python 404s (not a bypass); (6) lan_addresses gives only the default-route IPv4 (security.py:71-75 resolves the hostname; fails closed); (8) cors_is_off_by_default's /health assertion cannot fail; (9) cors_rejects_control_chars's first loop only exercises hyper; (10) no tests pin bearer case-insensitivity, the x-api-key fallback, Bearer trimming, OPTIONS to an unknown non-/v1 path; (11) chat.rs Content-Length pre-check builds its 413 inline instead of body_too_large(cap); (12) a lone  in a key file is not a line end (Python universal newlines).
-- LC5 brief MUST compute ServerConfig.host_names with security::host_names_for at start-up from allowed_hosts and trusted_origins (LC3 LOW 7: nothing keeps them in step otherwise), and drop the security.rs dead_code entry from tools/lint-allows.toml when it wires the start-up helpers.
+- LC5 brief MUST compute ServerConfig.host_names with security::host_names_for at start-up from allowed_hosts and trusted_origins (LC3 LOW 7: nothing keeps them in step otherwise), and drop the security.rs dead_code entry from tools/lint-allows.toml when it wires the start-up helpers. — DONE LC5a (`startup::host_names_of` over `security::host_names_for`; the dead_code allows are gone)
 - LC3 needs a DeepSeek review in the next review window (lane-bc: independent Claude review found no HIGH/MEDIUM).
 - LB0 LOWs (lane-bc, merged caa96e1): the vLLM fixtures are unchecked (no vLLM source on this machine; the README says so) - record real payloads in a GPU window; a huge chunk-size line in a request body makes the fake allocate it (the client is our own adapter); Step::Close sends FIN with no RST option; the fake has no write timeout on a client that stops reading.
 - P1 (merged 76e5d01): `a_child_that_ignores_term_is_killed` waits the real TERM_S+KILL_S (~20 s) and is now the slowest test in the fast gate (test step 30 s): give the stop ladder injectable bounds so the test runs on short ones (LOW).
@@ -133,6 +210,73 @@ LOW review findings that did not block a commit. Newest first.
   - lb4 flake (openai_child_lb4_data, member forked before the spawn's tree read under load): fixed by 3f520ef (the member forks only after a release file the test writes after start()).
   - T2 (tests' KillGuard via pidfd, lane-bc/t2 f323fea): not yet reviewed; next PR.
 
+## LA4 (Basalt backend), open items (2026-12-09, lane-a/la4 at a572664)
+
+Open LOWs and notes only; every confirmed HIGH/MEDIUM is fixed (each with a red-first test) and the DeepSeek
+re-checks on 90f90cb and 8286921 found no open HIGH/MEDIUM. Python is basalt @ 0db0a4faa, `serve/`; P<n> are its lines.
+
+Known gaps and intentional divergences
+- LA4-G1 (gap, open until LC5): a request to an asleep or going-to-sleep engine answers `EngineError::Asleep`
+  (client 503, `GpuBusy{engine_refused:false}`); Python holds it in its FIFO and wakes the engine (service.py 489-490).
+  LC5 wiring: catch Asleep, wake, retry.
+- LA4-G2 (gap, open): `answer_now` stays Unsupported: a Lease names a replica and a generation, not a request. The
+  router/LC5 needs a request handle (or answer_now on the GenStream) to wire /v1/answer_now.
+- LA4-D1 (intentional divergence): a deleted conversation folder heals (recursive `DirBuilder`, 0o700, never chmods an
+  existing dir, a named error for a non-dir); modelfile.py:107 does not heal.
+- LA4-D2 (intentional divergence, LOW): an unknown free VRAM counts as short (refuse a wake rather than risk OOM);
+  service.py:853-855 treats None as not short. The trait has no "unknown" value; add an Option if parity is wanted.
+- LA4-D3 (intentional divergence, LOW): READY 0 runs the stop ladder; Python waits 5 s for the exit, closes the
+  streams and kills only on a timeout (P409-421).
+- LA4-D4 (intentional divergence, LOW): when the engine log holds nothing, the start-failure text falls back to the
+  stdout ERR; Python reads only the log (P431-435).
+
+Open LOWs
+- LA4-L1 (r1b): the death note splits the log tail with `str::lines`; Python's `splitlines()` also splits on
+  \v, \f, \x1c-\x1e, \x85 and U+2028/2029 (P645). Differs only for logs with those bytes.
+- LA4-L2 (r3a): a core dropped at its End (not at finished()) has no end-to-end test; it is observable through LA3's
+  slot release (SlotReleaseBg). Needs a stub that delays the BDONE past 2 s and a consumer that leaves mid-stream.
+- LA4-L3 (la4a-6): `RunState::Down` maps to `Health::Loading` (openai_child maps it to Failed).
+- LA4-L4 (la4a-7): start error texts and types differ from Python (EngineStartError vs TimedOut; nested texts).
+- LA4-L5 (la4d-2): `take_stdout` has no drain guarantee; a Piped spawn whose pipe is not read wedges the child.
+- LA4-L6 (la4d-4): `leave()` also sets STOP_CANCEL, so a `cancelled()`-only reader sees a consumer that left as a cancel.
+- LA4-L7 (la4d-6): `kill_bounded` computes `until` before the leader's KILL wait; forked workers get no grace; no
+  Stuck test.
+- LA4-L8 (L15): post-READY INFO lines are drained, not merged into info (P523-526).
+- LA4-L9 (fb1): at the task exit a core that was mid-stream ends with the not-sent text, not a death note
+  (session_run_teardown.rs end_core).
+- LA4-L10 (fb2): since the S2 gate, the wake_over path (WAKE answered by a non-VRAM line -> silent -> KILL -> Died)
+  has no test of its own. Test it with a stub that answers WAKE with a stray line, or document it as defensive.
+- LA4-L11 (fa3): the trailing ERR reaches the owner as `Command::LastErr` after the pump's EOF; the reap tick can
+  reap first, and the death note then misses "after it reported: ..." (Python reads `last_err` lazily, P657).
+- LA4-L12 (fa3): the start-failure text reads the whole engine log (no per-start offset), where Python reads from
+  `log_start`; the log rotates at start, so the two agree in practice.
+- LA4-L13 (DS re-check 1, a): the writer thread's stdin dup keeps stdin open, so QUIT's EOF waits for the queued Close
+  to reach the writer; the reap publishes `Exited` before it drains `LastErr`/`LogUnparsed` (see LA4-L11).
+- LA4-L14 (DS re-check 1, b): teardown ends streamed cores as "not sent" `Died`, though they already streamed tokens.
+- LA4-L15 (DS re-check 1, c): two stale comments in the sleep family.
+- LA4-L16 (DS re-check 1, d): a stale test doc; errors.rs's per-variant table has no `Asleep` row; the router's
+  `Asleep` arm is unreachable until LC5 wires the wake.
+- LA4-L17 (DS re-check 2, sa F1): when `pids.first()` is None the `Running` publish is skipped but the `Lines` still go
+  out, so a child left in `Starting` gets no session (the owner never answers `Spawned{pids:[]}` today).
+- LA4-L18 (DS re-check 2, sa F2): write_stub.rs's temp path is a fixed `<name>.tmp`; two writers to one dir/name would
+  clobber each other (no tests share one today).
+- LA4-L19 (DS re-check 2, sa F3): an unreadable or non-UTF-8 engine log becomes "" in the start-failure message (use
+  a lossy read).
+- LA4-L20 (DS re-check 2, sa F4/F5, sb F3): review-only claims with no red test: fe1's publish that loses to `Exited`
+  and a drop during the STATS write; fe3's queued SLEEP answering `Busy`; an abandoned WAKE's armed drop; a failed
+  bare kill landing `Asleep` and its retry re-sending the bare kill.
+- LA4-L21 (DS re-check 2, sb F1): `arm_end` is set just before the SLEEP/WAKE write, while `Drop` reads "armed" as
+  "the command went out": a panic in that window bare-kills an untouched awake engine and lands `Asleep`.
+- LA4-L22 (DS re-check 2, sb F2): after an armed drop lands `Asleep` with its kill still in flight, a concurrent
+  sleep/park sees `Asleep` and answers `Slept`/`Parked` for a process being killed.
+- LA4-L23 (DS re-check 2, sb F4): evict publishes `Awake` before its `stop_engine`, close after: harmless today (the
+  `Exited` branch has no await) but asymmetric.
+
+Test flake
+- LA4-F1 (open, cause unknown): `basalt_la4_fix_la4_fa3_stdout_log::a_non_protocol_line_after_ready_reaches_the_log`
+  failed 1 in 301 runs ("the engine exited before it was ready", empty log), 0 in the 300 runs since. ETXTBSY, the
+  process_p1 sweep and a thread-exit PDEATHSIG are ruled out; fl1 (atomic stub writer) makes the next failure print
+  the exit status or signal and the engine log.
 ## Engine-interface requests from lane D (2026-12-08, for the engine interface owner)
 
 Found while designing the phase-3 Anthropic messages and Responses APIs (plan §6, lane D). Reference:
@@ -142,12 +286,238 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   `shaping/stops.rs` already knows the hit. Needed for Anthropic `stop_reason: "stop_sequence"` with its
   `stop_sequence` (serve/api/anthropic.py 96-98) and for the OpenAI `stop_reason` LC2 leaves null. Wanted before cutover.
 - IR-2: `Usage.reasoning_tokens`: Responses `usage.output_tokens_details.reasoning_tokens`
-  (serve/api/responses.py 622-625). Until then 0, as the Python gives when the engine reports none.
-- IR-3: `ChatMessage.reasoning: Option<String>`: Anthropic `thinking` blocks and Responses `reasoning` items go back
+  (serve/api/responses.py 622-625). DONE: #48 (the field), #53 (the Responses route).
+- IR-3: `ChatMessage.reasoning_content: Option<String>`: Anthropic `thinking` blocks and Responses `reasoning` items go back
   into the template as `reasoning_content` (serve/frontend.py 803-817, serve/api/responses.py 178-183). Without it the
-  re-rendered prompt differs from the Python's and the conversation cache misses on Claude Code and Codex turns. LC1
-  checks and drops `reasoning_content` today for the same reason. Wanted before cutover.
+  re-rendered prompt differs from the Python's and the conversation cache misses on Claude Code and Codex turns.
+  DONE in the tree: the field and hook (cf0b71c), the three translators (OpenAI: e6f10c5 and 00a75af; Anthropic and
+  Responses: f2d483d, TR1) and the render emitting it (00a75af); what remains is LE4c's golden TR1 group un-excluded
+  (plan TR1's done-when).
 - IR-4: an early prompt-count event (`GenEvent::Counted(u32)` or a count before the first delta): Anthropic
   `message_start` carries `usage.input_tokens` and the Python delays it until the prompt is counted
   (serve/api/anthropic.py 22-26). Until then lane D counts with the model's `ModelText` port where there is one, and
   sends 0 at the start (the real count in `message_delta`) where there is none.
+- IR-5: a per-call "closed" mark on `Delta` (Python's `tool_call` event). Filed with its details in lane D's LD4
+  section; listed here so the engine-interface list is whole.
+- IR-6: an explicit reasoning "off" in `ReasoningSpec` (generate.rs: today `effort: Option<String>`, where `None`
+  means the template default). Python turns thinking off for `enable_thinking: false`, `reasoning.enabled: false`
+  and `chat_template_kwargs` `enable_thinking`/`thinking` false
+  (serve/frontend.py 730-742), and for grammar or structured completions (`dict(spec, think=False)`, serve/handler.py 1408, 1497). Without it a
+  thinking model still thinks on every route that asks for off (same item as F5b/LA7). Wanted before real engines
+  serve (LC5).
+- IR-7: the engine's timings dict passed through as reported. `Timings` holds `{prompt_ms, generate_ms}` (LC1's
+  shape); Python copies the engine's `timings` object as it comes (llama.cpp's field, serve/api/anthropic.py 104-105,
+  161-162), and a whole float prints `12.0` there, `12` here. Clients that show speed read this field.
+- IR-8: a text prompt that carries a tail (or cut points). `Prompt::Text(String)` is one string, so completions'
+  `suffix` is tokenized together with the prompt; Python encodes the two apart (`encode(prompt) + encode(suffix)`,
+  serve/prompt.py 32-52, `PromptText(tail=..., cuts=...)`; serve/handler.py 1421), and the tokens at the seam can differ (LC2 F3). Needs a
+  tail or cut field on the API-level text prompt plus the adapter glue.
+
+## Lane D LD1 (Anthropic request), LOW review items (2026-12-09)
+
+- `reasoning_budget` that is not a whole number: the error names `reasoning_budget`; Python's only check on this path
+  (basalt @ 0db0a4faa serve/service.py 364-365) names `reasoning_budget_tokens` (LC1 `budget_tokens`).
+- Thinking `budget_tokens` level: Python's `int()` takes `1e30` (big int) and `"1_0000"`; the Rust parse falls back to
+  the server default for both.
+- `developer` role maps to System (LC1 `role_of`); Python keeps the role for the template.
+- Unknown `tool_choice` error text: LC1's JSON writer omits Python's `json.dumps` spacing and `\uXXXX` escapes (fix in
+  LC1).
+- A text part without a `text` key beside an image is kept as an empty text part (LC1 `parts_of`; Python drops it,
+  serve/frontend.py 236).
+- `file`/`input_file` blocks in a message's own content are refused (400); Python drops them silently (it collects only
+  `document` there, serve/frontend.py 801). Documents as a whole are refused until ported (serve/api/documents.py 52-70).
+- Generator: `budget_step` copies `Service.reasoning_budget` instead of calling it; the `disable_parallel_tool_use`
+  case sits at the top level, not inside `tool_choice`; the `rust_differs` case is skipped whole (it could compare with
+  the tool messages sorted by `tool_call_id`).
+
+## Lane D LD2 (Anthropic events), LOW review items (2026-12-09)
+
+- `message_start` with an unknown prompt count writes `input_tokens: 0`; Python waits until the prompt is counted
+  (basalt @ 0db0a4faa serve/api/anthropic.py 22-25; IR-4).
+- Timings: Rust writes `{prompt_ms, generate_ms}` (LC1's shape) where Python passes the engine's timings dict through;
+  a whole float prints `12` where Python's `json.dumps` writes `12.0`.
+- Collected tool input numbers: `1e16` vs Python `1e+16`, `1.5e-7` vs `1.5e-07`; integers beyond u64 become floats.
+- `NaN`/`Infinity` in tool input: Python's `json.loads` keeps the block, serde drops it as unparsable.
+- Empty argument pieces: the writer skips an empty `input_json_delta` (Python sends it).
+- Tool fragments are matched by id, then by index (a nameless late id adopts the id-less call open at its index; a
+  call with no id gets a minted `toolu_` id). An index-less upstream with two id-less calls can still attach a late id
+  to the wrong one (ds-ld2r2 E2). Python cannot produce these; worth a debug_assert once IR-5 lands.
+- Collect without a `message_delta` ignores `message_start`'s usage and always writes the cache key.
+
+## Lane D LD3 (Responses request), LOW review items (2026-12-09)
+
+- `decode_reasoning` is stricter than Python's `b64decode(validate=True)` + `json.loads`: non-canonical trailing bits,
+  lone surrogates and `NaN` in the payload are refused as damaged where Python accepts them.
+- An item with a falsy `type` and no role reports the raw value; Python reports `type None`.
+- Duplicate flat tool names: Python's dict keeps the last entry at the first one's position; Rust's lookup finds the
+  first.
+- Floats in re-dumped JSON render serde-style (`1e100`, Python `1e+100`), the LA5 class.
+- `stable_tool_order` (cross-request state in Python) is left out of this pure translation; route-level later. It only
+  affects prompt-cache prefixes.
+- Inherited from LC1: `truncate_json` spacing and `\uXXXX` escapes; `require_more_samplers` not enforced.
+- Reasoning text was decoded for turn grouping but not carried when this section was written (IR-3: `ChatMessage` had
+  no reasoning field). Superseded by TR1: the field exists and the translation carries the joined text as
+  `reasoning_content`.
+- Tests: `check_text_format` skips any request with a `tools` key. (The generator's `_order_spy` now runs the real
+  `_order_tool_results` and only restores the ids around it, so the old copy's drift risk is gone.)
+
+## Lane D: IR-5 and LD4 (Responses assembler) LOW review items (2026-12-09)
+
+- IR-5 (engine interface, for its owner): a per-call "closed" mark on `Delta` (Python's `tool_call` event, basalt @
+  0db0a4faa serve/api/responses.py 577-584, serve/api/anthropic.py 96-98). Until then LD4 and LD2 read a call still
+  open at the end as whole when its arguments parse as a JSON object, or are empty under `FinishReason::ToolCalls`;
+  the cases marked IR-5 list where Python differs.
+- Floats in echoed request fields and re-dumped custom input render as serde_json writes them (`1e30`, not `1e+30`).
+- `echoed()` treats `0.0` as present; Python's `0.0 or []` falls back.
+- A reported `prompt_tokens` of 0 is read as missing (Python falls back only when the key is absent,
+  serve/api/responses.py 617).
+- Fragments are keyed by the open call's index: an out-of-order fragment opens a new empty call where Python drops
+  it (responses.py 566-567).
+- `FinishReason::Error` ends in `response.completed`; the route (LD6) sends every event of `failed()` (a `Vec`) on its
+  error path, as Python's handler does.
+
+### LE1b stop path (r1c4/r1d reviews, LOW)
+
+- A slow consumer whose full channel raises the cancel bit on the very token that hits the stop string reports
+  finish `cancel` instead of `stop` (session_run_live.rs `reported`); Rust needs a client-cancel bit apart from the
+  full-channel cancel (`la4_fb5`) - then F2's override can follow Python's unconditional `if cancel.is_set()`
+  (serve/service.py 2273-2274) for every client cancel, not only after a sink stop.
+- A client cancel without a sink stop keeps the request's stall bound armed through the stop drain (F1 covers the
+  sink stop only).
+- A solo run that goes silent while still running with cancel set ends cancelled; Python raises from `next()`
+  (narrow race, stop table S16).
+- A Token/Progress output re-arms `Bound::Stall` after F1 set `Over` (session_run_steps.rs 235, 270-279); no drain
+  state emits either today.
+- `Ended` (tests/basalt_le1b_passes/helpers.rs) drops `stop_sequence`, so "stop_sequence kept under F2" is untested.
+- stop_bound.rs solo tests: the stop must reach the fake within its ~160 ms run (sleep 200-300 ms margins); poll
+  instead of fixed sleeps.
+- interleave.rs runs with the production stall bound (never exercises F1); dropped streams have no own assertion.
+- stop_release.rs `pfree_before_late_bdone`: 1 s margin (2 s wait vs the 3 s held BDONE); can only fail falsely.
+- F4 (stop table B11): a next pass after a slot EOF but before the ctl EOF writes its PROMPT to a dead door and ends
+  `Died`, not NOT_SENT; `start_next_pass` should treat the slot's EOF as "not alive" (serve/engine/process.py
+  2020-2025).
+- Stop table T2/T6 cells have no test.
+## LC5a (start-up wiring, generic arm), open items (2026-12-09, lane-bc/lc5)
+
+LC5 is split into LC5a (this PR), LE1 (`ShaperSink: TokenSink`), LE3 (`mock::MockBackend`), LS1 (the llama-server GPU
+smoke script) and LC5b (main.rs Basalt and mock arms, boot tests, IR-6 pins); lane A does LE2 (`basalt::served`) and
+LA8. Python is basalt @ 0db0a4faa, `serve/`.
+
+Closed by LC5a
+- The RAM-needs ledger start-up wiring (the integration-todo item above): `startup::read_ledger` reads
+  `ram-needs.json` at start and `startup::production_hooks` persists it through `LedgerFile` (atomic temp + rename).
+- `ServerConfig.host_names` is computed at start with `security::host_names_for` (the LC5 brief item above, LC3 LOW 7),
+  and the security.rs start-up helpers lost their `dead_code` allows.
+
+Known gaps and intentional divergences
+- LC5-G1 (gap, until LC5b): `--mock-engine` and `"backend": "basalt"` model entries are refused at start with a named
+  error; only `openai_child` entries run.
+- LC5-G2 (gap): the LAN address lines Python prints for a non-loopback bind (server.py:693-701) are skipped:
+  `security::lan_addresses` is private. The open-server-without-a-key warning is printed.
+- LC5-D1 (intentional divergence): the ledger lives at `$XDG_CACHE_HOME/flowtilla/ram-needs.json` (absolute values
+  only), else `$HOME/.cache/flowtilla/ram-needs.json`; Python uses `cache_root()/ram-needs.json`.
+- LC5-D2 (intentional divergence): Basalt's `[server]` console lines are not kept; every start-up line is a `tracing`
+  event (docs/design.md line 87).
+- LC5-D3 (intentional divergence): a negative `--outside-mib` (command line or the config's `"server"` section) is a
+  refused start. Python keeps outside-process detection on with every outside process counting (router.py:451-454);
+  the router's `Config.outside_mib` is a `u64` where 0 means off, so a clamp would invert it. Followup: give the
+  router an "on, every process counts" form, then accept negatives.
+- LC5-G3 (gap, IR-6): `openai_child` does not forward `ReasoningSpec.thinking == false` to a generic engine as
+  `chat_template_kwargs.enable_thinking: false`.
+- LC5-G4 (gap, chat-route grammar pass-through): Python passes each chat tool into the grammar as received
+  (serve/api/grammar.py:31, 49, 54); Rust rebuilds it. Differences left: extra keys such as `strict` are dropped; a
+  missing `parameters` is written as `{}`; an explicit `"description": null` or a non-string description is dropped; a
+  flat `{"type": "function", "name": ...}` tool is rebuilt instead of wrapped whole; a named `tool_choice` is rebuilt
+  instead of passed raw. (The `description: null` for an absent description is fixed on lane-bc/gdesc.)
+- LC5-L1 (LOW, KillTree): the group kill still acts on a number; a process that joined the engine's group is killed
+  with it. The single-process kill goes through a pidfd. Stale-pid signalling in tools/smoke cleanup has no starttime
+  check either.
+- LC5-F1 (owner integrator + engine, before the cutover): the force and KillTree act through the
+  handles the supervisor holds, or the router's pid snapshot, via a C1/engine API: pass
+  `ChildId { pid, start_time }` through C1's `KillHook` and the backend's pid report, and give the
+  stop's force the engines' handles (or the snapshot) instead of `/proc` direct children; KillTree
+  compares /proc/<pid>/stat field 22 through the pidfd and refuses on a mismatch or a missing
+  record. Until then a server that is pid 1 (a container entrypoint) refuses every KillTree kill, so
+  a forced stop kills nothing there (pdeathsig is the backstop), and pid reuse under our own tree is
+  the listed LOW. The live router runs as a systemd unit, not pid 1. The handles also close the
+  `/proc` heuristic's two gaps (DeepSeek ds-lc5r4b P1/P3): "engine" today means a direct child
+  that leads its own process group, so (P1) an engine worker that daemonized or was reparented to
+  init after its leader died is invisible to the force and the reap, and its GPU stays held until
+  pdeathsig or the operator ends it; and (P3) a non-engine child that makes its own process group
+  (a helper spawned during shutdown) is SIGKILLed with the engines. Selecting by provenance (the
+  supervisor's handles) instead of by pgid fixes both.
+
+Test dependencies
+- `socat` (openai_child start-up and boot tests) and `python3`, standard library only (conformance tests). A missing
+  one fails the test with an install hint and never skips (README "Running the tests").
+
+## IR-12 (SinkEnd.completion_tokens) - review LOWs
+
+- Citations: `n += 1` on the raw path is S2497 (raw.rs comments say S2498); the chat count's increment is S1980
+  (the SinkEnd doc says S2002).
+- No test pins that a raw stop string's own tokens are counted, nor the raw Length cap's count.
+- The session test (basalt_ir12_usage.rs) drives a hand-written sink: ShaperSink/RawSink's count is tested at unit
+  level only, not end to end through the session.
+- ShaperSink's error branch returns Some(n) but is unreachable (an engine error becomes the Error terminal first).
+
+## LE4b render (lane A, review LOWs, 2026-12-10)
+- Tool-call arguments with non-standard JSON (NaN, Infinity, integers past u64) are kept as text where Python's
+  json.loads parses them (serve/frontend.py 700-706); same gap as the encoder's own follow-up.
+- The whitespace-only test uses `str::trim`; Python's `str.strip()` also strips \x1c-\x1f: reuse the encoder's
+  `py_strip` in render/messages.rs.
+- flowtilla-engine relies on serde_json `preserve_order` through feature unification (argument key order decides
+  parameter order): enable it explicitly in its Cargo.toml.
+- `RenderModel::effort_level` takes `&str`: LC5b's Qwen4 wiring should map a digit level to `EffortInput::Int` so a
+  numeric effort is Python's ValueError text (serve/models/qwen4.py 131), not the encoder's refusal.
+- render keeps an effort when thinking is off (the API clears it today, serve/frontend.py 741-742); clear it in
+  render too for other GenRequest producers.
+- Tests: label `checked == 42` as a regression pin; pin the Qwen4 effort text literally; add an object case to the
+  Qwen4 arguments table.
+- reasoning_content and the request's preserve_reasoning were not carried to the template when this was written
+  (ChatMessage/GenRequest had no field; serve/frontend.py 688-693, 155-161). Superseded: TR1 gave `ChatMessage`
+  `reasoning_content` and the three translators carry it; `preserve_reasoning` reaches the engine as
+  `ReasoningSpec.preserve` (e6f10c5).
+
+## PK1a pack reader (lane A, review LOWs, 2026-12-10)
+- A non-string `general.architecture`, a non-object meta or `gguf_kv` read as absent/empty where Python raises
+  (serve/engine/modelfile.py 101-111): refuse instead.
+- Meta with NaN/Infinity (Python's json.loads takes them; the converters write them with allow_nan) is BadMeta here.
+- Integers above u64 in meta become f64 (no serde_json arbitrary_precision); negligible for sampling keys.
+- `usize::try_from(size).unwrap_or_default()` in `Pack::read` reads 0 bytes on a 32-bit target instead of refusing.
+- `Pack.path`/`Pack.version` are pub where the shape lists them private; `names()` is sorted, not index order.
+- Tests: take the synthetic dialect templates' expected answers from Python's is_qwen4_template in the fixture;
+  `pack_api_creates_nothing` should also run `with_conversation_dir` with a budget; temp dirs are on tmpfs; a
+  set-but-empty FLOWTILLA_QWEN*_PACK fails instead of skipping.
+
+## PK1b live-folder check (lane A, review LOWs, 2026-12-10)
+- tests/basalt_pk1b_live_folder.rs is 753 lines: split it under the 400-line cap (fake-tree tests / real-holder tests).
+- The scan blocks the async start for the length of a /proc walk (milliseconds); move it to spawn_blocking if it grows.
+- A process run under a wrapper whose argv carries the flag as separate words (env, timeout, a launcher) is an
+  ancestor, not a descendant, and is refused as a holder: document or skip ancestors.
+- An orphaned grandchild of a previous engine (reparented to init) still counts as a holder while it lives.
+- `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then.
+- /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
+- The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).
+- LE1b race (ds-le1b-race2 N1): fake_ext logs a stdin line after its readline returns and the BDONE release just before the write, both under one lock; the event order is that lock order, the receipt order only up to the reader thread taking the lock. The test does not depend on it (it releases only after PFREE 1 is logged).
+
+## LA4-FA2b fork-to-READY window (lane A, 2026-12-11)
+- sleep_end.rs unload, the `None` branch (the owner thread gone or never answered): no test covers it for any state; Running, Starting and Forked answer TimedOut by construction only. Needs a test with an owner that does not answer a Stop (a fake owner or a held owner thread).
+- served.rs `runs_generation`'s Forked arm is unreachable today (a failed attach runs only after `start` promoted Forked to Running); it is kept defensively, with no test and no plant.
+- LA4-FA2b agent review LOWs: the fork-window test hard-codes the golden's values (golden.json is checked by gen.py --check but not read by the Rust test); a start answers Ok for an engine that died after READY and before the promotion (pre-existing, matches Python's READY-clears-ended); the test's KillGuard is armed only after the window signal.
+- Flake candidate basalt_la4_silent::the_fatal_line_is_the_death_note (2026-12-11, load 31): fatal_after_ready.sh prints READY and the fatal ERR at once; the backend ends the engine on the ERR, and when that lands before the test helper's spawn_session_with, the attach is refused ("the task attaches to the running process"). Test-only fix: print the ERR after the first stdin line, or skip the attach in that test. Not the fork-window race.
+- Flake candidate basalt_la4_quit::a_quit_past_its_rung_reaches_the_term_rung (2026-12-11, load 45): the 12 s ladder timing under load; passes alone.
+- ds-la4-fa2b LOW: gen.py takes the before-READY snapshot once the stub's pid file exists, which can precede `ProcessEngine` setting `self.proc` (process.py 356-357); a regeneration on a loaded host could record `proc_set: false`. Poll until `engine.proc` is set instead (`--check` would catch the drift; the committed golden is right).
+
+## PK2 (lane A, LOW)
+
+- `basalt_kit::qwen4_shape_model` refuses any tokenizer `pre` other than `qwen4`; Python picks the Qwen4 dialect by protocol or template (basalt @ 0db0a4faa, serve/server.py 495-498), so a qwen4-protocol pack with another `pre` boots in Python and is refused here.
+- A pack whose `chat_template.jinja` is not UTF-8 boots as Qwen here (the bytes become `None`); Python's `.decode("utf-8")` raises and refuses that model.
+- `tests/pk2_pack_boot/support.rs` `Boot`: the doc promises a guard that ends the child if the test ends first, but `Boot` has no `Drop` (every test calls `wait` straight after `start` today).
+- Effort hook: the LE4d render path arrived with the phase1 merge - `basalt_backend` builds the `RenderModel` through `basalt_kit::qwen4_render_of` and attaches it with `ServedBasalt::with_render`, and the Qwen4 effort level rides on it (`basalt_kit::qwen4_effort` in the render model).
+- `tests/pk2_pack_boot.rs` live-folder test: it checks the refusal line contains `model lf`; matching `for model lf:` would be stricter.
+- main.rs: the boot `tracing::error!` wraps the row failure, so the line reads "the eager start-up load failed (the eager start-up load failed for model lf: ...)".
+- PL1b review LOW: the booked placements do not carry `from_shape` - the router's `core::state::Placement` and `Setup::placement` have no field for it, and adding one ripples through every `Placement { .. }` construction in the router's tests. The future per-placement engine-refusal/shape-drop path (Python `shape_stands`, `check_placements`) cannot tell a shape card from a user-named card from the booked state until it lands. — open
+- PL1b review LOW: per-placement vision facts - the ENGINE-FACTS vision table is model-wide (`main.rs`'s `checked_books`; a placed model reads its front placement's vision, `s = replicas[0]`), and per-placement facts wait on ENGINE-FACTS P3's real sources. — open
+- WC1 LOW: `schedule.rs` `attach_or_push_record` logs a dropped duplicate summary with `tracing::debug!` from the pure core; return an `Effect::Log` (or drop the line) and lower `tools/router-purity.toml`'s `schedule.rs`/`tracing::` count to 0.
+- WC1 LOW: `tests/router_purity.rs` is a text scan: file-system calls through `std::path` methods (`Path::exists`, `.metadata()`, `.canonicalize()`, `.read_dir()`) need no banned token and pass, as do effects reached through a re-export or a macro defined elsewhere. A typed check (rustdoc JSON or a `syn` pass) would close them.
+- WC1 LOW (review of rounds 2-3): crate prefixes are exact names - `futures_*` crates and a fully qualified `crossbeam_channel::...` call (no `use`) pass; unreachable today because the router's direct dependencies are tokio, tracing, serde_json, sha2 and ours, and a new one shows in Cargo.toml review. Loud false positives (none in today's tree): a pure field named `elapsed`, and a local module path such as `use crate::log::Entry` once its import is plain-scanned; `use std::sync::{self, *}` counts twice.

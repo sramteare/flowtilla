@@ -481,6 +481,23 @@ async fn stop_ends_the_task_and_answers_every_pending_oneshot() {
     );
 }
 
+/// F11's `stopping` (rule F11, the Python's `router.stopping`, set first thing
+/// in `Router.stop`): false while the router serves, true once a `Stop` has
+/// been filed with the actor, and never back - the flag the HTTP layer reads to
+/// know the server is going down.
+#[tokio::test(start_paused = true)]
+async fn stopping_turns_true_once_the_stop_is_filed() {
+    let mut core = Core::new(Config::default());
+    let (_model, _) = loaded_model(&mut core, "A");
+    let handle = Router::spawn(core, BTreeMap::new(), None, Hooks::logging());
+
+    assert!(!handle.stopping(), "a router that has not stopped is not stopping");
+
+    let _stopped = handle.stop().await.expect("the actor stops on request");
+
+    assert!(handle.stopping(), "the filed stop is published for the HTTP layer");
+}
+
 // ------------------------------------------------- the start-up registry ----
 
 /// The two configured models (task 12c's `Up.names`, as the server config

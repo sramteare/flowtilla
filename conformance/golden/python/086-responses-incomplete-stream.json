@@ -1,0 +1,318 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": [
+        {
+          "data": {
+            "response": {
+              "background": false,
+              "created_at": "<masked:number>",
+              "error": null,
+              "id": "<id:1>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": 6,
+              "metadata": {},
+              "model": "basalt",
+              "object": "response",
+              "output": [],
+              "parallel_tool_calls": true,
+              "previous_response_id": null,
+              "reasoning": {
+                "effort": "none",
+                "summary": null
+              },
+              "status": "in_progress",
+              "store": false,
+              "temperature": null,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [],
+              "top_logprobs": null,
+              "top_p": null,
+              "truncation": "disabled",
+              "usage": null,
+              "user": null
+            },
+            "sequence_number": 0,
+            "type": "response.created"
+          },
+          "event": "response.created"
+        },
+        {
+          "data": {
+            "response": {
+              "background": false,
+              "created_at": "<masked:number>",
+              "error": null,
+              "id": "<id:1>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": 6,
+              "metadata": {},
+              "model": "basalt",
+              "object": "response",
+              "output": [],
+              "parallel_tool_calls": true,
+              "previous_response_id": null,
+              "reasoning": {
+                "effort": "none",
+                "summary": null
+              },
+              "status": "in_progress",
+              "store": false,
+              "temperature": null,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [],
+              "top_logprobs": null,
+              "top_p": null,
+              "truncation": "disabled",
+              "usage": null,
+              "user": null
+            },
+            "sequence_number": 1,
+            "type": "response.in_progress"
+          },
+          "event": "response.in_progress"
+        },
+        {
+          "data": {
+            "item": {
+              "content": [],
+              "id": "<id:2>",
+              "role": "assistant",
+              "status": "in_progress",
+              "type": "message"
+            },
+            "output_index": 0,
+            "sequence_number": 2,
+            "type": "response.output_item.added"
+          },
+          "event": "response.output_item.added"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "part": {
+              "annotations": [],
+              "logprobs": [],
+              "text": "",
+              "type": "output_text"
+            },
+            "sequence_number": 3,
+            "type": "response.content_part.added"
+          },
+          "event": "response.content_part.added"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "T",
+            "item_id": "<id:2>",
+            "logprobs": [],
+            "output_index": 0,
+            "sequence_number": 4,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "h",
+            "item_id": "<id:2>",
+            "logprobs": [],
+            "output_index": 0,
+            "sequence_number": 5,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "i",
+            "item_id": "<id:2>",
+            "logprobs": [],
+            "output_index": 0,
+            "sequence_number": 6,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "s",
+            "item_id": "<id:2>",
+            "logprobs": [],
+            "output_index": 0,
+            "sequence_number": 7,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": " ",
+            "item_id": "<id:2>",
+            "logprobs": [],
+            "output_index": 0,
+            "sequence_number": 8,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "a",
+            "item_id": "<id:2>",
+            "logprobs": [],
+            "output_index": 0,
+            "sequence_number": 9,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "item_id": "<id:2>",
+            "logprobs": [],
+            "output_index": 0,
+            "sequence_number": 10,
+            "text": "This a",
+            "type": "response.output_text.done"
+          },
+          "event": "response.output_text.done"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "part": {
+              "annotations": [],
+              "logprobs": [],
+              "text": "This a",
+              "type": "output_text"
+            },
+            "sequence_number": 11,
+            "type": "response.content_part.done"
+          },
+          "event": "response.content_part.done"
+        },
+        {
+          "data": {
+            "item": {
+              "content": [
+                {
+                  "annotations": [],
+                  "logprobs": [],
+                  "text": "This a",
+                  "type": "output_text"
+                }
+              ],
+              "id": "<id:2>",
+              "role": "assistant",
+              "status": "incomplete",
+              "type": "message"
+            },
+            "output_index": 0,
+            "sequence_number": 12,
+            "type": "response.output_item.done"
+          },
+          "event": "response.output_item.done"
+        },
+        {
+          "data": {
+            "response": {
+              "background": false,
+              "created_at": "<masked:number>",
+              "error": null,
+              "id": "<id:1>",
+              "incomplete_details": {
+                "reason": "max_output_tokens"
+              },
+              "instructions": null,
+              "max_output_tokens": 6,
+              "metadata": {},
+              "model": "basalt",
+              "object": "response",
+              "output": [
+                {
+                  "content": [
+                    {
+                      "annotations": [],
+                      "logprobs": [],
+                      "text": "This a",
+                      "type": "output_text"
+                    }
+                  ],
+                  "id": "<id:2>",
+                  "role": "assistant",
+                  "status": "incomplete",
+                  "type": "message"
+                }
+              ],
+              "parallel_tool_calls": true,
+              "previous_response_id": null,
+              "reasoning": {
+                "effort": "none",
+                "summary": null
+              },
+              "status": "incomplete",
+              "store": false,
+              "temperature": null,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [],
+              "top_logprobs": null,
+              "top_p": null,
+              "truncation": "disabled",
+              "usage": {
+                "input_tokens": 40,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens": 6,
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                },
+                "total_tokens": 46
+              },
+              "user": null
+            },
+            "sequence_number": 13,
+            "type": "response.incomplete"
+          },
+          "event": "response.incomplete"
+        }
+      ],
+      "headers": {
+        "cache-control": "no-cache",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no"
+      },
+      "status": 200
+    }
+  ]
+}

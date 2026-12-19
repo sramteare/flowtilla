@@ -1,0 +1,29 @@
+{
+  "model": "model0",
+  "input": [
+    {
+      "role": "system",
+      "content": "s1"
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "s2"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "s3"
+        }
+      ]
+    }
+  ],
+  "store": false,
+  "stream": true
+}

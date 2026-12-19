@@ -69,7 +69,7 @@ async fn a_route_that_needs_a_model_answers_503_with_retry_after() {
     let (status, body, headers) = server.get_headers("/health").await;
     assert_eq!(status, 503, "{body}");
     assert_eq!(body["status"], "starting", "{body}");
-    assert_eq!(body["service"], "flowtilla", "{body}");
+    assert_eq!(body["service"], "basalt", "{body}");
     assert_eq!(body["api_key"], json!(false), "{body}");
     assert_eq!(
         body["startup"],
@@ -169,7 +169,9 @@ async fn the_http_wait_is_bounded_and_ends_in_503_with_retry_after() {
 /// round trip - the routes post, and the values they read back, `/metrics`
 /// included, are the server's). A refused model's `failed` row and the rest
 /// of the status matrix are pinned at the core in `flowtilla-router`'s
-/// `views` tests.
+/// `views` tests. The `/metrics` row is the Python's `/v1/models` entry the
+/// assembly carries (`Service.model_entry`, serve/service.py 114-124):
+/// `models[].id` names the model, `models[].status.value` its word.
 #[tokio::test]
 async fn the_page_reads_the_values_the_server_has() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
@@ -178,24 +180,27 @@ async fn the_page_reads_the_values_the_server_has() {
     let (status, body) = server.get_json("/metrics").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
-        body["models"][0]["name"], "A",
+        body["models"][0]["id"], "A",
         "the row names the model as the config does"
     );
-    assert_eq!(body["models"][0]["value"], "loaded", "{body}");
+    assert_eq!(body["models"][0]["status"]["value"], "loaded", "{body}");
     assert!(body["models"][0]["error"].is_null(), "{body}");
     let (status, body) = server.post("/v1/unload", json!({"model": "A"})).await;
     assert_eq!(status, 200, "{body}");
     let (status, body) = server.get_json("/metrics").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
-        body["models"][0]["value"], "unloaded",
+        body["models"][0]["status"]["value"], "unloaded",
         "the value moved with the route: {body}"
     );
 }
 
 /// The metrics of a start-up server, once a slot stands up: the registered
 /// model is on the core's books (`add_service`'s half the actor keeps), and
-/// a model with nothing loaded on it reads `unloaded` (F3).
+/// a model with nothing loaded on it reads `unloaded` (F3). The rows are the
+/// Python's (`Router._rows` over the registry): the ready slot's model entry
+/// and every other slot's placeholder - Beta, still starting when the finish
+/// stands, is the placeholder row.
 ///
 /// Python: serve/tests/test_startup.py::Waiting::test_a_request_waits_for_its_model_to_register
 /// (the other half of the wake: after the registration the read answers).
@@ -210,10 +215,12 @@ async fn a_registered_startup_model_reads_unloaded() {
     for _ in 0..100 {
         let (status, body) = server.get_json("/metrics").await;
         if status == 200 {
-            assert_eq!(body["models"].as_array().expect("rows").len(), 1, "{body}");
-            assert_eq!(body["models"][0]["name"], "Alpha", "{body}");
-            assert_eq!(body["models"][0]["value"], "unloaded", "{body}");
+            assert_eq!(body["models"].as_array().expect("rows").len(), 2, "{body}");
+            assert_eq!(body["models"][0]["id"], "Alpha", "{body}");
+            assert_eq!(body["models"][0]["status"]["value"], "unloaded", "{body}");
             assert!(body["models"][0]["parked_mib"].is_null(), "{body}");
+            assert_eq!(body["models"][1]["id"], "Beta", "{body}");
+            assert_eq!(body["models"][1]["status"]["value"], "starting", "{body}");
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

@@ -189,9 +189,29 @@ owner = "LA4"
 why = "BasaltBackend glue"
 
 [[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/**"
+owner = "LA4"
+why = "BasaltBackend glue (backend/ directory)"
+
+[[own]]
 glob = "crates/flowtilla-engine/src/basalt/suspend.rs"
 owner = "LA4"
 why = "checkpoint sleep"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4_*.rs"
+owner = "LA4"
+why = "BasaltBackend integration tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4/**"
+owner = "LA4"
+why = "BasaltBackend stub engines and the stdin recorder"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_la4_stdin/**"
+owner = "LA4"
+why = "stdin goldens recorded from Python's ProcessEngine"
 
 [[own]]
 glob = "crates/flowtilla-models/src/bpe.rs"
@@ -314,6 +334,21 @@ glob = "crates/flowtilla-server/src/lib.rs"
 owner = "LC5"
 why = "wiring"
 
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_lc5_stop.rs"
+owner = "LC5"
+why = "LC5a F1/F4: boot tests of the stop order, second-signal handling and the failed-first-load exit"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/openai_child_lc5_firsts.rs"
+owner = "LC5"
+why = "tests of openai_child's first-fragment-only tool-call id and name (LC5a)"
+
+[[own]]
+glob = "crates/flowtilla-server/src/startup/**"
+owner = "LC5"
+why = "start-up wiring: settings, hooks, telemetry (integrator 2026-12-08)"
+
 # --- Phase-2 prep (ready queue, user 2026-12-07): test data the lane workers build before P0a/P0b ---
 
 [[own]]
@@ -351,6 +386,11 @@ why = "C1: the layer check extends across crates (plan §6 C1); C5 (which follow
 glob = "crates/*/src/lib.rs"
 owner = "C2"
 why = "C2: #![forbid(unsafe_code)] and the gated lint suppressions, one per crate root (plan §6 C2); note this beats C1's router glob for crates/flowtilla-router/src/lib.rs (fewer wildcard characters)"
+
+[[own]]
+glob = "tools/smoke/**"
+owner = "LS1"
+why = "real-GPU smoke scripts, run only by the GPU session through gpujob.sh (integrator 2026-12-09)"
 
 [[own]]
 glob = "tools/lint-allows.toml"
@@ -479,6 +519,100 @@ why = "the home of Service.py's generation logic (stop strings, answer room, thi
 glob = "crates/flowtilla-engine/src/shaping/**"
 owner = "LA7"
 why = "LA7's submodules if shaping grows into a directory"
+
+# LA8 (tool-call closed signal on DoneInfo): edits LA7's Shaper (LA7 is DONE).
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/tool_calls.rs"
+owner = "LA8"
+why = "the Shaper's tool-call tally: Python's `whole` (serve/api/openai.py L148-150)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/shaper.rs"
+owner = "LA8"
+why = "DoneInfo.tool_calls_whole and the tally field (LA7's file, handed to LA8 after LA7 closed)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/shaper_pass.rs"
+owner = "LA8"
+why = "Shaper::new and finish count the calls (LA7's file, handed to LA8)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/shaper_token.rs"
+owner = "LA8"
+why = "on_token counts the calls (LA7's file, handed to LA8)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/shaper_end.rs"
+owner = "LA8"
+why = "end_pass counts the extras' calls (LA7's file, handed to LA8)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/shaping_la8*.rs"
+owner = "LA8"
+why = "LA8's tests"
+
+# LE2 (basalt::served, the production Backend wrapper).
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/served.rs"
+owner = "LE2"
+why = "the production Basalt backend: start, then spawn_session with the caller's SinkMaker"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/served/**"
+owner = "LE2"
+why = "LE2's submodules"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le2*.rs"
+owner = "LE2"
+why = "LE2's tests against the basalt_la4 fakes"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1*.rs"
+owner = "LE1"
+why = "LE1's session-hook tests (SinkFacts, wants_stop, finish) against the basalt_la4 fakes"
+
+# LE1 (ShaperSink: the production TokenSink over LA7's Shaper).
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/sink.rs"
+owner = "LE1"
+why = "ShaperSink and ShapeModel: the production per-request sink"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/sink/**"
+owner = "LE1"
+why = "LE1's submodules"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/shaping_le1*.rs"
+owner = "LE1"
+why = "LE1's tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/shaping_le1/**"
+owner = "LE1"
+why = "LE1's test helpers and goldens"
+
+# LE3 (MockBackend over the LE1 sink, for --mock-engine).
+[[own]]
+glob = "crates/flowtilla-engine/src/mock/**"
+owner = "LE3"
+why = "MockBackend: the Rust mock engine as a Backend"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/mock_le3*.rs"
+owner = "LE3"
+why = "LE3's tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/mock_le3_backend/**"
+owner = "LE3"
+why = "LE3's test modules (the r2 review tests)"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/mock_le3_router.rs"
+owner = "LE3"
+why = "LE3's router-level test: a mock replica is granted a request"
 
 # --- Lane task tests and module roots (2026-12-07, ready queue) ---
 # Module roots (`mod` lines) are shared by several lane tasks: integrator-owned;
@@ -646,8 +780,18 @@ why = "LC2: completions, tokenize/apply-template, props/status/metrics, the 501 
 
 [[own]]
 glob = "crates/flowtilla-server/src/routes/turn.rs"
+owner = "LD0"
+why = "LD0: the shared turn machinery and its per-answer writer (from LC2: completions, tokenize/apply-template, props/status/metrics and the 501 list landed there)"
+
+[[own]]
+glob = "crates/flowtilla-server/src/model_text.rs"
 owner = "LC2"
-why = "LC2: completions, tokenize/apply-template, props/status/metrics, the 501 list and the shared turn machinery"
+why = "LC2: the per-model tokenizer/template port (/tokenize, /detokenize, /apply-template); LC5 fills it"
+
+[[own]]
+glob = "crates/flowtilla-server/src/facts.rs"
+owner = "LC2"
+why = "LC2: one model's engine facts for /props and /v1/status; LC5 fills them"
 
 # --- Phase 3 lane D: Anthropic messages and Responses (plan §6) ----------------
 
@@ -672,6 +816,26 @@ owner = "LD7"
 why = "Responses Python mock goldens"
 
 [[own]]
+glob = "conformance/scenarios/07*-*.json"
+owner = "LD7"
+why = "Anthropic messages conformance scenarios (continued from 05x)"
+
+[[own]]
+glob = "conformance/scenarios/08*-*.json"
+owner = "LD7"
+why = "Responses conformance scenarios (continued from 06x)"
+
+[[own]]
+glob = "conformance/golden/python/07*"
+owner = "LD7"
+why = "Anthropic messages Python mock goldens (continued from 05x)"
+
+[[own]]
+glob = "conformance/golden/python/08*"
+owner = "LD7"
+why = "Responses Python mock goldens (continued from 06x)"
+
+[[own]]
 glob = "crates/flowtilla-api/src/anthropic/mod.rs"
 owner = "LD1"
 why = "Anthropic module root"
@@ -680,6 +844,11 @@ why = "Anthropic module root"
 glob = "crates/flowtilla-api/src/anthropic/request.rs"
 owner = "LD1"
 why = "Anthropic request translation"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/openai_gdesc*.rs"
+owner = "LC1"
+why = "the chat-route grammar tool description test for LC1's request mapper (integrator 2026-12-09)"
 
 [[own]]
 glob = "crates/flowtilla-api/tests/anthropic_ld1*.rs"
@@ -792,6 +961,21 @@ owner = "LD6"
 why = "Responses route tests"
 
 [[own]]
+glob = "crates/flowtilla-server/src/routes/pyjson.rs"
+owner = "LD6"
+why = "Python json.loads error messages, shared by the routes"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/error_map.rs"
+owner = "LD5"
+why = "route error answers, shared by Messages and Responses"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/messages_ld5.rs"
+owner = "LD5"
+why = "/v1/messages golden replay and route tests"
+
+[[own]]
 glob = "crates/flowtilla-api/tests/data/anthropic/live/**"
 owner = "LD8"
 why = "sanitized live Anthropic request shapes"
@@ -802,6 +986,1033 @@ owner = "LD8"
 why = "sanitized live Responses request shapes"
 
 [[own]]
+glob = "crates/flowtilla-api/tests/anthropic_ld8_live.rs"
+owner = "LD8"
+why = "the captured Anthropic shapes translate as the Python does"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/responses_ld8_live.rs"
+owner = "LD8"
+why = "the captured Responses shapes translate as the Python does"
+
+[[own]]
+glob = "tools/ld8_fixtures.py"
+owner = "LD8"
+why = "generator: the real Python translation of each captured shape"
+
+[[own]]
 glob = "crates/flowtilla-api/tests/live_shapes_ld8*.rs"
 owner = "LD8"
 why = "live request shape tests"
+
+# MVP-cutover items (plan §6 "MVP cutover task table", active 2026-12-10; integrator)
+[[own]]
+glob = "docs/cutover/pass-bar.md"
+owner = "PB1"
+why = "the shadow's pass bar (F5), lane E"
+
+[[own]]
+glob = "docs/cutover/drift.md"
+owner = "DL1"
+why = "the reference drift log (F5), lane E"
+
+[[own]]
+glob = "tools/drift/**"
+owner = "DL1"
+why = "the drift log's tooling, lane E"
+
+[[own]]
+glob = "crates/flowtilla-server/src/recorder/**"
+owner = "RC1"
+why = "the traffic recorder (F5), lane E; recordings stay out of git"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/recorder_rc1*.rs"
+owner = "RC1"
+why = "the recorder's tests, lane E"
+
+[[own]]
+glob = "tools/recorder/**"
+owner = "RC1"
+why = "the recorder's replay and retention tooling, lane E"
+
+[[own]]
+glob = "docs/cutover/runbook.md"
+owner = "RB1"
+why = "the cutover runbook and its dry run (§10.4), lane E"
+
+[[own]]
+glob = "tools/cutover/**"
+owner = "RB1"
+why = "the cutover dry-run harness and its test (runbook §8; plan §10.4), lane E"
+
+[[own]]
+glob = "crates/flowtilla-workspace-checks/tests/router_purity.rs"
+owner = "WC1"
+why = "the router purity gate (plan §6 WC1): no clock, tokio, I/O or logging outside src/actor"
+
+[[own]]
+glob = "tools/router-purity.toml"
+owner = "WC1"
+why = "the router purity gate's exempt modules and pinned exceptions (plan §6 WC1); more specific than tools/*.toml"
+
+[[own]]
+glob = "docs/cutover/canary.md"
+owner = "CN1"
+why = "the optional canary (F6), lane E"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/render.rs"
+owner = "LE4"
+why = "the chat render in the Basalt adapter, lane A"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/render/**"
+owner = "LE4"
+why = "the chat render's parts, lane A"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le4*.rs"
+owner = "LE4"
+why = "the chat render's tests, lane A"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_le4/**"
+owner = "LE4"
+why = "the chat render's corpus, generated by tools/le4_fixtures.py"
+
+[[own]]
+glob = "tools/le4_fixtures.py"
+owner = "LE4"
+why = "generator: the Python render of each request corpus case"
+
+# 2026-12-10 rows: MF1, MF2 (lane D), PK1 (lane A), SH1 (lane E)
+[[own]]
+glob = "crates/flowtilla-models/src/qwen_dialect.rs"
+owner = "MF1"
+why = "Python's generic Qwen dialect (Qwen3.8), lane D"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/qwen_*.rs"
+owner = "MF1"
+why = "the generic Qwen dialect's tests"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/data/qwen/**"
+owner = "MF1"
+why = "the generic Qwen dialect's corpora (no pack bytes)"
+
+[[own]]
+glob = "crates/flowtilla-models/src/deepseek41_encoding.rs"
+owner = "MF2"
+why = "the DeepSeek-V4.1 encoder port (MIT, see NOTICE), lane D"
+
+[[own]]
+glob = "crates/flowtilla-models/src/deepseek41_dialect.rs"
+owner = "MF2"
+why = "the DeepSeek-V4.1 dialect and DSML parser, lane D"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/deepseek41_*.rs"
+owner = "MF2"
+why = "the DeepSeek-V4.1 format tests"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/data/deepseek41/**"
+owner = "MF2"
+why = "the DeepSeek-V4.1 corpora"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/pack.rs"
+owner = "PK1"
+why = "the Basalt pack reader, lane A"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/pack/**"
+owner = "PK1"
+why = "the Basalt pack reader's parts"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_pk1*.rs"
+owner = "PK1"
+why = "the pack reader's tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_pk1_pack/**"
+owner = "PK1"
+why = "the pack reader's test modules (settings, support)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_pk1/**"
+owner = "PK1"
+why = "the pack reader's fixtures (Python's values, no pack bytes)"
+
+[[own]]
+glob = "tools/pk1_fixtures.py"
+owner = "PK1"
+why = "generator: Python's pack values per local pack"
+
+[[own]]
+glob = "tools/shadow/**"
+owner = "SH1"
+why = "the shadow driver and comparison, lane E"
+
+[[own]]
+glob = "docs/cutover/shadow.md"
+owner = "SH1"
+why = "the shadow's design, lane E"
+
+# lane F, telemetry (plan §6 "Telemetry", 2026-12-10)
+[[own]]
+glob = "crates/flowtilla-hw/src/card_stats.rs"
+owner = "TM1"
+why = "per-card and host stats behind the safe hw trait"
+
+[[own]]
+glob = "crates/flowtilla-hw/tests/card_stats*.rs"
+owner = "TM1"
+why = "card stats tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/mod.rs"
+owner = "TM2"
+why = "the telemetry hub"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/registry.rs"
+owner = "TM2"
+why = "the metrics registry"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/telemetry_tm2*.rs"
+owner = "TM2"
+why = "hub tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/prom.rs"
+owner = "TM3"
+why = "the Prometheus renderer"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/prom_tm3*.rs"
+owner = "TM3"
+why = "Prometheus golden tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/totals.rs"
+owner = "TM4"
+why = "totals and pricing in Python's file format"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/totals_tm4*.rs"
+owner = "TM4"
+why = "totals tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/monitor.rs"
+owner = "TM5"
+why = "the monitor ring"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/monitor.rs"
+owner = "TM5"
+why = "the /api/monitor routes"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/monitor_tm5*.rs"
+owner = "TM5"
+why = "monitor tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/logs.rs"
+owner = "TM6"
+why = "the log ring and engine-log tail"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/logs.rs"
+owner = "TM6"
+why = "the /api/logs routes"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/logs_tm6*.rs"
+owner = "TM6"
+why = "log tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/hw.rs"
+owner = "TM7"
+why = "the hardware sampler task"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/hw_tm7*.rs"
+owner = "TM7"
+why = "sampler tests"
+
+[[own]]
+glob = "crates/flowtilla-router/src/records.rs"
+owner = "TM8"
+why = "per-request records"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/records_tm8*.rs"
+owner = "TM8"
+why = "record tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/metrics_agg.rs"
+owner = "TM9"
+why = "Basalt metrics() aggregation"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_tm9*.rs"
+owner = "TM9"
+why = "aggregation tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/assemble.rs"
+owner = "TM10"
+why = "the JSON /metrics assembly"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/metrics_tm10*.rs"
+owner = "TM10"
+why = "/metrics golden tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/telemetry_feed_tm10b2*"
+owner = "TM10"
+why = "TM10b-2: the hub's RequestFinished feed tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/telemetry_feed_tm10b2/**"
+owner = "TM10"
+why = "TM10b-2: the feed plants"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/spans.rs"
+owner = "TM11"
+why = "OTel span definitions"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/spans_tm11*.rs"
+owner = "TM11"
+why = "span tests"
+
+[[own]]
+glob = "tools/bench/**"
+owner = "TM12"
+why = "the telemetry overhead harness"
+
+[[own]]
+glob = "docs/cutover/telemetry-overhead.md"
+owner = "TM12"
+why = "the overhead record"
+
+[[own]]
+glob = "tests/tool_gate_telemetry/**"
+owner = "TM13"
+why = "the tool gate's telemetry rows"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/tool_gate_telemetry*.rs"
+owner = "TM13"
+why = "the tool gate's telemetry rows"
+
+[[own]]
+glob = "docs/telemetry.md"
+owner = "TM10"
+why = "the telemetry doc with the Prometheus scrape job"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/pricing.rs"
+owner = "TM4"
+why = "the /api/pricing and /api/totals-reset routes"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/prom_tm3/**"
+owner = "TM3"
+why = "the Prometheus golden fixtures"
+
+[[own]]
+glob = "crates/flowtilla-hw/tests/data/card_stats/**"
+owner = "TM1"
+why = "TM1 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/telemetry_tm2/**"
+owner = "TM2"
+why = "TM2 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/totals_tm4/**"
+owner = "TM4"
+why = "TM4 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/monitor_tm5/**"
+owner = "TM5"
+why = "TM5 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/hw_tm7/**"
+owner = "TM7"
+why = "TM7 test data: golden generator, goldens, plant script"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/logs_tm6/**"
+owner = "TM6"
+why = "TM6 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/spans_tm11/**"
+owner = "TM11"
+why = "TM11 test data: golden generators, fixtures, plant scripts"
+
+# 2026-12-10: LE1b (the session pass loop, from LA4), LC5-F1 (the engine-child registry), MV1a (the image check)
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_run*.rs"
+owner = "LE1b"
+why = "the session's pass loop (from LA4)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_task.rs"
+owner = "LE1b"
+why = "the session task (from LA4)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_task/**"
+owner = "LE1b"
+why = "the session task's parts"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_map.rs"
+owner = "LE1b"
+why = "the session's request mapping (from LA4)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_map/**"
+owner = "LE1b"
+why = "the mapping's tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1b_passes/**"
+owner = "LE1b"
+why = "the pass-loop tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1b_r2*.rs"
+owner = "LE1b"
+why = "round 2's end-to-end pass tests (the sink's first_pass/next_pass hooks)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/**"
+owner = "LE1b"
+why = "round 2's scripted pass fixtures"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/process/registry.rs"
+owner = "LC5"
+why = "the engine-child registry the forced stop acts on (LC5-F1)"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/media.rs"
+owner = "MV1a"
+why = "Python's _check_images, before dispatch"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the vision API tests (image corpus, the image and video checks)"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the image corpus tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/mv1a/**"
+owner = "MV1a"
+why = "the image corpus and its generator (Python as returned)"
+
+# 2026-12-10: boot tests that had no row
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_openai_child.rs"
+owner = "LC5"
+why = "boot tests of the flowtilla binary on the HTTP fake engine (added in LC5, 36ff21b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_lb5_alias.rs"
+owner = "LB5"
+why = "the {alias} boot test (LB5, #78)"
+
+# 2026-12-10: LC5b (Basalt models booked through basalt_backend, lane B/C)
+[[own]]
+glob = "crates/flowtilla-server/src/basalt_kit.rs"
+owner = "LC5"
+why = "the Basalt kit built once per model (LC5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/lc5b_basalt_kit.rs"
+owner = "LC5"
+why = "the kit tests (LC5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/lc5b_tok*/**"
+owner = "LC5"
+why = "the kit tests' tiny tokenizer fixtures (LC5b)"
+
+# 2026-12-10: LC5-F1 (the engine-child registry, lane B/C)
+[[own]]
+glob = "crates/flowtilla-engine/tests/lc5f1_registry.rs"
+owner = "LC5"
+why = "the engine-child registry tests (LC5-F1)"
+
+# 2026-12-10: TG1d (the tool gate run as `basalt`, lane B/C)
+[[own]]
+glob = "crates/flowtilla-server/tests/tg1d_identity.rs"
+owner = "TG1"
+why = "the tools see flowtilla launched as basalt (TG1d)"
+
+[[own]]
+glob = "tools/flowtilla-as-basalt"
+owner = "TG1"
+why = "the launcher that runs flowtilla with argv0 basalt (TG1d)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/support/proc_guard.rs"
+owner = "TG1"
+why = "shared test teardown: signal only recorded (pid, start time) entries (TG1d; used by TG1c and BP1)"
+
+# 2026-12-11: TG1c (the tool gate driver, lane B/C)
+[[own]]
+glob = "tests/tool_gate/**"
+owner = "TG1"
+why = "the tool gate driver, README and golden (TG1c)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/tool_gate.rs"
+owner = "TG1"
+why = "boots flowtilla as basalt and runs the real tools against it (TG1c)"
+
+# 2026-12-11: TM10's Python golden corpus (lane D)
+[[own]]
+glob = "tools/metrics_fixtures.py"
+owner = "TM10"
+why = "generator: Python's /metrics, Prometheus and Accept results (TM10 corpus)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/metrics_tm10/**"
+owner = "TM10"
+why = "the /metrics assembly's golden corpus, generated by tools/metrics_fixtures.py"
+
+# 2026-12-11: TM5b (part of TM5), the request-monitor page (lane A)
+[[own]]
+glob = "crates/flowtilla-server/src/routes/web.rs"
+owner = "TM5"
+why = "serves the monitor page and its copied assets (TM5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/web/**"
+owner = "TM5"
+why = "the monitor page, script, stylesheet and fonts copied from Basalt serve/web (TM5b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/web_tm5b*.rs"
+owner = "TM5"
+why = "TM5b tests: the page routes and the mounted page flow"
+
+# 2026-12-11: TM9 test data (lane F)
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_tm9/**"
+owner = "TM9"
+why = "TM9 test data: Python-generated DONE/INFO goldens and plant scripts"
+
+# 2026-12-11: TM1 NVML reader split (lane F)
+[[own]]
+glob = "crates/flowtilla-hw/src/nvml_read.rs"
+owner = "TM1"
+why = "NVML card reads for card_stats and card_static, split out of card_stats to keep the module graph acyclic (TM1)"
+
+# 2026-12-11: TM8 golden data (lane F)
+[[own]]
+glob = "crates/flowtilla-router/tests/data/records_tm8/**"
+owner = "TM8"
+why = "TM8 test data: Python-generated record goldens and plant scripts"
+
+# 2026-12-11: TM10a plants (lane E)
+[[own]]
+glob = "crates/flowtilla-server/tests/data/assemble_tm10/**"
+owner = "TM10"
+why = "TM10a plant script for the /metrics assembly"
+
+# 2026-12-11: TM10b-1 lane A (engine view, router telemetry view, swap half)
+[[own]]
+glob = "crates/flowtilla-router/tests/data/views_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 router telemetry view goldens (from Python's real Router) and plants"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/swap_half_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 swap-half plants"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/views_tm10b_goldens.rs"
+owner = "TM10"
+why = "TM10b-1 router view and swap-half tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/views_tm10b_telemetry.rs"
+owner = "TM10"
+why = "TM10b-1 router view and swap-half tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/swap_half_tm10b.rs"
+owner = "TM10"
+why = "TM10b-1 router view and swap-half tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/live_input.rs"
+owner = "TM10"
+why = "TM10b live input seam and totals registry"
+
+[[own]]
+glob = "tools/router_view_fixtures.py"
+owner = "TM10"
+why = "TM10b-1 golden generator over Python's real Router"
+
+# 2026-12-11: TM10b-1 lane E (telemetry boot, watched cards)
+[[own]]
+glob = "crates/flowtilla-server/tests/telemetry_boot_tm10b.rs"
+owner = "TM10"
+why = "TM10b-1 telemetry boot tests (in-process)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/telemetry_boot_tm10b_bin.rs"
+owner = "TM10"
+why = "TM10b-1 telemetry boot test through the real binary"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/telemetry_boot_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 telemetry boot plants"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/watched_cards_tm10b_config.rs"
+owner = "TM10"
+why = "TM10b-1 watched cards from the settings"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/watched_cards_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 watched cards goldens (from Python) and plants"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/watched_cards_tm10b.rs"
+owner = "TM10"
+why = "TM10b-1 router watched cards tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/watched_cards_tm10b/**"
+owner = "TM10"
+why = "TM10b-1 router watched cards goldens and plants"
+
+[[own]]
+glob = "tools/watched_cards_fixtures.py"
+owner = "TM10"
+why = "TM10b-1 golden generator over Python's gpus_in_play and _watched_cards"
+
+# 2026-12-11: LA4-FA2b (lane A; TM10b-2a prerequisite)
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4_fa2b_fork_window.rs"
+owner = "TM10"
+why = "LA4-FA2b fork-window tests (TM10b-2a prerequisite)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_la4_fa2b/**"
+owner = "TM10"
+why = "LA4-FA2b golden (from Python's real ProcessEngine), generator and plants"
+
+# 2026-12-12: engine-tree stop (lane B/C; user-approved telemetry dependency)
+[[own]]
+glob = "crates/flowtilla-server/tests/engine_tree_stop.rs"
+owner = "P1"
+why = "engine-tree stop real-binary guards (late child, mid-ladder exit, setsid, two engines, probe untouched)"
+# 2026-12-11: TG1b-2 (lane B/C: /slots live rows, TurnFigures)
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_tg1b2_adapter.rs"
+owner = "TG1"
+why = "TG1b-2 Basalt Counted and slot table adapter tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/slots_live_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 router live slot tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/turn_figures_rate_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 TurnFigures rate tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/slots_tg1b2/**"
+owner = "TG1"
+why = "TG1b-2 /slots goldens from Python's slot_table"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/slots_tg1b2_engine/**"
+owner = "TG1"
+why = "TG1b-2 real-binary fake engine"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/records_tm8_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 record figures tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/slots_live_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 server live slot tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/slots_real_binary_tg1b2.rs"
+owner = "TG1"
+why = "TG1b-2 /slots through the real binary"
+
+[[own]]
+glob = "tools/slots_fixtures.py"
+owner = "TG1"
+why = "TG1b-2 golden generator over Python's slot_table"
+
+# 2026-12-12: Basalt chat step S (lane D): the engine-side text-prompt settle
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/session/text_prompt.rs"
+owner = "LE4"
+why = "Python's PromptText settle and explain (prompt.py)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_s_text_cap.rs"
+owner = "LE4"
+why = "S: the resolved text-prompt cap"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_text_prompt.rs"
+owner = "LE4"
+why = "S: settle goldens from Python's serve.prompt"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_text_prompt/**"
+owner = "LE4"
+why = "S: Python-generated settle cases"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/basalt_s_binary.rs"
+owner = "LE4"
+why = "S: overflow and cap through the real binary"
+
+[[own]]
+glob = "tools/text_prompt_fixtures.py"
+owner = "LE4"
+why = "S: golden generator over Python's serve.prompt"
+
+# 2026-12-11: TM10b-2b-1 lane F (the four live routes, mounted)
+[[own]]
+glob = "crates/flowtilla-server/tests/live_routes_tm10b2b.rs"
+owner = "TM10"
+why = "TM10b-2b-1 the four live routes replayed against the goldens"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/live_routes_tm10b2b_bin.rs"
+owner = "TM10"
+why = "TM10b-2b-1 the four live routes in the started binary"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/live_routes_tm10b2b_units.rs"
+owner = "TM10"
+why = "TM10b-2b-1 load_progress, the ring sink and the monitor hub"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/live_routes_tm10b2b/**"
+owner = "TM10"
+why = "TM10b-2b-1 live routes goldens (from Python) and plants"
+
+[[own]]
+glob = "tools/live_routes_fixtures.py"
+owner = "TM10"
+why = "TM10b-2b-1 golden generator over Python's real server"
+
+# 2026-12-12: TM10b-2b-1 round 3 (lane F)
+[[own]]
+glob = "crates/flowtilla-server/tests/logs_tm10b2b_tee_filter.rs"
+owner = "TM10"
+why = "the srv tee filter: only flowtilla targets at INFO reach the log ring, global max level unchanged"
+
+# 2026-12-12: lane E prep 2, the start-up registration pass (TM10b-2a prerequisite)
+
+[[own]]
+glob = "crates/flowtilla-router/tests/staged_registry.rs"
+owner = "TM10"
+why = "staged bookings installed at READY; a refused model never booked"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/registry_pass/**"
+owner = "TM10"
+why = "Python-generated registration pass goldens"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/registry_pass_bin.rs"
+owner = "TM10"
+why = "the registration pass through the real binary"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/registry_pass_config.rs"
+owner = "TM10"
+why = "the registration pass slot entries from the config"
+
+[[own]]
+glob = "tools/registry_pass_fixtures.py"
+owner = "TM10"
+why = "golden generator over Python's start-up registry"
+
+# 2026-12-12: SCRATCH-PRUNE (lane F)
+[[own]]
+glob = "crates/flowtilla-server/tests/data/scratch_prune/**"
+owner = "TM10"
+why = "the on-disk scratch-prune property and its plants (dead pids pruned, live and non-matching kept)"
+# 2026-12-12: Basalt chat C1a + C2 (lane D): the engine-side chat render, wired for Qwen4 packs
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_c1a_render_text.rs"
+owner = "LE4"
+why = "C1a: rendered chat reaches the engine as Python's PROMPT"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/rendered_ids.rs"
+owner = "LE4"
+why = "C1a r3b: the rendered prompt's ids for the continuation"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/reply_golden.json"
+owner = "LE4"
+why = "C1a r3b: Python's PromptText.ids() reply golden"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/reply_golden.rs"
+owner = "LE4"
+why = "C1a r3b: the reply golden's loader"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/basalt_c2_chat_binary.rs"
+owner = "LE4"
+why = "C2: chat through the real binary against Python's PROMPT"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/basalt_c2_render_of.rs"
+owner = "LE4"
+why = "C2: the render only for a Qwen4 pack"
+
+[[own]]
+glob = "tools/c1a_reply_fixtures.py"
+owner = "LE4"
+why = "C1a r3b: reply golden generator over Python's PromptText"
+
+# 2026-12-12: ENGINE-FACTS P1 (lane B/C)
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_engine_facts_p1.rs"
+owner = "TG1"
+why = "ENGINE-FACTS P1: the Basalt backend publishes its live engine facts"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/engine_facts_p1/**"
+owner = "TG1"
+why = "ENGINE-FACTS P1: the stub engine script for the live-facts tests"
+
+# 2026-12-12: LD-R OpenAI reasoning (lane D)
+
+[[own]]
+glob = "crates/flowtilla-api/tests/openai_reasoning_content.rs"
+owner = "LE4"
+why = "LD-R: an earlier turn's reasoning_content and preserve_reasoning on the OpenAI route"
+# 2026-12-12: TM10b-2a (lane A) tests and goldens, and lane F's TM10b-2b-2 goldens
+
+[[own]]
+glob = "crates/flowtilla-router/tests/accounting_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/accounting_tm10b2a_reset.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/actor_totals_reset_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/seed_staged_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/setup_front_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/shown_front_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/vram_idle_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: router accounting, reset, front, seed and VRAM-idle test"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/accounting_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/accounting_tm10b2a_reset/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/r4_router_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/r6_park_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/seed_staged_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/data/shown_front_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generators and plants for the router tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/totals_registry_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: totals registry and reset owner test"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/totals_registry_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generator and plants for the totals tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/totals_reset_tm10b2a.rs"
+owner = "TM10"
+why = "TM10b-2a: totals registry and reset owner test"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/totals_reset_tm10b2a/**"
+owner = "TM10"
+why = "TM10b-2a: Python-made goldens, generator and plants for the totals tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/pricing_tm10b2b2/**"
+owner = "TM10"
+why = "TM10b-2b-2: Python-made pricing and totals-reset route goldens"
+
+[[own]]
+glob = "tools/pricing_fixtures.py"
+owner = "TM10"
+why = "TM10b-2b-2: generator of the pricing route goldens"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/pricing_tm10b2b2.rs"
+owner = "TM10"
+why = "TM10b-2b-2: the gated pricing and totals-reset route tests"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/pricing_mount_tm10b2b2.rs"
+owner = "TM10"
+why = "TM10b-2b-2: the routes over the cfg.live.totals mount"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/support/pricing_rig.rs"
+owner = "TM10"
+why = "TM10b-2b-2: the pricing route test rig"
+
+# 2026-12-13: CN1 canary (lane D)
+
+[[own]]
+glob = "tools/canary/**"
+owner = "CN1"
+why = "CN1: the canary supervisor, restart script, config template and their tests"
+
+# 2026-12-13: PK2a (lane A)
+
+[[own]]
+glob = "crates/flowtilla-server/tests/pk2_pack_boot.rs"
+owner = "PK2"
+why = "PK2a: a model's tokenizer, dialect and cache dir come from its pack"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/pk2_pack_boot/**"
+owner = "PK2"
+why = "PK2a: the pack writers of the pack boot tests"
+
+# 2026-12-13: PYDIGITS (lane A)
+
+[[own]]
+glob = "crates/flowtilla-config/src/pydigits.rs"
+owner = "LB1"
+why = "PYDIGITS: Python's str.isdigit and int() on digit strings, from a table generated from the real Python"
+
+[[own]]
+glob = "crates/flowtilla-config/tests/pydigits.rs"
+owner = "LB1"
+why = "PYDIGITS: the helper against the golden over every code point"
+
+[[own]]
+glob = "crates/flowtilla-config/tests/data/pydigits/**"
+owner = "LB1"
+why = "PYDIGITS: the generator, golden, plants and README"
+# 2026-12-13: prep 1 (R1 + R2): per-model chat defaults and the /props params (lane E)
+
+[[own]]
+glob = "crates/flowtilla-server/tests/chat_defaults_config.rs"
+owner = "LC2"
+why = "prep 1: per-model ChatDefaults and the /props params against the Python goldens"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/props_chat_defaults.rs"
+owner = "LC2"
+why = "prep 1 R2: /props reads the booked sampling defaults"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/server_config_chat_defaults.rs"
+owner = "LC2"
+why = "prep 1 R2: the per-model chat defaults on ServerConfig"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/chat_defaults/**"
+owner = "LC2"
+why = "prep 1: Python-made configs and goldens for the per-model defaults"
+
+[[own]]
+glob = "tools/chat_defaults_fixtures.py"
+owner = "LC2"
+why = "prep 1: generator of the chat-defaults goldens, from the real Python parser"
+
+# 2026-12-13: H3, the routes use the per-model chat defaults (lane D)
+
+[[own]]
+glob = "crates/flowtilla-server/tests/defaults_h3.rs"
+owner = "LC2"
+why = "H3: each route passes the model's own chat defaults to its request"

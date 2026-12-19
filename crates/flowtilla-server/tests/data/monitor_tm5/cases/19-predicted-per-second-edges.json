@@ -1,0 +1,291 @@
+{
+ "name": "19-predicted-per-second-edges",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "p00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 19000.0,
+   "counter": 300.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "p00000000001",
+   "unix": 19001.0,
+   "counter": 301.0,
+   "last_timings": {
+    "generated": 0,
+    "decode_ms": 500.0
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "p00000000001",
+   "as": "zero_rate"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "p00000000002",
+   "path": "/v1/chat/completions",
+   "unix": 19010.0,
+   "counter": 310.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "p00000000002",
+   "unix": 19011.0,
+   "counter": 311.0,
+   "last_timings": {
+    "generated": 5,
+    "decode_ms": 0
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "p00000000002",
+   "as": "zero_decode_ms"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "p00000000003",
+   "path": "/v1/chat/completions",
+   "unix": 19020.0,
+   "counter": 320.0,
+   "req": {
+    "model": "m",
+    "stream": true
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "p00000000003",
+   "api": "openai",
+   "counter": 320.125,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "x"
+      }
+     }
+    ],
+    "timings": {
+     "generated": 0,
+     "decode_ms": 250.0
+    }
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "p00000000003",
+   "unix": 19021.0,
+   "counter": 321.0,
+   "last_timings": null
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "p00000000003",
+   "as": "streamed_zero_rate"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "p00000000004",
+   "path": "/v1/chat/completions",
+   "unix": 19030.0,
+   "counter": 330.0,
+   "req": {
+    "model": "m",
+    "stream": true
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "p00000000004",
+   "api": "openai",
+   "counter": 330.125,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "x"
+      }
+     }
+    ],
+    "timings": {
+     "generated": 4,
+     "decode_ms": 100.0,
+     "predicted_per_second": 9.9
+    }
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "p00000000004",
+   "unix": 19031.0,
+   "counter": 331.0,
+   "last_timings": {
+    "generated": 100,
+    "decode_ms": 10.0
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "p00000000004",
+   "as": "rate_kept"
+  }
+ ],
+ "results": {
+  "zero_rate": {
+   "id": "p00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 19000.0,
+   "finished_at": 19001.0,
+   "state": "completed",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {},
+   "timings": {
+    "generated": 0,
+    "decode_ms": 500.0,
+    "predicted_per_second": 0.0
+   },
+   "wallclock_s": 1.0,
+   "first_token_s": null
+  },
+  "zero_decode_ms": {
+   "id": "p00000000002",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 19010.0,
+   "finished_at": 19011.0,
+   "state": "completed",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\"\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {},
+   "timings": {
+    "generated": 5,
+    "decode_ms": 0
+   },
+   "wallclock_s": 1.0,
+   "first_token_s": null
+  },
+  "streamed_zero_rate": {
+   "id": "p00000000003",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 19020.0,
+   "finished_at": 19021.0,
+   "state": "completed",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "x",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {},
+   "timings": {
+    "generated": 0,
+    "decode_ms": 250.0,
+    "predicted_per_second": 0.0
+   },
+   "wallclock_s": 1.0,
+   "first_token_s": 0.125
+  },
+  "rate_kept": {
+   "id": "p00000000004",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 19030.0,
+   "finished_at": 19031.0,
+   "state": "completed",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "x",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {},
+   "timings": {
+    "generated": 4,
+    "decode_ms": 100.0,
+    "predicted_per_second": 9.9
+   },
+   "wallclock_s": 1.0,
+   "first_token_s": 0.125
+  }
+ },
+ "results_text": {
+  "zero_rate": "{\"id\": \"p00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 19000.0, \"finished_at\": 19001.0, \"state\": \"completed\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {}, \"timings\": {\"generated\": 0, \"decode_ms\": 500.0, \"predicted_per_second\": 0.0}, \"wallclock_s\": 1.0, \"first_token_s\": null}",
+  "zero_decode_ms": "{\"id\": \"p00000000002\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 19010.0, \"finished_at\": 19011.0, \"state\": \"completed\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\"\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {}, \"timings\": {\"generated\": 5, \"decode_ms\": 0}, \"wallclock_s\": 1.0, \"first_token_s\": null}",
+  "streamed_zero_rate": "{\"id\": \"p00000000003\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 19020.0, \"finished_at\": 19021.0, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"x\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {}, \"timings\": {\"generated\": 0, \"decode_ms\": 250.0, \"predicted_per_second\": 0.0}, \"wallclock_s\": 1.0, \"first_token_s\": 0.125}",
+  "rate_kept": "{\"id\": \"p00000000004\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 19030.0, \"finished_at\": 19031.0, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"x\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {}, \"timings\": {\"generated\": 4, \"decode_ms\": 100.0, \"predicted_per_second\": 9.9}, \"wallclock_s\": 1.0, \"first_token_s\": 0.125}"
+ }
+}

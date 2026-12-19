@@ -1,0 +1,11 @@
+{
+  "name": "065-responses-reasoning",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "input": "hi", "reasoning": {"effort": "low"}}
+    }
+  ]
+}

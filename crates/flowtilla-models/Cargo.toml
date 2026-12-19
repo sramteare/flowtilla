@@ -21,7 +21,27 @@ minijinja = { version = "2.24", default-features = false, features = [
 minijinja-contrib = { version = "2.24", default-features = false, features = [
   "pycompat",
 ] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# float_roundtrip: Python's json round-trips floats exactly; without it a Python-written totals file drifts 1 ULP per load/save (TM4).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+# MV1b slice 3: the normalize port's decode set (`serve/engine/vision.py` 36
+# `PILLOW_FORMATS`). `default-features = false` + the nine formats Pillow
+# decodes that this crate carries: PNG, JPEG, BMP, GIF, WEBP, TIFF, TGA, PNM
+# (Pillow's "PPM") and QOI. AVIF and HEIF are left out: the image crate's AVIF
+# needs the heavy `ravif`/libavif stack and HEIF has no decoder at all, so
+# both are refused with the unidentified-format text (a documented followup;
+# see `vision`'s module docs). The integrator approved fetching the missing
+# codec crates on 2026-12-16.
+image = { version = "0.25.10", default-features = false, features = [
+  "png",
+  "jpeg",
+  "bmp",
+  "gif",
+  "webp",
+  "tiff",
+  "tga",
+  "pnm",
+  "qoi",
+] }
 
 [dev-dependencies]
 sha2 = "0.10"

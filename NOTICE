@@ -32,7 +32,64 @@ Derived parts (behaviour ported from Basalt's Python serve/; no Python code is c
 - copied verbatim: conformance/fake-engine/fake_batch.py (from serve/tests/test_parallel.py) and, where
   present, the bundled chat template (serve/chat_template.jinja).
 
+Copied files: `crates/flowtilla-server/web/` holds files copied from Basalt's `serve/web/` (the monitor
+page, its script and stylesheet), under Basalt's MIT License shown above; the page carries Flowtilla
+branding edits (title and wordmark; Basalt's logo, icons and back link removed).
+
+The two Geist fonts are © 2024 The Geist Project Authors under the SIL Open Font License 1.1. Their
+license ships next to them as `crates/flowtilla-server/web/fonts/OFL.txt`; the fonts are embedded in
+the server binary, so a binary release ships that license file with it.
+
 Third-party file: the chat template (prototype/basalt-models/templates/chat_template.jinja, and its test copy
 crates/flowtilla-models/tests/data/jinja_la6/chat_template.jinja) is Qwen's chat template with Unsloth's
 fixes, as bundled by Basalt (serve/chat_template.jinja). Qwen publishes its model templates under the
 Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0); the file is copied unmodified.
+
+Derived code: crates/flowtilla-models/src/qwen4_encoding.rs ports Basalt's serve/models/qwen4_encoding.py,
+which Basalt vendors from the Qwen team's encoding_qwen4.py in the Qwen/Qwen4-35B-A3B model repository (the
+tokenizer-dependent parts pruned), licensed under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). The port is a derivative work of that file.
+
+-------------------------------------------------------------------------------
+
+    ================================================================================
+    DeepSeek-V4.1 chat encoding (https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017), in
+    serve/models/deepseek41_encoding.py
+    ================================================================================
+    
+    MIT License
+    
+    Copyright (c) 2023 DeepSeek
+    
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+    
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+    
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+    
+    ================================================================================
+    Qwen4 chat encoding (https://huggingface.co/Qwen/Qwen4-35B-A3B), Apache License 2.0
+    By the Qwen team.
+    ================================================================================
+    
+    The chat encoder in serve/models/qwen4_encoding.py is vendored from the model repository's encoding_qwen4.py (the
+    tokenizer-dependent parts pruned). Licensed under the Apache License, Version 2.0, reproduced above.
+    
+    ================================================================================
+    FFmpeg (https://ffmpeg.org), declarations in include/basalt/vision/ffmpeg_abi.hpp
+    ================================================================================
+    
+    Basalt neither ships nor links FFmpeg. When video input is used, it loads the
+    FFmpeg shared libraries installed on the machine at run time. The declarations

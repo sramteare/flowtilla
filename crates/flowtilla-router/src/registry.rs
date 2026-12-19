@@ -58,15 +58,39 @@ pub use wait::Await;
 /// [`Event::Registered`](crate::core::types::Event::Registered), dispatched here
 /// through [`crate::core::dispatch`] so the actor stays the `Core`'s only writer
 /// and the invariant checker (`core::invariants`) runs over the model it just
-/// took. The first model registered stands with the Service's own name and no
-/// replicas (the start-up wiring that gives it an engine is phase 2); re-taking a
-/// known id renames it in place - the alias the slot carried until the Service
-/// was read.
+/// took. A model the start-up wiring staged ([`Core::staged`],
+/// [`Setup::stage_model`](crate::api::Setup::stage_model)) is installed here
+/// with the entry and replicas it reserved, under the slot's name - the Python
+/// joins the model to services, engines, pools, front and current only when
+/// `add_service` runs at READY (`serve/router.py` 699-713 @ basalt 0db0a4faa).
+/// A slot that ends FAILED never reaches here: its staged entry stays in
+/// `core.staged`, unread by anything but this install, and the model is in no
+/// book (the refused model of `serve/router.py` 726-735, answered to the 503
+/// of `serve/handler.py` 874-875). Without a staged entry the first model
+/// registered stands with the Service's own name and no replicas (the start-up
+/// wiring that gives it an engine is phase 2); re-taking a known id renames it
+/// in place - the alias the slot carried until the Service was read.
 pub fn on_registered(core: &mut Core, model: ModelId, name: String, _now: Instant) -> Vec<Effect> {
-    core.models
-        .entry(model)
-        .and_modify(|entry| entry.name.clone_from(&name))
-        .or_insert_with(|| Model::new(name, Vec::new(), Vec::new()));
+    if let Some(staged) = core.staged.remove(&model) {
+        for (replica, entry) in staged.replicas {
+            core.replicas.insert(replica, entry);
+        }
+        let mut entry = staged.entry;
+        entry.name.clone_from(&name);
+        core.models.insert(model, entry);
+    } else {
+        core.models
+            .entry(model)
+            .and_modify(|entry| entry.name.clone_from(&name))
+            .or_insert_with(|| Model::new(name, Vec::new(), Vec::new()));
+    }
+    // The first model the books take is the front, and never again
+    // (`serve/router.py` 706-708 @ basalt 0db0a4faa: `add_service` sets
+    // `_front` only while it is `None` - not the config's first, not the
+    // lowest id).
+    if core.front.is_none() {
+        core.front = Some(model);
+    }
     Vec::new()
 }
 

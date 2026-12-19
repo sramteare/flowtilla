@@ -37,7 +37,7 @@ async fn drain(stream: &mut GenStream) {
         match event {
             GenEvent::Done { .. } => break,
             GenEvent::Error(err) => panic!("the engine failed the request: {err}"),
-            GenEvent::Delta(_) => {}
+            GenEvent::Delta(_) | GenEvent::Counted { .. } => {}
         }
     }
 }

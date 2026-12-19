@@ -107,6 +107,7 @@ fn ended(driver: &mut Driver, turn: TurnId) -> Vec<Effect> {
         turn,
         replica,
         generation,
+        summary: None,
     })
 }
 
@@ -125,6 +126,8 @@ fn op_of(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -145,6 +148,8 @@ fn grant_of(effect: &Effect) -> Option<(TurnId, ReplicaId)> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -162,6 +167,8 @@ fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -182,7 +189,9 @@ fn log_of(effect: &Effect) -> Option<String> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
-        | Effect::ApplyVramReserve { .. } => None,
+        | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. } => None,
     }
 }
 
@@ -760,6 +769,8 @@ fn a_swap_opening_on_a_parked_replica_carries_its_wake_credit() {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     });
     assert_eq!(credit, Some(2048), "the load carries the wake credit");
@@ -1032,6 +1043,7 @@ fn a_request_ended_on_an_older_generation_is_refused() {
         turn,
         replica,
         generation: stale,
+        summary: None,
     });
     assert_eq!(logs(driver.effects_since(mark)).len(), 1, "the stale lease is logged");
     assert!(
@@ -1047,6 +1059,7 @@ fn a_request_ended_on_an_older_generation_is_refused() {
         turn,
         replica,
         generation,
+        summary: None,
     });
     assert!(logs(driver.effects_since(mark)).is_empty(), "{:?}", driver.effects());
     assert_eq!(driver.core().turns.get(&turn).map(|t| &t.state), Some(&TurnState::Left));

@@ -6,11 +6,15 @@
     "^resp_[0-9A-Za-z]+$",
     "^call_[0-9A-Za-z]+$",
     "^toolu_[0-9A-Za-z]+$",
-    "^req_[0-9A-Za-z]+$"
+    "^req_[0-9A-Za-z]+$",
+    "^rs_[0-9A-Za-z]+$",
+    "^fc_[0-9A-Za-z]+$",
+    "^ctc_[0-9A-Za-z]+$"
   ],
   "mask_keys": [
     "created",
     "created_at",
+    "completed_at",
     "timings",
     "started",
     "uptime_s",

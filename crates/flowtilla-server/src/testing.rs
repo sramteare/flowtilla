@@ -334,6 +334,14 @@ impl TestServer {
         self.handle.registry()
     }
 
+    /// The router handle the app was built with (B3): a test that stands
+    /// beside the server - the card sampler reports into the same actor with
+    /// it - takes the handle to reach that actor.
+    #[must_use]
+    pub fn handle(&self) -> RouterHandle {
+        self.handle.clone()
+    }
+
     /// Drive one request through the app in-process (axum's tower `oneshot`).
     pub async fn request(&self, req: Request) -> (u16, Value) {
         let response = self.app.clone().oneshot(req).await;
@@ -439,18 +447,12 @@ impl TestServer {
 
 /// The config every test server starts from with `adjust`'s changes, and the
 /// router state built from it through the router's public API (closing task
-/// C1): the fixed `/slots` row the read routes serve, and the co-residency
-/// the config asks for.
+/// C1): the co-residency the config asks for. The `/slots` rows are the engine's
+/// own now (TG1b-1: the route reads `ReplicaBackend::slots_op`), and the fake
+/// engine implements no `Backend::slots`, so a test that reads rows gets the
+/// route's one idle row.
 fn configured(adjust: impl FnOnce(&mut ServerConfig)) -> (ServerConfig, Setup) {
-    let fake_rows: crate::routes::SlotRows = Arc::new(|_replica| {
-        vec![json!({
-            "id": 0, "n_ctx": 4096, "state": "idle", "model": Value::Null, "is_processing": false,
-        })]
-    });
-    let mut cfg = ServerConfig {
-        slot_rows: fake_rows,
-        ..TestServer::base_config()
-    };
+    let mut cfg = TestServer::base_config();
     adjust(&mut cfg);
     let setup = Setup::new(Config {
         co_resident: cfg.co_resident,
@@ -461,7 +463,8 @@ fn configured(adjust: impl FnOnce(&mut ServerConfig)) -> (ServerConfig, Setup) {
 
 /// A reading of a `card_count`-card machine: the `/v1/cards` rows and the
 /// card numbers `card_numbers` accepts are the reading's (R2.9, R2.2 step 4).
-fn machine_snapshot(card_count: u32) -> Snapshot {
+#[must_use]
+pub fn machine_snapshot(card_count: u32) -> Snapshot {
     Snapshot {
         taken_at: Instant::now(),
         cards: (0..card_count)

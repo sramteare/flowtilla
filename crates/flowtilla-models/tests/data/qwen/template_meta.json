@@ -1,0 +1,15 @@
+{
+ "generated_by": "crates/flowtilla-models/tests/data/qwen/gen_qwen_corpora.py",
+ "command": "BASALT/.venv/bin/python -I crates/flowtilla-models/tests/data/qwen/gen_qwen_corpora.py --basalt BASALT --pack PACK",
+ "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+ "pack": "Qwen3.8-FN-UD-Q4_K_XL.self-converted.basalt",
+ "chat_template_sha256": "12827f24b742ea4e80cdc12dbcf9622227056b9f797252a3149263d4f9aaadce",
+ "sources": [
+  "serve/models/qwen.py:10-39",
+  "serve/models/__init__.py:18-57",
+  "serve/frontend.py:47-72",
+  "serve/frontend.py:258-275",
+  "serve/frontend.py:858",
+  "serve/util/text.py:7"
+ ]
+}

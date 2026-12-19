@@ -1,0 +1,79 @@
+{
+  "state": "one loaded model (alias \"m\"), no requests - the state crates/flowtilla-server/tests/tool_gate.rs boots Flowtilla in (a Basalt model over the real minimal pack and the conformance fake engine at --max-running 2 --ready 4096), and the state the Python values below were read for (the capture: tests/tool_gate/README.md, \"The golden's Python values\")",
+  "reference": "Python Basalt at basalt-live-main 0db0a4faa (serve/handler.py, serve/router.py, serve/service.py), as the operator tool llm-stats parses it; the per-field Python lines are cited in tests/tool_gate/README.md",
+  "fields": {
+    "engine": "basalt",
+    "info": {
+      "model": "m",
+      "ctx": 4096
+    },
+    "cards": ["m"],
+    "counters": {
+      "prompt_tokens_total": 0,
+      "prompt_tokens_cached_total": 0,
+      "prompt_seconds_total": 0.0,
+      "tokens_predicted_total": 0,
+      "tokens_predicted_seconds_total": 0.0,
+      "requests_processing": 0,
+      "requests_deferred": 0
+    },
+    "slots": {
+      "rows": [
+        {
+          "id": 0,
+          "n_ctx": 4096,
+          "is_processing": false,
+          "state": "idle",
+          "ctx_used": 0,
+          "tok_s": 0.0,
+          "generated": 0,
+          "max_tokens": null,
+          "prompt_tokens": 0,
+          "prefill_done": 0,
+          "reused": null,
+          "ttft_s": null,
+          "prompt_ms": null,
+          "started": null,
+          "drafts_offered": null,
+          "drafts_accepted": null,
+          "hit": null,
+          "api": null,
+          "model": null,
+          "draft_len": null,
+          "path": null,
+          "accept_pos": null,
+          "accept_hist": null
+        },
+        {
+          "id": 1,
+          "n_ctx": 4096,
+          "is_processing": false,
+          "state": "idle",
+          "ctx_used": 0,
+          "tok_s": 0.0,
+          "generated": 0,
+          "max_tokens": null,
+          "prompt_tokens": 0,
+          "prefill_done": 0,
+          "reused": null,
+          "ttft_s": null,
+          "prompt_ms": null,
+          "started": null,
+          "drafts_offered": null,
+          "drafts_accepted": null,
+          "hit": null,
+          "api": null,
+          "model": null,
+          "draft_len": null,
+          "path": null,
+          "accept_pos": null,
+          "accept_hist": null
+        }
+      ],
+      "groups": [
+        null
+      ]
+    }
+  },
+  "known_gaps": []
+}

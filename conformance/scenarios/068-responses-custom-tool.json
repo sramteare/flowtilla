@@ -1,0 +1,16 @@
+{
+  "name": "068-responses-custom-tool",
+  "server_args": ["--script", "<tool_call>\n<function=write_file>\n<parameter=input>\nhello file\n</parameter>\n</function>\n</tool_call>"],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "input": "write it",
+        "tools": [{"type": "custom", "name": "write_file", "description": "write a file"}]
+      }
+    }
+  ]
+}

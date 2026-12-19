@@ -26,6 +26,7 @@ mod err_kind;
 mod ordering;
 pub mod solo;
 pub mod tally;
+pub mod text_prompt;
 
 pub(super) use ordering::first_max;
 
@@ -92,6 +93,14 @@ pub struct EngineFacts {
     pub eos_ids: Vec<i64>,
     /// READY's `max_context` (process.py:395-399).
     pub max_context: i64,
+    /// The last context a READY ever named - Python's `known_ctx`, which
+    /// "survives a failed restart" (process.py P436: `start` resets
+    /// `max_context` to 0 and leaves `known_ctx` alone, and a READY with a
+    /// context > 0 writes both). A task's facts are one READY's snapshot, so
+    /// the two read the same figure here; the field exists for the fallback
+    /// chain Python's `_fit`/`_prepare_text` run (`ctx <= 0` -> `known_ctx` ->
+    /// only then the starting 503) and for a future live-facts publish.
+    pub known_ctx: i64,
     /// Whether this engine takes slots at all, and how it holds them (process.py:108-113).
     pub batch: BatchFacts,
     /// The context one slot holds; `None` when the engine takes no slots (design `EngineFacts`).
@@ -161,6 +170,15 @@ pub enum Output {
     Heartbeat,
     /// A read-progress note (the [`ReadNote`] variants).
     Progress(ReadNote),
+    /// The engine counted the prompt (TG1b-2): a solo GENT's `PT <n> <max_new>` (process.py:2084-2089) or a
+    /// held prompt's `PROMPT <handle> <n>` reply (process.py:1896-1905), and - a request that carries no such
+    /// line at all - the request's own token count when it starts. The glue turns `n` into
+    /// [`Producer::counted`](crate::generate::Producer::counted): the count carries the prompt's own count and
+    /// nothing else, the engine's cut of the answer is not part of it (TG1b-2).
+    Counted {
+        /// What the engine counted the prompt to be.
+        n: i64,
+    },
     /// The session says the engine goes; the glue kills and restarts it (design "the core emits the silent error
     /// plus `KillEngine`").
     KillEngine { reason: String },
@@ -393,4 +411,12 @@ pub trait Core {
     fn deadline(&self) -> Option<Now>;
     /// True once the drain is over and exactly one [`End`] was emitted (invariant 1).
     fn finished(&self) -> bool;
+    /// The draft windows this request read and the tokens those windows delivered, the run in
+    /// progress (process.py:244-250 `_count_window`/`window_stats`, read at P1779): `(0, 0)` for a
+    /// core that keeps no window counter (TG1b-2). Read-only - the glue snapshots it at every
+    /// delivered token - and never an [`Output`]: Python's counter is the service's status figure.
+    #[must_use]
+    fn window_stats(&self) -> (i64, i64) {
+        (0, 0)
+    }
 }

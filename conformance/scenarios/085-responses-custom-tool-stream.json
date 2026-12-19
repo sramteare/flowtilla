@@ -1,0 +1,28 @@
+{
+  "name": "085-responses-custom-tool-stream",
+  "server_args": [
+    "--script",
+    "<tool_call>\n<function=write_file>\n<parameter=input>\nhello stream\n</parameter>\n</function>\n</tool_call>"
+  ],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "basalt",
+        "input": "write it",
+        "stream": true,
+        "tools": [
+          {
+            "type": "custom",
+            "name": "write_file",
+            "description": "write a file"
+          }
+        ]
+      }
+    }
+  ]
+}

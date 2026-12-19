@@ -14,21 +14,108 @@ path = "src/main.rs"
 
 [dependencies]
 flowtilla-config = { path = "../flowtilla-config" }
-flowtilla-hw = { path = "../flowtilla-hw" }
+# Task LC5 (plan §12 item 5): the binary reads the cards through NVML at
+# start-up (`Nvml::new`), falling back to `ProcFs` alone when there is no
+# driver.
+flowtilla-hw = { path = "../flowtilla-hw", features = ["nvml"] }
 flowtilla-engine = { path = "../flowtilla-engine" }
 flowtilla-models = { path = "../flowtilla-models" }
 flowtilla-router = { path = "../flowtilla-router" }
 flowtilla-api = { path = "../flowtilla-api" }
 axum = "0.8"
-tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
-serde_json = "1"
+# Task LC5: `rt-multi-thread` for the binary's runtime, `signal` for the
+# SIGINT/SIGTERM shutdown (`tokio::signal::unix`).
+tokio = { version = "1", features = [
+  "rt",
+  "rt-multi-thread",
+  "net",
+  "time",
+  "sync",
+  "signal",
+] }
+# float_roundtrip: Python's json round-trips floats exactly; without it a Python-written totals file drifts 1 ULP per load/save (TM4).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+# RC1b (in-server recorder): the v1 `Record` derives `Serialize` so a record is
+# one `serde_json` line in the Python's key order. serde is already in the lock
+# through serde_json and flowtilla-conformance (plan §7.12); the derive feature
+# is the one flowtilla-conformance's entry uses.
+serde = { version = "1", features = ["derive"] }
+# Task LC5 (plan §12 item 5): `startup.rs`'s `KillTree` ends a process with
+# SIGKILL through `flowtilla_engine::process::signal`'s safe rustix wrappers
+# and names `rustix::process::Signal` itself. EXACTLY the version and features
+# of flowtilla-engine's entry, so the lock keeps one rustix (cargo-deny's bans
+# and `cargo tree -i rustix` stay clean). RC1b adds `fs`: the recorder opens a
+# day file with `O_NOFOLLOW` (`recorder/store.rs`), the same feature
+# flowtilla-engine's `fs` entry already carries for its image-dir open.
+rustix = { version = "1.1", default-features = false, features = [
+  "std",
+  "process",
+  "fs",
+] }
 tower = { version = "0.5", features = ["util"] }
+# RC1b (in-server recorder): the capture wrappers implement `http_body::Body`
+# so a recorded response keeps its exact framing (`size_hint`, `is_end_stream`
+# and every frame forwarded unchanged - a JSON answer stays Content-Length, a
+# stream stays chunked). `Frame`/`SizeHint` are not re-exported by axum, so the
+# trait's own crate is a direct dep; already in the lock through axum/hyper at
+# the same major (plan §7.12).
+http-body = "1"
+# RC1b (in-server recorder): the record's `req_body`/`chunks` base64 when a
+# piece is not UTF-8 (`text_or_b64`), matching `tools/recorder/recorder.py`'s
+# `base64.b64encode`. 0.23 is already in the lock through flowtilla-api and
+# flowtilla-engine (plan §7.12).
+base64 = "0.23"
 # The SSE body is a `Stream` of `Bytes` (axum's `Body::from_stream`); the
 # receiver half of the driver's channel is adapted by hand, which is all this
 # brings in (already in the lock through axum, plan §7.12).
 futures-util = { version = "0.3", default-features = false }
+# Task LC5 (plan §12 item 3, docs/design.md line 9): logging is `tracing` with
+# OpenTelemetry (OTLP export). The `fmt` layer is always built; the four OTel
+# crates are the optional `otel` feature below, and only `startup.rs`'s
+# `init_telemetry` assembles them (design.md line 87: the Python's `[server]`
+# console lines are not kept). One compatible set: `tracing-opentelemetry`
+# 0.34 requires `opentelemetry` 0.33 (`cargo tree -i opentelemetry` shows
+# 0.33.1 alone); 0.33's `BatchSpanProcessor` is the stable std-thread one, so
+# no runtime feature is asked for.
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = [
+  "env-filter",
+  "fmt",
+  "json",
+] }
+# SWAPLOG r2: the durable daily swap-events file. `tracing-appender`'s
+# `RollingFileAppender` is the writer of the `flowtilla::swap` events layer
+# (one `swaps.YYYY-MM-DD.jsonl` per day); it is used directly as the layer's
+# MakeWriter, never wrapped in `non_blocking` (a crash must not drop buffered
+# lines; swaps are rare).
+tracing-appender = "0.2"
+# OTLP over http/proto with the BLOCKING reqwest client (the provider is
+# built before the tokio runtime exists, where the async client's runtime
+# would be the problem); `grpc-tonic` (and tonic itself) is never asked for.
+opentelemetry = { version = "0.33.1", optional = true }
+opentelemetry_sdk = { version = "0.33.1", optional = true }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
+  "http-proto",
+  "reqwest-blocking-client",
+], optional = true }
+tracing-opentelemetry = { version = "0.34.0", optional = true }
+
+[features]
+# Task LC5 (plan §12 item 3): `otel` puts the OTLP exporter behind the `dep:`
+# optional deps above, so `--no-default-features` builds (and runs) with the
+# `fmt` layer alone and no exporter, provider or network client in the tree.
+default = ["otel"]
+otel = [
+  "dep:opentelemetry",
+  "dep:opentelemetry_sdk",
+  "dep:opentelemetry-otlp",
+  "dep:tracing-opentelemetry",
+]
 
 [dev-dependencies]
+# Test-only: web_tm5b.rs hashes the model path with sha256 (PK2's src no
+# longer needs sha2, so the merge dropped it; the version string is phase1's).
+sha2 = "0.10"
 axum = "0.8"
 tokio = { version = "1", features = [
   "rt",
@@ -38,8 +125,3 @@ tokio = { version = "1", features = [
   "time",
   "test-util",
 ] }
-
-# Phase 1 skeleton: the modules are empty until their owning task lands, so
-# these path deps (plan §3) are declared but not yet referenced in code.
-[package.metadata.cargo-machete]
-ignored = ["flowtilla-models"]

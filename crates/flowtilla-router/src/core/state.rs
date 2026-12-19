@@ -13,8 +13,9 @@ use flowtilla_hw::hardware::Snapshot;
 
 use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB};
 use crate::core::types::{
-    Card, Cards, Effect, Generation, Hold, HoldId, IdSource, LoadKind, ModelId, Need, Op, OpId, Outcome, PlacementId,
-    RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
+    Card, Cards, Effect, Generation, HeldSettle, Hold, HoldId, IdSource, LoadKind, ModelId, Need, Op, OpId, Outcome,
+    PlacementId, RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId,
+    TurnKind,
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
@@ -154,6 +155,36 @@ pub struct Model {
     /// replica carries no engine argv of its own, so a pool's replicas share one
     /// key until an event of its own carries each engine's words.
     pub flags: Option<Vec<String>>,
+    /// The requests this model has accounted (TM10b-2a): Python's
+    /// `account.requests_done` (basalt @ 0db0a4faa serve/service.py 251), the
+    /// ONE counter - the history row's number (`r_{requests_done:04d}`, 2326)
+    /// and the totals books' `requests` both come from it. Seeded at start
+    /// from the model's totals file (`load_totals`, 310-311,
+    /// [`crate::api::Setup::seed_requests`]); a totals reset zeroes it
+    /// (`Event::TotalsReset`).
+    pub requests_done: u64,
+}
+
+/// One model's totals reset in flight (TM10b-2a M2, [`Core::totals_resets`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TotalsResetState {
+    /// The reset running now: its ticket, and the instant the sweep ends it as
+    /// failed when no outcome came ([`crate::bounds::TOTALS_RESET_DEADLINE`]
+    /// after it began).
+    pub running: (u64, Instant),
+    /// The resets that arrived while one runs, in arrival order: each begins
+    /// when the one before it ends, as Python's lock serializes them.
+    pub queued: VecDeque<u64>,
+    /// The settles that came while a reset runs, in the order they came: each
+    /// summary is recorded in the history at once but numbered and accounted
+    /// only once the reset's outcome is known - Python's request waiting on
+    /// `status_lock` (basalt @ 0db0a4faa serve/service.py 2284). Each carries
+    /// what the numbering and the accounting read, so a settle whose record the
+    /// history cap (`HISTORY_LIMIT`) evicted meanwhile is still numbered and
+    /// counted; only its history placement is skipped, as Python's capped deque
+    /// drops the row too. Bounded by the settles of one reset: the reset ends
+    /// within [`crate::bounds::TOTALS_RESET_DEADLINE`].
+    pub held: VecDeque<HeldSettle>,
 }
 
 impl Model {
@@ -176,6 +207,7 @@ impl Model {
             sleep_refused_at: None,
             pack: None,
             flags: None,
+            requests_done: 0,
         }
     }
 }
@@ -309,6 +341,28 @@ pub struct PoolSessions {
     pub entries: Vec<(SessionKey, ReplicaId)>,
 }
 
+/// A model booked but not yet registered (rule 12c, `add_service`): the model
+/// entry and its replicas as [`Setup::stage_model`](crate::api::Setup::stage_model)
+/// reserved them, held OUTSIDE `models` and `replicas` until the start-up
+/// slot turns READY and [`registry::on_registered`](crate::registry::on_registered)
+/// installs them into the books under the slot's name.
+///
+/// In the Python a starting or a refused model is in none of the router's
+/// books - services, engines, pools, front, current included - until
+/// `add_service` runs at READY (`serve/router.py` 699-713 @ basalt
+/// 0db0a4faa); this is the Rust's half of that: the books hold nothing about a
+/// model the registration has not taken yet, so the gate's `core.models`
+/// membership stays the Python's `services` and a refused model never bypasses
+/// it. Nothing in the core reads a staged entry - the invariant checker walks
+/// the books, and a staged model is in none of them until it is installed.
+#[derive(Debug)]
+pub struct Staged {
+    /// The model entry to install, under the slot's name at READY.
+    pub entry: Model,
+    /// The replicas to install with it, in the order they were staged.
+    pub replicas: Vec<(ReplicaId, Replica)>,
+}
+
 /// Everything the router knows (design.md §4.1).
 ///
 /// One owner, events in, effects out: no locks, no I/O and no clock of its own
@@ -321,6 +375,16 @@ pub struct Core {
     pub models: BTreeMap<ModelId, Model>,
     /// Every replica, keyed by its id (P1).
     pub replicas: BTreeMap<ReplicaId, Replica>,
+    /// Models booked but not yet registered (rule 12c, `add_service`,
+    /// `serve/router.py` 699-713 @ basalt 0db0a4faa): the entries and
+    /// replicas [`Setup::stage_model`](crate::api::Setup::stage_model)
+    /// reserved for the start-up slots, OUTSIDE `models` and `replicas`.
+    /// Nothing in the core reads them - the gate's `core.models` membership
+    /// is the Python's `services` - and the one touch is the install in
+    /// [`registry::on_registered`](crate::registry::on_registered) when a
+    /// slot turns READY; a slot that ends FAILED never installs, and its
+    /// staged entry stays here, unread.
+    pub staged: BTreeMap<ModelId, Staged>,
     /// The process tree per replica, the engine's own pid first then its sidecars
     /// (rule R1.2 `_own_pids`): the memory they hold on a card is the router's,
     /// not an outside job's. Kept while the replica's process is alive - a Parked
@@ -360,6 +424,16 @@ pub struct Core {
     pub in_flight: BTreeMap<ReplicaId, u64>,
     /// The model whose turns run now: the last loaded (T12).
     pub current: Option<ModelId>,
+    /// The front: the model the status routes show while none is loaded
+    /// (basalt @ 0db0a4faa serve/router.py 346, 683-685, 707: `_front` is the
+    /// FIRST service the router took - `services[0]` for the models it was
+    /// built with, else the first `add_service` at READY - not the config's
+    /// first model). `None` until a model joins the books.
+    ///
+    /// HOOK in the TM10b-2a shown commit: nothing sets it yet; the run that
+    /// fills it sets it where a model first joins the books (`Setup`'s booking
+    /// and `registry::on_registered`) and `views::shown` falls back to it.
+    pub front: Option<ModelId>,
     /// The loaded models, in load order (T12).
     pub residents: Vec<ModelId>,
     /// The swap under way; at most one, and no other decision is made while it
@@ -393,6 +467,10 @@ pub struct Core {
     /// (`schedule::on_leave`, T11) and read by the history view (`views`):
     /// the record stays with its model across a swap's ends.
     pub history: BTreeMap<ModelId, VecDeque<RequestRecord>>,
+    /// The totals resets in flight, per model (TM10b-2a M2): the core's stand-in
+    /// for Python's `status_lock` held across the file reset (basalt @ 0db0a4faa
+    /// serve/handler.py 737-742). A model with no entry has no reset pending.
+    pub totals_resets: BTreeMap<ModelId, TotalsResetState>,
     /// The turns that have ended, so a late report is stale (design.md §4.1).
     /// Every ended turn carries one - written at the point where it ends where
     /// the ending is reachable from the books that end it, and stamped by the
@@ -485,6 +563,7 @@ impl Core {
             config,
             models: BTreeMap::new(),
             replicas: BTreeMap::new(),
+            staged: BTreeMap::new(),
             pids: BTreeMap::new(),
             placements: BTreeMap::new(),
             queue: VecDeque::new(),
@@ -493,6 +572,7 @@ impl Core {
             running_by: BTreeMap::new(),
             in_flight: BTreeMap::new(),
             current: None,
+            front: None,
             residents: Vec::new(),
             swap: None,
             unloading: None,
@@ -511,6 +591,7 @@ impl Core {
             sleep: SleepControl::default(),
             errors: BTreeMap::new(),
             history: BTreeMap::new(),
+            totals_resets: BTreeMap::new(),
             tombstones: BTreeMap::new(),
             ops: BTreeMap::new(),
             pending: BTreeMap::new(),

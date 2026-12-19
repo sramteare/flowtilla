@@ -49,7 +49,9 @@ mod shaper;
 mod shaper_end;
 mod shaper_pass;
 mod shaper_token;
+mod sink;
 mod stops;
+mod tool_calls;
 
 pub use budget::{
     answer_budget, answer_reserve, reasoning_budget, request_budget, wrap_up_fits, AnswerRoom, RequestBudget,
@@ -62,4 +64,5 @@ pub use shaper::{
     Action, BudgetFlags, DoneInfo, Next, OnceFlags, PassFlags, PassPlan, QuoteFlags, ReplyFlags, ShapeCaps,
     ShapeConfig, ShapeDialect, ShapePrompt, Shaper, ShaperError, Step, CTX_SLACK,
 };
+pub use sink::{shaper_sinks, ShapeModel, ShaperSink};
 pub use stops::{cut, finish_stops, StopMatcher};

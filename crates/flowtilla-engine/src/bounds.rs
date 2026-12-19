@@ -59,6 +59,15 @@ pub const PARK_BUSY_WAIT_S: u64 = 3;
 /// L778, L786, L805.
 pub const ENGINE_OP_S: u64 = 120;
 
+/// One `ENC`/`ENCV` encode round trip may take this long; past it the engine is
+/// retired ("a late reply leaves the command stream unsafe to reuse, so the next
+/// request restarts a fresh one").
+///
+/// Python: `ProcessEngine.ENC_TIMEOUT_S = 300.0`, `serve/engine/process.py`
+/// L903 (the sidecar's twin is `vision.VISION_ENCODE_S = 300.0`,
+/// `serve/engine/vision.py` L26).
+pub const VISION_ENCODE_S: u64 = 300;
+
 /// An engine that was ready and has not answered ready for this long is failed:
 /// `SGLang`'s 503 also means wedged, so a timed-out probe reads as `Loading`.
 ///

@@ -26,21 +26,25 @@ use axum::routing::{get, post};
 use axum::Router;
 use flowtilla_router::api::{Await, ModelId, RouterHandle, StartupView, QUEUE_BEAT_S, REGISTER_WAIT_S, RETRY_AFTER_S};
 use tokio::sync::watch;
+use tower::Layer as _;
 
 mod body;
 mod cards;
 mod chat;
 mod control;
+mod error_map;
 mod gates;
+pub mod logs;
+mod media;
+mod messages;
+pub mod monitor;
+pub mod pricing;
+mod pyjson;
+mod responses;
 mod status;
-
-/// How the `/slots` read gets one replica's per-slot engine rows (rule R5.4:
-/// the (resident, replica, cards, mode) snapshot comes from the owner, the
-/// engine rows from each replica outside it). `crates/flowtilla-engine`'s
-/// `Backend` trait has no row query yet (task 12d's engine HTTP session), so
-/// the seam is this closure: production answers empty rows until it lands, a
-/// test hands a fixed fake row.
-pub type SlotRows = Arc<dyn Fn(flowtilla_router::api::ReplicaId) -> Vec<serde_json::Value> + Send + Sync>;
+mod turn;
+mod util;
+pub mod web;
 
 /// What the routes need beyond the router handle: the configured models and
 /// their never-reused ids (assigned with the `Core` by the start-up wiring),
@@ -104,18 +108,85 @@ pub struct ServerConfig {
     /// The `/v1/models` row's `created`: the server's start, in unix seconds
     /// (Python `int(svc.started_at)`).
     pub created: u64,
-    /// The per-replica engine rows of `/slots` (see [`SlotRows`]).
-    pub slot_rows: SlotRows,
     /// The `--gbnf-grammar` option: whether a request may carry its own GBNF
     /// `grammar`. Off by default, as in the Python (`serve/config.py:792`); a
     /// request's grammar is then the 400 "start the server with
     /// --gbnf-grammar on" (`serve/handler.py:1261-1262`).
     pub gbnf_grammar: bool,
+    /// Each model's tokenizer and chat template
+    /// ([`crate::model_text::ModelText`]): what `/tokenize`, `/detokenize` and
+    /// `/apply-template` read. Empty by default - LC5 fills it from
+    /// flowtilla-models; a model with none answers those routes 503.
+    pub model_text: std::collections::BTreeMap<ModelId, Arc<dyn crate::model_text::ModelText>>,
+    /// Each model's engine facts ([`crate::facts::Facts`]): what `/props` and
+    /// `/v1/status` add beyond the core's books, and what `/slots` reads its
+    /// rows' `n_ctx` from (`serve/service.py` 1148: the engine's
+    /// `max_context`). `None` for a model is "no facts" and every route answers
+    /// as without them; the default answers `None` for every model - the
+    /// production table fills the static part per booked model through
+    /// [`crate::facts::EngineFacts::with_static`] (ENGINE-FACTS P3).
+    pub engine_facts: crate::facts::EngineFacts,
+    /// The routes whose state only the start-up can build (TM10b-2b): each is
+    /// mounted when set. `main.rs` sets every field, except that with telemetry
+    /// OFF (TM12's `FLOWTILLA_TELEMETRY` switch) it leaves it at the `None`
+    /// default; `None` is for tests and for that OFF boot.
+    pub live: LiveRoutes,
+    /// The per-model chat defaults the start-up wiring booked: what every chat
+    /// request of that model starts from. The service's fields are their source
+    /// (basalt @ 0db0a4faa, `serve/server.py:509-512`).
+    pub chat_defaults: std::collections::BTreeMap<ModelId, flowtilla_api::openai::request::ChatDefaults>,
+    /// The per-model ordered merged sampling map: the one source `/props` reads.
+    /// The service's fields merged over the sampling defaults are its source
+    /// (basalt @ 0db0a4faa, `serve/server.py:509-512`, the merge at
+    /// `serve/server.py:440`); the key order is that merged dict's insertion
+    /// order, which `serde_json::Map` keeps in this crate.
+    pub sampling_defaults: std::collections::BTreeMap<ModelId, serde_json::Map<String, serde_json::Value>>,
+    /// The operator's image-source policy (`MV1b` slice 1): the checked
+    /// `--image-url-host`/`--image-dir`/`--image-remote-only` settings as an
+    /// [`ImageSources`](flowtilla_engine::media::ImageSources), the request's own
+    /// fields at their defaults. Every generating route folds the connection's
+    /// classification in ([`crate::media::request_access`], the port of
+    /// `handler.py` 320-323 `_image_access`) before the request goes down. The
+    /// Python's counterpart is `shared.image_sources` (`serve/server.py:636-637`,
+    /// built and checked at 632-635).
+    pub image_sources: flowtilla_engine::media::ImageSources,
+    /// The per-model `--video-max-tokens` budget (`MV1b` slice 1): the most image
+    /// tokens one video may take over all its frames, for the models the server
+    /// named one for. The generating routes pass it on the request's
+    /// `video_max_tokens`. Python resolves its chain per model at the Service's
+    /// build (`serve/server.py:503`: the server option, else the dialect's, else
+    /// the 8192 default); the resolution after this option belongs to the media
+    /// path, which is where the dialect and the default live.
+    pub video_max_tokens: std::collections::BTreeMap<ModelId, u32>,
+    /// The in-server request recorder (`RC1b`, `docs/plan.md` row RC1): `None` -
+    /// the default - records nothing and [`app`] mounts no recorder layer, so
+    /// every existing test and the default server pay nothing. `Some` records
+    /// every request to the store; the binary builds it from the
+    /// `FLOWTILLA_RECORD_*` environment at start-up (`crate::recorder`).
+    pub recorder: Option<Arc<crate::recorder::Recorder>>,
+}
+
+/// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`;
+/// TM10's `/metrics` wiring added `telemetry`.
+#[derive(Clone, Default)]
+pub struct LiveRoutes {
+    /// `/api/logs`, `/api/logs/stream` (`serve/handler.py` 543-548).
+    pub logs: Option<logs::LogsState>,
+    /// `/api/monitor` (handler.py 505) and `/api/monitor/clear` (629-632).
+    pub monitor: Option<Arc<dyn monitor::MonitorHub>>,
+    /// `/api/pricing`, `/api/totals-reset` (basalt @ 0db0a4faa serve/handler.py 705-744); the start-up fills it.
+    pub totals: Option<crate::telemetry::live_input::TotalsRegistry>,
+    /// The telemetry hub's handle (TM10): the `/metrics` read's source of the
+    /// hardware attribute - the hub's latest snapshot, whose hardware the
+    /// sampler reads once per scrape. `None` with telemetry OFF (TM12's
+    /// `FLOWTILLA_TELEMETRY` switch) and in tests: the `/metrics` input then
+    /// carries the corpus's no-telemetry-attribute value.
+    pub telemetry: Option<crate::telemetry::TelemetryHandle>,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        let empty_rows: SlotRows = Arc::new(|_replica| Vec::new());
+        let no_facts = crate::facts::EngineFacts::none();
         Self {
             models: Vec::new(),
             api_key: String::new(),
@@ -131,9 +202,33 @@ impl Default for ServerConfig {
             register_wait: REGISTER_WAIT_S,
             queue_beat: QUEUE_BEAT_S,
             created: 0,
-            slot_rows: empty_rows,
             gbnf_grammar: false,
+            model_text: std::collections::BTreeMap::new(),
+            engine_facts: no_facts,
+            live: LiveRoutes::default(),
+            chat_defaults: std::collections::BTreeMap::default(),
+            sampling_defaults: std::collections::BTreeMap::default(),
+            image_sources: flowtilla_engine::media::ImageSources::default(),
+            video_max_tokens: std::collections::BTreeMap::default(),
+            recorder: None,
         }
+    }
+}
+
+impl ServerConfig {
+    /// A model's chat defaults: what every request of that model starts from. A
+    /// model the start-up wiring booked no defaults for gets the neutral ones
+    /// (`ChatDefaults::default()`).
+    #[must_use]
+    pub fn chat_defaults_of(&self, model: ModelId) -> flowtilla_api::openai::request::ChatDefaults {
+        self.chat_defaults.get(&model).cloned().unwrap_or_default()
+    }
+
+    /// A model's ordered sampling defaults, `None` for a model nothing booked
+    /// them for.
+    #[must_use]
+    pub fn sampling_defaults_of(&self, model: ModelId) -> Option<&serde_json::Map<String, serde_json::Value>> {
+        self.sampling_defaults.get(&model)
     }
 }
 
@@ -151,17 +246,38 @@ pub(crate) struct Shared {
 }
 
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
-/// route answers axum's 405 until task 6b-2's chat routes add the Python's
-/// `POST_ONLY_PATHS` body; unknown paths answer 404 `{"error": {"message":
-/// "not found"}}` like the Python's default.
+/// route is answered by [`fallback`], which gives the Python's `POST_ONLY_PATHS`
+/// 405 with `Allow: POST` - both the unmounted paths (through `.fallback`) and
+/// the mounted `.route(p, post(h))` ones (through `.method_not_allowed_fallback`);
+/// unknown paths answer 404 `{"error": {"message": "not found"}}` like the
+/// Python's default.
 pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
+    // Built before `Shared` takes the handle and the config.
+    let live_logs = cfg
+        .live
+        .logs
+        .clone()
+        .map(|s| logs::LogsRoutes::new(handle.clone(), cfg.clone(), s));
+    let live_monitor = cfg
+        .live
+        .monitor
+        .clone()
+        .map(|hub| monitor::MonitorState::new(handle.clone(), cfg.clone(), hub));
+    let live_totals = cfg
+        .live
+        .totals
+        .clone()
+        .map(|registry| pricing::PricingRoutes::new(handle.clone(), cfg.clone(), registry));
+    // RC1b: the recorder is taken before `cfg` moves into `Shared`; `None` (the
+    // default) mounts no recorder layer at all.
+    let recorder = cfg.recorder.clone();
     let startup = handle.startup();
     let shared = Shared {
         handle,
         cfg: Arc::new(cfg),
         startup,
     };
-    Router::new()
+    let mut app = Router::new()
         .route("/health", get(status::health))
         .route("/api/health", get(status::health))
         .route("/v1/models", get(status::models))
@@ -180,14 +296,62 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/models/load", post(control::v1_load))
         .route("/models/unload", post(control::v1_unload))
         .route("/v1/chat/completions", post(chat::chat_completions))
+        .route("/v1/messages", post(messages::messages))
+        .route("/v1/messages/count_tokens", post(messages::count_tokens))
+        .route("/v1/v1/messages", post(messages::messages))
+        .route("/v1/v1/messages/count_tokens", post(messages::count_tokens))
+        .route("/v1/completions", post(util::completions))
+        .route("/v1/responses", post(responses::responses))
+        .route("/v1/responses/", post(responses::responses))
+        .route("/v1/responses/{*rest}", post(responses::responses_nested))
+        .route("/tokenize", post(util::tokenize))
+        .route("/detokenize", post(util::detokenize))
+        .route("/apply-template", post(util::apply_template))
+        // TM5b: the monitor page and the files it loads. `web::router()`
+        // carries no state; `with_state(())` types it as the app's
+        // `Router<Shared>` so the merge lands before the edge layer, which
+        // then fronts these routes, as Python's `parse_request` fronts the
+        // page and the file branches (`serve/handler.py` 464-503).
+        .merge(web::router().with_state(()));
+    // TM10b-2b-1: merged before the fallback and under the edge layer, as the
+    // web router is, so Python's `parse_request` still fronts them
+    // (handler.py 497-549, 623-744). No path overlaps a mounted one.
+    if let Some(state) = live_logs {
+        app = app.merge(logs::router(state).with_state(()));
+    }
+    if let Some(state) = live_monitor {
+        app = app.merge(monitor::router(state).with_state(()));
+    }
+    if let Some(routes) = live_totals {
+        app = app.merge(pricing::gated_router(routes).with_state(()));
+    }
+    let app = app
         .fallback(fallback)
+        .method_not_allowed_fallback(fallback)
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
-        .with_state(shared)
+        .with_state(shared);
+    // RC1b: the recorder wraps the whole app from outside every method router,
+    // so it sees every request - the generation, control and status routes, the
+    // web UI, and the 404/405/5xx and gate refusals - and every header the
+    // answer carries on the wire, including the `Allow` axum appends to a
+    // preflight or 405 after the route's own layers. With no recorder (the
+    // default) this is the app exactly as before: no wrapper, no body copy, no
+    // overhead.
+    match recorder {
+        Some(recorder) => {
+            let wrapped =
+                axum::middleware::from_fn_with_state(recorder, crate::recorder::capture::middleware).layer(app);
+            Router::new().fallback_service(wrapped)
+        }
+        None => app,
+    }
 }
 
 /// Python: `serve/handler.py` 50-54 `POST_ONLY_PATHS` - a GET on one of these is
 /// a client probing the address, so it is told the method with an `Allow: POST`
-/// header, not "not found".
+/// header, not "not found". The `/v1/v1` aliases are not entries of their own:
+/// `do_GET` folds the path before the method table (465, [`request_path`]), so
+/// a GET on an alias reaches the canonical entry and the 405 names it.
 const POST_ONLY_PATHS: [&str; 10] = [
     "/v1/chat/completions",
     "/v1/completions",
@@ -201,10 +365,23 @@ const POST_ONLY_PATHS: [&str; 10] = [
     "/api/extra/tokencount",
 ];
 
-/// Python: `serve/handler.py` 610-618 (the `do_GET` tail) and 838-843 (the
-/// `do_POST` 404s): a GET on a `POST_ONLY_PATHS` route answers 405 with
-/// `Allow: POST`, an unknown `/v1/` POST the `OpenAI` 404, and anything else the
-/// bare `{"error": {"message": "not found"}}`.
+/// Python: `serve/handler.py` 110-113 `request_path`: the route of a request
+/// target - no query (a URI's path carries none), no trailing slash, and the
+/// doubled `/v1` of the two Anthropic paths undone (99-113 `V1_V1_ALIASES`).
+fn request_path(path: &str) -> &str {
+    let stripped = path.trim_end_matches('/');
+    match stripped {
+        "/v1/v1/messages" => "/v1/messages",
+        "/v1/v1/messages/count_tokens" => "/v1/messages/count_tokens",
+        other => other,
+    }
+}
+
+/// Python: `serve/handler.py` 610-618 (the `do_GET` tail) and 619-665, 795-812,
+/// 838-850 (the `do_POST` tail): a GET on a `POST_ONLY_PATHS` route answers 405
+/// with `Allow: POST`, a GET on an unimplemented family path answers the 501
+/// (`routes::util`), an unknown `/v1/` POST the `OpenAI` 404 and anything else
+/// the bare `{"error": {"message": "not found"}}`.
 ///
 /// A POST is gated before it is answered, as `do_POST` gates it (621-626):
 /// `_authorized` first, then the `/v1` and tokenizer page check. Without that
@@ -213,30 +390,37 @@ const POST_ONLY_PATHS: [&str; 10] = [
 /// 404 instead of the 401 - the key was never asked for on a path that does not
 /// exist. The own-page check does not run here: `do_POST` reads
 /// `OWN_PAGE_ROUTES.get(path)` (628) and an unmounted path is in no such route,
-/// so Python skips it too. A GET is not gated, as `do_GET` does not gate one
-/// (610-618 checks the key only for an unimplemented family).
+/// so Python skips it too. After the gates the POST is `routes::util`'s: the
+/// body (the 400 "send a JSON object"), the model resolution and only then the
+/// family 501 / `unknown_url` 404 / not-found answers (`do_POST` 795-850). A
+/// GET is gated only for the key on a family path, as `do_GET` gates it (613).
 async fn fallback(State(shared): State<Shared>, req: Request) -> Response {
-    let path = req.uri().path();
+    let path = req.uri().path().to_string();
     if req.method() == Method::POST {
-        if let Err(deny) = gates::api_gates(&shared, path, req.headers()) {
+        if let Err(deny) = gates::api_gates(&shared, &path, req.headers()) {
             return deny;
         }
+        return util::post_unmounted(&shared, req).await;
     }
-    if req.method() == Method::POST && path.starts_with("/v1/") {
-        return body::json_response(
-            StatusCode::NOT_FOUND,
-            &body::err_body("invalid_request_error", &format!("Invalid URL (POST {path})")),
-        );
-    }
-    if req.method() == Method::GET && POST_ONLY_PATHS.contains(&path) {
-        let mut response = body::json_response(
-            StatusCode::METHOD_NOT_ALLOWED,
-            &body::err_body("invalid_request_error", &format!("{path} answers a POST, not a GET")),
-        );
-        if let Ok(value) = HeaderValue::from_str("POST") {
-            response.headers_mut().insert(header::ALLOW, value);
+    if req.method() == Method::GET {
+        // Python folds the path before the method table (`serve/handler.py`
+        // 465 over 110-113): a GET on a `/v1/v1` alias is a GET on the
+        // canonical path, the 405 names the folded path (608-610), and the
+        // family check reads the same figure.
+        let folded = request_path(&path);
+        if POST_ONLY_PATHS.contains(&folded) {
+            let mut response = body::json_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                &body::err_body("invalid_request_error", &format!("{folded} answers a POST, not a GET")),
+            );
+            if let Ok(value) = HeaderValue::from_str("POST") {
+                response.headers_mut().insert(header::ALLOW, value);
+            }
+            return response;
         }
-        return response;
+        if let Some(answer) = util::get_family(&shared, folded, req.headers()) {
+            return answer;
+        }
     }
     body::json_response(StatusCode::NOT_FOUND, &body::msg_body("not found"))
 }

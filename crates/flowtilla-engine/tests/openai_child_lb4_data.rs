@@ -335,17 +335,13 @@ fn lease(generation: u64) -> Lease {
 
 /// A chat request whose served-name assertion reads back the JSON body.
 fn chat_req() -> GenRequest {
-    GenRequest {
-        input: Prompt::Messages(vec![ChatMessage {
-            role: Role::User,
-            content: vec![ContentPart::Text("hi".to_string())],
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            name: None,
-        }]),
-        max_new: 16,
-        ..GenRequest::text(String::new(), 0)
-    }
+    GenRequest::new(
+        Prompt::Messages(vec![ChatMessage::new(
+            Role::User,
+            vec![ContentPart::Text("hi".to_string())],
+        )]),
+        16,
+    )
 }
 
 /// Reads the stream to its terminal event.
@@ -366,7 +362,7 @@ fn content_of(events: &[GenEvent]) -> String {
         .iter()
         .map(|e| match e {
             GenEvent::Delta(d) => d.content.clone(),
-            GenEvent::Done { .. } | GenEvent::Error(_) => String::new(),
+            GenEvent::Done { .. } | GenEvent::Error(_) | GenEvent::Counted { .. } => String::new(),
         })
         .collect()
 }
@@ -448,13 +444,14 @@ async fn generate_streams_the_recorded_reply_to_done() {
                     Usage {
                         prompt_tokens: 12,
                         completion_tokens: 4,
-                        cached_tokens: 0
+                        ..Usage::default()
                     },
                     "the fixture's usage on the Done"
                 );
             }
             GenEvent::Error(e) => panic!("the stream errored: {e}"),
             GenEvent::Delta(_) => panic!("a delta last"),
+            GenEvent::Counted { .. } => panic!("a counted last"),
         }
         assert!(
             stream.wait_ended(Duration::from_secs(5)).await,
@@ -742,6 +739,7 @@ async fn a_timed_out_sleep_wakes_the_engine_again_and_says_so() {
             | EngineError::WakeBlocked { .. }
             | EngineError::Unsupported(_)
             | EngineError::Busy
+            | EngineError::Asleep
             | EngineError::TimedOut { .. } => {
                 panic!("a timed-out sleep is Failed/sleep naming its recovery, got {err:?}")
             }
@@ -1036,7 +1034,9 @@ async fn slots_and_metrics_replay_the_fixtures() {
                 id: 0,
                 busy: true,
                 n_ctx: 16384,
-                n_past: 120
+                n_past: 120,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             "the busy slot as parsed"
         );
@@ -1046,7 +1046,9 @@ async fn slots_and_metrics_replay_the_fixtures() {
                 id: 1,
                 busy: false,
                 n_ctx: 16384,
-                n_past: 0
+                n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             "the idle slot prints no context"
         );

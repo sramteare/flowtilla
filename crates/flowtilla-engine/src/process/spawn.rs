@@ -1,6 +1,8 @@
 //! The spawn: the adapters build the argv; the supervisor runs it - a new
 //! process group, the parent-death signal, `CUDA_VISIBLE_DEVICES` from the
-//! cards in CUDA order, stdout+stderr to the per-replica log file.
+//! cards in CUDA order, stdout+stderr to the per-replica log file - unless
+//! [`SpawnRequest::stdout`] asks for a piped stdout, which the caller reads
+//! while stderr still goes to the log.
 //!
 //! Python: `ProcessEngine.__init__` (`serve/engine/process.py` L297-366:
 //! the log rotated at start (L336-337) and opened append (L338),
@@ -46,9 +48,10 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use rustix::fd::OwnedFd;
@@ -56,7 +59,7 @@ use rustix::io::Errno;
 use rustix::process::{waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 use crate::process::tree;
-use crate::process::{deadline, logs, signal};
+use crate::process::{deadline, logs, registry, signal};
 
 /// How long a bounded wait checks the child between polls: every wait has a
 /// bound (plan §7.5), and a poll every 25 ms keeps them without a thread.
@@ -127,6 +130,11 @@ pub struct SpawnRequest {
     /// reads commands on it (`docs/design.md` §5.2), the generic HTTP child
     /// has none (plan §6 P1).
     pub stdin: Stdin,
+    /// Whether the child's stdout is the log (the default, every adapter
+    /// today) or a pipe the caller reads through
+    /// [`Supervised::take_stdout`]; stderr goes to the log either way
+    /// (`process.py` L353-355, where Basalt's stdout is `PIPE`).
+    pub stdout: Stdout,
     /// The working directory the child starts in, `None` = inherit the
     /// router's (plan §6 P1 spawned without one; Maya runs `python maya.py`
     /// from its checkout, so its profile names the directory —
@@ -148,6 +156,7 @@ impl SpawnRequest {
             log_dir,
             log_name: log_name.into(),
             stdin: Stdin::Null,
+            stdout: Stdout::default(),
             cwd: None,
         }
     }
@@ -165,6 +174,19 @@ pub enum Stdin {
     /// rung has nothing to do.
     #[default]
     Null,
+}
+
+/// The child's stdout: to the log (the default, every adapter today) or a
+/// pipe the caller reads (Basalt speaks its protocol on stdout,
+/// `process.py` L353-355); stderr goes to the log either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Stdout {
+    /// The child's stdout is the log file, exactly as today.
+    #[default]
+    Log,
+    /// The child's stdout is a pipe the caller reads through
+    /// [`Supervised::take_stdout`]; stderr still goes to the log.
+    Piped,
 }
 
 /// One spawn request: the `Command` to run and the channel its `Child` comes
@@ -320,6 +342,7 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     let log = OpenOptions::new().create(true).append(true).open(&log_path)?;
 
     let (argv, warnings) = start_argv_with(&req.argv, setpriv_path(&req.env).as_deref());
+    let marker = crate::process::reaper::next_engine_marker();
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
     if let Some(cwd) = &req.cwd {
@@ -341,10 +364,19 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
             Stdin::Piped => Stdio::piped(),
             Stdin::Null => Stdio::null(),
         })
-        // The two dups share one open file description, so the child's
-        // stdout and stderr interleave in the log as one writer would.
-        .stdout(Stdio::from(log.try_clone()?))
+        // The log default dups the log into stdout and stderr: the two dups
+        // share one open file description, so the child's stdout and stderr
+        // interleave in the log as one writer would. The piped stdout takes
+        // nothing from the log - stderr still lands there, and the caller
+        // reads the pipe through [`Supervised::take_stdout`].
+        .stdout(match req.stdout {
+            Stdout::Log => Stdio::from(log.try_clone()?),
+            Stdout::Piped => Stdio::piped(),
+        })
         .stderr(Stdio::from(log))
+        // The engine instance's tree marker (`process::reaper`): inherited by
+        // every descendant, so the orphan sweep reaps this tree and nothing else.
+        .env(crate::process::reaper::ENGINE_MARKER_VAR, &marker)
         // The child's own process group (docs/design.md §5.1): the stop
         // ladder signals the group, and a terminal Ctrl+C reaches the
         // server only.
@@ -353,6 +385,9 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     let mut child = spawn_on_anchor(command)?;
     let pid = child.id();
     let stdin = child.stdin.take();
+    // The piped stdout when [`SpawnRequest::stdout`] asked for one; `None`
+    // when the stdout went to the log, whose descriptor the child holds.
+    let stdout = child.stdout.take();
     // The descriptor pinned to the leader, opened while it is certainly alive
     // (review R3): from here on the ladder can signal the leader without
     // trusting its number. A kernel that refuses `pidfd_open` leaves it
@@ -364,13 +399,49 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     // workers a moment after it starts, so [`Supervised::refresh_tree`] and
     // the throttled [`Supervised::observe`] fill this in.
     let members = tree::read_members(pid).unwrap_or_default();
+    // LC5-F1, rule 2 (integrator decision 2026-12-10): the registry takes the
+    // engine BEFORE `spawn` returns to its caller - a dup of the leader pin
+    // and the member snapshot - so the forced stop and `KillTree` act on
+    // exactly the engines the supervisor spawned. Rule 4: an engine that
+    // registers after a `kill_all` began is SIGKILLed at registration and the
+    // registration answers so; the spawn then reaps the child it already
+    // ended within a bound and answers the stopping error.
+    let registry_pin = signal::open(pid).ok();
+    // The fallback's record of engine leaders (review round 3): taken while
+    // the child is certainly unreaped, dropped by the reap that frees it.
+    registry::record_leader(pid);
+    // The leader's "reaped" flag, shared with its registry entry: every reap
+    // of this leader sets it under the reap/kill gate
+    // ([`registry::gated_reap`], review M1), so the registry never signals
+    // the leader's number or group after the reap.
+    let gate_reaped: registry::Reaped = Arc::new(AtomicBool::new(false));
+    if registry::register(pid, registry_pin, members.clone(), Arc::clone(&gate_reaped)).is_err() {
+        let until = deadline(Instant::now(), DROP_REAP);
+        loop {
+            match registry::gated_reap(pid, &gate_reaped, || child.try_wait()) {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => {}
+            }
+            if Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(WAIT_POLL);
+        }
+        return Err(io::Error::other(format!(
+            "the server is stopping: the engine {pid} registered after the forced kill \
+             began and was ended at registration"
+        )));
+    }
     Ok(Supervised {
         pid,
+        marker,
         child,
         stdin,
+        stdout,
         log_path,
         warnings,
         reaped: None,
+        gate_reaped,
         group_killed_on_exit: false,
         leader,
         members,
@@ -432,8 +503,9 @@ fn spawn_on_anchor(command: Command) -> io::Result<Child> {
         .map_err(|e| io::Error::other(format!("the engine could not be started: {e}")))
 }
 
-/// The running engine: the pid, the child, its stdin (when piped), the log
-/// file's path and the warnings of the start.
+/// The running engine: the pid, the child, its stdin (when piped), its
+/// stdout pipe (when piped), the log file's path and the warnings of the
+/// start.
 ///
 /// The handle owns the child until it is reaped: the adapter stops it
 /// through [`stop`](crate::process::stop) before dropping it, as the Python
@@ -452,11 +524,20 @@ fn spawn_on_anchor(command: Command) -> io::Result<Child> {
 #[derive(Debug)]
 pub struct Supervised {
     pid: u32,
+    /// This engine instance's tree marker (`process::reaper::next_engine_marker`).
+    marker: String,
     child: Child,
     stdin: Option<ChildStdin>,
+    /// The child's stdout pipe, held until the caller takes it
+    /// ([`Supervised::take_stdout`]); `None` when the stdout went to the log.
+    stdout: Option<ChildStdout>,
     log_path: PathBuf,
     warnings: Vec<String>,
     reaped: Option<ExitStatus>,
+    /// The leader's "reaped" flag its registry entry shares: set under the
+    /// reap/kill gate by every reap of the leader ([`registry::gated_reap`],
+    /// review M1).
+    gate_reaped: registry::Reaped,
     /// Set by [`Supervised::reap`] when the group `KILL` it sent at the
     /// leader's exit reached a process other than the leader: the group
     /// outlived it, so the stop ladder answers
@@ -489,6 +570,13 @@ impl Supervised {
         self.pid
     }
 
+    /// This engine instance's tree marker: the value of
+    /// [`crate::process::reaper::ENGINE_MARKER_VAR`] its whole tree carries.
+    #[must_use]
+    pub fn marker(&self) -> &str {
+        &self.marker
+    }
+
     /// The per-replica log file's path.
     #[must_use]
     pub fn log_path(&self) -> &Path {
@@ -509,6 +597,16 @@ impl Supervised {
     #[must_use]
     pub fn stdin_mut(&mut self) -> Option<&mut ChildStdin> {
         self.stdin.as_mut()
+    }
+
+    /// The child's stdout pipe, taken out to read: the caller of a
+    /// [`Stdout::Piped`] spawn speaks the engine's protocol over it
+    /// (`process.py` L353-355, where Basalt's stdout is a pipe). `None` for
+    /// the [`Stdout::Log`] default - the child holds the log's descriptor -
+    /// and once it has been taken. The stderr of either shape is in the log.
+    #[must_use]
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.stdout.take()
     }
 
     /// The pid tree as last seen while the leader was alive, plus the
@@ -589,7 +687,7 @@ impl Supervised {
     /// zombie, whose pid cannot be reused) is the last word on the engine, so
     /// neither the merge nor the prune runs after the reap.
     fn merge_tree(&mut self) {
-        if self.reaped.is_some() {
+        if self.leader_reaped() {
             return;
         }
         // The prune rides on a read that answered: when the tree could not be
@@ -605,6 +703,20 @@ impl Supervised {
             }
         }
         self.members.retain(|member| !tree::gone_for_good(member));
+        // LC5-F1, rule 2 (integrator decision 2026-12-10): the registry's
+        // copy of the tree follows the handle's - every refresh sends the
+        // merged snapshot, so a kill after this point reaches the workers the
+        // read found. The send is best-effort: an unreachable owner leaves the
+        // registry to its rule-5 fallback.
+        registry::update(self.pid, self.members.clone());
+    }
+
+    /// True once the leader's number is no longer the engine's: the handle
+    /// has a status, or the shared flag says a reap under the reap/kill gate
+    /// took it or failed (ECHILD: not ours to wait for, its number free) -
+    /// review round 2. Nothing is read or sent by the number after that.
+    fn leader_reaped(&self) -> bool {
+        self.reaped.is_some() || self.gate_reaped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// One rung's signal to the engine, through [`signal::rung`]: the leader
@@ -615,7 +727,7 @@ impl Supervised {
         signal::rung(
             self.leader.as_ref(),
             self.pid,
-            self.reaped.is_some(),
+            self.leader_reaped(),
             &self.members,
             signal,
         )
@@ -755,8 +867,33 @@ impl Supervised {
             // falls back to the plain `try_wait` the poll was.
             Some(Err(_)) | None => {}
         }
-        let status = self.child.try_wait()?;
+        // The reap runs under the reap/kill gate and sets the leader's flag
+        // there (review M1): a registry kill queued at this moment either
+        // signals before the reap or sees the flag and sends nothing by the
+        // number - never a group signal after the reap.
+        let status = match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
+            Ok(status) => status,
+            Err(err) => {
+                // Not ours to wait for any more: the entry goes too, and the
+                // engine counts as ENDED (review H1): no handle waits for it
+                // now, so the `Gone` sweep may end what its tree left.
+                registry::deregister(self.pid);
+                crate::process::reaper::note_engine_ended(&self.marker);
+                return Err(err);
+            }
+        };
         self.reaped = status;
+        // LC5-F1, rule 2 (integrator decision 2026-12-10): once reaped - its
+        // exit scan and group `KILL` above have run - the registry need not
+        // carry the engine any more and it leaves `live_leaders`. A leader
+        // still running (the ECHILD fallback's `None`) stays registered.
+        if status.is_some() {
+            registry::deregister(self.pid);
+            // The engine has ENDED (review H1): its marker joins the reaper's
+            // ended set, so the `Gone` sweep may end the orphans its tree
+            // left - and only those.
+            crate::process::reaper::note_engine_ended(&self.marker);
+        }
         Ok(status)
     }
 
@@ -834,18 +971,38 @@ impl Drop for Supervised {
     fn drop(&mut self) {
         self.refresh_tree();
         let _ = self.rung(Signal::KILL);
+        // LC5-F1, rule 2 (integrator decision 2026-12-10): the handle's own
+        // cleanup has just signalled the engine, so the registry need not
+        // carry it any more - the bounded reap below ends it, and the forced
+        // stop no longer has an engine of the supervisor's to find here.
+        registry::deregister(self.pid);
         let until = deadline(Instant::now(), DROP_REAP);
         loop {
-            match self.child.try_wait() {
+            match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
                 Ok(Some(status)) => {
                     self.reaped = Some(status);
+                    // The engine has ENDED (review H1): its marker joins the
+                    // reaper's ended set, so the `Gone` sweep may end the
+                    // orphans its tree left - and only those.
+                    crate::process::reaper::note_engine_ended(&self.marker);
                     return;
                 }
-                // Gone from the process table already: nothing to reap.
-                Err(_) => return,
+                // Gone from the process table already: nothing to reap. The
+                // engine has ENDED all the same (review H1).
+                Err(_) => {
+                    crate::process::reaper::note_engine_ended(&self.marker);
+                    return;
+                }
                 Ok(None) => {}
             }
             if Instant::now() >= until {
+                // The bounded reap ran out (a KILLed engine still tearing
+                // down): the handle is going and deregistered, so nothing
+                // waits for the leader any more. Its marker counts as ENDED
+                // (review H1), so the `Gone` sweep reaps the leader once it
+                // exits and ends its tree's orphans; no status is stolen,
+                // since no one is left to read it.
+                crate::process::reaper::note_engine_ended(&self.marker);
                 return;
             }
             std::thread::sleep(WAIT_POLL);
@@ -979,6 +1136,46 @@ mod tests {
         assert!(
             !waitid_falls_through(Errno::INVAL),
             "EINVAL: not known to have exited yet - the next poll retries the waitid"
+        );
+    }
+
+    /// Review M (round 2): once the shared "reaped" flag is set - a reap
+    /// under the gate that failed (ECHILD) sets it without a status - the
+    /// handle must treat the leader's number as no longer the engine's: no
+    /// tree read by that number. The stand-in leader forks a worker 0.5 s
+    /// after the flag is set; a refresh after that must not take it in.
+    #[test]
+    fn a_set_reaped_flag_stops_the_tree_read_by_number() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("lc5f1-flag-{}", std::process::id()));
+        let req = SpawnRequest::new(
+            vec!["sh".into(), "-c".into(), "sleep 0.5; sleep 30 & wait".into()],
+            dir.clone(),
+            "flag.log",
+        );
+        let mut handle = match spawn(&req) {
+            Ok(handle) => handle,
+            Err(e) => panic!("the stand-in spawns: {e}"),
+        };
+        let pids = |handle: &Supervised| handle.members().iter().map(|member| member.pid).collect::<Vec<u32>>();
+        let before = pids(&handle);
+        handle.gate_reaped.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1200));
+        handle.refresh_tree();
+        let flagged = pids(&handle);
+        // Cleared before the drop, so `Drop` still ends the whole group.
+        handle.gate_reaped.store(false, Ordering::SeqCst);
+        handle.refresh_tree();
+        let control = pids(&handle);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            control.iter().any(|pid| !before.contains(pid)),
+            "the control read finds the late worker once the flag is clear: {before:?} -> {control:?}"
+        );
+        assert!(
+            flagged.iter().all(|pid| before.contains(pid)),
+            "a tree read by number ran with the reaped flag set: {before:?} -> {flagged:?}"
         );
     }
 }

@@ -1,0 +1,411 @@
+{
+ "name": "10-clear-in-flight",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "x00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 1200.25,
+   "counter": 300.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "x00000000002",
+   "path": "/v1/chat/completions",
+   "unix": 1200.5,
+   "counter": 300.5,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "x00000000003",
+   "path": "/v1/chat/completions",
+   "unix": 1200.75,
+   "counter": 301.0,
+   "req": {
+    "model": "m"
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "x00000000002",
+   "code": 200,
+   "obj": {
+    "ok": true
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "x00000000002",
+   "unix": 1200.875,
+   "counter": 301.25,
+   "last_timings": null
+  },
+  {
+   "op": "live",
+   "m": 0,
+   "count": 2
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "before"
+  },
+  {
+   "op": "clear-one",
+   "m": 0,
+   "as": "c1"
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "after_clear"
+  },
+  {
+   "op": "gather",
+   "models": [
+    0
+   ],
+   "id": null,
+   "as": "g"
+  },
+  {
+   "op": "clear-one",
+   "m": 0,
+   "as": "c2"
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "x00000000001",
+   "code": 200,
+   "obj": {
+    "ok": true
+   }
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "x00000000001",
+   "unix": 1201.25,
+   "counter": 301.75,
+   "last_timings": null
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "mid2"
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "x00000000001",
+   "unix": 1201.5,
+   "counter": 302.0,
+   "last_timings": null
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "mid3"
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "x00000000003",
+   "unix": 1201.75,
+   "counter": 302.5,
+   "last_timings": null
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "empty"
+  },
+  {
+   "op": "live",
+   "m": 0,
+   "count": 0
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "empty0"
+  },
+  {
+   "op": "clear-one",
+   "m": 0,
+   "as": "c3"
+  },
+  {
+   "op": "clear",
+   "models": [
+    0
+   ],
+   "as": "c4"
+  }
+ ],
+ "results": {
+  "before": {
+   "requests": [
+    {
+     "id": "x00000000003",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 1200.75,
+     "finished_at": null,
+     "state": "queued",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": null
+    },
+    {
+     "id": "x00000000002",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 1200.5,
+     "finished_at": 1200.875,
+     "state": "completed",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": 200,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": 0.75,
+     "first_token_s": null
+    },
+    {
+     "id": "x00000000001",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 1200.25,
+     "finished_at": null,
+     "state": "queued",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": null
+    }
+   ],
+   "in_flight": 2
+  },
+  "c1": 2,
+  "after_clear": {
+   "requests": [
+    {
+     "id": "x00000000003",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 1200.75,
+     "finished_at": null,
+     "state": "queued",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": null
+    },
+    {
+     "id": "x00000000001",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 1200.25,
+     "finished_at": null,
+     "state": "queued",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": null
+    }
+   ],
+   "in_flight": 2
+  },
+  "g": {
+   "requests": [
+    {
+     "id": "x00000000003",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 1200.75,
+     "finished_at": null,
+     "state": "queued",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": null
+    },
+    {
+     "id": "x00000000001",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 1200.25,
+     "finished_at": null,
+     "state": "queued",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": null
+    }
+   ],
+   "in_flight": 2,
+   "capacity": 100
+  },
+  "c2": 2,
+  "mid2": {
+   "requests": [
+    {
+     "id": "x00000000003",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 1200.75,
+     "finished_at": null,
+     "state": "queued",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": null
+    }
+   ],
+   "in_flight": 2
+  },
+  "mid3": {
+   "requests": [
+    {
+     "id": "x00000000003",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 1200.75,
+     "finished_at": null,
+     "state": "queued",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": null,
+     "usage": {},
+     "timings": {},
+     "wallclock_s": null,
+     "first_token_s": null
+    }
+   ],
+   "in_flight": 2
+  },
+  "empty": {
+   "requests": [],
+   "in_flight": 2
+  },
+  "empty0": {
+   "requests": [],
+   "in_flight": 0
+  },
+  "c3": 0,
+  "c4": {
+   "remaining": 0
+  }
+ },
+ "results_text": {
+  "before": "{\"requests\": [{\"id\": \"x00000000003\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 1200.75, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}, {\"id\": \"x00000000002\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 1200.5, \"finished_at\": 1200.875, \"state\": \"completed\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {}, \"timings\": {}, \"wallclock_s\": 0.75, \"first_token_s\": null}, {\"id\": \"x00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 1200.25, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}], \"in_flight\": 2}",
+  "c1": "2",
+  "after_clear": "{\"requests\": [{\"id\": \"x00000000003\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 1200.75, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}, {\"id\": \"x00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 1200.25, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}], \"in_flight\": 2}",
+  "g": "{\"requests\": [{\"id\": \"x00000000003\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 1200.75, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}, {\"id\": \"x00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 1200.25, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}], \"in_flight\": 2, \"capacity\": 100}",
+  "c2": "2",
+  "mid2": "{\"requests\": [{\"id\": \"x00000000003\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 1200.75, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}], \"in_flight\": 2}",
+  "mid3": "{\"requests\": [{\"id\": \"x00000000003\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 1200.75, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": null}], \"in_flight\": 2}",
+  "empty": "{\"requests\": [], \"in_flight\": 2}",
+  "empty0": "{\"requests\": [], \"in_flight\": 0}",
+  "c3": "0",
+  "c4": "{\"remaining\": 0}"
+ }
+}

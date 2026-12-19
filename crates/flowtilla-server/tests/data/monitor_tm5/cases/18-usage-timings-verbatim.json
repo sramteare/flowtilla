@@ -1,0 +1,237 @@
+{
+ "name": "18-usage-timings-verbatim",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "v00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 18000.0,
+   "counter": 200.0,
+   "req": {
+    "model": "m",
+    "stream": true
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "v00000000001",
+   "api": "openai",
+   "counter": 200.125,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "hi"
+      }
+     }
+    ],
+    "usage": "fast",
+    "timings": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "v00000000001",
+   "as": "after_stream"
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "v00000000001",
+   "code": 200,
+   "obj": {
+    "ok": true,
+    "usage": "reply-fast",
+    "timings": 7
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "v00000000001",
+   "as": "after_reply"
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "v00000000001",
+   "code": 200,
+   "obj": {
+    "ok": true,
+    "usage": {
+     "total_tokens": 3
+    },
+    "timings": {
+     "generated": 2,
+     "decode_ms": 25.0
+    }
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "v00000000001",
+   "as": "after_dict_reply"
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "v00000000001",
+   "unix": 18001.0,
+   "counter": 201.0,
+   "last_timings": {
+    "generated": 9,
+    "decode_ms": 90.0
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "v00000000001",
+   "as": "done"
+  }
+ ],
+ "results": {
+  "after_stream": {
+   "id": "v00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 18000.0,
+   "finished_at": null,
+   "state": "generating",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "hi",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": null,
+   "usage": "fast",
+   "timings": [
+    1,
+    2
+   ],
+   "wallclock_s": null,
+   "first_token_s": 0.125
+  },
+  "after_reply": {
+   "id": "v00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 18000.0,
+   "finished_at": null,
+   "state": "generating",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "hi",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"ok\": true, \"usage\": \"reply-fast\", \"timings\": 7}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": "fast",
+   "timings": [
+    1,
+    2
+   ],
+   "wallclock_s": null,
+   "first_token_s": 0.125
+  },
+  "after_dict_reply": {
+   "id": "v00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 18000.0,
+   "finished_at": null,
+   "state": "generating",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "hi",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"ok\": true, \"usage\": {\"total_tokens\": 3}, \"timings\": {\"generated\": 2, \"decode_ms\": 25.0}}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {
+    "total_tokens": 3
+   },
+   "timings": {
+    "generated": 2,
+    "decode_ms": 25.0,
+    "predicted_per_second": 80.0
+   },
+   "wallclock_s": null,
+   "first_token_s": 0.125
+  },
+  "done": {
+   "id": "v00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 18000.0,
+   "finished_at": 18001.0,
+   "state": "completed",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "hi",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"ok\": true, \"usage\": {\"total_tokens\": 3}, \"timings\": {\"generated\": 2, \"decode_ms\": 25.0}}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {
+    "total_tokens": 3
+   },
+   "timings": {
+    "generated": 2,
+    "decode_ms": 25.0,
+    "predicted_per_second": 80.0
+   },
+   "wallclock_s": 1.0,
+   "first_token_s": 0.125
+  }
+ },
+ "results_text": {
+  "after_stream": "{\"id\": \"v00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 18000.0, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"hi\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": \"fast\", \"timings\": [1, 2], \"wallclock_s\": null, \"first_token_s\": 0.125}",
+  "after_reply": "{\"id\": \"v00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 18000.0, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"hi\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"ok\\\": true, \\\"usage\\\": \\\"reply-fast\\\", \\\"timings\\\": 7}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": \"fast\", \"timings\": [1, 2], \"wallclock_s\": null, \"first_token_s\": 0.125}",
+  "after_dict_reply": "{\"id\": \"v00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 18000.0, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"hi\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"ok\\\": true, \\\"usage\\\": {\\\"total_tokens\\\": 3}, \\\"timings\\\": {\\\"generated\\\": 2, \\\"decode_ms\\\": 25.0}}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"total_tokens\": 3}, \"timings\": {\"generated\": 2, \"decode_ms\": 25.0, \"predicted_per_second\": 80.0}, \"wallclock_s\": null, \"first_token_s\": 0.125}",
+  "done": "{\"id\": \"v00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 18000.0, \"finished_at\": 18001.0, \"state\": \"completed\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"hi\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"ok\\\": true, \\\"usage\\\": {\\\"total_tokens\\\": 3}, \\\"timings\\\": {\\\"generated\\\": 2, \\\"decode_ms\\\": 25.0}}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"total_tokens\": 3}, \"timings\": {\"generated\": 2, \"decode_ms\": 25.0, \"predicted_per_second\": 80.0}, \"wallclock_s\": 1.0, \"first_token_s\": 0.125}"
+ }
+}

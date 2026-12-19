@@ -9,8 +9,23 @@ use crate::shaping::budget::wrap_up_fits;
 use crate::shaping::close::{plan_close, CloseOutcome, PassEnd, ShapeEncode};
 use crate::shaping::detok::ShapeTok;
 use crate::shaping::parse_seam::{PState, ShapeParser};
-use crate::shaping::shaper::{Next, PassBreak, Shaper, ShaperError};
+use crate::shaping::shaper::{DoneInfo, Next, PassBreak, Shaper, ShaperError};
 use crate::shaping::stops::cut;
+
+/// `ends_on_tool_calls` of the done info, moved out of `shaper.rs` in r3 to keep
+/// that file under the rules' 400-line cap: `tool_calls.rs` cannot hold it (the
+/// `cycles` gate forbids `shaping::shaper <-> shaping::tool_calls`), and this
+/// module already reads `shaper` one way.
+impl DoneInfo {
+    /// basalt @ 0db0a4faa, serve/api/openai.py 150: `whole and finish == "stop"` - the reply ends as
+    /// `FinishReason::ToolCalls`. The answer is right only when the caller yields every event the Shaper
+    /// hands back: `Shaper::new`'s opening events, each `Step.events` from `on_token`, `end_pass`'s extras
+    /// and `finish`'s events - a sink that drops any of them can get a wrong answer.
+    #[must_use]
+    pub fn ends_on_tool_calls(&self) -> bool {
+        self.tool_calls_whole && self.finish == "stop"
+    }
+}
 
 impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
     /// What follows an ended pass (S2145-2275): the flags the pass and the
@@ -39,6 +54,13 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
     /// None on this path: like [`Shaper::on_token`], `end_pass` reads no
     /// fallible source; the `Result` keeps the seam uniform ([`ShaperError`]).
     pub fn end_pass(&mut self, drained: bool, cancelled: bool) -> Result<(Vec<Event>, Next), ShaperError> {
+        let (events, next) = self.end_pass_inner(drained, cancelled);
+        self.tally.note(&events); // openai.py 131-144: the extras' events are counted too
+        Ok((events, next))
+    }
+
+    /// The pass-end block of S2145-2275 (`end_pass` notes its events).
+    fn end_pass_inner(&mut self, drained: bool, cancelled: bool) -> (Vec<Event>, Next) {
         // S2094-2095: Python's `drained = True` sits in the token loop's
         // `else:` - any `break` leaves it False, and the driver's stream-end
         // flag cannot make the broken pass drained again.
@@ -52,7 +74,7 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         // S2156-2157: nothing to close and no cancel - the reply ends with the
         // finish it has (S2274-2275 relabels a cancelled reply).
         if !(wrap || opens || ended || resumed || self.reply.quote.quoted) || cancelled {
-            return Ok((Vec::new(), self.done_after_pass(cancelled, false)));
+            return (Vec::new(), self.done_after_pass(cancelled, false));
         }
         // S2160: a forced call rides on the close of the thinking.
         let forced_here = self.reply.force.as_deref().is_some_and(|f| !f.is_empty()) && (ended || wrap);
@@ -103,9 +125,9 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         let (extra, close_n) = match outcome {
             CloseOutcome::Write { extra, close_n, .. } => (extra, close_n),
             // S2172-2174 / S2206-2208: no room to answer - "stop".
-            CloseOutcome::Stop => return Ok((Vec::new(), self.done_after_pass(cancelled, true))),
+            CloseOutcome::Stop => return (Vec::new(), self.done_after_pass(cancelled, true)),
             // S2191-2192 / S2221-2222: no room to answer - "length" stays.
-            CloseOutcome::Length => return Ok((Vec::new(), self.done_after_pass(cancelled, false))),
+            CloseOutcome::Length => return (Vec::new(), self.done_after_pass(cancelled, false)),
         };
         let events = self.feed_extras(&extra);
         // S2241-2249: the forced close opened the answer block, but the model
@@ -120,12 +142,59 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         // S2254-2256: a stop hit in the extras ends the reply - and the
         // driver still yields the extras' events.
         if self.stops.as_ref().is_some_and(|s| s.hit().is_some()) {
-            return Ok((events, self.done_after_pass(cancelled, true)));
+            return (events, self.done_after_pass(cancelled, true));
         }
         self.extend_prompt(&extra, close_n, resumed, opens, forced_here);
         // S2273: one continuation per marker, not one per pass.
         self.reply.quote.quoted = false;
-        Ok((events, Next::Continue { extra_ids: extra }))
+        (events, Next::Continue { extra_ids: extra })
+    }
+
+    /// Whether this pass's end MAY continue (C1a round 3b): a side-effect-free answer to what
+    /// `end_pass(drained, cancelled)` will do, for the sink that parks on a rendered prompt's
+    /// ids cell instead of ending a pass that could go on. A conservative superset: `true` may
+    /// still end (the close's no-room `Stop`/`Length` of S2172-2174/S2191-2192 and a stop hit in
+    /// the extras of S2254-2256 come after the guard), `false` ONLY when `end_pass` surely does
+    /// NOT continue.
+    ///
+    /// It mirrors the S2156-2157 guard of `end_pass_inner` -
+    /// `!(wrap || opens || ended || resumed || quoted) || cancelled` ends the reply - with the
+    /// two flags `drain_flags` would compute WITH a side effect (S2147/S2152 flip `wrap`,
+    /// S2149/S2155 set `resumed`) answered conservatively: whenever the drained pass ran to its
+    /// cap or saw the soft stop, the guard passes whatever the clean-point rule answers, so the
+    /// answer is `true` without reading the parser or the detokenizer.
+    #[must_use]
+    pub fn may_continue(&self, drained: bool, cancelled: bool) -> bool {
+        // S2156-2157: a cancelled reply ends whatever the flags say (S2274-2275 relabels the
+        // finish, not the branch).
+        if cancelled {
+            return false;
+        }
+        // S2094-2095: a broken pass was never drained, whatever the driver's flag says.
+        let drained = drained && !self.broke;
+        if self.reply.budget.wrap
+            || self.pass_break == PassBreak::Opens
+            || self.pass_break == PassBreak::EndedThinking
+            || self.reply.quote.quoted
+        {
+            return true;
+        }
+        // `drain_flags`'s two `resumed` paths (S2149/S2155) and the `wrap` they flip on a clean
+        // point (S2147/S2152): either way the guard passes.
+        (drained
+            && self.reply.budget.capped
+            && !self.reply.budget.wrap
+            && self.n - self.n_pass0 >= self.cap
+            && self.n < self.cfg.max_new)
+            || (drained && self.cfg.caps.soft_stops && self.reply.pass.soft_seen && self.n < self.cfg.max_new)
+    }
+
+    /// The starting `prompt_len` (C1a round 3b): Python's `len(prompt.ids())` - the length the
+    /// first extension's `base_len` reads (S2257), which S2260 lands on `reply_at`. Called once,
+    /// before the first `end_pass` that can extend, when the prompt's ids were not known at
+    /// start: a text prompt the engine counted, whose ids the session encoded in the background.
+    pub fn set_base_len(&mut self, base: i64) {
+        self.prompt_len = base;
     }
 
     /// S2145-2155: what a drained pass leaves - `resumed` and, for the soft

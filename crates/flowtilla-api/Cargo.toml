@@ -9,6 +9,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# Responses reasoning.encrypted_content ("basalt.r1:" + base64 JSON), as Python's b64encode/b64decode.
+base64 = "0.23"
 flowtilla-engine = { path = "../flowtilla-engine" }
 flowtilla-router = { path = "../flowtilla-router" }
-serde_json = "1"
+# The Anthropic collected tool input and the Responses object keep the client's
+# key order, as Python's dicts do.
+# float_roundtrip: Python's json round-trips floats exactly; without it a Python-written totals file drifts 1 ULP per load/save (TM4).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

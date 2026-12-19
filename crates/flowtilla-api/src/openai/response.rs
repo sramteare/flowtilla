@@ -141,6 +141,7 @@ mod tests {
             prompt_tokens: 10,
             completion_tokens: 5,
             cached_tokens: 20,
+            ..Usage::default()
         };
         let body = usage_json(&usage);
         assert!(

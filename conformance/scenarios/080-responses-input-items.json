@@ -1,0 +1,19 @@
+{
+  "name": "080-responses-input-items",
+  "server_args": ["--script", "Easy.</think>\n\nTwo plus two is four."],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "input": [
+          {"role": "user", "content": [{"type": "input_text", "text": "hi there"}]},
+          {"role": "assistant", "content": [{"type": "output_text", "text": "hello! how can I help?"}]},
+          {"role": "user", "content": [{"type": "input_text", "text": "what is 2 + 2?"}]}
+        ]
+      }
+    }
+  ]
+}

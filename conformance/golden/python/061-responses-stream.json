@@ -1,0 +1,830 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": [
+        {
+          "data": {
+            "response": {
+              "background": false,
+              "created_at": "<masked:number>",
+              "error": null,
+              "id": "<id:1>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": null,
+              "metadata": {},
+              "model": "basalt",
+              "object": "response",
+              "output": [],
+              "parallel_tool_calls": true,
+              "previous_response_id": null,
+              "reasoning": {
+                "effort": null,
+                "summary": null
+              },
+              "status": "in_progress",
+              "store": false,
+              "temperature": null,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [],
+              "top_logprobs": null,
+              "top_p": null,
+              "truncation": "disabled",
+              "usage": null,
+              "user": null
+            },
+            "sequence_number": 0,
+            "type": "response.created"
+          },
+          "event": "response.created"
+        },
+        {
+          "data": {
+            "response": {
+              "background": false,
+              "created_at": "<masked:number>",
+              "error": null,
+              "id": "<id:1>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": null,
+              "metadata": {},
+              "model": "basalt",
+              "object": "response",
+              "output": [],
+              "parallel_tool_calls": true,
+              "previous_response_id": null,
+              "reasoning": {
+                "effort": null,
+                "summary": null
+              },
+              "status": "in_progress",
+              "store": false,
+              "temperature": null,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [],
+              "top_logprobs": null,
+              "top_p": null,
+              "truncation": "disabled",
+              "usage": null,
+              "user": null
+            },
+            "sequence_number": 1,
+            "type": "response.in_progress"
+          },
+          "event": "response.in_progress"
+        },
+        {
+          "data": {
+            "item": {
+              "content": [
+                {
+                  "text": "",
+                  "type": "reasoning_text"
+                }
+              ],
+              "id": "<id:2>",
+              "status": "in_progress",
+              "summary": [],
+              "type": "reasoning"
+            },
+            "output_index": 0,
+            "sequence_number": 2,
+            "type": "response.output_item.added"
+          },
+          "event": "response.output_item.added"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "T",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 3,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "h",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 4,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "i",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 5,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "n",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 6,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "k",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 7,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "i",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 8,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "n",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 9,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "g",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 10,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": " ",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 11,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "a",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 12,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "b",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 13,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "o",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 14,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "u",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 15,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "t",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 16,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": " ",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 17,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "i",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 18,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "t",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 19,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": ".",
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 20,
+            "type": "response.reasoning_text.delta"
+          },
+          "event": "response.reasoning_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "item_id": "<id:2>",
+            "output_index": 0,
+            "sequence_number": 21,
+            "text": "Thinking about it.",
+            "type": "response.reasoning_text.done"
+          },
+          "event": "response.reasoning_text.done"
+        },
+        {
+          "data": {
+            "item": {
+              "content": [
+                {
+                  "text": "Thinking about it.",
+                  "type": "reasoning_text"
+                }
+              ],
+              "id": "<id:2>",
+              "status": "completed",
+              "summary": [],
+              "type": "reasoning"
+            },
+            "output_index": 0,
+            "sequence_number": 22,
+            "type": "response.output_item.done"
+          },
+          "event": "response.output_item.done"
+        },
+        {
+          "data": {
+            "item": {
+              "content": [],
+              "id": "<id:3>",
+              "role": "assistant",
+              "status": "in_progress",
+              "type": "message"
+            },
+            "output_index": 1,
+            "sequence_number": 23,
+            "type": "response.output_item.added"
+          },
+          "event": "response.output_item.added"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "item_id": "<id:3>",
+            "output_index": 1,
+            "part": {
+              "annotations": [],
+              "logprobs": [],
+              "text": "",
+              "type": "output_text"
+            },
+            "sequence_number": 24,
+            "type": "response.content_part.added"
+          },
+          "event": "response.content_part.added"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "H",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 25,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "e",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 26,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "l",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 27,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "l",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 28,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "o",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 29,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": " ",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 30,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "f",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 31,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "r",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 32,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "o",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 33,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "m",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 34,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": " ",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 35,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "t",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 36,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "h",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 37,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "e",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 38,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": " ",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 39,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "m",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 40,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "o",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 41,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "c",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 42,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "k",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 43,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": " ",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 44,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "e",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 45,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "n",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 46,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "g",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 47,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "i",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 48,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "n",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 49,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": "e",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 50,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "delta": ".",
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 51,
+            "type": "response.output_text.delta"
+          },
+          "event": "response.output_text.delta"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "item_id": "<id:3>",
+            "logprobs": [],
+            "output_index": 1,
+            "sequence_number": 52,
+            "text": "Hello from the mock engine.",
+            "type": "response.output_text.done"
+          },
+          "event": "response.output_text.done"
+        },
+        {
+          "data": {
+            "content_index": 0,
+            "item_id": "<id:3>",
+            "output_index": 1,
+            "part": {
+              "annotations": [],
+              "logprobs": [],
+              "text": "Hello from the mock engine.",
+              "type": "output_text"
+            },
+            "sequence_number": 53,
+            "type": "response.content_part.done"
+          },
+          "event": "response.content_part.done"
+        },
+        {
+          "data": {
+            "item": {
+              "content": [
+                {
+                  "annotations": [],
+                  "logprobs": [],
+                  "text": "Hello from the mock engine.",
+                  "type": "output_text"
+                }
+              ],
+              "id": "<id:3>",
+              "role": "assistant",
+              "status": "completed",
+              "type": "message"
+            },
+            "output_index": 1,
+            "sequence_number": 54,
+            "type": "response.output_item.done"
+          },
+          "event": "response.output_item.done"
+        },
+        {
+          "data": {
+            "response": {
+              "background": false,
+              "completed_at": "<masked:number>",
+              "created_at": "<masked:number>",
+              "error": null,
+              "id": "<id:1>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": null,
+              "metadata": {},
+              "model": "basalt",
+              "object": "response",
+              "output": [
+                {
+                  "content": [
+                    {
+                      "text": "Thinking about it.",
+                      "type": "reasoning_text"
+                    }
+                  ],
+                  "id": "<id:2>",
+                  "status": "completed",
+                  "summary": [],
+                  "type": "reasoning"
+                },
+                {
+                  "content": [
+                    {
+                      "annotations": [],
+                      "logprobs": [],
+                      "text": "Hello from the mock engine.",
+                      "type": "output_text"
+                    }
+                  ],
+                  "id": "<id:3>",
+                  "role": "assistant",
+                  "status": "completed",
+                  "type": "message"
+                }
+              ],
+              "parallel_tool_calls": true,
+              "previous_response_id": null,
+              "reasoning": {
+                "effort": null,
+                "summary": null
+              },
+              "status": "completed",
+              "store": false,
+              "temperature": null,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [],
+              "top_logprobs": null,
+              "top_p": null,
+              "truncation": "disabled",
+              "usage": {
+                "input_tokens": 246,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens": 56,
+                "output_tokens_details": {
+                  "reasoning_tokens": 26
+                },
+                "total_tokens": 302
+              },
+              "user": null
+            },
+            "sequence_number": 55,
+            "type": "response.completed"
+          },
+          "event": "response.completed"
+        }
+      ],
+      "headers": {
+        "cache-control": "no-cache",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no"
+      },
+      "status": 200
+    }
+  ]
+}

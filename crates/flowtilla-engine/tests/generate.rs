@@ -45,6 +45,7 @@ async fn drain(stream: &mut GenStream) -> (Vec<String>, Option<FinishReason>) {
                 break;
             }
             GenEvent::Error(err) => panic!("the engine failed the request: {err}"),
+            GenEvent::Counted { .. } => {}
         }
     }
     (seen, finish)
@@ -178,6 +179,7 @@ async fn the_terminal_event_survives_a_full_channel() {
                 break;
             }
             GenEvent::Error(err) => panic!("no error was reported: {err}"),
+            GenEvent::Counted { .. } => {}
         }
     }
     assert_eq!(seen, 64, "the full channel kept its 64 tokens");
@@ -232,6 +234,7 @@ async fn a_slow_reader_still_gets_the_end() {
                 break;
             }
             GenEvent::Error(err) => panic!("the engine failed the request: {err}"),
+            GenEvent::Counted { .. } => {}
         }
     }
     assert!(!seen.is_empty(), "the slow reader read its tokens");

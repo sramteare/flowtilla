@@ -44,17 +44,13 @@ async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 fn chat_req() -> GenRequest {
-    GenRequest {
-        input: Prompt::Messages(vec![ChatMessage {
-            role: Role::User,
-            content: vec![ContentPart::Text("hi".to_string())],
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            name: None,
-        }]),
-        max_new: 16,
-        ..GenRequest::text(String::new(), 0)
-    }
+    GenRequest::new(
+        Prompt::Messages(vec![ChatMessage::new(
+            Role::User,
+            vec![ContentPart::Text("hi".to_string())],
+        )]),
+        16,
+    )
 }
 
 async fn collect_until_terminal(stream: &mut flowtilla_engine::generate::GenStream) -> Vec<GenEvent> {
@@ -158,7 +154,7 @@ async fn forward_bounds_an_event_that_never_dispatches() {
                 assert!(message.contains("16 MiB"), "the message names the limit: {message}");
             }
             GenEvent::Error(other) => panic!("not the event bound: {other:?}"),
-            other @ (GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+            other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                 panic!("not an error end: {other:?}")
             }
         }
@@ -240,7 +236,7 @@ async fn forward_a_refused_connect_is_a_failed_not_a_death() {
                 assert!(message.contains("127.0.0.1"), "{message}");
             }
             GenEvent::Error(other) => panic!("a refused connect is not a death this client may guess: {other:?}"),
-            other @ (GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+            other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                 panic!("not an error: {other:?}")
             }
         }
@@ -270,7 +266,7 @@ async fn forward_a_hangup_before_the_answer_is_a_failed_not_a_death() {
             GenEvent::Error(other) => {
                 panic!("a hangup before the answer is not a death this client may guess: {other:?}")
             }
-            other @ (GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+            other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                 panic!("not an error: {other:?}")
             }
         }

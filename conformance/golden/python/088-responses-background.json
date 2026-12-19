@@ -1,0 +1,19 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": {
+        "error": {
+          "code": "unsupported_parameter",
+          "message": "background responses are not supported: use stream or wait for the answer",
+          "param": "background",
+          "type": "invalid_request_error"
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 400
+    }
+  ]
+}

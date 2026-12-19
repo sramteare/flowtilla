@@ -1,0 +1,35 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": {
+        "content": [
+          {
+            "signature": "",
+            "thinking": "Thinking about it.",
+            "type": "thinking"
+          },
+          {
+            "text": "Hello from the mock engine.",
+            "type": "text"
+          }
+        ],
+        "id": "<id:1>",
+        "model": "basalt",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 0,
+          "input_tokens": 246,
+          "output_tokens": 56
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

@@ -1,0 +1,91 @@
+{
+ "name": "08-queue-rows",
+ "note": "`queue` is metrics(svc)[\"live\"][\"queue\"] with model_queue False (the JSON /metrics branch, basalt @ 0db0a4faa serve/handler.py 542), `queue_model_queue` with it True (the Prometheus scrape, basalt @ 0db0a4faa serve/handler.py 529): the holding turns of the whole queue, or of this model alone",
+ "input": {
+  "now": 1765411200.0,
+  "models": [
+   {
+    "name": "model-a",
+    "gpu": 0,
+    "pool": null
+   },
+   {
+    "name": "model-b",
+    "gpu": 1,
+    "pool": null
+   }
+  ],
+  "queue": [
+   {
+    "model": "model-a",
+    "at": 1765411199.75,
+    "holds": true
+   },
+   {
+    "model": "model-b",
+    "at": 1765411199.85,
+    "holds": true
+   },
+   {
+    "model": "model-a",
+    "at": 1765411199.95,
+    "holds": false
+   },
+   {
+    "model": "model-b",
+    "at": 1765411198.65,
+    "holds": true
+   },
+   {
+    "model": "model-a",
+    "at": 1765411197.5,
+    "holds": true
+   }
+  ],
+  "swap": null
+ },
+ "input_floats": [],
+ "expected": {
+  "queue": [
+   {
+    "api": null,
+    "model": "model-a",
+    "prompt_tokens": null,
+    "waited_s": 0.2
+   },
+   {
+    "api": null,
+    "model": "model-b",
+    "prompt_tokens": null,
+    "waited_s": 0.2
+   },
+   {
+    "api": null,
+    "model": "model-b",
+    "prompt_tokens": null,
+    "waited_s": 1.3
+   },
+   {
+    "api": null,
+    "model": "model-a",
+    "prompt_tokens": null,
+    "waited_s": 2.5
+   }
+  ],
+  "queue_model_queue": [
+   {
+    "api": null,
+    "model": "model-a",
+    "prompt_tokens": null,
+    "waited_s": 0.2
+   },
+   {
+    "api": null,
+    "model": "model-a",
+    "prompt_tokens": null,
+    "waited_s": 2.5
+   }
+  ]
+ },
+ "floats": []
+}

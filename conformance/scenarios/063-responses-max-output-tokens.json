@@ -1,0 +1,11 @@
+{
+  "name": "063-responses-max-output-tokens",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "input": "hi", "max_output_tokens": 10, "reasoning": {"effort": "none"}}
+    }
+  ]
+}

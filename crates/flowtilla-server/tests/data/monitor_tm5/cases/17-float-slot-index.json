@@ -1,0 +1,391 @@
+{
+ "name": "17-float-slot-index",
+ "models": [
+  "model-a"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "fl0000000001",
+   "path": "/v1/chat/completions",
+   "unix": 17000.0,
+   "counter": 100.0,
+   "req": {
+    "model": "m",
+    "stream": true
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000001",
+   "api": "openai",
+   "counter": 100.125,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "content": "Hel",
+       "tool_calls": [
+        {
+         "index": 1.0,
+         "id": "call_f",
+         "function": {
+          "name": "fetch",
+          "arguments": "{\"q"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000001",
+   "api": "openai",
+   "counter": 100.25,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 1,
+         "function": {
+          "arguments": ": 1}"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000001",
+   "api": "openai",
+   "counter": 100.375,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 1.5,
+         "id": "call_h",
+         "function": {
+          "name": "half",
+          "arguments": "{}"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000001",
+   "api": "openai",
+   "counter": 100.5,
+   "item": {
+    "choices": [
+     {
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 2.0,
+         "function": {
+          "arguments": "!"
+         }
+        }
+       ]
+      }
+     }
+    ],
+    "usage": {
+     "prompt_tokens": 2
+    }
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "fl0000000001",
+   "as": "detail"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "fl0000000002",
+   "path": "/v1/messages",
+   "unix": 17010.0,
+   "counter": 110.0,
+   "req": {
+    "model": "m",
+    "stream": true
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000002",
+   "api": "anthropic",
+   "counter": 110.125,
+   "item": [
+    "content_block_start",
+    {
+     "index": 1.0,
+     "content_block": {
+      "type": "tool_use",
+      "id": "tu_f",
+      "name": "lookup"
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000002",
+   "api": "anthropic",
+   "counter": 110.25,
+   "item": [
+    "content_block_delta",
+    {
+     "index": 1.0,
+     "delta": {
+      "type": "input_json_delta",
+      "partial_json": "{\"a\""
+     }
+    }
+   ]
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000002",
+   "api": "anthropic",
+   "counter": 110.375,
+   "item": [
+    "content_block_delta",
+    {
+     "index": 1,
+     "delta": {
+      "type": "input_json_delta",
+      "partial_json": ": 1}"
+     }
+    }
+   ]
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "fl0000000002",
+   "as": "anthropic_detail"
+  },
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "fl0000000003",
+   "path": "/v1/responses",
+   "unix": 17020.0,
+   "counter": 120.0,
+   "req": {
+    "model": "r",
+    "stream": true
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000003",
+   "api": "responses",
+   "counter": 120.125,
+   "item": {
+    "type": "response.output_item.added",
+    "output_index": 2.0,
+    "item": {
+     "type": "function_call",
+     "id": "ite_f",
+     "call_id": "call_f",
+     "name": "tool_f"
+    }
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000003",
+   "api": "responses",
+   "counter": 120.25,
+   "item": {
+    "type": "response.function_call_arguments.delta",
+    "output_index": 2.0,
+    "delta": "{\"a\""
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000003",
+   "api": "responses",
+   "counter": 120.375,
+   "item": {
+    "type": "response.function_call_arguments.delta",
+    "output_index": 2,
+    "delta": ": 1}"
+   }
+  },
+  {
+   "op": "eat",
+   "m": 0,
+   "id": "fl0000000003",
+   "api": "responses",
+   "counter": 120.5,
+   "item": {
+    "type": "response.output_item.done",
+    "output_index": 2.0,
+    "item": {
+     "type": "function_call",
+     "id": "ite_f",
+     "call_id": "call_f",
+     "name": "tool_f",
+     "arguments": "{\"a\": 1}"
+    }
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "fl0000000003",
+   "as": "responses_detail"
+  }
+ ],
+ "results": {
+  "detail": {
+   "id": "fl0000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 17000.0,
+   "finished_at": null,
+   "state": "generating",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "Hel",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [
+    {
+     "id": "call_f",
+     "name": "fetch",
+     "arguments": "{\"q: 1}"
+    },
+    {
+     "id": "call_h",
+     "name": "half",
+     "arguments": "{}"
+    },
+    {
+     "id": "",
+     "name": "",
+     "arguments": "!"
+    }
+   ],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": null,
+   "usage": {
+    "prompt_tokens": 2
+   },
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": 0.125
+  },
+  "anthropic_detail": {
+   "id": "fl0000000002",
+   "path": "/v1/messages",
+   "model": "m",
+   "started_at": 17010.0,
+   "finished_at": null,
+   "state": "generating",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [
+    {
+     "id": "tu_f",
+     "name": "lookup",
+     "arguments": "{\"a\": 1}"
+    }
+   ],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": null,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": 0.125
+  },
+  "responses_detail": {
+   "id": "fl0000000003",
+   "path": "/v1/responses",
+   "model": "r",
+   "started_at": 17020.0,
+   "finished_at": null,
+   "state": "generating",
+   "stream": true,
+   "response_format": null,
+   "input": "{\n  \"model\": \"r\",\n  \"stream\": true\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [
+    {
+     "id": "call_f",
+     "name": "tool_f",
+     "arguments": "{\"a\": 1}"
+    }
+   ],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": null,
+   "usage": {},
+   "timings": {},
+   "wallclock_s": null,
+   "first_token_s": 0.125
+  }
+ },
+ "results_text": {
+  "detail": "{\"id\": \"fl0000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 17000.0, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"Hel\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [{\"id\": \"call_f\", \"name\": \"fetch\", \"arguments\": \"{\\\"q: 1}\"}, {\"id\": \"call_h\", \"name\": \"half\", \"arguments\": \"{}\"}, {\"id\": \"\", \"name\": \"\", \"arguments\": \"!\"}], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {\"prompt_tokens\": 2}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": 0.125}",
+  "anthropic_detail": "{\"id\": \"fl0000000002\", \"path\": \"/v1/messages\", \"model\": \"m\", \"started_at\": 17010.0, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [{\"id\": \"tu_f\", \"name\": \"lookup\", \"arguments\": \"{\\\"a\\\": 1}\"}], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": 0.125}",
+  "responses_detail": "{\"id\": \"fl0000000003\", \"path\": \"/v1/responses\", \"model\": \"r\", \"started_at\": 17020.0, \"finished_at\": null, \"state\": \"generating\", \"stream\": true, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"r\\\",\\n  \\\"stream\\\": true\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [{\"id\": \"call_f\", \"name\": \"tool_f\", \"arguments\": \"{\\\"a\\\": 1}\"}], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": null, \"usage\": {}, \"timings\": {}, \"wallclock_s\": null, \"first_token_s\": 0.125}"
+ }
+}

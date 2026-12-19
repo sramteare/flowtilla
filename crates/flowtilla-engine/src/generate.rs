@@ -9,13 +9,19 @@
 //! One request owns one **bounded** token channel. The engine side never awaits
 //! it: a request whose channel is full is cancelled as too slow, so one stalled
 //! client can never stall the session, the stdout reader or the engine's pipe
-//! (`docs/design.md` §3.2). Dropping the [`GenStream`] cancels the request —
-//! the Python's `chunks.close()` ahead of `router.leave` (`serve/handler.py`
-//! L1108) — and the engine side reports the end once, through [`GenEvent`].
+//! (`docs/design.md` §3.2). Dropping the [`GenStream`] **before its end** is
+//! the Python's `chunks.close()` ahead of `router.leave` (`basalt @ 0db0a4faa,
+//! serve/handler.py 1128-1130`): a [`GenState::leave`] - the consumer gone,
+//! not merely a cancel the still-present consumer raised. A drop **after** the
+//! stream delivered its terminal [`GenEvent`] does nothing: Python's
+//! `close()` on an exhausted generator raises no `GeneratorExit`. Either way
+//! the engine side reports the end once, through [`GenEvent`].
 //!
-//! This module depends on nothing but [`crate::outcome`] and
+//! This module depends on nothing but [`crate::outcome`], [`crate::media`],
+//! `serde_json` (the raw [`ContentPart::Video`] options) and
 //! `flowtilla_config::sampling` (the [`SamplingValue`] of [`Sampling::extra`],
-//! the config's own typed sampling value), so [`crate::backend`] can build on
+//! the config's own typed sampling
+//! value), so [`crate::backend`] can build on
 //! it without the two modules forming a cycle
 //! (`crates/flowtilla-workspace-checks/tests/cycles.rs`). For the same reason
 //! [`Lease`] carries the replica and the generation as plain `u64`: the
@@ -26,13 +32,14 @@
 //! and the `SwapEngine.generate` reply hold of `serve/tests/test_router.py`.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use flowtilla_config::sampling::SamplingValue;
 use tokio::sync::{mpsc, Notify};
 
+use crate::media::ImageSources;
 use crate::outcome::EngineError;
 
 /// The fixed capacity of one request's token channel.
@@ -94,11 +101,21 @@ pub enum Prompt {
 ///
 /// Python: the role words `openai_to_messages` takes (`serve/frontend.py`
 /// L673-678): `system`, `user`, `assistant` and `tool` (the tool result's
-/// role, L635-642).
+/// role, L635-642). The Anthropic route keeps the `developer` word as sent
+/// (`serve/frontend.py` 781-783), so the IR carries it beside the four; the
+/// `OpenAI` and Responses routes map `developer` to `system` themselves
+/// (`serve/frontend.py` 685-686, `serve/api/responses.py` 202) and never
+/// build this variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     /// The system turn.
     System,
+    /// The `developer` turn: the Anthropic route's own word, kept as sent.
+    /// Qwen4 renders it as a system turn at any position
+    /// (`serve/models/qwen4_encoding.py` 156-158), and `_late_system_to_user`
+    /// (`serve/frontend.py` 557-560) never turns it, for it turns only the
+    /// literal `system`.
+    Developer,
     /// The user turn.
     User,
     /// The assistant turn.
@@ -111,8 +128,8 @@ pub enum Role {
 ///
 /// Python: the items of `_parts_of` (`serve/frontend.py` L206-216): a string
 /// without images is text, else its list of text, image and video items; the
-/// video and document items are the API layer's to expand (phase 3), so the
-/// frozen part is text and image.
+/// document item is the API layer's to expand (phase 3), so the frozen part
+/// is text, image and video (IR-13).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentPart {
     /// A text part.
@@ -122,6 +139,21 @@ pub enum ContentPart {
     Image {
         /// The image's URL.
         url: String,
+    },
+    /// A video part (basalt @ 0db0a4faa serve/frontend.py 106-107 `VIDEO_PARTS` / `VIDEO_OPTIONS`, 182-215
+    /// `_video_source` / `_video_item`): its source and the client's own sampling options exactly as sent.
+    /// Validation (`fps` above 0 and at most 60, `max_frames` a whole number from 4 to 768, no video in a
+    /// system or tool turn - serve/service.py 1455-1464, whose messages repeat the raw value's repr) is the
+    /// server's: `flowtilla-server`'s `routes/media.rs` (`MV1a` step 3b), where the no-vision, reads-no-video
+    /// and video-state refusals run only on facts the server holds. This type only carries the values
+    /// unchanged.
+    Video {
+        /// `_video_source`: a data: URL, an http(s) URL or a local path; "" when the part names none.
+        url: String,
+        /// `fps` as the client sent it, raw.
+        fps: Option<serde_json::Value>,
+        /// `max_frames` as the client sent it, raw.
+        max_frames: Option<serde_json::Value>,
     },
 }
 
@@ -143,6 +175,32 @@ pub struct ChatMessage {
     pub tool_call_id: Option<String>,
     /// The tool's name (a tool turn).
     pub name: Option<String>,
+    /// The thinking an earlier turn echoed back: Python's `reasoning_content`
+    /// message key (basalt @ 0db0a4faa serve/frontend.py 690-695, 803-817;
+    /// serve/api/responses.py 175-208). It is carried on ANY role, not only an
+    /// assistant's - the read at 690-695 is per message, whatever the role.
+    /// `None` = the key is absent; `Some("")` is dropped by the Basalt render's
+    /// message dict (render/messages.rs), as Python's `if rc:` (frontend.py
+    /// 694) drops the empty string, so it reaches no template.
+    pub reasoning_content: Option<String>,
+}
+
+impl ChatMessage {
+    /// A message with only its role and content: `role` and `content` have no
+    /// honest default (a message without both is nothing), and the tool words
+    /// start empty - no calls made, no call answered, no tool named, and no
+    /// echoed thinking.
+    #[must_use]
+    pub const fn new(role: Role, content: Vec<ContentPart>) -> Self {
+        Self {
+            role,
+            content,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+            reasoning_content: None,
+        }
+    }
 }
 
 /// One tool call: what a request's assistant made, whole.
@@ -189,6 +247,20 @@ pub struct ToolSpec {
     pub description: Option<String>,
     /// The parameters, as a JSON schema.
     pub parameters_json: String,
+}
+
+impl ToolSpec {
+    /// A tool with its name and parameter schema: the name is what the
+    /// grammar binds and the schema what the model must satisfy, so neither
+    /// has an honest default; the description is optional prose.
+    #[must_use]
+    pub const fn new(name: String, parameters_json: String) -> Self {
+        Self {
+            name,
+            description: None,
+            parameters_json,
+        }
+    }
 }
 
 /// Which tool a request's reply must make, if any.
@@ -305,8 +377,9 @@ pub struct Sampling {
 /// `thinking_budget_tokens`, llama.cpp's `reasoning_budget`, Anthropic's
 /// `thinking.budget_tokens`; 0 or less is none) and the effort
 /// (L1344-1404, `template_args` to `thinking_kwargs`: the request's `reasoning_effort` or the server's default,
-/// `EFFORT_TEXT` L55-58).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// `EFFORT_TEXT` L55-58), the thinking switch (`thinking`: the request's explicit off, `thinking_on` L1383-1389)
+/// and `raw` (a completions request's one text, no thinking split).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReasoningSpec {
     /// The reasoning effort (`"low"`, `"medium"`, ...; the template's words).
     pub effort: Option<String>,
@@ -317,6 +390,46 @@ pub struct ReasoningSpec {
     /// explicit-and-None as the opt-out, S400-423); `Some(n)`, n >= 1, is a
     /// real budget.
     pub budget_tokens: Option<u32>,
+    /// The request leaves thinking ON: Python's `kwargs.get("enable_thinking", True) is not False` after
+    /// `thinking_kwargs` (serve/service.py 1383-1403; the off switches of serve/frontend.py 726-742). `false` when the
+    /// request turned thinking off (`enable_thinking: false`, `reasoning.enabled: false`, `chat_template_kwargs`
+    /// `enable_thinking`/`thinking` false, an effort level that means off) and for a completions request, which runs
+    /// raw (`run_raw`, serve/handler.py 1430). The engine side combines it with the dialect: a template with its own
+    /// `none` level still opens a short block (`thinking_on`'s `dialect.none_effort`). Default `true`.
+    /// `minimal` is off only for a template without that level (basalt @ 0db0a4faa, serve/service.py 1391-1395,
+    /// `minimal_off`): the mapper cannot know the template, so it leaves `thinking` true for `minimal` and the
+    /// engine side applies `minimal_off` with the dialect.
+    pub thinking: bool,
+    /// The reply is one text, with no thinking split: an engine that splits
+    /// thinking from the answer leaves a `raw` request whole, in
+    /// `Delta::content` (golden 030 carries the `</think>` inside its `text`;
+    /// Python: `serve/handler.py` `_completions`). Default `false`.
+    pub raw: bool,
+    /// `chat_template_kwargs.preserve_reasoning` as the client sent it
+    /// (`serve/frontend.py` 155-161, 743): None = absent, the template's
+    /// default; `Some(true)`/`Some(false)` name the ask. The Qwen4 template
+    /// reads it as `preserve_thinking`, whose default is true when absent
+    /// (`serve/models/qwen4_encoding.py` 147-151); false clears every
+    /// ASSISTANT message's thinking before the last user turn (170-183).
+    /// Only the `OpenAI` chat translation sets it; every other route leaves
+    /// it None.
+    pub preserve: Option<bool>,
+}
+
+impl Default for ReasoningSpec {
+    // `thinking: true` is Python's `thinking_on` default (serve/service.py 1387: `enable_thinking` absent counts as
+    // on): it means "the request did not turn thinking off", NOT "force thinking on". The template keeps its own
+    // default, and nothing in this crate or the API layer sends `enable_thinking: true` because of it - the field
+    // is only read to decide whether a reply may open a thinking block.
+    fn default() -> Self {
+        Self {
+            effort: None,
+            budget_tokens: None,
+            thinking: true,
+            raw: false,
+            preserve: None,
+        }
+    }
 }
 
 /// What one request asks the engine to generate.
@@ -349,17 +462,82 @@ pub struct GenRequest {
     /// The session affinity key: the conversation cache's handle, for the
     /// engines that keep one (`pin_session`, `docs/design.md` §5.4).
     pub session: Option<String>,
+    /// Whether this session is pinned to a single slot: the per-request
+    /// opt-in `x-session-conversations: 1` (`affinity::pin_session`). Default
+    /// `false`.
+    ///
+    /// Python: `Service.run`'s `pin_session` argument (serve/service.py 1718,
+    /// the `if pin_session: more = {**more, "pin_session": True}` of 1923-1927
+    /// that hands it to `engine.generate`), asked by the three generation
+    /// routes from their headers (`serve/handler.py` 185-188 `_pin_session`,
+    /// used at 1116 chat, 1157 Responses and 1617 Anthropic messages). The
+    /// completions route runs raw (`run_raw`, serve/handler.py 1429) and has
+    /// no pin. The engine's slot core is where the pin acts
+    /// (`basalt/session/board.rs` `pick_slot`); this field only carries it.
+    pub pin_session: bool,
     /// The reasoning effort and budget.
     pub reasoning: ReasoningSpec,
+    /// Whether a tool call streams as it is written (`tool_start` +
+    /// `tool_args`) or arrives whole at its close (the parser's non-stream
+    /// `tool_call` event).
+    ///
+    /// Python: `Service.run`'s `stream_tools` argument (IR-9), the parser flag
+    /// of `serve/service.py` 1719 (`stream_tools: bool = True`). The `OpenAI`
+    /// chat route passes `bool(req.get("stream"))` (`serve/api/openai.py` 106)
+    /// and the Anthropic route the same (`serve/api/anthropic.py` 47); the
+    /// Responses route keeps the default true (`serve/handler.py` 1155).
+    pub stream_tools: bool,
+    /// The server's opaque owner tag for this request (its `TurnId`), so the
+    /// engine's slot rows can name their owner (TG1b-2). Internal only: never
+    /// sent to an engine, never logged; `None` from every caller but the
+    /// server's turn path.
+    pub tag: Option<u64>,
+    /// Whether an engine-side chat render may render this request's message
+    /// list. A route sets it only when its translation carries everything
+    /// Python's render reads; every other request (`false`, the default) keeps
+    /// a message list refused on an engine that renders. The routes that have
+    /// earned it (lane D's LD-R) are Anthropic (`anthropic/request.rs`, slice b)
+    /// and Responses (`responses/request.rs`, slice c1); the remaining `false`
+    /// producers are an `OpenAI` chat carrying a document part
+    /// (`openai/request.rs`'s `has_document_part`) and test/fake defaults. Its
+    /// last step removes this field, or keeps it with the reason if a route still
+    /// can't carry everything.
+    pub render_ok: bool,
+    /// What this request's images and videos may name: the server's image-source
+    /// policy with the request's own connection folded in (`MV1b` slice 1).
+    ///
+    /// Python: `handler.py` 320-323 `_image_access` - `replace(shared.image_sources,
+    /// local=not why, why=why, peer=peer_of(self.client_address))` - handed to
+    /// `Service.prepare` as its `image_access` argument (`serve/service.py` 1471:
+    /// "`image_access`: what this request's ... "), which the media read
+    /// (`serve/engine/image_source.py` `load_image`, slice 2) enforces. The server
+    /// routes stamp it per connection (`flowtilla-server`'s `media` module, the port
+    /// of `_image_access`); the API translations leave the default, the remote policy
+    /// with nothing allowed (`image_source.py` 3-5), which reads no file and fetches
+    /// no URL.
+    pub image_access: ImageSources,
+    /// The most image tokens one video may take over all its frames
+    /// (`--video-max-tokens`), `None` when the server named none.
+    ///
+    /// Python: `serve/server.py` 503 - `video_max_tokens=a.video_max_tokens or
+    /// dialect.video_max_tokens or VIDEO_MAX_TOKENS` - the server option first, then
+    /// the dialect's own budget (`serve/models/qwen4.py` 117: 12288; the base
+    /// dialect's is 0, `serve/models/__init__.py` 32), then the module default
+    /// (`serve/engine/vision.py` 32: 8192). This field carries the OPTION only; the
+    /// resolution chain belongs to the media path (`MV1b` later slices), which is where
+    /// the dialect and the default live.
+    pub video_max_tokens: Option<u32>,
 }
 
 impl GenRequest {
-    /// A text request with every other field at its default: today's callers
-    /// build one call instead of a whole struct.
+    /// A request with the given prompt and cap, every other field at its
+    /// default. `input` has no honest default (an empty prompt is not a
+    /// request) and `max_new` has none either (0 means "the rest of the
+    /// context", which is a choice, not a default).
     #[must_use]
-    pub fn text(prompt: String, max_new: u32) -> Self {
+    pub fn new(input: Prompt, max_new: u32) -> Self {
         Self {
-            input: Prompt::Text(prompt),
+            input,
             max_new,
             sampling: Sampling::default(),
             stop: Vec::new(),
@@ -368,8 +546,26 @@ impl GenRequest {
             tool_choice: ToolChoice::Auto,
             grammar: None,
             session: None,
+            pin_session: false,
             reasoning: ReasoningSpec::default(),
+            // S1719: `Service.run`'s default is `stream_tools: bool = True`.
+            stream_tools: true,
+            tag: None,
+            render_ok: false,
+            // MV1b slice 1: the remote policy with nothing allowed (the
+            // `ImageSources()` default, `serve/engine/image_source.py` 3-5), and no
+            // video budget until the server's option resolves (its chain is the
+            // media path's, `serve/server.py` 503).
+            image_access: ImageSources::default(),
+            video_max_tokens: None,
         }
+    }
+
+    /// A text request with every other field at its default: today's callers
+    /// build one call instead of a whole struct.
+    #[must_use]
+    pub fn text(prompt: String, max_new: u32) -> Self {
+        Self::new(Prompt::Text(prompt), max_new)
     }
 }
 
@@ -433,6 +629,16 @@ pub struct Usage {
     pub completion_tokens: u32,
     /// The prompt tokens served from the conversation cache (`reused`).
     pub cached_tokens: u32,
+    /// The reply's reasoning tokens: `thinking_n`, the tokens written while the
+    /// parser state was reasoning (IR-2).
+    ///
+    /// Python: `thinking_n += parser.state == "reasoning"` per token
+    /// (`serve/service.py` 2011), answered as `done["reasoning_tokens"]`
+    /// (S2381), which the Responses route puts in
+    /// `output_tokens_details.reasoning_tokens` (`serve/api/responses.py`
+    /// 622-625). The engine's `DONE` line reports none: the session's sink
+    /// counts them (the `SinkEnd` of `crate::basalt::backend::session_task`).
+    pub reasoning_tokens: u32,
 }
 
 /// How long one generation took.
@@ -464,6 +670,16 @@ pub struct Delta {
     pub tool_calls: Vec<ToolCallDelta>,
     /// The tokens' logprobs, when the request asked for them.
     pub logprobs: Vec<TokenLogprob>,
+    /// The engine's prompt read time at the first delivered token, in ms: set
+    /// only on the FIRST Delta that carries a token or text (Python's `_note`,
+    /// basalt @ 0db0a4faa `serve/service.py` 1637-1643), `None` on every other
+    /// Delta and from an engine that does not know it. Internal: never part of
+    /// an API answer (TG1b-2).
+    pub prompt_ms: Option<f64>,
+    /// The prompt tokens reused from the cache, as the engine told them before
+    /// the first delivered token: set only on that FIRST Delta (`_note`,
+    /// `serve/service.py` 1644-1645), `None` otherwise. Internal (TG1b-2).
+    pub reused: Option<u32>,
 }
 
 /// One thing a generation reports.
@@ -485,10 +701,39 @@ pub enum GenEvent {
         usage: Usage,
         /// How long it took.
         timings: Timings,
+        /// The stop string that ended the reply (IR-1), `None` when something
+        /// else ended it.
+        ///
+        /// Python: `done["stop_sequence"] = stops.hit`
+        /// (`basalt @ 0db0a4faa, serve/service.py` 2383), which the Anthropic
+        /// route reads as the `stop_sequence` end reason
+        /// (`serve/api/anthropic.py` 96-98).
+        stop_sequence: Option<String>,
     },
     /// The engine failed the request.
     Error(EngineError),
+    /// The engine counted the prompt: Python's `tokens_known(prompt)` turning true, which `primed` waits for before
+    /// a stream's headers go out (basalt @ 0db0a4faa, serve/prompt.py 136-162). At most once per request, before any
+    /// Delta. A refusal the count finds (a prompt over the context) arrives as Error(Failed{status: Some(400), ..})
+    /// and no Counted. An engine that cannot tell skips it: a consumer holding headers stops waiting at the first
+    /// Delta, Done or Error.
+    Counted {
+        /// What the engine counted the prompt to be.
+        prompt_tokens: u32,
+    },
 }
+
+/// [`GenState::stopped`]'s bit for "asked to stop": the client went away, the
+/// handler let go, or the token channel filled. The session task delivers it as
+/// [`Input::Cancel`](crate::basalt::session::Input::Cancel).
+pub(crate) const STOP_CANCEL: u8 = 1;
+
+/// [`GenState::stopped`]'s bit for "the stream itself is gone": Python's
+/// `chunks.close()` raising `GeneratorExit` at the generator's current yield
+/// (`serve/handler.py` L1108) rather than a cancel the still-present consumer
+/// raised. The session task delivers it as
+/// [`Input::ConsumerLeft`](crate::basalt::session::Input::ConsumerLeft).
+pub(crate) const STOP_LEFT: u8 = 2;
 
 /// The shared half of one request: the cancel the consumer raises, the end
 /// the engine side reports, and the **terminal event carried outside the
@@ -500,12 +745,22 @@ pub enum GenEvent {
 /// event that gets dropped - Python's per-request queue is unbounded and its
 /// stream always ends (`serve/handler.py` 1070-1083 always writes `[DONE]`).
 /// The [`GenStream`] reads this slot at its tail, after the channel is spent.
+///
+/// The two ways out are kept apart (`stopped`'s bits): a `cancel()` the
+/// consumer raised while it still reads, and a `leave()` - the stream dropped
+/// and with it the consumer. An engine adapter acts on them differently
+/// (LA4's session core takes `Input::Cancel` for the first, `Input::ConsumerLeft`
+/// for the second, mirroring the Python's cancel event vs `gen.close()`).
 #[derive(Debug, Default)]
 pub struct GenState {
-    cancel: AtomicBool,
+    stopped: AtomicU8,
     ended: AtomicBool,
     notify: Notify,
     terminal: std::sync::OnceLock<GenEvent>,
+    /// The [`Producer::counted`] guard's bits: whether a `Counted` went out,
+    /// and whether a `Delta` did. Both atomics - the workspace bans locks.
+    counted_sent: AtomicBool,
+    delta_sent: AtomicBool,
 }
 
 impl GenState {
@@ -518,14 +773,56 @@ impl GenState {
     /// Ask the request to stop: the client went away, the handler let go, or
     /// the token channel filled.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        self.stopped.fetch_or(STOP_CANCEL, Ordering::SeqCst);
         self.notify.notify_waiters();
     }
 
     /// Whether a cancel was asked for.
     #[must_use]
     pub fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
+        self.stopped.load(Ordering::SeqCst) & STOP_CANCEL != 0
+    }
+
+    /// The consumer left: the [`GenStream`] was dropped, cancel included. The
+    /// Python's `chunks.close()` ahead of `router.leave` (`serve/handler.py`
+    /// L1108): the request does not merely stop, its generator is gone.
+    pub fn leave(&self) {
+        self.stopped.fetch_or(STOP_CANCEL | STOP_LEFT, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// Whether the consumer left (a plain [`Self::cancel`] says nothing here).
+    #[must_use]
+    pub fn consumer_left(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst) & STOP_LEFT != 0
+    }
+
+    /// A notification waited for when the request was stopped or ended.
+    ///
+    /// The engine side's way to watch for the stop without polling. The rule:
+    /// the returned [`Notified`](tokio::sync::futures::Notified) **must be
+    /// [`enable`](tokio::sync::futures::Notified::enable)d before the caller
+    /// reads the bits** ([`cancelled`](Self::cancelled),
+    /// [`consumer_left`](Self::consumer_left)) - `notify_waiters` wakes only
+    /// already-registered waits and stores no permit, so a wait registered
+    /// after a `cancel`/`leave`/`end` sleeps through it. The pattern:
+    ///
+    /// ```text
+    /// let mut stopped = std::pin::pin!(state.stopped_notify());
+    /// stopped.as_mut().enable(); // 1. register the wait
+    /// if state.cancelled() || state.consumer_left() {
+    ///     return; // 2. a stop that landed before the check
+    /// }
+    /// stopped.await; // 3. a stop that lands from here on wakes it
+    /// ```
+    ///
+    /// The session task's one use follows this exact order: `stop_wake`
+    /// (`crate::basalt::backend::session_run`) `enable()`s every watched
+    /// request's wait, then reads the bits, then polls. A caller that will
+    /// not register first rechecks the bits itself instead, polling bounded
+    /// like [`wait_ended`](Self::wait_ended) does.
+    pub fn stopped_notify(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
     }
 
     /// Report that the engine has released the request, whatever ended it.
@@ -538,6 +835,26 @@ impl GenState {
     #[must_use]
     pub fn ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
+    }
+
+    /// Mark that a `Delta` went out: the count is too late from here on
+    /// ([`Producer::counted`] will not send).
+    pub(crate) fn note_delta_sent(&self) {
+        self.delta_sent.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the count may still go out: no `Counted` sent yet, no `Delta`
+    /// gone out, and the request not ended (terminal reported or released).
+    pub(crate) fn count_can_send(&self) -> bool {
+        !self.counted_sent.load(Ordering::SeqCst)
+            && !self.delta_sent.load(Ordering::SeqCst)
+            && self.terminal.get().is_none()
+            && !self.ended()
+    }
+
+    /// Mark the `Counted` as sent - only ever called when it went out.
+    pub(crate) fn note_counted_sent(&self) {
+        self.counted_sent.store(true, Ordering::SeqCst);
     }
 
     /// Wait, bounded by `limit`, for the engine to release the request.
@@ -560,19 +877,26 @@ impl GenState {
     }
 }
 
-/// A generation in flight: the tokens as they come, and the cancel that ends
-/// them.
+/// A generation in flight: the tokens as they come, and the end the engine
+/// reports.
 ///
-/// Dropping it cancels the request (`docs/design.md` §3.2: dropping the
-/// handler's guard only sends the cancel; the engine side still reports the
-/// end). The engine side owns the request from then on.
+/// Dropping it **before its end** is the Python's `chunks.close()` -
+/// [`GenState::leave`], the consumer gone, not a plain cancel the
+/// still-present consumer raised (`basalt @ 0db0a4faa, serve/handler.py
+/// 1128-1130`; `docs/design.md` §3.2: dropping the handler's guard only
+/// signals the leaving; the engine side still reports the end and owns the
+/// request from then on). Dropping it **after** it delivered
+/// [`GenEvent::Done`] or [`GenEvent::Error`] does nothing: the request has
+/// ended, and Python's `close()` on an exhausted generator raises no
+/// `GeneratorExit`.
 #[derive(Debug)]
 pub struct GenStream {
     events: mpsc::Receiver<GenEvent>,
     state: Arc<GenState>,
     /// Whether a terminal event has been handed out - through the channel or
     /// from [`GenState`]'s slot. The slot is read once, after the channel is
-    /// spent, and never twice.
+    /// spent, and never twice. [`Drop`] reads it: an end already handed out
+    /// means the request has ended, so the drop is silent.
     terminal_delivered: bool,
 }
 
@@ -619,8 +943,17 @@ impl GenStream {
 }
 
 impl Drop for GenStream {
+    /// Dropping a stream that has not delivered its end is the Python's
+    /// `chunks.close()` (`basalt @ 0db0a4faa, serve/handler.py 1128-1130`):
+    /// the consumer is gone, not merely asking to stop - [`GenState::leave`].
+    /// After a [`GenEvent::Done`] or [`GenEvent::Error`] was handed out the
+    /// request has ended and the drop does nothing: Python's `close()` on an
+    /// exhausted generator raises no `GeneratorExit` (the responses path's
+    /// `closing`, L1155, closes the ended generator silently).
     fn drop(&mut self) {
-        self.state.cancel();
+        if !self.terminal_delivered {
+            self.state.leave();
+        }
     }
 }
 
@@ -639,10 +972,33 @@ pub enum Stopped {
 ///
 /// Every send is a `try_send`: the engine side never awaits a per-request
 /// channel (`docs/design.md` §3.2).
+///
+/// One writer: a `Producer` is `Send` (it moves into the task that writes the
+/// request) but not `Sync`, so a `&Producer` never reaches two threads and its
+/// once-guards (`counted`, the terminal) are check-then-act safe. Never wrap
+/// it in Arc to share it.
+///
+/// A `Producer` is `Send`: it moves into the task that writes the request.
+///
+/// ```
+/// fn send<T: Send>() {}
+/// send::<flowtilla_engine::generate::Producer>();
+/// ```
+///
+/// A `Producer` is not `Sync`: a `&Producer` never reaches two threads.
+///
+/// ```compile_fail
+/// fn sync<T: Sync>() {}
+/// sync::<flowtilla_engine::generate::Producer>();
+/// ```
 #[derive(Debug)]
 pub struct Producer {
     tx: mpsc::Sender<GenEvent>,
     state: Arc<GenState>,
+    /// IR-11b: `Cell<()>` is `Send` but `!Sync`, so this marker keeps the
+    /// `Send` it needs (it moves into the writing task) while making the
+    /// struct `!Sync`: its once-guards are single-writer by type.
+    _one_writer: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
 impl Producer {
@@ -672,13 +1028,30 @@ impl Producer {
             return Err(Stopped::Cancelled);
         }
         match self.tx.try_send(GenEvent::Delta(delta.clone())) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.state.note_delta_sent();
+                Ok(())
+            }
             Err(mpsc::error::TrySendError::Full(_)) => {
                 self.state.cancel();
                 Err(Stopped::TooSlow)
             }
             Err(mpsc::error::TrySendError::Closed(_)) => Err(Stopped::Cancelled),
         }
+    }
+
+    /// Send `Counted` once. Returns false and sends nothing when one was already sent, a Delta already went out, or
+    /// the request already ended.
+    #[must_use]
+    pub fn counted(&self, prompt_tokens: u32) -> bool {
+        if !self.state.count_can_send() {
+            return false;
+        }
+        if self.tx.try_send(GenEvent::Counted { prompt_tokens }).is_err() {
+            return false;
+        }
+        self.state.note_counted_sent();
+        true
     }
 
     /// Report the end of the request, with why, what it cost and how long it
@@ -688,10 +1061,25 @@ impl Producer {
     /// channel as far as it fits: a full channel may drop it there, never
     /// from the request's end.
     pub fn done(&self, finish_reason: FinishReason, usage: Usage, timings: Timings) {
+        self.done_stopped(finish_reason, usage, timings, None);
+    }
+
+    /// Report the end with the stop string that ended the reply (IR-1): the
+    /// sink's `stop_sequence`, `None` when something else ended it.
+    ///
+    /// Carried like [`Self::done`]: the slot first, the channel after.
+    pub fn done_stopped(
+        &self,
+        finish_reason: FinishReason,
+        usage: Usage,
+        timings: Timings,
+        stop_sequence: Option<String>,
+    ) {
         let event = GenEvent::Done {
             finish_reason,
             usage,
             timings,
+            stop_sequence,
         };
         let _ = self.state.terminal.set(event.clone());
         let _ = self.tx.try_send(event);
@@ -748,6 +1136,189 @@ pub fn channel() -> (GenStream, Producer) {
             state: Arc::clone(&state),
             terminal_delivered: false,
         },
-        Producer { tx, state },
+        Producer {
+            tx,
+            state,
+            _one_writer: std::marker::PhantomData,
+        },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `GenRequest::new` builds exactly what `GenRequest::text` builds today,
+    /// field by field.
+    #[test]
+    fn gen_request_new_equals_the_text_literal() {
+        let built = GenRequest::new(Prompt::Text("p".into()), 7);
+        let literal = GenRequest {
+            input: Prompt::Text("p".into()),
+            max_new: 7,
+            sampling: Sampling::default(),
+            stop: Vec::new(),
+            logprobs: None,
+            tools: Vec::new(),
+            tool_choice: ToolChoice::Auto,
+            grammar: None,
+            session: None,
+            pin_session: false,
+            reasoning: ReasoningSpec::default(),
+            stream_tools: true,
+            tag: None,
+            render_ok: false,
+            image_access: ImageSources::default(),
+            video_max_tokens: None,
+        };
+        assert_eq!(built, literal);
+        assert_eq!(built, GenRequest::text("p".into(), 7));
+        assert_eq!(built.input, Prompt::Text("p".into()));
+        assert_eq!(built.max_new, 7);
+        assert_eq!(built.sampling, Sampling::default());
+        assert_eq!(built.stop, Vec::<String>::new());
+        assert_eq!(built.logprobs, None);
+        assert_eq!(built.tools, Vec::<ToolSpec>::new());
+        assert_eq!(built.tool_choice, ToolChoice::Auto);
+        assert_eq!(built.grammar, None);
+        assert_eq!(built.session, None);
+        assert!(!built.pin_session, "`new` pins no session: the S1718 default is false");
+        assert_eq!(built.reasoning, ReasoningSpec::default());
+        assert!(built.stream_tools, "`new` keeps the S1719 default: stream_tools true");
+        assert_eq!(
+            built.image_access,
+            ImageSources::default(),
+            "`new` carries the remote policy with nothing allowed (MV1b)"
+        );
+        assert_eq!(
+            built.video_max_tokens, None,
+            "`new` names no video budget until the server's option resolves (MV1b)"
+        );
+    }
+
+    /// `ChatMessage::new` builds a message whose tool words are all empty.
+    #[test]
+    fn chat_message_new_equals_the_full_literal() {
+        let built = ChatMessage::new(Role::User, vec![ContentPart::Text("hi".into())]);
+        let literal = ChatMessage {
+            role: Role::User,
+            content: vec![ContentPart::Text("hi".into())],
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+            reasoning_content: None,
+        };
+        assert_eq!(built, literal);
+        assert_eq!(built.role, Role::User);
+        assert_eq!(built.content, vec![ContentPart::Text("hi".into())]);
+        assert_eq!(built.tool_calls, Vec::<ToolCall>::new());
+        assert_eq!(built.tool_call_id, None);
+        assert_eq!(built.name, None);
+    }
+
+    /// `counted` sends the event once: the second call answers `false` and
+    /// sends nothing.
+    #[test]
+    fn counted_is_sent_once() {
+        let (mut stream, producer) = channel();
+        assert!(producer.counted(11));
+        assert!(!producer.counted(12));
+        assert!(matches!(
+            stream.events.try_recv(),
+            Ok(GenEvent::Counted { prompt_tokens: 11 })
+        ));
+        assert!(matches!(
+            stream.events.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    /// A `counted` after a delta went out is not sent: the guard sees the
+    /// delta.
+    #[test]
+    fn counted_after_a_delta_is_not_sent() {
+        let (mut stream, producer) = channel();
+        assert!(producer.token("x").is_ok());
+        assert!(!producer.counted(3));
+        assert!(matches!(stream.events.try_recv(), Ok(GenEvent::Delta(_))));
+        assert!(matches!(
+            stream.events.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    /// A `counted` after the request ended is not sent.
+    #[test]
+    fn counted_after_the_end_is_not_sent() {
+        let (mut stream, producer) = channel();
+        producer.done_simple(FinishReason::Stop);
+        producer.end();
+        assert!(!producer.counted(5));
+        assert!(matches!(stream.events.try_recv(), Ok(GenEvent::Done { .. })));
+        assert!(matches!(
+            stream.events.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    /// `ToolSpec::new` builds a tool with no description.
+    #[test]
+    fn tool_spec_new_equals_the_full_literal() {
+        let built = ToolSpec::new("f".into(), "{}".into());
+        let literal = ToolSpec {
+            name: "f".into(),
+            description: None,
+            parameters_json: "{}".into(),
+        };
+        assert_eq!(built, literal);
+        assert_eq!(built.name, "f");
+        assert_eq!(built.description, None);
+        assert_eq!(built.parameters_json, "{}");
+    }
+
+    /// The read of one stream's terminal event, bounded (no test without a bound).
+    async fn terminal(stream: &mut GenStream) -> GenEvent {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await {
+            Ok(Some(event)) => event,
+            Ok(None) => panic!("the stream ended without the producer's end"),
+            Err(elapsed) => panic!("the terminal event did not arrive in {elapsed:?}"),
+        }
+    }
+
+    /// IR-1: `Producer::done` is the unchanged door: the `Done` it sends carries
+    /// no stop string (`None`).
+    #[tokio::test]
+    async fn done_sends_no_stop_sequence() {
+        let (mut stream, producer) = channel();
+        producer.done(FinishReason::Stop, Usage::default(), Timings::default());
+        match terminal(&mut stream).await {
+            GenEvent::Done { stop_sequence, .. } => {
+                assert_eq!(stop_sequence, None, "`done` sends no stop string");
+            }
+            other @ (GenEvent::Delta(_) | GenEvent::Error(_) | GenEvent::Counted { .. }) => {
+                panic!("the end was {other:?}")
+            }
+        }
+    }
+
+    /// IR-1: `Producer::done_stopped` carries the stop string that ended the
+    /// reply (service.py 2383, anthropic.py 96-98) on the `Done`.
+    #[tokio::test]
+    async fn done_stopped_sends_it() {
+        let (mut stream, producer) = channel();
+        producer.done_stopped(
+            FinishReason::Stop,
+            Usage::default(),
+            Timings::default(),
+            Some("END".to_string()),
+        );
+        match terminal(&mut stream).await {
+            GenEvent::Done { stop_sequence, .. } => {
+                assert_eq!(stop_sequence.as_deref(), Some("END"), "`done_stopped` sends it");
+            }
+            other @ (GenEvent::Delta(_) | GenEvent::Error(_) | GenEvent::Counted { .. }) => {
+                panic!("the end was {other:?}")
+            }
+        }
+    }
 }

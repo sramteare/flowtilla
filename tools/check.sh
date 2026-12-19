@@ -340,16 +340,13 @@ step_fmt() {
 step_clippy() {
   require cargo "rustup: https://rustup.rs" || return 1
   require clippy-driver "rustup component add clippy" || return 1
-  # Two runs, because the workspace run has no --all-features: `nvml` is off by
-  # default, so `hw/src/nvml.rs` (the first FFI module) is never linted by it.
-  # The second run turns that feature on for the hw crate alone. Both run and
-  # the step fails if either does, so one failing never hides the other.
-  # Neither run needs an NVIDIA driver: nvml-wrapper dlopens libnvidia-ml at
-  # run time, so compiling the feature needs no GPU.
+  # One workspace run covers the nvml feature because `flowtilla-server`
+  # enables it on `flowtilla-hw`; the tripwire below fails if that stops being
+  # true. No NVIDIA driver needed: nvml-wrapper dlopens libnvidia-ml at run
+  # time, so compiling the feature needs no GPU.
   local rc=0
   cargo_run clippy --workspace --all-targets -- -D warnings || rc=$?
-  echo "--- clippy -p flowtilla-hw --features nvml --all-targets"
-  cargo_run clippy -p flowtilla-hw --features nvml --all-targets -- -D warnings || rc=$?
+  "$ROOT/tools/nvml_resolved.sh" || rc=$?
   return $rc
 }
 
@@ -424,6 +421,21 @@ step_typos() {
   typos
 }
 
+# paths -- public-path gate: no tracked file may carry a home-directory path of
+# a developer machine (a tilde-relative checkout or local tool directory, one
+# spelled through the home environment variable, an absolute per-user home
+# directory), the local guard script, or the machine's username; the exact
+# patterns are in the python3 checker (stdlib only, tools/paths_check.py).
+# --self-test runs the checker's fixtures first, then the gate runs over the
+# tracked files. Both must pass.
+step_paths() {
+  require python3 "install python3 (https://www.python.org)" || return 1
+  local rc=0
+  python3 "$ROOT/tools/paths_check.py" --self-test || rc=1
+  python3 "$ROOT/tools/paths_check.py" || rc=1
+  return $rc
+}
+
 step_taplo() {
   require taplo "cargo install taplo-cli --locked" || return 1
   taplo fmt --check
@@ -494,6 +506,87 @@ step_owners() {
   python3 "$ROOT/tools/owners_check.py" --task "$task"
 }
 
+# pytools -- the Python tooling's own tests: tools/tests plus every
+# tools/*/tests directory. No other step runs them, so a broken tool (or a
+# broken tool test) could merge unnoticed. Diff-gated like `mutants`: the step
+# runs only when a path under tools/ changed - committed, in the working tree
+# or untracked - against the merge base with the base ref. The base is
+# $PYTOOLS_BASE when that is set, else the first of origin/phase1, phase1 and
+# main that `git rev-parse --verify --quiet` resolves; when no base resolves at
+# all the tests still run, because a missing base must never hide them. Every
+# discovery must report at least one test: a directory that exists but runs
+# nothing is a failure, not a pass (an empty `tools/*/tests` would otherwise
+# turn the step green while testing nothing).
+step_pytools() {
+  require python3 "install python3 >= 3.11" || return 1
+  local ref base="" mb="" changed="" have_diff=0
+  local candidates=()
+  if [ -n "${PYTOOLS_BASE:-}" ]; then
+    candidates=("$PYTOOLS_BASE")
+  else
+    candidates=(origin/phase1 phase1 main)
+  fi
+  for ref in "${candidates[@]}"; do
+    if git rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then
+      base="$ref"
+      break
+    fi
+  done
+  if [ -n "$base" ] && mb="$(git merge-base "$base" HEAD 2>&1)"; then
+    # The merge base against the working tree covers the committed and the
+    # uncommitted tracked changes; untracked files are not in `git diff` and
+    # are listed separately (they only count once the diff sees them).
+    local diff_rc=0 others_rc=0 others=""
+    changed="$(git -c core.quotePath=false diff --name-only --no-renames "$mb" 2>&1)" || diff_rc=$?  # PLANT:quotediff
+    others="$(git -c core.quotePath=false ls-files --others --exclude-standard 2>&1)" || others_rc=$?  # PLANT:quote
+    if [ "$diff_rc" -ne 0 ] || [ "$others_rc" -ne 0 ]; then
+      echo "pytools: git diff or ls-files failed; running the tests anyway"
+      echo "$changed"
+      echo "$others"
+    else
+      have_diff=1
+      changed="$changed
+$others"
+    fi
+  elif [ -n "$base" ]; then
+    echo "pytools: git merge-base $base HEAD failed; running the tests anyway"
+    echo "$mb"
+  else
+    echo "pytools: no base ref resolved (tried ${candidates[*]}); running the tests anyway"
+  fi
+  local grep_rc=0
+  grep -q '^tools/' <<<"$changed" || grep_rc=$?  # PLANT:pipe
+  if [ "$have_diff" = 1 ] && [ "$grep_rc" -eq 1 ]; then
+    SKIP_REASON="pytools: no file under tools/ changed vs $base"
+    STEP_SKIPPED=1
+    return 0
+  fi
+  # tools/tests runs first, then every other directory under tools/ that holds a test_*.py file.
+  local dirs=(tools/tests) dir rc=0 out="" status="" ran=""
+  while IFS= read -r dir; do
+    [ "$dir" = "tools/tests" ] || dirs+=("$dir")
+  done < <(find tools -name 'test_*.py' -not -path '*/logs/*' -not -path '*/__pycache__/*' -printf '%h\n' | LC_ALL=C sort -u)  # PLANT:discover
+  for dir in "${dirs[@]}"; do
+    echo "--- python3 -m unittest discover -s $dir -p test_*.py"
+    # dirs[0] is tools/tests, so this is the line that runs its unit tests, and
+    # of every tools/*/tests directory that follows. Every run is collected into
+    # rc (all of them run, like step_test): a non-zero status fails the step,
+    # and so does a discovery that found no test - `Ran 0 tests`, or output with
+    # no `Ran` line at all, means a green step would prove nothing.
+    out="$(python3 -m unittest discover -s "$dir" -p 'test_*.py' 2>&1)"  # PLANT:pytools
+    status=$?
+    printf '%s\n' "$out"
+    ran="$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9]*\) test.*/\1/p' | tail -n 1)"
+    if [ -z "$ran" ] || [ "$ran" -eq 0 ]; then  # PLANT:emptyguard
+      echo "FAIL pytools: $dir ran 0 tests"
+      rc=1
+    elif [ "$status" -ne 0 ]; then
+      rc=1
+    fi
+  done
+  return $rc
+}
+
 step_dup() {
   require npx "install Node.js/npm (https://nodejs.org); npx ships with npm" || return 1
   local rc=0
@@ -510,16 +603,14 @@ step_dup() {
 # not take the box (and the live router) down with the global OOM killer.
 step_test() {
   require cargo-nextest "cargo install cargo-nextest --locked" || return 1
-  # Two runs, because the workspace run has no --all-features: `nvml` is off by
-  # default, so `hw/tests/cuda_map.rs` compiles to nothing in it (the whole file
-  # is `#![cfg(feature = "nvml")]`). The second run turns the feature on for the
-  # hw crate alone. Both run and the step fails if either does. No GPU needed:
-  # the feature's tests cover the pure ordering half, and libnvidia-ml is only
-  # dlopened at run time.
+  # One workspace run covers the nvml feature because `flowtilla-server`
+  # enables it on `flowtilla-hw` (`hw/tests/cuda_map.rs` is wholly
+  # `#![cfg(feature = "nvml")]`); the tripwire below fails if that stops being
+  # true. No GPU needed: the feature's tests cover the pure ordering half, and
+  # libnvidia-ml is only dlopened at run time.
   local rc=0
   cargo_run CAPPED nextest run --workspace || rc=$?
-  echo "--- nextest run -p flowtilla-hw --features nvml"
-  cargo_run CAPPED nextest run -p flowtilla-hw --features nvml || rc=$?
+  "$ROOT/tools/nvml_resolved.sh" || rc=$?
   return $rc
 }
 
@@ -784,7 +875,7 @@ self_test_runner() {
 
 # ----------------------------------------------------------------- main ----
 
-FAST_STEPS=(fmt clippy deny deps cycles machete typos taplo allows owners dup test doctest)
+FAST_STEPS=(fmt clippy deny deps cycles machete typos paths taplo allows owners dup pytools test doctest)
 SLOW_STEPS=(deny-fetch miri mutants fuzz loom coverage)
 ALL_STEPS=("${FAST_STEPS[@]}" "${SLOW_STEPS[@]}" versions)
 
@@ -792,7 +883,7 @@ usage() {
   cat <<'USAGE'
 usage: tools/check.sh [fast|slow|all|versions] [--only STEP]...
 
-  fast      fmt clippy deny deps cycles machete typos taplo allows owners dup test doctest   (default)
+  fast      fmt clippy deny deps cycles machete typos paths taplo allows owners dup pytools test doctest   (default)
   slow      deny-fetch miri mutants fuzz loom coverage
   all       fast + slow
   versions  write tools/versions.txt with one version line per tool

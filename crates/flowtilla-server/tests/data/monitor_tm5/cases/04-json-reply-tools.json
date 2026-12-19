@@ -1,0 +1,265 @@
+{
+ "name": "04-json-reply-tools",
+ "models": [
+  "model-b"
+ ],
+ "ops": [
+  {
+   "op": "begin",
+   "m": 0,
+   "id": "j00000000001",
+   "path": "/v1/chat/completions",
+   "unix": 4000.5,
+   "counter": 40.0,
+   "req": {
+    "model": "m",
+    "messages": [
+     {
+      "role": "user",
+      "content": "go"
+     }
+    ]
+   }
+  },
+  {
+   "op": "reply",
+   "m": 0,
+   "id": "j00000000001",
+   "code": 200,
+   "obj": {
+    "id": "chatcmpl-z",
+    "choices": [
+     {
+      "index": 0,
+      "message": {
+       "role": "assistant",
+       "content": null,
+       "tool_calls": [
+        {
+         "id": "c1",
+         "function": {
+          "name": "f1",
+          "arguments": "{\"x\": 1}"
+         }
+        },
+        {
+         "function": {
+          "arguments": {
+           "y": 2
+          }
+         }
+        },
+        {
+         "id": null,
+         "function": null
+        }
+       ]
+      }
+     }
+    ],
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "tu2",
+      "name": "f2",
+      "input": {
+       "z": [
+        1,
+        "two"
+       ]
+      }
+     },
+     {
+      "type": "text",
+      "text": "ignored"
+     }
+    ],
+    "output": [
+     {
+      "type": "function_call",
+      "call_id": "o1",
+      "name": "f3",
+      "arguments": "{\"w\": 3}"
+     },
+     {
+      "type": "function_call",
+      "id": "o2",
+      "name": "f4",
+      "arguments": {
+       "v": 4
+      }
+     }
+    ],
+    "usage": {
+     "prompt_tokens": 1
+    },
+    "timings": {
+     "generated": 3,
+     "decode_ms": 25.0
+    }
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "after_reply"
+  },
+  {
+   "op": "finish",
+   "m": 0,
+   "id": "j00000000001",
+   "unix": 4001.25,
+   "counter": 40.25,
+   "last_timings": {
+    "generated": 9,
+    "decode_ms": 40.0
+   }
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": null,
+   "as": "done"
+  },
+  {
+   "op": "snapshot",
+   "m": 0,
+   "id": "j00000000001",
+   "as": "done_detail"
+  }
+ ],
+ "results": {
+  "after_reply": {
+   "requests": [
+    {
+     "id": "j00000000001",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 4000.5,
+     "finished_at": null,
+     "state": "queued",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": 200,
+     "usage": {
+      "prompt_tokens": 1
+     },
+     "timings": {
+      "generated": 3,
+      "decode_ms": 25.0
+     },
+     "wallclock_s": null,
+     "first_token_s": null
+    }
+   ],
+   "in_flight": 0
+  },
+  "done": {
+   "requests": [
+    {
+     "id": "j00000000001",
+     "path": "/v1/chat/completions",
+     "model": "m",
+     "started_at": 4000.5,
+     "finished_at": 4001.25,
+     "state": "completed",
+     "stream": false,
+     "response_format": null,
+     "input_truncated": false,
+     "output_truncated": false,
+     "reasoning_truncated": false,
+     "response_truncated": false,
+     "tool_calls_truncated": false,
+     "error": null,
+     "http_status": 200,
+     "usage": {
+      "prompt_tokens": 1
+     },
+     "timings": {
+      "generated": 3,
+      "decode_ms": 25.0
+     },
+     "wallclock_s": 0.25,
+     "first_token_s": null
+    }
+   ],
+   "in_flight": 0
+  },
+  "done_detail": {
+   "id": "j00000000001",
+   "path": "/v1/chat/completions",
+   "model": "m",
+   "started_at": 4000.5,
+   "finished_at": 4001.25,
+   "state": "completed",
+   "stream": false,
+   "response_format": null,
+   "input": "{\n  \"model\": \"m\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"go\"\n    }\n  ]\n}",
+   "input_truncated": false,
+   "output": "",
+   "output_truncated": false,
+   "reasoning": "",
+   "reasoning_truncated": false,
+   "response": "{\"id\": \"chatcmpl-z\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"c1\", \"function\": {\"name\": \"f1\", \"arguments\": \"{\\\"x\\\": 1}\"}}, {\"function\": {\"arguments\": {\"y\": 2}}}, {\"id\": null, \"function\": null}]}}], \"content\": [{\"type\": \"tool_use\", \"id\": \"tu2\", \"name\": \"f2\", \"input\": {\"z\": [1, \"two\"]}}, {\"type\": \"text\", \"text\": \"ignored\"}], \"output\": [{\"type\": \"function_call\", \"call_id\": \"o1\", \"name\": \"f3\", \"arguments\": \"{\\\"w\\\": 3}\"}, {\"type\": \"function_call\", \"id\": \"o2\", \"name\": \"f4\", \"arguments\": {\"v\": 4}}], \"usage\": {\"prompt_tokens\": 1}, \"timings\": {\"generated\": 3, \"decode_ms\": 25.0}}",
+   "response_truncated": false,
+   "tools": [],
+   "tool_calls": [
+    {
+     "id": "c1",
+     "name": "f1",
+     "arguments": "{\"x\": 1}"
+    },
+    {
+     "id": "",
+     "name": "tool",
+     "arguments": "{\n  \"y\": 2\n}"
+    },
+    {
+     "id": "",
+     "name": "tool",
+     "arguments": "null"
+    },
+    {
+     "id": "tu2",
+     "name": "f2",
+     "arguments": "{\n  \"z\": [\n    1,\n    \"two\"\n  ]\n}"
+    },
+    {
+     "id": "o1",
+     "name": "f3",
+     "arguments": "{\"w\": 3}"
+    },
+    {
+     "id": "o2",
+     "name": "f4",
+     "arguments": "{\n  \"v\": 4\n}"
+    }
+   ],
+   "tool_calls_truncated": false,
+   "error": null,
+   "http_status": 200,
+   "usage": {
+    "prompt_tokens": 1
+   },
+   "timings": {
+    "generated": 3,
+    "decode_ms": 25.0,
+    "predicted_per_second": 120.0
+   },
+   "wallclock_s": 0.25,
+   "first_token_s": null
+  }
+ },
+ "results_text": {
+  "after_reply": "{\"requests\": [{\"id\": \"j00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 4000.5, \"finished_at\": null, \"state\": \"queued\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"prompt_tokens\": 1}, \"timings\": {\"generated\": 3, \"decode_ms\": 25.0}, \"wallclock_s\": null, \"first_token_s\": null}], \"in_flight\": 0}",
+  "done": "{\"requests\": [{\"id\": \"j00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 4000.5, \"finished_at\": 4001.25, \"state\": \"completed\", \"stream\": false, \"response_format\": null, \"input_truncated\": false, \"output_truncated\": false, \"reasoning_truncated\": false, \"response_truncated\": false, \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"prompt_tokens\": 1}, \"timings\": {\"generated\": 3, \"decode_ms\": 25.0}, \"wallclock_s\": 0.25, \"first_token_s\": null}], \"in_flight\": 0}",
+  "done_detail": "{\"id\": \"j00000000001\", \"path\": \"/v1/chat/completions\", \"model\": \"m\", \"started_at\": 4000.5, \"finished_at\": 4001.25, \"state\": \"completed\", \"stream\": false, \"response_format\": null, \"input\": \"{\\n  \\\"model\\\": \\\"m\\\",\\n  \\\"messages\\\": [\\n    {\\n      \\\"role\\\": \\\"user\\\",\\n      \\\"content\\\": \\\"go\\\"\\n    }\\n  ]\\n}\", \"input_truncated\": false, \"output\": \"\", \"output_truncated\": false, \"reasoning\": \"\", \"reasoning_truncated\": false, \"response\": \"{\\\"id\\\": \\\"chatcmpl-z\\\", \\\"choices\\\": [{\\\"index\\\": 0, \\\"message\\\": {\\\"role\\\": \\\"assistant\\\", \\\"content\\\": null, \\\"tool_calls\\\": [{\\\"id\\\": \\\"c1\\\", \\\"function\\\": {\\\"name\\\": \\\"f1\\\", \\\"arguments\\\": \\\"{\\\\\\\"x\\\\\\\": 1}\\\"}}, {\\\"function\\\": {\\\"arguments\\\": {\\\"y\\\": 2}}}, {\\\"id\\\": null, \\\"function\\\": null}]}}], \\\"content\\\": [{\\\"type\\\": \\\"tool_use\\\", \\\"id\\\": \\\"tu2\\\", \\\"name\\\": \\\"f2\\\", \\\"input\\\": {\\\"z\\\": [1, \\\"two\\\"]}}, {\\\"type\\\": \\\"text\\\", \\\"text\\\": \\\"ignored\\\"}], \\\"output\\\": [{\\\"type\\\": \\\"function_call\\\", \\\"call_id\\\": \\\"o1\\\", \\\"name\\\": \\\"f3\\\", \\\"arguments\\\": \\\"{\\\\\\\"w\\\\\\\": 3}\\\"}, {\\\"type\\\": \\\"function_call\\\", \\\"id\\\": \\\"o2\\\", \\\"name\\\": \\\"f4\\\", \\\"arguments\\\": {\\\"v\\\": 4}}], \\\"usage\\\": {\\\"prompt_tokens\\\": 1}, \\\"timings\\\": {\\\"generated\\\": 3, \\\"decode_ms\\\": 25.0}}\", \"response_truncated\": false, \"tools\": [], \"tool_calls\": [{\"id\": \"c1\", \"name\": \"f1\", \"arguments\": \"{\\\"x\\\": 1}\"}, {\"id\": \"\", \"name\": \"tool\", \"arguments\": \"{\\n  \\\"y\\\": 2\\n}\"}, {\"id\": \"\", \"name\": \"tool\", \"arguments\": \"null\"}, {\"id\": \"tu2\", \"name\": \"f2\", \"arguments\": \"{\\n  \\\"z\\\": [\\n    1,\\n    \\\"two\\\"\\n  ]\\n}\"}, {\"id\": \"o1\", \"name\": \"f3\", \"arguments\": \"{\\\"w\\\": 3}\"}, {\"id\": \"o2\", \"name\": \"f4\", \"arguments\": \"{\\n  \\\"v\\\": 4\\n}\"}], \"tool_calls_truncated\": false, \"error\": null, \"http_status\": 200, \"usage\": {\"prompt_tokens\": 1}, \"timings\": {\"generated\": 3, \"decode_ms\": 25.0, \"predicted_per_second\": 120.0}, \"wallclock_s\": 0.25, \"first_token_s\": null}"
+ }
+}

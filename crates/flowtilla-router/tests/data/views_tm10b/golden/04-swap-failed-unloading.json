@@ -1,0 +1,38 @@
+{
+ "name": "04-swap-failed-unloading",
+ "note": "a load that failed keeps the phase it was in: basalt @ 0db0a4faa serve/router.py 1666-1697 returns the failure without writing `phase`, and the worker clears `self.swap` only after (1561-1587) - Python has no failing word to answer",
+ "input": {
+  "now": 1765411200.0,
+  "models": [
+   {
+    "name": "model-a",
+    "gpu": 0,
+    "pool": null
+   },
+   {
+    "name": "model-b",
+    "gpu": 1,
+    "pool": null
+   }
+  ],
+  "queue": [],
+  "swap": {
+   "svc": "model-b",
+   "from": "model-a",
+   "phase": "unloading",
+   "since": 1765411193.0,
+   "failed": true
+  }
+ },
+ "input_floats": [],
+ "expected": {
+  "swap": {
+   "from": "model-a",
+   "to": "model-b",
+   "phase": "unloading",
+   "elapsed_s": 7.0,
+   "waiting": 0
+  }
+ },
+ "floats": []
+}

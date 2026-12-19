@@ -12,6 +12,8 @@
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, Sampling, ToolCall, ToolChoice, ToolSpec,
 };
+use flowtilla_engine::media::ImageSources;
+use flowtilla_engine::pydigits;
 use serde_json::{Map, Value};
 
 /// Python's `bool(value)` on a JSON value (`serve/handler.py` 1053, 1061
@@ -44,8 +46,15 @@ pub fn truthy(value: &Value) -> bool {
 /// The checker's own message for a value that is not a whole integer `>= -1`,
 /// which is the 400 `invalid_request_error` the route answers with.
 pub fn max_new_of(fields: &serde_json::Map<String, Value>) -> Result<u32, String> {
+    max_new_of_keys(fields, ["max_completion_tokens", "max_tokens"])
+}
+
+/// [`max_new_of`] with the key order given: `max_tokens` first is the
+/// completions route's `serve/handler.py` 1401
+/// `_checked_max_tokens(req, "max_tokens", "max_completion_tokens")`.
+fn max_new_of_keys(fields: &Map<String, Value>, keys: [&str; 2]) -> Result<u32, String> {
     let mut picked: i64 = 0;
-    for key in ["max_completion_tokens", "max_tokens"] {
+    for key in keys {
         let Some(value) = fields.get(key) else { continue };
         if value.is_null() {
             continue;
@@ -336,6 +345,25 @@ pub fn chat_request(
 ) -> Result<GenRequest, String> {
     // serve/handler.py 1037: openai_to_messages - the messages and the tools.
     let messages = messages_to_chat(fields)?;
+    // M2 (serve/frontend.py 743): Python reads `chat_template_kwargs` inside
+    // `openai_to_messages`, so `preserve_reasoning`'s refusal answers here -
+    // before the handler's tool_choice, format, sampling, `n`, cap and grammar
+    // checks (handler.py 1090-1101) - not in `reasoning_of` after them. The
+    // value still flows into `ReasoningSpec.preserve` through `reasoning_of`.
+    // Follow-up (pre-existing): the effort and budget checks stay in
+    // `reasoning_of`; Python reads them inside `openai_to_messages` too
+    // (frontend.py 719-735), so moving them is a separate step.
+    if let Some(Value::Object(template_kw)) = fields.get("chat_template_kwargs") {
+        match template_kw.get("preserve_reasoning") {
+            None | Some(Value::Null | Value::Bool(_)) => {}
+            Some(value) => {
+                return Err(format!(
+                    "preserve_reasoning: expected true or false, not {}",
+                    py_repr(value)
+                ));
+            }
+        }
+    }
     let tools = tools_of(fields)?;
     // 1038: forced_call(tool_choice, tools, ...) - a bad choice is a 400.
     let tool_choice = tool_choice_of(fields, &tools)?;
@@ -366,7 +394,7 @@ pub fn chat_request(
     let max_new = max_new_of(fields)?;
     // 1047: _explicit_grammar - the request's own grammar, or what its tools
     // and response format ask for.
-    let grammar = grammar_of(fields, &tools, &tool_choice, &response_format, defaults, gbnf_grammar)?;
+    let grammar = chat_grammar_of(fields, &tools, &tool_choice, &response_format, defaults, gbnf_grammar)?;
     // 1048: reasoning_budget - a bad value is a 400.
     let reasoning = reasoning_of(fields, defaults)?;
     // 1049: stop_strings - likewise a bad stop.
@@ -378,6 +406,10 @@ pub fn chat_request(
     // The server's sampling defaults under the request's own values (F2):
     // Service.with_defaults (serve/service.py 344-354).
     let sampling = with_defaults(&sampling, &defaults.sampling);
+    // The document gate reads the DECODED message list - the same `messages_of`
+    // decode `messages_to_chat` ran - so a double-encoded `messages` string is
+    // gated on its parts instead of being missed (H1).
+    let decoded = messages_of(fields)?;
     Ok(GenRequest {
         input: Prompt::Messages(messages),
         max_new,
@@ -388,8 +420,173 @@ pub fn chat_request(
         tool_choice,
         grammar,
         session,
+        pin_session: false,
         reasoning,
+        // IR-9: `serve/api/openai.py` 106 passes `stream_tools=bool(req.get("stream"))` -
+        // the same `stream` read the handler's `truthy` (serve/handler.py 1053, 1061) is.
+        stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
+        tag: None,
+        // The gate (C): this route's translation carries the messages down to a
+        // non-empty `reasoning_content` of ANY role (`serve/frontend.py`
+        // 690-695), the tools and the choice with them. The one gap left: a
+        // document part (`document`, `file`, `input_file`), which Python
+        // expands into text and page images before the template
+        // (`serve/frontend.py` 220-226 `_parts_of` -> `expand_documents`) and
+        // this translation drops (`parts_of`). Follow-up: OpenAI document
+        // parts: expand_documents, frontend.py 220-226. Until then a request
+        // naming one stays unrendered, and the session answers spec_of's 501,
+        // as before this slice. The Anthropic route is open (LD-R slice b) and
+        // the Responses route too (LD-R slice c1).
+        render_ok: !has_document_part(&decoded),
+        image_access: ImageSources::default(),
+        video_max_tokens: None,
     })
+}
+
+/// The completions body going down: `POST /v1/completions` as a
+/// [`GenRequest`], every refusal in the Python's own words.
+///
+/// Python: `serve/handler.py` 1381-1411 `_completions` (basalt-live-main @
+/// 0db0a4faa): the raw prompt continues as the model writes it - no thinking
+/// split ([`ReasoningSpec::raw`] names the whole reply), no tools; `suffix`
+/// is the text the model reads after the prompt (an infill), `echo` is the
+/// route's. `session` and `defaults` are as in [`chat_request`], and so is
+/// the horde-samplers gap [`sampling_of`] carries.
+///
+/// # Errors
+///
+/// The Python's own `ValueError` text for every refusal, which is the message
+/// of the 400 `invalid_request_error` the route answers with.
+pub fn completions_request(
+    fields: &Map<String, Value>,
+    session: Option<String>,
+    defaults: &ChatDefaults,
+    gbnf_grammar: bool,
+) -> Result<GenRequest, String> {
+    // 1388-1396: req.get("prompt") - a string, or a list of exactly one.
+    let prompt = match fields.get("prompt") {
+        Some(Value::Array(items)) => {
+            // 1390-1391: not all(isinstance(x, str)).
+            if !items.iter().all(Value::is_string) {
+                return Err(
+                    "prompt: a string or a list of strings (one completion; a list of one is taken)".to_string(),
+                );
+            }
+            // 1392-1393: len(prompt) != 1.
+            if items.len() != 1 {
+                return Err("prompt: a list names exactly one prompt (n is not supported)".to_string());
+            }
+            // 1394: prompt = prompt[0] - the two checks above made the one
+            // item a string, so only its text is ever taken.
+            let Some(Value::String(one)) = items.first() else {
+                return Err("prompt: a list names exactly one prompt (n is not supported)".to_string());
+            };
+            one.clone()
+        }
+        Some(Value::String(text)) => text.clone(),
+        // 1395-1396: not isinstance(prompt, str) - absent and null included.
+        Some(_) | None => return Err("prompt: a string or a list of strings".to_string()),
+    };
+    // 1397: checked_n - one completion per request, as in _openai.
+    checked_n(fields)?;
+    // 1398-1400: the infill suffix - None is no suffix, a non-string is a 400.
+    let suffix = match fields.get("suffix") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(_) => return Err("suffix: a string".to_string()),
+    };
+    // 1401: echo is the route's (its writer holds the prompt into the reply);
+    // nothing to check here.
+    // 1402: _checked_max_tokens(req, "max_tokens", "max_completion_tokens").
+    let max_new = max_new_of_keys(fields, ["max_tokens", "max_completion_tokens"])?;
+    // 1404: stop_strings - a bad stop is a 400 before streaming, as in _openai.
+    let stop = stop_of(fields)?;
+    // 1405: _sampling_from_raw(kobold=False) - the chat path's samplers.
+    let mut sampling = sampling_of(fields)?;
+    // 1406-1408: `sampling[GRAMMAR_KEY] = dict(spec, think=False)` - a raw
+    // completion holds its grammar from the first generated token, the engine
+    // key being the compact spec with `think: false` appended as its LAST key.
+    let grammar = compact(request_grammar(fields, gbnf_grammar)?.map(|spec| with_think_false(&spec)))?;
+    // 1411: checked_bias - the logit bias, into the sampling.
+    sampling.logit_bias = logit_bias_of(fields)?;
+    // The server's sampling defaults under the request's own values (F2):
+    // Service.with_defaults (serve/service.py 344-354).
+    let sampling = with_defaults(&sampling, &defaults.sampling);
+    // The reply continues the prompt; Python's infill reads the suffix after
+    // it, so the one engine prompt is the two texts joined (`raw: true`
+    // leaves the reply whole - the handler shapes the rest).
+    Ok(GenRequest {
+        input: Prompt::Text(format!("{prompt}{suffix}")),
+        max_new,
+        sampling,
+        stop,
+        logprobs: None,
+        tools: Vec::new(),
+        tool_choice: ToolChoice::Auto,
+        grammar,
+        session,
+        pin_session: false,
+        reasoning: ReasoningSpec {
+            raw: true,
+            // Python's completions run raw (`run_raw`), with no thinking at
+            // all (serve/handler.py 1430).
+            thinking: false,
+            ..ReasoningSpec::default()
+        },
+        // IR-9: `run_raw` has no tool parser (serve/service.py 2387-2639): the
+        // flag decides nothing on this path, and the S1719 default stands.
+        stream_tools: true,
+        tag: None,
+        // The gate (C): a completions request is a `Prompt::Text`, never a message
+        // list, so there is nothing for a render to gate. LD-R.
+        render_ok: false,
+        // MV1b slice 1: the route stamps the real per-connection policy and the
+        // model's video budget on the request before the turn runs; the
+        // translation leaves the defaults (the remote policy with nothing
+        // allowed, `serve/engine/image_source.py` 3-5).
+        image_access: ImageSources::default(),
+        video_max_tokens: None,
+    })
+}
+
+/// The `/apply-template` body going down: what the model's chat template needs
+/// to render a prompt - the messages, the tools and the reasoning ask - with
+/// no generation, no cap and no sampling.
+///
+/// Python: `serve/handler.py` 1576-1581 `_apply_template` (basalt-live-main @
+/// 0db0a4faa): `openai_to_messages(req)` (`serve/frontend.py` 678) gives the
+/// messages ([`messages_to_chat`]) and the tools ([`tools_of`]);
+/// `forced_call(req.get("tool_choice"), tools, ...)` (`serve/frontend.py` 1014)
+/// is [`tool_choice_of`], and - exactly as [`chat_request`] reads it - a
+/// `ToolChoice::None` choice offers no tools to the template;
+/// `svc.thinking_kwargs(kw)` (`serve/service.py` 1397) is [`reasoning_of`] on
+/// the server's [`ChatDefaults`].
+///
+/// # Errors
+///
+/// The Python's own `ValueError` text for every refusal, which is the message
+/// of the 400 `invalid_request_error` the route answers with: the messages of
+/// [`messages_to_chat`], the tools of [`tools_of`] and the choice of
+/// [`tool_choice_of`], then the reasoning words of [`reasoning_of`], in that
+/// order.
+pub fn template_request(
+    fields: &Map<String, Value>,
+    defaults: &ChatDefaults,
+) -> Result<(Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec), String> {
+    // 1579: openai_to_messages(req) - the messages and the tools.
+    let messages = messages_to_chat(fields)?;
+    let tools = tools_of(fields)?;
+    // 1580: forced_call(req.get("tool_choice"), tools, ...) - a bad choice is a
+    // 400, and serve/frontend.py 1020-1021 returns (None, None) for "none", so
+    // a none choice offers no tools to the template either.
+    let tools = if matches!(tool_choice_of(fields, &tools)?, ToolChoice::None) {
+        Vec::new()
+    } else {
+        tools
+    };
+    // 1581: thinking_kwargs(kw) - the reasoning ask the template renders with.
+    let reasoning = reasoning_of(fields, defaults)?;
+    Ok((messages, tools, reasoning))
 }
 
 /// `n` (`serve/api/openai.py` 26-31 `checked_n`): this server answers one
@@ -561,6 +758,9 @@ pub fn logprobs_of(fields: &Map<String, Value>) -> Result<Option<u8>, String> {
 /// `tool_calls must be a list of objects (each with a "function" object)` and
 /// `each tool call must have a string name` from the tool calls.
 ///
+/// A turn's `reasoning_content` is carried too, on any role, so the message list
+/// this answers with is the one Python's render reads whole.
+///
 /// # Errors
 ///
 /// The `ValueError` text of `openai_to_messages`, `_parts_of`/`_text_of` and
@@ -581,15 +781,17 @@ fn messages_to_chat(fields: &Map<String, Value>) -> Result<Vec<ChatMessage>, Str
             role
         };
         let content = parts_of(message.get("content"))?;
-        // `reasoning_content` (`serve/frontend.py` 686-691): a string or a
-        // 400. P0a's [`ChatMessage`] carries no reasoning field - the template
-        // reads it from the message dict in Python, and the conversation here
-        // keeps the role, content and tool words only - so it is checked and
-        // not stored.
+        // `reasoning_content` (`serve/frontend.py` 686-695): a string or a 400,
+        // and a non-empty one is stored on the turn - for ANY role, not an
+        // assistant's alone - exactly as the Python keeps it on the message dict
+        // the template reads. An empty string and a null stay `None`, which
+        // renders like the key absent.
+        let mut reasoning_content = None;
         if let Some(rc) = message.get("reasoning_content") {
             if !rc.is_null() && !rc.is_string() {
                 return Err("reasoning_content must be a string".to_string());
             }
+            reasoning_content = rc.as_str().filter(|text| !text.is_empty()).map(String::from);
         }
         let mut tool_calls = Vec::new();
         if truthy(message.get("tool_calls").unwrap_or(&Value::Null)) {
@@ -606,6 +808,7 @@ fn messages_to_chat(fields: &Map<String, Value>) -> Result<Vec<ChatMessage>, Str
                 None
             },
             name: message.get("name").and_then(Value::as_str).map(String::from),
+            reasoning_content,
         });
     }
     // `_order_chat_tool_results` (`serve/frontend.py` 631-657): a complete run
@@ -642,19 +845,20 @@ fn role_of(message: &Value) -> Result<Role, String> {
     }
 }
 
-/// One message's content as its parts (`serve/frontend.py` 206-230
-/// `_parts_of` with 75-92 `_text_of`): a string is one text part; a list (or a
-/// single object) is its parts, a text part a [`ContentPart::Text`] and an
-/// image part a [`ContentPart::Image`] by its source; a missing or `null`
-/// content is no parts. Video and document parts are phase 3 (P0a's
-/// [`ContentPart`] is text and image only) and are skipped here, as
-/// `_parts_of` skips what the frozen part cannot carry.
+/// One message's content as its parts (`serve/frontend.py` 217-241
+/// `_parts_of` with 86-102 `_text_of`): a string is one text part; a list (or a
+/// single object) is its parts, a text part a [`ContentPart::Text`], an image
+/// part a [`ContentPart::Image`] by its source and a video part a
+/// [`ContentPart::Video`] by its source and sampling; a missing or `null`
+/// content is no parts. A document part is phase 3 (the frozen [`ContentPart`]
+/// carries no document) and is skipped here, as `_parts_of` expands it into text
+/// and page images the frozen part cannot stand in for.
 ///
 /// # Errors
 ///
 /// `content must be a string, list, or object` and `content text must be a
 /// string`, the Python's own.
-fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
+pub(crate) fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
     let content = match content {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(value) => value,
@@ -677,6 +881,16 @@ fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
             parts.push(ContentPart::Image {
                 url: image_source(part),
             });
+        } else if is_video_part(part) {
+            // `_video_item` (`serve/frontend.py` 216-241): the source plus the sampling
+            // the part asks for, `fps` then `max_frames`, each the first holder that
+            // carries the key with a non-null value (236-241).
+            let holders = video_holders(part);
+            parts.push(ContentPart::Video {
+                url: video_source(part),
+                fps: video_option(&holders, "fps"),
+                max_frames: video_option(&holders, "max_frames"),
+            });
         } else if is_text_part(part) {
             // `_text_of`'s per-part text: a missing or null text is empty, a
             // non-string text is the raise (`messages_of` already checked the
@@ -688,10 +902,46 @@ fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
                 Some(_) => return Err("content text must be a string".to_string()),
             }
         }
-        // A video or document part, or a part with no known type, carries no
-        // frozen part here (phase 3).
+        // A document part, or a part with no known type, carries no frozen
+        // part here (phase 3): `_parts_of` expands a document to its text and
+        // page images, which the frozen part cannot stand in for. Follow-up:
+        // OpenAI document parts: expand_documents, frontend.py 220-226; until
+        // then [`chat_request`'s] gate keeps such a request unrendered.
     }
     Ok(parts)
+}
+
+/// Whether any message's content names a document part (`document`, `file`,
+/// `input_file`: basalt @ 0db0a4faa serve/api/documents.py 25 `DOCUMENT_PARTS`,
+/// 48-53 `is_document`/`has_document`). Python's `_parts_of` expands such a
+/// part into text and page images before the template (serve/frontend.py
+/// 220-226); this translation drops it, so [`chat_request`] gates the request
+/// unrendered until the expansion is ported (the follow-up named there).
+///
+/// The list is the DECODED `messages` - the result of `messages_of`, the same
+/// decode `messages_to_chat` runs - not the raw field, so a double-encoded
+/// JSON-string `messages` (Python's `_object_list` decodes it, serve/frontend.py
+/// 563-566) is gated on its parts too.
+fn has_document_part(messages: &[Value]) -> bool {
+    messages.iter().any(|message| {
+        let Value::Object(message) = message else { return false };
+        match message.get("content") {
+            // `_parts_of` takes a list as it stands and a dict as a one-item
+            // list, so both shapes can name a document part.
+            Some(Value::Array(parts)) => parts.iter().filter_map(Value::as_object).any(part_has_document_type),
+            Some(Value::Object(part)) => part_has_document_type(part),
+            _ => false,
+        }
+    })
+}
+
+/// A part whose `type` is one of `DOCUMENT_PARTS` (`serve/api/documents.py`
+/// 25, 48-49).
+fn part_has_document_type(part: &Map<String, Value>) -> bool {
+    matches!(
+        part.get("type").and_then(Value::as_str),
+        Some("document" | "file" | "input_file")
+    )
 }
 
 /// `IMAGE_PARTS` (`serve/frontend.py` 94): `image_url`, `input_image`,
@@ -713,24 +963,33 @@ fn is_text_part(part: &Map<String, Value>) -> bool {
     }
 }
 
-/// An image part's source as a URL (`serve/frontend.py` 158-168
+/// An image part's source as a URL (`serve/frontend.py` 169-179
 /// `_image_source`): the Anthropic `image` part's `source` (a base64 source is
-/// a `data:` URL, else its `url` or `path`), or the `OpenAI` `image_url` (a
-/// string, or an object with a `url`).
+/// a `data:` URL, else the first truthy `url` or `path`), or the `OpenAI`
+/// `image_url` (a string, or an object with a `url`).
 fn image_source(part: &Map<String, Value>) -> String {
     if part.get("type").and_then(Value::as_str) == Some("image") {
         let src = part.get("source").and_then(Value::as_object);
         if let Some(src) = src {
             if src.get("type").and_then(Value::as_str) == Some("base64") {
-                let media = src.get("media_type").and_then(Value::as_str).unwrap_or("image/png");
-                let data = src.get("data").and_then(Value::as_str).unwrap_or("");
+                // The f-string `f"data:{src.get('media_type', 'image/png')};base64,{src.get('data', '')}"`:
+                // only the missing key takes the default, a present one is
+                // formatted with Python's `str()`.
+                let media = src.get("media_type").map_or_else(|| "image/png".to_string(), py_str);
+                let data = src.get("data").map_or_else(String::new, py_str);
                 return format!("data:{media};base64,{data}");
             }
-            let url = src.get("url").and_then(Value::as_str).unwrap_or("");
-            if !url.is_empty() {
-                return url.to_string();
+            // `src.get("url") or src.get("path") or ""` takes the first truthy
+            // value: a truthy non-string url is Python's source even when a
+            // path follows. The frozen `ContentPart::Image` url is a `String`,
+            // so a truthy non-string answer is the empty string the pre-dispatch
+            // check refuses with Python's `load_image` USAGE.
+            for key in ["url", "path"] {
+                if let Some(value) = src.get(key).filter(|value| truthy(value)) {
+                    return value.as_str().map_or_else(String::new, String::from);
+                }
             }
-            return src.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            return String::new();
         }
         return String::new();
     }
@@ -738,6 +997,101 @@ fn image_source(part: &Map<String, Value>) -> String {
         Some(Value::String(url)) => url.clone(),
         Some(Value::Object(url)) => url.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
         _ => String::new(),
+    }
+}
+
+/// `VIDEO_PARTS` (`serve/frontend.py` 106): `video_url`, `input_video`, `video`.
+fn is_video_part(part: &Map<String, Value>) -> bool {
+    matches!(
+        part.get("type").and_then(Value::as_str),
+        Some("video_url" | "input_video" | "video")
+    )
+}
+
+/// A video part's source as a URL (`serve/frontend.py` 182-215
+/// `_video_source`): the Anthropic `video` block's `source` (a `str` source is
+/// the source; a base64 source is a `data:` URL, else the first truthy `url` or
+/// `path`), else `video_url` (a string, or an object with a `url`), else a
+/// `input_video` object (`{"data", "format"}` as a `data:` URL, else its `url`).
+/// A non-string source answers the empty string, as [`image_source`] does: the
+/// frozen [`ContentPart::Video`] url is a `String`, and a truthy non-string
+/// answer is the empty string the pre-dispatch check refuses.
+fn video_source(part: &Map<String, Value>) -> String {
+    if part.get("type").and_then(Value::as_str) == Some("video") {
+        if let Some(src) = part.get("source").filter(|source| !source.is_null()) {
+            if let Value::String(text) = src {
+                return text.clone();
+            }
+            if let Some(src) = src.as_object() {
+                if src.get("type").and_then(Value::as_str) == Some("base64") {
+                    // `f"data:{src.get('media_type', 'video/mp4')};base64,{src.get('data', '')}"`:
+                    // only the missing key takes the default, a present one is
+                    // formatted with Python's `str()`.
+                    let media = src.get("media_type").map_or_else(|| "video/mp4".to_string(), py_str);
+                    let data = src.get("data").map_or_else(String::new, py_str);
+                    return format!("data:{media};base64,{data}");
+                }
+                // `src.get("url") or src.get("path") or ""` takes the first truthy
+                // value; a truthy non-string answer is the empty string above.
+                for key in ["url", "path"] {
+                    if let Some(value) = src.get(key).filter(|value| truthy(value)) {
+                        return value.as_str().map_or_else(String::new, String::from);
+                    }
+                }
+                return String::new();
+            }
+            // A `source` that is neither a `str` nor an object is `{}` to the Python.
+            return String::new();
+        }
+    }
+    let mut url = part.get("video_url").filter(|value| !value.is_null());
+    if url.is_none() {
+        if let Some(iv) = part.get("input_video").and_then(Value::as_object) {
+            if let Some(data) = iv.get("data").filter(|data| truthy(data)) {
+                // `f"data:video/{iv.get('format') or 'mp4'};base64,{iv['data']}"`: `or`
+                // takes `'mp4'` for a falsy `format` (a missing key included) and
+                // `str()` of a truthy one.
+                let format = iv.get("format").filter(|format| truthy(format));
+                let format = format.map_or_else(|| "mp4".to_string(), py_str);
+                return format!("data:video/{format};base64,{}", py_str(data));
+            }
+            url = iv.get("url").filter(|value| !value.is_null());
+        }
+    }
+    if let Some(Value::Object(url_obj)) = url {
+        url = url_obj.get("url").filter(|value| !value.is_null());
+    }
+    url.and_then(Value::as_str).map_or_else(String::new, String::from)
+}
+
+/// The `holders` of `_video_item` (basalt @ 0db0a4faa `serve/frontend.py` 238):
+/// the part itself, then its `video_url` and `input_video` when each is an
+/// object - the order the sampling keys are looked up in.
+fn video_holders(part: &Map<String, Value>) -> Vec<&Map<String, Value>> {
+    std::iter::once(part)
+        .chain(part.get("video_url").and_then(Value::as_object))
+        .chain(part.get("input_video").and_then(Value::as_object))
+        .collect()
+}
+
+/// One `VIDEO_OPTIONS` key (`serve/frontend.py` 239-241): the first holder that
+/// carries the key with a non-null value, copied raw; a JSON `null` is absent, as
+/// Python's `if h.get(key) is not None` reads it.
+pub(crate) fn video_option(holders: &[&Map<String, Value>], key: &str) -> Option<Value> {
+    holders
+        .iter()
+        .find_map(|holder| holder.get(key).filter(|value| !value.is_null()).cloned())
+}
+
+/// Python's `str()` of a JSON value, what the `_image_source` f-string formats a
+/// present `media_type` or `data` with: a string as it stands, everything else
+/// its `repr` - the spellings of [`py_repr`], with the container and float
+/// simplifications that function documents (`None`, `True`, `5`, `2.5` for a
+/// JSON `null`, `true`, `5`, `2.5`; the corpus holds these).
+fn py_str(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => py_repr(value),
     }
 }
 
@@ -750,7 +1104,7 @@ fn image_source(part: &Map<String, Value>) -> String {
 /// `tool_calls must be a list of objects`,
 /// `tool_calls must be a list of objects (each with a "function" object)` and
 /// `each tool call must have a string name`, the Python's own.
-fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
+pub(crate) fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
     let items = match value {
         Value::Array(items) => items.clone(),
         Value::String(text) => match serde_json::from_str::<Value>(text) {
@@ -805,7 +1159,7 @@ fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
 /// `tools must be a list of tool objects, each {shape}`,
 /// `tools[i] has no name: each tool must be {shape}` and
 /// `tools[i] (name): "parameters" must be an object ...`, the Python's own.
-fn tools_of(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, String> {
+pub(crate) fn tools_of(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, String> {
     const SHAPE: &str = r#"{"type": "function", "function": {"name": ..., "parameters": {...}}}"#;
     let Some(value) = fields.get("tools") else {
         return Ok(Vec::new());
@@ -897,7 +1251,7 @@ fn py_type_name(value: &Value) -> &'static str {
 /// `tool_choice: unsupported value ...`, `tool_choice: a named choice needs the
 /// tool's name`, `tool_choice: required needs at least one tool in the request`
 /// and `tool_choice: the request has no tool named ...`, the Python's own.
-fn tool_choice_of(fields: &Map<String, Value>, tools: &[ToolSpec]) -> Result<ToolChoice, String> {
+pub(crate) fn tool_choice_of(fields: &Map<String, Value>, tools: &[ToolSpec]) -> Result<ToolChoice, String> {
     let Some(choice) = fields.get("tool_choice") else {
         return Ok(ToolChoice::Auto);
     };
@@ -998,7 +1352,7 @@ fn truncate_json(value: &Value) -> String {
 /// The chat path's `response_format` (`serve/api/structured.py` 5-39
 /// `check_format`): plain text, a JSON object, or a JSON schema.
 #[derive(Debug, Clone, PartialEq)]
-enum ResponseFormat {
+pub(crate) enum ResponseFormat {
     /// Absent, `null` or `{"type": "text"}`.
     None,
     /// `{"type": "json_object"}`.
@@ -1026,7 +1380,7 @@ enum ResponseFormat {
 /// `response_format.json_schema.strict must be boolean`,
 /// `response_format schema must have type object at its root` and
 /// `response_format supports only local schema references (#...)`.
-fn check_format(value: Option<&Value>) -> Result<ResponseFormat, String> {
+pub(crate) fn check_format(value: Option<&Value>) -> Result<ResponseFormat, String> {
     let Some(value) = value else {
         return Ok(ResponseFormat::None);
     };
@@ -1108,7 +1462,7 @@ fn check_refs(node: &Value) -> Result<(), String> {
 /// `response_format json_schema and json_object (structured output) need
 /// grammar enabled on this server; start it without --no-grammar, or send
 /// strict: true`.
-fn require_grammar(format: &ResponseFormat, grammar_enabled: bool) -> Result<(), String> {
+pub(crate) fn require_grammar(format: &ResponseFormat, grammar_enabled: bool) -> Result<(), String> {
     let unenforced = match format {
         ResponseFormat::None => false,
         ResponseFormat::JsonObject => !grammar_enabled,
@@ -1137,7 +1491,35 @@ fn require_grammar(format: &ResponseFormat, grammar_enabled: bool) -> Result<(),
 /// `grammar: a GBNF string`, `grammar_schema: a JSON object, or a string
 /// holding one` and `grammar, grammar_schema: a request cannot hold both tools
 /// and a grammar`, the Python's own.
-fn grammar_of(
+pub(crate) fn grammar_of(
+    fields: &Map<String, Value>,
+    tools: &[ToolSpec],
+    tool_choice: &ToolChoice,
+    format: &ResponseFormat,
+    defaults: &ChatDefaults,
+    gbnf_grammar: bool,
+) -> Result<Option<String>, String> {
+    route_grammar_of(false, fields, tools, tool_choice, format, defaults, gbnf_grammar)
+}
+
+/// [`grammar_of`] for the chat route (`serve/handler.py` 1100-1101): its
+/// grammar's tool objects are the request's tools as received - `_as_function`
+/// (`serve/api/grammar.py` 28-31, 49) passes each one through, so a tool
+/// without a `description` has no `description` key.
+pub(crate) fn chat_grammar_of(
+    fields: &Map<String, Value>,
+    tools: &[ToolSpec],
+    tool_choice: &ToolChoice,
+    format: &ResponseFormat,
+    defaults: &ChatDefaults,
+    gbnf_grammar: bool,
+) -> Result<Option<String>, String> {
+    route_grammar_of(true, fields, tools, tool_choice, format, defaults, gbnf_grammar)
+}
+
+/// [`grammar_of`] with the route: `chat` holds the tool objects as received.
+fn route_grammar_of(
+    chat: bool,
     fields: &Map<String, Value>,
     tools: &[ToolSpec],
     tool_choice: &ToolChoice,
@@ -1148,7 +1530,7 @@ fn grammar_of(
     // `_explicit_grammar`: the request's own grammar first.
     let explicit = request_grammar(fields, gbnf_grammar)?;
     // `grammar_for` -> `grammar_spec`: what the tools and response format ask.
-    let own = grammar_spec(defaults.grammar, tools, tool_choice, fields, format);
+    let own = grammar_spec(chat, defaults.grammar, tools, tool_choice, fields, format);
     let Some(explicit) = explicit else {
         return compact(own);
     };
@@ -1207,8 +1589,11 @@ fn request_grammar(fields: &Map<String, Value>, gbnf_grammar: bool) -> Result<Op
 /// `grammar_spec` (`serve/api/grammar.py` 34-58): the grammar the tools and
 /// response format ask for, or None. `enabled` is `--grammar`; the tools are
 /// the offered [`ToolSpec`]s and `raw_tools` the request's tools as received
-/// (for `strict`).
+/// (for `strict`). On the chat route (`chat`) the tool objects are held as
+/// received: a `description` key goes in only when one was sent
+/// (`_as_function`, `serve/api/grammar.py` 28-31, 49).
 fn grammar_spec(
+    chat: bool,
     enabled: bool,
     tools: &[ToolSpec],
     tool_choice: &ToolChoice,
@@ -1236,12 +1621,26 @@ fn grammar_spec(
     let calls: Vec<Value> = tools
         .iter()
         .map(|tool| {
-            serde_json::json!({
-                "type": "function",
-                "function": {"name": tool.name, "description": tool.description,
-                             "parameters": serde_json::from_str::<Value>(&tool.parameters_json)
-                                 .unwrap_or(Value::Object(Map::new()))},
-            })
+            // `chat`: `_as_function` (`serve/api/grammar.py` 28-31) passes the
+            // tool through as received - without a sent description there is
+            // no description key. The key order is the one the object built
+            // from a request that did send one has: name, description,
+            // parameters.
+            let mut function = Map::new();
+            function.insert("name".to_string(), Value::String(tool.name.clone()));
+            if let Some(description) = &tool.description {
+                function.insert("description".to_string(), Value::String(description.clone()));
+            } else if !chat {
+                function.insert("description".to_string(), Value::Null);
+            }
+            function.insert(
+                "parameters".to_string(),
+                serde_json::from_str::<Value>(&tool.parameters_json).unwrap_or(Value::Object(Map::new())),
+            );
+            let mut call = Map::new();
+            call.insert("type".to_string(), Value::String("function".to_string()));
+            call.insert("function".to_string(), Value::Object(function));
+            Value::Object(call)
         })
         .collect();
     let kind_tc = match tool_choice {
@@ -1305,6 +1704,19 @@ fn compact(spec: Option<Value>) -> Result<Option<String>, String> {
     }
 }
 
+/// `dict(spec, think=False)` (`serve/handler.py` 1406-1408): a completions
+/// grammar is held from the first generated token, so `think: false` rides the
+/// spec as its LAST key. The request's own grammar is always an object
+/// (`request_grammar`). `think` lands last either way the `serde_json` map is
+/// built: appended under the `preserve_order` feature (which the workspace
+/// enables through other crates, so the insert order is kept), and sorted after
+/// `bnf`, `kind` and `schema` without it.
+fn with_think_false(spec: &Value) -> Value {
+    let mut map = spec.as_object().cloned().unwrap_or_default();
+    map.insert("think".to_string(), Value::Bool(false));
+    Value::Object(map)
+}
+
 // The sampling words (task LC1 step 2): `checked_sampling`
 // (`serve/config.py` 574-597) and the request's sampling keys as [`Sampling`].
 
@@ -1324,7 +1736,7 @@ fn compact(spec: Option<Value>) -> Result<Option<String>, String> {
 ///
 /// `{key}: expected {expected}, not {value!r}` for the first named key out of
 /// range, and `mirostat: not supported ...` for a mirostat above zero.
-fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
+pub(crate) fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
     let mut s = Sampling::default();
     // (key, expected, check, store) in SAMPLING_KEYS' order.
     let temperature = number_field(fields, "temperature", "a number >= 0 (0 = greedy)", |v| v >= 0.0)?;
@@ -1500,7 +1912,7 @@ fn whole(value: &Value) -> Option<i64> {
 /// defaults under the request's own values - `{**defaults, **req_values}`, the
 /// request's words winning - and a greedy request (temperature 0) takes no
 /// default penalty (`GREEDY_DROPS`, `serve/service.py` 64).
-fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
+pub(crate) fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
     let mut out = defaults.clone();
     // A greedy request drops the defaults' penalties; its own (if any) are
     // overlaid below.
@@ -1598,7 +2010,7 @@ fn token_id_beyond(key: &str) -> &str {
 /// `logit_bias: token id {token} is outside the model's vocabulary`,
 /// `logit_bias: the bias of token {token} must be a number from -100 to 100`
 /// and `logit_bias: token id {token} appears twice`, the Python's own.
-fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String> {
+pub(crate) fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String> {
     let Some(value) = fields.get("logit_bias") else {
         return Ok(Vec::new());
     };
@@ -1668,9 +2080,10 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
 /// `unknown reasoning effort {value!r}: use none, low, medium, high or max`,
 /// `reasoning_budget: expected a whole number (0 = off, -1 = unbounded), not
 /// {value!r}`, `reasoning_budget_tokens: expected a whole number (0 = none),
-/// not {value!r}` and `chat_template_kwargs must be an object`, the Python's
+/// not {value!r}`, `preserve_reasoning: expected true or false, not
+/// {value!r}` and `chat_template_kwargs must be an object`, the Python's
 /// own.
-fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<ReasoningSpec, String> {
+pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<ReasoningSpec, String> {
     // `chat_template_kwargs` (`serve/frontend.py` 717-719): an object.
     let template_kw = match fields.get("chat_template_kwargs") {
         None | Some(Value::Null) => Map::new(),
@@ -1690,11 +2103,13 @@ fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<
         effort = level;
         off = budget_off;
     }
-    // {..., **effort_kwargs(reasoning_effort or reasoning.effort)} (719-720).
-    let asked = fields
-        .get("reasoning_effort")
-        .filter(|v| !v.is_null())
-        .or_else(|| reasoning.and_then(|r| r.get("effort")).filter(|v| !v.is_null()));
+    // {..., **effort_kwargs(reasoning_effort or reasoning.effort)} (719-721):
+    // a FALSY top-level value falls through to the reasoning object's effort,
+    // which is used as it stands even when it too is falsy.
+    let asked = match fields.get("reasoning_effort") {
+        Some(value) if !py_falsy(value) => Some(value),
+        _ => reasoning.and_then(|r| r.get("effort")),
+    };
     if let Some((level, asked_off)) = effort_kind(asked)? {
         if asked_off {
             off = true;
@@ -1712,35 +2127,84 @@ fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<
             }
         }
     }
-    // The off switches (721-733): reasoning.enabled, the top-level
-    // enable_thinking, the template's enable_thinking / thinking.
+    // The off switches (721-733): reasoning.enabled and the top-level
+    // enable_thinking. The template's own words (737-740) are read below:
+    // `thinking` is Qwen4's name for `enable_thinking` and wins over it, so
+    // `enable_thinking` counts only when `thinking` is absent.
     let is_false = |v: Option<&Value>| v.and_then(Value::as_bool) == Some(false);
+    // The template's own words (737-740) are Python `not` tests, so any falsy
+    // value (null, false, 0, "", [] and {}) is the off switch, not only false.
+    let template_off = match template_kw.get("thinking") {
+        Some(thinking) => py_falsy(thinking),
+        None => template_kw.get("enable_thinking").is_some_and(py_falsy),
+    };
     off = off
         || is_false(reasoning.and_then(|r| r.get("enabled")))
         || is_false(fields.get("enable_thinking"))
-        || is_false(template_kw.get("enable_thinking"))
-        || is_false(template_kw.get("thinking"));
+        || template_off;
     // 734-735: an off wins, so the server's default fills only a request that
-    // is on and names no level of its own.
+    // is on and names no level of its own. service.py 1401-1403 applies that
+    // default through effort_kwargs, so a default that means off turns
+    // thinking off and a level fills the effort.
     if off {
         effort = None;
     } else if effort.is_none() {
-        effort.clone_from(&defaults.reasoning_effort);
+        if let Some(default) = &defaults.reasoning_effort {
+            let default = Value::String(default.clone());
+            if let Some((level, default_off)) = effort_kind(Some(&default))? {
+                if default_off {
+                    off = true;
+                } else {
+                    effort = level;
+                }
+            }
+        }
     }
+    // serve/frontend.py 743, after the thinking words above and before the
+    // handler's reasoning_budget cap (handler.py 1090 runs openai_to_messages,
+    // 1102 the cap): `preserve_kwargs` (155-161) - the key passes through as
+    // the bool it is, absent or null is nothing, anything else raises.
+    let preserve = match template_kw.get("preserve_reasoning") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(keep)) => Some(*keep),
+        Some(value) => {
+            return Err(format!(
+                "preserve_reasoning: expected true or false, not {}",
+                py_repr(value)
+            ))
+        }
+    };
     // The raw cap (serve/service.py S345-373), the request's then the server's.
     // An explicit `Some(0)` opt-out is left alone by `.or`, so a request that
     // named 0 or less gets no default. And a server default of 0 or less is no
     // budget at all (S345-373 return None, `explicit` false), not an opt-out, so
     // the filter drops it and the answer room stays.
     let budget = budget_tokens(fields)?.or(defaults.reasoning_budget_tokens.filter(|d| *d > 0));
-    // P0a's `ReasoningSpec` carries the effort word and the budget; a thinking
-    // switch off has no field of its own here, so it leaves the effort unset
-    // (the dialect/shaping layer, LA7, reads the switch - a follow-up names the
-    // gap).
+    // The switch itself: `thinking_on` (serve/service.py 1388) reads
+    // `kwargs.get("enable_thinking", True) is not False`, so an off names the
+    // field false and everything else leaves thinking on. The engine side
+    // still combines it with the dialect's own `none` level.
     Ok(ReasoningSpec {
         effort,
         budget_tokens: budget,
+        thinking: !off,
+        raw: false,
+        preserve,
     })
+}
+
+/// Python truthiness on a JSON value (basalt @ 0db0a4faa, serve/frontend.py
+/// 720-721, 737-740): null, false, a number equal to zero, an empty string,
+/// array or object are falsy; everything else is truthy.
+fn py_falsy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::Bool(true) => false,
+        Value::Number(number) => number.as_f64() == Some(0.0),
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(map) => map.is_empty(),
+    }
 }
 
 /// `effort_kwargs` (`serve/frontend.py` 104-116): a client's reasoning effort
@@ -1750,7 +2214,7 @@ fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<
 /// # Errors
 ///
 /// `unknown reasoning effort {value!r}: use none, low, medium, high or max`.
-fn effort_kind(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>, String> {
+pub(crate) fn effort_kind(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>, String> {
     let Some(value) = value else { return Ok(None) };
     if value.is_null() {
         return Ok(None);
@@ -1769,9 +2233,19 @@ fn effort_kind(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>, 
             value.to_string().trim().to_lowercase()
         }
     };
-    // A number 1..100 is the dialect's own level.
-    if !key.is_empty() && key.chars().all(|c| c.is_ascii_digit()) {
-        if let Ok(n) = key.parse::<i64>() {
+    // A number 1..100 is the dialect's own level (`serve/frontend.py` 122:
+    // `key.isdigit() and 1 <= int(key) <= 100`). Python's `int()` is unbounded,
+    // so a value outside i64 simply is not in 1..=100 and falls through, as today.
+    //
+    // Declared differences from the Python: a Digit-not-Decimal (`"²"`) is
+    // `isdigit` true but `int()` raises (`ValueError`, a 500 in the frontend);
+    // `decimal_value` is `None` here, so the effort falls through to the
+    // `unknown reasoning effort` 400 - the helper's documented contract (the
+    // lane-A precedent in `basalt/argv.rs`), not a panic. A value past 4300
+    // digits: Python's `int()` raises and `decimal_value` saturates past every
+    // bound, so both refuse and the effort falls through.
+    if pydigits::isdigit(&key) {
+        if let Some(n) = pydigits::decimal_value(&key) {
             if (1..=100).contains(&n) {
                 return Ok(Some((Some(n.to_string()), false)));
             }
@@ -1845,7 +2319,7 @@ fn llama_budget(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>,
 /// `reasoning_budget_tokens: expected a whole number (0 = none), not {value!r}`
 /// (and llama.cpp's `reasoning_budget: expected a whole number (0 = off, -1 =
 /// unbounded), not {value!r}` for that key).
-fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
+pub(crate) fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
     for (key, llama) in [
         ("reasoning_budget_tokens", false),
         ("thinking_budget_tokens", false),
@@ -2105,5 +2579,251 @@ mod tests {
             reasoning_spec(json!({"reasoning_budget_tokens": 0}), &zero_default).budget_tokens,
             Some(0)
         );
+    }
+
+    #[test]
+    fn each_off_switch_alone_turns_thinking_off() {
+        // frontend.py 726-740: every off switch alone - the top-level
+        // enable_thinking, reasoning.enabled, the template's enable_thinking /
+        // thinking, an effort that means off - turns thinking off (IR-6 r1).
+        for (what, body) in [
+            ("enable_thinking", json!({"enable_thinking": false})),
+            ("reasoning.enabled", json!({"reasoning": {"enabled": false}})),
+            (
+                "chat_template_kwargs.enable_thinking",
+                json!({"chat_template_kwargs": {"enable_thinking": false}}),
+            ),
+            (
+                "chat_template_kwargs.thinking",
+                json!({"chat_template_kwargs": {"thinking": false}}),
+            ),
+            ("reasoning_effort none", json!({"reasoning_effort": "none"})),
+        ] {
+            assert!(
+                !reasoning_spec(body, &ChatDefaults::default()).thinking,
+                "{what} must turn thinking off"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_naming_no_off_switch_leaves_thinking_on() {
+        // service.py 1388: `kwargs.get("enable_thinking", True) is not False` -
+        // no switch and an explicit true both leave thinking on (IR-6 r1).
+        assert!(reasoning_spec(json!({}), &ChatDefaults::default()).thinking);
+        assert!(reasoning_spec(json!({"enable_thinking": true}), &ChatDefaults::default()).thinking);
+    }
+
+    #[test]
+    fn the_templates_thinking_word_beats_its_enable_thinking() {
+        // frontend.py 736-740: chat_template_kwargs.thinking is Qwen4's own
+        // name for enable_thinking and wins over it, so `{"thinking": true,
+        // "enable_thinking": false}` stays on (IR-6 r1).
+        let got = reasoning_spec(
+            json!({"chat_template_kwargs": {"thinking": true, "enable_thinking": false}}),
+            &ChatDefaults::default(),
+        );
+        assert!(
+            got.thinking,
+            "the template's thinking true wins over its enable_thinking false"
+        );
+    }
+
+    #[test]
+    fn a_completions_request_leaves_thinking_off() {
+        // handler.py 1430: the completions route runs `run_raw` - the raw
+        // prompt continues with no template and no thinking, so the spec
+        // leaves thinking off (IR-6 r1).
+        let req = match completions_request(&obj(json!({"prompt": "hi"})), None, &ChatDefaults::default(), false) {
+            Ok(req) => req,
+            Err(e) => panic!("a valid completion must translate: {e}"),
+        };
+        assert!(req.reasoning.raw);
+        assert!(!req.reasoning.thinking, "a raw completion has no thinking");
+    }
+
+    #[test]
+    fn the_default_spec_leaves_thinking_on() {
+        // thinking defaults ON: a request that says nothing leaves the
+        // template's thinking as it is (IR-6 r1).
+        assert!(ReasoningSpec::default().thinking);
+    }
+
+    #[test]
+    fn a_falsy_template_switch_word_turns_thinking_off() {
+        // basalt @ 0db0a4faa, serve/frontend.py 737-740: the template words are
+        // Python `not` tests, so null, 0 and "" are off like false (IR-6 r2).
+        for (what, body) in [
+            (
+                "enable_thinking null",
+                json!({"chat_template_kwargs": {"enable_thinking": null}}),
+            ),
+            (
+                "enable_thinking 0",
+                json!({"chat_template_kwargs": {"enable_thinking": 0}}),
+            ),
+            (
+                "enable_thinking empty string",
+                json!({"chat_template_kwargs": {"enable_thinking": ""}}),
+            ),
+            (
+                "thinking null over enable_thinking true",
+                json!({"chat_template_kwargs": {"thinking": null, "enable_thinking": true}}),
+            ),
+            (
+                "thinking false over enable_thinking true",
+                json!({"chat_template_kwargs": {"thinking": false, "enable_thinking": true}}),
+            ),
+        ] {
+            assert!(
+                !reasoning_spec(body, &ChatDefaults::default()).thinking,
+                "{what} must turn thinking off"
+            );
+        }
+    }
+
+    #[test]
+    fn a_truthy_template_thinking_word_leaves_thinking_on() {
+        // basalt @ 0db0a4faa, serve/frontend.py 739-740: `not` of a truthy
+        // thinking (1) is False, so thinking stays on (IR-6 r2).
+        let got = reasoning_spec(
+            json!({"chat_template_kwargs": {"thinking": 1}}),
+            &ChatDefaults::default(),
+        );
+        assert!(got.thinking, "a truthy template thinking (1) leaves thinking on");
+    }
+
+    #[test]
+    fn a_falsy_top_level_enable_thinking_still_leaves_thinking_on() {
+        // basalt @ 0db0a4faa, serve/frontend.py 726 is `is False`, not `not`:
+        // a null or 0 top-level enable_thinking is not the off switch (IR-6 r2).
+        assert!(
+            reasoning_spec(json!({"enable_thinking": null}), &ChatDefaults::default()).thinking,
+            "a null top-level enable_thinking is not `is False`"
+        );
+        assert!(
+            reasoning_spec(json!({"enable_thinking": 0}), &ChatDefaults::default()).thinking,
+            "a 0 top-level enable_thinking is not `is False`"
+        );
+    }
+
+    #[test]
+    fn a_server_default_effort_that_means_off_turns_thinking_off() {
+        // basalt @ 0db0a4faa, serve/service.py 1401-1403: the default effort is
+        // applied through effort_kwargs, so a default of "none" turns thinking
+        // off (IR-6 r2).
+        let defaults = ChatDefaults {
+            reasoning_effort: Some("none".to_string()),
+            ..Default::default()
+        };
+        let got = reasoning_spec(json!({}), &defaults);
+        assert!(!got.thinking, "a server default effort of none is off");
+        assert_eq!(got.effort, None);
+    }
+
+    #[test]
+    fn a_request_effort_beats_a_server_default_that_means_off() {
+        // basalt @ 0db0a4faa, serve/service.py 1401-1403: the default fills only
+        // a request that names no level, so "high" beats a "none" default
+        // (IR-6 r2).
+        let defaults = ChatDefaults {
+            reasoning_effort: Some("none".to_string()),
+            ..Default::default()
+        };
+        let got = reasoning_spec(json!({"reasoning_effort": "high"}), &defaults);
+        assert!(got.thinking);
+        assert_eq!(got.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_falsy_reasoning_effort_falls_back_to_the_reasoning_object() {
+        // basalt @ 0db0a4faa, serve/frontend.py 720-721: `reasoning_effort or
+        // reasoning.effort` - a falsy top-level value falls through (IR-6 r2).
+        let got = reasoning_spec(
+            json!({"reasoning_effort": "", "reasoning": {"effort": "none"}}),
+            &ChatDefaults::default(),
+        );
+        assert!(
+            !got.thinking,
+            "an empty reasoning_effort falls back to reasoning.effort none"
+        );
+        // A false reasoning_effort is falsy too, so it falls through to the
+        // absent reasoning.effort and is not itself the off switch (720-721).
+        assert!(
+            reasoning_spec(json!({"reasoning_effort": false}), &ChatDefaults::default()).thinking,
+            "a false reasoning_effort falls through to the absent reasoning.effort"
+        );
+    }
+
+    #[test]
+    fn a_chat_request_streams_tools_only_when_streamed() {
+        // IR-9: basalt @ 0db0a4faa, serve/api/openai.py 106 passes
+        // `stream_tools=bool(req.get("stream"))` - the mapper's `stream` read
+        // (`truthy`, the same the handler's 1053/1061 stream read uses).
+        let streams_tools = |body: Value| match chat_request(&obj(body), None, &ChatDefaults::default(), false) {
+            Ok(request) => request.stream_tools,
+            Err(message) => panic!("the body must translate, refused with: {message}"),
+        };
+        let messages = json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8});
+        let mut streamed = messages.clone();
+        streamed["stream"] = json!(true);
+        assert!(
+            streams_tools(streamed),
+            "a streamed chat streams its tools (openai.py 106)"
+        );
+        assert!(
+            !streams_tools(messages.clone()),
+            "an absent stream is falsy: bool(None) is False"
+        );
+        let mut unstreamed = messages;
+        unstreamed["stream"] = json!(false);
+        assert!(!streams_tools(unstreamed), "stream false is falsy");
+    }
+
+    #[test]
+    fn a_completion_keeps_stream_tools_on() {
+        // IR-9: `run_raw` has no tool parser at all (serve/service.py 2387-2639),
+        // so the completions mapper pins `stream_tools: true` whatever the
+        // body's stream flag says.
+        let fields = obj(json!({"prompt": "hi", "max_tokens": 8, "stream": false}));
+        let got = match completions_request(&fields, None, &ChatDefaults::default(), false) {
+            Ok(request) => request.stream_tools,
+            Err(message) => panic!("the body must translate, refused with: {message}"),
+        };
+        assert!(got, "a completion keeps stream_tools on (no tool parser reads it)");
+    }
+
+    #[test]
+    fn effort_kind_unicode_decimal_digits() {
+        // `int("１２") == 12` and `int("１００") == 100`; the scripts mix as
+        // Python's `int()` reads them: `int("１٣") == 13`.
+        for (text, want) in [("１２", "12"), ("１００", "100"), ("１٣", "13")] {
+            let value = Value::from(text);
+            assert_eq!(
+                effort_kind(Some(&value)),
+                Ok(Some((Some(want.to_owned()), false))),
+                "effort {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn effort_kind_unicode_digits_out_of_range_and_digit_not_decimal() {
+        // `int("１０１") == 101` and `int("１２3") == 123` parse but sit outside
+        // 1..=100, so both fall through to the unknown-effort 400; `"²"` is
+        // `isdigit` but `int()` raises there, and `decimal_value` is `None`.
+        for text in ["１０１", "１２3", "²"] {
+            let value = Value::from(text);
+            match effort_kind(Some(&value)) {
+                Err(err) => assert!(err.contains("unknown reasoning effort"), "effort {text:?}: {err}"),
+                Ok(got) => panic!("the effort {text:?} must be refused, got: {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn effort_kind_level_words_unchanged() {
+        let value = Value::from("high");
+        assert_eq!(effort_kind(Some(&value)), Ok(Some((Some("high".to_owned()), false))));
     }
 }

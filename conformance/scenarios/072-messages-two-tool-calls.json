@@ -1,0 +1,33 @@
+{
+  "name": "072-messages-two-tool-calls",
+  "server_args": ["--script", "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=get_time>\n<parameter=zone>\nUTC\n</parameter>\n</function>\n</tool_call>"],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "messages": [{"role": "user", "content": "weather and time?"}],
+        "tools": [
+          {"name": "get_weather", "description": "weather in a city", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}},
+          {"name": "get_time", "description": "the time in a zone", "input_schema": {"type": "object", "properties": {"zone": {"type": "string"}}, "required": ["zone"]}}
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "messages": [{"role": "user", "content": "weather and time?"}],
+        "stream": true,
+        "tools": [
+          {"name": "get_weather", "description": "weather in a city", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}},
+          {"name": "get_time", "description": "the time in a zone", "input_schema": {"type": "object", "properties": {"zone": {"type": "string"}}, "required": ["zone"]}}
+        ]
+      }
+    }
+  ]
+}

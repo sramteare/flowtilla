@@ -151,6 +151,7 @@ fn metrics_llama_fixture_gives_its_numbers() {
             // llama.cpp prints no KV-cache gauge (server-task.cpp
             // L1569-1632): the field stays None.
             kv_used_frac: None,
+            prefix_cache_hit_tokens_total: None,
         }
     );
 }
@@ -165,6 +166,7 @@ fn metrics_vllm_fixture_gives_its_numbers() {
             generated_tokens_total: 1024,
             requests_processing: 2,
             kv_used_frac: Some(0.35),
+            prefix_cache_hit_tokens_total: None,
         }
     );
 }
@@ -179,6 +181,7 @@ fn metrics_sglang_fixture_gives_its_numbers() {
             generated_tokens_total: 1024,
             requests_processing: 2,
             kv_used_frac: Some(0.35),
+            prefix_cache_hit_tokens_total: None,
         }
     );
 }
@@ -315,6 +318,8 @@ fn slots_llama_fixture_both_shapes() {
                 busy: true,
                 n_ctx: 16384,
                 n_past: 120,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
             // The slot that never had a task: only id/n_ctx/speculative/
             // is_processing - its n_past is 0.
@@ -323,6 +328,8 @@ fn slots_llama_fixture_both_shapes() {
                 busy: false,
                 n_ctx: 16384,
                 n_past: 0,
+                owner: None,
+                live: flowtilla_engine::backend::SlotLive::default(),
             },
         ]
     );
@@ -493,7 +500,9 @@ async fn slots_replays_the_fixture_over_http() {
             id: 0,
             busy: true,
             n_ctx: 16384,
-            n_past: 120
+            n_past: 120,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         }
     );
     assert_eq!(
@@ -502,7 +511,9 @@ async fn slots_replays_the_fixture_over_http() {
             id: 1,
             busy: false,
             n_ctx: 16384,
-            n_past: 0
+            n_past: 0,
+            owner: None,
+            live: flowtilla_engine::backend::SlotLive::default(),
         }
     );
 }
@@ -593,6 +604,7 @@ async fn metrics_replays_each_engine_fixture() {
                 generated_tokens_total: 6789,
                 requests_processing: 1,
                 kv_used_frac: None,
+                prefix_cache_hit_tokens_total: None,
             },
         ),
         (
@@ -603,6 +615,7 @@ async fn metrics_replays_each_engine_fixture() {
                 generated_tokens_total: 1024,
                 requests_processing: 2,
                 kv_used_frac: Some(0.35),
+                prefix_cache_hit_tokens_total: None,
             },
         ),
         (
@@ -613,6 +626,7 @@ async fn metrics_replays_each_engine_fixture() {
                 generated_tokens_total: 1024,
                 requests_processing: 2,
                 kv_used_frac: Some(0.35),
+                prefix_cache_hit_tokens_total: None,
             },
         ),
     ] {

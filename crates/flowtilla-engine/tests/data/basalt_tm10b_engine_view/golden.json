@@ -1,0 +1,69 @@
+{
+  "source": "basalt @ 0db0a4faa serve/engine/process.py 91-102, 322, 330-333, 532-541",
+  "info_seed": {
+    "version": null
+  },
+  "steps": [
+    {
+      "line": "CONV parked=6 bytes=100 cache_ms=1.5 evictions=0",
+      "conversation": {
+        "parked": 6,
+        "bytes": 100,
+        "cache_ms": 1.5,
+        "evictions": 0
+      },
+      "conversation_totals": null
+    },
+    {
+      "line": "CONV parked=9 hits_ms=2.5",
+      "conversation": {
+        "parked": 9,
+        "bytes": 100,
+        "cache_ms": 1.5,
+        "evictions": 0,
+        "hits_ms": 2.5
+      },
+      "conversation_totals": null
+    },
+    {
+      "line": "CONV restored=7 restored_ms=0",
+      "conversation": {
+        "parked": 9,
+        "bytes": 100,
+        "cache_ms": 1.5,
+        "evictions": 0,
+        "hits_ms": 2.5,
+        "restored": 7,
+        "restored_ms": 0.0
+      },
+      "conversation_totals": {
+        "restores": 1,
+        "restored_tokens": 7,
+        "restored_ms": 0.0
+      }
+    },
+    {
+      "line": "CONV cache_ms=inf",
+      "conversation": {
+        "parked": 9,
+        "bytes": 100,
+        "cache_ms": null,
+        "evictions": 0,
+        "hits_ms": 2.5,
+        "restored": 7,
+        "restored_ms": 0.0
+      },
+      "conversation_totals": {
+        "restores": 1,
+        "restored_tokens": 7,
+        "restored_ms": 0.0
+      }
+    }
+  ],
+  "nonfinite": [
+    [
+      "/steps/3/conversation/cache_ms",
+      "inf"
+    ]
+  ]
+}

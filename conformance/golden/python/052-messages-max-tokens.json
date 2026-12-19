@@ -1,0 +1,30 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": {
+        "content": [
+          {
+            "text": "Thinking a",
+            "type": "text"
+          }
+        ],
+        "id": "<id:1>",
+        "model": "basalt",
+        "role": "assistant",
+        "stop_reason": "max_tokens",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 0,
+          "input_tokens": 40,
+          "output_tokens": 10
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

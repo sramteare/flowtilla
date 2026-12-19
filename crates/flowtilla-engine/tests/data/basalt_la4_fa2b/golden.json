@@ -1,0 +1,12 @@
+{
+  "before_ready": {
+    "alive": false,
+    "loading": true,
+    "proc_set": true
+  },
+  "after_ready": {
+    "alive": true,
+    "loading": false,
+    "proc_set": true
+  }
+}

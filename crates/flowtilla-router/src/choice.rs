@@ -386,6 +386,16 @@ fn chosen(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(Pl
 /// It sets the choice and the placement the engine stands on and logs the line;
 /// ending the placement it leaves is the actor's (there is no effect for it yet,
 /// and 8a owns the placement lifecycle).
+///
+/// `PL1a` (R1.8): Python's `_place` goes on to call `svc.use(placement)` - the
+/// placement's cards and the ending of the placement it left move with the
+/// choice - and this reading stays pure (`tools/router-layers.toml`: the choice
+/// never reaches back into `placements`), so the `use` half is composed by the
+/// caller that owns the lifecycle: [`crate::placements::place`] hands the moved
+/// model to [`crate::placements::use_placement`] on this return, and a model
+/// that stands where it stands is moved by nothing. The worker's two call
+/// sites - `schedule::co_resident`'s step 5c and `start_swap` - compose the
+/// same moved / standing reading.
 pub fn place(core: &mut Core, model: ModelId, waiting_before: &[ModelId]) -> Vec<Effect> {
     let Some(entry) = core.models.get(&model) else {
         return Vec::new();

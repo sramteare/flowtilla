@@ -1,0 +1,209 @@
+{
+ "generated_by": "crates/flowtilla-models/tests/data/qwen/gen_qwen_tokenizer_corpus.py",
+ "command": "BASALT/.venv/bin/python -I crates/flowtilla-models/tests/data/qwen/gen_qwen_tokenizer_corpus.py --basalt BASALT --pack PACK",
+ "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+ "pack": "Qwen3.8-FN-UD-Q4_K_XL.self-converted.basalt",
+ "tokenizer_sha256": {
+  "vocab.json": "4ba64f0332abcfb0b600b7df1537d1e836e68009d5fb7cdb77339738dc6365c4",
+  "merges.txt": "4ba698529766c7a2f5052083ea10cdf2485577f5237a332ee291054eb11e3332",
+  "token_type.json": "5088c8c298fc06af8382ddb3b76c888703ac2634e82263b97eedcc2ad202738b",
+  "tokenizer.json": "47f715795cdd20c65e7c6198a58d8a9b70618e210d4f1368fcb3705abf062aa0"
+ },
+ "sources": [
+  "tools/model_file.py:277-320",
+  "serve/server.py:351-366",
+  "tools/tokenizer.py:82-84,124",
+  "tools/tokenizer.py:103-160",
+  "tools/tokenizer.py:180-242",
+  "tools/tokenizer.py:237-345",
+  "tools/tokenizer.py:343-372",
+  "serve/prompt.py:30-96"
+ ],
+ "section_bytes": {
+  "vocab.json": 5737005,
+  "merges.txt": 3353258,
+  "token_type.json": 744960,
+  "tokenizer.json": 531
+ },
+ "vocab_size": 248320,
+ "n_merges": 247587,
+ "pre": "qwen35",
+ "special_ids": {
+  "tokenizer.ggml.eos_token_id": 248046,
+  "tokenizer.ggml.padding_token_id": 248044,
+  "tokenizer.ggml.bos_token_id": 248044
+ },
+ "pre_pattern": "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
+ "pre_pattern_source": "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
+ "specials": {
+  "parse_special_only": [
+   {
+    "literal": "<|endoftext|>",
+    "id": 248044,
+    "type": 3
+   },
+   {
+    "literal": "<|im_start|>",
+    "id": 248045,
+    "type": 3
+   },
+   {
+    "literal": "<|im_end|>",
+    "id": 248046,
+    "type": 3
+   },
+   {
+    "literal": "<|object_ref_start|>",
+    "id": 248047,
+    "type": 3
+   },
+   {
+    "literal": "<|object_ref_end|>",
+    "id": 248048,
+    "type": 3
+   },
+   {
+    "literal": "<|box_start|>",
+    "id": 248049,
+    "type": 3
+   },
+   {
+    "literal": "<|box_end|>",
+    "id": 248050,
+    "type": 3
+   },
+   {
+    "literal": "<|quad_start|>",
+    "id": 248051,
+    "type": 3
+   },
+   {
+    "literal": "<|quad_end|>",
+    "id": 248052,
+    "type": 3
+   },
+   {
+    "literal": "<|vision_start|>",
+    "id": 248053,
+    "type": 3
+   },
+   {
+    "literal": "<|vision_end|>",
+    "id": 248054,
+    "type": 3
+   },
+   {
+    "literal": "<|vision_pad|>",
+    "id": 248055,
+    "type": 3
+   },
+   {
+    "literal": "<|image_pad|>",
+    "id": 248056,
+    "type": 3
+   },
+   {
+    "literal": "<|video_pad|>",
+    "id": 248057,
+    "type": 3
+   },
+   {
+    "literal": "<|fim_prefix|>",
+    "id": 248060,
+    "type": 3
+   },
+   {
+    "literal": "<|fim_middle|>",
+    "id": 248061,
+    "type": 3
+   },
+   {
+    "literal": "<|fim_suffix|>",
+    "id": 248062,
+    "type": 3
+   },
+   {
+    "literal": "<|fim_pad|>",
+    "id": 248063,
+    "type": 3
+   },
+   {
+    "literal": "<|repo_name|>",
+    "id": 248064,
+    "type": 3
+   },
+   {
+    "literal": "<|file_sep|>",
+    "id": 248065,
+    "type": 3
+   },
+   {
+    "literal": "<|audio_start|>",
+    "id": 248070,
+    "type": 3
+   },
+   {
+    "literal": "<|audio_end|>",
+    "id": 248071,
+    "type": 3
+   },
+   {
+    "literal": "<tts_pad>",
+    "id": 248072,
+    "type": 3
+   },
+   {
+    "literal": "<tts_text_bos>",
+    "id": 248073,
+    "type": 3
+   },
+   {
+    "literal": "<tts_text_eod>",
+    "id": 248074,
+    "type": 3
+   },
+   {
+    "literal": "<tts_text_bos_single>",
+    "id": 248075,
+    "type": 3
+   },
+   {
+    "literal": "<|audio_pad|>",
+    "id": 248076,
+    "type": 3
+   }
+  ],
+  "always": [
+   {
+    "literal": "<tool_call>",
+    "id": 248058,
+    "type": 4
+   },
+   {
+    "literal": "</tool_call>",
+    "id": 248059,
+    "type": 4
+   },
+   {
+    "literal": "<tool_response>",
+    "id": 248066,
+    "type": 4
+   },
+   {
+    "literal": "</tool_response>",
+    "id": 248067,
+    "type": 4
+   },
+   {
+    "literal": "<think>",
+    "id": 248068,
+    "type": 4
+   },
+   {
+    "literal": "</think>",
+    "id": 248069,
+    "type": 4
+   }
+  ]
+ }
+}

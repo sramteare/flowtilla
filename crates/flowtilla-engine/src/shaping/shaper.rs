@@ -22,6 +22,7 @@ use crate::shaping::close::{DialectTexts, ShapeEncode};
 use crate::shaping::detok::{Detokenizer, ShapeTok};
 use crate::shaping::parse_seam::{PState, ShapeParser};
 use crate::shaping::stops::StopMatcher;
+use crate::shaping::tool_calls::CallTally;
 
 /// `serve/prompt.py` L12: the engine rejects `prompt + max_new + 8 > context`.
 pub const CTX_SLACK: i64 = 8;
@@ -46,6 +47,28 @@ pub struct ShapeDialect {
     /// Python spells it `no_think` + `_lead`; the `typos` checker reads the
     /// joined name as a misspelling, so the port writes it apart.
     pub no_think_lead: String,
+}
+
+impl ShapeDialect {
+    /// The DeepSeek-V4.1 dialect's values (`BASALT/serve/models/deepseek41.py`
+    /// L237-262) over the base class, built from MF2's constants:
+    /// `reasoning_ban` stays the base class's empty (L24: DeepSeek sets
+    /// none), `forced_call_ends_reply` is `FORCED_CALL_ENDS_REPLY` (L258) and
+    /// `no_think_lead` is `NOTHINK_LEAD` (L259, the `CALLS_GAP` `"\n\n"`).
+    /// The `stop_ids` are the caller's: the dialect's one stop text
+    /// (`STOP_TEXTS = (EOS,)`, L256) encoded `parse_special=True` by the
+    /// `stop_ids` property (`serve/service.py` 156-161) needs the model's
+    /// tokenizer, which only the kit's caller holds.
+    #[must_use]
+    pub fn deepseek41(stop_ids: Vec<u32>) -> Self {
+        Self {
+            texts: DialectTexts::deepseek41(),
+            stop_ids,
+            reasoning_ban: String::new(),
+            forced_call_ends_reply: flowtilla_models::deepseek41_dialect::FORCED_CALL_ENDS_REPLY,
+            no_think_lead: flowtilla_models::deepseek41_dialect::NOTHINK_LEAD.to_string(),
+        }
+    }
 }
 
 /// Everything the Shaper needs from the request and the service, as data.
@@ -168,7 +191,9 @@ pub enum Next {
 /// the driver and the API layer).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DoneInfo {
-    /// the finish reason: `"stop"` or `"length"` (S2368-2369 included).
+    /// the finish word the reply ends on: `"stop"`, `"length"` or `"cancel"`
+    /// (S1741, S2368-2369, S2274-2275); `ends_on_tool_calls` answers true
+    /// only for `"stop"`.
     pub finish: String,
     /// `n`: the engine tokens of the reply, extras included (S2381).
     pub completion_tokens: i64,
@@ -178,6 +203,9 @@ pub struct DoneInfo {
     pub stop_sequence: Option<String>,
     /// whether a stop string was hit (the `stop_hit` seam of the design).
     pub stop_hit: bool,
+    /// Python's `whole` (basalt @ 0db0a4faa, serve/api/openai.py 148): the reply yielded at least one tool call,
+    /// and every call that streamed (`tool_start`) also got its closing `tool_call`.
+    pub tool_calls_whole: bool,
 }
 
 /// The Shaper's error surface.
@@ -380,4 +408,6 @@ pub struct Shaper<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> {
     pub(crate) broke: bool,
     /// the per-reply flags of S1895-1903 and the loop bookkeeping.
     pub reply: ReplyFlags,
+    /// `calls`/`streamed`/`finished` (serve/api/openai.py 131-148): the tool-call tally behind `DoneInfo::tool_calls_whole`.
+    pub(crate) tally: CallTally,
 }

@@ -73,3 +73,17 @@ openai = ["errors"]
 # reaches no sibling: a streamed frame does not read the request or the
 # collected body.
 "openai::sse" = ["errors"]
+# Lane D: `anthropic` is the Anthropic messages translation, reaching only `errors`.
+anthropic = ["errors"]
+# Lane D: `anthropic::request` shares LC1's chat-body validation in `openai::request`.
+"anthropic::request" = ["errors", "openai::request"]
+# Lane D: `anthropic::events` reuses LC1's `openai::response` finish-reason map.
+"anthropic::events" = ["errors", "openai::response"]
+# Lane D: `anthropic::collect` folds the stream, reaching only `anthropic::events`.
+"anthropic::collect" = ["errors", "anthropic::events"]
+# Lane D: `responses` is the OpenAI Responses translation, reaching only `errors`.
+responses = ["errors"]
+# Lane D: `responses::request` shares LC1's chat-body validation in `openai::request`.
+"responses::request" = ["errors", "openai::request"]
+# Lane D: `responses::assembler` reuses LC1's `openai::response` output items.
+"responses::assembler" = ["errors", "openai::response"]

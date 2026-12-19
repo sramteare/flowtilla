@@ -1,0 +1,2658 @@
+{
+ "cases": [
+  {
+   "name": "anthropic-no_system",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_string",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_blocks",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_several_text_blocks",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_empty_string",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_null",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_blocks_empty_list",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_cch_is_pinned",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_cch_is_pinned_other",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_cc_version_tail_is_pinned",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_cc_version_tail_is_pinned_other",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_a_plain_version_is_kept",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_string_is_pinned",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_only_at_the_start",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_header_only_in_a_user_message",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_cch_beyond_the_window",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_cch_far_from_the_start",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_unterminated_header",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-system_plain_stamp_text",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "this server was started without image input (--vision), so it cannot read images",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-system_image_block_is_not_pinned",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-mid_conversation_system",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_string",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_null",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_missing",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_empty_list",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_one_block",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "message content must be a string, list, or object",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_number",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "message content must be a string, list, or object",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_bool",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "message content blocks must be objects",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_block_not_an_object",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-content_text_block",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_input_text_block",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_block_without_a_type",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_block_with_an_unknown_type",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_file_block_python_drops",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-content_input_file_block_python_drops",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "content text must be a string",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_text_that_is_not_a_string",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "this server was started without image input (--vision), so it cannot read images",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_image_base64",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "this server was started without image input (--vision), so it cannot read images",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_image_without_a_media_type",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "this server was started without image input (--vision), so it cannot read images",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_image_url_source",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "this server was started without image input (--vision), so it cannot read images",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_image_path_source",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "this server was started without image input (--vision), so it cannot read videos",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_video_part_python_keeps",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "this server was started without image input (--vision), so it cannot read videos",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-content_video_only_python_keeps",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "this server was started without image input (--vision), so it cannot read videos",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tool_result_video_python_keeps",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "this server was started without image input (--vision), so it cannot read videos",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-system_video_python_keeps",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "each message must have a string role",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-role_missing",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "each message must have a string role",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-role_empty",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "each message must have a string role",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-role_a_number",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "System message must be at the beginning.",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-developer_message_after_the_first",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "messages must be a list of objects",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-messages_a_number",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "messages must be a list of objects",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-messages_item_not_an_object",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-messages_a_json_string",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "messages must be a list of objects",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-messages_a_json_string_that_is_not_a_list",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "messages must be a list of objects (a string was sent that is not JSON)",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-messages_a_string_that_is_not_json",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-thinking_block_kept_as_text",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_block_without_a_thinking_field",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_block_with_an_empty_thinking",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "thinking block must have a string thinking field",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-thinking_block_not_a_string",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-thinking_block_only",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-assistant_tool_use",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-assistant_tool_use_without_input",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-assistant_tool_use_with_an_empty_input",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-assistant_tool_use_with_a_list_input",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-assistant_tool_use_with_a_zero_input",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tool_use block must have a string name",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-assistant_tool_use_without_a_name",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tool_use block must have a string name",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-assistant_tool_use_with_an_empty_name",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-assistant_tool_use_without_an_id",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-two_tool_uses_in_order",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_result_with_a_string_content",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_result_with_a_list_content",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_result_without_a_content",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_result_with_a_null_content",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "content must be a string, list, or object",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tool_result_with_a_bad_content",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-tool_result_with_two_results",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_result_as_a_whole_user_message",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tools_with_an_input_schema",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tools_without_an_input_schema",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tools_with_a_null_input_schema",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tools_with_an_empty_input_schema",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tools_without_a_description",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tools_null",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tools_empty_list",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tools must be a list of tool objects, each {\"name\": ..., \"input_schema\": {...}}",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tools_a_string",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tools must be a list of tool objects, each {\"name\": ..., \"input_schema\": {...}}",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tools_a_list_of_strings",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tools[0] has no name: each tool must be {\"name\": ..., \"input_schema\": {...}}",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tools_a_tool_without_a_name",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tools[0] has no name: each tool must be {\"name\": ..., \"input_schema\": {...}}",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tools_a_tool_with_an_empty_name",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tools[0] (f): \"input_schema\" must be an object (the JSON schema of its parameters), not str",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tools_a_schema_that_is_a_string",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tools[0] (f): \"input_schema\" must be an object (the JSON schema of its parameters), not list",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tools_a_schema_that_is_a_list",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tools[0] (f): \"input_schema\" must be an object (the JSON schema of its parameters), not bool",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tools_a_schema_that_is_a_bool",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tools[0] (f): \"input_schema\" must be an object (the JSON schema of its parameters), not int",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tools_a_schema_that_is_a_number",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-tool_choice_auto",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_choice_absent",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_choice_none",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_choice_none_object",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_choice_any",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_choice_required",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_choice_named_tool",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_choice_named_function",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tool_choice: the request has no tool named 'ghost'",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tool_choice_named_tool_that_is_absent",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tool_choice: required needs at least one tool in the request",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tool_choice_required_without_tools",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-tool_choice_required_with_two_tools",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tool_choice: unsupported value \"maybe\"; use auto, none, required (Anthropic: any) or a named tool",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tool_choice_a_value_it_does_not_know",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tool_choice: unsupported value 42; use auto, none, required (Anthropic: any) or a named tool",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tool_choice_a_number",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tool_choice: unsupported value true; use auto, none, required (Anthropic: any) or a named tool",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tool_choice_a_bool",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tool_choice: a named choice needs the tool's name",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-tool_choice_a_named_choice_without_a_name",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-tool_choice_null",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-max_tokens_absent",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-max_tokens_a_number",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-max_tokens_zero",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-max_tokens_minus_one",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "max_tokens: expected an integer, not True",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-max_tokens_a_bool",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "max_tokens: expected an integer, not '64'",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-max_tokens_a_string",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "max_tokens: expected an integer >= -1, not -2",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-max_tokens_minus_two",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-max_tokens_null",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "max_tokens: expected an integer, not 64.0",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-max_tokens_a_float",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-max_completion_tokens_is_not_an_thropic_field",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_disabled",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_enabled_without_a_budget",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_budget_30",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_budget_2048_is_low",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_budget_2049_is_medium",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_budget_8192_is_medium",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_budget_8193_is_high",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_budget_zero",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_a_string",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_null",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_a_disabled_type_with_a_budget",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-output_config_effort_high",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-output_config_effort_none",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-output_config_effort_xhigh",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "unknown reasoning effort 7: use none, low, medium, high or max",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-output_config_effort_a_number",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-output_config_effort_a_bool",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-output_config_effort_an_empty_string",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "unknown reasoning effort 'lots': use none, low, medium, high or max",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-output_config_effort_unknown",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-output_config_effort_wins_over_a_budget",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-output_config_is_not_an_object",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-reasoning_budget_tokens_asks_for_thinking",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-thinking_budget_tokens_asks_for_thinking",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-a_budget_the_request_spells_itself_wins",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "reasoning_budget_tokens: expected a whole number (0 = none), not 'x'",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_bad_budget_is_a_400",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-format_json_schema",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "output_config.format.type must be json_schema",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-format_a_type_that_is_not_json_schema",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "output_config.format schema must have type object at its root",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-format_a_schema_that_is_not_an_object_root",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "output_config.format needs a schema object",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-format_a_schema_that_is_missing",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "output_config.format supports only local schema references (#...)",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-format_a_ref_that_is_not_local",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "output_config.format.type must be json_schema",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-format_not_an_object",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-format_the_older_top_level_field",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-format_with_grammar_off",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-format_with_tools",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_absent",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_a_string",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_a_list",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_an_empty_list",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "stop must be a string or a list of strings",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-stop_a_number",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "stop must be a string or a list of strings",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-stop_a_list_with_a_number",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "stop takes at most 4 strings",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-stop_too_many",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-stop_an_empty_string_is_dropped",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_null",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_sequences_a_list",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_sequences_an_empty_list",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "stop_sequences must be a list of strings",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-stop_sequences_a_string",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "stop_sequences must be a list of strings",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-stop_sequences_a_list_with_a_number",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-stop_sequences_an_empty_string_is_dropped",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_wins_over_stop_sequences",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_null_falls_back_to_stop_sequences",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-stop_sequences_null",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "temperature: expected a number >= 0 (0 = greedy), not -1",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-temperature_out_of_range",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "top_p: expected 0 < top_p <= 1, not 2",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-top_p_out_of_range",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "mirostat: not supported (its state spans the reply, which the speculative windows cannot follow); use top_k/top_p/min_p or the horde list filters",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-mirostat_is_refused",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-logprobs_true",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-logprobs_with_top_logprobs",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "logprobs: expected true or false",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-logprobs_a_string",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "top_logprobs: requires logprobs to be true",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-top_logprobs_without_logprobs",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "top_logprobs: an integer from 0 to 20",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-top_logprobs_out_of_range",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tool_choice: unsupported value \"maybe\"; use auto, none, required (Anthropic: any) or a named tool",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_bad_tool_choice_before_a_bad_max_tokens",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "max_tokens: expected an integer >= -1, not -2",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_bad_max_tokens_before_a_bad_format",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "output_config.format.type must be json_schema",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_bad_format_before_a_bad_stop",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "stop_sequences must be a list of strings",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_bad_stop_after_a_good_everything",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-a_default_effort_under_an_unasked_request",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-a_default_effort_under_a_disabled_thinking",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-a_default_effort_under_an_effort",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-a_default_effort_under_a_budget",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "message": "each message must have a string role",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_bad_messages_before_a_bad_tool_choice",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "tools[0] has no name: each tool must be {\"name\": ..., \"input_schema\": {...}}",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_bad_tool_before_a_bad_max_tokens",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "content must be a string, list, or object",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_nameless_tool_use_beside_a_bad_tool_result",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "content text must be a string",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_bad_text_beside_a_nameless_tool_use",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "message": "message content blocks must be objects",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "anthropic-a_nameless_tool_use_beside_a_block_that_is_not_an_object",
+   "route": "anthropic",
+   "status": 400
+  },
+  {
+   "name": "anthropic-a_redacted_thinking_block_is_dropped",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-a_tool_result_with_is_error",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-disable_parallel_tool_use_is_not_read",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_out_of_call_order",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_in_call_order",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_one_for_two_calls",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_a_repeated_id",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_the_sets_differ",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_with_no_assistant_before",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_with_an_empty_id",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_a_repeated_call_id",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_two_runs_both_out_of_order",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_second_run_only_out_of_order",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "anthropic-tool_results_run_after_a_text_turn",
+   "route": "anthropic",
+   "status": 200
+  },
+  {
+   "name": "responses-string-input-is-one-user-message",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-instructions-only",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-empty-instructions-dropped",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-null-instructions-dropped",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": "missing_required_parameter",
+     "message": "input is required: a string or an array of input items",
+     "param": "input",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-missing-input-is-refused",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "input must be a string or an array of input items",
+     "param": "input",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-input-not-string-or-list",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "expected an input item object",
+     "param": "input[0]",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-input-item-not-object",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "input items of type None are not supported",
+     "param": "input[0].type",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-message-without-type-or-role",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "unknown message role 'robot'",
+     "param": "input[0].role",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-unknown-message-role",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-developer-content-parts-join",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-late-system-becomes-user",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-leading-system-merge-skips-non-string",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-single-leading-system-untouched",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-reasoning-text-joined",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-reasoning-encrypted-content-basalt-r1",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-reasoning-foreign-encrypted-ignored",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": "invalid_encrypted_content",
+     "message": "this reasoning item's encrypted_content is damaged",
+     "param": "input[0].encrypted_content",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-reasoning-encrypted-content-damaged",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "invalid_encrypted_content",
+     "message": "this reasoning item's encrypted_content is damaged",
+     "param": "input[0].encrypted_content",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-reasoning-encrypted-content-wrong-shape",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "reasoning content must be an array",
+     "param": "input[0].content",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-reasoning-content-not-array",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "reasoning text must be a string",
+     "param": "input[0].content[0].text",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-reasoning-text-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-reasoning-starts-new-turn-after-content",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-function-call-joins-open-turn",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-function-call-after-reasoning-new-turn",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-function-call-namespaced",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "namespace must be a string",
+     "param": "input[0].namespace",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-function-call-namespace-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "call_id must be a string",
+     "param": "input[0].call_id",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-function-call-call-id-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "a function_call needs a name",
+     "param": "input[0].name",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-function-call-no-name",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-function-call-cut-off-arguments",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-function-call-object-arguments",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "function_call arguments must be a JSON string",
+     "param": "input[0].arguments",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-function-call-arguments-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-custom-tool-call",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-custom-tool-call-no-input",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-function-call-output-reordered",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "call_id must be a string",
+     "param": "input[0].call_id",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-function-call-output-call-id-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-function-call-output-object",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-function-call-output-content-parts",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "this server was started without image input (--vision), so it cannot read images",
+     "param": "input",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-function-call-output-image-object",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "this server was started without image input (--vision), so it cannot read images",
+     "param": "input",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-function-call-output-image-url-object",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-function-call-output-input-text-object",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "item references need stored responses, and this server keeps none: send the items themselves",
+     "param": "input[0]",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-item-reference-refused",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "input items of type 'web_search_call' are not supported",
+     "param": "input[0].type",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-unknown-input-type-named",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-additional-tools-skipped",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "text must be a string",
+     "param": "input[0].content[0].text",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-text-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "refusal must be a string",
+     "param": "input[0].content[0].refusal",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-refusal-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-content-refusal-string",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "only images given as image_url (a data: or http(s) URL) are supported; this server keeps no files",
+     "param": "input[0].content[0]",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-image-no-url",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "this server was started without image input (--vision), so it cannot read images",
+     "param": "input",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-image-url",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "expected a content part object",
+     "param": "input[0].content[0]",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-part-not-object",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "content parts of type 'audio' are not supported (text, images, videos and files are)",
+     "param": "input[0].content[0].type",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-unknown-part-type",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "only files given as file_data (a data: URL with the file's bytes) or file_url are read; this server keeps no files",
+     "param": "input[0].content[0].file_id",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-input-file-no-data",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "this server was started without image input (--vision), so it cannot read videos",
+     "param": "input",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-video-part",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "this server was started without image input (--vision), so it cannot read videos",
+     "param": "input",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-video-url-spelling",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "this server was started without image input (--vision), so it cannot read videos",
+     "param": "input",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-video-in-tool-output",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-content-input-file-with-data",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-content-input-file-with-data-in-tool-output",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "a namespace holds function tools",
+     "param": "tools[0].tools[0]",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-video-part-with-bad-tools",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "content parts of type 'bogus' are not supported (text, images, videos and files are)",
+     "param": "input[0].content[1].type",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-video-part-with-bad-content-part",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-content-string-part",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "expected a string or an array of content parts",
+     "param": "instructions",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-content-not-string-or-array",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-tools-function",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-custom-with-grammar",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-custom-no-format",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-namespace",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-namespace-custom-member",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-hosted-web-search-skipped",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-hosted-and-function",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-none-choice-offers-no-tools",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "tool \"f\": \"parameters\" must be an object (its JSON schema)",
+     "param": "tools[0].parameters",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-parameters-not-object",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-tools-parameters-null",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-parameters-empty-object",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-parameters-empty-object-in-namespace",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tools-video-typed-schema-is-not-a-part",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "a tool needs a name",
+     "param": "tools[0].name",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-no-name",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "tool description must be a string",
+     "param": "tools[0].description",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-description-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "tools must be an array",
+     "param": "tools",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-not-array",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "expected a tool object",
+     "param": "tools[0]",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-item-not-object",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "a tool needs a type",
+     "param": "tools[0].type",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-no-type",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "a namespace needs a name",
+     "param": "tools[0].name",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-namespace-no-name",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "namespace description must be a string",
+     "param": "tools[0].description",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-namespace-description-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "namespace tools must be an array",
+     "param": "tools[0].tools",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-namespace-tools-not-array",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "a namespace holds function tools",
+     "param": "tools[0].tools[0]",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-namespace-member-not-function",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "a namespace holds function tools",
+     "param": "tools[0].tools[0]",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-namespace-member-type-null",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "a namespace holds function tools",
+     "param": "tools[0].tools[0]",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-namespace-member-type-number",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "a tool needs a name",
+     "param": "tools[0].tools[0].name",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-namespace-member-no-type-no-name",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-tools-namespace-member-custom",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "custom tool grammar definition and syntax must be strings",
+     "param": "tools[0].format",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tools-custom-grammar-definition-not-string",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "tool_choice: required needs at least one tool in the request",
+     "param": "tool_choice",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tool-choice-required-no-tools",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "tool_choice: the request has no tool named 'ghost'",
+     "param": "tool_choice",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tool-choice-named-missing",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-tool-choice-named-namespace",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "tool_choice: unsupported value \"maybe\"; use auto, none, required (Anthropic: any) or a named tool",
+     "param": "tool_choice",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-tool-choice-unsupported",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-tool-choice-required-with-tools",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-tool-choice-required-two-tools",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-text-format-text",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-text-format-json-object",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-text-format-json-schema",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-text-format-no-format",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "text must be an object",
+     "param": "text.format",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-text-format-not-object",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "text.format must be an object",
+     "param": "text.format",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-text-format-format-not-object",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "text.format.type must be text, json_object or json_schema",
+     "param": "text.format",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-text-format-bad-type",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-logprobs-with-include",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-logprobs-include-but-no-top",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-logprobs-top-without-include",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "top_logprobs must be a whole number from 0 to 20",
+     "param": "top_logprobs",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-logprobs-top-out-of-range",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "top_logprobs must be a whole number from 0 to 20",
+     "param": "top_logprobs",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-logprobs-top-not-whole",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-logprobs-include-not-list",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-effort-minimal",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-effort-none",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-effort-high",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-effort-max",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "unknown reasoning effort 40: use none, low, medium, high or max",
+     "param": "input",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-effort-number",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-effort-summary-only",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "unknown reasoning effort 'huge': use none, low, medium, high or max",
+     "param": "reasoning.effort",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-effort-unknown",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "reasoning must be an object",
+     "param": "reasoning",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-reasoning-not-object",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "this server keeps no responses (stateless): send the whole conversation in input instead of previous_response_id",
+     "param": "previous_response_id",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-previous-response-id-refused",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "this server keeps no conversations (stateless): send the whole conversation in input",
+     "param": "conversation",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-conversation-refused",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "background responses are not supported: use stream or wait for the answer",
+     "param": "background",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-background-refused",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": "unsupported_parameter",
+     "message": "stored prompt templates are not supported: send instructions and input",
+     "param": "prompt",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-prompt-refused",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "max_output_tokens must be a positive whole number",
+     "param": "max_output_tokens",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-max-output-tokens-zero",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "max_output_tokens must be a positive whole number",
+     "param": "max_output_tokens",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-max-output-tokens-negative",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "max_output_tokens must be a positive whole number",
+     "param": "max_output_tokens",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-max-output-tokens-not-whole",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "max_output_tokens must be a positive whole number",
+     "param": "max_output_tokens",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-max-output-tokens-bool",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-max-output-tokens-valid",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-store-true-not-refused",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "reasoning_budget_tokens: expected a whole number (0 = none), not 'x'",
+     "param": "reasoning_budget_tokens",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-reasoning-budget-bad",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-reasoning-budget-good",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "temperature: expected a number >= 0 (0 = greedy), not -1",
+     "param": "temperature",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-sampling-bad",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "stop must be a string or a list of strings",
+     "param": "stop",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-stop-bad",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-stop-good",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "xtc_probability: start the server with --more-samplers on",
+     "param": "xtc_probability",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-more-samplers-xtc-probability",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "body": {
+    "error": {
+     "code": null,
+     "message": "tfs: start the server with --more-samplers on",
+     "param": "tfs",
+     "type": "invalid_request_error"
+    }
+   },
+   "name": "responses-more-samplers-tfs",
+   "route": "responses",
+   "status": 400
+  },
+  {
+   "name": "responses-more-samplers-off-is-not-refused",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-codex-shaped",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-codex-shaped-with-namespace-and-custom",
+   "route": "responses",
+   "status": 200
+  },
+  {
+   "name": "responses-everything-at-once",
+   "route": "responses",
+   "status": 200
+  }
+ ],
+ "header": {
+  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "corpus": "crates/flowtilla-engine/tests/data/basalt_le4/render_corpus.json",
+  "engine": "--mock-engine",
+  "generated_by": "tools/le4_handler_fixtures.py"
+ }
+}

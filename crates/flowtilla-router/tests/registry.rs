@@ -279,6 +279,8 @@ fn op_load(effect: &Effect) -> Option<flowtilla_router::core::types::OpId> {
         | Effect::ReadRam
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
         | Effect::Log { .. } => None,
     }
 }
