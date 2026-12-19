@@ -71,6 +71,7 @@ if not ROOT.is_dir():
 sys.path.insert(0, str(ROOT))
 
 from serve import frontend
+from serve.api import documents
 from serve.api import responses as ra
 from serve.api.structured import check_format as _check_format
 from serve.config import checked_sampling
@@ -1235,12 +1236,53 @@ def _item_kind(item):
     return item.get("type") or ("message" if "role" in item else None)
 
 
-def _is_unfreezable(part):
-    """True for a part the engine's [`ContentPart`] cannot carry: an `input_file` with bytes or a URL.
+def _rust_reads_text_document(part):
+    """True when the Rust's TR2 text-document read expands this `input_file` part - the mirror of
+    `flowtilla-api`'s `responses/request.rs` `text_document`, worked out with the reference tree's own
+    `documents.py`: a `file_data` string, no `pages` (`_read` 232-233, PDF documents only), and
+    `_read`'s text branch (240-245) - a media type read as text, not a PDF (214-217) and not an
+    Office type (234-239), and bytes that decode UTF-8 (`utf-8-sig`, 242).
 
-    A video part is NOT unfreezable now that IR-13 has landed: the engine carries a
-    `ContentPart::Video`, so a video part is compared, not refused (MV1a's video step)."""
+    The Office zip detection (`_office_kind` 234) is not mirrored: an Office file's bytes are not
+    UTF-8 text, so the decode below refuses them, exactly as the Rust's does."""
+    data = part.get("file_data")
+    if not isinstance(data, str) or not data:
+        return False
+    if part.get("pages") is not None:
+        return False
+    try:
+        media, raw = documents._data_url(data, "input_file")
+    except ValueError:
+        return False
+    media = media.split(";")[0].strip().lower()
+    pdf = raw[:1024].lstrip().startswith(b"%PDF-")
+    if media == "application/pdf" or (pdf and media in ("", "application/octet-stream")):
+        return False
+    if media in documents._OFFICE_TYPES:
+        return False
+    if not (
+        media.startswith("text/")
+        or media in documents._TEXT_TYPES
+        or (media in ("", "application/octet-stream") and not pdf)
+    ):
+        return False
+    try:
+        raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _is_unfreezable(part):
+    """True for a part the Rust refuses instead of carrying: an `input_file` it cannot read as a text
+    document - named by URL, or its bytes a PDF, an Office file or no text it decodes.
+
+    TR2 ported the text half of `expand_documents`: an `input_file` whose `file_data` is a text
+    document goes down as a `ContentPart::Document` and compares, so it is no longer unfreezable.
+    A video part is not unfreezable either: the engine carries a `ContentPart::Video` (IR-13)."""
     if part.get("type") == "input_file":
+        if _rust_reads_text_document(part):
+            return False
         return bool(part.get("file_data") or part.get("file_url"))
     return False
 

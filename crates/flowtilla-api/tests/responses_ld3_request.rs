@@ -24,7 +24,7 @@ use flowtilla_api::openai::request::ChatDefaults;
 use flowtilla_api::responses::request::{
     error_body, responses_request, stored_response_not_found, ResponsesAsk, ResponsesError, ToolKind, ToolName,
 };
-use flowtilla_engine::generate::{ChatMessage, ContentPart, Prompt, Role, ToolCall, ToolChoice};
+use flowtilla_engine::generate::{expand_documents, ChatMessage, ContentPart, Prompt, Role, ToolCall, ToolChoice};
 use serde_json::{json, Map, Value};
 
 // ---- the seams --------------------------------------------------------------------------------
@@ -74,12 +74,13 @@ fn messages(ask: &ResponsesAsk) -> &[ChatMessage] {
 /// One message's text: its text parts joined, as `_text_of` joins them (the
 /// engine renders the parts in order, so joining is what the template reads).
 fn text_of(message: &ChatMessage) -> String {
-    message
-        .content
+    // A document part is the text it expands to (TR2): the render's
+    // `expand_documents` frames it before the template reads the content.
+    expand_documents(&message.content)
         .iter()
         .map(|part| match part {
             ContentPart::Text(text) => text.as_str(),
-            ContentPart::Image { .. } | ContentPart::Video { .. } => "",
+            ContentPart::Image { .. } | ContentPart::Video { .. } | ContentPart::Document { .. } => "",
         })
         .collect()
 }
@@ -773,26 +774,112 @@ fn check_request_refuses_what_a_stateless_server_cannot_do() {
     assert_eq!(error.param.as_deref(), Some("previous_response_id"));
 }
 
-// ---- the content parts the frozen ContentPart cannot carry -------------------------------------------------------
+// ---- the document parts (TR2) ------------------------------------------------------------------------------------
 
+/// Bytes this translation reads as a text document, and bytes it does not, as
+/// data: URLs. `TXT_DATA` is the corpus's own document: `hello document`.
+const TXT_DATA: &str = "data:text/plain;base64,aGVsbG8gZG9jdW1lbnQ=";
 /// Bytes this translation never reads, as a data: URL.
 const PNG_DATA: &str = "data:image/png;base64,AAAA";
 const MP4_DATA: &str = "data:video/mp4;base64,AAAA";
 
-// A document part is refused here, where the Python expands it: `expand_documents`
-// (basalt @ 0db0a4faa `serve/api/documents.py` 52-70, called from
-// `serve/frontend.py` 224-225) turns an `input_file` into its document text and
-// page images. ContentPart carries text, images and videos and this stateless
-// translation reads no file, so the document is refused instead of dropped - a
-// deliberate divergence, not a port: the Python expands a part this server
-// cannot. A video part is no longer refused: `_parts_of` keeps it as a video item
-// (`serve/frontend.py` 216-241) and IR-13's `ContentPart::Video` carries it, so a
-// video is compared, not refused.
+// TR2 ported the text half of `expand_documents` (basalt @ 0db0a4faa
+// `serve/api/documents.py` 52-70, called from `serve/frontend.py` 224-225): an
+// `input_file` whose `file_data` carries a text document goes down as a
+// `ContentPart::Document`, which the render frames into the `<document>` text.
+// What the Python reads another way - a PDF, an Office file - and what this port
+// cannot read at all - a part named by URL, bytes that are not a text document -
+// are refused instead of dropped: a part silently gone would answer a question
+// that was asked of the document. A video part is carried: `_parts_of` keeps it
+// as a video item (`serve/frontend.py` 216-241) and IR-13's `ContentPart::Video`
+// carries it, so a video is compared, not refused.
 //
 // An `input_file` with neither `file_data` nor `file_url` is still the Python's
 // own refusal (`unsupported_items_are_named` above): that one is a port.
 
-/// An `input_file` carrying its bytes is refused in a message, naming the part.
+/// A text document in a message is carried as a `ContentPart::Document`: its
+/// name and its cleaned text, ready for the render to frame (the corpus case
+/// `content-input-file-with-data` and the golden prompt beside it).
+#[test]
+fn a_text_document_is_carried_in_a_message() {
+    let ask = translates(json!({"input": [
+        {"role": "user", "content": [{"type": "input_file", "file_data": TXT_DATA, "filename": "a.txt"}]},
+    ]}));
+    assert_eq!(
+        document_of(&messages(&ask)[0]),
+        Some(("a.txt".to_string(), "hello document".to_string()))
+    );
+}
+
+/// The same carrying for an `input_file` a tool result carries as a bare object:
+/// `_tool_output` wraps it in a one-element list, so the part is the tool turn's
+/// content (the corpus case `content-input-file-with-data-in-tool-output`).
+#[test]
+fn a_text_document_is_carried_in_a_function_call_output() {
+    let ask = translates(json!({"input": [
+        {"type": "function_call", "name": "f", "call_id": "c"},
+        {"type": "function_call_output", "call_id": "c",
+         "output": {"type": "input_file", "file_data": TXT_DATA, "filename": "a.txt"}},
+    ]}));
+    let conversation = messages(&ask);
+    assert_eq!(conversation.len(), 2);
+    assert_eq!(
+        document_of(&conversation[1]),
+        Some(("a.txt".to_string(), "hello document".to_string()))
+    );
+}
+
+/// A text document without a `filename` is named `document`
+/// (`_given(spec.get("filename")) or "document"`, documents.py 118), and a bare
+/// base64 `file_data` - no data: URL - reads the same (documents.py 185-186).
+#[test]
+fn a_text_document_without_a_filename_is_named_document() {
+    let ask = translates(json!({"input": [
+        {"role": "user", "content": [{"type": "input_file", "file_data": STANDARD.encode("hello document")}]},
+    ]}));
+    assert_eq!(
+        document_of(&messages(&ask)[0]),
+        Some(("document".to_string(), "hello document".to_string()))
+    );
+}
+
+/// The document text is `_clean`ed as Python cleans it (documents.py 514-517):
+/// CRLF and CR become LF, a line's trailing whitespace goes, a run of three or
+/// more newlines becomes two, and the whole is stripped - and a leading BOM is
+/// dropped with the `utf-8-sig` decode (242).
+#[test]
+fn a_text_document_is_cleaned_as_python_cleans_it() {
+    let raw = "\u{feff}line one  \r\n\r\n\r\n\r\nline\r\nthree\u{1c}  ";
+    let ask = translates(json!({"input": [
+        {"role": "user", "content": [
+            {"type": "input_file", "file_data": format!("data:text/plain;base64,{}", STANDARD.encode(raw))},
+        ]},
+    ]}));
+    assert_eq!(
+        document_of(&messages(&ask)[0]),
+        Some(("document".to_string(), "line one\n\nline\nthree".to_string()))
+    );
+}
+
+/// A percent-encoded data: URL reads through `unquote_to_bytes` (documents.py
+/// 189-193): the escapes become their bytes and the media type stays the one
+/// the URL names.
+#[test]
+fn a_percent_encoded_text_document_is_carried() {
+    let ask = translates(json!({"input": [
+        {"role": "user", "content": [
+            {"type": "input_file", "file_data": "data:text/plain,hello%20document", "filename": "a.txt"},
+        ]},
+    ]}));
+    assert_eq!(
+        document_of(&messages(&ask)[0]),
+        Some(("a.txt".to_string(), "hello document".to_string()))
+    );
+}
+
+/// An `input_file` carrying bytes that are not a text document is refused in a
+/// message, naming the part: image bytes are a media type `_read` does not read
+/// (documents.py 246-247), and this port refuses every part it cannot read.
 #[test]
 fn an_input_file_is_refused_in_a_message() {
     let error = refuses(json!({"input": [
@@ -818,6 +905,14 @@ fn an_input_file_is_refused_in_a_function_call_output() {
     assert_eq!(error.message, "input_file content parts are not supported yet");
     assert_eq!(error.param.as_deref(), Some("input[1].output[0]"));
     assert_eq!(error.code.as_deref(), Some("unsupported_parameter"));
+}
+
+/// A message's document part as `(name, text)`, or None when it carries none.
+fn document_of(message: &ChatMessage) -> Option<(String, String)> {
+    message.content.iter().find_map(|part| match part {
+        ContentPart::Document { name, text } => Some((name.clone(), text.clone())),
+        ContentPart::Text(_) | ContentPart::Image { .. } | ContentPart::Video { .. } => None,
+    })
 }
 
 /// A video part is carried in a message as a `ContentPart::Video`: its source and,
@@ -866,7 +961,7 @@ fn video_of(message: &ChatMessage) -> Vec<(String, Option<Value>, Option<Value>)
         .iter()
         .filter_map(|part| match part {
             ContentPart::Video { url, fps, max_frames } => Some((url.clone(), fps.clone(), max_frames.clone())),
-            ContentPart::Text(_) | ContentPart::Image { .. } => None,
+            ContentPart::Text(_) | ContentPart::Image { .. } | ContentPart::Document { .. } => None,
         })
         .collect()
 }
@@ -953,14 +1048,19 @@ fn canon_from_fixture(content: &Value) -> Vec<Canon> {
     }
 }
 
-/// The engine's content parts as canonical pieces.
+/// The engine's content parts as canonical pieces. A document part is the text
+/// it expands to (TR2): [`expand_documents`] frames it - blank lines and all -
+/// before the comparison, as the fixture's Python recorded it.
 fn canon_from_parts(parts: &[ContentPart]) -> Vec<Canon> {
-    parts
+    expand_documents(parts)
         .iter()
         .map(|part| match part {
             ContentPart::Text(text) => Canon::Text(text.clone()),
             ContentPart::Image { url } => Canon::Image(url.clone()),
             ContentPart::Video { url, .. } => Canon::Video(url.clone()),
+            // The expansion leaves no document part; one here is an engine
+            // bug, and dropping it would let the part pass as agreement.
+            ContentPart::Document { .. } => panic!("a document part survived expand_documents"),
         })
         .collect()
 }
@@ -1370,15 +1470,19 @@ fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec
 /// `ReasoningSpec.thinking` from it, so an effort that means off compares normally.
 /// The IR-3 `"reasoning_content not carried"` mark is gone too - TR1 gave
 /// [`ChatMessage`] the field and the translation carries it, so the cases that
-/// bore it compare normally and carry no mark.)
+/// bore it compare normally and carry no mark. The two `content-input-file`
+/// marks are gone with TR2: the translation reads a text document's `file_data`
+/// and carries it as a [`ContentPart::Document`], so those cases compare.)
 const DIFFERS_PART: &str = "deliberate refusal: the engine has no file part";
 const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
 
 /// The refusal a [`DIFFERS_PART`] case must answer with: the mark says the Rust
 /// refuses on purpose, so it must refuse with the refusal it designed - and with
 /// the one for the part its request leads with, which [`expected_part_refusal`]
-/// names. A video part is no longer a part the engine cannot carry (IR-13), so
-/// only the document refusal remains here.
+/// names. A video part is no longer a part the engine cannot carry (IR-13) and a
+/// text document is no longer one either (TR2), so only the refusal of a document
+/// this port cannot read - a URL, or bytes that are not a text document - remains
+/// here.
 const REFUSAL_FILE: &str = "input_file content parts are not supported yet";
 
 /// The comparisons a mark allows to differ, and nothing else: a difference outside
@@ -1437,9 +1541,12 @@ fn carries(value: Option<&Value>) -> bool {
     true
 }
 
-/// The refusal for one content part the engine cannot carry: the file one for a
-/// document carrying its bytes or a URL, and None for a part the frozen
-/// [`ContentPart`] can hold (a video is one it holds, since IR-13).
+/// The refusal for one content part this translation cannot carry: the file one
+/// for a document it cannot read as a text document - named by URL, or its bytes
+/// a PDF, an Office file or no text - and None for a part it can carry (a video
+/// is one, since IR-13; a text document is one too, since TR2 - the corpus's two
+/// `content-input-file` cases carry text documents and compare, so no marked case
+/// leads with one).
 fn refusal_of(part: &Map<String, Value>) -> Option<&'static str> {
     let kind = part.get("type").and_then(Value::as_str)?;
     if kind == "input_file" && (carries(part.get("file_data")) || carries(part.get("file_url"))) {
@@ -1584,7 +1691,7 @@ fn a_bare_output_object_is_a_part_only_when_tool_output_wraps_it() {
     assert_eq!(
         expected_part_refusal(&bare_file),
         Some(REFUSAL_FILE),
-        "a bare document is a content part the engine cannot carry"
+        "a bare document with bytes that are not a text document is a part the engine cannot carry"
     );
     let bare_image = json!({"request": {"input": [call, {
         "type": "function_call_output", "call_id": "c",
@@ -1962,8 +2069,6 @@ fn the_corpus_translates_as_python_does() {
 #[test]
 fn the_rust_differs_marks_are_pinned() {
     const PINNED: &[(&str, &str)] = &[
-        ("content-input-file-with-data", DIFFERS_PART),
-        ("content-input-file-with-data-in-tool-output", DIFFERS_PART),
         ("more-samplers-xtc-probability", DIFFERS_SAMPLERS),
         ("more-samplers-tfs", DIFFERS_SAMPLERS),
     ];

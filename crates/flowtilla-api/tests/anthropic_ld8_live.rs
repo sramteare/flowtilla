@@ -37,7 +37,7 @@
 use flowtilla_api::anthropic::request::{count_tokens_request, messages_request};
 use flowtilla_api::openai::request::ChatDefaults;
 use flowtilla_engine::generate::{
-    ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolChoice, ToolSpec,
+    document_frame, ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolChoice, ToolSpec,
 };
 use serde_json::{json, Map, Value};
 
@@ -129,6 +129,10 @@ fn part_json(part: &ContentPart) -> Value {
     match part {
         ContentPart::Text(text) => json!({"type": "text", "text": text}),
         ContentPart::Image { url } => json!({"type": "image", "url": url}),
+        // The Anthropic translation refuses a document block, so it never
+        // produces one; were one ever to appear, it records as the text it
+        // expands to (TR2).
+        ContentPart::Document { name, text } => json!({"type": "text", "text": document_frame(name, text)}),
         // Not the image shape (that would record a video as an image): the
         // mapper refuses video (MV1a's next step fills it), so the fixture
         // holds no video entry to match, and this records its own kind.
