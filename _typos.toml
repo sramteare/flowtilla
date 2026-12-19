@@ -38,6 +38,12 @@ NOTHINK_LEAD = "NOTHINK_LEAD"
 # (basalt @ 0db0a4faa serve/engine/vision.py 695-738): the port keeps it, and
 # `typos` reads it as `data`.
 datas = "datas"
+# The Gemma 4 parser tests split the channel marker across feeds
+# (basalt @ 0db0a4faa serve/models/gemma4.py 158-175): "<|channe" is the
+# marker's proper prefix mid-split, not a typo; "truely" is the deliberately
+# not-a-value text the `_value` scan test feeds (gemma4.py 117).
+channe = "channe"
+truely = "truely"
 
 [default.extend-words]
 # `sources.rs`'s invalid-base64 test text is "café" on purpose (the reference's

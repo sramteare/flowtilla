@@ -38,6 +38,7 @@ use crate::shaping::CTX_SLACK;
 mod messages;
 
 pub mod deepseek41;
+pub mod gemma4;
 
 use messages::messages_json;
 
@@ -138,6 +139,12 @@ pub enum RenderTemplate {
     /// 37-60): the V4.1 encoder behind the template's keywords. The struct
     /// carries no state, so the variant does not either.
     DeepSeek41,
+    /// The Gemma 4 dialect's `_Renderer` (basalt @ 0db0a4faa,
+    /// serve/models/gemma4.py 356-385) over the pack's own compiled Jinja chat
+    /// template: the renderer ties each tool result to its call, wraps every
+    /// tool as its `OpenAI` wrapper, and expands the image pad - the render's
+    /// `Gemma4` arm ([`gemma4`]) runs those three around the template.
+    Gemma4(ChatTemplate),
 }
 
 /// The dialect's media values for this render's template (`MV1b` slice 6):
@@ -155,6 +162,7 @@ pub fn media_dialect(template: &RenderTemplate) -> crate::basalt::vision::prompt
         RenderTemplate::Qwen4(_) => prompt::QWEN4,
         RenderTemplate::Jinja(_) => prompt::QWEN,
         RenderTemplate::DeepSeek41 => prompt::DEEPSEEK41,
+        RenderTemplate::Gemma4(_) => prompt::GEMMA4,
     }
 }
 
@@ -295,7 +303,11 @@ pub fn render_text(
     // 41-42), so the Jinja and the DeepSeek41 kind join - the V4.1 encoder
     // reads a message's `content` as text too (the `content_blocks` branch of
     // serve/models/deepseek41_encoding.py 640-659 is the route's own shape).
-    let join_text = matches!(model.template, RenderTemplate::Jinja(_) | RenderTemplate::DeepSeek41);
+    // The Gemma 4 template is Jinja too (serve/models/gemma4.py 366-385).
+    let join_text = matches!(
+        model.template,
+        RenderTemplate::Jinja(_) | RenderTemplate::DeepSeek41 | RenderTemplate::Gemma4(_)
+    );
     let messages = match &req.input {
         Prompt::Messages(msgs) => messages_json(msgs, join_text).map_err(request_error)?,
         Prompt::Text(_) | Prompt::Tokens(_) => return Err(not_a_message_prompt(&req.input)),
@@ -355,6 +367,20 @@ pub fn render_text(
             tools.as_ref(),
             thinking,
             effort.as_deref(),
+            req.reasoning.preserve,
+        )?,
+        // The Gemma 4 `_Renderer` (serve/models/gemma4.py 356-385): the same
+        // marking path over the pack's own Jinja template, with the renderer's
+        // tool-result tying and tool wrapping, the dialect's kwargs (the
+        // thinking switch on unless the request turned it off, the `bos_token`;
+        // the effort is dropped - the template has no levels) and the image-pad
+        // expansion (gemma4.rs).
+        RenderTemplate::Gemma4(template) => gemma4::render(
+            model,
+            template,
+            &messages,
+            tools.as_ref(),
+            thinking,
             req.reasoning.preserve,
         )?,
         RenderTemplate::Jinja(template) => {

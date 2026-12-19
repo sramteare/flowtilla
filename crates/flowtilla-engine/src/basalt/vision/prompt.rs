@@ -83,6 +83,20 @@ pub const DEEPSEEK41: MediaDialect = MediaDialect {
     video_max_tokens: 0,
 };
 
+/// The `Gemma4` family reads no video (`serve/models/gemma4.py` 388-395:
+/// `video_pad` inherits the base "" ); its image pad is `<|image|>` and the
+/// token its pad run follows is `<|image>` - the renderer expands the
+/// template's `<|image|>` to the `<|image><|image|><image|>` block the
+/// expansion reads (serve/models/gemma4.py 362-364, 393-394).
+pub const GEMMA4: MediaDialect = MediaDialect {
+    image_pad: flowtilla_models::gemma4_dialect::IMAGE_PAD,
+    image_start: flowtilla_models::gemma4_dialect::IMAGE,
+    video_pad: "",
+    video_marker: "",
+    video_text: no_video_text,
+    video_max_tokens: 0,
+};
+
 /// The `DeepSeek41` family's `video_text`: unreachable - a video part is refused
 /// before the splice (`check_videos`, "this model reads no video").
 fn no_video_text(_times: &[f64], _rows: usize) -> String {
