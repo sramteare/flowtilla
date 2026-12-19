@@ -708,10 +708,7 @@ fn replace_grace_entry_refused() {
         &json!({"version": 2, "models": [{"model": "m.basalt", "replace-grace": 30}]}),
     );
     match schema::load_config_file(&p) {
-        Err(e) => assert!(
-            e.contains("a server option, set it under \"server\""),
-            "got: {e}"
-        ),
+        Err(e) => assert!(e.contains("a server option, set it under \"server\""), "got: {e}"),
         Ok(_) => panic!("a model entry's \"replace-grace\" must refuse"),
     }
 }

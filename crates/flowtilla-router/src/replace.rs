@@ -220,10 +220,8 @@ fn reload(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
             // The preload turn, exactly as `schedule::on_preload` inserts one:
             // a Preload turn that holds nothing and asks for no generation.
             let turn = core.next_turn();
-            core.turns.insert(
-                turn,
-                Turn::queued_bare(model, TurnKind::Preload, now),
-            );
+            core.turns
+                .insert(turn, Turn::queued_bare(model, TurnKind::Preload, now));
             core.queue.push_back(turn);
             effects.push(Effect::Log {
                 line: format!("[server] {name}: reloading after re-place"),
@@ -235,14 +233,12 @@ fn reload(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
             // runs, so the shrink cannot - drop it.
             let parked = core.models.get(&model).is_some_and(|entry| {
                 entry.replicas.iter().any(|replica| {
-                    core.replicas
-                        .get(replica)
-                        .is_some_and(|replica_entry| {
-                            matches!(
-                                replica_entry.state,
-                                ReplicaState::Parked { .. } | ReplicaState::Asleep { .. }
-                            )
-                        })
+                    core.replicas.get(replica).is_some_and(|replica_entry| {
+                        matches!(
+                            replica_entry.state,
+                            ReplicaState::Parked { .. } | ReplicaState::Asleep { .. }
+                        )
+                    })
                 })
             });
             if parked {

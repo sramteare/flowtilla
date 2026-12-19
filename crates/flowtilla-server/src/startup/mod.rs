@@ -1701,14 +1701,8 @@ mod tests {
     fn replace_grace_of_figures() {
         assert_eq!(replace_grace_of(None), None);
         assert_eq!(replace_grace_of(Some(0.0)), None, "0 is the check off");
-        assert_eq!(
-            replace_grace_of(Some(60.0)),
-            Some(std::time::Duration::from_secs(60))
-        );
-        assert_eq!(
-            replace_grace_of(Some(0.5)),
-            Some(std::time::Duration::from_millis(500))
-        );
+        assert_eq!(replace_grace_of(Some(60.0)), Some(std::time::Duration::from_secs(60)));
+        assert_eq!(replace_grace_of(Some(0.5)), Some(std::time::Duration::from_millis(500)));
         assert_eq!(
             replace_grace_of(Some(1e20)),
             None,

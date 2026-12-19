@@ -183,10 +183,7 @@ fn state(driver: &Driver, model: ModelId) -> ReplicaState {
 
 /// How many ops of `kind` the core started since `mark`, across every replica.
 fn count_since(driver: &Driver, mark: usize, kind: OpKind) -> usize {
-    start_ops_since(driver, mark)
-        .iter()
-        .filter(|(_, k)| *k == kind)
-        .count()
+    start_ops_since(driver, mark).iter().filter(|(_, k)| *k == kind).count()
 }
 
 /// How many Load ops the core started for `model`'s engine since `mark`.
@@ -242,7 +239,11 @@ fn shrink_for_another_models_load() {
     assert!(driver.core().residents.contains(&y), "Y is resident");
     assert_eq!(active(&driver, y), Some(y_on), "Y is resident on [0]");
     assert!(driver.core().residents.contains(&m), "M is resident again");
-    assert_eq!(active(&driver, m), Some(m_placements[1]), "M shrunk to its second placement [1]");
+    assert_eq!(
+        active(&driver, m),
+        Some(m_placements[1]),
+        "M shrunk to its second placement [1]"
+    );
     assert!(driver.core().replacing.is_empty(), "the re-place is done");
     assert_eq!(count_since(&driver, mark, OpKind::Unload), 1, "exactly one Unload");
     assert_eq!(count_since(&driver, mark, OpKind::Load), 2, "two Load ops in total");
@@ -295,7 +296,11 @@ fn shrink_for_a_reserve() {
     reserve(&mut driver, vec![0]);
     answer_open(&mut driver);
     assert!(
-        driver.core().holds.values().any(|h| !hold_is_terminal(&h.state) && h.cards.contains(&0)),
+        driver
+            .core()
+            .holds
+            .values()
+            .any(|h| !hold_is_terminal(&h.state) && h.cards.contains(&0)),
         "a non-terminal hold covers card 0"
     );
     assert!(driver.core().residents.contains(&m), "M is resident");
@@ -314,7 +319,11 @@ fn no_shrink_when_the_smaller_placement_is_taken_too() {
     reserve(&mut driver, vec![0, 1]);
     answer_open(&mut driver);
     assert!(!driver.core().residents.contains(&m), "M is not resident");
-    assert_eq!(loads_for_since(&driver, m, mark), 0, "no Load op for M after the reserve");
+    assert_eq!(
+        loads_for_since(&driver, m, mark),
+        0,
+        "no Load op for M after the reserve"
+    );
     assert!(driver.core().replacing.is_empty(), "nothing is re-placing");
     driver.assert_invariants();
 }
@@ -337,11 +346,20 @@ fn a_request_during_a_grow_takes_over_the_reload() {
     assert!(driver.core().residents.contains(&m), "M is resident again");
     assert_eq!(active(&driver, m), Some(m_placements[0]), "M is back on [0,1]");
     assert!(
-        matches!(driver.core().turns.get(&t).map(|entry| &entry.state), Some(TurnState::Running { .. }))
-            || matches!(driver.core().turns.get(&t).map(|entry| &entry.state), Some(TurnState::Left)),
+        matches!(
+            driver.core().turns.get(&t).map(|entry| &entry.state),
+            Some(TurnState::Running { .. })
+        ) || matches!(
+            driver.core().turns.get(&t).map(|entry| &entry.state),
+            Some(TurnState::Left)
+        ),
         "the request is running or done"
     );
-    assert_eq!(loads_for_since(&driver, m, mark), 1, "exactly one Load op for M after the join");
+    assert_eq!(
+        loads_for_since(&driver, m, mark),
+        1,
+        "exactly one Load op for M after the join"
+    );
     assert!(driver.core().replacing.is_empty(), "the re-place is done");
     driver.assert_invariants();
 }
