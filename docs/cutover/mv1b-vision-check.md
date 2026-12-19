@@ -1,11 +1,12 @@
 # MV1b slice 7: the real-GPU vision check
 
-Status: PREPARED, NOT RUN. This page is the checklist the GPU window runs for the two live vision models
+Status: RUN on 2026-12-18 (GPU-QUEUE rows 29 and 32; results in plan row MV1b). This page is the checklist the GPU
+window runs for the two live vision models
 (`DeepSeek-V4.1-Flash-1214` and `qwen3.8-flash-next-vision`, the shapes the live config serves: both `vision: dynamic`,
 the first reading images only, the second reading video too). It is a public-repo page, so it names no host, path, port,
 card or unit name: every value marked `<like this>` is filled in the window's GPU-QUEUE row before the window, read
-from the running system on the day, never from memory. No real-GPU check has run: nothing in this file is a window
-result. The orchestrator schedules the window; this page is what the window owner runs in it.
+from the running system on the day, never from memory. Nothing in this file is a window result: the results are in
+the plan's MV1b row. The orchestrator schedules the window; this page is what the window owner runs in it.
 
 The slices before this one are proven without a GPU (slices 1-4 by unit tests and real local sockets, slices 5-6 by
 the extended fake engine and its wire goldens). What a GPU is needed for is exactly what this page checks: the real
@@ -28,7 +29,8 @@ only.
 
 For each of the two models, with `<pack>` the pack's path and `<engine-bin>` the engine binary:
 
-1. `<engine-bin> --check --model <pack>` prints the version and the checksum; record both in the GPU-QUEUE row.
+1. Record `<engine-bin> --version` and the sha256 of the engine binary and of `<pack>` in the GPU-QUEUE row (the
+   engine has no `--check` argument).
 2. The pack opens: the Flowtilla server's start-up reads it (a pack that cannot be read refuses the model at
    start-up; the model must reach `loaded` before the requests run).
 3. The Flowtilla config for the check carries, per model:
