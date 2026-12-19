@@ -46,6 +46,9 @@ pub struct Config {
     /// refusal. A load that is waiting for it is bounded by `MIN_FREE_VRAM_WAIT_S`
     /// and re-read every `MIN_FREE_VRAM_POLL_S`.
     pub min_free_vram_mib: u64,
+    /// Re-place a resident model onto a more preferred placement once it has been
+    /// idle this long; `None` is off (Phase 6 step 7).
+    pub replace_grace: Option<Duration>,
 }
 
 impl Default for Config {
@@ -58,6 +61,7 @@ impl Default for Config {
             idle_sleep: None,
             idle_unload: None,
             min_free_vram_mib: 0,
+            replace_grace: None,
         }
     }
 }
