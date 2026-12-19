@@ -1,9 +1,9 @@
 # MV1b slice 7: the real-GPU vision check
 
-Status: RUN on 2026-12-18 (GPU-QUEUE rows 29 and 32; results in plan row MV1b). This page is the checklist the GPU
-window runs for the two live vision models
-(`DeepSeek-V4.1-Flash-1214` and `qwen3.8-flash-next-vision`, the shapes the live config serves: both `vision: dynamic`,
-the first reading images only, the second reading video too). It is a public-repo page, so it names no host, path, port,
+Status: RUN on 2026-12-18 (GPU-QUEUE rows 29, 32 and 33; results in plan row MV1b). This page is the checklist the
+GPU window runs for the three live vision models (`DeepSeek-V4.1-Flash-1214`, `qwen3.8-flash-next-vision` and
+`qwen4-35b-a3b`, the shapes the live config serves: all `vision: dynamic`, the first reading images only, the other
+two reading video too). It is a public-repo page, so it names no host, path, port,
 card or unit name: every value marked `<like this>` is filled in the window's GPU-QUEUE row before the window, read
 from the running system on the day, never from memory. Nothing in this file is a window result: the results are in
 the plan's MV1b row. The orchestrator schedules the window; this page is what the window owner runs in it.
@@ -27,7 +27,7 @@ only.
 
 ## 2. Pre-checks before any request
 
-For each of the two models, with `<pack>` the pack's path and `<engine-bin>` the engine binary:
+For each of the three models, with `<pack>` the pack's path and `<engine-bin>` the engine binary:
 
 1. Record `<engine-bin> --version` and the sha256 of the engine binary and of `<pack>` in the GPU-QUEUE row (the
    engine has no `--check` argument).
@@ -63,6 +63,8 @@ CPU side pins (`mv1b_status.rs`, `openai_lc2_props_status.rs`, `tg1a_identity.rs
 | `/props` `basalt.capabilities` | the fixed three | the fixed three plus `video` once the line says `on...` |
 | `/health` `images` | `true` | `true` |
 
+`qwen4-35b-a3b` (dynamic, video too) expects the same values as `qwen3.8-flash-next-vision` in every row.
+
 The `video` words are LIVE reads of the engine's `VIDEO on|off <why>` line (the engine dlopens FFmpeg and reports at
 READY; `/usr/bin/ffmpeg` presence is irrelevant). Record the engine's log line verbatim: an
 `off ...` line is a finding (the check still runs its image request; the video request must then refuse with
@@ -76,12 +78,12 @@ ports, no shared cache) and read the same routes: the rows must match. This is t
 One image request and - for the model that reads video - one video request, through each of the three generation
 routes (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`), non-streaming first, then one streaming pass.
 
-1. **Image** (`DeepSeek-V4.1-Flash-1214` and `qwen3.8-flash-next-vision`): a user turn of a text part and one image
+1. **Image** (all three models): a user turn of a text part and one image
    part whose source the encoder can read - a `data:` URL of a small real PNG (the same source both servers get,
    byte for byte; record its sha256 in the row). Expected: 200, a reply, and on the Flowtilla side an `ENC` line
    carrying the image and one `ENC OK` reply, then a `req-*.sve` embeddings file the GENI line names, unlinked at
    the request's teardown (the engine's log carries the GENI word; the scratch file must be gone after the reply).
-2. **Video** (`qwen3.8-flash-next-vision` only): a user turn of a text part and one video part - a `data:` URL of a
+2. **Video** (`qwen3.8-flash-next-vision` and `qwen4-35b-a3b`): a user turn of a text part and one video part - a `data:` URL of a
    short real clip, with `fps` and `max_frames` in the engine's ranges (`fps (0,60]`, `max_frames [4,768]`).
    Expected: 200, an `ENCV` line, an `ENC OK <groups> <nx> <ny> <ms> <times>` reply, the video marker spliced into
    the prompt as per-group `<t seconds>` rows with pre-expanded pads, and the same GENI/sve lifecycle as the image.
