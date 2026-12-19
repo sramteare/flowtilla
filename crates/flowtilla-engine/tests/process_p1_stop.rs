@@ -817,3 +817,68 @@ fn kill_bounded_kills_a_child_frozen_by_sigstop() {
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
 }
+
+/// P1-F1: the stop ladder sends one TERM per process. This fake engine's
+/// leader and forked worker each record the TERM they receive; the leader
+/// waits briefly before exiting so the worker records its own TERM too.
+#[test]
+fn a_fake_engine_sees_one_term_per_process() {
+    let dir = scratch_dir("term_once");
+    let log = dir.join("terms.log");
+    let ready = dir.join("worker.ready");
+    let req = SpawnRequest::new(
+        vec![
+            "python3".to_string(),
+            script("term_once.py").to_string_lossy().into_owned(),
+            log.to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the fake engine spawns");
+    let leader = child.pid();
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the worker installs its TERM handler"
+    );
+    let worker: u32 = fs::read_to_string(&ready)
+        .expect("the worker writes its pid")
+        .trim()
+        .parse()
+        .expect("the worker's file holds a pid");
+    assert_ne!(leader, worker, "the worker is a separate process");
+
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(5),
+        kill: Duration::from_secs(5),
+    };
+    let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
+    assert!(
+        matches!(outcome, StopOutcome::Exited { .. }),
+        "the fake engine ends on TERM: {outcome:?}"
+    );
+    assert!(
+        wait_until(|| gone(worker), Duration::from_secs(10)),
+        "the worker is gone"
+    );
+    assert!(
+        wait_until(|| reaped(leader), Duration::from_secs(10)),
+        "the leader is reaped"
+    );
+
+    let text = fs::read_to_string(&log).expect("the TERM log reads");
+    let logged: Vec<u32> = text
+        .lines()
+        .map(|line| line.trim().parse().expect("the log holds pids"))
+        .collect();
+    let leader_terms = logged.iter().filter(|&&pid| pid == leader).count();
+    let worker_terms = logged.iter().filter(|&&pid| pid == worker).count();
+    assert_eq!(leader_terms, 1, "the leader gets one TERM: {logged:?}");
+    assert_eq!(worker_terms, 1, "the worker gets one TERM: {logged:?}");
+    assert_eq!(logged.len(), 2, "only the two engine processes got TERM: {logged:?}");
+
+    let tree = read_tree(leader).expect("the tree reads");
+    assert_eq!(tree, vec![leader], "the ladder leaves no descendant: {tree:?}");
+}
