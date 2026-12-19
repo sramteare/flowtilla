@@ -334,15 +334,9 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
             return REFUSED;
         }
     };
-    // The one-time CUDA checkpoint driver init (dlopen + `cuInit(0)`) happens
-    // here, on a blocking thread at boot (CC1 review MEDIUM 2): `capabilities()`
-    // is synchronous and the routes ask it, so no capability query, sleep or
-    // wake ever pays the init on the async executor afterwards.
-    match tokio::task::spawn_blocking(flowtilla_engine::basalt::suspend_cuda::warm).await {
-        Ok(true) => tracing::debug!("the CUDA checkpoint driver initialized at boot"),
-        Ok(false) => tracing::debug!("no CUDA checkpoint driver here: engines unload instead of sleeping"),
-        Err(err) => tracing::warn!("the CUDA checkpoint driver init could not run: {err}"),
-    }
+    // The one-time CUDA checkpoint driver init (CC1 review MEDIUM 2), the
+    // start-up announce's `can_sleep` (CC1 sleep slice B).
+    let driver_available = warm_checkpoint_driver().await;
     // The operator's image-source policy the routes fold each request's
     // connection into (`ServerConfig::image_sources`).
     cfg.image_sources = image_sources;
@@ -361,6 +355,9 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
             Ok(checked) => checked,
             Err(given_up) => return given_up,
         };
+    // CC1 sleep slice B: the start-up idle-sleep lines (the Python's
+    // shared-sleep line + per-model announce/warn, see the helper's doc).
+    announce_idle_sleep(&booked, &failures, &settings, driver_available);
     // The start-up registry (rule 12c, prep 2 / HOOK R2): AFTER the books, one
     // slot per booked model in the config's order, the slots carrying the BOOKED
     // ids (`Setup::startup_for`). A fresh `setup.startup` here would reserve a
@@ -1567,6 +1564,86 @@ fn first_card(settings: Option<&ModelSettings>) -> u32 {
 /// count is the placements' own, not the config's written list).
 fn config_multi(settings: &[ModelSettings]) -> bool {
     settings.len() > 1 || settings.iter().any(|model| model.placements.len() > 1)
+}
+
+/// The one-time CUDA checkpoint driver init (dlopen + `cuInit(0)`) on a
+/// blocking thread at boot (CC1 review MEDIUM 2): `capabilities()` is
+/// synchronous and the routes ask it, so no capability query, sleep or wake
+/// ever pays the init on the async executor afterwards. The answer is the
+/// start-up announce's `can_sleep` (CC1 sleep slice B): the Python's
+/// `start_idle_sleep` warns instead of announcing when `engine.can_sleep()` is
+/// false (`serve/service.py:968-972 @ basalt 0db0a4faa`), and a failed init
+/// answers as unavailable, the driver's own `available()` false.
+async fn warm_checkpoint_driver() -> bool {
+    match tokio::task::spawn_blocking(flowtilla_engine::basalt::suspend_cuda::warm).await {
+        Ok(true) => {
+            tracing::debug!("the CUDA checkpoint driver initialized at boot");
+            true
+        }
+        Ok(false) => {
+            tracing::debug!("no CUDA checkpoint driver here: engines unload instead of sleeping");
+            false
+        }
+        Err(err) => {
+            tracing::warn!("the CUDA checkpoint driver init could not run: {err}");
+            false
+        }
+    }
+}
+
+/// The start-up idle-sleep lines (CC1 sleep slice B): the Python's
+/// shared-sleep line (`serve/server.py:751-755 @ basalt 0db0a4faa` +
+/// `serve/config.py:498-503`) and the per-model announce or the
+/// driver-unavailable warning (`serve/service.py:965-974`'s `start_idle_sleep`,
+/// reached at `serve/server.py:804`) - one per booked model that passed its
+/// checks, as `tracing` events without the `[server]` prefix (docs/design.md
+/// line 87). The lines' own shape is [`flowtilla_server::startup::idle_announce`]'s.
+fn announce_idle_sleep(
+    booked: &[Booked],
+    failures: &[Option<String>],
+    settings: &[ModelSettings],
+    driver_available: bool,
+) {
+    let multi = settings.len() > 1;
+    let idle_models: Vec<startup::IdleModel> = booked
+        .iter()
+        .zip(failures)
+        .map(|(entry, failure)| {
+            let model = settings.get(entry.index);
+            startup::IdleModel {
+                name: multi.then(|| model.map_or_else(|| "basalt".to_string(), idle_announce_name)),
+                idle_sleep: model.and_then(ModelSettings::idle_sleep),
+                idle_unload: model.and_then(ModelSettings::idle_unload),
+                passed: failure.is_none(),
+            }
+        })
+        .collect();
+    for line in startup::idle_announce(&idle_models, driver_available) {
+        match line {
+            startup::IdleLine::Info(text) => tracing::info!("{text}"),
+            startup::IdleLine::Warn(text) => tracing::warn!("{text}"),
+        }
+    }
+}
+
+/// The name the idle-sleep announce names a model by (Python's `s.model`,
+/// `serve/server.py:311-313, 500 @ basalt 0db0a4faa`): the alias when the
+/// merged words carry a non-blank one, else the model file's name, else
+/// `basalt` - the `model_name` default `serve/server.py:500` gives a Service
+/// with neither. The blank-alias check trims, as `flowtilla-config`'s
+/// `model_name` (the `/v1/models` name) does: a whitespace alias names nothing.
+fn idle_announce_name(model: &ModelSettings) -> String {
+    if let Some(alias) = model.alias() {
+        if !alias.trim().is_empty() {
+            return alias.to_string();
+        }
+    }
+    model
+        .path
+        .as_deref()
+        .map(std::path::Path::new)
+        .and_then(std::path::Path::file_name)
+        .map_or_else(|| "basalt".to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 /// Step g, first half: the router's books that read SETTINGS alone, in the
@@ -2926,7 +3003,7 @@ mod tests {
         basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model,
         checked_books, config_multi, configured_context, drain_deadline, eager_may_start, eager_outcome,
         eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded, guarded_books,
-        kill_engine_children, lazy_vision, parked_footprint_reader, placement_launch, report_slots,
+        idle_announce_name, kill_engine_children, lazy_vision, parked_footprint_reader, placement_launch, report_slots,
         spawn_cards_sampler, startup_registry, stop_after_first, stop_step, vision_of, Act, BasaltOptions,
         CheckedBackend, CudaDriver, Duration, EagerRow, First, Future, Instant, PackInfo, Phase, StopEvent, StopState,
         Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
@@ -2966,6 +3043,31 @@ mod tests {
         settings
             .pop()
             .ok_or_else(|| format!("{} leaves no model settings", words.join(" ")))
+    }
+
+    /// The announce names a model by the Python's `s.model` precedence
+    /// (`serve/server.py:311-313, 500 @ basalt 0db0a4faa`): the alias when the
+    /// merged words carry a non-blank one, else the model file's name, else
+    /// "basalt" (the `model_name` default).
+    #[test]
+    fn idle_announce_name_precedence() -> Result<(), String> {
+        assert_eq!(idle_announce_name(&settings(&["--alias", "Qwen 3.8"])?), "Qwen 3.8");
+        assert_eq!(
+            idle_announce_name(&settings(&["--model", "/packs/qwen.basalt"])?),
+            "qwen.basalt"
+        );
+        assert_eq!(idle_announce_name(&settings(&[])?), "basalt");
+        assert_eq!(
+            idle_announce_name(&settings(&["--alias", "   "])?),
+            "basalt",
+            "a whitespace alias names nothing (the blank check trims)"
+        );
+        // The alias wins over the model file's name, as Python's does.
+        assert_eq!(
+            idle_announce_name(&settings(&["--alias", "DeepSeek", "--model", "/packs/qwen.basalt"])?),
+            "DeepSeek"
+        );
+        Ok(())
     }
 
     fn card(words: &[&str]) -> Result<u32, String> {

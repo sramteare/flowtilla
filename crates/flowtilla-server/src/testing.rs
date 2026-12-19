@@ -95,7 +95,30 @@ impl TestServer {
         backends: Vec<Arc<dyn ReplicaBackend>>,
         adjust: impl FnOnce(&mut ServerConfig),
     ) -> Result<Self, String> {
-        let (mut cfg, mut setup) = configured(adjust);
+        Self::start_with_router(models, backends, None, adjust).await
+    }
+
+    /// [`TestServer::start_with`] with the router's `Config` in hand: the idle
+    /// bounds a `--idle-sleep`/`--idle-unload` start gives the core (CC1 sleep
+    /// slice B), where [`TestServer::start_with`]'s default construction wires
+    /// only the co-residency. `None` keeps that default.
+    ///
+    /// # Errors
+    ///
+    /// A short `String` when the loopback listener cannot be bound or the
+    /// machine snapshot cannot reach the actor (a gone actor).
+    pub async fn start_with_router(
+        models: &[&str],
+        backends: Vec<Arc<dyn ReplicaBackend>>,
+        router: Option<Config>,
+        adjust: impl FnOnce(&mut ServerConfig),
+    ) -> Result<Self, String> {
+        let mut cfg = TestServer::base_config();
+        adjust(&mut cfg);
+        let mut setup = Setup::new(router.unwrap_or_else(|| Config {
+            co_resident: cfg.co_resident,
+            ..Config::default()
+        }));
         let mut entries: Vec<(ModelId, String)> = Vec::new();
         let mut map: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
         let mut raised: Vec<(String, Arc<dyn ReplicaBackend>, Generation)> = Vec::new();

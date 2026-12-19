@@ -41,6 +41,14 @@ pub struct ServerArgs {
     /// the most requests that run at once
     #[arg(long, allow_hyphen_values = true)]
     pub max_running: Option<u32>,
+    /// put the model to sleep after this many seconds without requests; 0 = off
+    /// (Python `--idle-sleep`, `serve/config.py:829`: a float of seconds)
+    #[arg(long, allow_hyphen_values = true)]
+    pub idle_sleep: Option<f64>,
+    /// unload the model after this many seconds without requests; 0 = off
+    /// (Python `--idle-unload`, `serve/config.py:816`: a float of seconds)
+    #[arg(long, allow_hyphen_values = true)]
+    pub idle_unload: Option<f64>,
     /// run a scripted engine instead of the model
     #[arg(long)]
     pub mock_engine: bool,
@@ -320,16 +328,27 @@ fn parse_server_args(server_words: &[String]) -> Result<ServerArgs, ConfigError>
 }
 
 /// A parse refusal in the words `argparse` gives: a value it cannot read as
-/// the option's type is `argument --port: invalid int value: 'abc'`.
+/// the option's type is `argument --port: invalid int value: 'abc'`, and the
+/// same shape for the float options (`--idle-sleep`, `--idle-unload`,
+/// `serve/config.py:816, 829`'s `type=float`): `invalid float value`.
 fn argparse_refusal(e: &clap::error::Error) -> ConfigError {
     if e.kind() == clap::error::ErrorKind::ValueValidation {
         let flag = context_text(e, clap::error::ContextKind::InvalidArg);
         let flag = flag.split(' ').next().unwrap_or_default();
         let value = context_text(e, clap::error::ContextKind::InvalidValue);
-        return error(format!("argument {flag}: invalid int value: '{value}'"));
+        let kind = if FLOAT_OPTIONS.contains(&flag) { "float" } else { "int" };
+        return error(format!(
+            "argument {flag}: invalid {kind} value: {}",
+            py_text_repr(&value)
+        ));
     }
     error(format!("arguments: {e}"))
 }
+
+/// The options whose `argparse` type is `float` (`serve/config.py:816, 829`):
+/// a bad value refuses as `invalid float value`, every other valued option's
+/// as `invalid int value`.
+const FLOAT_OPTIONS: &[&str] = &["--idle-sleep", "--idle-unload"];
 
 /// One piece of `clap`'s error context, as text where it carries one.
 fn context_text(e: &clap::error::Error, kind: clap::error::ContextKind) -> String {
@@ -593,6 +612,26 @@ impl ModelSettings {
         sampling::given(&self.argv, "--max-running").and_then(|text| sampling::running_count(text).ok())
     }
 
+    /// The model's `--idle-sleep` in seconds (Python `a.idle_sleep`, read at
+    /// `serve/server.py:507`): the merged words' last occurrence - the
+    /// command line over the entry's over the file's `"server"` section, as
+    /// `argparse`'s one parse of `server_argv + model_argv + cli` gives it -
+    /// and `None` when neither side set it. Every occurrence was validated at
+    /// the merge ([`check_idle_values`]), so the parse here cannot fail; a
+    /// word that somehow is not a number reads as unset rather than panicking.
+    #[must_use]
+    pub fn idle_sleep(&self) -> Option<f64> {
+        idle_seconds(&self.argv, "--idle-sleep")
+    }
+
+    /// The model's `--idle-unload` in seconds (Python `a.idle_unload`, read at
+    /// `serve/server.py:506`), with [`ModelSettings::idle_sleep`]'s merge and
+    /// validation.
+    #[must_use]
+    pub fn idle_unload(&self) -> Option<f64> {
+        idle_seconds(&self.argv, "--idle-unload")
+    }
+
     /// The launch default of the request's `reasoning_budget_tokens` (Python
     /// `a.reasoning_budget_tokens`): `None` leaves the request to decide.
     #[must_use]
@@ -685,6 +724,61 @@ impl ModelSettings {
         }
         Ok(value)
     }
+}
+
+/// The last value words of a float option in the merged words
+/// (`sampling::given`'s shape), read as Python's `float`.
+fn idle_seconds(argv: &[String], flag: &str) -> Option<f64> {
+    sampling::given(argv, flag).and_then(py_float)
+}
+
+/// Python's `float(text)` (`serve/config.py:816, 829`'s `type=float`): the
+/// surrounding whitespace stripped, then the number - including the `inf`,
+/// `-inf` and `nan` forms Python's `float` reads.
+///
+/// `rust_differs`: Python's `float` also accepts underscores between digits
+/// (`1_000.5`) and Unicode whitespace; this reads the ASCII set the CLI's and
+/// the config file's words carry (the same narrowing [`py_int`] documents).
+fn py_float(text: &str) -> Option<f64> {
+    text.trim_matches(|c: char| c.is_ascii_whitespace()).parse::<f64>().ok()
+}
+
+/// Every occurrence of the two float options in the merged words validates as
+/// Python's `float` (`serve/config.py:816, 829`): `argparse` converts each
+/// occurrence's value as it parses, and the first bad one refuses the parse
+/// (`check_launch_values`'s rule, as for the sampling values).
+///
+/// # Errors
+/// The Python's `argparse` text `argument --idle-sleep: invalid float value:
+/// 'x'` for the first occurrence that is not a number.
+fn check_idle_values(merged: &[String]) -> Result<(), ConfigError> {
+    for flag in ["--idle-sleep", "--idle-unload"] {
+        let mut i = 0;
+        // Both scans advance `i` by at least one, so this takes at most
+        // `merged.len()` passes (see `parse_server_cli`); a stalled index
+        // stops the scan instead of spinning.
+        let mut passes = merged.len();
+        while i < merged.len() {
+            if passes == 0 {
+                break;
+            }
+            passes -= 1;
+            if merged[i] == flag {
+                if let Some(value) = merged.get(i + 1).filter(|v| is_value(v)) {
+                    if py_float(value).is_none() {
+                        return Err(error(format!(
+                            "argument {flag}: invalid float value: {}",
+                            py_text_repr(value)
+                        )));
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+    }
+    Ok(())
 }
 
 /// The `--video-max-tokens` argparse type (`serve/config.py:720-728`): a whole
@@ -1019,6 +1113,7 @@ fn merge_once(
         }
     }
     sampling::check_launch_values(&merged)?;
+    check_idle_values(&merged)?;
     Ok(ModelSettings {
         args: args.clone(),
         path,
