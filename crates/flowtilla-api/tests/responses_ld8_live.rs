@@ -32,7 +32,7 @@
 
 use flowtilla_api::openai::request::ChatDefaults;
 use flowtilla_api::responses::request::{responses_request, ResponsesAsk, ResponsesError, ToolKind, ToolName};
-use flowtilla_engine::generate::{ChatMessage, ContentPart, Prompt, Role, ToolChoice};
+use flowtilla_engine::generate::{expand_documents, ChatMessage, ContentPart, Prompt, Role, ToolChoice};
 use serde_json::{json, Map, Value};
 
 /// The captured request bodies, and the expectations beside them.
@@ -190,14 +190,19 @@ fn canon_from_fixture(content: &Value) -> Vec<Canon> {
     }
 }
 
-/// The engine's content parts as canonical pieces.
+/// The engine's content parts as canonical pieces. A document part is the text
+/// it expands to (TR2): [`expand_documents`] frames it - blank lines and all -
+/// before the comparison, as the expectations' Python recorded it.
 fn canon_from_parts(parts: &[ContentPart]) -> Vec<Canon> {
-    parts
+    expand_documents(parts)
         .iter()
         .map(|part| match part {
             ContentPart::Text(text) => Canon::Text(text.clone()),
             ContentPart::Image { url } => Canon::Image(url.clone()),
             ContentPart::Video { url, .. } => Canon::Video(url.clone()),
+            // The expansion leaves no document part; one here is an engine
+            // bug, and dropping it would let the part pass as agreement.
+            ContentPart::Document { .. } => panic!("a document part survived expand_documents"),
         })
         .collect()
 }

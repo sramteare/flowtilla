@@ -16,24 +16,22 @@
 //! router state, no socket. The HTTP that surrounds it - reading the body, the
 //! status line, the SSE frames - stays in the server's route, which calls these.
 //!
-//! One content part is refused where the Python carries it, because the frozen
-//! [`ContentPart`] holds text, images and videos and this translation reads no
-//! file: an `input_file`, which the Python expands to the document text and the
-//! page images (`expand_documents`, basalt @ 0db0a4faa `serve/api/documents.py`
-//! 52-70, called from `serve/frontend.py` 224-225). It answers that its parts are
-//! not supported yet, rather than a part silently gone from a question that was
-//! asked of it. An `input_file` with neither bytes nor a URL is still the
-//! Python's own refusal, which is a port and not a divergence. A video part is
-//! carried as a [`ContentPart::Video`], its source and the `fps`/`max_frames` the
-//! part asks for (basalt @ 0db0a4faa `serve/api/responses.py` 98-103,
-//! `serve/frontend.py` 182-215).
+//! An `input_file` with its `file_data` is read by the text half of the
+//! Python's `expand_documents` (TR2): the bytes a text document carries
+//! (basalt @ 0db0a4faa `serve/api/documents.py` 52-70, `_document_items`
+//! 111-128 and `_read` 209-245, called from `serve/frontend.py` 224-225) go
+//! down as a [`ContentPart::Document`], which the render expands to the
+//! `<document>` text. A PDF, an Office file and a part named by URL are still
+//! refused rather than silently gone from a question that was asked of it -
+//! this translation reads no PDF and fetches no URL. An `input_file` with
+//! neither bytes nor a URL is still the Python's own refusal, which is a port
+//! and not a divergence. A video part is carried as a [`ContentPart::Video`],
+//! its source and the `fps`/`max_frames` the part asks for (basalt @ 0db0a4faa
+//! `serve/api/responses.py` 98-103, `serve/frontend.py` 182-215).
 //!
 //! LD-R slice c1 opened this route: the translation carries what Python's render
 //! reads, so [`responses_request`] sets [`GenRequest::render_ok`] true and the
-//! message lists render on an engine that renders. The `input_file` refusal above
-//! is the one gap left - TR2 (`expand_documents`) ports it - and a request that
-//! carries a document part is refused 400 before a [`GenRequest`] is built, so it
-//! never reaches that flag.
+//! message lists render on an engine that renders.
 //!
 //! The chat-body validation is shared with LC1's `openai::request` (the layer
 //! table carries `responses::request = ["errors", "openai::request"]`): the
@@ -46,7 +44,7 @@ use std::fmt::Write;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use flowtilla_engine::generate::{
-    ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
+    expand_documents, ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
 };
 use flowtilla_engine::media::ImageSources;
 use serde_json::{json, Map, Value};
@@ -330,10 +328,10 @@ pub fn responses_request(
             // Python's render reads - the reasoning items as `reasoning_content`, the
             // separate text parts, `developer` as the system turn, the leading-system
             // merge, the late-system demotion and the tool-result order - so its message
-            // lists render on an engine that renders. The one part the frozen
-            // [`ContentPart`] cannot carry, an `input_file`, is refused 400 before a
-            // [`GenRequest`] is built (`record_unfreezable`), so it never reaches this
-            // flag; TR2 (`expand_documents`) is the remaining document gap.
+            // lists render on an engine that renders. TR2's text documents render with
+            // them; the document parts this port cannot read (a PDF, an Office file, a
+            // URL) are refused 400 before a [`GenRequest`] is built
+            // (`record_unfreezable`), so they never reach this flag.
             render_ok: true,
             // MV1b slice 1: the route stamps the real per-connection policy and the
             // model's video budget on the request before the turn runs; the
@@ -647,7 +645,7 @@ struct Conversation {
     messages: Vec<ChatMessage>,
     thinking: Vec<String>,
     open_turn: Option<usize>,
-    /// The first part the frozen [`ContentPart`] cannot carry, held for
+    /// The first part this translation cannot carry, held for
     /// [`responses_request`] to raise after the checks that come before the engine
     /// call (see [`record_unfreezable`]).
     unfreezable: Option<ResponsesError>,
@@ -994,8 +992,8 @@ fn call_arguments(raw: Option<&Value>, param: &str) -> Result<Value, ResponsesEr
 ///
 /// # Errors
 ///
-/// The [`responses_content`] refusals for a list or an unusable output; the
-/// document part the frozen [`ContentPart`] cannot carry goes to `pending`.
+/// The [`responses_content`] refusals for a list or an unusable output; a
+/// document part this port cannot read goes to `pending`.
 fn tool_output(
     item: &Map<String, Value>,
     param: &str,
@@ -1037,17 +1035,17 @@ fn tool_output(
 /// carries its text, and an image, a video or a file part is checked for a URL
 /// or bytes this stateless server can read. LC1's `parts_of` cannot stand in
 /// for it - it knows only the chat part types and skips the rest silently,
-/// where the Python refuses each - so the shapes are translated here, an image
-/// and a video become a [`ContentPart`] and the part the frozen [`ContentPart`]
-/// cannot carry (a document) is refused, not dropped: the Python expands a
-/// document to its text and page images (basalt @ 0db0a4faa
-/// `serve/api/documents.py` 52-70), which cannot be frozen into a part, so a
-/// request that names one is told so instead of losing it.
+/// where the Python refuses each - so the shapes are translated here: an image,
+/// a video and a text document become a [`ContentPart`], and the document part
+/// this port cannot read (a PDF, an Office file, a URL) is refused, not dropped:
+/// the Python expands a document to its text and page images (basalt @ 0db0a4faa
+/// `serve/api/documents.py` 52-70), and a request that names one this port
+/// cannot read is told so instead of losing it.
 ///
 /// # Errors
 ///
-/// The Python's own message, param and code for every refusal, except the parts the
-/// frozen [`ContentPart`] cannot carry, which go to `pending` (see
+/// The Python's own message, param and code for every refusal, except the parts
+/// this translation cannot carry, which go to `pending` (see
 /// [`record_unfreezable`]).
 fn responses_content(
     content: Option<&Value>,
@@ -1092,14 +1090,15 @@ fn responses_content(
 /// The Python carries a document part through `input_messages`: `_content` hands
 /// the parts to `_parts_of`, which expands them (`expand_documents`, basalt @
 /// 0db0a4faa `serve/api/documents.py` 52-70, called from `serve/frontend.py`
-/// 224-225) into their text and page images, and answers the request. This port
-/// reads no file, so it refuses a valid document instead, before a [`GenRequest`]
-/// is built - TR2's `expand_documents` is the unported half. That refusal must not
-/// jump ahead of a refusal of anything the route checks first: recording the first
-/// one and raising it at the end keeps that order, and keeps the refusal's message,
-/// param and kind exactly as the part refusals have always had. The first part seen
-/// is the one named: later ones change nothing, since the request is refused either
-/// way.
+/// 224-225) into their text and page images, and answers the request. TR2 ports
+/// the text half of that read - a text document goes down as a
+/// [`ContentPart::Document`] - but this port reads no PDF and fetches no URL, so
+/// it refuses those documents instead, before a [`GenRequest`] is built. That
+/// refusal must not jump ahead of a refusal of anything the route checks first:
+/// recording the first one and raising it at the end keeps that order, and keeps
+/// the refusal's message, param and kind exactly as the part refusals have always
+/// had. The first part seen is the one named: later ones change nothing, since
+/// the request is refused either way.
 fn record_unfreezable(pending: &mut Option<ResponsesError>, message: &str, param: &str) {
     if pending.is_none() {
         *pending = Some(ResponsesError::refuse(
@@ -1112,7 +1111,7 @@ fn record_unfreezable(pending: &mut Option<ResponsesError>, message: &str, param
 
 /// One content part of a Responses message, checked and pushed.
 ///
-/// A part the frozen [`ContentPart`] cannot carry is recorded in `pending` rather
+/// A part this translation cannot carry is recorded in `pending` rather
 /// than refused here, and translation goes on: see [`record_unfreezable`]. Every
 /// other refusal is raised at once, as the Python raises it.
 fn content_part(
@@ -1163,11 +1162,17 @@ fn content_part(
             // A file with its bytes: the Python expands it to the document text and
             // the page images (`expand_documents`, basalt @ 0db0a4faa
             // `serve/api/documents.py` 52-70, called from `serve/frontend.py`
-            // 224-225) and answers the request. The frozen part carries text and
-            // images only and this stateless translation reads no file, so the part
-            // is refused rather than dropped: a part silently gone would answer a
-            // question that was asked of the document.
-            record_unfreezable(pending, "input_file content parts are not supported yet", param);
+            // 224-225) and answers the request. TR2 ports the text half of that
+            // read: a `file_data` whose bytes are a text document becomes a
+            // [`ContentPart::Document`], which the render frames into the
+            // `<document>` text. A PDF, an Office file, a part named by URL and
+            // bytes this port cannot decode are still refused rather than dropped:
+            // a part silently gone would answer a question that was asked of the
+            // document.
+            match text_document(part) {
+                Some(document) => out.push(document),
+                None => record_unfreezable(pending, "input_file content parts are not supported yet", param),
+            }
         }
         Some(kind) if IMAGE_PARTS.contains(&kind) => {
             let image = part.get("image_url");
@@ -1219,6 +1224,244 @@ fn content_part(
         }
     }
     Ok(())
+}
+
+// The text document read (TR2, basalt @ 0db0a4faa serve/api/documents.py).
+
+/// `MAX_DOCUMENT_BYTES` (documents.py 27): one document's bytes after base64,
+/// 64 MiB.
+const MAX_DOCUMENT_BYTES: usize = 64 << 20;
+
+/// `_TEXT_TYPES` (documents.py 42-43): the media types `_read` reads as text
+/// beside the `text/` prefix.
+const TEXT_MEDIA_TYPES: [&str; 7] = [
+    "application/json",
+    "application/xml",
+    "application/x-yaml",
+    "application/yaml",
+    "application/csv",
+    "application/javascript",
+    "application/x-sh",
+];
+
+/// `_OFFICE_TYPES` (documents.py 36-39): the Office media types `_read` reads
+/// as Office files, which this port does not read - a part named by one is
+/// refused, not expanded.
+const OFFICE_MEDIA_TYPES: [&str; 3] = [
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+];
+
+/// The part as a [`ContentPart::Document`] when its `file_data` carries a text
+/// document this port reads (TR2): basalt @ 0db0a4faa `serve/api/documents.py`
+/// `_document_items` 111-128 and `_read` 209-245 - the `file_data` as
+/// [`data_url_bytes`] reads it, a media type [`media_is_text`] reads as text,
+/// the bytes decoded UTF-8 with a leading BOM dropped (`utf-8-sig`, 242) and
+/// [`clean_document_text`] (`_clean` 514-517). `None` for everything the
+/// Python reads another way or cannot: a PDF, an Office file, a media type not
+/// read, `pages` named (232-233, PDF documents only), bytes that are not
+/// valid base64, percent escapes or UTF-8 text. The caller refuses those with
+/// the document refusal, as it always has.
+fn text_document(part: &Map<String, Value>) -> Option<ContentPart> {
+    let data = part.get("file_data")?.as_str()?;
+    // `_read` 232-233: `pages` is named in PDF documents only, and this port
+    // reads no PDF, so a part naming pages is never a text document here.
+    if part.get("pages").is_some_and(|value| !value.is_null()) {
+        return None;
+    }
+    let (media, bytes) = data_url_bytes(data)?;
+    // `_read` 213: the media type before the first `;`, stripped and lowered.
+    let media = media.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if !media_is_text(&media, &bytes) {
+        return None;
+    }
+    // `_read` 242-245: `utf-8-sig` - the bytes decoded, a leading BOM dropped.
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    Some(ContentPart::Document {
+        name: document_name(part),
+        text: clean_document_text(text),
+    })
+}
+
+/// `_given(spec.get("filename")) or "document"` (documents.py 118): the
+/// `filename` when it is a non-empty string, else `"document"`.
+fn document_name(part: &Map<String, Value>) -> String {
+    part.get("filename")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("document")
+        .to_string()
+}
+
+/// `_data_url` (documents.py 179-194) with `_b64` (197-207): the `file_data`
+/// as (media type, bytes) - a data: URL, or bare base64 as some clients send
+/// it. The size guards are the Python's: the base64 text at most
+/// `MAX_DOCUMENT_BYTES * 4 // 3 + 4` characters and the decoded bytes at most
+/// `MAX_DOCUMENT_BYTES`, so a payload over the limit is refused before it is
+/// decoded. `None` for a `file_data` that is not valid base64, not valid
+/// percent escapes, or over the limit.
+fn data_url_bytes(data: &str) -> Option<(&str, Vec<u8>)> {
+    // `re.match(r"data:([^;,]*)(;[^,]*)?,", value, re.IGNORECASE)`: the prefix,
+    // then the media type up to a `;` or a `,`, then - when a `;` follows - the
+    // parameters up to the first `,`, which ends the match. No match at all is
+    // the bare base64 of the whole string.
+    let bytes = data.as_bytes();
+    if bytes.len() < 5 || !bytes[..5].eq_ignore_ascii_case(b"data:") {
+        return bare_base64(data);
+    }
+    let rest = &data[5..];
+    let media_end = rest.find([';', ',']).unwrap_or(rest.len());
+    let media = &rest[..media_end];
+    let rest = &rest[media_end..];
+    // The match needs the comma: with parameters after a `;`, the first comma
+    // ends them; without parameters, the comma comes right after the media
+    // type. A string with no comma is no match, and the bare base64 of it -
+    // which always fails, for the `data:` prefix carries a `:` the base64
+    // alphabet does not have.
+    let (params, body) = match (rest.starts_with(';'), rest.find(',')) {
+        (true, Some(comma)) => (&rest[1..comma], &rest[comma + 1..]),
+        (false, Some(comma)) => ("", &rest[comma + 1..]),
+        _ => return bare_base64(data),
+    };
+    let params: Vec<String> = params
+        .split(';')
+        .map(|param| param.trim().to_ascii_lowercase())
+        .filter(|param| !param.is_empty())
+        .collect();
+    if params.iter().any(|param| param == "base64") {
+        let bytes = base64_bytes(body)?;
+        return Some((media, bytes));
+    }
+    // `unquote_to_bytes` (urllib.parse): the `%XX` escapes become their bytes,
+    // every other byte stands, and the result is capped like the base64 one.
+    let bytes = unquote_to_bytes(body);
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return None;
+    }
+    Some((media, bytes))
+}
+
+/// The bare base64 of a `file_data` that is no data: URL (`_data_url`
+/// 185-186): the media type is the empty one, and the bytes are [`base64_bytes`]'s.
+fn bare_base64(data: &str) -> Option<(&str, Vec<u8>)> {
+    let bytes = base64_bytes(data)?;
+    Some(("", bytes))
+}
+
+/// `_b64` (documents.py 197-207): the strict base64 of a `file_data`'s payload,
+/// its character count under `MAX_DOCUMENT_BYTES * 4 // 3 + 4` first.
+fn base64_bytes(value: &str) -> Option<Vec<u8>> {
+    if value.chars().count() > MAX_DOCUMENT_BYTES * 4 / 3 + 4 {
+        return None;
+    }
+    STANDARD.decode(value).ok()
+}
+
+/// `unquote_to_bytes` (urllib.parse) for a data: URL's body: `%XX` with two hex
+/// digits becomes that byte, an escape that is not two hex digits stands as
+/// written, and every other byte stands.
+fn unquote_to_bytes(body: &str) -> Vec<u8> {
+    let bytes = body.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2])) {
+                out.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    out
+}
+
+/// One hex digit's value, or None for a byte that is not one.
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Whether `_read` (documents.py 209-245) reads the media type as text: not a
+/// PDF (214-217, the `%PDF-` magic of the first 1024 bytes stripped of leading
+/// whitespace), not an Office type (234-239), and a `text/` type, a
+/// [`TEXT_MEDIA_TYPES`] one, or the empty and octet-stream media a PDF is not
+/// (240). The Office zip detection (234, `_office_kind`) is not ported: an
+/// Office file's bytes are not UTF-8 text, so the caller's decode refuses them.
+fn media_is_text(media: &str, bytes: &[u8]) -> bool {
+    if media == "application/pdf" {
+        return false;
+    }
+    let head: Vec<u8> = bytes.iter().take(1024).copied().collect();
+    let pdf = lstrip_ascii(&head).starts_with(b"%PDF-");
+    if pdf && (media.is_empty() || media == "application/octet-stream") {
+        return false;
+    }
+    if OFFICE_MEDIA_TYPES.contains(&media) {
+        return false;
+    }
+    media.starts_with("text/")
+        || TEXT_MEDIA_TYPES.contains(&media)
+        || (media.is_empty() || media == "application/octet-stream") && !pdf
+}
+
+/// Python's `bytes.lstrip()` (documents.py 211): the leading ASCII whitespace
+/// out.
+fn lstrip_ascii(bytes: &[u8]) -> &[u8] {
+    let mut start = 0;
+    while start < bytes.len() && matches!(bytes[start], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
+        start += 1;
+    }
+    &bytes[start..]
+}
+
+/// `_clean` (documents.py 514-517): the CRLF and CR forms become LF, NUL is
+/// dropped, every line loses its trailing whitespace, runs of three or more
+/// newlines become two, and the whole is stripped.
+fn clean_document_text(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\0', "");
+    // Every line loses its trailing whitespace, and the lines go back together
+    // with the newlines between them (`"\n".join(line.rstrip() ...)`).
+    let joined: Vec<&str> = text
+        .split('\n')
+        .map(|line| line.trim_end_matches(is_python_space))
+        .collect();
+    let joined = joined.join("\n");
+    // `re.sub(r"\n{3,}", "\n\n", text)`: a run of three or more newlines
+    // becomes two; a shorter run stands.
+    let mut collapsed = String::with_capacity(joined.len());
+    let mut run = 0;
+    for ch in joined.chars() {
+        if ch == '\n' {
+            run += 1;
+            continue;
+        }
+        for _ in 0..run.min(2) {
+            collapsed.push('\n');
+        }
+        run = 0;
+        collapsed.push(ch);
+    }
+    for _ in 0..run.min(2) {
+        collapsed.push('\n');
+    }
+    // `.strip()`
+    collapsed.trim_matches(is_python_space).to_string()
+}
+
+/// Python's whitespace for `str.rstrip`/`str.strip` (documents.py 516-517):
+/// the Unicode whitespace plus the four information separators `\x1c`-`\x1f`,
+/// which Python counts as whitespace and Rust's `char::is_whitespace` does not.
+fn is_python_space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
 }
 
 /// An image part's source as a URL (`_image_source`,
@@ -1392,16 +1635,19 @@ fn is_text_content(content: &[ContentPart]) -> bool {
         .any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Video { .. }))
 }
 
-/// A message's text: its text parts joined, as `_text_of` joins them.
+/// A message's text: its text parts joined, as `_text_of` joins them. A
+/// document part joins as the [`expand_documents`] frame it becomes - the
+/// Python's `_parts_of` expands a document before the merge reads the content
+/// (`serve/api/responses.py` 250-254 over `serve/frontend.py` 223-224).
 fn messages_text(message: &ChatMessage) -> String {
-    message
-        .content
+    expand_documents(&message.content)
         .iter()
         .map(|part| match part {
             ContentPart::Text(text) => text.as_str(),
             // Video like image: `_text_of` keeps only the text parts, so a
-            // video part joins the run as no text.
-            ContentPart::Image { .. } | ContentPart::Video { .. } => "",
+            // video part joins the run as no text. A document is one of the
+            // text parts by the time the expansion has run.
+            ContentPart::Image { .. } | ContentPart::Video { .. } | ContentPart::Document { .. } => "",
         })
         .collect()
 }

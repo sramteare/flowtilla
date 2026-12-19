@@ -443,7 +443,7 @@ async fn a_vision_on_model_answers_image_and_video_requests_with_200_on_every_ro
                 let carried = messages.iter().any(|message| {
                     message.content.iter().any(|part| match part {
                         ContentPart::Image { url } | ContentPart::Video { url, .. } => url == source,
-                        ContentPart::Text(_) => false,
+                        ContentPart::Text(_) | ContentPart::Document { .. } => false,
                     })
                 });
                 assert!(

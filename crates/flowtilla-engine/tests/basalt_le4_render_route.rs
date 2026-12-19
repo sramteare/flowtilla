@@ -7,8 +7,8 @@
 //! of the same request already carrying the form Python's rule produces, never
 //! a value copied from a run.
 
-use flowtilla_engine::basalt::render::{deepseek41, render, RenderModel, RenderTemplate};
-use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, Role, ToolCall};
+use flowtilla_engine::basalt::render::{deepseek41, qwen4_effort_hook, render, RenderModel, RenderTemplate};
+use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
@@ -18,7 +18,7 @@ use serde_json::Value;
 #[path = "data/basalt_le4/render_models.rs"]
 mod render_models;
 
-use render_models::{base_effort, fake_bpe, qwen4_effort, qwen_forced_opening};
+use render_models::{base_effort, fake_bpe, qwen_forced_opening};
 
 fn tok() -> &'static Bpe {
     Box::leak(Box::new(fake_bpe()))
@@ -33,7 +33,7 @@ fn qwen4_model() -> RenderModel {
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort,
+        effort_level: qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }
@@ -235,6 +235,20 @@ fn corpus_assistant_turn(name: &str) -> (String, String, String) {
     (word("content"), word("reasoning_content"), text)
 }
 
+/// One corpus case in full, read at run time by name: the golden a test holds the
+/// render to, never typed into a test.
+fn corpus_case(name: &str) -> Value {
+    let read = std::fs::read_to_string(CORPUS).unwrap_or_else(|e| panic!("read {CORPUS}: {e}"));
+    let file: Value = serde_json::from_str(&read).unwrap_or_else(|e| panic!("{CORPUS}: {e}"));
+    file.get("cases")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{CORPUS} carries a cases array"))
+        .iter()
+        .find(|candidate| candidate.get("name").and_then(Value::as_str) == Some(name))
+        .cloned()
+        .unwrap_or_else(|| panic!("{CORPUS} carries {name}"))
+}
+
 /// A prior turn's echoed thinking reaches the template, and `Some("")` is the key
 /// absent: both words are the corpus cases' own, read at run time
 /// (serve/frontend.py 690-695).
@@ -325,4 +339,126 @@ fn a_developer_message_is_refused_on_deepseek41() {
         message.contains("Unknown role: developer"),
         "Python's own words, got: {message}"
     );
+}
+
+/// A corpus case's `plain` spans as `(start, end)` byte-offset pairs.
+fn golden_plain(case: &Value, name: &str) -> Vec<(usize, usize)> {
+    case.get("plain")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{name}: the case carries its plain"))
+        .iter()
+        .map(|pair| {
+            let pair = pair
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: a plain span is a pair"));
+            let start = usize::try_from(pair[0].as_u64().unwrap()).expect("a plain start fits usize");
+            let end = usize::try_from(pair[1].as_u64().unwrap()).expect("a plain end fits usize");
+            (start, end)
+        })
+        .collect()
+}
+
+/// A corpus case's `cuts` as byte offsets.
+fn golden_cuts(case: &Value, name: &str) -> Vec<usize> {
+    case.get("cuts")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{name}: the case carries its cuts"))
+        .iter()
+        .map(|cut| usize::try_from(cut.as_u64().unwrap()).expect("a cut fits usize"))
+        .collect()
+}
+
+/// A golden case's request messages as [`ChatMessage`]s, read the way the `OpenAI`
+/// translator reads them: the role word and the content parts, a text part a
+/// [`ContentPart::Text`]. This is the test's own reading of the golden's request so
+/// the render is held to the golden's own prompt; the translator that really answers
+/// the request is pinned in flowtilla-api (`openai/request.rs` `parts_of`, the
+/// Responses `responses_content`, the Anthropic block loop).
+fn case_messages(case: &Value, name: &str) -> Vec<ChatMessage> {
+    let messages = case
+        .get("request")
+        .and_then(|request| request.get("messages"))
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{name}: the case carries its request's messages"));
+    messages
+        .iter()
+        .map(|message| {
+            let role = match message.get("role").and_then(Value::as_str) {
+                Some("system") => Role::System,
+                Some("user") => Role::User,
+                Some("assistant") => Role::Assistant,
+                other => panic!("{name}: the case carries an unexpected role {other:?}"),
+            };
+            let content = match message.get("content") {
+                Some(Value::String(text)) => vec![ContentPart::Text(text.clone())],
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .map(|part| {
+                        ContentPart::Text(part.get("text").and_then(Value::as_str).unwrap_or_default().to_string())
+                    })
+                    .collect(),
+                other => panic!("{name}: the case carries an unexpected content {other:?}"),
+            };
+            ChatMessage::new(role, content)
+        })
+        .collect()
+}
+
+/// TR3: several text parts stay separate parts all the way into the Qwen4 encoder,
+/// and the encoder tokenizes each part on its own (basalt @ 0db0a4faa
+/// `serve/models/qwen4.py` 41-42). Every route's translator answers the part list
+/// these cases carry - the `OpenAI` `parts_of` (`openai/request.rs`), the Responses
+/// `responses_content` (`responses/request.rs`) and the Anthropic block loop
+/// (`anthropic/request.rs`) each keep one [`ContentPart::Text`] per text part - and
+/// the render keeps the list for the Qwen4 kind (`render/messages.rs`
+/// `content_json` with `join_text` false), so each part is its own segment with its
+/// own plain span and cut.
+///
+/// The three golden cases pin exactly that, on a user, a system and an assistant
+/// turn: each case's `plain` carries the two text parts as TWO spans and its `cuts`
+/// mark the boundary between them, because each part is encoded on its own. Had a
+/// translator or the render joined the parts into the one string `TextParts` is, the
+/// two texts would be a single plain span with no cut between them and these
+/// `plain`/`cuts` would not match. The Jinja kind is the exception - it receives the
+/// one joined string (`jinja_receives_several_text_parts_as_one_joined_string` in
+/// `basalt_le4_render.rs` pins that) - because a Jinja template reads content as
+/// text, not as parts.
+#[test]
+fn several_text_parts_stay_separate_parts_into_the_qwen4_encoder() {
+    for name in [
+        "openai-content_text_parts",
+        "openai-system_text_parts",
+        "openai-assistant_text_parts",
+    ] {
+        let case = corpus_case(name);
+        let messages = case_messages(&case, name);
+        let mut req = GenRequest::new(Prompt::Messages(messages), 64);
+        // The golden cases render with the server's default effort (high) and
+        // thinking on, the words that put the "Reasoning effort is set to high."
+        // turn at the front of the prompt (the API fills the default effort in
+        // before the engine).
+        req.reasoning = ReasoningSpec {
+            effort: Some("high".to_string()),
+            ..ReasoningSpec::default()
+        };
+        let (prompt, _) = render(&qwen4_model(), &req, 4096).unwrap_or_else(|e| panic!("{name}: render refused: {e}"));
+        let want_text = case
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{name}: the case carries its text"));
+        assert_eq!(
+            prompt.body, want_text,
+            "{name}: the body is the golden's rendered prompt"
+        );
+        assert_eq!(
+            prompt.plain,
+            golden_plain(&case, name),
+            "{name}: the two text parts are two plain spans - each part tokenized on its own"
+        );
+        assert_eq!(
+            prompt.cuts,
+            golden_cuts(&case, name),
+            "{name}: the cuts mark each part's own segment, the boundary between them included"
+        );
+    }
 }

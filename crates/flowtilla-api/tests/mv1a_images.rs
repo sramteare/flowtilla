@@ -32,7 +32,7 @@
 use flowtilla_api::anthropic::request::messages_request;
 use flowtilla_api::openai::request::{chat_request, ChatDefaults};
 use flowtilla_api::responses::request::{responses_request, ResponsesError};
-use flowtilla_engine::generate::{ChatMessage, ContentPart, Prompt, Role, ToolCall};
+use flowtilla_engine::generate::{document_frame, ChatMessage, ContentPart, Prompt, Role, ToolCall};
 use serde_json::{json, Map, Value};
 
 /// The golden corpus, generated from the Python by `gen_mv1a_corpus.py`.
@@ -200,6 +200,9 @@ fn canon_from_parts(parts: &[ContentPart]) -> Vec<Canon> {
                 fps: fps.clone(),
                 max_frames: max_frames.clone(),
             },
+            // A document is the text it expands to (TR2); these routes never
+            // carry one, and were one ever to appear, its frame is its text.
+            ContentPart::Document { name, text } => Canon::Text(document_frame(name, text)),
         })
         .collect()
 }
@@ -661,8 +664,9 @@ fn the_marked_cases_answer_what_rust_answers_today() {
                 ContentPart::Image { url } => Some(url.clone()),
                 // A video is not the image the mark names: the mapper refuses one (MV1a's next
                 // step fills it); were one ever produced, the comparison below still fails the
-                // case by name rather than pass on it.
-                ContentPart::Text(_) | ContentPart::Video { .. } => None,
+                // case by name rather than pass on it. A document is the render's text (TR2),
+                // never an image.
+                ContentPart::Text(_) | ContentPart::Video { .. } | ContentPart::Document { .. } => None,
             })
             .collect();
         if urls != vec![String::new()] {

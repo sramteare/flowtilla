@@ -21,7 +21,7 @@ use flowtilla_api::anthropic::request::{
 };
 use flowtilla_api::openai::request::ChatDefaults;
 use flowtilla_engine::generate::{
-    ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
+    document_frame, ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
 };
 use serde_json::{json, Map, Value};
 
@@ -105,6 +105,10 @@ fn part_json(part: &ContentPart) -> Value {
     match part {
         ContentPart::Text(text) => json!({"type": "text", "text": text}),
         ContentPart::Image { url } => json!({"type": "image", "url": url}),
+        // The Anthropic translation refuses a document block, so it never
+        // produces one; were one ever to appear, it records as the text it
+        // expands to (TR2).
+        ContentPart::Document { name, text } => json!({"type": "text", "text": document_frame(name, text)}),
         // A video as `_video_item` (basalt @ 0db0a4faa `serve/frontend.py` 216-241)
         // records it: `type`, `source` and the `fps`/`max_frames` it asked for, each
         // present only when the part carried a non-null value (IR-13 carries the item).

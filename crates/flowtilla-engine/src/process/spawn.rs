@@ -719,10 +719,12 @@ impl Supervised {
         self.reaped.is_some() || self.gate_reaped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// One rung's signal to the engine, through [`signal::rung`]: the leader
-    /// by pidfd, the group only while the group is still the engine's, and
-    /// every snapshot member whose start time still matches (review R3, R7).
-    /// Answers the pids that refused.
+    /// One rung's signal to the engine, through [`signal::rung`]: its pure
+    /// target decision (plan P1-F1) sends a non-KILL signal to the group alone
+    /// while the group is ours (plus the setsid members), and after the reap
+    /// to the leader's pidfd plus the other members; KILL keeps the leader,
+    /// the group and every snapshot member (review R3, R7). Answers the pids
+    /// that refused.
     pub(crate) fn rung(&self, signal: Signal) -> Vec<u32> {
         signal::rung(
             self.leader.as_ref(),

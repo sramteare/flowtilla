@@ -1,7 +1,7 @@
 //! The test models' parts both `LE4b` render test files use whole (split out of
 //! `render_helpers.rs` so neither file carries an unused helper): the Qwen
-//! family's forced opening, the byte-per-char stand-in tokenizer and the two
-//! dialects' effort hooks.
+//! family's forced opening, the byte-per-char stand-in tokenizer and the base
+//! dialect's effort hook.
 
 use flowtilla_models::bpe::{bytes_to_unicode, Bpe};
 
@@ -46,12 +46,6 @@ pub fn fake_bpe() -> Bpe {
 }
 
 // ----------------------------------------------------------- the effort hooks
-
-/// The Qwen4 dialect's `effort_level` (basalt @ 0db0a4faa, serve/models/qwen4.py
-/// 129-133) as `RenderModel::effort_level` takes it.
-pub fn qwen4_effort(level: &str) -> Result<String, String> {
-    flowtilla_models::qwen4_dialect::effort_level(&flowtilla_models::qwen4_dialect::EffortInput::Str(level.to_string()))
-}
 
 /// The base dialect's `effort_level` (basalt @ 0db0a4faa,
 /// serve/models/__init__.py 53-57): a number is the dialect's `ValueError`

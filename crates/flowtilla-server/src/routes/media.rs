@@ -199,7 +199,8 @@ fn check_images(request: &GenRequest, vision: Option<bool>) -> Result<(), String
         .flat_map(|message| message.content.iter())
         .filter_map(|part| match part {
             ContentPart::Image { url } => Some(url.as_str()),
-            ContentPart::Text(_) | ContentPart::Video { .. } => None,
+            // A document is the render's text (TR2), never an image source.
+            ContentPart::Text(_) | ContentPart::Video { .. } | ContentPart::Document { .. } => None,
         })
         .collect::<Vec<_>>();
     if images.is_empty() {
@@ -259,7 +260,7 @@ fn check_videos(
                 ContentPart::Video { url, fps, max_frames } => {
                     Some((message.role, url, fps.as_ref(), max_frames.as_ref()))
                 }
-                ContentPart::Text(_) | ContentPart::Image { .. } => None,
+                ContentPart::Text(_) | ContentPart::Image { .. } | ContentPart::Document { .. } => None,
             })
         })
         .collect::<Vec<_>>();

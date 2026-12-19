@@ -1528,7 +1528,11 @@ impl Backend for PromptSpy {
                                 .iter()
                                 .filter_map(|part| match part {
                                     ContentPart::Text(text) => Some(text.as_str()),
-                                    ContentPart::Image { .. } | ContentPart::Video { .. } => None,
+                                    // A document is the render's text (TR2); the
+                                    // chat route's translation never carries one.
+                                    ContentPart::Image { .. }
+                                    | ContentPart::Video { .. }
+                                    | ContentPart::Document { .. } => None,
                                 })
                                 .collect::<String>()
                         })

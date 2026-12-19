@@ -46,12 +46,13 @@
 //! system turn it is, a turn's thinking joined into its `reasoning_content`, the unnamed blocks
 //! dropped), so (c) drives every rendered `anthropic` case but the `ANTHROPIC_HANDLER_REFUSALS`
 //! below. `responses` does too since LD-R slice c1: the translation carries what the render reads,
-//! so (d) drives every rendered `responses` case but the `RESPONSES_HANDLER_REFUSALS` and the
-//! `RESPONSES_DOCUMENT_GAPS` below. Of `RESPONSES_HANDLER_REFUSALS`, 8 are refused 400 before the
-//! engine by this port too, and the 2 `--more-samplers` cases are Python handler 400 - the
-//! pre-existing horde-sampler gate gap (LC5) - that this port answers 200, which the C2 test holds to
-//! the corpus render. Lane D's LD-R item opens the routes one by one; `GenRequest::render_ok` is the
-//! switch each test below reads.
+//! so (d) drives every rendered `responses` case but the `RESPONSES_HANDLER_REFUSALS` below. Of
+//! `RESPONSES_HANDLER_REFUSALS`, 8 are refused 400 before the engine by this port too, and the 2
+//! `--more-samplers` cases are Python handler 400 - the pre-existing horde-sampler gate gap (LC5) -
+//! that this port answers 200, which the C2 test holds to the corpus render. TR2's document cases
+//! are no longer an exception: the translation reads a text document's `file_data` and the render
+//! frames it, so (d) drives them like every other rendered case. Lane D's LD-R item opens the
+//! routes one by one; `GenRequest::render_ok` is the switch each test below reads.
 //!
 //! The `openai` route's cases name `"model": "basalt"`; the Anthropic ones carry no `model` key at all
 //! and most Responses ones carry none either (three do, and it is `basalt`), so every case goes out
@@ -217,7 +218,7 @@ const ANTHROPIC_HANDLER_REFUSALS: [&str; 19] = [
 /// Python's handler refuses every one: the 8 send no PROMPT, this port refusing them too, and the 2
 /// are not 2xx on the handler's side. The 10 are named here, sorted and held by name rather than
 /// position; the test asserts each is a rendered `responses` case the handler answers 400, and (d)
-/// drives the rendered cases but these and the two document gaps.
+/// drives the rendered cases but these.
 const RESPONSES_HANDLER_REFUSALS: [&str; 10] = [
     "responses-logprobs-top-not-whole",
     "responses-logprobs-top-out-of-range",
@@ -229,18 +230,6 @@ const RESPONSES_HANDLER_REFUSALS: [&str; 10] = [
     "responses-text-format-bad-type",
     "responses-text-format-format-not-object",
     "responses-text-format-not-object",
-];
-
-/// The two Python-200 document cases (d)'s loop does NOT drive: the named TR2 gap. Python's handler
-/// expands the `input_file` to its document text and page images and answers 200, but this port's
-/// translation refuses an `input_file` carrying bytes/url with a 400 before a `GenRequest` is built
-/// (TR2's `expand_documents`, `serve/api/documents.py` 52-70, is unported), so these two answer the
-/// refusal and send no PROMPT. The C2 test of `tests/basalt_c2_chat_binary.rs` holds them to that
-/// 400 refusal; (d) skips them here, because a 2xx loop would assert the render reached the engine,
-/// which it never does.
-const RESPONSES_DOCUMENT_GAPS: [&str; 2] = [
-    "responses-content-input-file-with-data",
-    "responses-content-input-file-with-data-in-tool-output",
 ];
 
 /// The meta section with the `gguf_kv` (the pack writer of `tests/basalt_c2_render_of.rs`, which
@@ -1091,20 +1080,19 @@ fn every_anthropic_corpus_case_reaches_the_engine_as_pythons_prompt() {
     );
 }
 
-/// (d) Every RENDERED `responses` corpus case but the named handler refusals and document gaps
-/// through the real binary on the Qwen3.8 pack - the route is open now (LD-R slice c1: the
-/// translation carries what the render reads), exactly as (a) drives the `openai` route: the case's
-/// `request_wire` goes out BYTE FOR BYTE as the body of `POST /v1/responses`, never parsed and
-/// never re-serialized, and the i-th PROMPT of the recording - read ONCE, after every case went
-/// out - is the i-th case's own, its header line `PROMPT <nbytes><header_words>` and its `text`
-/// body both the REAL Python's goldens over the Qwen3.8 template. The corpus's 134 `responses`
-/// cases carry 75 renders; the 59 Python refused in `prepare` never became a PROMPT and are not
-/// driven here. Python's handler sends no render to the engine for any of the 10
-/// `RESPONSES_HANDLER_REFUSALS`; this port refuses the 8 before the engine too, answers the 2
-/// more-samplers cases 200 (C2 holds them to the corpus render), and refuses the two
-/// `RESPONSES_DOCUMENT_GAPS` - the TR2 document gap - 400, so the Qwen3.8 2xx loop drives none of
-/// the 12. Any rendered responses case Python's handler answers 200 must reach the engine with
-/// Python's Qwen3.8 PROMPT, unless it is one of the two document gaps.
+/// (d) Every RENDERED `responses` corpus case but the named handler refusals through the real
+/// binary on the Qwen3.8 pack - the route is open now (LD-R slice c1: the translation carries what
+/// the render reads), exactly as (a) drives the `openai` route: the case's `request_wire` goes out
+/// BYTE FOR BYTE as the body of `POST /v1/responses`, never parsed and never re-serialized, and the
+/// i-th PROMPT of the recording - read ONCE, after every case went out - is the i-th case's own, its
+/// header line `PROMPT <nbytes><header_words>` and its `text` body both the REAL Python's goldens
+/// over the Qwen3.8 template. The corpus's 134 `responses` cases carry 75 renders; the 59 Python
+/// refused in `prepare` never became a PROMPT and are not driven here. Python's handler sends no
+/// render to the engine for any of the 10 `RESPONSES_HANDLER_REFUSALS`; this port refuses the 8
+/// before the engine too and answers the 2 more-samplers cases 200 (C2 holds them to the corpus
+/// render), so the Qwen3.8 2xx loop drives none of the 10. TR2's two document cases are rendered
+/// like every other: the translation reads the text document and the render frames it. Any rendered
+/// responses case Python's handler answers 200 must reach the engine with Python's Qwen3.8 PROMPT.
 #[test]
 fn every_responses_corpus_case_reaches_the_engine_as_pythons_prompt() {
     if qwen38_pack().is_none() {
@@ -1113,12 +1101,6 @@ fn every_responses_corpus_case_reaches_the_engine_as_pythons_prompt() {
     }
     let all = route_cases("responses");
     for gap in RESPONSES_HANDLER_REFUSALS {
-        assert!(
-            all.iter().any(|case| case_name(case) == gap),
-            "the corpus carries the rendered responses case {gap}"
-        );
-    }
-    for gap in RESPONSES_DOCUMENT_GAPS {
         assert!(
             all.iter().any(|case| case_name(case) == gap),
             "the corpus carries the rendered responses case {gap}"
@@ -1153,11 +1135,7 @@ fn every_responses_corpus_case_reaches_the_engine_as_pythons_prompt() {
             "{gap}: RESPONSES_HANDLER_REFUSALS lists a case the handler answers 400"
         );
     }
-    let skips: Vec<&str> = RESPONSES_HANDLER_REFUSALS
-        .iter()
-        .chain(RESPONSES_DOCUMENT_GAPS.iter())
-        .copied()
-        .collect();
+    let skips: Vec<&str> = RESPONSES_HANDLER_REFUSALS.to_vec();
     let want = all.len() - skips.len();
     assert!(want > 50, "the corpus carries its rendered responses cases, got {want}");
     let failures = drive_route("responses", "/v1/responses", "responses_corpus_all", &skips, want);

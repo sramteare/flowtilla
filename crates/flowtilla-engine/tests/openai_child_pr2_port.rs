@@ -464,21 +464,27 @@ async fn two_portless_launches_render_their_picked_ports_and_share_one_fingerpri
 
 #[tokio::test]
 async fn a_launch_that_names_its_port_still_renders_that_very_port() {
+    require_socat();
     let fake = start(routes());
     let dir = scratch("given_port");
     let port_file = dir.join("given.txt");
-    // $0 is the RENDERED port, $1 the file it is recorded into.
-    let body = "printf %s \"$0\" > \"$1\"; sleep 600";
+    let fixed = flowtilla_engine::process::port::pick_port().expect("a free fixed port");
+    // $0 is the RENDERED fixed port, $1 the file it is recorded into; the
+    // child's socat owns the fixed port and forwards it to the fake.
+    let body = format!(
+        "printf %s \"$0\" > \"$1\"; socat TCP-LISTEN:$0,bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{} & sleep 600",
+        fake.port
+    );
     let port_file_text = port_file.display().to_string();
     let backend = OpenAiChildBackend::new(
-        profile("pr2", &["sh", "-c", body, "{port}", &port_file_text], &port_env()),
+        profile("pr2", &["sh", "-c", &body, "{port}", &port_file_text], &port_env()),
         dir.clone(),
         "replica",
     )
     .with_bounds(bounds(Duration::from_secs(5)));
     let (report, seen) = spawn_report();
 
-    let spec = LaunchSpec::new("m", "/m/x.gguf").with_port(Some(fake.port));
+    let spec = LaunchSpec::new("m", "/m/x.gguf").with_port(Some(fixed));
     bounded!(backend.start(&spec, Generation(1), report.into_report()))
         .expect("a launch that names its port keeps working");
     let spawned = seen.try_recv().expect("the spawn was reported");
@@ -488,15 +494,15 @@ async fn a_launch_that_names_its_port_still_renders_that_very_port() {
     let given = wait_written(&port_file).await;
     assert_eq!(
         given.parse::<u16>().expect("the child recorded a numeric port"),
-        fake.port,
+        fixed,
         "the given port is the rendered port"
     );
     let fingerprint = backend.launch_fingerprint();
     assert!(
-        fingerprint.contains(&format!("PR2_PORT={}", fake.port)),
+        fingerprint.contains(&format!("PR2_PORT={fixed}")),
         "the fingerprint keeps the given port too: {fingerprint}"
     );
-    let cmdline = wait_cmdline(root, &fake.port.to_string()).await;
+    let cmdline = wait_cmdline(root, &fixed.to_string()).await;
     assert!(cmdline.contains("sleep"), "the child is the spawned one: {cmdline:?}");
 
     bounded!(backend.unload()).expect("unload ends the child");
