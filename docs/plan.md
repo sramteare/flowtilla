@@ -337,7 +337,7 @@ Prep ownership in `tools/owners.toml`: lane-a's test data is owned by the tasks 
 `engine/tests/data/basalt/**`; LA5: `models/tests/data/qwen4/**`); LB0 = lane-bc's generic-adapter fixtures (`engine/tests/fake_openai/**`,
 `engine/tests/data/openai_child/**`). The integrator hands `tests/fake_openai/**` to LB4 when LB4 starts.
 
-### Status (2026-12-11)
+### Status (2026-12-18)
 
 Phase 1: merged into `main` on 2026-12-09 (#2, 696303b).
 
@@ -348,15 +348,15 @@ change, no exceptions; #41, #46, #49 and #50 got theirs after the merge) and a g
   IR-1/IR-2/IR-9 (#48), IR-11a (#50), IR-11b (#52), LB3b (#55); docs and ownership rows #27, #31, #35, #44, #56; MVP cutover: PB1 (#57).
 - Phase 3, lane D (MVP APIs) done: H1 and LD1 (#28), LD2 (#32), LD3 (#33), LD4 (#34), LD0 (#37), LD7 (#39), LD8 (#40),
   LD1b (#41), LD-IR6 (#45), LD-IR129 (#49), LD6 (#51), LD6b (#53), LD5 (#54).
-- In progress (all but telemetry and its dependencies paused since 2026-12-11): LE4 (LE4c, LE4d), PK2, BP1, BP2, LC5-F2, P1-F1, PL1a (phase 2) (MVP cutover). TR1, TG1 (TG1a-d), MF2, MF2b, RC1, SH1 and TM1-TM13 DONE (2026-12-18 audit).
+- Open rows (2026-12-18): Phase 2 closeout: LE4 (production `qwen4_effort_hook`; delete both `qwen4_effort` test helpers), BP1 (boot tests bind `--port 0`), BP2 (child-port `EADDRINUSE` retry), P1-F1 (one TERM per process per rung), TR2/TR3/TR4 (documents and text parts, developer role: render side and LE4c golden groups). Phase 3 beyond the MVP lane D: logprobs end to end, documents render side, structured output, logit_bias, KoboldCpp and llama.cpp-compatible routes, per-backend capability matrix. MVP cutover: CC1 (cache end to end, slice B).
 - Done since #60: LB3c (#62), SH1's design (#63), PB1 vision (#64), IR-12 (#65), the telemetry skeleton (#66), MV1a images and IR-13 (#67, #70), LE1b's session pass loop (#69), DL1 (#71), LE3 (#73), MV1a video (#74), MF1 (#75), MF1b (#76), LD0b (#77), LB5 (#78), LE4b (#80), PK1a (#81), LE1b r2 (#82), PK1b (#83), plan rows (#84), LC5b (#85), the stop-bound test redesign (#86), LC5-F1 (#87), LS1's script (#88), the public-path gate `paths` (#89, a DL1 follow-up; it runs in every trial gate since), LC5c (#90), plan rows (#91).
 - TELEMETRY FIRST; NON-TELEMETRY PAUSED (user, 2026-12-11): "finishing telemetry before anything", because telemetry is what we debug and decide with. Until TM1-TM13 are merged, the trial gate, DeepSeek windows and merges take telemetry PRs (and the hook commits they need) only. Telemetry's own dependencies count as telemetry: TG1b (TM10), TG1c (TM13) and TG1d, whose proc_guard helper TG1c uses. Non-telemetry runs already going finish and are committed on their lane branches but do not merge; nothing new starts. Lane F may run 6 Qwen4 sessions at once and the other lanes take telemetry items: lane F TM1-TM6, TM8, TM9, TM11; lane E TM7, TM10, TM12; lane D TM10's Python golden corpus and reviews of lane F's diffs; lane B/C TM13; lane A reviews of lane F's diffs (TM9's Basalt backend hooks first).
 - GPU priority (user, 2026-12-11): going live outranks other GPU work; the film upscale (GPU-QUEUE row 24) is on hold until cutover.
 - Telemetry: moved up as a priority by the user (2026-12-10), first since 2026-12-11; TM1-TM13 ("Telemetry" below, owners in each row); the user's answers are recorded there, and no question stays open.
 - Status 2026-12-14: #159–#168 merged (Unicode engine, OpenAI tool calls, API Unicode, Qwen3.8, P3a, PK3a, MF2b, MF2, PK3b); canary CN1 is live on :8020 (Qwen4-35B, card 0, 6 engine slots) and was regrounded to phase1 after PK3b (rebuilt + restarted). PK3b merged #168; qwen3.8 SOUND WITH NOTES (LOW comments/test tautology; `/props` caps and effort identity wait on lane E's DeepSeek RenderModel). Next: PL1a/PL1b placements, lane E's DeepSeek RenderModel, TR1–TR4, CC1, RB1/SH1, pass bar.
 - Status 2026-12-18 (GPU window results): LS1b row 26b PASS 12/12 (llama-server; first live card reservation cleared 5 s after reserving); LC5 row 30 PASS 12/12 (Basalt checklist); MV1b rows 29/32/33 DONE (Qwen3.8-vision, DeepSeek-V4.1-Flash-1214 and Qwen4-35B-A3B: status, codes, ENC OK figures and reply shape; DeepSeek reply variation shown to be engine-side); row 31 DeepSeek --spec 3/6/8: live default 6 kept (~139 t/s one stream, 138 t/s three), spec 8 within 1% with one stream and slower with three (133 t/s), spec 3 ~10% slower with one stream, no live change. Phase 2's real-GPU smoke requirement is met; MV1b DONE; RC1 DONE (#197 RC1a, #205 RC1b, #206 R2; replay tested on synthetic sessions, no real recording replayed); SH1 DONE (#199–#202, #207; superseded by the cutover, G1 recording replay not run); RB1 DONE (dry run 17/17 on e3c3780a, 300 s soak; superseded by the cutover; no separate user read).
-- Planned: PL1b (phase 2, before cutover); TR2-TR4, CC1 (MVP cutover).
-- Cutover critical path (2026-12-11; paused behind telemetry): LE4d (chat requests reach a Basalt model), PL1a then PL1b (placements: every live model uses them), PK2 (LC5b done, #85) then PK3a and PK3b (the live config runs DeepSeek-V4.1), P1-F1 (an engine stop signals each process once), TR1 (echoed reasoning: prompt parity on multi-turn chats).
+- Phase state (2026-12-18): Phase 1 complete; Phase 2's done-when is met and it is live, with its closeout rows still open; Phase 3's MVP lane-D table is complete, with the rest of Phase 3 open; the MVP cutover is live, with CC1 open.
+- Cutover critical path (closed by the 2026-12-16 live cutover): the live cutover is done; the open rows above are the remaining closeout work.
 - Working rules (user, 2026-12-10): review-fix rounds 1-3 run as briefed (Qwen4-35B-A3B, or the lane's Claude under the step-in rule); from round 4 an item's review fixes go to Qwen3.8 as exact-edit briefs (old and new text per change, plants spelled out); reviews, the DeepSeek check and the mistake ledger are unchanged. A HIGH or MEDIUM blocks a merge; the user waived that twice, each for one item only and recorded in its PR body: LS1 (#88, MEDIUMs confined to the script's own `--self-test`) and the paths gate (#89, the documented ordinary-word-username limit).
 - Cancelled: IR-10 (the chat render moved into the Basalt adapter as LE4; GenRequest does not change).
 
@@ -369,6 +369,8 @@ Lanes (2026-12-10): A Basalt adapter; B/C generic adapter, server wiring, securi
 E the cutover tooling and docs; F (new) telemetry.
 
 ### Phase-2 task table (proposed)
+
+Done-when met 2026-12-18; closeout rows still open: LE4, BP1, BP2, P1-F1, TR2, TR3, TR4.
 
 Proposed by the plan review (§14 E, from review 2). Each line of work owns its files; the interface freeze comes
 first so workers do not churn on `backend.rs`, `generate.rs`, `schema.rs` and `routes/chat.rs`. Lane task ids carry
@@ -435,6 +437,8 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 | TR4 | the `developer` role passes through as Python passes it: our translators map it to `system`, so the late-system demotion catches it, while Python keeps `developer` and demotes only a literal `system` (basalt @ 0db0a4faa serve/frontend.py 557-560, 781-783); the Qwen4 encoder renders `developer` as a system turn. Where Python itself maps developer to system (frontend.py 685-686) the mapping stays | api translators | LE4c | LE4c's golden TR4 group un-excluded  IN PROGRESS (2026-12-18 audit): the Anthropic route keeps `developer` and its render is tested (PR #180); the OpenAI translator still reads `developer` as `system` (crates/flowtilla-api/src/openai/request.rs 840); earlier note: the translator work is merged (PR #180, LD-R slice b, with a developer-role render test); whether this row is complete is not confirmed (status audit 2026-12-17); earlier note: was planned (lane D) |
 
 ### Phase-3 lane D task table (MVP APIs: Anthropic messages, Responses)
+
+The MVP lane-D rows are DONE; the rest of Phase 3 (§5) has no closed rows yet.
 
 Lane D (started 2026-12-08, the user's go via the pool session). Ids and owned files agreed with the integrator; the
 design note is lane D's. Reference: basalt @ 0db0a4faa. Engine-interface requests IR-1 to IR-4 are rows in
