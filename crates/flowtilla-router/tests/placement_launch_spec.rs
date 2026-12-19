@@ -98,7 +98,7 @@ impl Backend for SpecRecorder {
         &self,
         spec: &LaunchSpec,
         generation: EngineGeneration,
-        on_spawn: SpawnReport,
+        mut on_spawn: SpawnReport,
     ) -> impl Future<Output = EngineResult<Ready>> + Send {
         let _ = self.tx.send(spec.clone());
         let pid = self.next_pid.fetch_add(1, Ordering::SeqCst);

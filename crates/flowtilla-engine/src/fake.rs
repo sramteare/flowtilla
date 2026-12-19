@@ -402,7 +402,7 @@ impl Backend for FakeBackend {
         &self,
         spec: &LaunchSpec,
         generation: Generation,
-        on_spawn: SpawnReport,
+        mut on_spawn: SpawnReport,
     ) -> impl Future<Output = EngineResult<Ready>> + Send {
         let cfg = Arc::clone(&self.cfg);
         let log = Arc::clone(&self.log);

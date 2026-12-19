@@ -28,13 +28,15 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Notify};
 
 use flowtilla_config::profile::{EngineProfile, SleepCalls};
 
@@ -46,7 +48,7 @@ use crate::capabilities::Capabilities;
 use crate::outcome::{EngineError, EngineResult};
 use crate::process::exit::ExitSummary;
 use crate::process::logs::death_note_of;
-use crate::process::port::{is_reserved, pick_port};
+use crate::process::port::{is_address_in_use, is_reserved, pick_fresh_port, pick_port, port_is_ours};
 use crate::process::reaper::{sweep, Scope};
 use crate::process::spawn::{spawn, SpawnRequest, Stdin, Stdout, Supervised};
 use crate::process::stop::{stop, StopBounds, StopOutcome};
@@ -83,6 +85,12 @@ const SPAWN_REPLY: Duration = Duration::from_secs(30);
 /// then gets the call's own error, so no wait here is open-ended.
 const DEATH_WAIT: Duration = REAP_POLL.saturating_mul(3);
 
+/// The most children one start may launch (BP2 retry, plan §6 P1: "retry on
+/// EADDRINUSE"): the first launch plus two relaunches on fresh ports. After
+/// the third address-in-use death the start fails with [`EngineError::Start`]
+/// naming every port tried — the retry is bounded, never endless.
+const MAX_LAUNCHES: usize = 3;
+
 /// The one command the owner thread takes for the child it owns. The ready
 /// stamp is not a command: the readiness loop and every `health` answer
 /// publish it into the watch themselves (`send_modify`), so the owner's queue
@@ -93,6 +101,115 @@ enum Command {
         /// Where the outcome goes: `Err` only when the ladder itself failed.
         reply: oneshot::Sender<Result<StopOutcome, String>>,
     },
+}
+
+/// What a readiness run ended on ([`OpenAiChildBackend::wait_until_ready`]):
+/// the child ready (and the port proven ours, BP2), the child ended before
+/// ready (its death note, and whether the end was one the adapter asked
+/// for — only an end that was NOT asked for retries), or the ready deadline
+/// (the child stopped, as today).
+enum Readiness {
+    /// Ready: the payload readiness hands to the caller.
+    Ready(Ready),
+    /// The child ended before ready: its exit, and `by_request` — an end the
+    /// adapter asked for never retries (BP2).
+    Ended {
+        /// The ended process: pid, generation and death note.
+        exit: Exit,
+        /// True when this adapter ended it on request.
+        by_request: bool,
+    },
+    /// The ready deadline ran out: the caller answers `TimedOut`, as today.
+    TimedOut,
+}
+
+/// One launch attempt's end, reported by its owner thread to the start loop
+/// instead of the public `RunState` stream: an address-in-use death that a
+/// retry replaces must never reach `Backend::exited` for a same-generation
+/// watcher (`flowtilla-router` arms one per load).
+#[derive(Debug, Clone)]
+struct AttemptEnd {
+    /// The ended attempt: pid, generation and death note.
+    exit: Exit,
+    /// True when this adapter ended it on request.
+    by_request: bool,
+}
+
+/// A test seam (BP2 M2): pauses a retry after its re-claim and before its next
+/// spawn, so a test can call `unload` deterministically in that gap.
+#[doc(hidden)]
+pub struct RetryGap {
+    /// Signalled when the retry reaches the gap.
+    reached: Notify,
+    /// Signalled by the test when the gap may close.
+    release: Notify,
+}
+
+impl RetryGap {
+    /// A fresh, open gap.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            reached: Notify::new(),
+            release: Notify::new(),
+        }
+    }
+
+    /// Resolves once a retry has re-claimed and reached the gap.
+    pub async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    /// Lets the retry continue past the gap.
+    pub fn release(&self) {
+        self.release.notify_one();
+    }
+}
+
+impl Default for RetryGap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The claimed backend and planned first launch from
+/// [`OpenAiChildBackend::claim_and_plan`].
+struct StartPlan {
+    /// The state a failed start restores (the claim's prior).
+    prior: RunState,
+    /// The stop epoch when this start claimed.
+    stops_seen: u64,
+    /// The first launch's rendered argv.
+    argv: Vec<String>,
+    /// The first launch's rendered env.
+    env: Vec<(String, String)>,
+    /// The first launch's port.
+    port: u16,
+    /// The stable launch fingerprint.
+    fingerprint: String,
+}
+
+/// The internal attempt-end channel and the promotion flag of one launch.
+struct AttemptWatch {
+    /// Reports the attempt's end before readiness promotes the launch.
+    attempt: watch::Sender<Option<AttemptEnd>>,
+    /// True once readiness has been accepted: later deaths are public.
+    promoted: Arc<AtomicBool>,
+}
+
+/// BP2's retry state (plan §6 P1): whether the port is the adapter's own
+/// choice, how many launches this start has made, and the ports it tried —
+/// what [`OpenAiChildBackend::relaunch_or_end`] reads. The last
+/// address-in-use error names every port tried.
+struct RetryState {
+    /// True when the port was PICKED (the adapter's own choice): only a
+    /// picked port is given up and relaunched on a fresh one; a fixed
+    /// `spec.port` is the router's and fails exactly as before.
+    picked: bool,
+    /// The launches this start has made, counted as they happen.
+    launches: usize,
+    /// The ports tried, in order.
+    tried: Vec<u16>,
 }
 
 /// The lifecycle state of the child. Readers `borrow()` it and NEVER hold the
@@ -225,7 +342,7 @@ pub struct OpenAiChildBackend {
     /// stopping its child — when this sender goes, which is how a dropped
     /// backend stops its child even though a `std` thread cannot be
     /// cancelled by a runtime's shutdown.
-    ctl: watch::Sender<Option<Sender<Command>>>,
+    ctl: Arc<watch::Sender<Option<Sender<Command>>>>,
     /// What the last launch named itself: the fingerprint and the weights
     /// file, kept across the child's end so [`Backend::launch_fingerprint`]
     /// stays stable and [`Backend::weights_bytes`] keeps its answer.
@@ -240,8 +357,14 @@ pub struct OpenAiChildBackend {
     /// starts at 1 (`flowtilla-router`'s never-reused counter), so a
     /// generation at or below this one was already used.
     last_generation: AtomicU64,
+    /// Counts `stop_engine` calls, so a start relaunching after an
+    /// address-in-use death can tell an unload or evict happened in the gap
+    /// (BP2 M1).
+    stops: AtomicU64,
     /// Bounds a test shrank; `None` runs on the production constants.
     bounds: LifeBounds,
+    /// A test-only pause between a retry's re-claim and its next spawn (BP2 M2).
+    retry_gap: Option<Arc<RetryGap>>,
     /// The receiver of `run`, kept so the channel stays writable: a `tokio`
     /// watch fails every `send`, `borrow` and `subscribe` the moment its last
     /// receiver is gone, and this backend is the only reader its channels ever
@@ -282,6 +405,17 @@ pub fn ready_gap(stamp_micros: u64, now_micros: u64) -> Duration {
 /// answers, kept out of its signature for clarity.
 type LaunchPlan = Result<(Vec<String>, Vec<(String, String)>, u16, String), String>;
 
+/// The rendered argv/env of a RELAUNCH on a fresh port (BP2 retry):
+/// [`OpenAiChildBackend::render_relaunch`]'s answer — the `LaunchPlan`'s
+/// render half, without the port and the fingerprint — kept out of its
+/// signature for clarity.
+type RelaunchRender = Result<(Vec<String>, Vec<(String, String)>), String>;
+
+/// The answer of BP2's retry decision
+/// ([`OpenAiChildBackend::relaunch_or_end`]): the relaunch's fresh port and
+/// render, or the error the start ends with.
+type RelaunchAnswer = Result<(u16, Vec<String>, Vec<(String, String)>), EngineError>;
+
 impl OpenAiChildBackend {
     /// A backend for `profile`, logging to `<log_dir>/<log_name>.log`. It
     /// holds no process until [`Backend::start`] spawns one.
@@ -289,6 +423,7 @@ impl OpenAiChildBackend {
     pub fn new(profile: EngineProfile, log_dir: PathBuf, log_name: impl Into<String>) -> Self {
         let (run, keep_run) = watch::channel(RunState::Down);
         let (ctl, keep_ctl) = watch::channel(None);
+        let ctl = Arc::new(ctl);
         let (launch, keep_launch) = watch::channel(None);
         Self {
             profile,
@@ -300,7 +435,9 @@ impl OpenAiChildBackend {
             born: Instant::now(),
             last_reported: AtomicU64::new(0),
             last_generation: AtomicU64::new(0),
+            stops: AtomicU64::new(0),
             bounds: LifeBounds::production(),
+            retry_gap: None,
             _run_seen: keep_run,
             _ctl_seen: keep_ctl,
             _launch_seen: keep_launch,
@@ -313,6 +450,15 @@ impl OpenAiChildBackend {
     #[must_use]
     pub fn with_bounds(mut self, bounds: LifeBounds) -> Self {
         self.bounds = bounds;
+        self
+    }
+
+    /// Pause a retry in the gap after its re-claim and before its next spawn
+    /// (BP2 M2's deterministic stop test seam). Production never sets it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_retry_gap(mut self, gap: Arc<RetryGap>) -> Self {
+        self.retry_gap = Some(gap);
         self
     }
 
@@ -361,10 +507,13 @@ impl OpenAiChildBackend {
     /// named no port" — 0 is never bound, it only enters the fingerprint
     /// text), so the same profile and spec always render the same fingerprint
     /// and two portless starts of one launch never split into two resident
-    /// identities ([`fingerprint_of`], [`Backend::launch_fingerprint`]). No
-    /// EADDRINUSE retry calls this yet (`process::port::is_address_in_use`
-    /// has no caller); a picked port taken between the pick and the child's
-    /// bind fails the start.
+    /// identities ([`fingerprint_of`], [`Backend::launch_fingerprint`]). The
+    /// EADDRINUSE retry (BP2, plan §6 P1) does NOT call this: a relaunch
+    /// re-renders with [`Self::render_relaunch`] on a fresh port under the
+    /// same generation, keeping this call's fingerprint — the identity of
+    /// the launch, never of one port. A picked port taken between the pick
+    /// and the child's bind is given up and relaunched on a fresh one
+    /// (`start_engine`), not failed.
     ///
     /// The ALIAS is settled at the same place and by the same rule, because
     /// `{alias}` renders FROM the spec too: a launch the router gave no alias
@@ -408,14 +557,10 @@ impl OpenAiChildBackend {
         Ok((argv, env, port, fingerprint))
     }
 
-    /// The body of [`Backend::start`]: the atomic claim, the checks, the
-    /// owner thread that forks, the pid report and the readiness poll.
-    async fn start_engine(
-        &self,
-        spec: &LaunchSpec,
-        generation: Generation,
-        on_spawn: SpawnReport,
-    ) -> EngineResult<Ready> {
+    /// Claim the backend and plan the launch: the atomic claim (before any
+    /// await), the generation check, the rendered launch (`plan_launch`) and
+    /// the stop count the retry re-claim compares against.
+    fn claim_and_plan(&self, spec: &LaunchSpec, generation: Generation) -> Result<StartPlan, EngineError> {
         // (M2) The claim is atomic and happens before ANY await: two
         // concurrent starts cannot both pass a check-then-set, exactly one
         // of them ever reaches a fork.
@@ -437,6 +582,9 @@ impl OpenAiChildBackend {
                 RunState::Down | RunState::Exited { .. } => "the previous start just gave up, retry".to_string(),
             }));
         }
+        // BP2 M1: the stop count the re-claim compares against — a
+        // `stop_engine` since this load means the gap was taken.
+        let stops_seen = self.stops.load(Ordering::SeqCst);
         // The generation is the caller's and is never reused: `fetch_max` only
         // ever raises the high-water mark. A refused start restores the state
         // it claimed from, but the generation stays spent (a generation is
@@ -456,10 +604,296 @@ impl OpenAiChildBackend {
                 return Err(EngineError::Start(note));
             }
         };
-        // The child is probed on the loopback: the profiles all bind `--host`
-        // there (LB1), and `pick_port` binds the same address it hands back.
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let request = SpawnRequest {
+        Ok(StartPlan {
+            prior,
+            stops_seen,
+            argv,
+            env,
+            port,
+            fingerprint,
+        })
+    }
+
+    /// The body of [`Backend::start`]: the owner thread that forks, the pid
+    /// report and the readiness poll.
+    ///
+    /// BP2's retry lives here (plan §6 P1: "retry on EADDRINUSE"): a launch
+    /// on a PICKED port that dies address-in-use before ready is given up
+    /// and relaunched on a fresh port under the SAME generation — at most
+    /// [`MAX_LAUNCHES`] launches in all, `on_spawn` reported again for the
+    /// relaunch, the fingerprint and the served name the ones computed once.
+    /// A fixed `spec.port`, any other death, a timeout and a stop/drop of
+    /// the start fail exactly as before.
+    async fn start_engine(
+        &self,
+        spec: &LaunchSpec,
+        generation: Generation,
+        mut on_spawn: SpawnReport,
+    ) -> EngineResult<Ready> {
+        let StartPlan {
+            prior,
+            stops_seen,
+            argv,
+            env,
+            port,
+            fingerprint,
+        } = self.claim_and_plan(spec, generation)?;
+        // BP2's retry (plan §6 P1: "retry on EADDRINUSE"): only a PICKED
+        // port is the adapter's own choice, and only a picked port may be
+        // given up when the child dies address-in-use — a fixed `spec.port`
+        // is the router's, and it fails exactly as before.
+        let mut retry = RetryState {
+            picked: spec.port.is_none(),
+            launches: 0,
+            tried: vec![port],
+        };
+        // The render of the CURRENT launch: each launch consumes it, a retry
+        // replaces it before the next one.
+        let mut render = (argv, env);
+        let mut current_port = port;
+        // The launch record goes in once, after the first child exists (as
+        // before): the fingerprint and the served name are the ones computed
+        // once — they render from the spec's OWN port, not the picked one
+        // (`plan_launch`) — and a retry never changes them.
+        let mut launch_recorded = false;
+        // (M2) ONE ready deadline for the WHOLE start, computed before the
+        // loop: the relaunches of a picked port run against this deadline
+        // too — they never restart the clock, so one start waits
+        // `bounds.ready` in all and never three times over. The `TimedOut`
+        // the start answers still names `bounds.ready`.
+        let deadline = tokio::time::Instant::now() + self.bounds.ready;
+        // The last attempt's end, kept while a relaunch is about to spawn so a
+        // stop in the re-claim gap has the final `Exited` it must publish.
+        let mut last_end: Option<AttemptEnd> = None;
+        loop {
+            if retry.launches > 0 {
+                if let Some(gap) = &self.retry_gap {
+                    gap.reached.notify_one();
+                    gap.release.notified().await;
+                }
+            }
+            // BP2 M2: a stop/unload before this launch spawns cancels the
+            // relaunch deterministically — no child is forked after it.
+            if let Some(error) = self.stopped_before_spawn(&mut last_end, current_port, &prior, stops_seen) {
+                return Err(error);
+            }
+            if retry.launches > 0 {
+                self.log_relaunch(&retry.tried);
+            }
+            retry.launches += 1;
+            let (argv, env) = render;
+            // The child is probed on the loopback: the profiles all bind `--host`
+            // there (LB1), and `pick_port` binds the same address it hands back.
+            let addr = SocketAddr::from(([127, 0, 0, 1], current_port));
+            let request = self.launch_request(argv, env);
+            let promoted = Arc::new(AtomicBool::new(false));
+            let (attempt_tx, attempt_rx) = watch::channel(None);
+            // One launch: the owner thread that forks it, and the answer the
+            // fork reports. The failure paths clean up exactly as the start's
+            // own did (the `ctl` sender back to none and the state back to
+            // `prior` for a thread that never started; `Down` for a reply that
+            // never came or an owner that died) and answer the start's error.
+            let watch = AttemptWatch {
+                attempt: attempt_tx,
+                promoted: Arc::clone(&promoted),
+            };
+            let (pids, tx) = self
+                .spawn_child(generation, addr, request, fingerprint.as_str(), &prior, watch)
+                .await?;
+            // (M1) From here on the child EXISTS and the thread owns it. If this
+            // future is dropped before readiness succeeds, the guard ends the
+            // child through the owner thread (fire and forget): a dropped start
+            // never leaves a child behind, and a `std` thread is never cancelled
+            // by a runtime shutdown. The guard points at THIS launch's child: a
+            // relaunch disarms this one (its child is dead and reaped) and the
+            // next iteration raises a fresh one for the live child.
+            let mut guard = StopOnDrop { tx, armed: true };
+            if self.stops.load(Ordering::SeqCst) != stops_seen {
+                guard.armed = false;
+                let _ = request_stop(&guard.tx, self.bounds.stop).await;
+                return Err(EngineError::Start(format!(
+                    "the start was stopped before it became ready on port {current_port}"
+                )));
+            }
+            self.record_launch(spec, fingerprint.as_str(), &mut launch_recorded);
+            // The pid tree is reported for EVERY launch, the relaunches
+            // included (BP2): `SpawnReport` is `FnMut` for exactly this — the
+            // router's registry replaces a same-generation tree
+            // (`flowtilla-router` `registry::on_spawned`), and the LAST call
+            // names the tree the replica owns.
+            on_spawn(Spawned {
+                pids: pids.clone(),
+                generation,
+            });
+            match self
+                .wait_until_ready(addr, &pids, &mut guard, deadline, attempt_rx, promoted)
+                .await
+            {
+                Readiness::Ready(ready) => {
+                    if self.stops.load(Ordering::SeqCst) != stops_seen {
+                        let _ = request_stop(&guard.tx, self.bounds.stop).await;
+                        return Err(EngineError::Start(format!(
+                            "the start was stopped before it became ready on port {current_port}"
+                        )));
+                    }
+                    return Ok(ready);
+                }
+                Readiness::Ended { exit, by_request } => {
+                    let end = AttemptEnd { exit, by_request };
+                    match self.decide_relaunch(spec, &end, current_port, &retry, generation, stops_seen) {
+                        Ok((next, argv, env)) => {
+                            render = (argv, env);
+                            retry.tried.push(next);
+                            current_port = next;
+                            guard.armed = false;
+                            last_end = Some(end);
+                        }
+                        Err(error) => {
+                            guard.armed = false;
+                            return Err(error);
+                        }
+                    }
+                }
+                Readiness::TimedOut => {
+                    return Err(EngineError::TimedOut {
+                        op: "start",
+                        after_s: whole_secs(self.bounds.ready),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Record the launch once, after its first child exists: the fingerprint
+    /// and served name render from the spec, never the picked port.
+    fn record_launch(&self, spec: &LaunchSpec, fingerprint: &str, recorded: &mut bool) {
+        if *recorded {
+            return;
+        }
+        self.launch
+            .send(Some(Launch {
+                fingerprint: fingerprint.to_string(),
+                model_path: PathBuf::from(spec.model_path.as_str()),
+                served: spec.alias.clone().unwrap_or_else(|| spec.model.clone()),
+            }))
+            .ok();
+        *recorded = true;
+    }
+
+    /// Write the one retry log line for `tried`'s last step (the port given up
+    /// and its fresh replacement) only when the relaunch is actually spawning.
+    fn log_relaunch(&self, tried: &[u16]) {
+        if let [.., given_up, next] = tried {
+            log_retry(&self.log_path(), *given_up, *next);
+        }
+    }
+
+    /// Cancel before a launch spawns when `stop_engine` ran since this start
+    /// claimed: publish the prior attempt's `Exited` (or restore `prior` on the
+    /// first launch) and answer the start's error.
+    fn stopped_before_spawn(
+        &self,
+        last_end: &mut Option<AttemptEnd>,
+        current_port: u16,
+        prior: &RunState,
+        stops_seen: u64,
+    ) -> Option<EngineError> {
+        if self.stops.load(Ordering::SeqCst) == stops_seen {
+            return None;
+        }
+        if let Some(end) = last_end.take() {
+            self.publish_exit(end.exit, end.by_request);
+            return Some(EngineError::Start(format!(
+                "the child died address-in-use on port {current_port}, but the engine was stopped before relaunching"
+            )));
+        }
+        self.run.send(prior.clone()).ok();
+        Some(EngineError::Start(
+            "the start was stopped before the child was spawned".to_string(),
+        ))
+    }
+
+    /// BP2's retry decision and atomic re-claim for a child that ended before
+    /// ready: a picked-port address-in-use death (not by request) re-claims
+    /// `Starting` while the state is still this start's own and no stop came
+    /// through, and answers the relaunch's port and render; every other end
+    /// publishes the final `Exited` and answers the start's error.
+    fn decide_relaunch(
+        &self,
+        spec: &LaunchSpec,
+        end: &AttemptEnd,
+        current_port: u16,
+        retry: &RetryState,
+        generation: Generation,
+        stops_seen: u64,
+    ) -> RelaunchAnswer {
+        match self.relaunch_or_end(spec, &end.exit.note, end.by_request, current_port, retry) {
+            Ok((next, argv, env)) => {
+                // BP2 M1: the claim is re-taken ATOMICALLY before the next
+                // launch. The dead child's owner cleared `ctl` and reported its
+                // end internally; in that gap an unload, an evict or a second
+                // start can take the backend: the relaunch proceeds only while
+                // the state is still the `Running`/`Exited` THIS start's child
+                // and no `stop_engine` came through since this start claimed.
+                if !self
+                    .run
+                    .send_if_modified(|s| reclaim(s, generation, self.stops.load(Ordering::SeqCst) != stops_seen))
+                {
+                    self.ctl.send(None).ok();
+                    self.finish_cancelled_attempt(&end.exit, end.by_request, generation);
+                    return Err(EngineError::Start(format!(
+                        "the child died address-in-use on port {current_port}, but the engine was stopped or taken while relaunching"
+                    )));
+                }
+                Ok((next, argv, env))
+            }
+            Err(error) => {
+                self.publish_exit(end.exit.clone(), end.by_request);
+                Err(error)
+            }
+        }
+    }
+
+    /// Publish an attempt's `Exited` as the final public state unless the same
+    /// process's end is already published (an explicit stop did so through the
+    /// owner thread).
+    fn publish_exit(&self, exit: Exit, by_request: bool) {
+        if matches!(
+            self.state(),
+            RunState::Exited { exit: already, .. }
+                if already.pid == exit.pid && already.generation == exit.generation
+        ) {
+            return;
+        }
+        self.run.send(RunState::Exited { exit, by_request }).ok();
+    }
+
+    /// End a cancelled relaunch attempt: publish its `Exited` only while the
+    /// state is still this start's own (a new owner's state is left alone).
+    fn finish_cancelled_attempt(&self, exit: &Exit, by_request: bool, generation: Generation) {
+        let exit = exit.clone();
+        self.run.send_if_modified(|state| {
+            let own = matches!(
+                state,
+                RunState::Running { generation: held, .. }
+                    | RunState::Starting { generation: held }
+                    if *held == generation
+            ) || matches!(
+                state,
+                RunState::Exited { exit: held, .. } if held.generation == generation
+            );
+            if !own || matches!(state, RunState::Exited { .. }) {
+                return false;
+            }
+            *state = RunState::Exited { exit, by_request };
+            true
+        });
+    }
+
+    /// The [`SpawnRequest`] of one launch: the rendered argv/env, the log
+    /// home, and the profile's working directory.
+    fn launch_request(&self, argv: Vec<String>, env: Vec<(String, String)>) -> SpawnRequest {
+        SpawnRequest {
             argv,
             env,
             // EMPTY on purpose: the profile's own `env` carries
@@ -480,27 +914,53 @@ impl OpenAiChildBackend {
             // thread forks with it: `spawn` refuses a cwd that does not exist
             // before the fork, as a start error.
             cwd: launch_cwd(&self.profile),
-        };
+        }
+    }
+
+    /// One launch of the start: the command channel, the `ctl` hand-over, the
+    /// owner thread that forks, and the [`SPAWN_REPLY`] wait for the fork's
+    /// answer. The failure paths clean up exactly as the start's own inline
+    /// code did — the `ctl` sender back to none and the state back to `prior`
+    /// for a thread that never started, `Down` for a reply that never came or
+    /// an owner that died, the thread's own note for a fork that was refused —
+    /// and answer the start's error. On success the child's pid tree and the
+    /// command sender of its owner thread (the start's [`StopOnDrop`] guard
+    /// holds it, so a dropped start stops THIS launch's child).
+    async fn spawn_child(
+        &self,
+        generation: Generation,
+        addr: SocketAddr,
+        request: SpawnRequest,
+        fingerprint: &str,
+        prior: &RunState,
+        watch: AttemptWatch,
+    ) -> Result<(Vec<u32>, Sender<Command>), EngineError> {
         // Unbounded: `send` is then a non-blocking hand-off, so delivering a
         // Stop costs no await of its own — only the ladder's answer is waited
         // for, and bounded.
         let (tx, rx) = mpsc::channel::<Command>();
         let (reply_tx, reply_rx) = oneshot::channel::<Result<(u32, Vec<u32>), String>>();
+        // The `ctl` sender always points at the CURRENT child: a relaunch
+        // replaces it before its owner thread spawns, so a stop — or a
+        // dropped start — reaches the live child, never a dead one.
         self.ctl.send(Some(tx.clone())).ok();
         let owner = Owner {
             rx,
             reply: reply_tx,
             run: self.run.clone(),
+            ctl: Arc::downgrade(&self.ctl),
+            attempt: watch.attempt,
+            promoted: watch.promoted,
             request,
             generation,
             addr,
-            fingerprint: fingerprint.clone(),
+            fingerprint: fingerprint.to_string(),
             bounds: self.bounds,
             log_path: self.log_path(),
         };
         if let Err(note) = Self::spawn_owner(format!("openai-child-{}", self.log_name), owner) {
             self.ctl.send(None).ok();
-            self.run.send(prior).ok();
+            self.run.send(prior.clone()).ok();
             return Err(EngineError::Start(note));
         }
         // The owner thread forks on its own thread (H2: `PR_SET_PDEATHSIG`
@@ -509,7 +969,7 @@ impl OpenAiChildBackend {
         // writer of `Running`/`Exited` for this generation is the thread
         // that owns the process, so a child that dies at once can never be
         // covered back over by `start` publishing its own `Running`.
-        let (_pid, pids) = match tokio::time::timeout(SPAWN_REPLY, reply_rx).await {
+        let pids = match tokio::time::timeout(SPAWN_REPLY, reply_rx).await {
             Err(_) => {
                 // No answer inside [`SPAWN_REPLY`]: no pid is known, so the
                 // state goes Down (C: `Exited` needs a pid to name). Stop is
@@ -517,6 +977,7 @@ impl OpenAiChildBackend {
                 // child and ends it on this command.
                 let (abandon, _gone) = oneshot::channel();
                 let _ = tx.send(Command::Stop { reply: abandon });
+                self.ctl.send(None).ok();
                 self.run.send(RunState::Down).ok();
                 return Err(EngineError::TimedOut {
                     op: "start",
@@ -524,6 +985,7 @@ impl OpenAiChildBackend {
                 });
             }
             Ok(Err(_)) => {
+                self.ctl.send(None).ok();
                 self.run.send(RunState::Down).ok();
                 return Err(EngineError::Start(
                     "the engine's owner thread died before it reported the spawn".to_string(),
@@ -532,25 +994,74 @@ impl OpenAiChildBackend {
             Ok(Ok(Err(note))) => {
                 // The thread published Down before answering: no process
                 // ever existed (C: Down when no process existed).
+                self.ctl.send(None).ok();
                 return Err(EngineError::Start(note));
             }
-            Ok(Ok(Ok(spawned))) => spawned,
+            Ok(Ok(Ok((_pid, pids)))) => pids,
         };
-        // (M1) From here on the child EXISTS and the thread owns it. If this
-        // future is dropped before readiness succeeds, the guard ends the
-        // child through the owner thread (fire and forget): a dropped start
-        // never leaves a child behind, and a `std` thread is never cancelled
-        // by a runtime shutdown.
-        let mut guard = StopOnDrop { tx, armed: true };
-        self.launch
-            .send(Some(Launch {
-                fingerprint: fingerprint.clone(),
-                model_path: PathBuf::from(spec.model_path.as_str()),
-                served: spec.alias.clone().unwrap_or_else(|| spec.model.clone()),
-            }))
-            .ok();
-        on_spawn(Spawned { pids, generation });
-        self.wait_until_ready(addr, &mut guard).await
+        Ok((pids, tx))
+    }
+
+    /// BP2's retry decision on a child that ended before ready (plan §6 P1:
+    /// "retry on EADDRINUSE"): only a PICKED port that the child died
+    /// address-in-use on — and not an end the adapter asked for — is given up
+    /// and relaunched on a FRESH port, under the SAME generation, at most
+    /// [`MAX_LAUNCHES`] launches in all. Answers the relaunch's fresh port and
+    /// render, or the error the start ends with: the last address-in-use death
+    /// names every port tried, and every other end fails exactly as today.
+    fn relaunch_or_end(
+        &self,
+        spec: &LaunchSpec,
+        note: &str,
+        by_request: bool,
+        given_up: u16,
+        retry: &RetryState,
+    ) -> RelaunchAnswer {
+        let address_in_use = retry.picked && !by_request && is_address_in_use(note);
+        if address_in_use && retry.launches < MAX_LAUNCHES {
+            // L2: a fresh port is one this start never TRIED — the kernel can
+            // hand back a port already tried, so the pick re-picks while it
+            // does, bounded; only then does the give-up path below answer.
+            let next = match pick_fresh_port(&retry.tried, pick_port) {
+                Ok(next) => next,
+                Err(e) => {
+                    return Err(EngineError::Start(format!(
+                        "the child died address-in-use on port {given_up}; no fresh port could be picked: {e}"
+                    )));
+                }
+            };
+            let (argv, env) = self.render_relaunch(spec, next).map_err(EngineError::Start)?;
+            return Ok((next, argv, env));
+        }
+        if address_in_use {
+            // The last address-in-use death: the error names every port this
+            // start tried.
+            let ports = retry.tried.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+            return Err(EngineError::Start(format!(
+                "the child died address-in-use on every port tried ({ports}); the last death: {note}"
+            )));
+        }
+        // Every other end — a fixed port, another death text, a stop — fails
+        // exactly as today.
+        Err(EngineError::Start(note.to_string()))
+    }
+
+    /// The argv/env of a RELAUNCH on a fresh port (BP2): the render
+    /// [`Self::plan_launch`] does for the first launch — the port the fresh
+    /// one, the alias the same default — WITHOUT the fingerprint: the
+    /// fingerprint and the served name stay the ones computed once (they
+    /// render from the spec's OWN port, not the picked one, `plan_launch`),
+    /// so a retry never re-renders them.
+    fn render_relaunch(&self, spec: &LaunchSpec, port: u16) -> RelaunchRender {
+        // The planned spec is `plan_launch`'s: the given port, the alias the
+        // spec's own else the model's name.
+        let planned = spec
+            .clone()
+            .with_port(Some(port))
+            .with_alias(Some(spec.alias.clone().unwrap_or_else(|| spec.model.clone())));
+        let argv = render_argv(&self.profile, &planned)?;
+        let env = render_env(&self.profile, &planned)?;
+        Ok((argv, env))
     }
 
     /// The owner thread: one dedicated, named `std` thread per child process
@@ -574,56 +1085,116 @@ impl OpenAiChildBackend {
     /// failure), the state keeps `Running` with that pid (the replica still
     /// owns the process — `health` says so and `death_note` stays `None`),
     /// and no death note is claimed for a process that never ended.
-    async fn wait_until_ready(&self, addr: SocketAddr, guard: &mut StopOnDrop) -> EngineResult<Ready> {
+    ///
+    /// BP2's owned readiness: a `Ready` probe is the child's only after the
+    /// port is proven ours — the child still `Running`, and every LISTEN
+    /// socket on the port held by the tree this start reported (`tree`,
+    /// refreshed with [`read_tree`]). A stranger answering is not our
+    /// readiness: the poll keeps going, and the ready deadline still ends it.
+    /// `tree` is the pid list this launch reported through `on_spawn`. The
+    /// check applies to every launch, picked or fixed: a fixed port held by a
+    /// stranger is not ours either.
+    ///
+    /// (M2) The `deadline` is the ONE ready deadline [`Self::start_engine`]
+    /// computed before its launch loop: the relaunches of a picked port run
+    /// against it, they never restart the clock.
+    async fn wait_until_ready(
+        &self,
+        addr: SocketAddr,
+        tree: &[u32],
+        guard: &mut StopOnDrop,
+        deadline: tokio::time::Instant,
+        attempt_rx: watch::Receiver<Option<AttemptEnd>>,
+        promoted: Arc<AtomicBool>,
+    ) -> Readiness {
         let bounds = self.bounds;
-        let deadline = tokio::time::Instant::now() + bounds.ready;
         loop {
-            if let RunState::Exited { exit, .. } = self.state() {
+            let attempt = attempt_rx.borrow().clone();
+            if let Some(end) = attempt {
                 guard.armed = false;
-                return Err(EngineError::Start(exit.note));
+                return Readiness::Ended {
+                    exit: end.exit,
+                    by_request: end.by_request,
+                };
+            }
+            if let RunState::Exited { exit, by_request } = self.state() {
+                guard.armed = false;
+                return Readiness::Ended { exit, by_request };
             }
             match probe::health(addr, &self.profile.health, bounds.probe).await {
                 Health::Ready => {
-                    self.stamp_ready();
-                    // LB4 run (b): when the profile serves `/slots`, one
-                    // bounded read gives the engine's own facts — the slot
-                    // count is the number of rows, the context the largest
-                    // `n_ctx`. No endpoint, or a read that fails, keeps the
-                    // minimum a router needs to place one request at a time
-                    // (1 slot) and no context claim (0): a readiness must not
-                    // hinge on a slot table.
-                    //
-                    // `Ready.slots` is never 0, not even for an EMPTY `/slots`
-                    // array: an engine that answers before its slots are open
-                    // (while it reloads, say) is still a replica the router can
-                    // give one request to, and 0 slots would make it unusable.
-                    // The 1 is a readiness minimum, never a concurrency limit —
-                    // and for `vLLM` and `SGLang`, which serve no `/slots` at
-                    // all (`profiles/vllm.json`, `profiles/sglang.json`) and so
-                    // always report 1 here, the router must not read it as one
-                    // either: their concurrency is continuous batching, which no
-                    // readiness figure states.
-                    let (slots, max_context) = match self.profile.slots.as_ref() {
-                        Some(endpoint) => match probe::slots(addr, endpoint, bounds.probe).await {
-                            Ok(rows) => {
-                                let count = u32::try_from(rows.len().max(1)).unwrap_or(u32::MAX);
-                                let largest = rows.iter().map(|row| row.n_ctx).max().unwrap_or(0);
-                                (count, largest)
-                            }
-                            Err(_) => (1, 0),
-                        },
-                        None => (1, 0),
-                    };
-                    // (M1) The hand-over is the LAST thing readiness does: a
-                    // start future dropped DURING the `/slots` read above still
-                    // owes its stop, and gets it.
-                    guard.armed = false;
-                    return Ok(Ready {
-                        slots,
-                        max_context,
-                        info: BTreeMap::new(),
-                        capabilities: Some(self.capabilities()),
-                    });
+                    // (BP2) Owned readiness, BEFORE the hand-over and the
+                    // `/slots` read: the child must still be `Running`, and
+                    // every LISTEN socket on the port must be held by the tree
+                    // this start reported through `on_spawn` — refreshed with
+                    // the backend's process tree helper (`read_tree`,
+                    // `crate::process::tree`, the same one the owner thread
+                    // reads the spawn's tree with, so an engine's workers
+                    // forked after the spawn's read count as ours). The check
+                    // closes the window `pick_port` opens: the port is released
+                    // before the child binds it, and a stranger that takes it
+                    // in between must never answer for our readiness. Not ours:
+                    // keep polling — the ready deadline still ends it.
+                    let ours = matches!(self.state(), RunState::Running { .. })
+                        && port_is_ours(addr.port(), &refreshed_tree(tree));
+                    if ours {
+                        // Promote BEFORE the `/slots` read: a death after this
+                        // point belongs to the public final stream (the router
+                        // watcher is armed for it). A death that got here before
+                        // promotion stays internal; drop the receiver so any
+                        // owner racing promotion falls back to the public
+                        // `Exited`.
+                        promoted.store(true, Ordering::SeqCst);
+                        let pending = attempt_rx.borrow().clone();
+                        drop(attempt_rx);
+                        if let Some(end) = pending {
+                            guard.armed = false;
+                            return Readiness::Ended {
+                                exit: end.exit,
+                                by_request: end.by_request,
+                            };
+                        }
+                        self.stamp_ready();
+                        // LB4 run (b): when the profile serves `/slots`, one
+                        // bounded read gives the engine's own facts — the slot
+                        // count is the number of rows, the context the largest
+                        // `n_ctx`. No endpoint, or a read that fails, keeps the
+                        // minimum a router needs to place one request at a time
+                        // (1 slot) and no context claim (0): a readiness must not
+                        // hinge on a slot table.
+                        //
+                        // `Ready.slots` is never 0, not even for an EMPTY `/slots`
+                        // array: an engine that answers before its slots are open
+                        // (while it reloads, say) is still a replica the router can
+                        // give one request to, and 0 slots would make it unusable.
+                        // The 1 is a readiness minimum, never a concurrency limit —
+                        // and for `vLLM` and `SGLang`, which serve no `/slots` at
+                        // all (`profiles/vllm.json`, `profiles/sglang.json`) and so
+                        // always report 1 here, the router must not read it as one
+                        // either: their concurrency is continuous batching, which no
+                        // readiness figure states.
+                        let (slots, max_context) = match self.profile.slots.as_ref() {
+                            Some(endpoint) => match probe::slots(addr, endpoint, bounds.probe).await {
+                                Ok(rows) => {
+                                    let count = u32::try_from(rows.len().max(1)).unwrap_or(u32::MAX);
+                                    let largest = rows.iter().map(|row| row.n_ctx).max().unwrap_or(0);
+                                    (count, largest)
+                                }
+                                Err(_) => (1, 0),
+                            },
+                            None => (1, 0),
+                        };
+                        // (M1) The hand-over is the LAST thing readiness does: a
+                        // start future dropped DURING the `/slots` read above still
+                        // owes its stop, and gets it.
+                        guard.armed = false;
+                        return Readiness::Ready(Ready {
+                            slots,
+                            max_context,
+                            info: BTreeMap::new(),
+                            capabilities: Some(self.capabilities()),
+                        });
+                    }
                 }
                 // Every other answer keeps the poll going: a `Loading` is the
                 // engine not up yet, and a status the profile maps to
@@ -634,10 +1205,7 @@ impl OpenAiChildBackend {
             if tokio::time::Instant::now() >= deadline {
                 guard.armed = false;
                 let _ = request_stop(&guard.tx, bounds.stop).await;
-                return Err(EngineError::TimedOut {
-                    op: "start",
-                    after_s: whole_secs(bounds.ready),
-                });
+                return Readiness::TimedOut;
             }
             tokio::time::sleep(bounds.poll).await;
         }
@@ -913,6 +1481,7 @@ impl OpenAiChildBackend {
     /// A child that was never started, or one that already ended, is a
     /// success for both: nothing is left to release.
     async fn stop_engine(&self) -> EngineResult<()> {
+        self.stops.fetch_add(1, Ordering::SeqCst);
         match self.state() {
             RunState::Running { .. } | RunState::Starting { .. } => {}
             RunState::Down | RunState::Exited { .. } => return Ok(()),
@@ -1122,6 +1691,15 @@ struct Owner {
     reply: oneshot::Sender<Result<(u32, Vec<u32>), String>>,
     /// Where lifecycle states go.
     run: watch::Sender<RunState>,
+    /// The backend's `ctl` watch, weak so this thread does not keep the
+    /// command channel alive on a backend drop; cleared when this owner ends so
+    /// a stop cannot reach a dead or replaced child.
+    ctl: std::sync::Weak<watch::Sender<Option<Sender<Command>>>>,
+    /// The per-launch attempt-end reporter (BP2): an attempt that may be
+    /// retried stays out of the public `RunState::Exited` stream.
+    attempt: watch::Sender<Option<AttemptEnd>>,
+    /// True once readiness has been accepted: deaths after it publish publicly.
+    promoted: Arc<AtomicBool>,
     /// What to fork.
     request: SpawnRequest,
     /// The generation this process was started under.
@@ -1136,6 +1714,14 @@ struct Owner {
     log_path: PathBuf,
 }
 
+/// Clear the backend's `ctl` from an owner thread ending, only while the
+/// backend still holds the watch (a dropped backend already closed the channel).
+fn clear_ctl(ctl: &std::sync::Weak<watch::Sender<Option<Sender<Command>>>>) {
+    if let Some(ctl) = ctl.upgrade() {
+        ctl.send(None).ok();
+    }
+}
+
 impl Owner {
     /// Fork, report, then serve until the child is gone. Every step runs
     /// inline on this thread — `spawn`, `read_tree`, the `try_wait` reap tick
@@ -1148,6 +1734,9 @@ impl Owner {
             rx,
             reply,
             run,
+            ctl,
+            attempt,
+            promoted,
             request,
             generation,
             addr,
@@ -1160,6 +1749,7 @@ impl Owner {
             Err(e) => {
                 // No process ever existed: (C) the state goes Down, and the
                 // error is the start's `Start`.
+                clear_ctl(&ctl);
                 run.send(RunState::Down).ok();
                 let _ = reply.send(Err(format!("the engine did not start: {e}")));
                 return;
@@ -1202,6 +1792,7 @@ impl Owner {
                         Err(note) => Err(note.clone()),
                     });
                     if ended {
+                        clear_ctl(&ctl);
                         let _ = sweep(&Scope::Engine(marker.clone()));
                         return;
                     }
@@ -1213,13 +1804,27 @@ impl Owner {
                         Err(e) => Some(format!("the engine could not be waited for: {e}")),
                     };
                     if let Some(note) = note {
-                        // Ended on its own: the death note is this backend's
-                        // to give.
-                        run.send(RunState::Exited {
-                            exit: Exit { pid, generation, note },
-                            by_request: false,
-                        })
-                        .ok();
+                        // Ended on its own. Clear `ctl` FIRST so a stop in the
+                        // retry gap sees no child to signal; then report the
+                        // attempt internally while readiness is still running,
+                        // or publicly if readiness was already promoted (or the
+                        // start receiver is gone).
+                        clear_ctl(&ctl);
+                        let exit = Exit { pid, generation, note };
+                        let public = promoted.load(Ordering::SeqCst)
+                            || attempt
+                                .send(Some(AttemptEnd {
+                                    exit: exit.clone(),
+                                    by_request: false,
+                                }))
+                                .is_err();
+                        if public {
+                            run.send(RunState::Exited {
+                                exit,
+                                by_request: false,
+                            })
+                            .ok();
+                        }
                         let _ = sweep(&Scope::Engine(marker.clone()));
                         return;
                     }
@@ -1229,6 +1834,7 @@ impl Owner {
                     // A `std` thread is immune to the runtime's shutdown —
                     // this is the path that makes the drop clean.
                     let _ = stop_owned(&mut child, pid, generation, &bounds, &log_path, &run);
+                    clear_ctl(&ctl);
                     let _ = sweep(&Scope::Engine(marker.clone()));
                     return;
                 }
@@ -1283,6 +1889,60 @@ fn fingerprint_of(argv: &[String], env: &[(String, String)], cwd: Option<&Path>)
 /// up, so a sub-second test bound is never reported as the lie of `0 s`.
 fn whole_secs(bound: Duration) -> u64 {
     u64::try_from(bound.as_millis().div_ceil(1_000)).unwrap_or(u64::MAX)
+}
+
+/// The tree this start reported, refreshed with the backend's process tree
+/// helper ([`read_tree`], `crate::process::tree` — the same one the owner
+/// thread reads the spawn's tree with): an engine forks its workers a moment
+/// after the spawn's tree read (LB4's member fork), and a worker holding the
+/// listen socket must count as ours. A refresh that fails (the root went
+/// away between the `Running` check and the read) keeps the reported tree:
+/// the ownership check only ever loses, never wins unproven.
+fn refreshed_tree(reported: &[u32]) -> Vec<u32> {
+    let mut tree = reported.to_vec();
+    if let Some(&root) = tree.first() {
+        if let Ok(live) = read_tree(root) {
+            tree = live;
+        }
+    }
+    tree
+}
+
+/// The ONE line a retry writes (BP2): the port given up and the next, into
+/// the replica's own log — the engine crate carries no logging dependency of
+/// its own (`process::spawn`'s warnings say the adapter logs), and the
+/// replica's log is where a start's story is kept: the death note reads it.
+/// Best effort: a log that cannot be written never fails the retry.
+fn log_retry(log_path: &Path, given_up: u16, next: u16) {
+    let line = format!("the child died address-in-use on port {given_up}: relaunching on port {next}\n");
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log_path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/// BP2 M1's re-claim between launches, as a pure function so the rule has a
+/// unit test: the relaunch re-takes the start's hold on the backend only while
+/// the state still names THIS start's child (`Running` or `Exited` with this
+/// generation) AND no `stop_engine` came through since this start claimed —
+/// `stopped` is that stop count's difference (the count now against the one
+/// the start read before its first launch), so an unload or evict in the gap
+/// cancels the relaunch even when it answered `Ok` through `stop_engine`'s
+/// early return. The state goes back to `Starting` and the claim is re-taken
+/// (`true`); anything else — an unload or evict that moved it on, a second
+/// start that claimed it, a stop in the gap — answers `false` and the state
+/// is left exactly as it is, for its new owner.
+fn reclaim(state: &mut RunState, generation: Generation, stopped: bool) -> bool {
+    match state {
+        RunState::Exited { exit, .. } if !stopped && exit.generation == generation => {
+            *state = RunState::Starting { generation };
+            true
+        }
+        RunState::Running { generation: held, .. } if !stopped && *held == generation => {
+            *state = RunState::Starting { generation };
+            true
+        }
+        RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } | RunState::Running { .. } => false,
+    }
 }
 
 impl Backend for OpenAiChildBackend {
@@ -1661,5 +2321,150 @@ mod tests {
             7,
         );
         assert_eq!(ended, Ok(()));
+    }
+
+    /// A running state under `generation`, for the reclaim rule's tests.
+    fn running_at(generation: u64) -> RunState {
+        RunState::Running {
+            pid: 7,
+            pids: vec![7],
+            generation: Generation(generation),
+            addr: SocketAddr::from(([127, 0, 0, 1], 9)),
+            ready_since: None,
+            last_ready: None,
+            fingerprint: "f".to_string(),
+        }
+    }
+
+    /// BP2 M1's re-claim between launches — the pure rule [`reclaim`] that
+    /// `start_engine` runs through `send_if_modified`: only this start's own
+    /// `Running`/`Exited` generation re-claims, and only while no `stop_engine`
+    /// came through since the start claimed (`stopped`, from the stop count);
+    /// it puts `Starting` back for the relaunch, and every other answer leaves
+    /// the state exactly as it is. (The gap between the first child's end and
+    /// the relaunch is also held open deterministically by
+    /// [`RetryGap`](crate::openai_child::backend::RetryGap) in
+    /// `tests/openai_child_bp2_retry.rs`; the pure rule carries the stop-count
+    /// proof and [`an_unload_counts_as_a_stop_for_a_relaunching_start`] proves
+    /// an unload leaves its count behind.)
+    #[test]
+    fn the_reclaim_between_launches_only_takes_this_starts_own_child() {
+        let mut state = RunState::Exited {
+            exit: Exit {
+                pid: 7,
+                generation: Generation(3),
+                note: "bind: Address already in use".to_string(),
+            },
+            by_request: false,
+        };
+        // BP2 M1's gap: an unload or evict answered `Ok` through
+        // `stop_engine`'s early `Exited` return WITHOUT moving the state, so
+        // the state still reads as this start's own end — only the stop count
+        // tells the relaunch the backend was taken.
+        let before_stop = state.clone();
+        assert!(
+            !reclaim(&mut state, Generation(3), true),
+            "a stop in the gap blocks the relaunch even when the end is this start's own"
+        );
+        assert_eq!(state, before_stop, "the state is left alone for the gap's owner");
+
+        assert!(
+            reclaim(&mut state, Generation(3), false),
+            "the start's own end re-claims the hold"
+        );
+        assert_eq!(
+            state,
+            RunState::Starting {
+                generation: Generation(3)
+            }
+        );
+
+        let mut another_generation = RunState::Exited {
+            exit: Exit {
+                pid: 7,
+                generation: Generation(4),
+                note: "bind: Address already in use".to_string(),
+            },
+            by_request: false,
+        };
+        assert!(
+            !reclaim(&mut another_generation, Generation(3), false),
+            "another generation's end is not this start's"
+        );
+        assert_eq!(
+            another_generation,
+            RunState::Exited {
+                exit: Exit {
+                    pid: 7,
+                    generation: Generation(4),
+                    note: "bind: Address already in use".to_string(),
+                },
+                by_request: false,
+            },
+            "the state is left alone"
+        );
+
+        let mut starting = RunState::Starting {
+            generation: Generation(4),
+        };
+        assert!(
+            !reclaim(&mut starting, Generation(3), false),
+            "a start in flight does not re-claim"
+        );
+        assert_eq!(
+            starting,
+            RunState::Starting {
+                generation: Generation(4)
+            }
+        );
+
+        let mut down = RunState::Down;
+        assert!(!reclaim(&mut down, Generation(3), false), "Down is no child's end");
+        assert_eq!(down, RunState::Down);
+
+        let mut running = running_at(3);
+        assert!(
+            !reclaim(&mut running, Generation(3), true),
+            "a stop in the gap blocks the relaunch even while this start's child is still the state"
+        );
+        assert!(matches!(running, RunState::Running { .. }));
+        assert!(
+            reclaim(&mut running, Generation(3), false),
+            "this start's own running child re-claims for its relaunch"
+        );
+        assert_eq!(
+            running,
+            RunState::Starting {
+                generation: Generation(3)
+            }
+        );
+
+        let mut another_running = running_at(4);
+        assert!(
+            !reclaim(&mut another_running, Generation(3), false),
+            "another generation's running child does not re-claim"
+        );
+        assert!(matches!(another_running, RunState::Running { .. }));
+    }
+
+    /// BP2 M1: the stop count is what a relaunching start's re-claim compares
+    /// against, so EVERY `stop_engine` counts — including the one that ends
+    /// through the early `Exited` return WITHOUT moving the state: an unload
+    /// of a backend that never ran a child (`Down`) answers `Ok` and still
+    /// counts, which is what tells a relaunch the gap was taken.
+    #[tokio::test]
+    async fn an_unload_counts_as_a_stop_for_a_relaunching_start() {
+        let backend = alias_backend();
+        let before = backend.stops.load(Ordering::SeqCst);
+        assert_eq!(before, 0, "a fresh backend has never stopped");
+        match backend.unload().await {
+            Ok(()) => {}
+            other => panic!("an unload of a backend with no child is Ok, got {other:?}"),
+        }
+        assert_eq!(
+            backend.stops.load(Ordering::SeqCst),
+            before + 1,
+            "the unload counted as a stop"
+        );
     }
 }

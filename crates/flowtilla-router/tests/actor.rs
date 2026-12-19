@@ -29,7 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -120,7 +120,7 @@ impl Backend for HangingBackend {
         &self,
         _spec: &LaunchSpec,
         generation: EngineGeneration,
-        on_spawn: SpawnReport,
+        mut on_spawn: SpawnReport,
     ) -> impl Future<Output = EngineResult<Ready>> + Send {
         let live = Arc::clone(&self.live);
         let pid = self.pid;
@@ -176,6 +176,120 @@ impl Backend for HangingBackend {
 
     fn launch_fingerprint(&self) -> String {
         "hanging".to_string()
+    }
+}
+
+/// An engine whose one start reports TWO trees under the same generation (the
+/// BP2 relaunch: the failed attempt then the live child) and whose later death
+/// is driven by the test; `exited` resolves only with that final death.
+struct RetryingBackend {
+    old_pid: u32,
+    live_pid: u32,
+    generation: AtomicU64,
+    died: watch::Sender<Option<Exit>>,
+}
+
+impl RetryingBackend {
+    fn new(old_pid: u32, live_pid: u32) -> Self {
+        let (died, _keep) = watch::channel(None);
+        Self {
+            old_pid,
+            live_pid,
+            generation: AtomicU64::new(0),
+            died,
+        }
+    }
+
+    /// End the live relaunched child: `exited` resolves with its death.
+    fn die(&self) {
+        self.died.send_replace(Some(Exit {
+            pid: self.live_pid,
+            generation: EngineGeneration(self.generation.load(Ordering::SeqCst)),
+            note: "killed by SIGKILL".to_string(),
+        }));
+    }
+}
+
+impl Backend for RetryingBackend {
+    fn start(
+        &self,
+        _spec: &LaunchSpec,
+        generation: EngineGeneration,
+        mut on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        let old = self.old_pid;
+        let live = self.live_pid;
+        self.generation.store(generation.0, Ordering::SeqCst);
+        async move {
+            on_spawn(Spawned {
+                pids: vec![old],
+                generation,
+            });
+            on_spawn(Spawned {
+                pids: vec![live],
+                generation,
+            });
+            Ok(Ready {
+                slots: 1,
+                max_context: 0,
+                info: BTreeMap::new(),
+                capabilities: None,
+            })
+        }
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        async { Err(EngineError::Unsupported("the retrying backend never unloads")) }
+    }
+
+    fn park(&self, _fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        async { Err(EngineError::Unsupported("the retrying backend never parks")) }
+    }
+
+    fn wake(&self, _free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        async { Err(EngineError::Unsupported("the retrying backend never wakes")) }
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        async { Err(EngineError::Unsupported("the retrying backend never evicts")) }
+    }
+
+    fn sleep(&self, _fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        async { Err(EngineError::Unsupported("the retrying backend never sleeps")) }
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        async { Err(EngineError::Unsupported("the retrying backend never wakes from sleep")) }
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        let mut rx = self.died.subscribe();
+        async move {
+            loop {
+                if let Some(exit) = rx.borrow_and_update().clone() {
+                    return exit;
+                }
+                if rx.changed().await.is_err() {
+                    std::future::pending::<Exit>().await;
+                }
+            }
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::new().with_can_unload(true)
+    }
+
+    fn death_note(&self) -> Option<String> {
+        None
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        None
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        "retrying".to_string()
     }
 }
 
@@ -390,6 +504,44 @@ async fn an_exited_engine_reaches_the_core_as_process_exited() {
     assert!(
         stopped.pids.values().all(Vec::is_empty),
         "the dead engine's pid tree left the core's pid books"
+    );
+}
+
+/// BP2 review HIGH: a load whose start relaunches its child under the same
+/// generation, then succeeds, reports its LATER death too — the router's one
+/// `exited()` watcher must resolve for the live child and `ProcessExited` must
+/// remove its pid tree from the core's registry.
+#[tokio::test(start_paused = true)]
+async fn a_retried_load_that_dies_later_reports_process_exited_and_clears_the_tree() {
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core, "A");
+    let engine = Arc::new(RetryingBackend::new(4711, 4722));
+    let backends = one_backend(replica, Arc::clone(&engine) as Arc<dyn ReplicaBackend>);
+    let handle = Router::spawn(core, backends, None, Hooks::logging());
+
+    // A request opens the swap's load; the backend reports both attempt trees
+    // under generation 1 and answers ready.
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, model, true, false, None, String::new())
+        .expect("the swap's load goes on the bounded channel");
+    drive().await;
+    let reply = settle(waiter).await.expect("the load answers its waiting request");
+    assert!(
+        matches!(reply, Reply::Granted { turn: granted, replica: got } if granted == turn && got == replica),
+        "the load became resident and granted the request: {reply:?}"
+    );
+
+    // The relaunched child dies after the load succeeded: the actor's one
+    // exit watcher must report this death (not the earlier failed attempt).
+    engine.die();
+    drive().await;
+
+    let stopped = handle.stop().await.expect("the actor stops on request");
+    assert!(
+        stopped.pids.values().all(Vec::is_empty),
+        "ProcessExited removed the relaunched child's tree from the registry: {:?}",
+        stopped.pids
     );
 }
 
