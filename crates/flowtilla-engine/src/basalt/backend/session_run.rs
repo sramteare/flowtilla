@@ -76,13 +76,21 @@ pub(crate) struct BackendLinks {
     /// media path's video check reads before it reads a video (Python's
     /// `vision.video_state()`, serve/service.py 1443, 1467).
     pub(crate) video: watch::Receiver<Option<String>>,
-    /// The engine's vision kind (fix 1): `dynamic` is the in-engine encoder the
-    /// media path reads through (`--vision`), a sidecar mode is NOT ported yet
-    /// (the sidecar's `_encode_one`, vision.py 512-546 - phase 4) and `off` is
-    /// no vision at all (Python's `self.vision is None`, serve/service.py 1449,
-    /// 1508). The media gates read it: `park_media` refuses a sidecar config
-    /// with the mode's own words and the no-vision text for `Off`.
+    /// The engine's RESOLVED vision kind (phase 4): the launch's `--vision` -
+    /// `dynamic` is the in-engine encoder the media path reads through, a
+    /// sidecar mode (`cpu`/a card number) runs the [`sidecar`](Self::sidecar)
+    /// encoder's own process, and `off` is no vision at all (Python's `self.vision
+    /// is None`, serve/service.py 1449, 1508). The media gates read it for the
+    /// no-vision text; the encoder choice reads the [`sidecar`](Self::sidecar).
     pub(crate) vision_mode: Vision,
+    /// The external vision sidecar (phase 4): Python's `Service.vision` `Vision`
+    /// half (basalt @ 0db0a4faa serve/server.py 448-453) when the launch's
+    /// resolved kind is a sidecar. `None` for the in-engine encoder (`dynamic`)
+    /// and for no vision; the media pipeline encodes through it (its own pipe,
+    /// [`SidecarEncoder`](crate::basalt::vision::sidecar::SidecarEncoder)) when
+    /// it is `Some`. Carried from the backend, which claims it once per model
+    /// and keeps it alive across the engine's restarts.
+    pub(crate) sidecar: Option<Arc<crate::basalt::vision::sidecar::SidecarVision>>,
 }
 
 impl SessionTask {
@@ -355,11 +363,15 @@ pub(super) struct Task {
     pub(super) vision: Arc<VisionCache>,
     /// The engine's live `VIDEO ` line watch (`MV1b` slice 6).
     pub(super) video: watch::Receiver<Option<String>>,
-    /// The engine's vision kind (fix 1): the media gates read it - `InEngine`
-    /// is the kind the `ENC`/`ENCV` pipe reads through, `Sidecar` is refused
-    /// with the mode's own words (not ported yet, phase 4) and `Off` refuses
-    /// with the `--vision` text (Python's `self.vision is None`).
+    /// The engine's RESOLVED vision kind (phase 4): the media gates read it -
+    /// `InEngine` is the kind the `ENC`/`ENCV` pipe reads through, `Sidecar`
+    /// encodes through the [`sidecar`](Self::sidecar)'s own process and `Off`
+    /// refuses with the `--vision` text (Python's `self.vision is None`).
     pub(super) vision_mode: Vision,
+    /// The external vision sidecar (phase 4): `Some` when the launch's resolved
+    /// kind is a sidecar, the media pipeline's encoder for it; `None` for the
+    /// in-engine encoder and for no vision.
+    pub(super) sidecar: Option<Arc<crate::basalt::vision::sidecar::SidecarVision>>,
     /// Python's `ProcessEngine.ended` (process.py P921): an encode or command
     /// timeout RETIRED this task's engine (`_retire`), so `alive()` is false
     /// from here on - a queued or new encode job answers the alive refusal
@@ -438,6 +450,9 @@ impl Task {
             vision: links.vision,
             video: links.video,
             vision_mode: links.vision_mode,
+            // Phase 4: the sidecar encoder the links carry (Some for a sidecar
+            // launch, None for the in-engine encoder and for no vision).
+            sidecar: links.sidecar,
             // Fix 1: nothing has retired this task's engine yet.
             retired: false,
             job_tx: None,

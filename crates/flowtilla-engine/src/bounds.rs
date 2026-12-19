@@ -68,6 +68,14 @@ pub const ENGINE_OP_S: u64 = 120;
 /// `serve/engine/vision.py` L26).
 pub const VISION_ENCODE_S: u64 = 300;
 
+/// How long a start of the vision sidecar encoder waits for its `READY` line,
+/// then the encoder is killed and the start fails ("a cold model load or a slow
+/// encode is not a hang", but a silent encoder is ended).
+///
+/// Python: `VISION_READY_S = 300.0`, `serve/engine/vision.py` L25 (the engine's
+/// twin is `ENGINE_READY_S`; the sidecar's own is this one, `vision.py` L247).
+pub const VISION_READY_S: u64 = 300;
+
 /// An engine that was ready and has not answered ready for this long is failed:
 /// `SGLang`'s 503 also means wedged, so a timed-out probe reads as `Loading`.
 ///

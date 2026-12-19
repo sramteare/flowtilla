@@ -99,6 +99,15 @@ impl BasaltBackend {
         mut on_spawn: SpawnReport,
     ) -> EngineResult<Ready> {
         let prior = self.claim_start(generation)?;
+        // Phase 4: the sidecar encoder comes up FIRST - "a GPU encoder takes its
+        // VRAM before the engine sizes its cache" (basalt @ 0db0a4faa
+        // serve/service.py 520-522) - and a start that cannot bring it up (a
+        // missing program, a handshake that fails) gives the claim back, as
+        // every failure below does. A model with no sidecar kind answers at once.
+        if let Err(error) = self.begin_start(spec).await {
+            self.run.send(prior).ok();
+            return Err(error);
+        }
         let launches = argv::launch(spec, &self.engine_bin, self.known.as_ref(), &self.opts);
         let Some(only) = launches.into_iter().next() else {
             self.run.send(prior).ok();

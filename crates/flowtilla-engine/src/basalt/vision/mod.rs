@@ -21,9 +21,14 @@
 //! The ENC/ENCV orchestration over the engine pipe (plan §3 slice 5) is not
 //! here yet: [`cache::Encoder`] is the seam it implements, and the cache's
 //! `prepare` / `encode_images_with` / `encode_media_with` are what it drives.
+//!
+//! Phase 4 adds [`sidecar`]: the external `basalt-vision` encoder process a
+//! `--vision cpu` / GPU-number model runs through - the same cache, its own
+//! pipe, its own lifecycle (the `Vision` half of `serve/engine/vision.py`).
 
 pub mod cache;
 pub mod prompt;
+pub mod sidecar;
 pub mod sources;
 pub mod video;
 pub mod workdir;
