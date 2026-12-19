@@ -1,9 +1,9 @@
 # MV1b slice 7: the real-GPU vision check
 
-Status: RUN on 2026-12-18 (GPU-QUEUE rows 29 and 32; results in plan row MV1b). This page is the checklist the GPU
-window runs for the two live vision models
-(`DeepSeek-V4.1-Flash-1214` and `qwen3.8-flash-next-vision`, the shapes the live config serves: both `vision: dynamic`,
-the first reading images only, the second reading video too). It is a public-repo page, so it names no host, path, port,
+Status: RUN on 2026-12-18 (GPU-QUEUE rows 29, 32 and 33; results in plan row MV1b). This page is the checklist the
+GPU window runs for the three live vision models (`DeepSeek-V4.1-Flash-1214`, `qwen3.8-flash-next-vision` and
+`qwen4-35b-a3b`, the shapes the live config serves: all `vision: dynamic`, the first reading images only, the other
+two reading video too). It is a public-repo page, so it names no host, path, port,
 card or unit name: every value marked `<like this>` is filled in the window's GPU-QUEUE row before the window, read
 from the running system on the day, never from memory. Nothing in this file is a window result: the results are in
 the plan's MV1b row. The orchestrator schedules the window; this page is what the window owner runs in it.
@@ -22,19 +22,19 @@ only.
   user has allowed the stop/swap for this check; the window owner stops the canary at the window's start and starts
   it again at the end (canary.md §4.1 names the commands), or serves the check from the swap window if the booking
   shape is the swap one. Nothing else on the card runs during the check.
-- The two packs: the SAME pack files the incumbent router serves for the two models (read from the live config's
+- The three packs: the SAME pack files the incumbent router serves for the three models (read from the live config's
   model entries on the day, never from an older note), and the engine binary at least as new as the incumbent's.
 
 ## 2. Pre-checks before any request
 
-For each of the two models, with `<pack>` the pack's path and `<engine-bin>` the engine binary:
+For each of the three models, with `<pack>` the pack's path and `<engine-bin>` the engine binary:
 
 1. Record `<engine-bin> --version` and the sha256 of the engine binary and of `<pack>` in the GPU-QUEUE row (the
    engine has no `--check` argument).
 2. The pack opens: the Flowtilla server's start-up reads it (a pack that cannot be read refuses the model at
    start-up; the model must reach `loaded` before the requests run).
 3. The Flowtilla config for the check carries, per model:
-   - `"vision": "dynamic"` (the live config's own word for both models - `serve/server.py`'s EngineVision shape);
+   - `"vision": "dynamic"` (the live config's own word for all three models - `serve/server.py`'s EngineVision shape);
    - the image policy the live config names (`--image-dir` / `--image-url-host` / `--image-remote-only` equivalents:
      `image-dir`, `image-url-host`, `image-remote-only`), or the defaults if the live config names none;
    - `video-max-tokens` as the live config names it (unset: the dialect's figure, then 8192 -
@@ -44,7 +44,7 @@ For each of the two models, with `<pack>` the pack's path and `<engine-bin>` the
    - `model-cache-mib` 0 (parking 0, the canary's shape) so the check's model never parks mid-window.
 4. The Python reference tree is at the commit the goldens are pinned to - the `_reference` field every
    `conformance/golden/python/*.json` golden carries names it - with its `.venv`.
-5. The window's GPU-QUEUE row carries, before the window: `<card>`, the two `<pack>` paths and their checksums,
+5. The window's GPU-QUEUE row carries, before the window: `<card>`, the three `<pack>` paths and their checksums,
    `<engine-bin>` and its version, the Flowtilla config path, the Python config path, the two ports, and the
    stop/start commands for the canary.
 
@@ -63,6 +63,8 @@ CPU side pins (`mv1b_status.rs`, `openai_lc2_props_status.rs`, `tg1a_identity.rs
 | `/props` `basalt.capabilities` | the fixed three | the fixed three plus `video` once the line says `on...` |
 | `/health` `images` | `true` | `true` |
 
+`qwen4-35b-a3b` (dynamic, video too) expects the same values as `qwen3.8-flash-next-vision` in every row.
+
 The `video` words are LIVE reads of the engine's `VIDEO on|off <why>` line (the engine dlopens FFmpeg and reports at
 READY; `/usr/bin/ffmpeg` presence is irrelevant). Record the engine's log line verbatim: an
 `off ...` line is a finding (the check still runs its image request; the video request must then refuse with
@@ -73,15 +75,15 @@ ports, no shared cache) and read the same routes: the rows must match. This is t
 
 ## 4. The requests (per model)
 
-One image request and - for the model that reads video - one video request, through each of the three generation
+One image request and - for each model that reads video - one video request, through each of the three generation
 routes (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`), non-streaming first, then one streaming pass.
 
-1. **Image** (`DeepSeek-V4.1-Flash-1214` and `qwen3.8-flash-next-vision`): a user turn of a text part and one image
+1. **Image** (all three models): a user turn of a text part and one image
    part whose source the encoder can read - a `data:` URL of a small real PNG (the same source both servers get,
    byte for byte; record its sha256 in the row). Expected: 200, a reply, and on the Flowtilla side an `ENC` line
    carrying the image and one `ENC OK` reply, then a `req-*.sve` embeddings file the GENI line names, unlinked at
    the request's teardown (the engine's log carries the GENI word; the scratch file must be gone after the reply).
-2. **Video** (`qwen3.8-flash-next-vision` only): a user turn of a text part and one video part - a `data:` URL of a
+2. **Video** (`qwen3.8-flash-next-vision` and `qwen4-35b-a3b`): a user turn of a text part and one video part - a `data:` URL of a
    short real clip, with `fps` and `max_frames` in the engine's ranges (`fps (0,60]`, `max_frames [4,768]`).
    Expected: 200, an `ENCV` line, an `ENC OK <groups> <nx> <ny> <ms> <times>` reply, the video marker spliced into
    the prompt as per-group `<t seconds>` rows with pre-expanded pads, and the same GENI/sve lifecycle as the image.
@@ -105,7 +107,7 @@ Into the GPU-QUEUE row (or the report it feeds), per model:
 - the engine's `VIDEO` line verbatim, and every `ENC`/`ENCV`/`ENC OK`/`GENI` line the two requests produce;
 - the request bodies (with the image/video sources' sha256), the reply bodies, and the status of each;
 - the `req-*.sve` record counts (the embeddings the GENI names) and proof the scratch file is unlinked after;
-- the two packs' checksums and the engine version;
+- the three packs' checksums and the engine version;
 - the canary's stop and start readbacks (canary.md §4.1).
 
 A mismatch anywhere in §3 or §4 is a finding: record it, roll the check back (the canary restart), and report - the
