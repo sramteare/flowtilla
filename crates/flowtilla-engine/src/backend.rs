@@ -281,9 +281,14 @@ pub struct Spawned {
 /// The callback a backend calls as soon as the process exists, before
 /// readiness; the actor turns its argument into the spawned event.
 ///
+/// May be called again for the SAME generation when a backend relaunches its
+/// child within one start (BP2: the `openai_child` EADDRINUSE retry); the LAST
+/// call wins: the router's registry replaces a same-generation tree
+/// (`flowtilla-router` registry `on_spawned`).
+///
 /// Python: the pid reporting inside `ProcessEngine.restart` before the READY
 /// read (`serve/engine/process.py`).
-pub type SpawnReport = Box<dyn FnOnce(Spawned) + Send>;
+pub type SpawnReport = Box<dyn FnMut(Spawned) + Send>;
 
 /// The engine is up: READY answered and the engine can take requests.
 ///
@@ -534,7 +539,9 @@ pub type ParkCheck = Box<dyn FnOnce(Parked) -> bool + Send>;
 pub trait Backend: Send + Sync + 'static {
     /// Start the engine: spawn it, report the pid tree through `on_spawn` as
     /// soon as it exists (echoing `generation`), then wait for readiness up
-    /// to [`bounds::ENGINE_READY_S`](crate::bounds::ENGINE_READY_S).
+    /// to [`bounds::ENGINE_READY_S`](crate::bounds::ENGINE_READY_S). A backend
+    /// that relaunches its child within one start calls `on_spawn` again for
+    /// the same generation; the LAST call wins (see [`SpawnReport`]).
     ///
     /// Python: `ProcessEngine.restart` (`serve/engine/process.py`); a start
     /// that fails after the spawn is `UpThenFail`/`StuckEngine` of

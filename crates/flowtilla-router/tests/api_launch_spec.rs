@@ -53,7 +53,7 @@ impl Backend for SpecRecorder {
         &self,
         spec: &LaunchSpec,
         generation: EngineGeneration,
-        on_spawn: SpawnReport,
+        mut on_spawn: SpawnReport,
     ) -> impl Future<Output = EngineResult<Ready>> + Send {
         self.starts.fetch_add(1, Ordering::SeqCst);
         let _ = self.seen.set(spec.clone());

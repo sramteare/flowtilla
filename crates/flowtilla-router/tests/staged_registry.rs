@@ -61,7 +61,7 @@ impl Backend for RecordingBackend {
         &self,
         _spec: &LaunchSpec,
         generation: EngineGeneration,
-        on_spawn: SpawnReport,
+        mut on_spawn: SpawnReport,
     ) -> impl Future<Output = EngineResult<Ready>> + Send {
         self.starts.fetch_add(1, Ordering::SeqCst);
         async move {

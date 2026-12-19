@@ -69,7 +69,25 @@ fn scratch(name: &str) -> PathBuf {
 /// A test profile: `argv` verbatim, the health probe on `/health` with the
 /// llama.cpp status pair (503 loading, 200 ready), one env pair that proves
 /// the rendering reaches the child, and `signals` as the stop method.
+/// Wrap a shell child that stays alive (`sleep` in its script) so it owns the
+/// picked pool port with a `socat` proxy to the fake at `{free_vram_mib}`:
+/// owned readiness needs the port's listener inside the child tree. Scripts
+/// that die before ready (no `sleep`) stay verbatim.
+fn proxied_argv(argv: &[&str]) -> Vec<String> {
+    if argv.len() >= 3 && argv[0] == "sh" && argv[1] == "-c" && argv[2].contains("sleep") {
+        let script = format!(
+            "socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{{free_vram_mib}} & {}",
+            argv[2]
+        );
+        let mut out = vec![argv[0].to_string(), argv[1].to_string(), script];
+        out.extend(argv[3..].iter().map(std::string::ToString::to_string));
+        return out;
+    }
+    argv.iter().map(std::string::ToString::to_string).collect()
+}
+
 fn profile(name: &str, argv: &[&str], sleep: bool) -> EngineProfile {
+    let argv = proxied_argv(argv);
     let mut body = json!({
         "name": name,
         "argv": argv,
@@ -88,10 +106,11 @@ fn profile(name: &str, argv: &[&str], sleep: bool) -> EngineProfile {
         .unwrap()
 }
 
-/// A launch of a fake at `port`: the port is the fake's, so the health probe
-/// of the shell child answers from the fake.
+/// A launch whose child owns a picked port proxying to a fake at `port`:
+/// `free_vram_mib` carries the fake's port into the proxy script, and the
+/// backend picks the child's own port (`{port}`).
 fn spec(port: u16) -> LaunchSpec {
-    LaunchSpec::new("m", "/m/x.gguf").with_port(Some(port))
+    LaunchSpec::new("m", "/m/x.gguf").with_free_vram_mib(vec![u64::from(port)])
 }
 
 /// Short deadlines: readiness, the readiness poll, one probe, the
@@ -1089,7 +1108,8 @@ async fn a_reserved_port_and_a_bad_generation_are_refused_before_any_spawn() {
         Duration::from_secs(2),
     ));
     let (report, seen) = spawn_report();
-    let error = bounded!(backend.start(&spec(8000), Generation(1), report.into_report()))
+    let reserved = LaunchSpec::new("m", "/m/x.gguf").with_port(Some(8000));
+    let error = bounded!(backend.start(&reserved, Generation(1), report.into_report()))
         .expect_err("8000 is the router's own port");
     let EngineError::Start(text) = error else {
         panic!("a reserved port is refused as Start, got {error:?}");

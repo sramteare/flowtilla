@@ -96,7 +96,7 @@ impl BasaltBackend {
         &self,
         spec: &LaunchSpec,
         generation: Generation,
-        on_spawn: SpawnReport,
+        mut on_spawn: SpawnReport,
     ) -> EngineResult<Ready> {
         let prior = self.claim_start(generation)?;
         let launches = argv::launch(spec, &self.engine_bin, self.known.as_ref(), &self.opts);
