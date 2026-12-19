@@ -51,6 +51,17 @@ pub fn after_event(core: &mut Core, now: Instant) -> Vec<Effect> {
     effects
 }
 
+/// Run after the worker pass of every deciding event: mark the shrinks the pass's
+/// own swap or drain just made (a swap opens inside the pass, after `after_event`).
+pub fn after_pass(core: &mut Core) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    if core.config.replace_grace.is_none() {
+        return effects;
+    }
+    shrink_mark(core, &mut effects);
+    effects
+}
+
 /// Mark a resident model for a SHRINK: it stands on a multi-card placement whose
 /// cards a newcomer is about to take (the swap's olds, or a reserve), and it has
 /// another placement with FEWER cards that is free once the newcomer stands. The

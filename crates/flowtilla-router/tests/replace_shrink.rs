@@ -238,11 +238,6 @@ fn shrink_for_another_models_load() {
     let y_on = driver.core().models[&y].placements[0];
     let mark = driver.mark();
     let _t = driver.join(y);
-    // The swap to Y opens in the worker pass that follows this event, and the
-    // ending of M is answered by the next event, which takes M out of
-    // `residents` before its re-place check runs. A beat lets the shrink be
-    // marked while M still stands on `[0, 1]`.
-    driver.advance(Duration::from_secs(1));
     answer_open(&mut driver);
     assert!(driver.core().residents.contains(&y), "Y is resident");
     assert_eq!(active(&driver, y), Some(y_on), "Y is resident on [0]");

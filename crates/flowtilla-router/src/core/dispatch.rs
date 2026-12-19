@@ -205,6 +205,8 @@ impl Core {
             // its ending are picked up by the same pass.
             effects.extend(crate::replace::after_event(self, now));
             effects.extend(crate::schedule::pass(self, now));
+            // A swap opens inside the pass, so the shrink it makes is marked here.
+            effects.extend(crate::replace::after_pass(self));
         } else {
             // An event that makes no decision still leaves the worker promised a
             // wake-up: the beat is what re-arms a deadline that has already
