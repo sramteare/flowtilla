@@ -19,12 +19,11 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
-use flowtilla_api::errors::py_string;
 use flowtilla_router::api::RouterHandle;
 use futures_util::Stream;
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
-use super::body::{json_response, msg_body};
+use super::body::{json_response, msg_body, py_dumps};
 use super::gates;
 use super::unquote_plus;
 use super::{ServerConfig, Shared};
@@ -148,33 +147,6 @@ fn parse_query(query: &str, keep_blank: bool) -> Vec<(String, String)> {
 /// The first value of `name`, as `query.get(name, [default])[0]` reads it.
 fn value_of<'a>(query: &'a [(String, String)], name: &str) -> Option<&'a str> {
     query.iter().find(|(key, _)| key == name).map(|(_, v)| v.as_str())
-}
-
-/// A value as `CPython`'s `json.dumps(value, ensure_ascii=False)` writes it
-/// (`serve/handler.py` 439 `_json` and `serve/api/logs.py` 30 both dump with
-/// the default separators): the value's own key order - `serde_json` preserves
-/// it in this build - one space after every `:` and `,`, [`py_string`]'s
-/// escaping for strings, and `serde_json`'s own rendering for numbers, bools
-/// and null, which is the Python's for the figures the ring carries (`1000.0`
-/// for a whole-second stamp, `40` for an id).
-fn py_dumps(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let parts: Vec<String> = map
-                .iter()
-                .map(|(key, val)| format!("{}: {}", py_string(key), py_dumps(val)))
-                .collect();
-            format!("{{{}}}", parts.join(", "))
-        }
-        serde_json::Value::Array(items) => {
-            let parts: Vec<String> = items.iter().map(py_dumps).collect();
-            format!("[{}]", parts.join(", "))
-        }
-        serde_json::Value::String(text) => py_string(text),
-        serde_json::Value::Number(number) => number.to_string(),
-        serde_json::Value::Bool(flag) => flag.to_string(),
-        serde_json::Value::Null => "null".to_string(),
-    }
 }
 
 /// Python's `int(str)` within i64 (saturating past it - the route clamps

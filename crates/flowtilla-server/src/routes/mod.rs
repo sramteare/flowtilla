@@ -43,6 +43,7 @@ mod pyjson;
 mod responses;
 mod status;
 mod turn;
+pub mod ui_state;
 mod util;
 pub mod web;
 
@@ -277,7 +278,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         cfg: Arc::new(cfg),
         startup,
     };
-    let mut app = Router::new()
+    let app = Router::new()
         .route("/health", get(status::health))
         .route("/api/health", get(status::health))
         .route("/v1/models", get(status::models))
@@ -313,6 +314,8 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         // then fronts these routes, as Python's `parse_request` fronts the
         // page and the file branches (`serve/handler.py` 464-503).
         .merge(web::router().with_state(()));
+    let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone());
+    let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));
     // TM10b-2b-1: merged before the fallback and under the edge layer, as the
     // web router is, so Python's `parse_request` still fronts them
     // (handler.py 497-549, 623-744). No path overlaps a mounted one.
