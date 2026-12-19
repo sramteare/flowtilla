@@ -57,7 +57,8 @@ pub struct Config {
 pub enum ReplaceKind {
     /// The model moves to an EARLIER (more preferred) group.
     Grow,
-    /// The model moves to a LATER (less preferred) group; later task, unused.
+    /// The model moves to a placement with FEWER cards because a newcomer (another
+    /// model's load or a reserve) takes one of its cards (see `replace::shrink_mark`).
     Shrink,
 }
 

@@ -67,7 +67,7 @@ pub fn after_pass(core: &mut Core) -> Vec<Effect> {
 /// existing [`reload`] step then queues its preload once its engine is ended, and
 /// the pick lands it on the smaller placement.
 ///
-/// One model is marked at a time per event (the first that qualifies wins). The
+/// Every model that qualifies in this event is marked. The
 /// model must not already be in [`Core::replacing`]: a re-place under way is left
 /// alone.
 fn shrink_mark(core: &mut Core, effects: &mut Vec<Effect>) {

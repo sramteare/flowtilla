@@ -1722,10 +1722,4 @@ mod tests {
         assert_eq!(refused(&["--replace-grace", "inf"]), want);
         assert_eq!(refused(&["--replace-grace", "1e20"]), want);
     }
-
-    #[test]
-    fn huge_replace_grace_is_refused() {
-        let want = "--replace-grace must be a number of seconds, 0 or more";
-        assert_eq!(refused(&["--replace-grace", "1e20"]), want);
-    }
 }
