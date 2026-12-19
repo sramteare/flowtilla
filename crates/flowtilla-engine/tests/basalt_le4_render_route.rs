@@ -7,7 +7,7 @@
 //! of the same request already carrying the form Python's rule produces, never
 //! a value copied from a run.
 
-use flowtilla_engine::basalt::render::{deepseek41, render, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{deepseek41, qwen4_effort_hook, render, RenderModel, RenderTemplate};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, Role, ToolCall};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::bpe::Bpe;
@@ -18,7 +18,7 @@ use serde_json::Value;
 #[path = "data/basalt_le4/render_models.rs"]
 mod render_models;
 
-use render_models::{base_effort, fake_bpe, qwen4_effort, qwen_forced_opening};
+use render_models::{base_effort, fake_bpe, qwen_forced_opening};
 
 fn tok() -> &'static Bpe {
     Box::leak(Box::new(fake_bpe()))
@@ -33,7 +33,7 @@ fn qwen4_model() -> RenderModel {
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort,
+        effort_level: qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }
