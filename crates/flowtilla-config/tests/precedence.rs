@@ -667,3 +667,51 @@ fn idle_zero_reads_through() {
     let a = parse("idle_zero_file", &[], Some(json!({"server": {"idle-sleep": 0}})));
     assert_eq!(a.idle_sleep(), Some(0.0));
 }
+
+/// `--replace-grace` (Phase 6 step 7): a SERVER option, typed onto `ServerArgs`
+/// off the merged server words - the command line's value over the file's
+/// `"server"` section, unset reading as `None`.
+#[test]
+fn replace_grace_option_precedence() {
+    // the command line types it onto ServerArgs
+    let a = parse("replace_grace_cli", &["--replace-grace", "90"], None);
+    assert_eq!(a.args.replace_grace, Some(90.0));
+
+    // the file's "server" section carries it (a server option, not a model one)
+    let a = parse(
+        "replace_grace_file",
+        &[],
+        Some(json!({"server": {"replace-grace": 30}})),
+    );
+    assert_eq!(a.args.replace_grace, Some(30.0));
+
+    // the command line wins over the file
+    let a = parse(
+        "replace_grace_cli_wins",
+        &["--replace-grace", "5"],
+        Some(json!({"server": {"replace-grace": 30}})),
+    );
+    assert_eq!(a.args.replace_grace, Some(5.0));
+
+    // unset reads as None
+    let a = parse("replace_grace_none", &[], None);
+    assert_eq!(a.args.replace_grace, None);
+}
+
+/// `--replace-grace` is a server option only: a model entry that names it is
+/// refused like every server option (schema.rs's entry parse, the
+/// `server_option` branch), with the same text.
+#[test]
+fn replace_grace_entry_refused() {
+    let p = conf(
+        "replace_grace_entry",
+        &json!({"version": 2, "models": [{"model": "m.basalt", "replace-grace": 30}]}),
+    );
+    match schema::load_config_file(&p) {
+        Err(e) => assert!(
+            e.contains("a server option, set it under \"server\""),
+            "got: {e}"
+        ),
+        Ok(_) => panic!("a model entry's \"replace-grace\" must refuse"),
+    }
+}
