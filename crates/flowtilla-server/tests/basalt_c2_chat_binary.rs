@@ -1542,7 +1542,7 @@ fn a_non_bool_preserve_reasoning_is_refused_400_with_pythons_words() {
 /// to 100, and the Qwen4 dialect refuses the `int` (serve/models/qwen4.py
 /// 131-132), so the case is a **400** `invalid_request_error` whose `message`
 /// is the corpus's own `refused` text word for word - the render's `effort_level`
-/// (`qwen4_effort`, crates/flowtilla-server/src/basalt_kit.rs) parses the digit
+/// (`qwen4_effort_hook`, crates/flowtilla-engine/src/basalt/render.rs) parses the digit
 /// run back to an `int` so its `Err` is Python's words - and NO PROMPT reaches
 /// the engine: the refusal stands at the render's effort seam, on every pack.
 /// The reply shape mirrors the preserve refusal's - collected JSON, not chunked.
