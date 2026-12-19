@@ -200,6 +200,10 @@ impl Core {
             }
         }
         if decides {
+            // The re-place check (Phase 6 step 7) runs after every deciding
+            // event and before the worker pass, so a re-place's preload and
+            // its ending are picked up by the same pass.
+            effects.extend(crate::replace::after_event(self, now));
             effects.extend(crate::schedule::pass(self, now));
         } else {
             // An event that makes no decision still leaves the worker promised a
