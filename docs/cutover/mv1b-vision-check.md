@@ -22,7 +22,7 @@ only.
   user has allowed the stop/swap for this check; the window owner stops the canary at the window's start and starts
   it again at the end (canary.md §4.1 names the commands), or serves the check from the swap window if the booking
   shape is the swap one. Nothing else on the card runs during the check.
-- The two packs: the SAME pack files the incumbent router serves for the two models (read from the live config's
+- The three packs: the SAME pack files the incumbent router serves for the three models (read from the live config's
   model entries on the day, never from an older note), and the engine binary at least as new as the incumbent's.
 
 ## 2. Pre-checks before any request
@@ -34,7 +34,7 @@ For each of the three models, with `<pack>` the pack's path and `<engine-bin>` t
 2. The pack opens: the Flowtilla server's start-up reads it (a pack that cannot be read refuses the model at
    start-up; the model must reach `loaded` before the requests run).
 3. The Flowtilla config for the check carries, per model:
-   - `"vision": "dynamic"` (the live config's own word for both models - `serve/server.py`'s EngineVision shape);
+   - `"vision": "dynamic"` (the live config's own word for all three models - `serve/server.py`'s EngineVision shape);
    - the image policy the live config names (`--image-dir` / `--image-url-host` / `--image-remote-only` equivalents:
      `image-dir`, `image-url-host`, `image-remote-only`), or the defaults if the live config names none;
    - `video-max-tokens` as the live config names it (unset: the dialect's figure, then 8192 -
@@ -44,7 +44,7 @@ For each of the three models, with `<pack>` the pack's path and `<engine-bin>` t
    - `model-cache-mib` 0 (parking 0, the canary's shape) so the check's model never parks mid-window.
 4. The Python reference tree is at the commit the goldens are pinned to - the `_reference` field every
    `conformance/golden/python/*.json` golden carries names it - with its `.venv`.
-5. The window's GPU-QUEUE row carries, before the window: `<card>`, the two `<pack>` paths and their checksums,
+5. The window's GPU-QUEUE row carries, before the window: `<card>`, the three `<pack>` paths and their checksums,
    `<engine-bin>` and its version, the Flowtilla config path, the Python config path, the two ports, and the
    stop/start commands for the canary.
 
@@ -75,7 +75,7 @@ ports, no shared cache) and read the same routes: the rows must match. This is t
 
 ## 4. The requests (per model)
 
-One image request and - for the model that reads video - one video request, through each of the three generation
+One image request and - for each model that reads video - one video request, through each of the three generation
 routes (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`), non-streaming first, then one streaming pass.
 
 1. **Image** (all three models): a user turn of a text part and one image
@@ -107,7 +107,7 @@ Into the GPU-QUEUE row (or the report it feeds), per model:
 - the engine's `VIDEO` line verbatim, and every `ENC`/`ENCV`/`ENC OK`/`GENI` line the two requests produce;
 - the request bodies (with the image/video sources' sha256), the reply bodies, and the status of each;
 - the `req-*.sve` record counts (the embeddings the GENI names) and proof the scratch file is unlinked after;
-- the two packs' checksums and the engine version;
+- the three packs' checksums and the engine version;
 - the canary's stop and start readbacks (canary.md §4.1).
 
 A mismatch anywhere in §3 or §4 is a finding: record it, roll the check back (the canary restart), and report - the
