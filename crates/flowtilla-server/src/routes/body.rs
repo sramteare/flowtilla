@@ -8,6 +8,7 @@ use axum::body::Bytes;
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use flowtilla_api::errors::py_string;
 use flowtilla_api::errors::{retry_after_secs, status_and_body};
 use flowtilla_router::api::{Card, Reply, ReplyWaiter, RouterError};
 use futures_util::TryStreamExt;
@@ -124,6 +125,32 @@ pub(crate) use flowtilla_api::errors::msg_body;
 /// The `_json` writer of `serve/handler.py` 434-444.
 pub(crate) fn json_response(status: StatusCode, body: &str) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+}
+
+/// A value as `CPython`'s `json.dumps(value, ensure_ascii=False)` writes it
+/// (`serve/handler.py` 439 `_json` and `serve/api/logs.py` 30 both dump with
+/// the default separators): the value's own key order - `serde_json` preserves
+/// it in this build - one space after every `:` and `,`, [`py_string`]'s
+/// escaping for strings, and `serde_json`'s own rendering for numbers, bools
+/// and null, which is the Python's for the figures the server's rings carry.
+pub(crate) fn py_dumps(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .map(|(key, val)| format!("{}: {}", py_string(key), py_dumps(val)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        serde_json::Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(py_dumps).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        serde_json::Value::String(text) => py_string(text),
+        serde_json::Value::Number(number) => number.to_string(),
+        serde_json::Value::Bool(flag) => flag.to_string(),
+        serde_json::Value::Null => "null".to_string(),
+    }
 }
 
 /// Python: `serve/handler.py` 400-412 - a `{"status": ...}` answer.
