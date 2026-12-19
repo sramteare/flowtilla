@@ -49,6 +49,9 @@ pub struct ServerArgs {
     /// (Python `--idle-unload`, `serve/config.py:816`: a float of seconds)
     #[arg(long, allow_hyphen_values = true)]
     pub idle_unload: Option<f64>,
+    /// re-place a resident model on a more preferred placement once it has had no requests this many seconds; 0 = off
+    #[arg(long, allow_hyphen_values = true)]
+    pub replace_grace: Option<f64>,
     /// run a scripted engine instead of the model
     #[arg(long)]
     pub mock_engine: bool,
