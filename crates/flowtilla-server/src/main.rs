@@ -454,7 +454,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     cfg.live.totals = Some(totals);
     let api_key = cfg.api_key.clone();
     let (recorder, app) = (cfg.recorder.clone(), routes::app(handle.clone(), cfg));
-    ready_line(&host, port, &api_key);
+    ready_line(&host, listener.local_addr().map_or(port, |addr| addr.port()), &api_key);
     // j. the registration pass (rule 12c, prep 2 / HOOK R1): the Python's
     // `register` thread (`serve/server.py:729-819 @ basalt 0db0a4faa`), AFTER
     // the listener is bound and AFTER the `[ready]` line (H8: the Python
@@ -604,7 +604,9 @@ fn ledger_setup(setup: &mut Setup) -> (Option<PathBuf>, PathBuf) {
 /// console line is a `tracing` event instead: docs/design.md line 87), and the
 /// open-server warning beyond loopback (`:693-701`), whose LAN address lines
 /// stand skipped: `security::lan_addresses` lives behind the crate's private
-/// `mod security` (`lib.rs`), and the binary has no public door to it.
+/// `mod security` (`lib.rs`), and the binary has no public door to it. `port`
+/// is the port the listener bound: unchanged for a nonzero `--port`, and the
+/// OS-picked one for `--port 0`.
 fn ready_line(host: &str, port: u16, api_key: &str) {
     tracing::info!("ready http://{host}:{port}/v1");
     if flowtilla_config::cli::exposed_without_key(host, api_key) {

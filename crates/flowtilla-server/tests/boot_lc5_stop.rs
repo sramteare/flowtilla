@@ -36,7 +36,11 @@
 //! `logs/tmp/lc5-stop/<test>`. Every wait is a bounded poll on a real
 //! condition (a log line, a process gone, a socket's state); the only sleep is
 //! the 200 ms gap between two signals, which is the input under test. A
-//! signal goes only to the `flowtilla` pid this test spawned itself.
+//! signal goes only to the `flowtilla` pid this test spawned itself, and the
+//! end of every test ends only this test's own process tree: the test process
+//! is a child subreaper (`support/proc_guard.rs`, one test per process under
+//! nextest) and the `Boot`'s `Drop` kills and reaps that tree - no pid list,
+//! no sweep by port or name.
 //! `socat` is required: a missing one fails every test by name, never skips.
 
 #![allow(
@@ -46,11 +50,12 @@
     clippy::unwrap_used
 )]
 
-#[path = "support/boot_port.rs"]
-mod boot_port;
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
+#[path = "support/proc_guard.rs"]
+mod proc_guard;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -62,6 +67,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fake::{load, start, Resp, Route, Step};
+use proc_guard::{become_subreaper, descendants, end_tree, own_pid, REAP_WAIT};
 use serde_json::json;
 
 /// The bound of waiting for the binary to boot (`/health` 200).
@@ -114,11 +120,32 @@ const DRAIN_OVERRAN_LINE: &str = "the HTTP drain overran";
 const BOOT_FAIL_LINE: &str = "stopping with exit code 1";
 /// The log line that ends the two-second wait after a failed start-up load.
 const BOOT_WAIT_OVER_LINE: &str = "the failed start-up wait is over";
-/// The bound of the whole failed-load exit: the engine child ends after 2 s,
-/// the server waits the Python's 2 s (`serve/server.py:877
-/// @ basalt 0db0a4faa`), the forcing SIGINT carries on with the held drain
-/// to its 10 s bound, and the stop leaves with rc 1.
-const FAILED_LOAD_EXIT_WAIT: Duration = Duration::from_secs(30);
+/// The bound of one failed-load log-line wait: 30 s, not [`LINE_WAIT`]'s 10 s.
+/// The test cannot wait on the server's exit and then read the line out of it:
+/// the stalled request holds the HTTP drain, so the server cannot leave until
+/// this test sends the forcing SIGINT, and that may only go after the
+/// wait-over line (`rc = 1` is set after the two-second wait,
+/// `serve/server.py:878 @ basalt 0db0a4faa`). [`LINE_WAIT`]'s 10 s failed twice
+/// on 2026-12-10 under a full parallel run - a slow host must take longer, not
+/// fail.
+const FAILED_LOAD_LINE_WAIT: Duration = Duration::from_secs(30);
+/// The budget of the whole failed-load test, from the spawn to the end of its
+/// teardown: ONE deadline, 100 s under nextest's 120 s termination
+/// (`.config/nextest.toml`: 4 periods of 30 s). The run itself takes about
+/// 16 s - the engine child ends after 2 s, the server waits the Python's 2 s
+/// (`serve/server.py:877 @ basalt 0db0a4faa`), the forcing SIGINT carries on
+/// with the held drain to its 10 s bound - and the rest is the headroom a slow
+/// host under a full parallel run needs. The teardown is inside it
+/// (ds-bp1-r6 HIGH: a deadline that ended at the exit left the orphan check's
+/// 20 s and the drop's 10 s reap outside, so a slow run reached ~130 s and
+/// nextest killed it before the drop): the waits up to the exit get the budget
+/// less [`SOCAT_GRACE`] and `proc_guard::REAP_WAIT`, the orphan check what is
+/// left of it less the reap's share, and the Boot's drop keeps `REAP_WAIT`
+/// for its `end_tree`. Each log-line wait caps at [`FAILED_LOAD_LINE_WAIT`].
+const FAILED_LOAD_BUDGET: Duration = Duration::from_secs(100);
+
+// The waits before the teardown must keep a share of the budget.
+const _: () = assert!(FAILED_LOAD_BUDGET.as_secs() > SOCAT_GRACE.as_secs() + REAP_WAIT.as_secs());
 
 /// The first delta's content, written split so the `typos` gate leaves the
 /// fixture's own word alone.
@@ -185,12 +212,6 @@ fn require_socat() {
     let _ = fake::sse_steps;
 }
 
-/// A free port on loopback (never 8000, never 8013).
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free loopback port");
-    listener.local_addr().expect("the bound address").port()
-}
-
 /// The one-profile, one-model `--config`: the profile's child is a loopback
 /// `socat` forwarder from the handed `{port}` to the fake.
 fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
@@ -254,103 +275,45 @@ fn tail(path: &Path) -> String {
     String::from_utf8_lossy(&raw[from..]).into_owned()
 }
 
-/// The pids whose parent is `pid`, read from `/proc`.
-fn children_of(pid: u32) -> Vec<u32> {
-    let mut kids = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return kids;
-    };
-    for entry in entries.flatten() {
-        let Ok(candidate) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if ppid_of(candidate) == Some(pid) {
-            kids.push(candidate);
-        }
-    }
-    kids
-}
-
-/// The parent pid of `pid` from its `/proc` stat line.
-fn ppid_of(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_comm = &stat[stat.rfind(')')? + 1..];
-    let mut fields = after_comm.split_whitespace();
-    let _state = fields.next()?;
-    fields.next()?.parse().ok()
-}
-
-/// One line naming a leftover pid for a failure message: its pid, ppid, pgid,
-/// state and start time from `/proc/<pid>/stat`, and its argv - so a leftover
-/// names itself the way the engine-tree reprokers' describes do, instead of as
-/// a bare pid.
-fn describe_pid(pid: u32) -> String {
-    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return format!("pid {pid} (no /proc stat line)");
-    };
-    let Some(close) = stat.rfind(')') else {
-        return format!("pid {pid} (no stat comm)");
-    };
-    let mut fields = stat[close + 1..].split_whitespace();
-    let state = fields.next().unwrap_or("?");
-    let parent = fields.next().unwrap_or("?");
-    let group = fields.next().unwrap_or("?");
-    // Field 22 is the start time in clock ticks since boot: the pgid (field 5)
-    // is the third token after the comm, so the start time is the seventeenth
-    // token past it.
-    let starttime = fields.nth(16).unwrap_or("?");
-    let argv = fs::read(format!("/proc/{pid}/cmdline"))
-        .map(|raw| {
-            raw.split(|byte| *byte == 0)
-                .filter(|word| !word.is_empty())
-                .map(|word| String::from_utf8_lossy(word).into_owned())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default();
-    format!("pid {pid} ppid {parent} pgid {group} state {state} starttime {starttime} argv: {argv}")
-}
-
-/// True when `/proc/<pid>/cmdline` names `socat`.
-fn is_socat(pid: u32) -> bool {
-    fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|raw| {
-        raw.split(|b| *b == 0)
-            .next()
-            .is_some_and(|word| word.ends_with(b"socat"))
-    })
-}
-
-/// Every live `socat` forwarding to `fake_port`: its argv carries the fake's
-/// port, which only this test run knows - so a match is always this test's
-/// own (grand)child or one it failed to end.
-fn socats_forwarding(fake_port: u16) -> Vec<u32> {
-    let needle = format!("TCP:127.0.0.1:{fake_port}");
-    let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let text = String::from_utf8_lossy(&raw);
-            if text.contains(&needle) && text.contains("socat") {
-                found.push(pid);
+/// The live processes of this test's own tree: every descendant of the test
+/// process ([`descendants`]) but a zombie, which has ended and only waits to
+/// be reaped (`/proc/<pid>/stat` state `Z`, or `X` while it goes away).
+fn live_tree() -> Vec<u32> {
+    descendants(own_pid())
+        .into_iter()
+        .filter(|pid| {
+            // Only an ended process reads as not live: its stat is gone
+            // (`NotFound`) or the read raced its exit (`ESRCH`). Any other
+            // read error is no answer, so it fails the test instead of hiding
+            // a live process (ds-bp1-r6 LOW 3, proc_guard's `ppid_in` rule).
+            match fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => stat
+                    .rfind(')')
+                    .and_then(|end| stat[end + 1..].split_whitespace().next())
+                    .is_some_and(|state| state != "Z" && state != "X"),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::NotFound
+                        || err.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+                {
+                    false
+                }
+                Err(err) => panic!("/proc/{pid}/stat cannot be read: {err}"),
             }
-        }
-    }
-    found
+        })
+        .collect()
 }
 
 /// The started binary and its two log files. Its `Drop` is the last guard:
-/// it ends the `flowtilla` child it owns and every `socat` that still
-/// forwards to this test's fake port (all of them processes the child this
-/// test spawned created; nobody else's process is ever signalled).
+/// it kills and reaps this test's whole process tree
+/// (`proc_guard::end_tree`), so a red test still leaks no process and never
+/// touches another test's.
+///
+/// `port` is 0 until [`wait_bound_port`] has read the port the child bound out
+/// of its `ready` line: the child is spawned with `--port 0`, the OS picks the
+/// number at the bind, and the line is the only place it is written down.
 struct Boot {
     child: Child,
     port: u16,
-    fake_port: u16,
     out_log: PathBuf,
     err_log: PathBuf,
 }
@@ -358,46 +321,43 @@ struct Boot {
 impl Boot {
     fn start(dir: &Path, fake_port: u16) -> Self {
         let config = write_config(dir, fake_port);
-        Self::with_config(dir, &config, fake_port)
+        Self::with_config(dir, &config)
     }
 
-    fn with_config(dir: &Path, config: &Path, fake_port: u16) -> Self {
+    fn with_config(dir: &Path, config: &Path) -> Self {
+        Self::spawn(dir, config, 0)
+    }
+
+    /// The spawn itself. The last argument is the `--port` word: `0` asks the
+    /// OS for a free port at the bind (every test but the refused-port one,
+    /// which hands a port it holds itself).
+    fn spawn(dir: &Path, config: &Path, port: u16) -> Self {
+        // Before the spawn: every process the server starts, and every orphan
+        // of one, stays in this test's own tree for `Drop`'s `reap_tree`.
+        become_subreaper();
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
         let out_log = dir.join("flowtilla.out.log");
         let err_log = dir.join("flowtilla.err.log");
-        // The port race of 2026-12-11: a free port is dropped before the
-        // child binds it, so a concurrent gate can take it in between - the
-        // helper retries a candidate the child refuses as taken.
-        let (child, port) = boot_port::spawn_on_fresh_port(
-            |port| {
-                let out = fs::File::create(&out_log).expect("the stdout log opens");
-                let err = fs::File::create(&err_log).expect("the stderr log opens");
-                let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
-                    .arg("--config")
-                    .arg(config)
-                    .arg("--host")
-                    .arg("127.0.0.1")
-                    .arg("--port")
-                    .arg(port.to_string())
-                    .current_dir(dir)
-                    .env("XDG_CACHE_HOME", &cache)
-                    .env("RUST_LOG", "info")
-                    .stdout(Stdio::from(out))
-                    .stderr(Stdio::from(err))
-                    .spawn()
-                    .expect("the flowtilla binary spawns");
-                boot_port::Spawned {
-                    child,
-                    err_log: err_log.clone(),
-                }
-            },
-            boot_port::fresh_ports(),
-        );
+        let out = fs::File::create(&out_log).expect("the stdout log opens");
+        let err = fs::File::create(&err_log).expect("the stderr log opens");
+        let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
+            .arg("--config")
+            .arg(config)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .current_dir(dir)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("RUST_LOG", "info")
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err))
+            .spawn()
+            .expect("the flowtilla binary spawns");
         Self {
             child,
-            port,
-            fake_port,
+            port: 0,
             out_log,
             err_log,
         }
@@ -421,20 +381,16 @@ impl Boot {
 
 impl Drop for Boot {
     fn drop(&mut self) {
-        let pid = self.child.id();
-        for kid in children_of(pid) {
-            if is_socat(kid) {
-                let _ = Command::new("kill").args(["-9", &kid.to_string()]).status();
-            }
-        }
-        for stray in socats_forwarding(self.fake_port) {
-            let _ = Command::new("kill").args(["-9", &stray.to_string()]).status();
-        }
-        let running = self.child.try_wait().is_ok_and(|status| status.is_none());
-        if running {
-            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
-        }
-        let _ = self.child.wait();
+        // The whole tree of THIS test process, whatever state the server is
+        // in: nextest runs each test in its own process, and the Boot's start
+        // made it a child subreaper, so the server, its engine socat and every
+        // orphan of theirs are in it. `end_tree` SIGKILLs and reaps it until
+        // none is left - no recorded list, no port sweep, and nothing outside
+        // our own tree is ever signalled - and a tree it cannot end within
+        // `REAP_WAIT` fails the test (only logged if it already fails).
+        end_tree(REAP_WAIT);
+        // `end_tree` reaped our child as well; this only settles std's handle.
+        let _ = self.child.try_wait();
     }
 }
 
@@ -504,8 +460,53 @@ fn payload_of(answer: &[u8]) -> Vec<u8> {
     }
 }
 
+/// The port of the `ready http://127.0.0.1:<port>/v1` line a log carries, or
+/// `None`: the digits between the host and `/v1`. A parsed `0` is no port, so
+/// it counts as no line - a binary naming the port it was asked for instead of
+/// the one it bound says nothing a test can connect to.
+fn ready_port(log: &str) -> Option<u16> {
+    let (_, after_host) = log.rsplit_once("ready http://127.0.0.1:")?;
+    let (digits, _) = after_host.split_once('/')?;
+    let port: u16 = digits.parse().ok()?;
+    (port != 0).then_some(port)
+}
+
+/// Poll both logs until the child's `ready` line names the port it bound: the
+/// child is spawned with `--port 0`, so the OS picks the number at the bind and
+/// that line is the only place it is written down. The failure shape is
+/// [`wait_health`]'s - an exited child is said with its log tails, and the wait
+/// is bounded by [`BOOT_WAIT`]. Returns at once once [`Boot::port`] is set.
+async fn wait_bound_port(boot: &mut Boot) {
+    if boot.port != 0 {
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + BOOT_WAIT;
+    loop {
+        let out = fs::read_to_string(&boot.out_log).unwrap_or_default();
+        let err = fs::read_to_string(&boot.err_log).unwrap_or_default();
+        if let Some(port) = ready_port(&out).or_else(|| ready_port(&err)) {
+            boot.port = port;
+            return;
+        }
+        let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
+        assert!(
+            exited.is_none(),
+            "flowtilla exited with {exited:?} before it named the port it bound: {}",
+            boot.tails()
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bound port was never logged within {} s: {}",
+            BOOT_WAIT.as_secs(),
+            boot.tails()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Poll `GET /health` until it answers 200.
 async fn wait_health(boot: &mut Boot) {
+    wait_bound_port(boot).await;
     let deadline = tokio::time::Instant::now() + BOOT_WAIT;
     loop {
         let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
@@ -530,6 +531,7 @@ async fn wait_health(boot: &mut Boot) {
 
 /// Poll `GET /metrics` until the model's row reads `loaded`.
 async fn wait_loaded(boot: &mut Boot) {
+    wait_bound_port(boot).await;
     let deadline = tokio::time::Instant::now() + LOAD_WAIT;
     loop {
         let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
@@ -716,6 +718,7 @@ fn write_stalled_head(socket: &mut TcpStream) {
 /// is up, and the head goes onto the socket in the same breath - the request
 /// is in flight from the first accepted byte.
 async fn stall_first_request(boot: &mut Boot) -> TcpStream {
+    wait_bound_port(boot).await;
     let deadline = tokio::time::Instant::now() + BOOT_WAIT;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], boot.port));
     loop {
@@ -760,35 +763,151 @@ async fn assert_request_in_flight(boot: &mut Boot, stalled: &mut TcpStream) {
     }
 }
 
-/// The test's end: no `socat` of this test still forwards to `fake_port`
-/// (bounded poll on a real condition). With `check_port` the fake's port is
-/// proven bindable again first - but that listener-bind probe is only honest
-/// for a test that started the fake itself: a port this test only named (an
-/// engine endpoint that never answered) can be legitimately held by another
-/// concurrent test or process picking the same ephemeral port, which is no
-/// orphan of this one. Trial gate ldr-c1 (`logs/gate-ldr-c1.out`) failed
-/// `a_failed_eager_first_load_stops_the_server_with_exit_1` on exactly that
-/// probe at a port the test never owned.
-async fn assert_no_orphans(fake_port: u16, check_port: bool) {
-    if check_port {
-        let probe = TcpListener::bind(("127.0.0.1", fake_port));
-        assert!(
-            probe.is_ok(),
-            "the fake's port {fake_port} is still bound after the fake ended"
-        );
-        drop(probe);
+/// The bound of waiting for the fake's own listening socket to close.
+const FAKE_CLOSED_WAIT: Duration = Duration::from_secs(5);
+
+/// The socket inodes of every LISTEN (`0A`) socket on `port`, read from
+/// `/proc/net/tcp` and `/proc/net/tcp6`. Copied from the conformance runner's
+/// `listen_inodes_on_port` (lines 365-400 of
+/// `crates/flowtilla-conformance/src/runner.rs`), which reads the same figure
+/// for the same question; this file copies it instead of reaching into another
+/// crate's private module. A file or a line that cannot be parsed contributes
+/// nothing.
+fn listen_inodes(port: u16) -> HashSet<u64> {
+    let mut inodes = HashSet::new();
+    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        for line in text.lines().skip(1) {
+            // `sl local_address rem_address st tx_queue:rx_queue tr:tm->when
+            //  retrnsmt uid timeout inode ...`: the state sits at field 3, the
+            // local address (hex `ADDR:PORT`) at 1, the inode at 9.
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() < 10 || fields[3] != "0A" {
+                continue;
+            }
+            let Some(hex_port) = fields[1].rsplit(':').next() else {
+                continue;
+            };
+            let Ok(line_port) = u16::from_str_radix(hex_port, 16) else {
+                continue;
+            };
+            if line_port != port {
+                continue;
+            }
+            if let Ok(inode) = fields[9].parse::<u64>() {
+                if inode != 0 {
+                    inodes.insert(inode);
+                }
+            }
+        }
     }
-    let deadline = tokio::time::Instant::now() + SOCAT_GRACE;
+    inodes
+}
+
+/// The socket inodes of every fd of THIS process (`socket:[<inode>]` under
+/// `/proc/self/fd`): the self-only half of the conformance runner's
+/// `tree_socket_inodes` (`crates/flowtilla-conformance/src/runner.rs:446-472`),
+/// which walks a whole process tree. The fake is an in-process server, so its
+/// listener is one of our own fds and no foreign pid is ever read.
+fn own_socket_inodes() -> HashSet<u64> {
+    let mut inodes = HashSet::new();
+    let Ok(fds) = fs::read_dir("/proc/self/fd") else {
+        return inodes;
+    };
+    for fd in fds.flatten() {
+        let Ok(link) = fs::read_link(fd.path()) else {
+            continue;
+        };
+        let target = link.to_string_lossy();
+        let Some(rest) = target.strip_prefix("socket:[") else {
+            continue;
+        };
+        if let Some(digits) = rest.strip_suffix(']') {
+            if let Ok(inode) = digits.parse::<u64>() {
+                inodes.insert(inode);
+            }
+        }
+    }
+    inodes
+}
+
+/// The fake's own listening socket: the LISTEN inodes on its port that are
+/// ALSO this process's fds. Taken while the fake is alive, right after
+/// `start`, so a test that cannot see the fake's listener fails there and not
+/// at the end of the run.
+fn fake_listeners(port: u16) -> HashSet<u64> {
+    let ours = own_socket_inodes();
+    let inodes: HashSet<u64> = listen_inodes(port)
+        .into_iter()
+        .filter(|inode| ours.contains(inode))
+        .collect();
+    assert!(
+        !inodes.is_empty(),
+        "the fake's port {port} has no LISTEN socket among this process's fds"
+    );
+    inodes
+}
+
+/// The fake's own listening socket is closed: none of the inodes recorded
+/// while it was alive is among this process's fds any more (bounded poll).
+async fn wait_fake_socket_closed(fake_inodes: &HashSet<u64>) {
+    let deadline = tokio::time::Instant::now() + FAKE_CLOSED_WAIT;
     loop {
-        let left = socats_forwarding(fake_port);
+        let ours = own_socket_inodes();
+        let left: Vec<u64> = fake_inodes
+            .iter()
+            .copied()
+            .filter(|inode| ours.contains(inode))
+            .collect();
         if left.is_empty() {
             return;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "socat processes still forward to the fake's port {fake_port} after {} s:\n{}\n",
-            SOCAT_GRACE.as_secs(),
-            left.iter().map(|pid| describe_pid(*pid)).collect::<Vec<_>>().join("\n")
+            "the fake's own listening sockets {left:?} are still open {} s after it ended",
+            FAKE_CLOSED_WAIT.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The test's end: the fake's own listening socket is closed and no live
+/// process is left in this test's own tree (bounded polls on real
+/// conditions). The test process is a child subreaper ([`Boot::spawn`]), so an
+/// engine the server failed to end - or a forwarder that engine forked - is
+/// still ours to see here, whatever its parent was; nothing outside our tree is
+/// looked at, so another test's processes never count (ds-bp1-a: the old check
+/// matched `socat`s by the fake's port number, which another test may hold once
+/// our fake has ended).
+///
+/// `fake_inodes` are what [`fake_listeners`] recorded while the fake was alive.
+/// The first check used to bind the fake's port NUMBER again here, and with 30+
+/// boot tests in parallel another test can hold that number: the bind then
+/// fails although our fake is long gone (integrator 2026-12-10, lane D's
+/// workspace run - `a_failed_eager_first_load_stops_the_server_with_exit_1`
+/// answered "the fake's port 41637 is still bound after the fake ended" and
+/// passed 4/4 on the re-run). The fake is an in-process server, so the
+/// property worth waiting on is the socket's and not the number's.
+async fn assert_no_orphans(fake_inodes: &HashSet<u64>) {
+    assert_no_orphans_within(fake_inodes, SOCAT_GRACE).await;
+}
+
+/// [`assert_no_orphans`] with its own bound for the tree to empty: the
+/// failed-load test hands it what is left of its one budget.
+async fn assert_no_orphans_within(fake_inodes: &HashSet<u64>, within: Duration) {
+    wait_fake_socket_closed(fake_inodes).await;
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let left = live_tree();
+        if left.is_empty() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "processes {left:?} of this test's own tree are still alive {} s after the server stopped",
+            within.as_secs()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -810,6 +929,7 @@ async fn the_stop_does_not_wait_for_a_held_stream() {
         Step::Close,
     ];
     let fake = start(vec![health_route(), Route::post("/v1/chat/completions", vec![slow])]);
+    let fake_inodes = fake_listeners(fake.port);
     let mut boot = Boot::start(&dir, fake.port);
     wait_health(&mut boot).await;
     wait_loaded(&mut boot).await;
@@ -872,12 +992,9 @@ async fn the_stop_does_not_wait_for_a_held_stream() {
         boot.tails()
     );
     stream.finish().await;
-    let fake_port = fake.port;
     fake.kill();
     drop(fake);
-    // This test started the fake, so its port is this test's listener: the
-    // bind probe is honest here.
-    assert_no_orphans(fake_port, true).await;
+    assert_no_orphans(&fake_inodes).await;
 }
 
 /// (b) A second SIGTERM is ignored: SIGTERM, then a second SIGTERM 200 ms
@@ -894,6 +1011,7 @@ async fn a_second_sigterm_is_ignored_and_the_stop_runs_to_the_end() {
     require_socat();
     let dir = scratch("a_second_sigterm_is_ignored_and_the_stop_runs_to_the_end");
     let fake = start(vec![health_route()]);
+    let fake_inodes = fake_listeners(fake.port);
     let mut boot = Boot::start(&dir, fake.port);
     wait_health(&mut boot).await;
     wait_loaded(&mut boot).await;
@@ -929,12 +1047,9 @@ async fn a_second_sigterm_is_ignored_and_the_stop_runs_to_the_end() {
          that the test's closed stalled connection left open: {}",
         boot.tails()
     );
-    let fake_port = fake.port;
     fake.kill();
     drop(fake);
-    // This test started the fake, so its port is this test's listener: the
-    // bind probe is honest here.
-    assert_no_orphans(fake_port, true).await;
+    assert_no_orphans(&fake_inodes).await;
 }
 
 /// (c) A SIGINT during the stop forces WITHOUT leaving: the first SIGINT
@@ -963,6 +1078,7 @@ async fn a_second_sigint_forces_the_exit() {
         Step::Close,
     ];
     let fake = start(vec![health_route(), Route::post("/v1/chat/completions", vec![slow])]);
+    let fake_inodes = fake_listeners(fake.port);
     let mut boot = Boot::start(&dir, fake.port);
     wait_health(&mut boot).await;
     wait_loaded(&mut boot).await;
@@ -997,12 +1113,9 @@ async fn a_second_sigint_forces_the_exit() {
     );
     drop(stalled);
     stream.finish().await;
-    let fake_port = fake.port;
     fake.kill();
     drop(fake);
-    // This test started the fake, so its port is this test's listener: the
-    // bind probe is honest here.
-    assert_no_orphans(fake_port, true).await;
+    assert_no_orphans(&fake_inodes).await;
 }
 
 /// (d) A failed eager first load stops the server with the Python's exit
@@ -1010,7 +1123,8 @@ async fn a_second_sigint_forces_the_exit() {
 /// child ends after 2 s without ever serving its health endpoint, so the
 /// eager start-up load answers an error. The server logs the failure with
 /// its exit code, waits the Python's 2 s and runs the ordinary stop; the
-/// whole exit must land within [`FAILED_LOAD_EXIT_WAIT`] of the spawn.
+/// whole run, its teardown included, must land within [`FAILED_LOAD_BUDGET`]
+/// of the spawn: one deadline every wait in it draws on.
 /// A stalled-body connection parked before the failure keeps the stop under
 /// way when the forcing SIGINT lands, AFTER the two-second wait (a signal
 /// inside it is a normal stop with rc 0, pinned by the unit test
@@ -1021,22 +1135,28 @@ async fn a_second_sigint_forces_the_exit() {
 /// No `socat`, no fake: nothing must answer the child's health probe.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_eager_first_load_stops_the_server_with_exit_1() {
-    let began = tokio::time::Instant::now();
+    let deadline = tokio::time::Instant::now() + FAILED_LOAD_BUDGET;
+    // The waits up to the exit draw on the budget less the teardown's share
+    // (the orphan check's SOCAT_GRACE and the drop's REAP_WAIT).
+    let waits_end = deadline - SOCAT_GRACE - REAP_WAIT;
+    let left = || waits_end.saturating_duration_since(tokio::time::Instant::now());
+    let line_left = || FAILED_LOAD_LINE_WAIT.min(left());
     let dir = scratch("a_failed_eager_first_load_stops_the_server_with_exit_1");
     let config = write_failing_config(&dir);
-    let fake_port = free_port();
-    let mut boot = Boot::with_config(&dir, &config, fake_port);
+    let mut boot = Boot::with_config(&dir, &config);
     // The drain's holder first: the child lives 2 s, so the stalled request
     // is provably in flight long before the load fails, and once the stop
     // begins the drain cannot end - the process is mid-stop when the second
     // signal lands.
-    let stalled = stall_first_request(&mut boot).await;
-    wait_log_line(&mut boot, BOOT_FAIL_LINE, LINE_WAIT).await;
+    let stalled = tokio::time::timeout(left(), stall_first_request(&mut boot))
+        .await
+        .expect("the stalled request is in flight within the failed-load budget");
+    wait_log_line(&mut boot, BOOT_FAIL_LINE, line_left()).await;
     // A signal INSIDE the two-second wait would be a normal stop with rc 0
     // (`serve/server.py:877-878 @ basalt 0db0a4faa`, the unit test
     // `a_signal_in_the_failed_start_wait_is_a_normal_stop_with_rc_0`): this
     // test forces AFTER the wait, where rc 1 is set.
-    wait_log_line(&mut boot, BOOT_WAIT_OVER_LINE, LINE_WAIT).await;
+    wait_log_line(&mut boot, BOOT_WAIT_OVER_LINE, line_left()).await;
     // The failed-load stop has begun (the Python's 2 s of serving the error
     // included) and the stalled body holds the drain. The second SIGINT
     // forces - and must return the rc decided before the stop, not 0.
@@ -1044,14 +1164,8 @@ async fn a_failed_eager_first_load_stops_the_server_with_exit_1() {
         signal(boot.child.id(), "-INT"),
         "the forcing SIGINT reaches the stopping server: the stalled request holds the drain for it"
     );
-    wait_log_line(&mut boot, FORCE_LINE, FORCE_EXIT_WAIT).await;
-    let status = wait_exit(&mut boot, FORCE_EXIT_WAIT).await;
-    assert!(
-        began.elapsed() <= FAILED_LOAD_EXIT_WAIT,
-        "the failed first load must stop the server within {} s of the spawn, took {:?}",
-        FAILED_LOAD_EXIT_WAIT.as_secs(),
-        began.elapsed()
-    );
+    wait_log_line(&mut boot, FORCE_LINE, line_left()).await;
+    let status = wait_exit(&mut boot, left()).await;
     assert_eq!(
         status.code(),
         Some(1),
@@ -1060,36 +1174,122 @@ async fn a_failed_eager_first_load_stops_the_server_with_exit_1() {
         boot.tails()
     );
     drop(stalled);
-    // This test starts no fake and no socat: `fake_port` only names an engine
-    // endpoint that never answers, so it was never this test's listener. The
-    // bind probe is off - a concurrent test or process picking the same
-    // ephemeral port can legitimately hold it, which is no orphan of this one
-    // (the ldr-c1 gate flake). The socat check below stays honest: nothing of
-    // this test ever forwarded to the port.
-    assert_no_orphans(fake_port, false).await;
+    // No fake in this test, so there is no fake socket to wait closed for:
+    // the tree check is the whole orphan check.
+    // What is left of the budget, less the drop's reap: the Boot's drop then
+    // runs its `end_tree(REAP_WAIT)` inside the budget too.
+    let teardown = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .saturating_sub(REAP_WAIT);
+    assert_no_orphans_within(&HashSet::new(), teardown).await;
 }
 
-/// The gate flake's proof (trial gate ldr-c1, `logs/gate-ldr-c1.out`, detail
-/// `logs/check/coverage.log`): `a_failed_eager_first_load_stops_the_server_with_exit_1`
-/// failed in `assert_no_orphans` with "the fake's port 34485 is still bound
-/// after the fake ended" - yet that test starts no fake and no socat. Its
-/// `free_port()` only names an engine endpoint that never answers, so the port
-/// was never this test's listener; another concurrent test or process picking
-/// the same ephemeral port can legitimately hold it. Root cause: the
-/// listener-bind probe ran for a port the test never owned. This pins the fix
-/// deterministically: with a listener of our own still held on the port, the
-/// no-listener-probe check must pass and return (the socat scan finds nothing
-/// forwarding to an ephemeral port no one forwards to); the held-port bind is
-/// never probed.
+/// The `ready` line's port as tracing writes it: the digits between the host
+/// and `/v1`, a log without the line, and a `0` - which is no port and must
+/// read as none, or a test would connect to a port nothing bound.
+#[test]
+fn ready_port_reads_the_port_the_ready_line_names() {
+    assert_eq!(
+        ready_port("2026-12-10T12:00:00.000000Z  INFO flowtilla: ready http://127.0.0.1:41234/v1"),
+        Some(41234)
+    );
+    assert_eq!(
+        ready_port("2026-12-10T12:00:00.000000Z  INFO flowtilla: no NVML; running without card readings"),
+        None
+    );
+    assert_eq!(
+        ready_port("2026-12-10T12:00:00.000000Z  INFO flowtilla: ready http://127.0.0.1:0/v1"),
+        None
+    );
+}
+
+/// (e) The port this test holds is refused, and `--port 0` still boots beside
+/// it - the flake the PK1b trial showed on phase1 b176ea9, where
+/// `the_stop_does_not_wait_for_a_held_stream` died with "flowtilla exited with
+/// 512 before /health was 200 ... port 36923 is in use". The old rig picked a
+/// free port, let its listener go and handed the number to the child, so with
+/// 30+ boot tests in parallel another process could take it in between. Here
+/// the collision is forced and held for the whole run: the child asked for the
+/// held number is refused with the Python's exit code 2 and its own line, and
+/// the child asked for `0` boots, loads and serves `/health` on the port its
+/// `ready` line names.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_no_fake_orphan_check_does_not_probe_a_port_it_never_owned() {
-    // Hold a listener on a free port: this is the state the flake saw - the
-    // port is bound, but by someone else, not by a fake this test started.
-    let held = TcpListener::bind("127.0.0.1:0").expect("a free loopback port binds");
-    let port = held.local_addr().expect("the held port").port();
-    // The probe is off, so the bind above is never retried: the check returns
-    // even though the port is still bound. Before the fix this was the
-    // unconditional bind probe and it failed here with "still bound".
-    assert_no_orphans(port, false).await;
+async fn a_taken_port_is_refused_and_port_zero_still_boots() {
+    require_socat();
+    let dir = scratch("a_taken_port_is_refused_and_port_zero_still_boots");
+    let fake = start(vec![health_route()]);
+    let fake_inodes = fake_listeners(fake.port);
+    // The held port: bound here, let go only once the test is done with it.
+    let held = TcpListener::bind("127.0.0.1:0").expect("a free loopback port");
+    let taken = held.local_addr().expect("the held address").port();
+    let config = write_config(&dir, fake.port);
+    // (i) the number is taken: the refusal lands before anything starts.
+    let mut refused = Boot::spawn(&dir, &config, taken);
+    let status = wait_exit(&mut refused, BOOT_WAIT).await;
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "a taken port is refused with the Python's exit code 2, not {status}: {}",
+        refused.tails()
+    );
+    assert!(
+        refused.log_has(&format!("port {taken} is in use")),
+        "the refusal does not name the taken port {taken}: {}",
+        refused.tails()
+    );
+    drop(refused);
+    // (ii) the same port still held: `--port 0` boots on the port the OS picks.
+    let mut boot = Boot::start(&dir, fake.port);
+    wait_health(&mut boot).await;
+    wait_loaded(&mut boot).await;
+    assert_ne!(boot.port, taken, "the server bound the port this test holds");
+    let answer = raw(boot.port, request("GET", "/health", None)).await;
+    assert_eq!(
+        status_of(&answer),
+        Some(200),
+        "the server serves /health on the port it reported ({}): {}",
+        boot.port,
+        boot.tails()
+    );
+    // The server is ended the way a real stop ends it - one SIGTERM to the pid
+    // this test spawned - so the orphan check below sees what a stopped server
+    // leaves behind and not a forwarder this test left running.
+    assert!(signal(boot.child.id(), "-TERM"), "the SIGTERM reaches our own child");
+    let stopped = wait_exit(&mut boot, EXIT_WAIT).await;
+    assert!(
+        stopped.success(),
+        "the port-zero server stops cleanly: {stopped} {}",
+        boot.tails()
+    );
+    fake.kill();
+    drop(fake);
     drop(held);
+    assert_no_orphans(&fake_inodes).await;
+}
+
+/// The helper pair sees a listening socket of this process and stops seeing it
+/// once the listener is dropped: the property the end-of-test check now waits
+/// on, proven on a socket of the test's own instead of the fake's.
+#[test]
+fn the_listen_inodes_are_ours_and_go_with_the_listener() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+    let port = listener.local_addr().expect("the listener's address").port();
+    let ours = own_socket_inodes();
+    let found: HashSet<u64> = listen_inodes(port)
+        .into_iter()
+        .filter(|inode| ours.contains(inode))
+        .collect();
+    assert!(
+        !found.is_empty(),
+        "the listener on {port} is not among this process's fds"
+    );
+    drop(listener);
+    let left: Vec<u64> = found
+        .into_iter()
+        .filter(|inode| own_socket_inodes().contains(inode))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the dropped listener's sockets {left:?} are still open"
+    );
 }
