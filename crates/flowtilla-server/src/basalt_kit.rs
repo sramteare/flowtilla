@@ -8,20 +8,22 @@
 //! `PackInfo::tokenizer`: `vocab.json`, `merges.txt`, `token_type.json`
 //! (`TOKENIZER_NEEDED`, `serve/server.py 351`) and the `pre` field of
 //! `tokenizer.json` (`serve/server.py 365`, defaulting to `"qwen35"` there).
-//! Two kits over `Bpe` - `dialect_for` picks one from the pack
-//! (`serve/server.py 495-498`): [`qwen4_shape_model`] over `Qwen4Parser`
+//! The kits over `Bpe` - `dialect_for` picks one from the pack
+//! (`serve/server.py` 495-498): [`qwen4_shape_model`] over `Qwen4Parser`
 //! and [`qwen_shape_model`] over `OutputParser`; [`deepseek41_shape_model`]
-//! (`PK3b`) is the `DeepSeek41` kit over `DeepseekParser`.
+//! (`PK3b`) is the `DeepSeek41` kit over `DeepseekParser`, and
+//! [`gemma4_shape_model`] (P4) the `Gemma4` kit over `Gemma4Parser`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
-use flowtilla_engine::basalt::render::{deepseek41, qwen4_effort_hook, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{deepseek41, gemma4, qwen4_effort_hook, RenderModel, RenderTemplate};
 use flowtilla_engine::shaping::{AnswerRoom, DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::{Bpe, BpeError};
 use flowtilla_models::deepseek41_dialect::DeepseekParser;
+use flowtilla_models::gemma4_dialect::Gemma4Parser;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
 use flowtilla_models::parse::{OutputParser, CALL_START};
@@ -53,6 +55,17 @@ const STOP_TEXTS: [&str; 2] = ["<|im_end|>", "<|endoftext|>"];
 /// `<｜end▁of▁sentence｜>`; MF2's `deepseek41_dialect::STOP_TEXTS`), encoded
 /// `parse_special=True` into ids the same way.
 const DEEPSEEK41_STOP_TEXTS: [&str; 1] = [flowtilla_models::deepseek41_dialect::EOS];
+
+/// The `Gemma4` dialect's stop texts (`basalt @ 0db0a4faa,
+/// serve/models/gemma4.py` 390: `stop_texts = (END_TURN, EOS, RESPONSE)` - the
+/// turn's end, the end of text and the wait for the calls' results;
+/// `gemma4_dialect::STOP_TEXTS`), encoded `parse_special=True` into ids the
+/// same way.
+const GEMMA4_STOP_TEXTS: [&str; 3] = [
+    flowtilla_models::gemma4_dialect::END_TURN,
+    flowtilla_models::gemma4_dialect::EOS,
+    flowtilla_models::gemma4_dialect::RESPONSE,
+];
 
 /// The service-side settings the kit copies into every request's shaping.
 #[derive(Debug, Clone, Copy)]
@@ -539,6 +552,67 @@ pub fn deepseek41_shape_model(
     })
 }
 
+/// Build the Gemma 4 shaping kit of one configured model from its pack's
+/// tokenizer sections: the `ShapeModel<Bpe, Gemma4Parser>` the `Gemma4`
+/// dialect shapes with (`basalt @ 0db0a4faa, serve/models/gemma4.py`
+/// 388-420: the `Gemma4Parser` of its `parser` (419-420), its
+/// `(END_TURN, EOS, RESPONSE)` `stop_texts` (390), its `call_newlines` 0
+/// (392), and NO `marked_controls` of its own - the base class's empty tuple
+/// (`serve/models/__init__.py` 35) - so `Service.marks` (`serve/service.py`
+/// 136-147) is empty for every `Gemma4` model).
+///
+/// The one leak is the same as [`qwen4_shape_model`]'s: ONE per configured
+/// model at start-up, reused for every request and reload.
+///
+/// # Errors
+///
+/// The refusals of [`qwen_shape_model`]: the Qwen kit's, minus its own
+/// dialect's words - the `Gemma4` dialect reads no marked tag either, and the
+/// pre check is the dialect's call (`dialect_for`, P4: the arch `gemma4`
+/// decides), not this kit's - every pre the tokenizer builds is a `Gemma4`
+/// pre here, exactly as every pre is a Qwen pre there. (The `gemma4` pack's
+/// own pre - the Python's `SentencePiece` path, `tools/tokenizer.py` 88 - is
+/// the tokenizer port's refusal, [`KitError::UnsupportedPre`], until that
+/// path lands.)
+pub fn gemma4_shape_model(
+    tokenizer: &BTreeMap<String, Vec<u8>>,
+    settings: KitSettings,
+) -> Result<ShapeModel<Bpe, Gemma4Parser>, KitError> {
+    let (tok, _pre) = tokenizer_of(tokenizer)?;
+    let stop_ids = stop_ids_of(tok, &GEMMA4_STOP_TEXTS)?;
+
+    Ok(ShapeModel {
+        tok,
+        // The Gemma4 dialect's values (`ShapeDialect::gemma4`: the P4
+        // constants over the base class) with these stop ids.
+        dialect: ShapeDialect::gemma4(stop_ids),
+        // The Gemma4 dialect marks nothing: `marked_controls` is the base
+        // class's empty tuple (serve/models/__init__.py 35), so
+        // `Service.marks` (serve/service.py 136-147) is empty.
+        marks: HashMap::new(),
+        // The model's parser factory, `Gemma4.parser`
+        // (serve/models/gemma4.py 419-420): the `Gemma4Parser`.
+        parser: Gemma4Parser::new,
+        caps: ShapeCaps {
+            // The Basalt wire engine takes `stop_soon` (S1897); the
+            // per-request grammar flag is overwritten by the sink mapping
+            // (S1767).
+            soft_stops: true,
+            // `ban_allowed` is irrelevant here too: the Gemma4 dialect's
+            // `reasoning_ban` is empty (the base class,
+            // serve/models/__init__.py 24), so the S2241-2245 ban never
+            // asks the engine for a bias.
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        // The service settings copied in (serve/service.py 274-277), as in
+        // [`qwen4_shape_model`].
+        thinking_loop_tokens: settings.thinking_loop_tokens,
+        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
+        answer_room: settings.answer_room,
+    })
+}
+
 /// One Qwen-dialect model's chat render: the pack's own Jinja chat template
 /// and the Qwen dialect's values (`basalt @ 0db0a4faa, serve/models/qwen.py`
 /// 11-39, `serve/models/__init__.py` 24-38, `serve/service.py` 181) over the
@@ -586,8 +660,9 @@ fn qwen_render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderM
 /// `DeepSeek41` gets the `DeepseekTemplate` render
 /// ([`deepseek41::render_model`], which ignores the pack's template as
 /// Python's `DeepSeek41.template` does, serve/models/deepseek41.py 260-261);
-/// a template-less Qwen pack or any other answer gets no render, so its
-/// message lists stay refused.
+/// `Gemma4` gets [`gemma4::render_model`] over the pack's own template;
+/// a template-less Qwen or Gemma pack or any other answer gets no render, so
+/// its message lists stay refused.
 #[must_use]
 pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
     let (dialect, template) = pack_dialect(pack)?;
@@ -609,5 +684,18 @@ pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
         // 0db0a4faa, serve/models/deepseek41.py 260-261), so this reads the
         // template no more than the dialect check above does.
         DialectKind::DeepSeek41 => Some(deepseek41::render_model(tok)),
+        // The Gemma 4 chat render (P4): the pack's own Jinja template behind
+        // the dialect's `_Renderer` (gemma4::render_model), with the dialect's
+        // values, the identity effort and the caps. Python's `Gemma4.template`
+        // compiles the pack's template (basalt @ 0db0a4faa,
+        // serve/models/gemma4.py 416-417).
+        DialectKind::Gemma4 => match template {
+            Some(template) => gemma4::render_model(tok, &template),
+            // rust_differs: as the Qwen family's arm above - Python falls back
+            // to the bundled `serve/chat_template.jinja` for a pack without
+            // its own template (`serve/server.py` 496-497); this port has no
+            // copy of it, so such a pack's message lists stay refused.
+            None => None,
+        },
     }
 }

@@ -53,7 +53,7 @@ use flowtilla_router::api::{
     RouterHandle, Setup, StartupView, Views,
 };
 use flowtilla_server::basalt_kit::{
-    deepseek41_shape_model, qwen4_shape_model, qwen_shape_model, render_of, KitSettings,
+    deepseek41_shape_model, gemma4_shape_model, qwen4_shape_model, qwen_shape_model, render_of, KitSettings,
 };
 use flowtilla_server::media;
 use flowtilla_server::model_text::{BasaltText, ModelText};
@@ -2369,6 +2369,16 @@ fn basalt_backend(
             let tok = kit.tok;
             (shaper_sinks(Arc::new(kit)), tok)
         }
+        // P4: the Gemma4 kit over `Gemma4Parser` (the one
+        // `basalt_kit::gemma4_shape_model` builds); the chat render is
+        // `render_of`'s: the pack's own Jinja template behind the dialect's
+        // `_Renderer`.
+        DialectKind::Gemma4 => {
+            let kit = gemma4_shape_model(&info.tokenizer, settings)
+                .map_err(|err| format!("--config: model {}: the pack's tokenizer: {err}", spec.name))?;
+            let tok = kit.tok;
+            (shaper_sinks(Arc::new(kit)), tok)
+        }
     };
     // 6. The launch options. `grammar`, `more_samplers` and `gbnf_grammar`
     // are the server's switches off the merged words (`server.py:457`,
@@ -2480,7 +2490,11 @@ fn template_source_of(template: Option<&flowtilla_engine::basalt::render::Render
     match template {
         Some(RenderTemplate::Qwen4(_)) => "qwen4 encoder (serve/models/qwen4_encoding.py)".to_string(),
         Some(RenderTemplate::DeepSeek41) => "deepseek41 encoder (serve/models/deepseek41_encoding.py)".to_string(),
-        Some(RenderTemplate::Jinja(render)) => render.source().to_string(),
+        // A Jinja template answers its own source text; the Gemma 4
+        // `_Renderer` keeps the template's own source too
+        // (`serve/models/gemma4.py` 366-368: `self.source = source`), as the
+        // base `Template` does.
+        Some(RenderTemplate::Jinja(render) | RenderTemplate::Gemma4(render)) => render.source().to_string(),
         None => String::new(),
     }
 }

@@ -1193,8 +1193,8 @@ async fn a_cancelled_request_never_reaches_gen() {
 }
 
 /// The media gate reads the dialect's media values from the render's template
-/// family (`render::media_dialect`): the three kits' templates answer the
-/// three families' words.
+/// family (`render::media_dialect`): the kits' templates answer their
+/// families' words.
 #[test]
 fn the_media_dialect_follows_the_templates_family() {
     let qwen4 = media_dialect(&RenderTemplate::Qwen4(EncodeOptions::default()));
@@ -1214,6 +1214,14 @@ fn the_media_dialect_follows_the_templates_family() {
     assert_eq!(ds41.image_start, "");
     assert_eq!(ds41.video_pad, "");
     assert_eq!(ds41.video_marker, "");
+    // P4: the Gemma 4 family reads no video; its image pad is `<|image|>` and
+    // the token its pad run follows is `<|image>` (the renderer's block).
+    let gemma4 = media_dialect(&RenderTemplate::Gemma4(fake_template()));
+    assert_eq!(gemma4.image_pad, "<|image|>");
+    assert_eq!(gemma4.image_start, "<|image>");
+    assert_eq!(gemma4.video_pad, "");
+    assert_eq!(gemma4.video_marker, "");
+    assert_eq!(gemma4.video_max_tokens, 0);
 }
 
 /// A template that compiles for the family test above.

@@ -295,7 +295,6 @@ fn dialect_qwen_for_the_qwen_archs_without_a_qwen4_signal() {
 #[test]
 fn dialect_not_ported_for_the_known_unported_archs() {
     for arch in [
-        "gemma4",
         "ernie55",
         "glm5next",
         "glm5-next",
@@ -320,6 +319,21 @@ fn dialect_deepseek41_is_picked_by_its_arch_alone() {
     assert_eq!(
         dialect_for(Some("deepseek41"), Some(QWEN4_TEMPLATE), None),
         Ok(DialectKind::DeepSeek41)
+    );
+}
+
+#[test]
+fn dialect_gemma4_is_picked_by_its_arch_alone() {
+    // `serve/models/__init__.py` 91-93: the arch `gemma4` decides; the
+    // template and the protocol are read no more than for `deepseek41`.
+    assert_eq!(dialect_for(Some("gemma4"), None, None), Ok(DialectKind::Gemma4));
+    assert_eq!(
+        dialect_for(Some("gemma4"), None, Some("qwen4")),
+        Ok(DialectKind::Gemma4)
+    );
+    assert_eq!(
+        dialect_for(Some("gemma4"), Some(QWEN4_TEMPLATE), None),
+        Ok(DialectKind::Gemma4)
     );
 }
 
