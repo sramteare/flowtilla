@@ -316,6 +316,66 @@ fn input_text_parts_are_text() {
     );
 }
 
+/// TR3: several text parts stay separate parts through the translation. Python's
+/// `_text_of` answers a `TextParts` - the joined string carrying `.parts`
+/// (basalt @ 0db0a4faa `serve/frontend.py` 86-102) - and the Qwen4 encoder
+/// tokenizes each part on its own (`serve/models/qwen4.py` 41-42), so the
+/// translator keeps one [`ContentPart::Text`] per text part instead of joining them
+/// into the one string. The engine's Qwen4 render then keeps the parts and tokenizes
+/// per part (flowtilla-engine `basalt_le4_render_route.rs` pins that against the
+/// golden `openai-content_text_parts`); the Jinja kind is the one place the joined
+/// string is what the template reads. A join here would collapse the two parts into a
+/// single text and fail this test.
+#[test]
+fn several_text_parts_stay_separate_parts() {
+    let req = chat(json!({"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "Be brief."},
+        {"type": "text", "text": " Then answer."},
+    ]}]}));
+    assert_eq!(
+        request_messages(&req)[0].content,
+        vec![
+            ContentPart::Text("Be brief.".to_string()),
+            ContentPart::Text(" Then answer.".to_string()),
+        ],
+        "each text part is its own ContentPart::Text, not one joined string"
+    );
+}
+
+/// TR4: the `OpenAI` route reads `developer` as `system`, where Python itself maps
+/// it (basalt @ 0db0a4faa `serve/frontend.py` 685-686: `if role == "developer":
+/// role = "system"`), so the mapping stays - unlike the Anthropic route, which keeps
+/// the `developer` word (`serve/frontend.py` 781-783, pinned by
+/// `anthropic_ld1_request.rs`). The golden `images_corpus.jsonl`'s
+/// `chat-image-in-leading-developer` records Python answering this role as `system`.
+/// The read-as-system turn is then a system turn for the late-system demotion
+/// (`_late_system_to_user`, `serve/frontend.py` 548-551): one after the first
+/// becomes a user turn in place.
+#[test]
+fn a_developer_message_is_read_as_a_system() {
+    // A leading developer is the system turn it is read as.
+    let req = chat(json!({"messages": [
+        {"role": "developer", "content": "You are terse."},
+        {"role": "user", "content": "hi"},
+    ]}));
+    assert_eq!(
+        request_messages(&req)[0].role,
+        Role::System,
+        "developer is a system message on this route (frontend.py 685-686)"
+    );
+    // A developer after the first is a late system, so the demotion turns it into a
+    // user turn in place.
+    let req = chat(json!({"messages": [
+        {"role": "user", "content": "hi"},
+        {"role": "developer", "content": "late"},
+    ]}));
+    assert_eq!(
+        request_messages(&req)[1].role,
+        Role::User,
+        "a late developer is a late system, demoted to user (frontend.py 548-551)"
+    );
+}
+
 // ---- the tools (tool_calls_of / tools_of / py_type_name) ----------------------------------------------------------
 
 /// Python: `openai_to_messages`'s tool calls (serve/frontend.py 684-700 with

@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::{ChatTemplate, TemplateError};
 use flowtilla_models::parse::forced_call;
+use flowtilla_models::qwen4_dialect::{effort_level, EffortInput};
 use flowtilla_models::qwen4_encoding::{self, EncodeOptions};
 
 use crate::generate::{GenRequest, Prompt, ToolChoice, ToolSpec};
@@ -39,6 +40,36 @@ mod messages;
 pub mod deepseek41;
 
 use messages::messages_json;
+
+/// The Qwen4 dialect's `effort_level` (`basalt @ 0db0a4faa, serve/models/qwen4.py`
+/// 129-133): the frontend's level as the Qwen4 template takes it; the `Err` is
+/// Python's `ValueError`.
+///
+/// Python's `effort_kwargs` (`serve/frontend.py` 115-127) hands the dialect an
+/// `int` for a value that is a run of digits 1..=100 - the number the client
+/// sent, or the number's text - and the Qwen4 dialect refuses an int
+/// (`serve/models/qwen4.py` 129-133) with `unknown reasoning effort {n}: use
+/// none, low, medium, high or max`. Every other level is the string it is.
+/// `effort_kind` (`crates/flowtilla-api/src/openai/request.rs` 2144-2151) is
+/// the one helper the Anthropic, Chat Completions and Responses translations
+/// all admit a digit 1..=100 through, and the engine's `ReasoningSpec::effort`
+/// carries it as text, so this is the last seam that can still tell Python's
+/// two types apart - and the one place a numeric effort has to be fixed for
+/// all three routes at once.
+///
+/// # Errors
+/// The Qwen4 dialect's `unknown reasoning effort` message for a numeric level.
+pub fn qwen4_effort_hook(level: &str) -> Result<String, String> {
+    let typed = if level.bytes().all(|b| b.is_ascii_digit()) && !level.is_empty() {
+        match level.parse::<i64>() {
+            Ok(number) => EffortInput::Int(number),
+            Err(_) => EffortInput::Str(level.to_string()),
+        }
+    } else {
+        EffortInput::Str(level.to_string())
+    };
+    effort_level(&typed)
+}
 
 /// One model's chat render, built once at start-up by `LC5b` beside its
 /// [`ShapeModel`](crate::shaping::ShapeModel).

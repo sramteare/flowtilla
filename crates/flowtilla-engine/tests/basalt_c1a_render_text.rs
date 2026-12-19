@@ -39,7 +39,9 @@ use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Sp
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
-use flowtilla_engine::basalt::render::{render, render_text, EncodedPrompt, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{
+    qwen4_effort_hook, render, render_text, EncodedPrompt, RenderModel, RenderTemplate,
+};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::basalt::wire::Command as WireCommand;
 use flowtilla_engine::generate::{
@@ -71,7 +73,7 @@ const _: fn(&str) -> Result<String, String> = render_models::base_effort;
 const _: fn() -> Result<Option<Bpe>, String> = render_helpers::pack_bpe_or_skip;
 
 use render_helpers::{corpus_cases, junction_bpe, request_from_case};
-use render_models::{fake_bpe, qwen4_effort, qwen_forced_opening};
+use render_models::{fake_bpe, qwen_forced_opening};
 
 /// The bound of every await: the fake decodes one token per 20 ms (`fake_batch.py:20, 240`).
 const WAIT: Duration = Duration::from_secs(30);
@@ -123,7 +125,7 @@ fn render_model(tok: &'static Bpe, no_think_lead: &str, fit_max_tokens: bool) ->
         no_think_lead: no_think_lead.to_string(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens,
-        effort_level: qwen4_effort,
+        effort_level: qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }

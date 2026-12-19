@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
-use crate::generate::{ChatMessage, ContentPart, Role, ToolCall};
+use crate::generate::{document_frame, expand_documents, ChatMessage, ContentPart, Role, ToolCall};
 
 /// The messages as the frontend's message dicts (basalt @ 0db0a4faa,
 /// serve/frontend.py 687-712): `role`, `content` as text or parts, `tool_calls`
@@ -169,8 +169,12 @@ fn role_word(role: Role) -> &'static str {
 /// kind. A part list that holds an image is the route's item list either way
 /// (serve/frontend.py 228-241): a text item as `{"type": "text", "text": ...}`
 /// and an image as `{"type": "image", "source": url}`.
+///
+/// The document parts go first through [`expand_documents`], as `_parts_of`
+/// expands them before the shape is settled (serve/frontend.py 223-224).
 fn content_json(parts: &[ContentPart], join_text: bool) -> Value {
-    match parts {
+    let expanded = expand_documents(parts);
+    match &expanded[..] {
         [] => json!(""),
         [ContentPart::Text(text)] => json!(text),
         many if join_text && many.iter().all(|p| matches!(p, ContentPart::Text(_))) => {
@@ -178,7 +182,7 @@ fn content_json(parts: &[ContentPart], join_text: bool) -> Value {
                 .iter()
                 .map(|p| match p {
                     ContentPart::Text(text) => text.as_str(),
-                    ContentPart::Image { .. } | ContentPart::Video { .. } => "",
+                    ContentPart::Image { .. } | ContentPart::Video { .. } | ContentPart::Document { .. } => "",
                 })
                 .collect();
             json!(joined)
@@ -191,6 +195,10 @@ fn content_json(parts: &[ContentPart], join_text: bool) -> Value {
 fn part_json(part: &ContentPart) -> Value {
     match part {
         ContentPart::Text(text) => json!({"type": "text", "text": text}),
+        // Reached only if a document part outlives [`expand_documents`]; the
+        // frame it names is the text document's item (`_text_item`,
+        // serve/api/documents.py 553-554).
+        ContentPart::Document { name, text } => json!({"type": "text", "text": document_frame(name, text)}),
         ContentPart::Image { url } => json!({"type": "image", "source": url}),
         // `_video_item` (serve/frontend.py 205-215): the source, then each of
         // `VIDEO_OPTIONS` (107: fps, max_frames) the client set, unchanged.

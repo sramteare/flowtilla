@@ -2873,7 +2873,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "deliberate refusal: the engine has no file part"
+   "rust_differs": null
   },
   {
    "name": "content-input-file-with-data-in-tool-output",
@@ -2938,7 +2938,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "deliberate refusal: the engine has no file part"
+   "rust_differs": null
   },
   {
    "name": "video-part-with-bad-tools",

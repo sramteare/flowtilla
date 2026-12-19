@@ -14,7 +14,7 @@ use flowtilla_models::jinja::ChatTemplate;
 #[path = "data/basalt_le4/render_models.rs"]
 mod render_models;
 
-use render_models::{base_effort, fake_bpe, qwen4_effort, qwen_forced_opening};
+use render_models::{base_effort, fake_bpe, qwen_forced_opening};
 
 fn tok() -> &'static Bpe {
     Box::leak(Box::new(fake_bpe()))
@@ -62,10 +62,6 @@ fn req(messages: Vec<ChatMessage>) -> GenRequest {
 /// The private-use marks of the default tags: `<think>` is U+F0E01 and
 /// `</think>` is U+F0E02 (frontend.py 258-266); the body must hold neither.
 fn no_marks(body: &str) {
-    // The shared helper file is compiled into every test binary that includes
-    // it; this one does not build a Qwen4 model, so it keeps the Qwen4 effort
-    // hook referenced (the repo's keep-alive pattern) instead of dead code.
-    let _ = qwen4_effort;
     assert!(
         !body.contains('\u{F0E01}') && !body.contains('\u{F0E02}'),
         "the body holds no private-use mark: {body:?}"

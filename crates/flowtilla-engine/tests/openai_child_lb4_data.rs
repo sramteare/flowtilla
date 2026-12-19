@@ -70,7 +70,25 @@ fn scratch(name: &str) -> PathBuf {
 
 /// A test profile: `argv` verbatim, the llama.cpp health pair on `/health`,
 /// and whatever `extra` adds (`sleep`, `slots`, `metrics`, `cwd`).
+/// Wrap a shell child that stays alive (`sleep` in its script) so it owns the
+/// picked pool port with a `socat` proxy to the fake at `{free_vram_mib}`:
+/// owned readiness needs the port's listener inside the child tree. Scripts
+/// that die before ready (no `sleep`) stay verbatim.
+fn proxied_argv(argv: &[&str]) -> Vec<String> {
+    if argv.len() >= 3 && argv[0] == "sh" && argv[1] == "-c" && argv[2].contains("sleep") {
+        let script = format!(
+            "socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{{free_vram_mib}} & {}",
+            argv[2]
+        );
+        let mut out = vec![argv[0].to_string(), argv[1].to_string(), script];
+        out.extend(argv[3..].iter().map(std::string::ToString::to_string));
+        return out;
+    }
+    argv.iter().map(std::string::ToString::to_string).collect()
+}
+
 fn profile(name: &str, argv: &[&str], extra: &Value) -> EngineProfile {
+    let argv = proxied_argv(argv);
     let mut body = json!({
         "name": name,
         "argv": argv,
@@ -106,9 +124,11 @@ fn endpoints() -> Value {
     })
 }
 
-/// A launch of a fake at `port`.
+/// A launch whose child owns a picked port proxying to a fake at `port`:
+/// `free_vram_mib` carries the fake's port into the proxy script, and the
+/// backend picks the child's own port (`{port}`).
 fn spec(port: u16) -> LaunchSpec {
-    LaunchSpec::new("m", "/m/x.gguf").with_port(Some(port))
+    LaunchSpec::new("m", "/m/x.gguf").with_free_vram_mib(vec![u64::from(port)])
 }
 
 /// Short deadlines; `stall` is the stream/sleep bound, `first_token` the

@@ -14,7 +14,7 @@ pub fn spec(model: &str, cards: &[u32]) -> LaunchSpec {
 
 /// A spawn report that swallows its report (tests that watch it pass their
 /// own).
-pub fn swallow() -> Box<dyn FnOnce(Spawned) + Send> {
+pub fn swallow() -> Box<dyn FnMut(Spawned) + Send> {
     Box::new(|_| {})
 }
 

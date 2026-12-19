@@ -148,7 +148,10 @@ pub fn media_of(messages: &[ChatMessage]) -> Vec<MediaItem> {
                     fps: fps.clone().filter(|v| !v.is_null()),
                     max_frames: max_frames.clone().filter(|v| !v.is_null()),
                 },
-                ContentPart::Text(_) => continue,
+                // A document is the render's text (`expand_documents`), never
+                // a media item: Python's `_parts_of` expands it before
+                // `media_of` reads the message list (serve/frontend.py 223-224).
+                ContentPart::Text(_) | ContentPart::Document { .. } => continue,
             };
             out.push(MediaItem {
                 kind,

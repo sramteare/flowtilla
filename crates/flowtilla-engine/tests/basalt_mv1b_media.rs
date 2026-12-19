@@ -32,7 +32,7 @@ use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::lines::Lines;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, EncodeOutcome, SessionHandle, SinkMaker};
 use flowtilla_engine::basalt::render::deepseek41;
-use flowtilla_engine::basalt::render::{media_dialect, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{media_dialect, qwen4_effort_hook, RenderModel, RenderTemplate};
 use flowtilla_engine::basalt::vision::prompt::{self, MediaItem, MediaKind};
 use flowtilla_engine::basalt::vision::video::VideoRows;
 use flowtilla_engine::generate::{
@@ -211,17 +211,6 @@ fn vision_tok() -> &'static Bpe {
     Box::leak(Box::new(vision_bpe()))
 }
 
-/// The Qwen4 dialect's `effort_level` as the seam carries it (the same adapter
-/// `basalt_kit.rs` spells for Qwen4).
-fn qwen4_effort(level: &str) -> Result<String, String> {
-    use flowtilla_models::qwen4_dialect::{self, EffortInput};
-    let input = match level.parse::<i64>() {
-        Ok(number) if level.bytes().all(|byte| byte.is_ascii_digit()) => EffortInput::Int(number),
-        _ => EffortInput::Str(level.to_string()),
-    };
-    qwen4_dialect::effort_level(&input)
-}
-
 /// The Qwen family's forced opening (the same helper `render_models.rs`
 /// carries): `CALL_START` plus the named function's opener.
 fn qwen_forced_opening(name: Option<&str>) -> String {
@@ -241,7 +230,7 @@ fn qwen4_model() -> RenderModel {
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort,
+        effort_level: qwen4_effort_hook,
         minimal_off: true,
         literal_tags: Vec::new(),
     }

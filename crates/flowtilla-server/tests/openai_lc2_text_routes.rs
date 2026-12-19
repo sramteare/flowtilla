@@ -27,7 +27,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-use flowtilla_engine::generate::{ChatMessage, ContentPart, ReasoningSpec, ToolSpec};
+use flowtilla_engine::generate::{document_frame, ChatMessage, ContentPart, ReasoningSpec, ToolSpec};
 use flowtilla_router::api::ModelId;
 use flowtilla_server::model_text::ModelText;
 use flowtilla_server::testing::TestServer;
@@ -114,6 +114,8 @@ impl ModelText for FakeText {
                     .map(|part| match part {
                         ContentPart::Text(text) => text.clone(),
                         ContentPart::Image { url } | ContentPart::Video { url, .. } => url.clone(),
+                        // A document is the text it expands to (TR2).
+                        ContentPart::Document { name, text } => document_frame(name, text),
                     })
                     .collect()
             })
