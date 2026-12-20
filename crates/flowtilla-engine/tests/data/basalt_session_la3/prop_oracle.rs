@@ -350,6 +350,7 @@ fn check_invariant_2(
         Output::Token { id, .. } => Some(*id),
         Output::Send(_)
         | Output::Heartbeat
+        | Output::Note(_)
         | Output::Progress(_)
         | Output::Counted { .. }
         | Output::KillEngine { .. }

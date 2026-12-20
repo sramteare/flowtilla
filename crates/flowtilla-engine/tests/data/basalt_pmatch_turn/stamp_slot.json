@@ -1,0 +1,69 @@
+{
+ "cases": [
+  {
+   "epoch": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "gen": 5,
+   "name": "stamps the slot's gen and epoch",
+   "slot": 2,
+   "stamps": {},
+   "want": {
+    "last_slot": [
+     2,
+     5,
+     3
+    ]
+   }
+  },
+  {
+   "epoch": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "gen": 0,
+   "name": "stamps slot 0",
+   "slot": 0,
+   "stamps": {},
+   "want": {
+    "last_slot": [
+     0,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "epoch": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "gen": 5,
+   "name": "overwrites a previous stamp",
+   "slot": 3,
+   "stamps": {
+    "last_slot": [
+     1,
+     4,
+     1
+    ]
+   },
+   "want": {
+    "last_slot": [
+     3,
+     5,
+     4
+    ]
+   }
+  }
+ ],
+ "command": "$BASALT_REF/.venv/bin/python -I tools/pmatch_turn_fixtures.py",
+ "source": "Basalt v0.10.0 @ a4cfc94f7, serve/engine/process_slots.py"
+}

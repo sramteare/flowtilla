@@ -118,6 +118,15 @@ pub struct BatchCore {
     /// this request read.  Python's counter is the glue's status figure
     /// (`service.py`'s `run_windows`), never a session-core output (run 6a report).
     pub windows: (i64, i64),
+    /// `stamps["last_slot"]` (process_slots.py:408-412): the previous pass's stamp from
+    /// the spec, refreshed at this pass's end in a slot; the solo/admission picks pass
+    /// [`SlotBoard::slot_hint`] over it as `prefer`, compared against [`BatchCore::gen`].
+    pub(super) last_slot: Option<super::SlotStamp>,
+    /// The engine's current generation (process.py: bumped on a restart, with
+    /// `slot_epoch` reset): [`EngineFacts::generation`] of the task that built
+    /// this core. `stamp_slot` writes it and `slot_hint` compares against it,
+    /// so a stamp from a previous engine generation is void.
+    pub(super) gen: i64,
 }
 
 impl BatchCore {
@@ -160,6 +169,8 @@ impl BatchCore {
             events: PollEvents::default(),
             solo_again: 0,   // P1490
             windows: (0, 0), // P1427 `_reset_windows`
+            last_slot: spec.last_slot,
+            gen: facts.generation,
         };
         (core, vec![Output::Send(cmd)])
     }
@@ -275,6 +286,10 @@ impl Core for BatchCore {
 
     fn finished(&self) -> bool {
         matches!(self.state, BatchState::Ended)
+    }
+
+    fn last_slot(&self) -> Option<super::SlotStamp> {
+        self.last_slot
     }
 
     /// `_count_window`/`window_stats` (P244-250, P1779): this request's slot windows and the

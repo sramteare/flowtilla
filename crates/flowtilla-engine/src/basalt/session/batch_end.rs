@@ -146,6 +146,16 @@ impl BatchCore {
         }
     }
 
+    /// `stamp_slot(stamps, slot)` (process_slots.py:408-412): this pass ended in `slot`
+    /// (the `_hold` just moved its epoch), so the request's next pass looks for its
+    /// conversation there. Python's `stamps` is the request's dict; here the stamp
+    /// lives on the core and the glue carries it into the next pass's spec.
+    pub(super) fn stamp_slot(&mut self, slot: usize, board: &SlotBoard) {
+        if let Some(stamp) = board.stamp_slot(slot, self.gen) {
+            self.last_slot = Some(stamp);
+        }
+    }
+
     /// `note(slot)` (P1466-1468): the slot now holds a start of the prompt — its own run's
     /// tokens — at its current epoch.
     pub(super) fn note(&mut self, slot: usize, board: &SlotBoard) {

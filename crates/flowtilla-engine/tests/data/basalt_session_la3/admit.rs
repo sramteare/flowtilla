@@ -36,6 +36,7 @@ pub(super) fn spec_in(text: &str, max_new: i64, session: &str) -> SessionSpec {
         embeddings: None,
         session: Some(session.to_string()),
         pin_session: false,
+        last_slot: None,
     }
 }
 

@@ -413,10 +413,12 @@ impl Task {
         let batch = usize::try_from(ready.slots).unwrap_or(0);
         let board = SlotBoard::new(batch);
         let marker = Mark::of(&board);
+        let mut facts = facts_of(ready, can_stop, bounds.engine_silence_s);
+        facts.generation = i64::try_from(generation).unwrap_or(i64::MAX);
         Self {
             door,
             board,
-            facts: facts_of(ready, can_stop, bounds.engine_silence_s),
+            facts,
             bounds,
             solo: batch == 0,
             solo_q: VecDeque::new(),

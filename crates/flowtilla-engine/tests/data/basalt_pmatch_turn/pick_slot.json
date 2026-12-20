@@ -33,6 +33,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -79,6 +80,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [],
@@ -123,6 +125,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": null,
    "size": 1000,
    "turns": [
@@ -169,6 +172,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -215,6 +219,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "B",
    "size": 1000,
    "turns": [
@@ -261,6 +266,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -307,6 +313,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -353,6 +360,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -399,6 +407,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -445,6 +454,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -491,6 +501,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -538,6 +549,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -584,6 +596,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -630,6 +643,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -676,6 +690,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 4000,
    "turns": [
@@ -722,6 +737,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 4000,
    "turns": [],
@@ -766,6 +782,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -812,6 +829,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -858,6 +876,7 @@
     null
    ],
    "pin": true,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -904,6 +923,7 @@
     null
    ],
    "pin": true,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -950,6 +970,7 @@
     "B"
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -996,6 +1017,7 @@
     "B"
    ],
    "pin": false,
+   "prefer": null,
    "session": "B",
    "size": 1000,
    "turns": [
@@ -1042,6 +1064,7 @@
     "B"
    ],
    "pin": false,
+   "prefer": null,
    "session": "B",
    "size": 1000,
    "turns": [],
@@ -1086,6 +1109,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -1132,6 +1156,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -1178,6 +1203,7 @@
     null
    ],
    "pin": false,
+   "prefer": null,
    "session": "A",
    "size": 1000,
    "turns": [
@@ -1190,6 +1216,501 @@
     3.0
    ],
    "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    900,
+    900,
+    900,
+    900
+   ],
+   "meet": [
+    0,
+    300,
+    0,
+    0
+   ],
+   "name": "prefer wins over LRU, unowned pool",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": null,
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    500,
+    0,
+    0
+   ],
+   "meet": [
+    0,
+    300,
+    0,
+    0
+   ],
+   "name": "prefer wins over LRU, this session's slots",
+   "owner": [
+    "A",
+    "A",
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": "A",
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    200,
+    0,
+    0
+   ],
+   "name": "held prefix beats prefer",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": null,
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    3000,
+    900,
+    0,
+    0
+   ],
+   "meet": [
+    2000,
+    300,
+    0,
+    0
+   ],
+   "name": "shared head beats prefer",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": null,
+   "size": 4000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    900,
+    900,
+    900,
+    900
+   ],
+   "meet": [
+    0,
+    300,
+    0,
+    0
+   ],
+   "name": "prefer owned by another session is ignored",
+   "owner": [
+    null,
+    "B",
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": "A",
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "name": "prefer with no match is ignored",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": null,
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    900,
+    900,
+    900,
+    900
+   ],
+   "meet": [
+    0,
+    300,
+    0,
+    0
+   ],
+   "name": "prefer busy is not in the pool",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": null,
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    900,
+    900,
+    900,
+    900
+   ],
+   "meet": [
+    0,
+    300,
+    0,
+    0
+   ],
+   "name": "prefer past the slots is not in the pool",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 7,
+   "session": null,
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    500,
+    0,
+    0
+   ],
+   "meet": [
+    0,
+    300,
+    0,
+    0
+   ],
+   "name": "prefer in mine, no unowned start: hinted",
+   "owner": [
+    null,
+    "A",
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": "A",
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    100,
+    500,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    300,
+    0,
+    0
+   ],
+   "name": "prefer in mine, unowned held prefix beats hinted",
+   "owner": [
+    null,
+    "A",
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": "A",
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    300,
+    500,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    200,
+    0,
+    0
+   ],
+   "name": "prefer in mine, another own slot has held prefix",
+   "owner": [
+    "A",
+    "A",
+    null,
+    null
+   ],
+   "pin": false,
+   "prefer": 1,
+   "session": "A",
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
   }
  ],
  "command": "$BASALT_REF/.venv/bin/python -I tools/pmatch_turn_fixtures.py",

@@ -21,6 +21,7 @@ pub fn facts(silence_s: f64) -> EngineFacts {
         known_ctx: 4096,
         batch: BatchFacts::default(),
         slot_context: None,
+        generation: 0,
     }
 }
 
@@ -38,5 +39,6 @@ pub fn spec(text: &str, max_new: i64, keys: &str) -> SessionSpec {
         embeddings: None,
         session: None,
         pin_session: false,
+        last_slot: None,
     }
 }

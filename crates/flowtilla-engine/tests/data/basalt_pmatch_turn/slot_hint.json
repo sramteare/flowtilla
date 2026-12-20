@@ -1,0 +1,208 @@
+{
+ "cases": [
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "epoch": [
+    0,
+    2,
+    0,
+    0
+   ],
+   "gen": 5,
+   "name": "same gen, epoch and free",
+   "stamps": {
+    "last_slot": [
+     1,
+     5,
+     2
+    ]
+   },
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "epoch": [
+    0,
+    2,
+    0,
+    0
+   ],
+   "gen": 6,
+   "name": "gen changed",
+   "stamps": {
+    "last_slot": [
+     1,
+     5,
+     2
+    ]
+   },
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "epoch": [
+    0,
+    3,
+    0,
+    0
+   ],
+   "gen": 5,
+   "name": "epoch changed",
+   "stamps": {
+    "last_slot": [
+     1,
+     5,
+     2
+    ]
+   },
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "epoch": [
+    0,
+    2,
+    0,
+    0
+   ],
+   "gen": 5,
+   "name": "busy",
+   "stamps": {
+    "last_slot": [
+     1,
+     5,
+     2
+    ]
+   },
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "epoch": [
+    0,
+    2,
+    0,
+    0
+   ],
+   "gen": 5,
+   "name": "out of range",
+   "stamps": {
+    "last_slot": [
+     7,
+     5,
+     0
+    ]
+   },
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "epoch": [
+    0,
+    2,
+    0,
+    0
+   ],
+   "gen": 5,
+   "name": "negative slot",
+   "stamps": {
+    "last_slot": [
+     -1,
+     5,
+     0
+    ]
+   },
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "epoch": [
+    0,
+    2,
+    0,
+    0
+   ],
+   "gen": 5,
+   "name": "no stamp",
+   "stamps": {},
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "epoch": [
+    0,
+    2,
+    0,
+    0
+   ],
+   "gen": 5,
+   "name": "no stamps dict",
+   "stamps": null,
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "epoch": [
+    0,
+    2
+   ],
+   "gen": 5,
+   "name": "slot past a shorter epoch table",
+   "stamps": {
+    "last_slot": [
+     3,
+     5,
+     0
+    ]
+   },
+   "want": null
+  }
+ ],
+ "command": "$BASALT_REF/.venv/bin/python -I tools/pmatch_turn_fixtures.py",
+ "source": "Basalt v0.10.0 @ a4cfc94f7, serve/engine/process_slots.py"
+}
