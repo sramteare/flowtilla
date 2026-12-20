@@ -5,12 +5,15 @@
 //! [`TemplateError::Request`] (Python's `TemplateRequestError`), and Python `str()` printing rules.
 //! The Python environment has no autoescaping, so neither has this one (item 8): `|safe` is inert.
 //!
-//! The `{% generation %}` tag is NOT implemented: the corpus template never uses it (only
-//! `add_generation_prompt` appears), so it is out of scope (LA6 brief, item 7).
+//! The `{% generation %}` / `{% endgeneration %}` block of transformers' training-mask extension:
+//! Python registers it as an extension whose body renders as it is (`serve/frontend.py` 41-53), so
+//! [`ChatTemplate::new`] rewrites each tag to the equivalent `{% if true %}` / `{% endif %}` before
+//! compiling it, keeping the tags' whitespace-control marks; [`ChatTemplate::source`] still answers
+//! the original text.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use minijinja::value::{DynObject, Enumerator, Kwargs, Object, ObjectExt, ObjectRepr, Rest, Value, ValueKind};
 use minijinja::{Environment, Error, ErrorKind, Output, State, UndefinedBehavior};
@@ -63,7 +66,7 @@ impl ChatTemplate {
         // exactly this error back into a [`TemplateError::Request`].
         env.add_function("raise_exception", raise_exception);
         let owned = source.to_string();
-        env.add_template_owned("chat", owned.clone())
+        env.add_template_owned("chat", rewrite_generation_tags(source))
             .map_err(|err| TemplateError::Template(err.to_string()))?;
         Ok(Self { env, source: owned })
     }
@@ -105,6 +108,47 @@ impl ChatTemplate {
             .map_err(|err| TemplateError::Template(err.to_string()))?;
         template.render(ctx).map_err(|err| map_render_error(&err))
     }
+}
+
+/// The tag syntax of the `{% generation %}` block: `{%` + an optional `-`/`+` + whitespace + the
+/// tag name + whitespace + an optional `-`/`+` + `%}`.
+const GENERATION_TAG: &str =
+    r"\{%(?<left>[-+]?)(?<open_ws>\s*)(?<tag>endgeneration|generation)(?<close_ws>\s*)(?<right>[-+]?)%\}";
+
+/// The pattern, compiled once. The pattern is a constant, so a failure here is a bug in this file;
+/// panicking mirrors what the Python reference does at import (parse.rs's `compile`).
+fn generation_tag_pattern() -> &'static fancy_regex::Regex {
+    static RE: OnceLock<fancy_regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| match fancy_regex::Regex::new(GENERATION_TAG) {
+        Ok(re) => re,
+        Err(err) => panic!("the generation-tag pattern does not compile: {err}"),
+    })
+}
+
+/// Rewrite the `{% generation %}` / `{% endgeneration %}` tags of the source [`ChatTemplate::new`]
+/// compiles: Python's `_Generation` extension (`serve/frontend.py` 41-53) renders the block's body
+/// as it is, so `{% generation %}` becomes `{% if true %}` and `{% endgeneration %}` becomes
+/// `{% endif %}`, keeping the tags' own whitespace-control marks (`{%-`, `-%}`, `{%+`, `+%}`)
+/// exactly. The match is on the tag syntax, so the word inside a string literal or a comment is
+/// untouched; [`ChatTemplate::source`] still answers the original text.
+fn rewrite_generation_tags(source: &str) -> String {
+    generation_tag_pattern()
+        .replace_all(source, |caps: &fancy_regex::Captures| {
+            let name = if caps.name("tag").is_some_and(|tag| tag.as_str() == "endgeneration") {
+                "endif"
+            } else {
+                "if true"
+            };
+            format!(
+                "{{%{}{}{}{}{}%}}",
+                caps.name("left").map_or("", |m| m.as_str()),
+                caps.name("open_ws").map_or("", |m| m.as_str()),
+                name,
+                caps.name("close_ws").map_or("", |m| m.as_str()),
+                caps.name("right").map_or("", |m| m.as_str()),
+            )
+        })
+        .into_owned()
 }
 
 /// The marker [`raise_exception`] attaches to its error: of all the `InvalidOperation`
@@ -605,8 +649,58 @@ fn py_json_escaped(out: &mut String, s: &str, ensure_ascii: bool) {
 #[cfg(test)]
 mod tests {
     use super::py_json_dumps;
-    use super::{py_str, to_minijinja};
-    use serde_json::json;
+    use super::{py_str, to_minijinja, ChatTemplate};
+    use serde_json::{json, Map};
+
+    /// Render `source` the way the reference does: no messages, no tools, no generation prompt.
+    fn render_plain(source: &str) -> String {
+        let template = match ChatTemplate::new(source) {
+            Ok(template) => template,
+            Err(err) => panic!("compiling {source:?} failed: {err:?}"),
+        };
+        match template.render(&json!([]), None, false, &Map::new()) {
+            Ok(text) => text,
+            Err(err) => panic!("rendering {source:?} failed: {err:?}"),
+        }
+    }
+
+    #[test]
+    fn source_keeps_the_generation_tags() {
+        let source = "x{% generation %}y{% endgeneration %}z";
+        let template = match ChatTemplate::new(source) {
+            Ok(template) => template,
+            Err(err) => panic!("compiling failed: {err:?}"),
+        };
+        assert_eq!(template.source(), source);
+    }
+
+    #[test]
+    fn generation_tag_renders_its_body_as_is() {
+        // Python (reference environment, `serve/frontend.py`'s ChatTemplate, the same templates):
+        //   'A{% generation %}B{% endgeneration %}C'                    -> 'ABC'
+        //   'A{%- generation -%}B{%- endgeneration -%}C'                -> 'ABC'
+        //   'start\n{%- generation %}\nbody\n{%- endgeneration %}\nend' -> 'startbodyend'
+        //   'A{%+ generation +%}B{%+ endgeneration +%}C'                -> 'ABC'
+        // and the word inside a string literal or a comment is untouched:
+        //   "{{ 'generation' }}{# endgeneration #}{% generation %}OK{% endgeneration %}"
+        //                                                                -> 'generationOK'
+        let templates = [
+            ("A{% generation %}B{% endgeneration %}C", "ABC"),
+            ("A{%- generation -%}B{%- endgeneration -%}C", "ABC"),
+            (
+                "start\n{%- generation %}\nbody\n{%- endgeneration %}\nend",
+                "startbodyend",
+            ),
+            ("A{%+ generation +%}B{%+ endgeneration +%}C", "ABC"),
+            (
+                "{{ 'generation' }}{# endgeneration #}{% generation %}OK{% endgeneration %}",
+                "generationOK",
+            ),
+        ];
+        for (source, want) in templates {
+            assert_eq!(render_plain(source), want, "source {source:?}");
+        }
+    }
 
     #[test]
     fn tojson_keeps_key_order() {

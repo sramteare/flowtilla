@@ -53,7 +53,7 @@ use flowtilla_router::api::{
     RouterHandle, Setup, StartupView, Views,
 };
 use flowtilla_server::basalt_kit::{
-    deepseek41_shape_model, qwen4_shape_model, qwen_shape_model, render_of, KitSettings,
+    deepseek41_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model, render_of, KitSettings,
 };
 use flowtilla_server::media;
 use flowtilla_server::model_text::{BasaltText, ModelText};
@@ -2338,6 +2338,16 @@ fn basalt_backend(
         .and_then(|bytes| std::str::from_utf8(bytes).ok());
     let dialect = dialect_for(info.arch.as_deref(), template, info.chat_protocol.as_deref())
         .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+    // 4b. The Muse Glimmer in-engine vision check (basalt @ v0.10.0
+    // `serve/engine/modelfile.py:125-131`, refused at `serve/server.py:303`),
+    // called right here where the dialect is known. ONLY this dialect gets the
+    // check: Python's `DeepSeek41` is in-engine too, but its check is not
+    // ported, so its behaviour is unchanged.
+    if dialect == DialectKind::MuseGlimmer {
+        if let Err(msg) = museglimmer_vision_check(basalt_vision_word(spec, model), &info.meta) {
+            return Err(format!("--config: model {}: {msg}", spec.name));
+        }
+    }
     // 5. The shaping kit, built ONCE per model here (PK2): the tokenizer is
     // the pack's `tokenizer/*` sections by file name
     // (`serve/server.py:419-434`), and the kit leaks the tokenizer once by
@@ -2365,6 +2375,17 @@ fn basalt_backend(
         // for this dialect.
         DialectKind::DeepSeek41 => {
             let kit = deepseek41_shape_model(&info.tokenizer, settings)
+                .map_err(|err| format!("--config: model {}: the pack's tokenizer: {err}", spec.name))?;
+            let tok = kit.tok;
+            (shaper_sinks(Arc::new(kit)), tok)
+        }
+        // The MuseGlimmer kit over `GlimmerParser` (the one
+        // `basalt_kit::museglimmer_shape_model` builds), built like the
+        // DeepSeek41 arm above; the chat render is `render_of`'s now: it
+        // answers the MuseGlimmer render over the pack's own template for this
+        // dialect.
+        DialectKind::MuseGlimmer => {
+            let kit = museglimmer_shape_model(&info.tokenizer, settings)
                 .map_err(|err| format!("--config: model {}: the pack's tokenizer: {err}", spec.name))?;
             let tok = kit.tok;
             (shaper_sinks(Arc::new(kit)), tok)
@@ -2471,7 +2492,11 @@ fn basalt_backend(
 /// base `Template` keeps the text it compiled (`serve/frontend.py` 65:
 /// `self.source = source`), and the render's [`ChatTemplate::source`]
 /// ([`flowtilla_models::jinja::ChatTemplate::source`]) carries the same string,
-/// so `/props` answers it verbatim. No render - an unported dialect or a
+/// so `/props` answers it verbatim - and the same for the Muse Glimmer render,
+/// whose template IS the pack's Jinja template behind the dialect's `_Renderer`
+/// (basalt @ v0.10.0, `serve/models/museglimmer.py` 274-275:
+/// `_Renderer.source = source`), so its arm answers that very source too.
+/// No render - an unported dialect or a
 /// template-less Qwen pack, whose message lists stay refused - answers `""`:
 /// there is no live model's template to name, and the empty string is the
 /// documented "no source", not a figure.
@@ -2480,7 +2505,13 @@ fn template_source_of(template: Option<&flowtilla_engine::basalt::render::Render
     match template {
         Some(RenderTemplate::Qwen4(_)) => "qwen4 encoder (serve/models/qwen4_encoding.py)".to_string(),
         Some(RenderTemplate::DeepSeek41) => "deepseek41 encoder (serve/models/deepseek41_encoding.py)".to_string(),
-        Some(RenderTemplate::Jinja(render)) => render.source().to_string(),
+        // The Jinja arm and the Muse Glimmer arm answer the SAME thing - the
+        // template's own source text - because the Glimmer render's template is
+        // the pack's own Jinja template behind the dialect's `_Renderer`
+        // (basalt @ v0.10.0, serve/models/museglimmer.py 274-275:
+        // `_Renderer.source = source`), so `/props` answers that source verbatim
+        // for both (one arm: clippy::match_same_arms).
+        Some(RenderTemplate::Jinja(render) | RenderTemplate::MuseGlimmer(render)) => render.source().to_string(),
         None => String::new(),
     }
 }
@@ -2743,6 +2774,80 @@ fn launch_vision(vision: Option<&str>) -> Vision {
     }
 }
 
+/// The raw `--vision` WORD a Basalt model launches with: the same source
+/// [`basalt_launch_vision`] reads, BEFORE lazy loading's drop
+/// (`serve/server.py:441-442`). A placed model reads its FRONT placement's
+/// merged words; otherwise [`vision_word_of`] answers - the merged words' last
+/// `--vision`, the entry's own where no merged settings stand. `None` when no
+/// word carries the flag, and `"off"` is the word Python's `vision` is False
+/// for (`serve/server.py:295-297`).
+fn basalt_vision_word<'a>(spec: &'a ModelSpec, model: Option<&'a ModelSettings>) -> Option<&'a str> {
+    if let Some(model) = model.filter(|model| !model.placements.is_empty()) {
+        return model.variants.first().and_then(|one| one.get("--vision"));
+    }
+    vision_word_of(spec, model)
+}
+
+/// Python's truth of a decoded JSON value, for
+/// `(meta.get("gguf_kv") or {}).get(key)` - the same rule the pack reader's own
+/// helper applies (`flowtilla-engine/src/basalt/pack/file.rs:186-196`, private
+/// there, so repeated here): null, false, 0, "" , [] and {} are all falsy.
+fn python_truthy(value: Option<&serde_json::Value>) -> bool {
+    match value {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(serde_json::Value::String(s)) => !s.is_empty(),
+        Some(serde_json::Value::Array(a)) => !a.is_empty(),
+        Some(serde_json::Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+/// The Muse Glimmer in-engine vision check (basalt @ v0.10.0
+/// `serve/engine/modelfile.py:125-131`, refused at `serve/server.py:303`): the
+/// dialect encodes images in the engine (`IN_ENGINE_VISION`), so a model that
+/// asks for vision must ask for `dynamic`, and the pack must carry the encoder's
+/// block count under `museglimmer_dialect::VISION_LAYERS_KEY` in its `gguf_kv`.
+///
+/// `mode` is the raw `--vision` word ([`basalt_vision_word`]); `None` or `"off"`
+/// is Python's falsy `vision` (`serve/server.py:295-297`) and skips the check.
+/// `meta` is the pack's whole `meta` section, read the way Python reads it:
+/// `(meta.get("gguf_kv") or {}).get(key)` - a missing key, null, 0, false and ""
+/// are all "no encoder". A `gguf_kv` that is truthy but not an object would be an
+/// `AttributeError` in Python; [`pack_info`] refuses that pack first
+/// (`flowtilla-engine/src/basalt/pack/file.rs:224-229`), so this answers the
+/// "no encoder" msg for it.
+///
+/// Called ONLY for [`DialectKind::MuseGlimmer`]: Python's `DeepSeek41` is
+/// in-engine too (`deepseek41_dialect::IN_ENGINE_VISION`), but its check is NOT
+/// ported here and `DeepSeek41`'s behaviour stays exactly as it was.
+///
+/// # Errors
+///
+/// Python's `ValueError` text verbatim and bare - the caller names the model
+/// (`--config: model {name}: {msg}`).
+fn museglimmer_vision_check(mode: Option<&str>, meta: &serde_json::Value) -> Result<(), String> {
+    // `if vision and ...`: no word at all and `"off"` are both falsy.
+    let Some(vision) = mode.filter(|word| !word.is_empty() && *word != "off") else {
+        return Ok(());
+    };
+    // `if vision != "dynamic": raise ValueError(...)`.
+    if vision != "dynamic" {
+        return Err(format!(
+            "this model's images are encoded in the engine: --vision dynamic, not {vision}"
+        ));
+    }
+    // `if dialect.vision_layers_key:` - the Muse Glimmer dialect's key, and
+    // `if not (meta.get("gguf_kv") or {}).get(key)`.
+    if !python_truthy(
+        meta.get("gguf_kv")
+            .and_then(|kv| kv.get(flowtilla_models::museglimmer_dialect::VISION_LAYERS_KEY)),
+    ) {
+        return Err("this model file has no image encoder; drop --vision".to_string());
+    }
+    Ok(())
+}
+
 /// The vision a model launches and whether its sidecar was dropped for it
 /// (task `LC5c`; `basalt @ 0db0a4faa, serve/server.py:369-375`
 /// `drop_sidecar_vision`: "Only a sidecar encoder holds VRAM before the first
@@ -3003,10 +3108,10 @@ mod tests {
         basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model,
         checked_books, config_multi, configured_context, drain_deadline, eager_may_start, eager_outcome,
         eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded, guarded_books,
-        idle_announce_name, kill_engine_children, lazy_vision, parked_footprint_reader, placement_launch, report_slots,
-        spawn_cards_sampler, startup_registry, stop_after_first, stop_step, vision_of, Act, BasaltOptions,
-        CheckedBackend, CudaDriver, Duration, EagerRow, First, Future, Instant, PackInfo, Phase, StopEvent, StopState,
-        Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
+        idle_announce_name, kill_engine_children, lazy_vision, museglimmer_vision_check, parked_footprint_reader,
+        placement_launch, report_slots, spawn_cards_sampler, startup_registry, stop_after_first, stop_step, vision_of,
+        Act, BasaltOptions, CheckedBackend, CudaDriver, Duration, EagerRow, First, Future, Instant, PackInfo, Phase,
+        StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -3214,6 +3319,84 @@ mod tests {
         );
         assert_eq!(lazy_vision(Vision::Off, false, false), (Vision::Off, false), "eager");
         assert_eq!(lazy_vision(Vision::Off, true, true), (Vision::Off, false), "multi");
+    }
+
+    /// The meta of one Muse Glimmer pack with the encoder's block count under
+    /// `museglimmer_dialect::VISION_LAYERS_KEY` (`museglimmer.vision.block_count`).
+    fn glimmer_meta(blocks: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"gguf_kv": {flowtilla_models::museglimmer_dialect::VISION_LAYERS_KEY: blocks}})
+    }
+
+    /// Python's `if vision and ...` (`serve/engine/modelfile.py:125`): no
+    /// `--vision` word at all and `"off"` are the falsy `vision`
+    /// (`serve/server.py:295-297`), so the in-engine check never runs for them -
+    /// whatever the pack carries.
+    #[test]
+    fn the_museglimmer_vision_check_skips_an_off_or_absent_mode() {
+        assert!(
+            museglimmer_vision_check(None, &glimmer_meta(&serde_json::json!(0))).is_ok(),
+            "no --vision word is Python's falsy vision: the check is skipped"
+        );
+        assert!(
+            museglimmer_vision_check(Some("off"), &glimmer_meta(&serde_json::json!(0))).is_ok(),
+            "off is Python's falsy vision: the check is skipped"
+        );
+    }
+
+    /// `--vision dynamic` with the encoder's block count in `gguf_kv`
+    /// (`serve/engine/modelfile.py:128-130`): the pack carries the tower, so
+    /// the engine's own encoder launches and nothing is refused.
+    #[test]
+    fn the_museglimmer_vision_check_passes_dynamic_with_the_encoder_key() {
+        assert!(
+            museglimmer_vision_check(Some("dynamic"), &glimmer_meta(&serde_json::json!(50))).is_ok(),
+            "dynamic with a block count of 50 launches"
+        );
+    }
+
+    /// `--vision dynamic` on a pack whose `gguf_kv` holds no truthy block count:
+    /// a missing key, `0`, `null`, `false`, `""` are all Python's falsy
+    /// `(meta.get("gguf_kv") or {}).get(key)` (`serve/engine/modelfile.py:129`),
+    /// and the start is refused with the "no image encoder" text.
+    #[test]
+    fn the_museglimmer_vision_check_refuses_dynamic_without_a_truthy_encoder_key() {
+        let want = "this model file has no image encoder; drop --vision";
+        let missing = serde_json::json!({"gguf_kv": {"general.architecture": "museglimmer"}});
+        assert_eq!(
+            museglimmer_vision_check(Some("dynamic"), &missing).err().as_deref(),
+            Some(want),
+            "a gguf_kv without the key is no encoder"
+        );
+        for falsy in [
+            serde_json::json!(0),
+            serde_json::json!(null),
+            serde_json::json!(false),
+            serde_json::json!(""),
+        ] {
+            let meta = glimmer_meta(&falsy);
+            assert_eq!(
+                museglimmer_vision_check(Some("dynamic"), &meta).err().as_deref(),
+                Some(want),
+                "a {falsy} block count is no encoder"
+            );
+        }
+    }
+
+    /// Any mode that is not `dynamic` on an in-engine dialect
+    /// (`serve/engine/modelfile.py:126-127`): the sidecar modes cannot encode
+    /// in the engine, so the refusal names the mode - and the pack's key does
+    /// not save it.
+    #[test]
+    fn the_museglimmer_vision_check_refuses_every_mode_that_is_not_dynamic() {
+        for mode in ["cpu", "0", "1"] {
+            assert_eq!(
+                museglimmer_vision_check(Some(mode), &glimmer_meta(&serde_json::json!(50)))
+                    .err()
+                    .as_deref(),
+                Some(format!("this model's images are encoded in the engine: --vision dynamic, not {mode}").as_str()),
+                "the {mode} mode is refused by name even with the encoder key"
+            );
+        }
     }
 
     /// The integrator's case (`serve/server.py:441` `if a.lazy and not

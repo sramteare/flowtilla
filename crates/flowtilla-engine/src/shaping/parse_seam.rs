@@ -1,25 +1,32 @@
 //! The parser seam the Shaper reads through: `trait ShapeParser` of the LA7
-//! design, implemented for the models crate's two output parsers
-//! (`flowtilla_models::parse::OutputParser` and
-//! `flowtilla_models::qwen4_dialect::Qwen4Parser`) using their public getters
-//! (state, buf, `ends_in_a_quote`; BASALT `serve/frontend.py` 1466-1520 and
-//! `serve/models/qwen4.py` 88-106).
+//! design, implemented for the models crate's output parsers
+//! (`flowtilla_models::parse::OutputParser`,
+//! `flowtilla_models::qwen4_dialect::Qwen4Parser`,
+//! `flowtilla_models::deepseek41_dialect::DeepseekParser` and
+//! `flowtilla_models::museglimmer_dialect::GlimmerParser`) using their public
+//! getters (state, buf, `ends_in_a_quote`; BASALT `serve/frontend.py`
+//! 1466-1520, `serve/models/qwen4.py` 88-106,
+//! `serve/models/deepseek41.py`, `serve/models/museglimmer.py`).
 //!
 //! Python spells the parser's `state` as the strings `"reasoning"`,
 //! `"content"` and `"call"` (frontend.py 1470, 1779); `"between"` is the state
 //! a thinking-in-blocks dialect's parser holds before its thinking block
-//! opens. No ported dialect has that parser (`thinks_in_blocks` is false for
-//! both, `shaping/close.rs`), so neither [`PState::Between`] arm below is
-//! reachable through these two implementations - it exists so the `may_think`
-//! rule (S1918-1919) keeps its Between arm exactly as the Python reads it.
+//! opens, and the Muse Glimmer parser adds `"header"` - between a message's
+//! start and its `<|message|>` (museglimmer.py 74-79), equal to none of the
+//! other states as the Python string comparisons read it. No ported dialect
+//! has a `"between"` parser (`thinks_in_blocks` is false for every one of
+//! them, `shaping/close.rs`), so [`PState::Between`] is not reachable through
+//! these implementations - it exists so the `may_think` rule (S1918-1919)
+//! keeps its Between arm exactly as the Python reads it.
 
 use flowtilla_models::deepseek41_dialect::DeepseekParser;
+use flowtilla_models::museglimmer_dialect::{GlimmerParser, GlimmerState};
 use flowtilla_models::parse::{Event, OutputParser, ParserState};
 use flowtilla_models::qwen4_dialect::Qwen4Parser;
 
 /// The parser's state as the Shaper reads it: the Python `parser.state`
 /// strings (`"reasoning"`, `"content"`, `"call"`) plus the `"between"` of a
-/// thinking-in-blocks dialect.
+/// thinking-in-blocks dialect and the Muse Glimmer `"header"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PState {
     /// `"reasoning"`: the model is inside its thinking.
@@ -30,6 +37,11 @@ pub enum PState {
     Call,
     /// `"between"`: a block dialect, between blocks, thinking block not open.
     Between,
+    /// `"header"`: the Muse Glimmer parser between a message's start and its
+    /// `<|message|>` (museglimmer.py 74-79). Python compares the state
+    /// against `"reasoning"`, `"content"`, `"between"` and `"call"` only
+    /// (service.py 225-548), so Header equals none of the other states.
+    Header,
 }
 
 /// What the Shaper needs from the reply parser: the two feeds, the state, the
@@ -137,6 +149,42 @@ impl ShapeParser for DeepseekParser {
         // parser's `line` through a `getattr` default of `""`, and a parser
         // without a `line` never ends in a quote: the DeepSeek parser holds
         // no `line` (deepseek41.py 71-233), so every answer answers false.
+        false
+    }
+}
+
+impl ShapeParser for GlimmerParser {
+    fn feed(&mut self, delta: &str, _final_: bool) -> Vec<Event> {
+        // Python's `GlimmerParser.feed(delta)` (museglimmer.py 155-166)
+        // takes no final flag: like the DeepSeek parser, it holds text back
+        // while it may still be the start of a marker and `finish`
+        // (museglimmer.py 168-183) flushes what is left, whatever the run's
+        // end says.
+        GlimmerParser::feed(self, delta)
+    }
+
+    fn finish(&mut self) -> Vec<Event> {
+        GlimmerParser::finish(self)
+    }
+
+    fn state(&self) -> PState {
+        match GlimmerParser::state(self) {
+            GlimmerState::Reasoning => PState::Reasoning,
+            GlimmerState::Content => PState::Content,
+            GlimmerState::Call => PState::Call,
+            GlimmerState::Header => PState::Header,
+        }
+    }
+
+    fn buf(&mut self) -> &str {
+        GlimmerParser::buf(self)
+    }
+
+    fn ends_in_a_quote(&self) -> bool {
+        // output_parser.py 299: `ends_in_a_quote` reads
+        // `getattr(parser, "line", "")`, and a parser without a `line` never
+        // ends in a quote: GlimmerParser has no `line`
+        // (museglimmer.py 73-183), so every answer answers false.
         false
     }
 }
