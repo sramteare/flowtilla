@@ -1,0 +1,5754 @@
+{
+ "cases": [
+  {
+   "decoded": "notes/x.txt",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "plain-string",
+   "schema": {
+    "type": "string"
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "notes/x.txt"
+  },
+  {
+   "decoded": "null",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "plain-string-null-word",
+   "schema": {
+    "type": "string"
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "123",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "plain-string-number-word",
+   "schema": {
+    "type": "string"
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "123"
+  },
+  {
+   "decoded": 5,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "integer",
+   "schema": {
+    "type": "integer"
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": "abc",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "integer-non-json",
+   "schema": {
+    "type": "integer"
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "abc"
+  },
+  {
+   "decoded": true,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "boolean",
+   "schema": {
+    "type": "boolean"
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "true"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "null-type",
+   "schema": {
+    "type": "null"
+   },
+   "text_kinds": [
+    false,
+    true
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": 5,
+   "kind": "param",
+   "may_reopen": true,
+   "name": "no-schema",
+   "schema": null,
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": {
+    "a": 1
+   },
+   "kind": "param",
+   "may_reopen": true,
+   "name": "no-schema-object",
+   "schema": null,
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{\"a\": 1}"
+  },
+  {
+   "decoded": "x",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "non-dict-string-schema",
+   "schema": "string",
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "x"
+  },
+  {
+   "decoded": "x",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "non-dict-number-schema",
+   "schema": 5,
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "x"
+  },
+  {
+   "decoded": "x",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "non-dict-list-schema",
+   "schema": [],
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "x"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": true,
+   "name": "type-list-string-null",
+   "schema": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "text_kinds": [
+    true,
+    true
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "123",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "type-list-string-null-text",
+   "schema": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "text_kinds": [
+    true,
+    true
+   ],
+   "value": "123"
+  },
+  {
+   "decoded": "2026",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "type-list-number-string",
+   "schema": {
+    "type": [
+     "number",
+     "string"
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "2026"
+  },
+  {
+   "decoded": 5,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "type-list-empty",
+   "schema": {
+    "type": []
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": "null",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "all-string-enum",
+   "schema": {
+    "enum": [
+     "true",
+     "false",
+     "123",
+     "null"
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "123",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "all-string-enum-text",
+   "schema": {
+    "enum": [
+     "true",
+     "false",
+     "123",
+     "null"
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "123"
+  },
+  {
+   "decoded": "fast",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "mixed-enum",
+   "schema": {
+    "enum": [
+     "fast",
+     1,
+     true
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "\"fast\""
+  },
+  {
+   "decoded": 1,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "mixed-enum-number",
+   "schema": {
+    "enum": [
+     "fast",
+     1,
+     true
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "1"
+  },
+  {
+   "decoded": true,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "mixed-enum-bool",
+   "schema": {
+    "enum": [
+     "fast",
+     1,
+     true
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "true"
+  },
+  {
+   "decoded": 5,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "empty-enum",
+   "schema": {
+    "enum": []
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": "null",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "empty-enum-with-type",
+   "schema": {
+    "enum": [],
+    "type": "string"
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "nullable-enum",
+   "schema": {
+    "enum": [
+     "fast",
+     "slow",
+     null
+    ],
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "fast",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "nullable-enum-text",
+   "schema": {
+    "enum": [
+     "fast",
+     "slow",
+     null
+    ],
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "\"fast\""
+  },
+  {
+   "decoded": [
+    1,
+    2
+   ],
+   "kind": "param",
+   "may_reopen": false,
+   "name": "free-schema",
+   "schema": {},
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "[1, 2]"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": true,
+   "name": "anyof-string-null",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    true
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "123",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "anyof-string-null-text",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    true
+   ],
+   "value": "123"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": true,
+   "name": "oneof-string-null",
+   "schema": {
+    "oneOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    true
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "null",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "anyof-string-only",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "5",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "allof-string",
+   "schema": {
+    "allOf": [
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": 5,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "allof-string-null-two",
+   "schema": {
+    "allOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": true,
+   "name": "anyof-string-constrained",
+   "schema": {
+    "anyOf": [
+     {
+      "minLength": 1,
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    true
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "5",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "anyof-string-integer",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "integer"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "anyof-integer-null",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "integer"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "anyof-branch-enum",
+   "schema": {
+    "anyOf": [
+     {
+      "enum": [
+       "a"
+      ],
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "x",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "anyof-branch-missing-type",
+   "schema": {
+    "anyOf": [
+     {
+      "minLength": 1
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "x"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": true,
+   "name": "anyof-branch-type-list",
+   "schema": {
+    "anyOf": [
+     {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    true
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "x",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "both-unions",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     }
+    ],
+    "oneOf": [
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "x"
+  },
+  {
+   "decoded": "x",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "union-empty",
+   "schema": {
+    "anyOf": []
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "x"
+  },
+  {
+   "decoded": "x",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "nullable-with-const-key",
+   "schema": {
+    "const": "x",
+    "type": "string"
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "x"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "choice-oneof-const",
+   "schema": {
+    "oneOf": [
+     {
+      "const": "a"
+     },
+     {
+      "const": "b"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "z",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "choice-oneof-enum-const",
+   "schema": {
+    "oneOf": [
+     {
+      "enum": [
+       "x",
+       "y"
+      ]
+     },
+     {
+      "const": "z"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "z"
+  },
+  {
+   "decoded": "b",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "choice-anyof-const",
+   "schema": {
+    "anyOf": [
+     {
+      "const": "a"
+     },
+     {
+      "const": "b"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "b"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "choice-anyof-duplicate",
+   "schema": {
+    "anyOf": [
+     {
+      "const": "a"
+     },
+     {
+      "const": "a"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-oneof-duplicate",
+   "schema": {
+    "oneOf": [
+     {
+      "const": "a"
+     },
+     {
+      "const": "a"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "same",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-oneof-enum-dup-across",
+   "schema": {
+    "oneOf": [
+     {
+      "const": "same"
+     },
+     {
+      "enum": [
+       "same",
+       "other"
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "same"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "choice-missing-type",
+   "schema": {
+    "oneOf": [
+     {
+      "enum": [
+       "a"
+      ]
+     },
+     {
+      "const": "b"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "choice-title-desc",
+   "schema": {
+    "description": "D",
+    "oneOf": [
+     {
+      "const": "a",
+      "description": "d",
+      "title": "t"
+     }
+    ],
+    "title": "T"
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "x",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-branch-extra-key",
+   "schema": {
+    "anyOf": [
+     {
+      "const": "x",
+      "pattern": "^y"
+     },
+     {
+      "const": "z"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "x"
+  },
+  {
+   "decoded": "x",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-branch-type-integer",
+   "schema": {
+    "anyOf": [
+     {
+      "const": "x",
+      "type": "integer"
+     },
+     {
+      "const": "z"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "x"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-branch-both",
+   "schema": {
+    "anyOf": [
+     {
+      "const": "a",
+      "enum": [
+       "a"
+      ]
+     },
+     {
+      "const": "b"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-branch-neither",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "const": "b"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "b",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-enum-empty",
+   "schema": {
+    "oneOf": [
+     {
+      "enum": []
+     },
+     {
+      "const": "b"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "b"
+  },
+  {
+   "decoded": "b",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-const-empty",
+   "schema": {
+    "oneOf": [
+     {
+      "const": ""
+     },
+     {
+      "const": "b"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "b"
+  },
+  {
+   "decoded": "z",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-const-nonstring",
+   "schema": {
+    "anyOf": [
+     {
+      "const": 2
+     },
+     {
+      "const": "z"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "z"
+  },
+  {
+   "decoded": "a<b",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-const-lt",
+   "schema": {
+    "anyOf": [
+     {
+      "const": "a<b"
+     },
+     {
+      "const": "z"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a<b"
+  },
+  {
+   "decoded": "a\u0001b",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-const-control",
+   "schema": {
+    "anyOf": [
+     {
+      "const": "a\u0001b"
+     },
+     {
+      "const": "z"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a\u0001b"
+  },
+  {
+   "decoded": "a\u007fb",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-const-del",
+   "schema": {
+    "anyOf": [
+     {
+      "const": "a\u007fb"
+     },
+     {
+      "const": "z"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a\u007fb"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-schema-extra-key",
+   "schema": {
+    "oneOf": [
+     {
+      "const": "a"
+     }
+    ],
+    "properties": {}
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "a",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "choice-empty-list",
+   "schema": {
+    "oneOf": []
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a"
+  },
+  {
+   "decoded": "deleted",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "choice-status-schema",
+   "schema": {
+    "anyOf": [
+     {
+      "enum": [
+       "pending",
+       "completed",
+       "null"
+      ],
+      "type": "string"
+     },
+     {
+      "const": "deleted"
+     }
+    ],
+    "description": "Status"
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "deleted"
+  },
+  {
+   "decoded": "null",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "choice-status-null-word",
+   "schema": {
+    "anyOf": [
+     {
+      "enum": [
+       "pending",
+       "completed",
+       "null"
+      ],
+      "type": "string"
+     },
+     {
+      "const": "deleted"
+     }
+    ],
+    "description": "Status"
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "2026-12-10",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-day-date",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "2026-12-10"
+  },
+  {
+   "decoded": "2026",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-day-year",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "2026"
+  },
+  {
+   "decoded": "null",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-day-null-word",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "1.5",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-day-float-word",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "1.5"
+  },
+  {
+   "decoded": "2026",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-nullable-year",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    true
+   ],
+   "value": "2026"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-nullable-null",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    true
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "2026",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-oneof",
+   "schema": {
+    "oneOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "2026"
+  },
+  {
+   "decoded": 5,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "bare-no-string",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "integer"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": 2026,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "bare-constrained",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "maxLength": 4,
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "2026"
+  },
+  {
+   "decoded": "2026-12-10",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "bare-constrained-quoted",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "maxLength": 4,
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "\"2026-12-10\""
+  },
+  {
+   "decoded": "2026",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-branch-title",
+   "schema": {
+    "anyOf": [
+     {
+      "title": "n",
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "2026"
+  },
+  {
+   "decoded": 5,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "bare-branch-empty-type-list",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": []
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": 5,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "bare-branch-nonstr-type-list",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": [
+       1
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": 5,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "bare-branch-missing-type",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "title": "s"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "5"
+  },
+  {
+   "decoded": 2026,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "bare-schema-type-key",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ],
+    "type": "object"
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "2026"
+  },
+  {
+   "decoded": 2026,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "bare-schema-allof-key",
+   "schema": {
+    "allOf": [
+     {
+      "type": "string"
+     }
+    ],
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "2026"
+  },
+  {
+   "decoded": "2026",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-single-branch",
+   "schema": {
+    "anyOf": [
+     {
+      "type": [
+       "number",
+       "string"
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "2026"
+  },
+  {
+   "decoded": "2026-12-10",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "bare-listed-type-list",
+   "schema": {
+    "type": [
+     "number",
+     "string"
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "2026-12-10"
+  },
+  {
+   "decoded": {
+    "a": 1
+   },
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-object",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{\"a\": 1}"
+  },
+  {
+   "decoded": true,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-true",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "true"
+  },
+  {
+   "decoded": 42,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-number",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "42"
+  },
+  {
+   "decoded": [
+    1
+   ],
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-array",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "[1]"
+  },
+  {
+   "decoded": null,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-null-word",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "null"
+  },
+  {
+   "decoded": "{",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-open-brace",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{"
+  },
+  {
+   "decoded": "{draft}",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-draft-brace",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{draft}"
+  },
+  {
+   "decoded": "a plain sentence",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-sentence",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a plain sentence"
+  },
+  {
+   "decoded": "{text}",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-quoted-string",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "\"{text}\""
+  },
+  {
+   "decoded": "",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-empty",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": ""
+  },
+  {
+   "decoded": "a\n\n## b",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-multiline",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "a\n\n## b"
+  },
+  {
+   "decoded": {
+    "type": "stop"
+   },
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-stop",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{\"type\": \"stop\"}"
+  },
+  {
+   "decoded": {
+    "type": "approve"
+   },
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-approve",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{\"type\": \"approve\"}"
+  },
+  {
+   "decoded": "text with {braces}",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-braces-text",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "text with {braces}"
+  },
+  {
+   "decoded": "{{name}}",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-double-brace",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{{name}}"
+  },
+  {
+   "decoded": {
+    "type": "stop"
+   },
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-leading-space-object",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "  {\"type\": \"stop\"}"
+  },
+  {
+   "decoded": {},
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-empty-object",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{}"
+  },
+  {
+   "decoded": {
+    "type": "stop"
+   },
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-spaces-object",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{ \"type\": \"stop\" }"
+  },
+  {
+   "decoded": "{ draft }",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-mayreopen-brace-space",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{ draft }"
+  },
+  {
+   "decoded": "{\n",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-mayreopen-brace-eof",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{\n"
+  },
+  {
+   "decoded": "hello",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-mayreopen-quoted",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "\"hello\""
+  },
+  {
+   "decoded": "hello",
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-mayreopen-plain",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "oneOf": [
+       {
+        "properties": {
+         "type": {
+          "const": "stop"
+         }
+        },
+        "type": "object"
+       },
+       {
+        "$ref": "#/$defs/approve"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "hello"
+  },
+  {
+   "decoded": "42",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "so-nested-anyof",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "anyOf": [
+       {
+        "type": "object"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "42"
+  },
+  {
+   "decoded": {
+    "a": 1
+   },
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-nested-anyof-object",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "anyOf": [
+       {
+        "type": "object"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{\"a\": 1}"
+  },
+  {
+   "decoded": "42",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "so-type-list",
+   "schema": {
+    "type": [
+     "string",
+     "object"
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "42"
+  },
+  {
+   "decoded": "42",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "so-allof-object",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "allOf": [
+       {
+        "type": "object"
+       }
+      ]
+     }
+    ]
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "42"
+  },
+  {
+   "decoded": "42",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "so-integer-branch",
+   "schema": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "integer"
+     }
+    ]
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "42"
+  },
+  {
+   "decoded": {
+    "a": 1
+   },
+   "kind": "param",
+   "may_reopen": false,
+   "name": "so-object-only",
+   "schema": {
+    "type": "object"
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{\"a\": 1}"
+  },
+  {
+   "decoded": {
+    "a": 1
+   },
+   "kind": "param",
+   "may_reopen": true,
+   "name": "mayreopen-none-schema",
+   "schema": null,
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "{\"a\": 1}"
+  },
+  {
+   "decoded": "{\"a\": 1}",
+   "kind": "param",
+   "may_reopen": true,
+   "name": "mayreopen-string-object-value",
+   "schema": {
+    "type": "string"
+   },
+   "text_kinds": [
+    true,
+    false
+   ],
+   "value": "{\"a\": 1}"
+  },
+  {
+   "decoded": 42,
+   "kind": "param",
+   "may_reopen": false,
+   "name": "mayreopen-integer",
+   "schema": {
+    "type": "integer"
+   },
+   "text_kinds": [
+    false,
+    false
+   ],
+   "value": "42"
+  },
+  {
+   "kind": "tool",
+   "name": "props-simple-tool",
+   "props": {
+    "count": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "free": {},
+    "listed": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "mixed": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "integer"
+      }
+     ]
+    },
+    "n": {
+     "type": "integer"
+    },
+    "one": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "only": {
+     "anyOf": [
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "path": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "plain": {
+     "type": "string"
+    }
+   },
+   "tool": {
+    "name": "write_note",
+    "parameters": {
+     "properties": {
+      "count": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "free": {},
+      "listed": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "mixed": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "n": {
+       "type": "integer"
+      },
+      "one": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "only": {
+       "anyOf": [
+        {
+         "type": "string"
+        }
+       ]
+      },
+      "path": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "plain": {
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-union",
+   "props": {
+    "every": {
+     "type": "integer"
+    },
+    "id": {
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "view",
+      "create"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "tool": {
+    "name": "automation",
+    "parameters": {
+     "$defs": {
+      "create": {
+       "properties": {
+        "every": {
+         "type": "integer"
+        },
+        "mode": {
+         "enum": [
+          "create"
+         ],
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "id": {
+       "type": "string"
+      },
+      "view": {
+       "properties": {
+        "id": {
+         "$ref": "#/$defs/id"
+        },
+        "mode": {
+         "enum": [
+          "view"
+         ],
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "write": {
+       "oneOf": [
+        {
+         "$ref": "#/$defs/create"
+        }
+       ]
+      }
+     },
+     "oneOf": [
+      {
+       "$ref": "#/$defs/view"
+      },
+      {
+       "$ref": "#/$defs/write"
+      }
+     ],
+     "properties": {},
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-string-object",
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "oneOf": [
+        {
+         "properties": {
+          "type": {
+           "const": "stop"
+          }
+         },
+         "type": "object"
+        },
+        {
+         "properties": {
+          "type": {
+           "const": "approve"
+          }
+         },
+         "type": "object"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "approve": {
+       "properties": {
+        "type": {
+         "const": "approve"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "oneOf": [
+          {
+           "properties": {
+            "type": {
+             "const": "stop"
+            }
+           },
+           "type": "object"
+          },
+          {
+           "$ref": "#/$defs/approve"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-mcp-mixed",
+   "props": {
+    "count": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "extra": {
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "view",
+      "write"
+     ],
+     "type": "string"
+    },
+    "opt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      },
+      {
+       "type": "boolean"
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "mcp_tool",
+    "parameters": {
+     "oneOf": [
+      {
+       "properties": {
+        "count": {
+         "type": "integer"
+        },
+        "mode": {
+         "enum": [
+          "view"
+         ],
+         "type": "string"
+        },
+        "opt": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "type": "object"
+      },
+      {
+       "properties": {
+        "count": {
+         "type": "string"
+        },
+        "extra": {
+         "type": "string"
+        },
+        "mode": {
+         "enum": [
+          "write"
+         ],
+         "type": "string"
+        },
+        "opt": {
+         "type": "boolean"
+        }
+       },
+       "type": "object"
+      }
+     ],
+     "properties": {},
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-bare",
+   "props": {
+    "constrained": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "maxLength": 4,
+       "type": "string"
+      }
+     ]
+    },
+    "day": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "listed": {
+     "type": [
+      "number",
+      "string"
+     ]
+    },
+    "nullable": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "log_visit",
+    "parameters": {
+     "properties": {
+      "constrained": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "maxLength": 4,
+         "type": "string"
+        }
+       ]
+      },
+      "day": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "string"
+        }
+       ]
+      },
+      "listed": {
+       "type": [
+        "number",
+        "string"
+       ]
+      },
+      "nullable": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-none-tool",
+   "props": {},
+   "tool": null
+  },
+  {
+   "kind": "tool",
+   "name": "props-empty-tool",
+   "props": {},
+   "tool": {}
+  },
+  {
+   "kind": "tool",
+   "name": "props-no-parameters",
+   "props": {},
+   "tool": {
+    "name": "f"
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-parameters-list",
+   "props": {},
+   "tool": {
+    "name": "f",
+    "parameters": [
+     "x"
+    ]
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-parameters-string",
+   "props": {},
+   "tool": {
+    "name": "f",
+    "parameters": "foo"
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-parameters-null",
+   "props": {},
+   "tool": {
+    "name": "f",
+    "parameters": null
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-null-with-oneof",
+   "props": {
+    "every": {
+     "type": "integer"
+    },
+    "id": {
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "view",
+      "create"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "tool": {
+    "name": "f",
+    "parameters": {
+     "$defs": {
+      "create": {
+       "properties": {
+        "every": {
+         "type": "integer"
+        },
+        "mode": {
+         "enum": [
+          "create"
+         ],
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "id": {
+       "type": "string"
+      },
+      "view": {
+       "properties": {
+        "id": {
+         "$ref": "#/$defs/id"
+        },
+        "mode": {
+         "enum": [
+          "view"
+         ],
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "write": {
+       "oneOf": [
+        {
+         "$ref": "#/$defs/create"
+        }
+       ]
+      }
+     },
+     "oneOf": [
+      {
+       "$ref": "#/$defs/view"
+      },
+      {
+       "$ref": "#/$defs/write"
+      }
+     ],
+     "properties": null
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-nondict-list",
+   "props": {},
+   "tool": {
+    "name": "f",
+    "parameters": {
+     "oneOf": [
+      {
+       "properties": {
+        "x": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     ],
+     "properties": [
+      "a"
+     ],
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-nondict-str",
+   "props": {},
+   "tool": {
+    "name": "f",
+    "parameters": {
+     "oneOf": [
+      {
+       "properties": {
+        "x": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     ],
+     "properties": "foo",
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-nondict-int",
+   "props": {},
+   "tool": {
+    "name": "f",
+    "parameters": {
+     "oneOf": [
+      {
+       "properties": {
+        "x": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     ],
+     "properties": 1,
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-nondict-bool",
+   "props": {},
+   "tool": {
+    "name": "f",
+    "parameters": {
+     "oneOf": [
+      {
+       "properties": {
+        "x": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     ],
+     "properties": true,
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-escaped-ref-a~1b",
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "a/b": {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "a~1b": {
+       "type": "integer"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/$defs/a~1b"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-escaped-ref-a~0b",
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "a~0b": {
+       "type": "integer"
+      },
+      "a~b": {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/$defs/a~0b"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "kind": "tool",
+   "name": "props-escaped-ref-a~01b",
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "a~01b": {
+       "type": "integer"
+      },
+      "a~1b": {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/$defs/a~01b"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=write_note>\n<parameter=path>\nnotes/x.txt\n</parameter>\n<parameter=one>\n42\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-tool-two",
+   "parsed": {
+    "arguments": {
+     "one": "42",
+     "path": "notes/x.txt"
+    },
+    "name": "write_note"
+   },
+   "props": {
+    "count": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "free": {},
+    "listed": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "mixed": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "integer"
+      }
+     ]
+    },
+    "n": {
+     "type": "integer"
+    },
+    "one": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "only": {
+     "anyOf": [
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "path": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "plain": {
+     "type": "string"
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "one": "42",
+        "path": "notes/x.txt"
+       },
+       "name": "write_note"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"path\":\"notes/x.txt\",\"one\":\"42\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "one": "42",
+        "path": "notes/x.txt"
+       },
+       "name": "write_note"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"path\":\"notes/x.txt\",\"one\":\"42\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "one": "42",
+        "path": "notes/x.txt"
+       },
+       "name": "write_note"
+      }
+     ],
+     "step": 132,
+     "streamed_text": "{\"path\":\"notes/x.txt\",\"one\":\"42\"}"
+    }
+   ],
+   "tool": {
+    "name": "write_note",
+    "parameters": {
+     "properties": {
+      "count": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "free": {},
+      "listed": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "mixed": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "n": {
+       "type": "integer"
+      },
+      "one": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "only": {
+       "anyOf": [
+        {
+         "type": "string"
+        }
+       ]
+      },
+      "path": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "plain": {
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=write_note>\n<parameter=path>\nnull\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-tool-null",
+   "parsed": {
+    "arguments": {
+     "path": null
+    },
+    "name": "write_note"
+   },
+   "props": {
+    "count": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "free": {},
+    "listed": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "mixed": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "integer"
+      }
+     ]
+    },
+    "n": {
+     "type": "integer"
+    },
+    "one": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "only": {
+     "anyOf": [
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "path": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "plain": {
+     "type": "string"
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "path": null
+       },
+       "name": "write_note"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"path\":null}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "path": null
+       },
+       "name": "write_note"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"path\":null}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "path": null
+       },
+       "name": "write_note"
+      }
+     ],
+     "step": 93,
+     "streamed_text": "{\"path\":null}"
+    }
+   ],
+   "tool": {
+    "name": "write_note",
+    "parameters": {
+     "properties": {
+      "count": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "free": {},
+      "listed": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "mixed": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "n": {
+       "type": "integer"
+      },
+      "one": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "only": {
+       "anyOf": [
+        {
+         "type": "string"
+        }
+       ]
+      },
+      "path": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "plain": {
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=log_visit>\n<parameter=day>\n2026-12-10\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-bare-day",
+   "parsed": {
+    "arguments": {
+     "day": "2026-12-10"
+    },
+    "name": "log_visit"
+   },
+   "props": {
+    "constrained": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "maxLength": 4,
+       "type": "string"
+      }
+     ]
+    },
+    "day": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "listed": {
+     "type": [
+      "number",
+      "string"
+     ]
+    },
+    "nullable": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "day": "2026-12-10"
+       },
+       "name": "log_visit"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"day\":\"2026-12-10\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "day": "2026-12-10"
+       },
+       "name": "log_visit"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"day\":\"2026-12-10\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "day": "2026-12-10"
+       },
+       "name": "log_visit"
+      }
+     ],
+     "step": 97,
+     "streamed_text": "{\"day\":\"2026-12-10\"}"
+    }
+   ],
+   "tool": {
+    "name": "log_visit",
+    "parameters": {
+     "properties": {
+      "constrained": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "maxLength": 4,
+         "type": "string"
+        }
+       ]
+      },
+      "day": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "string"
+        }
+       ]
+      },
+      "listed": {
+       "type": [
+        "number",
+        "string"
+       ]
+      },
+      "nullable": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=log_visit>\n<parameter=nullable>\nnull\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-bare-nullable-null",
+   "parsed": {
+    "arguments": {
+     "nullable": null
+    },
+    "name": "log_visit"
+   },
+   "props": {
+    "constrained": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "maxLength": 4,
+       "type": "string"
+      }
+     ]
+    },
+    "day": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "listed": {
+     "type": [
+      "number",
+      "string"
+     ]
+    },
+    "nullable": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "nullable": null
+       },
+       "name": "log_visit"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"nullable\":null}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "nullable": null
+       },
+       "name": "log_visit"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"nullable\":null}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "nullable": null
+       },
+       "name": "log_visit"
+      }
+     ],
+     "step": 96,
+     "streamed_text": "{\"nullable\":null}"
+    }
+   ],
+   "tool": {
+    "name": "log_visit",
+    "parameters": {
+     "properties": {
+      "constrained": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "maxLength": 4,
+         "type": "string"
+        }
+       ]
+      },
+      "day": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "string"
+        }
+       ]
+      },
+      "listed": {
+       "type": [
+        "number",
+        "string"
+       ]
+      },
+      "nullable": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=log_visit>\n<parameter=constrained>\n2026\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-bare-constrained",
+   "parsed": {
+    "arguments": {
+     "constrained": 2026
+    },
+    "name": "log_visit"
+   },
+   "props": {
+    "constrained": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "maxLength": 4,
+       "type": "string"
+      }
+     ]
+    },
+    "day": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "listed": {
+     "type": [
+      "number",
+      "string"
+     ]
+    },
+    "nullable": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "log_visit",
+    "parameters": {
+     "properties": {
+      "constrained": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "maxLength": 4,
+         "type": "string"
+        }
+       ]
+      },
+      "day": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "string"
+        }
+       ]
+      },
+      "listed": {
+       "type": [
+        "number",
+        "string"
+       ]
+      },
+      "nullable": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=automation>\n<parameter=mode>\ncreate\n</parameter>\n<parameter=name>\n123\n</parameter>\n<parameter=every>\n8\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-union-create",
+   "parsed": {
+    "arguments": {
+     "every": 8,
+     "mode": "create",
+     "name": "123"
+    },
+    "name": "automation"
+   },
+   "props": {
+    "every": {
+     "type": "integer"
+    },
+    "id": {
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "view",
+      "create"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "every": 8,
+        "mode": "create",
+        "name": "123"
+       },
+       "name": "automation"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"mode\":\"create\",\"name\":\"123\",\"every\":8}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "every": 8,
+        "mode": "create",
+        "name": "123"
+       },
+       "name": "automation"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"mode\":\"create\",\"name\":\"123\",\"every\":8}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "every": 8,
+        "mode": "create",
+        "name": "123"
+       },
+       "name": "automation"
+      }
+     ],
+     "step": 162,
+     "streamed_text": "{\"mode\":\"create\",\"name\":\"123\",\"every\":8}"
+    }
+   ],
+   "tool": {
+    "name": "automation",
+    "parameters": {
+     "$defs": {
+      "create": {
+       "properties": {
+        "every": {
+         "type": "integer"
+        },
+        "mode": {
+         "enum": [
+          "create"
+         ],
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "id": {
+       "type": "string"
+      },
+      "view": {
+       "properties": {
+        "id": {
+         "$ref": "#/$defs/id"
+        },
+        "mode": {
+         "enum": [
+          "view"
+         ],
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "write": {
+       "oneOf": [
+        {
+         "$ref": "#/$defs/create"
+        }
+       ]
+      }
+     },
+     "oneOf": [
+      {
+       "$ref": "#/$defs/view"
+      },
+      {
+       "$ref": "#/$defs/write"
+      }
+     ],
+     "properties": {},
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=automation>\n<parameter=mode>\nview\n</parameter>\n<parameter=id>\n42\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-union-view",
+   "parsed": {
+    "arguments": {
+     "id": "42",
+     "mode": "view"
+    },
+    "name": "automation"
+   },
+   "props": {
+    "every": {
+     "type": "integer"
+    },
+    "id": {
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "view",
+      "create"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "tool": {
+    "name": "automation",
+    "parameters": {
+     "$defs": {
+      "create": {
+       "properties": {
+        "every": {
+         "type": "integer"
+        },
+        "mode": {
+         "enum": [
+          "create"
+         ],
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "id": {
+       "type": "string"
+      },
+      "view": {
+       "properties": {
+        "id": {
+         "$ref": "#/$defs/id"
+        },
+        "mode": {
+         "enum": [
+          "view"
+         ],
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "write": {
+       "oneOf": [
+        {
+         "$ref": "#/$defs/create"
+        }
+       ]
+      }
+     },
+     "oneOf": [
+      {
+       "$ref": "#/$defs/view"
+      },
+      {
+       "$ref": "#/$defs/write"
+      }
+     ],
+     "properties": {},
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\ntrue\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-so-true",
+   "parsed": {
+    "arguments": {
+     "message": "true"
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "oneOf": [
+        {
+         "properties": {
+          "type": {
+           "const": "stop"
+          }
+         },
+         "type": "object"
+        },
+        {
+         "properties": {
+          "type": {
+           "const": "approve"
+          }
+         },
+         "type": "object"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "true"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"message\":\"true\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "true"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"message\":\"true\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "true"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 90,
+     "streamed_text": "{\"message\":\"true\"}"
+    }
+   ],
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "approve": {
+       "properties": {
+        "type": {
+         "const": "approve"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "oneOf": [
+          {
+           "properties": {
+            "type": {
+             "const": "stop"
+            }
+           },
+           "type": "object"
+          },
+          {
+           "$ref": "#/$defs/approve"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n{\"type\": \"stop\"}\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-so-object",
+   "parsed": {
+    "arguments": {
+     "message": {
+      "type": "stop"
+     }
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "oneOf": [
+        {
+         "properties": {
+          "type": {
+           "const": "stop"
+          }
+         },
+         "type": "object"
+        },
+        {
+         "properties": {
+          "type": {
+           "const": "approve"
+          }
+         },
+         "type": "object"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": {
+         "type": "stop"
+        }
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"message\":{\"type\": \"stop\"}}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": {
+         "type": "stop"
+        }
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"message\":{\"type\": \"stop\"}}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": {
+         "type": "stop"
+        }
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 102,
+     "streamed_text": "{\"message\":{\"type\": \"stop\"}}"
+    }
+   ],
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "approve": {
+       "properties": {
+        "type": {
+         "const": "approve"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "oneOf": [
+          {
+           "properties": {
+            "type": {
+             "const": "stop"
+            }
+           },
+           "type": "object"
+          },
+          {
+           "$ref": "#/$defs/approve"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n{\"type\": \"stop\"}\n</parameter>\n<parameter=message>\n{\"type\": \"approve\"}\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-so-repeated-objects",
+   "parsed": {
+    "arguments": {
+     "message": {
+      "type": "approve"
+     }
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "oneOf": [
+        {
+         "properties": {
+          "type": {
+           "const": "stop"
+          }
+         },
+         "type": "object"
+        },
+        {
+         "properties": {
+          "type": {
+           "const": "approve"
+          }
+         },
+         "type": "object"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": {
+         "type": "approve"
+        }
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"message\":{\"type\": \"stop\"},\"message\":{\"type\": \"approve\"}}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": {
+         "type": "approve"
+        }
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"message\":{\"type\": \"stop\"},\"message\":{\"type\": \"approve\"}}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": {
+         "type": "approve"
+        }
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 155,
+     "streamed_text": "{\"message\":{\"type\": \"stop\"},\"message\":{\"type\": \"approve\"}}"
+    }
+   ],
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "approve": {
+       "properties": {
+        "type": {
+         "const": "approve"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "oneOf": [
+          {
+           "properties": {
+            "type": {
+             "const": "stop"
+            }
+           },
+           "type": "object"
+          },
+          {
+           "$ref": "#/$defs/approve"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n{draft}\n</parameter>\n<parameter=message>\nsecond\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-so-repeated-draft",
+   "parsed": {
+    "arguments": {
+     "message": "{draft}\n</parameter>\n<parameter=message>\nsecond"
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "oneOf": [
+        {
+         "properties": {
+          "type": {
+           "const": "stop"
+          }
+         },
+         "type": "object"
+        },
+        {
+         "properties": {
+          "type": {
+           "const": "approve"
+          }
+         },
+         "type": "object"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "{draft}\n</parameter>\n<parameter=message>\nsecond"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"message\":\"{draft}\\n</parameter>\\n<parameter=message>\\nsecond\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "{draft}\n</parameter>\n<parameter=message>\nsecond"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"message\":\"{draft}\\n</parameter>\\n<parameter=message>\\nsecond\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "{draft}\n</parameter>\n<parameter=message>\nsecond"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 133,
+     "streamed_text": "{\"message\":\"{draft}\\n</parameter>\\n<parameter=message>\\nsecond\"}"
+    }
+   ],
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "approve": {
+       "properties": {
+        "type": {
+         "const": "approve"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "oneOf": [
+          {
+           "properties": {
+            "type": {
+             "const": "stop"
+            }
+           },
+           "type": "object"
+          },
+          {
+           "$ref": "#/$defs/approve"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n{\n</parameter>\n<parameter=message>\nsecond\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-so-repeated-brace",
+   "parsed": {
+    "arguments": {
+     "message": "{\n</parameter>\n<parameter=message>\nsecond"
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "oneOf": [
+        {
+         "properties": {
+          "type": {
+           "const": "stop"
+          }
+         },
+         "type": "object"
+        },
+        {
+         "properties": {
+          "type": {
+           "const": "approve"
+          }
+         },
+         "type": "object"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "{\n</parameter>\n<parameter=message>\nsecond"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"message\":\"{\\n</parameter>\\n<parameter=message>\\nsecond\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "{\n</parameter>\n<parameter=message>\nsecond"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"message\":\"{\\n</parameter>\\n<parameter=message>\\nsecond\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "{\n</parameter>\n<parameter=message>\nsecond"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 127,
+     "streamed_text": "{\"message\":\"{\\n</parameter>\\n<parameter=message>\\nsecond\"}"
+    }
+   ],
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "approve": {
+       "properties": {
+        "type": {
+         "const": "approve"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "oneOf": [
+          {
+           "properties": {
+            "type": {
+             "const": "stop"
+            }
+           },
+           "type": "object"
+          },
+          {
+           "$ref": "#/$defs/approve"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Edit>\n<parameter=file_path>\n/tmp/a.v\n</parameter>\n<parameter=old_string>\nx\n</parameter>\n<parameter=new_string>\ny\n</parameter>\n<parameter=replace_all>\nfalse\n</parameter>\n<parameter=replace_all>\nfalse\n</parameter>\n<parameter=count>\n3\n</parameter>\n<parameter=count>\n3\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-edit-repeated-nonstr",
+   "parsed": {
+    "arguments": {
+     "count": 3,
+     "file_path": "/tmp/a.v",
+     "new_string": "y",
+     "old_string": "x",
+     "replace_all": false
+    },
+    "name": "Edit"
+   },
+   "props": {
+    "count": {
+     "type": "integer"
+    },
+    "file_path": {
+     "type": "string"
+    },
+    "new_string": {
+     "type": "string"
+    },
+    "old_string": {
+     "type": "string"
+    },
+    "replace_all": {
+     "type": "boolean"
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "count": 3,
+        "file_path": "/tmp/a.v",
+        "new_string": "y",
+        "old_string": "x",
+        "replace_all": false
+       },
+       "name": "Edit"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"file_path\":\"/tmp/a.v\",\"old_string\":\"x\",\"new_string\":\"y\",\"replace_all\":false,\"replace_all\":false,\"count\":3,\"count\":3}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "count": 3,
+        "file_path": "/tmp/a.v",
+        "new_string": "y",
+        "old_string": "x",
+        "replace_all": false
+       },
+       "name": "Edit"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"file_path\":\"/tmp/a.v\",\"old_string\":\"x\",\"new_string\":\"y\",\"replace_all\":false,\"replace_all\":false,\"count\":3,\"count\":3}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "count": 3,
+        "file_path": "/tmp/a.v",
+        "new_string": "y",
+        "old_string": "x",
+        "replace_all": false
+       },
+       "name": "Edit"
+      }
+     ],
+     "step": 324,
+     "streamed_text": "{\"file_path\":\"/tmp/a.v\",\"old_string\":\"x\",\"new_string\":\"y\",\"replace_all\":false,\"replace_all\":false,\"count\":3,\"count\":3}"
+    }
+   ],
+   "tool": {
+    "name": "Edit",
+    "parameters": {
+     "properties": {
+      "count": {
+       "type": "integer"
+      },
+      "file_path": {
+       "type": "string"
+      },
+      "new_string": {
+       "type": "string"
+      },
+      "old_string": {
+       "type": "string"
+      },
+      "replace_all": {
+       "type": "boolean"
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Edit>\n<parameter=new_string>\na\n</parameter>\n<parameter=new_string>\nb\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-edit-repeated-string",
+   "parsed": {
+    "arguments": {
+     "new_string": "a\n</parameter>\n<parameter=new_string>\nb"
+    },
+    "name": "Edit"
+   },
+   "props": {
+    "count": {
+     "type": "integer"
+    },
+    "file_path": {
+     "type": "string"
+    },
+    "new_string": {
+     "type": "string"
+    },
+    "old_string": {
+     "type": "string"
+    },
+    "replace_all": {
+     "type": "boolean"
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "new_string": "a\n</parameter>\n<parameter=new_string>\nb"
+       },
+       "name": "Edit"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"new_string\":\"a\\n</parameter>\\n<parameter=new_string>\\nb\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "new_string": "a\n</parameter>\n<parameter=new_string>\nb"
+       },
+       "name": "Edit"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"new_string\":\"a\\n</parameter>\\n<parameter=new_string>\\nb\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "new_string": "a\n</parameter>\n<parameter=new_string>\nb"
+       },
+       "name": "Edit"
+      }
+     ],
+     "step": 128,
+     "streamed_text": "{\"new_string\":\"a\\n</parameter>\\n<parameter=new_string>\\nb\"}"
+    }
+   ],
+   "tool": {
+    "name": "Edit",
+    "parameters": {
+     "properties": {
+      "count": {
+       "type": "integer"
+      },
+      "file_path": {
+       "type": "string"
+      },
+      "new_string": {
+       "type": "string"
+      },
+      "old_string": {
+       "type": "string"
+      },
+      "replace_all": {
+       "type": "boolean"
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=set_status>\n<parameter=status>\ndeleted\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-status",
+   "parsed": {
+    "arguments": {
+     "status": "deleted"
+    },
+    "name": "set_status"
+   },
+   "props": {
+    "status": {
+     "anyOf": [
+      {
+       "enum": [
+        "pending",
+        "completed",
+        "null"
+       ],
+       "type": "string"
+      },
+      {
+       "const": "deleted"
+      }
+     ],
+     "description": "Status"
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "status": "deleted"
+       },
+       "name": "set_status"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"status\":\"deleted\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "status": "deleted"
+       },
+       "name": "set_status"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"status\":\"deleted\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "status": "deleted"
+       },
+       "name": "set_status"
+      }
+     ],
+     "step": 98,
+     "streamed_text": "{\"status\":\"deleted\"}"
+    }
+   ],
+   "tool": {
+    "name": "set_status",
+    "parameters": {
+     "properties": {
+      "status": {
+       "anyOf": [
+        {
+         "enum": [
+          "pending",
+          "completed",
+          "null"
+         ],
+         "type": "string"
+        },
+        {
+         "const": "deleted"
+        }
+       ],
+       "description": "Status"
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=set_status>\n<parameter=status>\nnull\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-status-null-word",
+   "parsed": {
+    "arguments": {
+     "status": "null"
+    },
+    "name": "set_status"
+   },
+   "props": {
+    "status": {
+     "anyOf": [
+      {
+       "enum": [
+        "pending",
+        "completed",
+        "null"
+       ],
+       "type": "string"
+      },
+      {
+       "const": "deleted"
+      }
+     ],
+     "description": "Status"
+    }
+   },
+   "tool": {
+    "name": "set_status",
+    "parameters": {
+     "properties": {
+      "status": {
+       "anyOf": [
+        {
+         "enum": [
+          "pending",
+          "completed",
+          "null"
+         ],
+         "type": "string"
+        },
+        {
+         "const": "deleted"
+        }
+       ],
+       "description": "Status"
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n42\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-escaped-a~1b-number",
+   "parsed": {
+    "arguments": {
+     "message": "42"
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "42"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"message\":\"42\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "42"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"message\":\"42\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "42"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 88,
+     "streamed_text": "{\"message\":\"42\"}"
+    }
+   ],
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "a/b": {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "a~1b": {
+       "type": "integer"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/$defs/a~1b"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n{\"ok\": 1}\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-escaped-a~1b-object",
+   "parsed": {
+    "arguments": {
+     "message": {
+      "ok": 1
+     }
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "a/b": {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "a~1b": {
+       "type": "integer"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/$defs/a~1b"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n42\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-escaped-a~0b-number",
+   "parsed": {
+    "arguments": {
+     "message": "42"
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "42"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"message\":\"42\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "42"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"message\":\"42\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "42"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 88,
+     "streamed_text": "{\"message\":\"42\"}"
+    }
+   ],
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "a~0b": {
+       "type": "integer"
+      },
+      "a~b": {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/$defs/a~0b"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n{\"ok\": 1}\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-escaped-a~0b-object",
+   "parsed": {
+    "arguments": {
+     "message": {
+      "ok": 1
+     }
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "a~0b": {
+       "type": "integer"
+      },
+      "a~b": {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/$defs/a~0b"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n42\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-escaped-a~01b-number",
+   "parsed": {
+    "arguments": {
+     "message": "42"
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     ]
+    }
+   },
+   "streaming": [
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "42"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 1,
+     "streamed_text": "{\"message\":\"42\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "42"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 7,
+     "streamed_text": "{\"message\":\"42\"}"
+    },
+    {
+     "calls": [
+      {
+       "arguments": {
+        "message": "42"
+       },
+       "name": "Send"
+      }
+     ],
+     "step": 88,
+     "streamed_text": "{\"message\":\"42\"}"
+    }
+   ],
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "a~01b": {
+       "type": "integer"
+      },
+      "a~1b": {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/$defs/a~01b"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=Send>\n<parameter=message>\n{\"ok\": 1}\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-escaped-a~01b-object",
+   "parsed": {
+    "arguments": {
+     "message": {
+      "ok": 1
+     }
+    },
+    "name": "Send"
+   },
+   "props": {
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     ]
+    }
+   },
+   "tool": {
+    "name": "Send",
+    "parameters": {
+     "$defs": {
+      "a~01b": {
+       "type": "integer"
+      },
+      "a~1b": {
+       "properties": {
+        "ok": {
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "properties": {
+      "message": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/$defs/a~01b"
+        }
+       ]
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "body": "<function=f>\n<parameter=x>\n42\n</parameter>\n</function>",
+   "kind": "call",
+   "name": "parse-nondict-properties",
+   "parsed": {
+    "arguments": {
+     "x": 42
+    },
+    "name": "f"
+   },
+   "props": {},
+   "tool": {
+    "name": "f",
+    "parameters": {
+     "properties": [
+      "a"
+     ],
+     "type": "object"
+    }
+   }
+  }
+ ],
+ "command": "$BASALT_REF/.venv/bin/python -I tools/tool_calls_fixtures.py",
+ "source": "Basalt v0.10.0 @ a4cfc94f7, serve/tool_calls.py, serve/output_parser.py"
+}
