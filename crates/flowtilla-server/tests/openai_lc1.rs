@@ -146,7 +146,7 @@ impl Backend for GoldenBackend {
         self.inner.wake_from_sleep()
     }
 
-    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+    fn vram(&self, reserve_mib: Option<u64>) -> impl Future<Output = EngineResult<()>> + Send {
         self.inner.vram(reserve_mib)
     }
 

@@ -445,6 +445,7 @@ async fn a_panicking_op_is_reported_failed_and_the_actor_goes_on() {
         | Reply::Reserved { .. }
         | Reply::Released { .. }
         | Reply::Slept { .. }
+        | Reply::Vram { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)

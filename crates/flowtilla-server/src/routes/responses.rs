@@ -16,7 +16,7 @@
 //! `serve/api/responses.py`.
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::to_bytes;
@@ -192,8 +192,12 @@ async fn answer_turn(
     let ask = Ask {
         model,
         prefix,
+        thinking: Some(ask.gen.reasoning.thinking),
+        track_thinking: true,
         gen_request: ask.gen,
         session: session.as_deref().map(session_digest),
+        client_id: super::live::client_request_id(&headers),
+        session_text: session,
     };
     if streamed {
         sse_response(shared.clone(), ask, format).await
@@ -352,6 +356,10 @@ struct ResponsesFormat {
     encrypted: bool,
     /// Whether the router is stopping, for `_died`'s words.
     stopping: error_map::Stopping,
+    /// The response's id, drawn once: the live entry and the answer must name
+    /// the same response (Python draws it once in `handler_chat.py`), so every
+    /// `id()` call returns this cached value.
+    id: OnceLock<String>,
 }
 
 impl ResponsesFormat {
@@ -385,6 +393,7 @@ impl ResponsesFormat {
             names,
             encrypted,
             stopping,
+            id: OnceLock::new(),
         }
     }
 }
@@ -392,8 +401,9 @@ impl ResponsesFormat {
 impl Format for ResponsesFormat {
     fn id(&self, _turn: TurnId) -> String {
         // Python's `responses.new_id("resp")` (`serve/api/responses.py`
-        // 51-53): `resp_` plus 32 hex characters.
-        random_ids()("resp")
+        // 51-53): `resp_` plus 32 hex characters - drawn once, cached, so the
+        // live entry and the answer name the same response.
+        self.id.get_or_init(|| random_ids()("resp")).clone()
     }
 
     fn writer(&self, meta: Meta) -> Box<dyn AnswerWriter> {
@@ -745,6 +755,18 @@ mod tests {
     };
     use serde_json::Map;
 
+    #[test]
+    fn the_id_is_drawn_once_and_stable() {
+        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
+        let first = Format::id(&format, super::TurnId(7));
+        assert!(first.starts_with("resp_"), "{first}");
+        assert_eq!(Format::id(&format, super::TurnId(7)), first);
+        assert_eq!(
+            Format::id(&format, super::TurnId(9)),
+            first,
+            "the id is per request, not per turn"
+        );
+    }
     /// Python re-raises a `ValueError` out of `primed` unconditionally
     /// (`serve/prompt.py` 154-157, `serve/handler.py` 851-853), so no start
     /// answer of this table may `Hold` one: both `ValueError` families - the

@@ -1313,7 +1313,7 @@ async fn basalt_tm9_vram_answer_updates_engine_info() {
     let served = Served::fake("vram", stub_bin("vram_engine.py"), Vec::new(), plain_sinks());
     let _guard = served.start(1).await;
     let golden = vram_case("vram_basic");
-    bounded!(served.backend.vram(50)).unwrap_or_else(|err| panic!("the reserve applies: {err:?}"));
+    bounded!(served.backend.vram(Some(50))).unwrap_or_else(|err| panic!("the reserve applies: {err:?}"));
     let info = bounded!(served.backend.engine_info()).unwrap_or_else(|err| panic!("engine_info: {err:?}"));
     assert_eq!(
         info.get("expert_slots"),

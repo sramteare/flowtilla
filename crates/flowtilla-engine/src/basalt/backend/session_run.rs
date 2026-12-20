@@ -31,7 +31,7 @@ use super::owner;
 use super::session_map::facts_of;
 // The live request and its silence bound live in [`session_run_live`](super::session_run_live)
 // (the 400-line rule) and are re-exported here, where every sibling already reads them.
-pub(super) use super::session_run_live::{Bound, Live, RequestSide};
+pub(super) use super::session_run_live::{Bound, Live, RequestSide, SinkStops};
 use super::session_run_mark::Mark;
 use super::session_run_side;
 use super::session_task::{
