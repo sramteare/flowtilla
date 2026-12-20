@@ -580,3 +580,170 @@ fn refusals_name_the_value_as_python_does() {
     assert!(said("repr_switch", ("engine", json!({"reasoning-effort": {"a": 1}}))).contains("not {'a': 1}"));
     assert!(said("repr_item", ("server", json!({"script": [["a"]]}))).contains("not ['a']"));
 }
+
+/// EU3: `engine-bin` is a model option: the entry's beats the `engine`
+/// section's (as other model options do), the section's applies to a model
+/// without its own, and a relative path resolves against the config file's
+/// directory, as `model` does (CONFIG_PATHS).
+#[test]
+fn engine_bin_is_a_model_option() {
+    let p = conf(
+        "engine_bin",
+        json!({"engine": {"engine-bin": "shared/bin"},
+               "models": [{"model": "m.basalt", "engine-bin": "own/bin"},
+                          {"model": "n.basalt"}]}),
+    );
+    let cfg = schema::load_config_file(&p).expect("the file must load");
+    let here = fs::canonicalize(p.parent().expect("the file has a parent")).expect("canonicalize");
+    let own_path = here.join("own/bin");
+    let shared_path = here.join("shared/bin");
+    let own = own_path.to_str().expect("utf-8");
+    let shared = shared_path.to_str().expect("utf-8");
+    assert_eq!(
+        flag_value(&cfg.models[0].argv, "--engine-bin"),
+        Some(own),
+        "the entry's engine-bin beats the engine section's"
+    );
+    assert_eq!(
+        flag_value(&cfg.models[1].argv, "--engine-bin"),
+        Some(shared),
+        "the engine section's engine-bin applies to a model without its own"
+    );
+}
+
+/// EU3 fix 1: a bare `engine-bin` name (no '/') keeps the PATH lookup, as
+/// the command line's `--engine-bin basalt` does; values with a '/' and
+/// '~' values resolve as before. Only `engine-bin` is exempt: bare
+/// `model`/`tokenizer` names still join to the config file's directory.
+#[test]
+fn engine_bin_bare_name_stays_on_path() {
+    let p = conf(
+        "engine_bin_bare",
+        json!({"server": {"tokenizer": "tok.gguf"}, "engine": {"engine-bin": "basalt"},
+               "models": [{"model": "m.basalt"},
+                          {"model": "n.basalt", "engine-bin": "bin/basalt"},
+                          {"model": "o.basalt", "engine-bin": "/opt/x/basalt"}]}),
+    );
+    let cfg = schema::load_config_file(&p).expect("the file must load");
+    let here = fs::canonicalize(p.parent().expect("the file has a parent")).expect("canonicalize");
+    let here_str = here.to_str().expect("utf-8").to_string();
+    assert_eq!(
+        flag_value(&cfg.models[0].argv, "--engine-bin"),
+        Some("basalt"),
+        "the engine section's bare name stays for the PATH lookup"
+    );
+    let rel = format!("{here_str}/bin/basalt");
+    assert_eq!(
+        flag_value(&cfg.models[1].argv, "--engine-bin"),
+        Some(rel.as_str()),
+        "a relative path with '/' joins to the config dir"
+    );
+    assert_eq!(
+        flag_value(&cfg.models[2].argv, "--engine-bin"),
+        Some("/opt/x/basalt"),
+        "an absolute path is unchanged"
+    );
+    assert_eq!(
+        cfg.models[0].path,
+        here.join("m.basalt").to_str().expect("utf-8"),
+        "a bare model name still joins to the config dir"
+    );
+    let tok = format!("{here_str}/tok.gguf");
+    assert_eq!(
+        flag_value(&cfg.server_argv, "--tokenizer"),
+        Some(tok.as_str()),
+        "a bare tokenizer name still joins to the config dir"
+    );
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            let p = conf(
+                "engine_bin_tilde",
+                json!({"models": [{"model": "t.basalt", "engine-bin": "~/basalt"}]}),
+            );
+            let cfg = schema::load_config_file(&p).expect("the file must load");
+            let want = format!("{home}/basalt");
+            assert_eq!(
+                flag_value(&cfg.models[0].argv, "--engine-bin"),
+                Some(want.as_str()),
+                "'~' values expand to the home directory"
+            );
+        }
+    }
+}
+
+/// EU3: an empty `engine-bin` is refused with a message naming the key and
+/// the model - the entry's own empty value, and the empty section value a
+/// model inherits.
+#[test]
+fn an_empty_engine_bin_is_refused_naming_the_model() {
+    let err = err_of(
+        "engine_bin_empty",
+        json!({"models": [{"model": "m.basalt", "engine-bin": ""}]}),
+    );
+    assert!(err.contains("engine-bin"), "the refusal names the key: {err}");
+    assert!(err.contains("m.basalt"), "the refusal names the model: {err}");
+    let err = err_of(
+        "engine_bin_empty_shared",
+        json!({"engine": {"engine-bin": ""}, "models": [{"model": "n.basalt"}]}),
+    );
+    assert!(err.contains("engine-bin"), "the refusal names the key: {err}");
+    assert!(err.contains("engine"), "the refusal names the engine section: {err}");
+}
+
+/// EU3 fix 1: an entry `engine-bin` on a non-Basalt model is refused, but
+/// an engine-section `engine-bin` for a file with only non-Basalt models
+/// is not (it applies to the file's Basalt models, simply unused here).
+#[test]
+fn engine_bin_on_a_non_basalt_entry_is_refused() {
+    let profile = json!({"name": "child", "argv": ["fake-child"], "env": [],
+        "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+        "stop": "signals",
+        "caps": {"tools": false, "grammar": false, "logprobs": false,
+                 "vision": false, "prompt_cache": false, "multi_card": "one"}});
+    let err_obj = json!({"profiles": [profile.clone()],
+        "models": [{"model": "m.gguf", "backend": "openai_child", "profile": "child",
+                    "engine-bin": "/opt/unused/basalt"}]});
+    let p = conf("engine_bin_non_basalt", err_obj);
+    match schema::load_config_file_with_profiles(&p, 0) {
+        Err(e) => {
+            assert!(e.contains("engine-bin"), "the refusal names the key: {e}");
+            assert!(e.contains("m.gguf"), "the refusal names the model: {e}");
+            assert!(
+                e.contains("Basalt models only"),
+                "the refusal says engine-bin applies to Basalt models only: {e}"
+            );
+        }
+        Ok(_) => panic!("engine-bin on an openai_child entry must be refused"),
+    }
+    let ok_obj = json!({"engine": {"engine-bin": "/opt/shared/basalt"}, "profiles": [profile],
+        "models": [{"model": "m.gguf", "backend": "openai_child", "profile": "child"}]});
+    let p = conf("engine_bin_non_basalt_shared", ok_obj);
+    schema::load_config_file_with_profiles(&p, 0)
+        .expect("an engine-section engine-bin is not refused for non-Basalt models");
+}
+
+/// EU3 fix 1: every occurrence is refused, before path joining - a blank
+/// engine-section value even when an entry overrides it, and a
+/// whitespace-only entry value.
+#[test]
+fn a_blank_engine_bin_at_any_occurrence_is_refused() {
+    let err = err_of(
+        "engine_bin_blank_shared_overridden",
+        json!({"engine": {"engine-bin": ""},
+               "models": [{"model": "m.basalt", "engine-bin": "/bin/basalt"}]}),
+    );
+    assert!(err.contains("engine-bin"), "the refusal names the key: {err}");
+    assert!(err.contains("engine"), "the refusal names the engine section: {err}");
+    let err = err_of(
+        "engine_bin_whitespace_entry",
+        json!({"models": [{"model": "m.basalt", "engine-bin": "   "}]}),
+    );
+    assert!(err.contains("engine-bin"), "the refusal names the key: {err}");
+    assert!(err.contains("m.basalt"), "the refusal names the model: {err}");
+    let err = err_of(
+        "engine_bin_whitespace_shared",
+        json!({"engine": {"engine-bin": "  "}, "models": [{"model": "n.basalt"}]}),
+    );
+    assert!(err.contains("engine-bin"), "the refusal names the key: {err}");
+    assert!(err.contains("engine"), "the refusal names the engine section: {err}");
+}

@@ -107,6 +107,14 @@ fn engine_known() -> BTreeSet<String> {
 #[allow(clippy::too_many_lines)] // the Python's one table over every option
 fn test_every_model_option_by_both_paths() {
     let cases: Vec<(&str, Vec<&str>, Value, Vec<&str>)> = vec![
+        // EU3: `engine-bin` is a model option now - an absolute path, so the
+        // config file's directory join leaves it as written.
+        (
+            "engine-bin",
+            vec!["--engine-bin", "/bin/basalt"],
+            json!("/bin/basalt"),
+            vec!["--engine-bin", "/bin/basalt"],
+        ),
         ("gpu", vec!["--gpu", "0"], json!("0"), vec!["--gpu", "0"]),
         (
             "gpu-mode",
@@ -264,12 +272,19 @@ fn test_every_model_option_by_both_paths() {
                 by_entry.argv
             );
         }
-        // the "server" section refuses it: a model setting
+        // the "server" section refuses it: a model setting - except
+        // `engine-bin`, which the server section refuses by its own line
+        // (EU3: `server.engine-bin` stays refused, "set by basalt serve")
         let msg = refuse(
             &format!("{name}_server"),
             &json!({"models": [{"model": "m.basalt"}], "server": {name: value}}),
         );
-        assert!(msg.contains("a model setting"), "{name}: got: {msg}");
+        let expected = if name == "engine-bin" {
+            "engine-bin is set by basalt serve"
+        } else {
+            "a model setting"
+        };
+        assert!(msg.contains(expected), "{name}: got: {msg}");
     }
 }
 
