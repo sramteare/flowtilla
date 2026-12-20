@@ -426,6 +426,11 @@ lints = ["dead_code"]
 reason = "the shared render_models.rs helper set is loaded whole and only part is used"
 
 [[allow]]
+path = "crates/flowtilla-engine/tests/basalt_gemma4_corpus.rs"
+lints = ["dead_code"]
+reason = "the shared render_models.rs helper set is loaded whole and only part is used"
+
+[[allow]]
 path = "crates/flowtilla-engine/tests/shaping_museglimmer.rs"
 lints = ["dead_code"]
 reason = "the shared shaper_dialect helper module is loaded whole and only its marks are used"
