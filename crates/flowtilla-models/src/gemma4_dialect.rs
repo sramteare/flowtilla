@@ -20,7 +20,9 @@
 use serde_json::{Map, Value};
 
 use crate::dialect_shared::hold_back;
-use crate::parse::{py_json_dumps_compact, py_json_dumps_text, py_strip, Event, EventKind, ParserState, ToolCall};
+use crate::parse::{
+    py_is_space, py_json_dumps_compact, py_json_dumps_text, py_strip, Event, EventKind, ParserState, ToolCall,
+};
 use crate::qwen4_dialect::EffortInput;
 use crate::qwen_dialect::Caps;
 
@@ -40,6 +42,10 @@ pub const CHANNEL: &str = "<|channel>";
 /// Python `HEAD` (gemma4.py:23): `CHANNEL` plus `thought\n`, what opens the
 /// model's thinking.
 pub const HEAD: &str = "<|channel>thought\n";
+
+/// Python `THOUGHT` (gemma4.py:25): `CHANNEL` plus `thought`, without the
+/// newline `HEAD` adds.
+pub const THOUGHT: &str = "<|channel>thought";
 
 /// Python `CLOSE` (gemma4.py:24): closes the thinking; also the dialect's
 /// `reasoning_close` (gemma4.py:391).
@@ -322,11 +328,121 @@ fn colon(s: &str, i: usize) -> Result<Option<usize>, ValueError> {
     Ok(None)
 }
 
+/// Python `_skip_ws` (gemma4.py:51-54): the index of the first non-space
+/// character at `s[i..]`.
+fn skip_ws(s: &str, mut i: usize) -> usize {
+    while let Some(c) = s[i..].chars().next() {
+        if !py_is_space(c) {
+            break;
+        }
+        i += c.len_utf8();
+    }
+    i
+}
+
+/// Python `_UNICODE_ESCAPE` as used by `_json_str` (gemma4.py:60-71): a `\u`
+/// followed by four hex digits. The four digits after a `\u` at `s[i..]`
+/// (where `s[i]` is the backslash): `Ok(None)` while they may still arrive,
+/// `Ok(Some((unit, next)))` when all four are hex digits, or an error when a
+/// character that is present is not a hex digit.
+fn unicode_escape(s: &str, i: usize) -> Result<Option<(u32, usize)>, ValueError> {
+    // `i` is at the backslash; the four digits start two bytes later.
+    let mut unit: u32 = 0;
+    for k in 0..4 {
+        let Some(c) = s[i + 2 + k..].chars().next() else {
+            return Ok(None);
+        };
+        let Some(digit) = c.to_digit(16) else {
+            return Err(ValueError("invalid JSON string: Invalid \\uXXXX escape".to_string()));
+        };
+        unit = unit * 16 + digit;
+    }
+    Ok(Some((unit, i + 2 + 4)))
+}
+
+/// Python `_json_str` (gemma4.py:60-71): parse a JSON double-quoted string at
+/// `s[i..]`, returning `(value, end)` or `None` while it may still grow
+/// (unterminated, or cut off inside an escape, including a `\u` escape whose
+/// fourth hex digit may still arrive). A complete but invalid escape is a
+/// [`ValueError`], as Python's `json.JSONDecodeError` mapped through
+/// `invalid JSON string: {msg}`.
+fn json_str(s: &str, i: usize) -> Result<Option<(String, usize)>, ValueError> {
+    let mut out = String::new();
+    let mut pos = i + 1;
+    while let Some(c) = s[pos..].chars().next() {
+        match c {
+            '"' => return Ok(Some((out, pos + 1))),
+            '\\' => {
+                let Some(esc) = s[pos + 1..].chars().next() else {
+                    return Ok(None);
+                };
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{8}'),
+                    'f' => out.push('\u{c}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let Some((unit, next)) = unicode_escape(s, pos)? else {
+                            return Ok(None);
+                        };
+                        pos = next;
+                        if (0xd800..0xdc00).contains(&unit) {
+                            // A high surrogate pairs only with a following
+                            // `\u` low surrogate; a lone surrogate has no
+                            // `char` in Rust and is kept as U+FFFD.
+                            if s[pos..].starts_with("\\u") {
+                                match unicode_escape(s, pos)? {
+                                    Some((low, after)) if (0xdc00..0xe000).contains(&low) => {
+                                        let combined = 0x10000
+                                            + ((unit - 0xd800) << 10)
+                                            + (low - 0xdc00);
+                                        out.push(char::from_u32(combined).unwrap_or(char::REPLACEMENT_CHARACTER));
+                                        pos = after;
+                                    }
+                                    Some((low, after)) => {
+                                        out.push(char::REPLACEMENT_CHARACTER);
+                                        out.push(char::from_u32(low).unwrap_or(char::REPLACEMENT_CHARACTER));
+                                        pos = after;
+                                    }
+                                    None => return Ok(None),
+                                }
+                            } else {
+                                out.push(char::REPLACEMENT_CHARACTER);
+                            }
+                        } else if (0xdc00..0xe000).contains(&unit) {
+                            out.push(char::REPLACEMENT_CHARACTER);
+                        } else {
+                            out.push(char::from_u32(unit).unwrap_or(char::REPLACEMENT_CHARACTER));
+                        }
+                        continue;
+                    }
+                    _ => {
+                        return Err(ValueError("invalid JSON string: Invalid \\escape".to_string()));
+                    }
+                }
+                pos += 1 + esc.len_utf8();
+                continue;
+            }
+            c if (c as u32) < 0x20 => {
+                return Err(ValueError("invalid JSON string: Invalid control character".to_string()));
+            }
+            c => out.push(c),
+        }
+        pos += c.len_utf8();
+    }
+    Ok(None)
+}
+
 /// Python `_value` (gemma4.py:52-117): `(value, end)` of the value written at
 /// `s[i..]`, or `None` while the text may still grow into one. A bare value
 /// ends before the `,`, `}` or `]` that follows it. Text that cannot be a value
 /// is a [`ValueError`].
 fn value(s: &str, i: usize) -> Result<Option<(Value, usize)>, ValueError> {
+    let i = skip_ws(s, i);
     if i >= s.len() {
         return Ok(None);
     }
@@ -336,6 +452,9 @@ fn value(s: &str, i: usize) -> Result<Option<(Value, usize)>, ValueError> {
             Some(j) => Ok(Some((Value::String(rest[..j].to_string()), rest_at + j + QUOTE.len()))),
             None => Ok(None),
         };
+    }
+    if s[i..].starts_with('"') {
+        return json_str(s, i).map(|r| r.map(|(text, end)| (Value::String(text), end)));
     }
     if s[i..].starts_with('[') {
         return array(s, i);
@@ -368,6 +487,7 @@ fn array(s: &str, i: usize) -> Result<Option<(Value, usize)>, ValueError> {
     let mut pos = i + 1;
     let mut items: Vec<Value> = Vec::new();
     loop {
+        pos = skip_ws(s, pos);
         if pos >= s.len() {
             return Ok(None);
         }
@@ -378,7 +498,7 @@ fn array(s: &str, i: usize) -> Result<Option<(Value, usize)>, ValueError> {
             return Ok(None);
         };
         items.push(item);
-        pos = next;
+        pos = skip_ws(s, next);
         if pos >= s.len() {
             return Ok(None);
         }
@@ -395,13 +515,14 @@ fn object(s: &str, i: usize) -> Result<Option<(Value, usize)>, ValueError> {
     let mut pos = i + 1;
     let mut obj = Map::new();
     loop {
+        pos = skip_ws(s, pos);
         if pos >= s.len() {
             return Ok(None);
         }
         if s[pos..].starts_with('}') {
             return Ok(Some((Value::Object(obj), pos + 1)));
         }
-        // The key: wrapped in QUOTE, or bare up to its colon.
+        // The key: wrapped in QUOTE, a JSON string, or bare up to its colon.
         let key;
         if let Some(rest) = s[pos..].strip_prefix(QUOTE) {
             let rest_at = pos + QUOTE.len();
@@ -410,13 +531,20 @@ fn object(s: &str, i: usize) -> Result<Option<(Value, usize)>, ValueError> {
             };
             key = rest[..j].to_string();
             pos = rest_at + j + QUOTE.len();
+        } else if s[pos..].starts_with('"') {
+            let Some((decoded, next)) = json_str(s, pos)? else {
+                return Ok(None);
+            };
+            key = decoded;
+            pos = next;
         } else {
             let Some(j) = colon(s, pos)? else {
                 return Ok(None);
             };
-            key = s[pos..j].to_string();
+            key = py_strip(&s[pos..j]).to_string();
             pos = j;
         }
+        pos = skip_ws(s, pos);
         if pos >= s.len() {
             return Ok(None);
         }
@@ -427,7 +555,7 @@ fn object(s: &str, i: usize) -> Result<Option<(Value, usize)>, ValueError> {
             return Ok(None);
         };
         obj.insert(key, val);
-        pos = next;
+        pos = skip_ws(s, next);
         if pos >= s.len() {
             return Ok(None);
         }
@@ -466,6 +594,33 @@ enum Sub {
 fn json_str_inner(text: &str) -> String {
     let dumped = py_json_dumps_text(text);
     dumped[1..dumped.len() - 1].to_string()
+}
+
+/// Python `_thought_opening` (gemma4.py:211-227): `(consumed length, next
+/// state)` of a thought opening at `text`'s start, or `None` to wait for an
+/// incomplete marker. The state is `None` for Python's `""` - no opening.
+/// A `HEAD` opens reasoning; a `THOUGHT` followed by `CLOSE` or `CALL_END`
+/// consumes that marker too and goes to content (a `CALL` is left for the
+/// content parser), while a `THOUGHT` followed by a partial marker waits.
+fn thought_opening(text: &str) -> Option<(usize, Option<ParserState>)> {
+    if text.starts_with(HEAD) {
+        return Some((HEAD.len(), Some(ParserState::Reasoning)));
+    }
+    if HEAD.starts_with(text) {
+        return None;
+    }
+    if let Some(following) = text.strip_prefix(THOUGHT) {
+        for marker in [CLOSE, CALL, CALL_END] {
+            if following.starts_with(marker) {
+                let consumed = THOUGHT.len() + if marker == CALL { 0 } else { marker.len() };
+                return Some((consumed, Some(ParserState::Content)));
+            }
+            if marker.starts_with(following) {
+                return None;
+            }
+        }
+    }
+    Some((0, None))
 }
 
 /// Incremental parser of the model's text (basalt @ 0db0a4faa
@@ -657,12 +812,15 @@ impl Gemma4Parser {
     /// `true` when the state changed.
     fn reasoning(&mut self, out: &mut Vec<Event>) -> bool {
         if self.fresh {
-            if let Some(rest) = self.buf.strip_prefix(HEAD) {
-                self.buf = rest.to_string();
-            } else if HEAD.starts_with(self.buf.as_str()) {
+            let Some((length, state)) = thought_opening(&self.buf) else {
                 return false;
-            }
+            };
+            self.buf = self.buf[length..].to_string();
             self.fresh = false;
+            if state == Some(ParserState::Content) {
+                self.state = ParserState::Content;
+                return true;
+            }
         }
         if let Some(end) = self.buf.find(CLOSE) {
             if end > 0 {
@@ -718,16 +876,18 @@ impl Gemma4Parser {
             self.sub = Sub::Name;
             return true;
         }
-        if let Some(after) = rest.strip_prefix(HEAD) {
-            // A thought channel the model opens in its answer.
-            self.buf = after.to_string();
-            self.state = ParserState::Reasoning;
-            self.fresh = false;
-            return true;
-        }
-        if HEAD.starts_with(rest) {
+        let Some((length, state)) = thought_opening(rest) else {
             self.buf = rest.to_string();
             return false;
+        };
+        if length > 0 {
+            // A thought channel the model opens in its answer.
+            self.buf = rest[length..].to_string();
+            if let Some(state) = state {
+                self.state = state;
+            }
+            self.fresh = false;
+            return true;
         }
         // A channel of another name is text.
         out.push(Event {
@@ -1215,17 +1375,137 @@ mod tests {
             Some((json!("hi"), "<|\"|>hi<|\"|>".len()))
         );
         // Nested (the declaration grammar's keys are bare or QUOTE-wrapped;
-        // a JSON-quoted key keeps its quotes as part of the key).
+        // a JSON-quoted key is decoded by `_json_str`).
         let (v, end) = value("{a:[1,2]}", 0).unwrap().unwrap();
         assert_eq!(v, json!({"a": [1, 2]}));
         assert_eq!(end, 9);
         let (vq, _) = value("{\"k\":1}", 0).unwrap().unwrap();
-        assert_eq!(vq, json!({"\"k\"": 1}));
-        // A structure character before the colon is a ValueError.
-        assert!(value("{\"a,\":1}", 0).is_err());
+        assert_eq!(vq, json!({"k": 1}));
+        // A JSON-quoted key may itself hold a structure character.
+        let (vq, _) = value("{\"a,\":1}", 0).unwrap().unwrap();
+        assert_eq!(vq, json!({"a,": 1}));
         // A wrapped object key.
         let (v, _) = value("{<|\"|>k<|\"|>:2}", 0).unwrap().unwrap();
         assert_eq!(v, json!({"k": 2}));
+    }
+
+    #[test]
+    fn a_json_quoted_string_value_decodes_escapes() {
+        // Python `_value` (gemma4.py:56-57): `if s[i] == '"': return _json_str(s, i)`.
+        let tools = tools();
+        let mut p = Gemma4Parser::new(false, Some(&tools), true);
+        let mut input = CALL.to_string();
+        input.push_str(r#"call:f{city:"a\"b"}"#);
+        input.push_str(CALL_END);
+        let events = feed_all(&mut p, &input);
+        let calls: Vec<&Event> = events.iter().filter(|e| e.kind == EventKind::ToolCall).collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].call.as_ref().unwrap().arguments, json!({"city": "a\"b"}));
+        assert_eq!(texts(&events, EventKind::ToolArgs).concat(), r#"{"city":"a\"b"}"#);
+        // A JSON-string value split across two feeds waits, then parses whole.
+        let mut p = Gemma4Parser::new(false, Some(&tools), true);
+        let mut first = CALL.to_string();
+        first.push_str(r#"call:f{city:"Par"#);
+        assert!(p.feed(&first).iter().all(|e| e.kind != EventKind::ToolCall));
+        let mut second = String::from(r#"is"}"#);
+        second.push_str(CALL_END);
+        let mut events = p.feed(&second);
+        events.extend(p.finish());
+        let calls: Vec<&Event> = events.iter().filter(|e| e.kind == EventKind::ToolCall).collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].call.as_ref().unwrap().arguments, json!({"city": "Paris"}));
+        // An unterminated JSON string at finish: `value` still waits, so the
+        // call closes without a tool_call.
+        assert_eq!(value("\"abc", 0).unwrap(), None);
+        let mut p = Gemma4Parser::new(false, Some(&tools), true);
+        let mut cut = CALL.to_string();
+        cut.push_str(r#"call:f{city:"abc"#);
+        let mut events = p.feed(&cut);
+        events.extend(p.finish());
+        assert!(events.iter().all(|e| e.kind != EventKind::ToolCall));
+        assert_eq!(texts(&events, EventKind::ToolArgs).concat(), "{}");
+    }
+
+    #[test]
+    fn a_nested_json_quoted_key_is_decoded() {
+        // Python `_value` object branch (gemma4.py:89-93):
+        // `elif s[pos] == '"': r = _json_str(s, pos)`.
+        let tools = tools();
+        let mut p = Gemma4Parser::new(false, Some(&tools), true);
+        let mut input = CALL.to_string();
+        input.push_str(r#"call:f{meta:{"k":1}}"#);
+        input.push_str(CALL_END);
+        let events = feed_all(&mut p, &input);
+        let calls: Vec<&Event> = events.iter().filter(|e| e.kind == EventKind::ToolCall).collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].call.as_ref().unwrap().arguments, json!({"meta": {"k": 1}}));
+        assert_eq!(texts(&events, EventKind::ToolArgs).concat(), r#"{"meta":{"k":1}}"#);
+    }
+
+    #[test]
+    fn a_nested_space_key_is_stripped() {
+        // Python `_value` object branch (gemma4.py:80-98): `_skip_ws` before
+        // the key, a bare key read with `s[pos:j].strip()`, then `_skip_ws`
+        // before the colon.
+        let tools = tools();
+        let mut p = Gemma4Parser::new(false, Some(&tools), true);
+        let mut input = CALL.to_string();
+        input.push_str("call:f{meta:{ note : 1 }}");
+        input.push_str(CALL_END);
+        let events = feed_all(&mut p, &input);
+        let calls: Vec<&Event> = events.iter().filter(|e| e.kind == EventKind::ToolCall).collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].call.as_ref().unwrap().arguments, json!({"meta": {"note": 1}}));
+        assert_eq!(texts(&events, EventKind::ToolArgs).concat(), r#"{"meta":{"note":1}}"#);
+        // A tab around the key is whitespace too.
+        let (v, _) = value("{\tnote\t:1}", 0).unwrap().unwrap();
+        assert_eq!(v, json!({"note": 1}));
+    }
+
+    #[test]
+    fn thought_without_newline_then_close() {
+        // Python `_thought_opening` (gemma4.py:211-227), used in `_reasoning`:
+        // a `THOUGHT` followed by `CLOSE` consumes both and goes to content.
+        let mut p = Gemma4Parser::new(true, None, true);
+        let input = format!("{THOUGHT}{CLOSE}done");
+        let events = feed_all(&mut p, &input);
+        assert_eq!(texts(&events, EventKind::Reasoning), Vec::<String>::new());
+        assert_eq!(texts(&events, EventKind::Content), vec!["done"]);
+    }
+
+    #[test]
+    fn thought_without_newline_then_call_and_split_opening() {
+        // Python `_thought_opening`, used in `_reasoning`: a `THOUGHT`
+        // followed by `CALL` consumes only the `THOUGHT` and goes to content,
+        // leaving the call for the content parser.
+        let tools = tools();
+        let mut p = Gemma4Parser::new(true, Some(&tools), true);
+        let mut input = THOUGHT.to_string();
+        input.push_str(CALL);
+        input.push_str(r"call:f{a:1}");
+        input.push_str(CALL_END);
+        let events = feed_all(&mut p, &input);
+        let calls: Vec<&Event> = events.iter().filter(|e| e.kind == EventKind::ToolCall).collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].call.as_ref().unwrap().arguments, json!({"a": 1}));
+        // A partial opening at the end of a feed waits (the `HEAD` prefix).
+        let mut p = Gemma4Parser::new(true, None, true);
+        assert!(p.feed(&CHANNEL[..5]).is_empty(), "the split opening holds back");
+        let mut rest = CHANNEL[5..].to_string();
+        rest.push_str("thought");
+        rest.push_str(CLOSE);
+        rest.push('x');
+        let events = p.feed(&rest);
+        assert_eq!(texts(&events, EventKind::Content), vec!["x"]);
+        assert_eq!(texts(&events, EventKind::Reasoning), Vec::<String>::new());
+        // Another channel name is not a thought opening: it stays text.
+        let mut p = Gemma4Parser::new(false, None, true);
+        let input = format!("{CHANNEL}thinking");
+        let events = feed_all(&mut p, &input);
+        assert_eq!(
+            texts(&events, EventKind::Content),
+            vec![CHANNEL.to_string(), "thinking".to_string()]
+        );
     }
 
     #[test]
