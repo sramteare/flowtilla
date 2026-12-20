@@ -67,29 +67,28 @@ fn meet_case(c: &Value) -> Result<(), String> {
     board.held = ints(&c["held_before"]);
     let got = board.apply_pmatch(&fields, batch);
     let mut bad: Vec<String> = Vec::new();
-    match c.get("error") {
-        Some(want) => match got {
+    if let Some(want) = c.get("error") {
+        match got {
             Err(err) => {
                 if err != want.as_str().expect("the error text") {
                     bad.push(format!("error text: got {err:?}, Python {want:?}"));
                 }
             }
             Ok((meet, turns)) => bad.push(format!("refused by Python, read Ok(({meet:?}, {turns:?})")),
-        },
-        None => {
-            let want_meet = ints(&c["meet"]);
-            let want_turns = turns(&c["turns"]);
-            match got {
-                Ok((meet, got_turns)) => {
-                    if meet != want_meet {
-                        bad.push(format!("meet: got {meet:?}, Python {want_meet:?}"));
-                    }
-                    if got_turns != want_turns {
-                        bad.push(format!("turns: got {got_turns:?}, Python {want_turns:?}"));
-                    }
+        }
+    } else {
+        let want_meet = ints(&c["meet"]);
+        let want_turns = turns(&c["turns"]);
+        match got {
+            Ok((meet, got_turns)) => {
+                if meet != want_meet {
+                    bad.push(format!("meet: got {meet:?}, Python {want_meet:?}"));
                 }
-                Err(err) => bad.push(format!("read by Python, refused: {err}")),
+                if got_turns != want_turns {
+                    bad.push(format!("turns: got {got_turns:?}, Python {want_turns:?}"));
+                }
             }
+            Err(err) => bad.push(format!("read by Python, refused: {err}")),
         }
     }
     let held_after = ints(&c["held_after"]);
@@ -120,10 +119,10 @@ fn pick_case(c: &Value) -> Result<(), String> {
         c["pin"].as_bool().expect("the pin flag"),
         &turns(&c["turns"]),
     );
-    if got != want {
-        Err(format!("{name}: got {got:?}, Python {want:?}"))
-    } else {
+    if got == want {
         Ok(())
+    } else {
+        Err(format!("{name}: got {got:?}, Python {want:?}"))
     }
 }
 

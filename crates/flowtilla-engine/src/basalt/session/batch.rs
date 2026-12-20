@@ -67,7 +67,7 @@ pub struct BatchCore {
     pub(super) extra: Vec<i64>,
     /// `meet`: per slot, the prompt tokens its idle conversation covers (P1449).
     pub(super) meet: Vec<i64>,
-    /// `turns` (process_batch.py:59): the slots whose latest-turn match `meet` carries - a match of
+    /// `turns` (`process_batch.py:59`): the slots whose latest-turn match `meet` carries - a match of
     /// the latest turn belongs to this prompt and epoch only; `note(slot)` does not touch it.
     pub(super) turns: Vec<usize>,
     /// `epoch`: the slot epochs `meet` was read at; a moved epoch means "covers nothing" (P1449, P1470).

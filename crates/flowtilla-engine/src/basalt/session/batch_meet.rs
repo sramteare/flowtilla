@@ -240,7 +240,9 @@ mod tests {
         let mut board = SlotBoard::new(2);
         board.held[0] = 9;
         board.held[1] = 9;
-        let (meet, read_turns) = board.apply_pmatch(&fields, 2).unwrap();
+        let Ok((meet, read_turns)) = board.apply_pmatch(&fields, 2) else {
+            panic!("apply_pmatch must read the rebuilt words")
+        };
         assert_eq!(meet, vec![300, 0]);
         assert_eq!(read_turns, *turns);
         assert_eq!(board.held, vec![900, 0]);
@@ -283,9 +285,10 @@ mod tests {
         assert_eq!(core.meet, vec![300, 0]);
         assert_eq!(core.turns, vec![0]);
         assert_eq!(core.epoch, snap); // P1458: the epochs of the snapshot
-                                      // the pick read the reply's turns: the session's own slot 0 (held 900
-                                      // against the match 300) is claimed for the run, not an unowned slot
-                                      // (process_slots.py:345-404)
+
+        // the pick read the reply's turns: the session's own slot 0 (held 900
+        // against the match 300) is claimed for the run, not an unowned slot
+        // (process_slots.py:345-404)
         assert_eq!(core.solo_slot, Some(0));
         assert!(board.busy[0]);
         assert!(out
