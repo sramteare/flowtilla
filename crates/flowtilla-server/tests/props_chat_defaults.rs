@@ -43,6 +43,7 @@ fn engine_facts() -> Facts {
     Facts {
         engine: "basalt".into(),
         version: Some("0.7.1".into()),
+        engine_bin: None,
         n_ctx: 4096,
         total_slots: 2,
         chat_template: "T".into(),

@@ -1543,6 +1543,15 @@ fn drain_deadline(stop_ended_at: tokio::time::Instant) -> tokio::time::Instant {
 fn read_models(cli: &Cli, config_path: &Path, card_count: u32) -> Result<(LoadedConfig, Vec<ModelSettings>), String> {
     let loaded = load_config_file_with_profiles(config_path, card_count).map_err(|err| format!("--config: {err}"))?;
     let settings = model_settings(&loaded.file, cli).map_err(|err| format!("--config: {err}"))?;
+    // Once per top-level model (not per placement variant): `merge_once`
+    // has no tracing and no model name, so it records the fact on the
+    // settings and this caller, which has both, logs it.
+    for (i, setting) in settings.iter().enumerate() {
+        if let Some((kept, ignored)) = &setting.engine_bin_cli_ignored {
+            let name = loaded.models.get(i).map_or("model", |model| model.name.as_str());
+            tracing::info!(model = %name, kept = %kept, ignored = %ignored, "engine-bin from the config file wins over the command line");
+        }
+    }
     Ok((loaded, settings))
 }
 
@@ -2302,15 +2311,17 @@ fn basalt_backend(
     multi: bool,
     hardware: &Arc<dyn Hardware>,
 ) -> Result<CheckedBackend, String> {
-    // 1. The engine binary. The config file refuses `server.engine-bin`
-    // (`flowtilla-config/src/schema.rs`: "engine-bin is set by basalt serve";
-    // `serve/config.py:737` hides `--engine-bin` for the same reason), so it
-    // comes from the command line alone, and the merge puts it in every
-    // model's words.
+    // 1. The engine binary (EU3): the model's OWN merged words - its entry's
+    // `engine-bin`, then the `engine` section's, the command line's
+    // `--engine-bin` falling back for the models that set none (the merge's
+    // one exception to "the command line wins", `flowtilla-config/src/cli.rs`
+    // `merge_once`). The config file still refuses `server.engine-bin`
+    // (`serve/config.py:737` hides `--engine-bin` for the same reason).
     let Some(engine_bin) = model.and_then(|m| m.get("--engine-bin")) else {
         return Err(format!(
-            "--config: model {}: a Basalt model needs --engine-bin BIN on the command line \
-             (the config file refuses server.engine-bin)",
+            "--config: model {}: a Basalt model needs an engine binary: \"engine-bin\" in \
+             its config entry or the \"engine\" section, or --engine-bin BIN on the command \
+             line (the config file refuses server.engine-bin)",
             spec.name
         ));
     };
@@ -2566,6 +2577,10 @@ fn build_version(engine_bin: &str) -> Option<String> {
 /// - `version`: the BUILD.json start-up seed ([`build_version`], Basalt only) -
 ///   Python overwrites it with the INFO `engine=` word at READY, which has no
 ///   start-up source here (a filed LOW followup in [`build_version`]'s docs);
+/// - `engine_bin`: the model's OWN merged `--engine-bin` word - the very value
+///   [`basalt_backend`] launches the engine with (EU3 step A's per-model
+///   option), Basalt only; `None` for the generic adapter, whose engine is an
+///   OpenAI-compatible child with no binary of its own to report;
 /// - `n_ctx`: the configured `--max-context` ([`configured_context`], the
 ///   process.py 317-318 seed); the shown-context chain's live figures
 ///   (`max_context or known_ctx`, `serve/service.py` 120-121 and 1237) overlay
@@ -2623,9 +2638,19 @@ fn booked_facts(
     } else {
         None
     };
+    // EU3 step B: the engine binary this model was launched with - the same
+    // per-model merged word [`basalt_backend`] reads to render the launch;
+    // `None` for the generic adapter, whose engine is an OpenAI-compatible
+    // child with no binary of its own.
+    let engine_bin = if basalt {
+        model.and_then(|m| m.get("--engine-bin"))
+    } else {
+        None
+    };
     Facts {
         engine: if basalt { "basalt".to_string() } else { String::new() },
         version,
+        engine_bin: engine_bin.map(str::to_string),
         n_ctx: configured_context(model),
         total_slots: 0,
         chat_template: template_source.to_string(),
@@ -3149,13 +3174,14 @@ fn spawn_cards_sampler(
 #[cfg(test)]
 mod tests {
     use super::{
-        basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model,
-        checked_books, config_multi, configured_context, drain_deadline, eager_beat, eager_may_start, eager_outcome,
-        eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded, guarded_books,
-        idle_announce_name, kill_engine_children, lazy_vision, museglimmer_vision_check, parked_footprint_reader,
-        placement_launch, report_slots, spawn_cards_sampler, startup_registry, stop_after_first, stop_step, vision_of,
-        Act, BasaltOptions, CheckedBackend, CudaDriver, Duration, EagerRow, First, Future, Instant, PackInfo, Phase,
-        StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
+        basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, booked_facts, cache_root,
+        check_model, checked_books, config_multi, configured_context, drain_deadline, eager_beat, eager_may_start,
+        eager_outcome, eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded,
+        guarded_books, idle_announce_name, kill_engine_children, lazy_vision, museglimmer_vision_check,
+        parked_footprint_reader, placement_launch, report_slots, spawn_cards_sampler, startup_registry,
+        stop_after_first, stop_step, vision_of, Act, BasaltOptions, CheckedBackend, CudaDriver, Duration, EagerRow,
+        First, Future, Instant, PackInfo, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT,
+        DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -3675,11 +3701,14 @@ mod tests {
         Ok(())
     }
 
-    /// A Basalt entry without `--engine-bin` refuses the start naming the
-    /// model: the engine binary comes from the command line (the config file
-    /// refuses `server.engine-bin`, `flowtilla-config/src/schema.rs:636-639`;
+    /// A Basalt entry without `--engine-bin` anywhere refuses the start
+    /// naming the model (EU3: the binary may come from the entry's
+    /// `engine-bin`, the `engine` section's, or the command line; the config
+    /// file still refuses `server.engine-bin`,
+    /// `flowtilla-config/src/schema.rs` "engine-bin is set by basalt serve";
     /// `serve/config.py:737` hides `--engine-bin` because `basalt serve` sets
-    /// it), so a missing one is the command line's to give.
+    /// it), so a missing one is refused with the words that name all three
+    /// sources.
     #[test]
     fn a_basalt_entry_without_engine_bin_is_refused_naming_the_model() -> Result<(), String> {
         let (loaded, path) = write_config(
@@ -3702,6 +3731,176 @@ mod tests {
             "the refusal names the missing setting: {err}"
         );
         assert!(!err.contains("LA4"), "the refusal no longer names LA4: {err}");
+        Ok(())
+    }
+
+    /// EU3: a Basalt model whose only `engine-bin` comes from its config
+    /// entry (no command line flag) is accepted, and the binary the backend
+    /// is built with - the merge's per-model value, the one [`basalt_backend`]
+    /// reads - is the entry's. The launch the backend's start renders
+    /// (`basalt/backend/start.rs` -> `argv::launch(spec, &self.engine_bin,
+    /// ...)`) puts the model's binary at `argv[0]`, and the entry's
+    /// `--engine-bin` word never reaches the engine's argv: it is a router
+    /// flag (`LaunchSpec::flags`), not an engine word.
+    #[test]
+    fn a_basalt_model_takes_its_engine_bin_from_its_config_entry() -> Result<(), String> {
+        let pack = efp3a_pack("eu3a_entry")?;
+        let text = format!(
+            r#"{{"models": [{{"model": "{pack}", "backend": "basalt", "engine-bin": "/opt/engine-a/basalt"}}]}}"#
+        );
+        let (loaded, path) = write_config(&text, "eu3a_entry.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        assert_eq!(
+            settings[0].get("--engine-bin"),
+            Some("/opt/engine-a/basalt"),
+            "the merge gives the model its entry's binary, no command line flag standing"
+        );
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/eu3a_logs");
+        let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
+        book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)
+            .map_err(|err| format!("the entry's engine-bin must be accepted: {err}"))?;
+        let spec = LaunchSpec::from_model_spec(&loaded.models[0]);
+        let opts = BasaltOptions {
+            grammar: false,
+            more_samplers: false,
+            gbnf_grammar: false,
+            debug: false,
+            vision: basalt_vision(&loaded.models[0], settings.first(), false),
+            cache_dir: PathBuf::from("/cache/eu3a"),
+        };
+        let engine_bin = settings
+            .first()
+            .and_then(|m| m.get("--engine-bin"))
+            .ok_or("the merge must give the model its entry's engine-bin")?;
+        let launches = flowtilla_engine::basalt::argv::launch(&spec, engine_bin, None, &opts);
+        let launch = launches.first().ok_or("the launch rendered no engine")?;
+        assert_eq!(
+            launch.argv.first(),
+            Some(&"/opt/engine-a/basalt".to_string()),
+            "argv[0] is the model's binary: {:?}",
+            launch.argv
+        );
+        assert!(
+            !launch.argv.iter().any(|word| word == "--engine-bin"),
+            "the model's --engine-bin word never reaches the engine: {:?}",
+            launch.argv
+        );
+        Ok(())
+    }
+
+    /// EU3: two Basalt models in one file, each with its own `engine-bin`,
+    /// and a command line `--engine-bin` behind them: each model's merge
+    /// carries its OWN binary - the values differ, so a collapse to one
+    /// value (or the command line over the file) fails - and both start.
+    #[test]
+    fn two_basalt_models_each_take_their_own_engine_bin() -> Result<(), String> {
+        let pack_a = efp3a_pack("eu3a_a")?;
+        let pack_b = efp3a_pack("eu3a_b")?;
+        let text = format!(
+            r#"{{"models": [
+                {{"model": "{pack_a}", "backend": "basalt", "engine-bin": "/opt/engine-a/basalt"}},
+                {{"model": "{pack_b}", "backend": "basalt", "engine-bin": "/opt/engine-b/basalt"}}]}}"#
+        );
+        let (loaded, path) = write_config(&text, "eu3a_two.json")?;
+        let words = [
+            "--config".to_string(),
+            path.display().to_string(),
+            "--engine-bin".to_string(),
+            "/opt/cli/basalt".to_string(),
+        ];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        assert_eq!(
+            settings[0].get("--engine-bin"),
+            Some("/opt/engine-a/basalt"),
+            "the first model keeps its own, not the command line's"
+        );
+        assert_eq!(
+            settings[1].get("--engine-bin"),
+            Some("/opt/engine-b/basalt"),
+            "the second model keeps its own, not the first's or the command line's"
+        );
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/eu3a_logs");
+        let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
+        book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)
+            .map_err(|err| format!("both entries' engine-bins must be accepted: {err}"))?;
+        Ok(())
+    }
+
+    /// EU3 step B: `booked_facts` fills each Basalt model's `engine_bin` from
+    /// that model's OWN merged `--engine-bin` word - the very value
+    /// [`basalt_backend`] launches the engine with - so two models with
+    /// different binaries each carry their own, and a collapse to one value
+    /// (or the command line over the file) fails.
+    #[test]
+    fn booked_facts_of_two_basalt_models_carry_their_own_engine_bin() -> Result<(), String> {
+        let pack_a = efp3a_pack("eu3b_a")?;
+        let pack_b = efp3a_pack("eu3b_b")?;
+        let text = format!(
+            r#"{{"models": [
+                {{"model": "{pack_a}", "backend": "basalt", "engine-bin": "/opt/engine-a/basalt"}},
+                {{"model": "{pack_b}", "backend": "basalt", "engine-bin": "/opt/engine-b/basalt"}}]}}"#
+        );
+        let (loaded, path) = write_config(&text, "eu3b_two.json")?;
+        let words = [
+            "--config".to_string(),
+            path.display().to_string(),
+            "--engine-bin".to_string(),
+            "/opt/cli/basalt".to_string(),
+        ];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let facts_a = booked_facts(&loaded.models[0], settings.first(), "", None, None, false);
+        let facts_b = booked_facts(&loaded.models[1], settings.get(1), "", None, None, false);
+        assert_eq!(
+            facts_a.engine_bin.as_deref(),
+            Some("/opt/engine-a/basalt"),
+            "the first model's own binary, not the command line's"
+        );
+        assert_eq!(
+            facts_b.engine_bin.as_deref(),
+            Some("/opt/engine-b/basalt"),
+            "the second model's own, not the first's or the command line's"
+        );
+        Ok(())
+    }
+
+    /// EU3 step B: the generic adapter's model has no engine binary of its own
+    /// to report - `booked_facts` answers `None` for an `openai_child` model
+    /// even when the `engine` section carries an `engine-bin` (an entry's own
+    /// is refused for non-Basalt models; the section's applies to Basalt
+    /// models only, and the binary belongs to the child's server, not to
+    /// this model's launch).
+    #[test]
+    fn booked_facts_of_an_openai_child_model_holds_no_engine_bin() -> Result<(), String> {
+        let text = r#"{
+            "version": 2,
+            "engine": {"engine-bin": "/opt/unused/basalt"},
+            "profiles": [{
+                "name": "child", "argv": ["fake-child"], "env": [],
+                "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+                "stop": "signals",
+                "caps": {"tools": false, "grammar": false, "logprobs": false,
+                         "vision": false, "prompt_cache": false, "multi_card": "one"}
+            }],
+            "models": [{"model": "m.gguf", "backend": "openai_child", "profile": "child"}]
+        }"#;
+        let (loaded, path) = write_config(text, "eu3b_child.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let facts = booked_facts(&loaded.models[0], settings.first(), "", None, None, false);
+        assert_eq!(
+            facts.engine_bin, None,
+            "the generic adapter's model has no binary to report: {facts:?}"
+        );
+        assert_eq!(facts.engine, "", "the generic adapter names no engine");
         Ok(())
     }
 
