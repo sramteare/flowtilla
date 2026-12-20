@@ -104,11 +104,11 @@ const ROWS: &[Row] = &[
         name: "qwen",
         render: present(
             "crates/flowtilla-models/tests/data/qwen/template_corpus.jsonl",
-            "flowtilla-models --test qwen_template",
+            "flowtilla-families --test qwen_template",
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/qwen4/parser_corpus.jsonl",
-            "flowtilla-models --test qwen_parser",
+            "flowtilla-families --test qwen_parser",
         ),
         tokenizer: present(
             "crates/flowtilla-models/tests/data/qwen/tokenizer_corpus.jsonl",

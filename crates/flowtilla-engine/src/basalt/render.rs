@@ -39,7 +39,6 @@ mod messages;
 pub mod deepseek41;
 pub mod gemma4;
 pub mod museglimmer;
-pub mod qwen;
 
 use messages::messages_json;
 

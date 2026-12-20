@@ -25,9 +25,10 @@ use flowtilla_models::gemma4_dialect::{
     MARK0, NAME, NOTHINK_LEAD, OWN_TOKENS, QUOTE, REASONING_BAN, REASONING_CLOSE, RESPONSE, STOP_TEXTS, THOUGHT,
 };
 use flowtilla_models::parse::{Event, EventKind, ToolCall};
-use flowtilla_models::qwen_dialect::{
-    ANSWER_LEAD, MARKED_CONTROLS, MINIMAL_EFFORT, NONE_EFFORT, THINKS_IN_BLOCKS, VIDEO_MAX_TOKENS,
-};
+#[path = "support/qwen.rs"]
+mod qwen;
+
+use qwen::{ANSWER_LEAD, MARKED_CONTROLS, MINIMAL_EFFORT, NONE_EFFORT, THINKS_IN_BLOCKS, VIDEO_MAX_TOKENS};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -239,7 +240,7 @@ fn dialect_matches_corpus() {
 
 /// The `dialect` attributes with no Rust API in `flowtilla_models`: no
 /// `gemma4_dialect` constant (and, for the base defaults, no Gemma-specific
-/// one in `qwen_dialect` either - `qwen_dialect`'s `VIDEO_PAD`,
+/// one in the Qwen dialect either - the Qwen dialect's `VIDEO_PAD`,
 /// `VIDEO_MARKER`, `REASONING_WRAP_UP` and `GRAMMAR_BANS_THINKING` are the
 /// Qwen dialect's own values, not the base's). Some are represented
 /// elsewhere in the engine (`MediaDialect::GEMMA4` for the video words,

@@ -41,7 +41,7 @@ impl Renderer for JinjaRenderer {
     }
 
     fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
-        flowtilla_engine::basalt::render::qwen::render(
+        flowtilla_families::qwen::engines::basalt::render(
             model,
             &self.template,
             input.messages,

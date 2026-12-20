@@ -40,7 +40,7 @@ use shaper_read::{
 };
 #[path = "../../flowtilla-engine/tests/data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
-use shaper_dialect::{marks, qwen_dialect};
+use shaper_dialect::{marks, qwen_shape_dialect};
 #[path = "../../flowtilla-engine/tests/data/shaping_la7/shaper_start.rs"]
 mod shaper_start;
 
@@ -157,7 +157,7 @@ fn overflow_case(name: &str, line: usize, session: &Map<String, Value>, tok: Byt
     // The error text names the engine's context: the overflow gate needs it.
     m.cfg.prompt.max_context = ctx;
     let parser = OutputParser::new(m.cfg.thinking, m.tools.as_ref(), false);
-    let (mut shaper, _) = Shaper::new(m.cfg, qwen_dialect(tok), &tok, marks(), parser);
+    let (mut shaper, _) = Shaper::new(m.cfg, qwen_shape_dialect(tok), &tok, marks(), parser);
     match shaper.on_settled_cap(counted, 0) {
         Err(ShaperError::Overflow {
             counted: got_counted,

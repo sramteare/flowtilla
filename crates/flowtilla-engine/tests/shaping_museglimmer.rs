@@ -19,7 +19,7 @@ use flowtilla_models::museglimmer_dialect::{GlimmerParser, REASONING_CLOSE};
 use flowtilla_models::parse::{Event, EventKind};
 use serde_json::Value;
 
-// The run needs only the marks; `qwen_dialect` rides along in the shared
+// The run needs only the marks; `qwen_shape_dialect` rides along in the shared
 // helper (the run-8g crates load the module the same way) and is unused here.
 #[allow(dead_code)]
 #[path = "data/shaping_la7/shaper_dialect.rs"]

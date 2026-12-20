@@ -19,5 +19,4 @@ pub mod literals;
 pub mod museglimmer_dialect;
 pub mod parse;
 pub mod pyfmt;
-pub mod qwen_dialect;
 pub mod vision;

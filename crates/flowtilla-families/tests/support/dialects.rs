@@ -154,11 +154,11 @@ pub fn museglimmer_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
 /// The Qwen dialect's media values (basalt @ 0db0a4faa `serve/models/qwen.py`
 /// 16-17, 33-36 over `serve/models/__init__.py` 28-32): the Qwen3.8 family.
 pub const QWEN: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::qwen_dialect::IMAGE_PAD,
-    image_start: flowtilla_models::qwen_dialect::IMAGE_START,
-    video_pad: flowtilla_models::qwen_dialect::VIDEO_PAD,
-    video_marker: flowtilla_models::qwen_dialect::VIDEO_MARKER,
-    video_text: flowtilla_models::qwen_dialect::video_text,
+    image_pad: flowtilla_families::qwen::dialect::IMAGE_PAD,
+    image_start: flowtilla_families::qwen::dialect::IMAGE_START,
+    video_pad: flowtilla_families::qwen::dialect::VIDEO_PAD,
+    video_marker: flowtilla_families::qwen::dialect::VIDEO_MARKER,
+    video_text: flowtilla_families::qwen::dialect::video_text,
     video_max_tokens: 0,
     image_wrap: None,
 };

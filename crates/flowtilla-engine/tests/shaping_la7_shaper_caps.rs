@@ -16,7 +16,7 @@ mod shaper_dialect;
 
 #[path = "support/dialects.rs"]
 mod dialects;
-use shaper_dialect::{marks, qwen_dialect};
+use shaper_dialect::{marks, qwen_shape_dialect};
 
 /// S1920 tests `budget - thought < cap` with `<`: when the budget sits exactly
 /// on the cap the pass is NOT capped, so the cap stays `max_new - n` and not
@@ -51,7 +51,7 @@ fn capped_uses_strict_less_at_begin_pass() {
     };
     let (mut shaper, opening) = Shaper::new(
         cfg,
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, false),
@@ -100,7 +100,7 @@ fn budget_truthiness_follows_python_at_begin_pass() {
     };
     let (mut shaper, _) = Shaper::new(
         cfg_with(Some(0)),
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, false),
@@ -113,7 +113,7 @@ fn budget_truthiness_follows_python_at_begin_pass() {
     assert!(!shaper.reply.budget.capped, "the falsy budget leaves capped false");
     let (mut shaper, _) = Shaper::new(
         cfg_with(Some(-3)),
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, false),

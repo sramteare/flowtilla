@@ -8,6 +8,7 @@ use flowtilla_engine::shaping::{DialectTexts, ShapeDialect};
 use flowtilla_families::deepseek41::SPEC as DEEPSEEK41_SPEC;
 use flowtilla_families::gemma4::SPEC as GEMMA4_SPEC;
 use flowtilla_families::museglimmer::SPEC as MUSEGLIMMER_SPEC;
+use flowtilla_families::qwen;
 use flowtilla_families::qwen::SPEC as QWEN_SPEC;
 use flowtilla_families::qwen4::dialect::{video_text as qwen4_video_text, VIDEO_MAX_TOKENS};
 use flowtilla_families::qwen4::SPEC as QWEN4_SPEC;
@@ -15,7 +16,6 @@ use flowtilla_models::deepseek41_dialect;
 use flowtilla_models::deepseek41_encoding;
 use flowtilla_models::gemma4_dialect;
 use flowtilla_models::museglimmer_dialect;
-use flowtilla_models::qwen_dialect;
 
 fn assert_shape_eq(new: &ShapeDialect, old: &ShapeDialect) {
     assert_eq!(new.texts, old.texts);
@@ -37,11 +37,11 @@ fn assert_media_eq(new: &MediaDialect, old: &MediaDialect) {
 
 fn qwen_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: qwen_dialect::REASONING_CLOSE.to_string(),
-        reasoning_wrap_up: qwen_dialect::REASONING_WRAP_UP.to_string(),
-        answer_lead: qwen_dialect::ANSWER_LEAD.to_string(),
+        reasoning_close: qwen::dialect::REASONING_CLOSE.to_string(),
+        reasoning_wrap_up: qwen::dialect::REASONING_WRAP_UP.to_string(),
+        answer_lead: qwen::dialect::ANSWER_LEAD.to_string(),
         call_newlines: 2,
-        thinks_in_blocks: qwen_dialect::THINKS_IN_BLOCKS,
+        thinks_in_blocks: qwen::dialect::THINKS_IN_BLOCKS,
     }
 }
 
@@ -49,9 +49,9 @@ fn qwen4_texts() -> DialectTexts {
     DialectTexts {
         reasoning_close: "</think>".to_string(),
         reasoning_wrap_up: "\n\nI have thought about this long enough; time to give my answer.</think>".to_string(),
-        answer_lead: qwen_dialect::ANSWER_LEAD.to_string(),
+        answer_lead: qwen::dialect::ANSWER_LEAD.to_string(),
         call_newlines: 2,
-        thinks_in_blocks: qwen_dialect::THINKS_IN_BLOCKS,
+        thinks_in_blocks: qwen::dialect::THINKS_IN_BLOCKS,
     }
 }
 
@@ -98,11 +98,11 @@ fn qwen_engine_values_match_the_old_constructors() {
     };
     assert_shape_eq(&ShapeDialect::of(&QWEN_SPEC, ids), &old);
     let old_media = MediaDialect {
-        image_pad: qwen_dialect::IMAGE_PAD,
-        image_start: qwen_dialect::IMAGE_START,
-        video_pad: qwen_dialect::VIDEO_PAD,
-        video_marker: qwen_dialect::VIDEO_MARKER,
-        video_text: qwen_dialect::video_text,
+        image_pad: qwen::dialect::IMAGE_PAD,
+        image_start: qwen::dialect::IMAGE_START,
+        video_pad: qwen::dialect::VIDEO_PAD,
+        video_marker: qwen::dialect::VIDEO_MARKER,
+        video_text: qwen::dialect::video_text,
         video_max_tokens: 0,
         image_wrap: None,
     };
@@ -124,10 +124,10 @@ fn qwen4_engine_values_match_the_old_constructors() {
     };
     assert_shape_eq(&ShapeDialect::of(&QWEN4_SPEC, ids), &old);
     let old_media = MediaDialect {
-        image_pad: qwen_dialect::IMAGE_PAD,
-        image_start: qwen_dialect::IMAGE_START,
-        video_pad: qwen_dialect::VIDEO_PAD,
-        video_marker: qwen_dialect::VIDEO_MARKER,
+        image_pad: qwen::dialect::IMAGE_PAD,
+        image_start: qwen::dialect::IMAGE_START,
+        video_pad: qwen::dialect::VIDEO_PAD,
+        video_marker: qwen::dialect::VIDEO_MARKER,
         video_text: qwen4_video_text,
         video_max_tokens: VIDEO_MAX_TOKENS,
         image_wrap: None,

@@ -1093,12 +1093,12 @@ why = "generator: the Python render of each request corpus case"
 
 # 2026-12-10 rows: MF1, MF2 (lane D), PK1 (lane A), SH1 (lane E)
 [[own]]
-glob = "crates/flowtilla-models/src/qwen_dialect.rs"
+glob = "crates/flowtilla-families/src/qwen/dialect.rs"
 owner = "MF1"
 why = "Python's generic Qwen dialect (Qwen3.8), lane D"
 
 [[own]]
-glob = "crates/flowtilla-models/tests/qwen_*.rs"
+glob = "crates/flowtilla-families/tests/qwen_*.rs"
 owner = "MF1"
 why = "the generic Qwen dialect's tests"
 

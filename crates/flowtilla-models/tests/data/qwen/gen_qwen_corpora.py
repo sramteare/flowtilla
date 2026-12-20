@@ -65,7 +65,7 @@ SRC_TEMPLATE = "serve/models/qwen.py:24-25,serve/frontend.py:47-72"
 
 # The Qwen class attributes (serve/models/qwen.py) and the Dialect base
 # attributes Qwen inherits unchanged (serve/models/__init__.py), each mapped to
-# the Rust constant name in qwen_dialect.rs.
+# the Rust constant name in qwen/dialect.rs.
 QWEN_ATTRS = [
     ("NAME", "name"),
     ("STOP_TEXTS", "stop_texts"),

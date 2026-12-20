@@ -47,7 +47,7 @@ pub const VIDEO_MAX_TOKENS: i64 = 12288;
 pub fn video_text(times: &[f64], rows: usize) -> String {
     format!(
         "<|vision_start|>{}<|vision_end|>",
-        flowtilla_models::qwen_dialect::video_text(times, rows)
+        crate::qwen::dialect::video_text(times, rows)
     )
 }
 

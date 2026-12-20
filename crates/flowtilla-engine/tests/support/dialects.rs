@@ -150,14 +150,56 @@ pub fn museglimmer_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
     }
 }
 
+/// Test-only copy of the Qwen dialect values the `QWEN` media constant
+/// pins, copied verbatim from `flowtilla_families::qwen::dialect`: the
+/// engine tests cannot depend on the families crate.
+pub mod qwen {
+
+    /// Python `Qwen.video_pad` (basalt @ 0db0a4faa `serve/models/qwen.py:16`).
+    pub const VIDEO_PAD: &str = "<|video_pad|>";
+    /// Python `Qwen.video_marker` (basalt @ 0db0a4faa `serve/models/qwen.py:17`).
+    pub const VIDEO_MARKER: &str = "<|vision_start|><|video_pad|><|vision_end|>";
+    /// Python `Dialect.image_pad` (basalt @ 0db0a4faa `serve/models/__init__.py:28`),
+    /// inherited unchanged by `Qwen`.
+    pub const IMAGE_PAD: &str = "<|image_pad|>";
+    /// Python `Dialect.image_start` (basalt @ 0db0a4faa `serve/models/__init__.py:29`),
+    /// inherited unchanged by `Qwen`.
+    pub const IMAGE_START: &str = "<|vision_start|>";
+    /// Python's `f"{x:.1f}"` for a finite-or-not float: Rust's `{:.1}` agrees with
+    /// Python for every finite value and for both infinities; only NaN differs
+    /// (Python spells it `nan`, Rust `NaN`).
+    fn py_fixed_1(x: f64) -> String {
+        if x.is_nan() {
+            return "nan".to_string();
+        }
+        format!("{x:.1}")
+    }
+    /// Python `Qwen.video_text` (basalt @ 0db0a4faa `serve/models/qwen.py:33-36`):
+    /// the prompt text for a video in place of `video_marker` - per two-frame
+    /// group its time (seconds, `f"{t:.1f}"`) and its run of `rows` `video_pad`
+    /// tokens between its own `<|vision_start|>` and `<|vision_end|>`.
+    #[must_use]
+    pub fn video_text(times: &[f64], rows: usize) -> String {
+        let mut out = String::new();
+        for &t in times {
+            out.push('<');
+            out.push_str(&py_fixed_1(t));
+            out.push_str(" seconds><|vision_start|>");
+            out.push_str(&VIDEO_PAD.repeat(rows));
+            out.push_str("<|vision_end|>");
+        }
+        out
+    }
+}
+
 /// The Qwen dialect's media values (basalt @ 0db0a4faa `serve/models/qwen.py`
 /// 16-17, 33-36 over `serve/models/__init__.py` 28-32): the Qwen3.8 family.
 pub const QWEN: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::qwen_dialect::IMAGE_PAD,
-    image_start: flowtilla_models::qwen_dialect::IMAGE_START,
-    video_pad: flowtilla_models::qwen_dialect::VIDEO_PAD,
-    video_marker: flowtilla_models::qwen_dialect::VIDEO_MARKER,
-    video_text: flowtilla_models::qwen_dialect::video_text,
+    image_pad: qwen::IMAGE_PAD,
+    image_start: qwen::IMAGE_START,
+    video_pad: qwen::VIDEO_PAD,
+    video_marker: qwen::VIDEO_MARKER,
+    video_text: qwen::video_text,
     video_max_tokens: 0,
     image_wrap: None,
 };

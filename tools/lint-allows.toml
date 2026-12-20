@@ -495,6 +495,21 @@ lints = ["clippy::expect_used", "clippy::unwrap_used"]
 reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
 
 [[allow]]
+path = "crates/flowtilla-families/tests/qwen_dialect.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/qwen_parser.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/qwen_template.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
 path = "crates/flowtilla-families/tests/shaping_la7_shaper.rs"
 lints = ["clippy::expect_used", "clippy::unwrap_used"]
 reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"

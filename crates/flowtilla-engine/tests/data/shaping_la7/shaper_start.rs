@@ -3,7 +3,7 @@
 //! `#[path]` (as `rv_c2b.rs:30` does). The dialect and the marks come from
 //! the crate's `shaper_dialect` module.
 
-use crate::shaper_dialect::{marks, qwen_dialect};
+use crate::shaper_dialect::{marks, qwen_shape_dialect};
 use flowtilla_engine::shaping::{ShapeConfig, Shaper};
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::parse::{Event, OutputParser};
@@ -18,5 +18,5 @@ pub fn start<'a>(
     // (its default), so a written call streams `tool_start`/`tool_args`.
     let thinking = cfg.thinking;
     let parser = OutputParser::new(thinking, tools, true);
-    Shaper::new(cfg, qwen_dialect(*tok), tok, marks(), parser)
+    Shaper::new(cfg, qwen_shape_dialect(*tok), tok, marks(), parser)
 }

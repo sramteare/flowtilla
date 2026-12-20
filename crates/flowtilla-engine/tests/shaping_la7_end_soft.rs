@@ -16,7 +16,7 @@ mod dialect;
 
 #[path = "support/dialects.rs"]
 mod dialects;
-use dialect::{marks, qwen_dialect};
+use dialect::{marks, qwen_shape_dialect};
 
 /// A unit [`ShapeConfig`] as run 8a's: the trap units spell their own fields.
 fn unit_cfg(thinking: bool) -> ShapeConfig {
@@ -49,7 +49,7 @@ fn unit_cfg(thinking: bool) -> ShapeConfig {
 fn start_unit(cfg: ShapeConfig, tok: &ByteTokenizer) -> Shaper<'_, ByteTokenizer, OutputParser> {
     let (shaper, _) = Shaper::new(
         cfg,
-        qwen_dialect(*tok),
+        qwen_shape_dialect(*tok),
         tok,
         marks(),
         OutputParser::new(true, None, true),
