@@ -64,6 +64,8 @@ SCRATCH = REPO_ROOT / "logs" / "tmp"
 
 sys.path.insert(0, str(REPO_ROOT / "tools" / "engine_delta"))
 import rules  # noqa: E402
+import engine_delta  # noqa: E402
+from unittest import mock  # noqa: E402
 
 
 def run_git(repo, *args, check=True):
@@ -1840,6 +1842,335 @@ class SymbolTest(ScratchCase):
             [("serve/engine/a.py", "serve/engine/c.py"),
              ("serve/engine/b.py", "serve/engine/d.py")],
         )
+
+    # Fix round 1, item 1: only def/class/module docstrings are stripped.
+    def test_leading_string_inside_if_counts_as_change(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             'def f():\n    if True:\n        "old"\n    return 1\n'},
+            {"serve/engine/a.py":
+             'def f():\n    if True:\n        "new"\n    return 1\n'},
+        )
+        self.assertEqual(self.names(report, "changed"), ["f"])
+
+    def test_leading_string_inside_try_counts_as_change(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             'def f():\n    try:\n        "old"\n    except ValueError:\n'
+             '        return 1\n'},
+            {"serve/engine/a.py":
+             'def f():\n    try:\n        "new"\n    except ValueError:\n'
+             '        return 1\n'},
+        )
+        self.assertEqual(self.names(report, "changed"), ["f"])
+
+    # Fix round 1, item 2: a class hash excludes method bodies.
+    def test_method_body_change_reports_only_method(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "class C:\n    def m(self):\n        return 1\n"},
+            {"serve/engine/a.py":
+             "class C:\n    def m(self):\n        return 2\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["C.m"])
+
+    def test_new_class_attribute_reports_class(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "class C:\n    x = 1\n    def m(self):\n        return 1\n"},
+            {"serve/engine/a.py":
+             "class C:\n    x = 1\n    y = 2\n    def m(self):\n"
+             "        return 1\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["C"])
+
+    def test_new_base_reports_class(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "class C:\n    def m(self):\n        return 1\n"},
+            {"serve/engine/a.py":
+             "class C(Base):\n    def m(self):\n        return 1\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["C"])
+
+    def test_added_method_reports_method_added_and_class_changed(self):
+        # Chosen: C is changed, because the ordered method-name list changed.
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "class C:\n    def m(self):\n        return 1\n"},
+            {"serve/engine/a.py":
+             "class C:\n    def m(self):\n        return 1\n"
+             "    def n(self):\n        return 2\n"},
+        )
+        self.assertEqual(self.names(report, "added"), ["C.n"])
+        self.assertEqual(self.names(report, "changed"), ["C"])
+
+    def test_method_reorder_reports_class_only(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "class C:\n    def m(self):\n        return 1\n"
+             "    def n(self):\n        return 2\n"},
+            {"serve/engine/a.py":
+             "class C:\n    def n(self):\n        return 2\n"
+             "    def m(self):\n        return 1\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["C"])
+
+    def test_method_signature_change_reports_only_method(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "class C:\n    def m(self):\n        return 1\n"},
+            {"serve/engine/a.py":
+             "class C:\n    def m(self, x=1):\n        return 1\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["C.m"])
+
+    # Fix round 1, item 3: unparsable at either ref drops the path both ways.
+    def test_unparsable_at_new_drops_old_symbols(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def f():\n    return 1\n",
+             "serve/engine/bad.py":
+              "def bad():\n    return 1\n\n\ndef other():\n    return 2\n"},
+            {"serve/engine/a.py": "def f():\n    return 1\n",
+             "serve/engine/bad.py": "def broken(:\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), [])
+        self.assertEqual(self.names(report, "removed"), [])
+        self.assertEqual(self.names(report, "moved"), [])
+        self.assertEqual(self.names(report, "added"), [])
+        self.assertEqual(len(report["symbols"]["unparsable"]), 1)
+        entry = report["symbols"]["unparsable"][0]
+        self.assertEqual(entry["path"], "serve/engine/bad.py")
+        self.assertEqual(entry["rev"], report["new_commit"])
+
+    def test_unparsable_at_old_drops_new_symbols(self):
+        report, _ = self.run_pair(
+            {"serve/engine/bad.py": "def broken(:\n"},
+            {"serve/engine/bad.py": "def bad():\n    return 1\n"},
+        )
+        self.assertEqual(self.names(report, "added"), [])
+        self.assertEqual(self.names(report, "changed"), [])
+        self.assertEqual(len(report["symbols"]["unparsable"]), 1)
+        self.assertEqual(report["symbols"]["unparsable"][0]["rev"],
+                         report["old_commit"])
+
+    # Fix round 1, item 5: pairing and owner-by-name uniqueness.
+    def test_duplicate_in_one_path_identical_hash_first(self):
+        # Hash order makes hash-sorted pairing report 2 changed rows; the
+        # identical hash (return 1) must pair first, leaving 1 changed.
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "def dup():\n    return 3\n\n\ndef dup():\n    return 1\n"},
+            {"serve/engine/a.py":
+             "def dup():\n    return 2\n\n\ndef dup():\n    return 1\n"},
+        )
+        self.assertEqual(len(report["symbols"]["changed"]), 1)
+        self.assertEqual(report["symbols"]["changed"][0]["name"], "dup")
+
+    def test_owner_by_name_only_when_single_manifest_path(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/c.py": "def f():\n    return 1\n"},
+            pin_text=(
+                '[goldens.one_fixtures]\nref = "x"\n'
+                'python = ["serve/engine/b.py::f"]\n'
+                'rust = ["crates/one.rs"]\n\n'
+                '[goldens.two_fixtures]\nref = "x"\n'
+                'python = ["serve/engine/d.py::f"]\n'
+                'rust = ["crates/two.rs"]\n'
+            ),
+        )
+        self.assertEqual(self.names(report, "moved"), ["f"])
+        self.assertEqual(report["symbols"]["moved"][0]["goldens"], [])
+        self.assertEqual(report["symbols"]["moved"][0]["rust"], [])
+
+    def test_lone_removed_and_added_same_name_is_changed_moved(self):
+        report, markdown = self.run_pair(
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/b.py": "def f():\n    return 2\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["f"])
+        self.assertEqual(self.names(report, "added"), [])
+        self.assertEqual(self.names(report, "removed"), [])
+        self.assertIn(
+            "- [ ] serve/engine/b.py::f (changed, moved from "
+            "serve/engine/a.py)",
+            "\n".join(
+                line.rsplit(" — ", 1)[0] for line in markdown.splitlines()),
+        )
+
+    def test_hashing_error_after_parse_is_unparsable(self):
+        with mock.patch.object(
+            engine_delta, "_symbol_hash",
+            side_effect=RuntimeError("boom hash"),
+        ):
+            found, bad = engine_delta.symbols_from_source(
+                "serve/engine/a.py", "def f():\n    return 1\n")
+        self.assertEqual(found, [])
+        self.assertIsNotNone(bad)
+        self.assertEqual(bad["path"], "serve/engine/a.py")
+        self.assertIn("boom hash", bad["error"])
+
+
+class SymbolRobustnessTest(ScratchCase):
+    """Fix round 1, item 4: one bad file never stops the run."""
+
+    def build_bytes_tree(self, root, old_files, new_files):
+        tree = root / "tree"
+        git_init(tree)
+        for path, data in old_files.items():
+            target = tree / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        run_git(tree, "add", "-A")
+        run_git(tree, "commit", "-qm", "the old engine")
+        old = run_git(tree, "rev-parse", "HEAD").strip()
+        for path in old_files:
+            if path not in new_files:
+                (tree / path).unlink()
+        for path, data in new_files.items():
+            target = tree / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        run_git(tree, "add", "-A")
+        run_git(tree, "commit", "-qm", "the new engine")
+        return tree, old
+
+    def run_built(self, tree, old, *extra):
+        data = self.root / "report.json"
+        proc = run_tool(
+            "--tree", tree, "--old", old, "--new", "HEAD",
+            "--skip-goldens", *extra,
+            "--out", self.root / "report.md", "--json", data,
+        )
+        return proc, data
+
+    def test_non_utf8_content_is_unparsable_not_crash(self):
+        tree, old = self.build_bytes_tree(
+            self.root,
+            {"serve/good.py": b"def f():\n    return 1\n",
+             "serve/bad.py": b"def bad():\n    return 1\n"},
+            {"serve/good.py": b"def f():\n    return 2\n",
+             "serve/bad.py": b"\xff\xfe def bad():\n    return 1\n"},
+        )
+        proc, data = self.run_built(tree, old)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(data.read_text(encoding="utf-8"))
+        self.assertEqual([r["name"] for r in report["symbols"]["changed"]],
+                         ["f"])
+        self.assertEqual(len(report["symbols"]["unparsable"]), 1)
+        self.assertEqual(report["symbols"]["unparsable"][0]["path"],
+                         "serve/bad.py")
+
+    def test_coding_cookie_content_parses_as_bytes(self):
+        # Latin-1 bytes differ only in the string; utf-8/replace decoding
+        # would make both sides identical and miss the change.
+        tree, old = self.build_bytes_tree(
+            self.root,
+            {"serve/a.py":
+             b"# -*- coding: latin-1 -*-\ndef f():\n    s = 'caf\xe9'\n"
+             b"    return s\n"},
+            {"serve/a.py":
+             b"# -*- coding: latin-1 -*-\ndef f():\n    s = 'caf\xe8'\n"
+             b"    return s\n"},
+        )
+        proc, data = self.run_built(tree, old)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(data.read_text(encoding="utf-8"))
+        self.assertEqual(report["symbols"]["unparsable"], [])
+        self.assertEqual([r["name"] for r in report["symbols"]["changed"]],
+                         ["f"])
+
+    def test_non_utf8_filename_is_listed_not_crash(self):
+        bad_name = os.fsdecode(b"serve/caf\xff.py")
+        tree, old = self.build_bytes_tree(
+            self.root,
+            {"serve/good.py": b"def f():\n    return 1\n",
+             bad_name: b"def weird():\n    return 1\n"},
+            {"serve/good.py": b"def f():\n    return 2\n",
+             bad_name: b"def weird():\n    return 1\n"},
+        )
+        proc, data = self.run_built(tree, old)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(data.read_text(encoding="utf-8"))
+        self.assertEqual([r["name"] for r in report["symbols"]["changed"]],
+                         ["f"])
+        self.assertTrue(any("non-UTF-8" in entry["error"]
+                            for entry in report["symbols"]["unparsable"]),
+                        report["symbols"]["unparsable"])
+        (self.root / "report.md").read_text(encoding="utf-8")
+
+    def test_gitlink_path_is_unparsable_not_crash(self):
+        tree = self.root / "tree"
+        git_init(tree)
+        write(tree / "serve/good.py", "def f():\n    return 1\n")
+        run_git(tree, "add", "serve/good.py")
+        run_git(tree, "update-index", "--add", "--cacheinfo",
+                "160000,1111111111111111111111111111111111111111,"
+                "serve/link.py")
+        run_git(tree, "commit", "-qm", "the old engine")
+        old = run_git(tree, "rev-parse", "HEAD").strip()
+        write(tree / "serve/good.py", "def f():\n    return 2\n")
+        run_git(tree, "add", "serve/good.py")
+        run_git(tree, "commit", "-qm", "the new engine")
+        proc, data = self.run_built(tree, old)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(data.read_text(encoding="utf-8"))
+        self.assertEqual([r["name"] for r in report["symbols"]["changed"]],
+                         ["f"])
+        self.assertTrue(any(entry["path"] == "serve/link.py"
+                            and entry["error"]
+                            for entry in report["symbols"]["unparsable"]),
+                        report["symbols"]["unparsable"])
+
+    def test_explicit_missing_pin_file_exits_2(self):
+        tree, old = build_pair_tree(
+            self.root,
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/a.py": "def f():\n    return 2\n"},
+        )
+        proc, _data = self.run_built(
+            tree, old, "--pin-file", self.root / "no-such-pin.toml")
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertEqual(len([l for l in proc.stderr.splitlines() if l.strip()]), 1)
+
+    def test_explicit_bad_pin_file_exits_2(self):
+        pin = write(self.root / "pin.toml", "not [ valid toml ==\n")
+        tree, old = build_pair_tree(
+            self.root,
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/a.py": "def f():\n    return 2\n"},
+        )
+        proc, _data = self.run_built(tree, old, "--pin-file", pin)
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertEqual(len([l for l in proc.stderr.splitlines() if l.strip()]), 1)
+
+    def test_explicit_non_utf8_pin_file_exits_2(self):
+        pin = self.root / "pin.toml"
+        pin.write_bytes(b"\xff\xfe[goldens.x]\n")
+        tree, old = build_pair_tree(
+            self.root,
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/a.py": "def f():\n    return 2\n"},
+        )
+        proc, _data = self.run_built(tree, old, "--pin-file", pin)
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertEqual(len([l for l in proc.stderr.splitlines() if l.strip()]), 1)
+
+    def test_default_missing_pin_file_is_empty_owners(self):
+        tree, old = build_pair_tree(
+            self.root,
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/a.py": "def f():\n    return 2\n"},
+        )
+        empty_repo = self.root / "emptyrepo"
+        empty_repo.mkdir()
+        proc, data = self.run_built(tree, old, "--repo", empty_repo)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(data.read_text(encoding="utf-8"))
+        row = report["symbols"]["changed"][0]
+        self.assertEqual(row["goldens"], [])
+        self.assertEqual(row["rust"], [])
 
 
 class RealBasaltTest(unittest.TestCase):

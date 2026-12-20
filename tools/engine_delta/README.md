@@ -72,25 +72,40 @@ python3 tools/engine_delta/engine_delta.py \
 
 A symbol is a top-level function or class, or a direct method
 (`Class.method`), in a `serve/**/*.py` file at a revision. A file that will
-not parse is listed under `unparsable` with its error, never a crash.
+not parse (or whose blob cannot be read) is listed under `unparsable` with
+its error, never a crash; a path unparsable at either revision is dropped
+from both tables, so it yields no `removed`/`added`/`moved` rows, only its
+`unparsable` row(s), one per failing revision.
 
 **Hash.** A symbol's body hash is the sha256 of
 `ast.dump(node, include_attributes=False)` with the node's docstring
-removed (and nested defs/classes' docstrings, which are prose). Comments
-and blank lines never reach the AST, and `include_attributes=False` drops
-line numbers, so a docstring-only, comment-only, blank-line or reformat-only
-edit is not a change; a real body, decorator, default or annotation change
-is. A class's hash covers its whole body, methods included.
+removed (and nested defs/classes' docstrings, which are prose). Only a
+leading string statement of a Module, FunctionDef, AsyncFunctionDef or
+ClassDef is a docstring: a leading string in an `if`/`for`/`while`/`try`/
+`with` body is ordinary body. Comments and blank lines never reach the
+AST, and `include_attributes=False` drops line numbers, so a
+docstring-only, comment-only, blank-line or reformat-only edit is not a
+change; a real body, decorator, default or annotation change is. A
+class's hash covers its decorators, bases, keywords and non-def body
+statements plus the ordered list of its method names, but not method
+bodies (methods are their own symbols): a method-body change reports
+`Class.method` only, while adding, removing or reordering a method
+changes the class too.
 
 **Move rule.** Symbols are keyed by qualified name without the path
-(`Name`, `Class.method`). Matching is by `(name, path)` first, then by
-`(name, hash)` for a unique remaining pair, then by name alone for a unique
-remaining pair. Same name and hash at a different path is `moved`, not
-`changed`; same name with a different hash is `changed` (with both paths
-when it moved too); only-old is `removed`, only-new is `added`. When a name
-is defined in several files at one revision and the remaining pairs are
-ambiguous (more than one old or new candidate), no pairing is guessed:
-the leftovers are reported as `removed`/`added` by their full
+(`Name`, `Class.method`). Matching is by `(name, path)` first (identical
+hashes pair first, then the rest by source order), then by `(name, hash)`
+for a unique remaining pair, then by name alone for a unique remaining
+pair. Same name and hash at a different path is `moved`, not `changed`;
+same name with a different hash is `changed` (with both paths when it
+moved too); only-old is `removed`, only-new is `added`. The last step is
+a heuristic: a lone removed symbol and a lone added symbol of the same
+name in different files are reported as one `changed` row labelled
+"(changed, moved from ...)", even though the evidence is only that the
+old one vanished and a same-named one appeared. When a name is defined
+in several files at one revision and the remaining pairs are ambiguous
+(more than one old or new candidate), no pairing is guessed: the
+leftovers are reported as `removed`/`added` by their full
 `path::Name`, which is what distinguishes them.
 
 **Owners.** Each `[goldens.<stem>]` entry of the pin file may carry
@@ -98,8 +113,12 @@ the leftovers are reported as `removed`/`added` by their full
 `rust = ["crates/.../file.rs", ...]`; a missing key is empty. A
 changed/removed/moved symbol matches a `python` entry by name and by its
 OLD path (the manifest is written against the old pin); a moved symbol
-also matches by name alone. Added symbols match by new path. The goldens
-are the stems, the rust files are unioned and sorted.
+also matches by name alone, but only when that name belongs to exactly
+one manifest path (otherwise no owner is guessed between paths). Added
+symbols match by new path. The goldens are the stems, the rust files are
+unioned and sorted. An explicitly given `--pin-file` that does not exist
+or does not parse (including non-UTF-8) exits 2 with one line; the
+default pin path missing stays empty owners.
 
 There is no `--symbols-only` flag: the symbol pass is plain `git ls-tree`
 plus `git show` per file, so it always runs; `--skip-goldens` still skips

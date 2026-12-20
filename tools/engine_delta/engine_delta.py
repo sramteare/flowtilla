@@ -121,6 +121,29 @@ def git(tree, *args):
     return proc.stdout
 
 
+def _run_git_bytes(tree, *args):
+    """A read-only git command as raw bytes; never calls die().
+
+    Returns (stdout_bytes, None) on success, or (None, error) on failure
+    (a non-zero exit, or the process not starting). Per-blob callers turn
+    the error into an "unparsable" row instead of stopping the run.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(tree), "-c", "core.quotePath=false", *args],
+            capture_output=True,
+        )
+    except OSError as exc:
+        return None, str(exc)
+    if proc.returncode != 0:
+        stderr = proc.stderr.decode("utf-8", errors="replace") \
+            if proc.stderr else ""
+        return None, (
+            f"git {' '.join(args)} failed: {first_line(stderr)}"
+        )
+    return proc.stdout, None
+
+
 def _file_sha256(path):
     """sha256 hex of a file's content, or None when it cannot be read."""
     try:
@@ -715,81 +738,139 @@ def _is_docstring(node):
 
 
 def _strip_docstrings(node):
-    """A copy of `node` with every def/class docstring in its subtree removed.
+    """A copy of `node` with every def/class/module docstring removed.
 
-    The node's own docstring (and those of nested defs/classes, which are
-    reported as their own symbols when top-level) is prose: removing it,
+    Only a leading string statement of a Module, FunctionDef,
+    AsyncFunctionDef or ClassDef is a docstring. A leading string in an
+    if/for/while/try/with (or else/except/finally) body is ordinary body
+    and is kept, so changing it changes the hash. Removing docstrings,
     together with ast.dump(include_attributes=False), makes a
     docstring/comment/blank-line/line-number/reformat-only edit hash the
     same. Comments and blank lines never reach the AST at all.
     """
     node = copy.deepcopy(node)
     for child in ast.walk(node):
-        body = getattr(child, "body", None)
-        if isinstance(body, list) and body and _is_docstring(body[0]):
-            del body[0]
+        if isinstance(
+            child,
+            (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+        ):
+            if child.body and _is_docstring(child.body[0]):
+                del child.body[0]
     return node
 
 
 def _symbol_hash(node):
-    dumped = ast.dump(_strip_docstrings(node), include_attributes=False)
+    if isinstance(node, ast.ClassDef):
+        # A class hash covers decorators, bases, keywords and non-def
+        # body statements, plus the ordered list of method names -- not
+        # method bodies (each method is its own symbol). Replace every
+        # direct method with a name-only placeholder, recursively for
+        # nested classes in non-def statements.
+        node = _strip_docstrings(node)
+        for child in ast.walk(node):
+            if isinstance(child, ast.ClassDef):
+                child.body = [
+                    ast.parse(f"def {stmt.name}():\n    pass").body[0]
+                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    else stmt
+                    for stmt in child.body
+                ]
+        dumped = ast.dump(node, include_attributes=False)
+    else:
+        dumped = ast.dump(_strip_docstrings(node), include_attributes=False)
     return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
 
 
-def symbols_from_source(path, text):
-    """([{"name", "path", "hash"}], unparsable-or-None) for one file's text.
+def symbols_from_source(path, source):
+    """([{"name", "path", "hash"}], unparsable-or-None) for one file.
 
-    Top-level functions and classes, plus direct methods as Class.method.
-    Nested functions/classes are not symbols of their own; their bodies are
-    part of the enclosing node's hash.
+    `source` is str or raw bytes: bytes go to ast.parse directly, which
+    honours a coding cookie. Top-level functions and classes, plus direct
+    methods as Class.method. Nested functions/classes are not symbols of
+    their own; their bodies are part of the enclosing node's hash. A
+    hashing error after a successful parse is reported as unparsable for
+    the whole file, never raised.
     """
     try:
-        tree = ast.parse(text)
+        tree = ast.parse(source)
     except Exception as exc:
         return [], {"path": path, "error": str(exc)}
-    symbols = []
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            symbols.append(
-                {"name": node.name, "path": path, "hash": _symbol_hash(node)}
-            )
-        elif isinstance(node, ast.ClassDef):
-            symbols.append(
-                {"name": node.name, "path": path, "hash": _symbol_hash(node)}
-            )
-            for child in node.body:
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    symbols.append(
-                        {"name": f"{node.name}.{child.name}", "path": path,
-                         "hash": _symbol_hash(child)}
-                    )
+    try:
+        symbols = []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                symbols.append(
+                    {"name": node.name, "path": path,
+                     "hash": _symbol_hash(node)}
+                )
+            elif isinstance(node, ast.ClassDef):
+                symbols.append(
+                    {"name": node.name, "path": path,
+                     "hash": _symbol_hash(node)}
+                )
+                for child in node.body:
+                    if isinstance(
+                        child, (ast.FunctionDef, ast.AsyncFunctionDef)
+                    ):
+                        symbols.append(
+                            {"name": f"{node.name}.{child.name}",
+                             "path": path, "hash": _symbol_hash(child)}
+                        )
+    except Exception as exc:
+        return [], {"path": path, "error": str(exc)}
     return symbols, None
 
 
 def serve_py_files(tree, rev):
-    """Every *.py under serve/ at rev, sorted, except the ignored rules.
+    """(sorted *.py paths, unparsable entries) for serve/ at rev.
 
-    serve/tests/* and serve/web/* are counted only under "Ignored" in every
-    other section, so their symbols are not porting work either.
+    `git ls-tree -z` is read as bytes and decoded with surrogateescape, so
+    a non-UTF-8 name is detected instead of crashing the decode; such a
+    name is skipped and listed as unparsable (its display path uses
+    replacement characters, so JSON/markdown stay writable). Ignored
+    rules (serve/tests/*, serve/web/*) are excluded as before.
     """
-    out = git(tree, "ls-tree", "-r", "-z", "--name-only", rev, "--", "serve/")
-    return sorted(
-        p for p in out.split("\0")
-        if p.endswith(".py") and rules.classify(p) != rules.IGNORED
-    )
+    raw, error = _run_git_bytes(
+        tree, "ls-tree", "-r", "-z", "--name-only", rev, "--", "serve/")
+    if error is not None:
+        die(error)
+    paths, skipped = [], []
+    for raw_name in raw.split(b"\0"):
+        if not raw_name:
+            continue
+        name = raw_name.decode("utf-8", errors="surrogateescape")
+        if any("\udc80" <= char <= "\udcff" for char in name):
+            skipped.append({
+                "path": name.encode("utf-8", errors="surrogateescape")
+                .decode("utf-8", errors="replace"),
+                "rev": rev,
+                "error": "non-UTF-8 file name in ls-tree output",
+            })
+            continue
+        if name.endswith(".py") and rules.classify(name) != rules.IGNORED:
+            paths.append(name)
+    return sorted(paths), skipped
 
 
 def symbol_table(tree, rev):
-    """(symbol entries, unparsable entries) for serve/**/*.py at rev."""
+    """(symbol entries, unparsable entries) for serve/**/*.py at rev.
+
+    Each blob is fetched with the raw-bytes helper that never calls die():
+    a failed `git show` (a gitlink, a missing object) becomes an
+    unparsable row carrying the git error, and the run continues.
+    """
     entries = []
-    unparsable = []
-    for path in serve_py_files(tree, rev):
+    paths, unparsable = serve_py_files(tree, rev)
+    for path in paths:
+        raw, error = _run_git_bytes(tree, "show", f"{rev}:{path}")
+        if error is not None:
+            unparsable.append({"path": path, "rev": rev, "error": error})
+            continue
         try:
-            text = git(tree, "show", f"{rev}:{path}")
-        except Exception as exc:
+            found, bad = symbols_from_source(path, raw)
+        except Exception as exc:  # pragma: no cover - symbols_from_source catches
             unparsable.append({"path": path, "rev": rev, "error": str(exc)})
             continue
-        found, bad = symbols_from_source(path, text)
         if bad is not None:
             bad["rev"] = rev
             unparsable.append(bad)
@@ -825,9 +906,21 @@ def diff_symbols(old_entries, new_entries):
         new_by_key.setdefault(
             (new_entries[i]["name"], new_entries[i]["path"]), []).append(i)
     for key in sorted(set(old_by_key) & set(new_by_key)):
-        old_group = sorted(old_by_key[key], key=lambda i: old_entries[i]["hash"])
-        new_group = sorted(new_by_key[key], key=lambda i: new_entries[i]["hash"])
-        for old_i, new_i in zip(old_group, new_group):
+        # Groups are in source order. Pair identical hashes first (each
+        # old takes the first still-unpaired new with the same hash), then
+        # pair the rest by source order -- never by hash order.
+        old_group = list(old_by_key[key])
+        new_group = list(new_by_key[key])
+        pairs = []
+        for old_i in list(old_group):
+            for new_i in list(new_group):
+                if new_entries[new_i]["hash"] == old_entries[old_i]["hash"]:
+                    pairs.append((old_i, new_i))
+                    old_group.remove(old_i)
+                    new_group.remove(new_i)
+                    break
+        pairs.extend(zip(old_group, new_group))
+        for old_i, new_i in pairs:
             old_left.remove(old_i)
             new_left.remove(new_i)
             if old_entries[old_i]["hash"] != new_entries[new_i]["hash"]:
@@ -878,20 +971,29 @@ def diff_symbols(old_entries, new_entries):
             "removed": removed}
 
 
-def load_manifest(pin_path):
+def load_manifest(pin_path, explicit=False):
     """{stem: {"python": [...], "rust": [...]}} from a basalt-ref.toml.
 
-    A missing file or a missing python/rust key is an empty list, never
-    an error; a file that exists but does not parse is a usage error.
+    A missing python/rust key is an empty list, never an error. The
+    default pin path missing stays empty owners; an explicitly given
+    --pin-file that does not exist, cannot be read, is not UTF-8 or does
+    not parse is a one-line exit 2.
     """
     path = Path(pin_path)
     if not path.is_file():
+        if explicit:
+            die(f"--pin-file does not exist: {path}")
         return {}
-    data = {}
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
     except OSError as exc:
         die(f"--pin-file cannot be read: {path}: {exc}")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        die(f"--pin-file is not valid UTF-8: {path}: {exc}")
+    try:
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         die(f"--pin-file is not valid TOML: {path}: {exc}")
     goldens = data.get("goldens") if isinstance(data, dict) else None
@@ -911,21 +1013,37 @@ def load_manifest(pin_path):
 
 
 def _owner_maps(manifest):
-    """(exact, by_name) owner maps: key -> {"goldens": set, "rust": set}."""
-    exact, by_name = {}, {}
+    """(exact, by_name) owner maps: key -> {"goldens": set, "rust": set}.
+
+    by_name (the fallback for a symbol whose path changed) is built only
+    for a name that belongs to exactly one manifest path; a name claimed
+    from two or more distinct paths has no by_name entry, so an owner is
+    never guessed between paths. Exact (path, name) entries are always
+    built.
+    """
+    exact = {}
 
     def add(table, key, stem, rust):
         slot = table.setdefault(key, {"goldens": set(), "rust": set()})
         slot["goldens"].add(stem)
         slot["rust"].update(rust)
 
+    paths_by_name = {}
+    specs_by_name = {}
     for stem, entry in manifest.items():
         for spec in entry["python"]:
             if "::" not in spec:
                 continue
             path, name = spec.split("::", 1)
             add(exact, (path, name), stem, entry["rust"])
-            add(by_name, name, stem, entry["rust"])
+            paths_by_name.setdefault(name, set()).add(path)
+            specs_by_name.setdefault(name, []).append((stem, entry["rust"]))
+    by_name = {}
+    for name, paths in paths_by_name.items():
+        if len(paths) != 1:
+            continue
+        for stem, rust in specs_by_name[name]:
+            add(by_name, name, stem, rust)
     return exact, by_name
 
 
@@ -949,12 +1067,20 @@ def _owners_for(row, kind, exact, by_name):
     return sorted(slot["goldens"]), sorted(slot["rust"])
 
 
-def symbol_delta(tree, old, new, pin_path):
-    """The "symbols" report value: delta enriched with golden/Rust owners."""
+def symbol_delta(tree, old, new, pin_path, pin_explicit=False):
+    """The "symbols" report value: delta enriched with golden/Rust owners.
+
+    A path that is unparsable at either ref is dropped from BOTH tables:
+    its symbols are neither removed (old-only) nor added (new-only), and
+    it appears only under "unparsable", once per failing ref.
+    """
     old_entries, old_bad = symbol_table(tree, old)
     new_entries, new_bad = symbol_table(tree, new)
+    bad_paths = {entry["path"] for entry in old_bad + new_bad}
+    old_entries = [e for e in old_entries if e["path"] not in bad_paths]
+    new_entries = [e for e in new_entries if e["path"] not in bad_paths]
     delta = diff_symbols(old_entries, new_entries)
-    exact, by_name = _owner_maps(load_manifest(pin_path))
+    exact, by_name = _owner_maps(load_manifest(pin_path, explicit=pin_explicit))
     for kind in ("changed", "moved", "added", "removed"):
         for row in delta[kind]:
             goldens, rust = _owners_for(row, kind, exact, by_name)
@@ -1018,7 +1144,10 @@ def build_report(tree, args, old, new):
     pin_path = getattr(args, "pin_file", None) or str(
         Path(getattr(args, "repo", DEFAULT_REPO)) / "tools" / "basalt-ref.toml"
     )
-    report["symbols"] = symbol_delta(tree, old, new, pin_path)
+    report["symbols"] = symbol_delta(
+        tree, old, new, pin_path,
+        pin_explicit=bool(getattr(args, "pin_file_explicit", False)),
+    )
     if not args.skip_goldens:
         report["goldens"] = run_goldens(
             Path(args.fixtures_dir), args.python, Path(args.repo), tree,
@@ -1495,6 +1624,7 @@ def main(argv=None):
         if args.python
         else str(tree / ".venv" / "bin" / "python")
     )
+    args.pin_file_explicit = bool(args.pin_file)
     args.pin_file = (
         str(Path(args.pin_file).resolve())
         if args.pin_file
