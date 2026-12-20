@@ -38,6 +38,7 @@ use crate::shaping::CTX_SLACK;
 mod messages;
 
 pub mod deepseek41;
+pub mod museglimmer;
 
 use messages::messages_json;
 
@@ -138,6 +139,13 @@ pub enum RenderTemplate {
     /// 37-60): the V4.1 encoder behind the template's keywords. The struct
     /// carries no state, so the variant does not either.
     DeepSeek41,
+    /// The Muse Glimmer pack's Jinja chat template (basalt @ v0.10.0,
+    /// serve/models/museglimmer.py 274-275: `template` hands back the pack's
+    /// template behind `_Renderer`, 200-233): the compiled template the
+    /// `museglimmer` arm renders through, with the dialect's own `bos_token`,
+    /// the tool-result naming and the arguments objects the `_Renderer` pass
+    /// adds.
+    MuseGlimmer(ChatTemplate),
 }
 
 /// The dialect's media values for this render's template (`MV1b` slice 6):
@@ -146,7 +154,8 @@ pub enum RenderTemplate {
 /// dialect family. [`RenderTemplate`] IS the kit's answer to the pack's
 /// dialect (`basalt_kit::render_of`, basalt @ 0db0a4faa serve/server.py
 /// 494-498: one template per family - the Qwen4 segment encoder, the Qwen
-/// family's Jinja template, MF2's `DeepseekTemplate`), so the family's media
+/// family's Jinja template, MF2's `DeepseekTemplate`, the Muse Glimmer
+/// pack's Jinja template), so the family's media
 /// values follow the variant.
 #[must_use]
 pub fn media_dialect(template: &RenderTemplate) -> crate::basalt::vision::prompt::MediaDialect {
@@ -155,6 +164,7 @@ pub fn media_dialect(template: &RenderTemplate) -> crate::basalt::vision::prompt
         RenderTemplate::Qwen4(_) => prompt::QWEN4,
         RenderTemplate::Jinja(_) => prompt::QWEN,
         RenderTemplate::DeepSeek41 => prompt::DEEPSEEK41,
+        RenderTemplate::MuseGlimmer(_) => prompt::MUSEGLIMMER,
     }
 }
 
@@ -292,10 +302,15 @@ pub fn render_text(
     // A Jinja template reads a message's content as text, so several text parts
     // go as the one joined string `TextParts` is (serve/frontend.py 75-102);
     // the Qwen4 encoder consumes the per-part list instead (serve/models/qwen4.py
-    // 41-42), so the Jinja and the DeepSeek41 kind join - the V4.1 encoder
-    // reads a message's `content` as text too (the `content_blocks` branch of
-    // serve/models/deepseek41_encoding.py 640-659 is the route's own shape).
-    let join_text = matches!(model.template, RenderTemplate::Jinja(_) | RenderTemplate::DeepSeek41);
+    // 41-42), so the Jinja, the DeepSeek41 and the Muse Glimmer kinds join - the
+    // V4.1 encoder reads a message's `content` as text too (the `content_blocks`
+    // branch of serve/models/deepseek41_encoding.py 640-659 is the route's own
+    // shape), and the Glimmer template is a Jinja template like the Qwen
+    // family's (basalt @ v0.10.0, serve/models/museglimmer.py 274-275).
+    let join_text = matches!(
+        model.template,
+        RenderTemplate::Jinja(_) | RenderTemplate::DeepSeek41 | RenderTemplate::MuseGlimmer(_)
+    );
     let messages = match &req.input {
         Prompt::Messages(msgs) => messages_json(msgs, join_text).map_err(request_error)?,
         Prompt::Text(_) | Prompt::Tokens(_) => return Err(not_a_message_prompt(&req.input)),
@@ -356,6 +371,20 @@ pub fn render_text(
             thinking,
             effort.as_deref(),
             req.reasoning.preserve,
+        )?,
+        // basalt @ v0.10.0, serve/models/museglimmer.py 274-275 + 210-233: the
+        // Glimmer template is not segmented either - the marking path, the
+        // `_Renderer` pass and the dialect's kwargs (museglimmer.rs). The
+        // request's `preserve` is not passed: `template_kwargs` drops it (the
+        // template keeps every message's reasoning).
+        RenderTemplate::MuseGlimmer(template) => museglimmer::render(
+            model,
+            template,
+            &messages,
+            tools.as_ref(),
+            thinking,
+            effort.as_deref(),
+            &museglimmer::utc_today(),
         )?,
         RenderTemplate::Jinja(template) => {
             let mut kwargs = Map::new();
