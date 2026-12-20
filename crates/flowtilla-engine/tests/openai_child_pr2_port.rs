@@ -280,8 +280,7 @@ fn contains_number(text: &str, n: u16) -> bool {
     let bytes = text.as_bytes();
     text.match_indices(needle.as_str()).any(|(start, _)| {
         let before = start == 0 || !bytes[start - 1].is_ascii_digit();
-        let after = start + needle.len() == bytes.len()
-            || !bytes[start + needle.len()].is_ascii_digit();
+        let after = start + needle.len() == bytes.len() || !bytes[start + needle.len()].is_ascii_digit();
         before && after
     })
 }
