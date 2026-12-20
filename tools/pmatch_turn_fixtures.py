@@ -82,7 +82,7 @@ U = [0.0, 1.0, 2.0, 3.0]
 NO = [None] * 4
 
 
-def pick(name, busy, held, own, meet, size, ses, turns, pin=False, used=U, canc=F):
+def pick(name, busy, held, own, meet, size, ses, turns, pin=False, used=U, canc=F, prefer=None):
     stub = SimpleNamespace(
         slot_order=[0, 1, 2, 3],
         slot_busy=list(busy),
@@ -91,9 +91,10 @@ def pick(name, busy, held, own, meet, size, ses, turns, pin=False, used=U, canc=
         slot_cancelled=list(canc),
         slot_owner={b: o for b, o in enumerate(own) if o is not None},
     )
-    want = EngineSlots.pick_slot(stub, list(meet), size, ses, pin, set(turns))
+    want = EngineSlots.pick_slot(stub, list(meet), size, ses, pin, set(turns), prefer)
     return {"name": name, "busy": busy, "held": held, "used": used, "cancelled": canc, "owner": own,
-            "meet": meet, "size": size, "session": ses, "pin": pin, "turns": sorted(turns), "want": want}
+            "meet": meet, "size": size, "session": ses, "pin": pin, "turns": sorted(turns),
+            "prefer": prefer, "want": want}
 
 
 def pick_rows():
@@ -130,6 +131,105 @@ def pick_rows():
         pick("turn index past the slots", F, h500, a0, m300, 1000, "A", {7}),
         pick("turn on a cancelled own slot", F, h500, a0, m300, 1000, "A", {0}, canc=[True, False, False, False]),
         pick("nothing free", [True] * 4, h500, a0, m300, 1000, "A", {0}),
+        # prefer: the slot this request's last pass ended in (slot_hint), after held prefix and
+        # shared head, before the least recently used fallback; in `mine`, `hinted` only.
+        # held > meet on every slot, so no held prefix and no shared head: prefer vs LRU alone
+        pick("prefer wins over LRU, unowned pool", F, [900, 900, 900, 900], NO, [0, 300, 0, 0], 1000, None, set(),
+             prefer=1),
+        pick("prefer wins over LRU, this session's slots", F, [0, 500, 0, 0], a0a1, [0, 300, 0, 0], 1000, "A", set(),
+             prefer=1),
+        pick("held prefix beats prefer", F, [300, 0, 0, 0], NO, [300, 200, 0, 0], 1000, None, set(), prefer=1),
+        pick("shared head beats prefer", F, [3000, 900, 0, 0], NO, [2000, 300, 0, 0], 4000, None, set(), prefer=1),
+        pick("prefer owned by another session is ignored", F, [900, 900, 900, 900], [None, "B", None, None],
+             [0, 300, 0, 0], 1000, "A", set(), prefer=1),
+        pick("prefer with no match is ignored", F, [0, 0, 0, 0], NO, [0, 0, 0, 0], 1000, None, set(), prefer=1),
+        pick("prefer busy is not in the pool", [False, True, False, False], [900, 900, 900, 900], NO,
+             [0, 300, 0, 0], 1000, None, set(), prefer=1),
+        pick("prefer past the slots is not in the pool", F, [900, 900, 900, 900], NO, [0, 300, 0, 0], 1000, None,
+             set(), prefer=7),
+        pick("prefer in mine, no unowned start: hinted", F, [0, 500, 0, 0], [None, "A", None, None],
+             [0, 300, 0, 0], 1000, "A", set(), prefer=1),
+        pick("prefer in mine, unowned held prefix beats hinted", F, [100, 500, 0, 0], [None, "A", None, None],
+             [100, 300, 0, 0], 1000, "A", set(), prefer=1),
+        pick("prefer in mine, another own slot has held prefix", F, [300, 500, 0, 0], a0a1,
+             [300, 200, 0, 0], 1000, "A", set(), prefer=1),
+    ]
+
+
+# --------------------------------------------------------------------------------------- slot_choice_note ----
+
+
+def note(name, busy, held, own, meet, size, ses, slot, turns=()):
+    stub = SimpleNamespace(
+        slot_busy=list(busy),
+        slot_held=list(held),
+        slot_owner={b: o for b, o in enumerate(own) if o is not None},
+    )
+    want = EngineSlots.slot_choice_note(stub, slot, list(meet), size, ses, set(turns))
+    return {"name": name, "busy": busy, "held": held, "owner": own, "meet": meet, "size": size,
+            "session": ses, "slot": slot, "turns": sorted(turns), "want": want}
+
+
+def note_rows():
+    return [
+        note("busy best: it is busy", [False, True, False, False], [0, 3000, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 0),
+        note("parts from it, no turn checkpoint", F, [0, 3000, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 0),
+        note("holds less ranks first: m >= held", F, [0, 1500, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 0),
+        note("own turn takes the third branch", F, [0, 3000, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 0, {1}),
+        note("empty meet", F, [0, 0, 0, 0], NO, [], 5000, None, 0),
+        note("no eligible slot", F, [0, 3000, 0, 0], ["B"] * 4, [100, 2000, 0, 0], 5000, "A", 0),
+        note("best is the chosen slot", F, [0, 3000, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 1),
+        note("below SHARED_HEAD_MIN", F, [0, 3000, 0, 0], NO, [100, 1023, 0, 0], 5000, None, 0),
+        note("at SHARED_HEAD_MIN", F, [0, 2000, 0, 0], NO, [100, 1024, 0, 0], 5000, None, 0),
+        note("m <= meet[slot] (tie, first max)", F, [0, 0, 0, 0], NO, [2000, 2000, 0, 0], 5000, None, 1),
+        note("tie for best: first max is named", F, [0, 3000, 3000, 0], NO, [100, 2000, 2000, 0], 5000, None, 0),
+        note("another session's slot ignored", F, [0, 9999, 3000, 0], [None, "B", None, None],
+             [100, 3000, 2000, 0], 5000, "A", 0),
+        note("the session's own slot is eligible", F, [0, 3000, 0, 0], [None, "A", None, None],
+             [100, 2000, 0, 0], 5000, "A", 0),
+    ]
+
+
+# -------------------------------------------------------------------------------------- slot_hint ----
+
+
+def hint(name, stamps, gen, epoch, busy):
+    stub = SimpleNamespace(gen=gen, slot_epoch=list(epoch), slot_busy=list(busy))
+    want = EngineSlots.slot_hint(stub, stamps)
+    return {"name": name, "stamps": stamps, "gen": gen, "epoch": epoch, "busy": busy, "want": want}
+
+
+def hint_rows():
+    return [
+        hint("same gen, epoch and free", {"last_slot": (1, 5, 2)}, 5, [0, 2, 0, 0], F),
+        hint("gen changed", {"last_slot": (1, 5, 2)}, 6, [0, 2, 0, 0], F),
+        hint("epoch changed", {"last_slot": (1, 5, 2)}, 5, [0, 3, 0, 0], F),
+        hint("busy", {"last_slot": (1, 5, 2)}, 5, [0, 2, 0, 0], [False, True, False, False]),
+        hint("out of range", {"last_slot": (7, 5, 0)}, 5, [0, 2, 0, 0], F),
+        hint("negative slot", {"last_slot": (-1, 5, 0)}, 5, [0, 2, 0, 0], F),
+        hint("no stamp", {}, 5, [0, 2, 0, 0], F),
+        hint("no stamps dict", None, 5, [0, 2, 0, 0], F),
+        hint("slot past a shorter epoch table", {"last_slot": (3, 5, 0)}, 5, [0, 2], F),
+    ]
+
+
+# ------------------------------------------------------------------------------------- stamp_slot ----
+
+
+def stamp(name, stamps, slot, gen, epoch):
+    given = dict(stamps) if stamps is not None else None
+    stub = SimpleNamespace(gen=gen, slot_epoch=list(epoch))
+    if stamps is not None:
+        EngineSlots.stamp_slot(stub, stamps, slot)
+    return {"name": name, "stamps": given, "slot": slot, "gen": gen, "epoch": epoch,
+            "want": stamps}
+
+
+def stamp_rows():
+    return [
+        stamp("stamps the slot's gen and epoch", {}, 2, 5, [1, 2, 3, 4]),
+        stamp("stamps slot 0", {}, 0, 0, [0, 0, 0, 0]),
+        stamp("overwrites a previous stamp", {"last_slot": (1, 4, 1)}, 3, 5, [1, 2, 3, 4]),
     ]
 
 
@@ -144,6 +244,9 @@ def main():
     files = {
         OUT / "meet.json": render([meet_case(n, ln) for n, ln in MEET_LINES]),
         OUT / "pick_slot.json": render(pick_rows()),
+        OUT / "slot_choice_note.json": render(note_rows()),
+        OUT / "slot_hint.json": render(hint_rows()),
+        OUT / "stamp_slot.json": render(stamp_rows()),
     }
     bad = False
     for path, text in files.items():

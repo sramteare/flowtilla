@@ -191,6 +191,7 @@ mod tests {
             embeddings: None,
             session: Some("A".to_string()),
             pin_session: false,
+            last_slot: None,
         };
         let facts = EngineFacts {
             can_stop: false,
@@ -208,6 +209,7 @@ mod tests {
                 prefill_yield_media: false,
             },
             slot_context: None,
+            generation: 0,
         };
         (spec, facts)
     }

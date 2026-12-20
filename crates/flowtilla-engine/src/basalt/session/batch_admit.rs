@@ -123,14 +123,20 @@ impl BatchCore {
         }
         // P1603-1612: the oldest ticket takes a free slot; the ticket is spent with the claim.
         // `slot_gen = self.gen` (P1609) is the glue's generation business (batch.rs).
+        let meet = self.meets(board);
+        let prefer = board.slot_hint(self.last_slot, self.gen);
         let chosen = board.pick_slot(
-            &self.meets(board),
+            &meet,
             self.size(),
             self.spec.session.as_deref(),
             self.spec.pin_session,
+            prefer,
         );
         if let (Some(ticket), Some(slot)) = (self.ticket, chosen) {
             if board.admission.may_go(ticket) {
+                if let Some(note) = board.slot_choice_note(slot, &meet, self.size(), self.spec.session.as_deref()) {
+                    out.push(Output::Note(note));
+                }
                 board.busy[slot] = true; // P1607
                 board.claim_slot(slot, self.spec.session.clone(), None); // P1608
                 self.admit_slot = Some(slot);

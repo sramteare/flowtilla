@@ -65,6 +65,8 @@ pub(super) fn facts_of(ready: &Ready, can_stop: bool, silence_s: f64) -> EngineF
                 i64::from(ready.max_context)
             }
         }),
+        // The generation is the task's, not the READY's: `Task::new` stamps it.
+        generation: 0,
     }
 }
 
@@ -153,6 +155,7 @@ pub(super) fn pass_spec_of(
         embeddings: None,
         session: req.session.clone(),
         pin_session: req.pin_session,
+        last_slot: None,
     })
 }
 

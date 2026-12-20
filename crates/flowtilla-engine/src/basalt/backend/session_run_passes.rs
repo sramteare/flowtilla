@@ -246,6 +246,10 @@ impl Task {
         let Some(req) = live.req.as_mut() else {
             return;
         };
+        // The pass's stamp (process_slots.py:408-412): the next pass's spec takes it.
+        if let Some(stamp) = live.core.last_slot() {
+            req.last_slot = Some(stamp);
+        }
         req.bound = Bound::Over;
         // A stalled stream already said its last word (the `TimedOut`); the core's drain may
         // still see the engine's own end, and that is the second terminal event the producer
@@ -367,7 +371,13 @@ impl Task {
         let Some(spec) = self.cores[id]
             .as_mut()
             .and_then(|live| live.req.as_mut())
-            .and_then(|req| req.next.take())
+            .and_then(|req| {
+                req.next.take().map(|spec| {
+                    let mut spec = spec;
+                    spec.last_slot = req.last_slot;
+                    spec
+                })
+            })
         else {
             return;
         };
@@ -416,9 +426,10 @@ impl Task {
                 req.producer.end();
                 return;
             }
-            let Some(spec) = req.next.take() else {
+            let Some(mut spec) = req.next.take() else {
                 return;
             };
+            spec.last_slot = req.last_slot;
             let (core, start) = self.new_core(&spec);
             let first = Now(self.now().0 + self.bounds.first_token);
             req.bound = Bound::First { at: first };
