@@ -26,7 +26,7 @@ use tokio::sync::Notify;
 
 use crate::backend::{
     Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SlotRow, SlotTable,
-    SpawnReport, Spawned,
+    SpawnReport, Spawned, TraceDump,
 };
 use crate::capabilities::Capabilities;
 use crate::fake_api::{FakeLog, FaultInjector, FaultOp, Gate, LogEvent, GATE_WAIT_S};
@@ -69,6 +69,9 @@ struct Config {
     slots_answer: FakeSlots,
     /// The queue depth `Backend::slot_table` reports (TG1b-1 round 4).
     queue_depth: Option<u32>,
+    /// The scripted answer of `Backend::trace` (P4.11); `None` keeps the
+    /// trait default (`Unsupported("trace")`).
+    trace_answer: Option<FakeTrace>,
 }
 
 /// What the fake's `Backend::slots` answers (TG1b-1 round 2, hook 2): the
@@ -108,6 +111,21 @@ pub enum FakeCount {
     /// Python's `overflow_error` message (`basalt @ 0db0a4faa, serve/prompt.py 22-29`) carrying the
     /// request's own prompt length and cap, no Counted, no token.
     Refuse,
+}
+
+/// What the fake's `Backend::trace` answers (P4.11): the flight-recorder
+/// dump a test drives `POST /v1/trace` with. Unset (the builder's default)
+/// keeps the trait default, `Unsupported("trace")`.
+#[derive(Clone, Debug)]
+pub enum FakeTrace {
+    /// The engine writes the dump at `path`.
+    Path(String),
+    /// The engine refuses the dump with `message` (`TRACE ERR <why>`).
+    Refused(String),
+    /// The dump never resolves (`std::future::pending()`): a hung engine.
+    Hang,
+    /// The dump answers with this engine error verbatim.
+    Error(EngineError),
 }
 
 /// The lifecycle state of one [`FakeBackend`].
@@ -217,6 +235,7 @@ impl FakeBackend {
                 count: FakeCount::default(),
                 slots_answer: FakeSlots::Unsupported,
                 queue_depth: None,
+                trace_answer: None,
             },
             log: None,
             faults: None,
@@ -766,6 +785,36 @@ impl Backend for FakeBackend {
         }
     }
 
+    /// The scripted flight-recorder dump (P4.11): [`FakeTrace`] says what
+    /// `Backend::trace` answers. Unset keeps the trait default
+    /// (`Unsupported("trace")`) - the Python's `hasattr` check first - and a
+    /// scripted answer on an engine that is not up is the Python's
+    /// `alive()` check: `Died` with "the engine is not running".
+    fn trace(&self) -> impl Future<Output = EngineResult<TraceDump>> + Send {
+        let cfg = Arc::clone(&self.cfg);
+        let shared = Arc::clone(&self.shared);
+        async move {
+            let Some(answer) = &cfg.trace_answer else {
+                return Err(EngineError::Unsupported("trace"));
+            };
+            if !lock(&shared.state).up {
+                return Err(EngineError::Died {
+                    note: "the engine is not running".to_string(),
+                });
+            }
+            match answer {
+                FakeTrace::Path(path) => Ok(TraceDump { path: path.clone() }),
+                FakeTrace::Refused(message) => Err(EngineError::Failed {
+                    status: None,
+                    kind: "invalid_request_error".to_string(),
+                    message: message.clone(),
+                }),
+                FakeTrace::Hang => std::future::pending().await,
+                FakeTrace::Error(err) => Err(err.clone()),
+            }
+        }
+    }
+
     /// The fake's health: `Ready` while it is up, `Failed` with its death note
     /// once it has died, `Loading` before its first start (a fake has no
     /// starting state of its own: `start` either comes up or fails).
@@ -1231,6 +1280,15 @@ impl FakeBackendBuilder {
         self
     }
 
+    /// The scripted answer of `Backend::trace` (P4.11): the flight-recorder
+    /// dump `POST /v1/trace` reads. The default is unset: the trait default,
+    /// `Unsupported("trace")`.
+    #[must_use]
+    pub fn trace(mut self, answer: FakeTrace) -> Self {
+        self.cfg.trace_answer = Some(answer);
+        self
+    }
+
     /// Override the bounded gate wait (only for testing the bound itself).
     #[must_use]
     pub fn gate_wait(mut self, wait: Duration) -> Self {
@@ -1444,5 +1502,77 @@ impl FakeBackendBuilder {
                 death: Notify::new(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_default_tests {
+    use super::*;
+    use crate::backend::TraceDump;
+    use crate::generate::GenRequest;
+
+    /// A backend that forwards every required method to a fake but does
+    /// not override `trace`: it keeps the trait default, as the Basalt and
+    /// `openai_child` backends do.
+    struct Delegating(FakeBackend);
+
+    impl Backend for Delegating {
+        fn start(
+            &self,
+            spec: &LaunchSpec,
+            generation: Generation,
+            on_spawn: SpawnReport,
+        ) -> impl Future<Output = EngineResult<Ready>> + Send {
+            self.0.start(spec, generation, on_spawn)
+        }
+        fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.0.unload()
+        }
+        fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+            self.0.park(fits)
+        }
+        fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+            self.0.wake(free_mib)
+        }
+        fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.0.evict()
+        }
+        fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+            self.0.sleep(fits)
+        }
+        fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.0.wake_from_sleep()
+        }
+        fn exited(&self) -> impl Future<Output = Exit> + Send {
+            self.0.exited()
+        }
+        fn generate(&self, lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
+            self.0.generate(lease, request)
+        }
+        fn capabilities(&self) -> Capabilities {
+            self.0.capabilities()
+        }
+        fn death_note(&self) -> Option<String> {
+            self.0.death_note()
+        }
+        fn weights_bytes(&self) -> Option<u64> {
+            self.0.weights_bytes()
+        }
+        fn launch_fingerprint(&self) -> String {
+            self.0.launch_fingerprint()
+        }
+    }
+
+    #[tokio::test]
+    async fn trace_default_answers_unsupported() {
+        let backend = Delegating(FakeBackend::builder("basalt").build());
+        let answer: EngineResult<TraceDump> = backend.trace().await;
+        assert_eq!(answer, Err(EngineError::Unsupported("trace")));
+    }
+
+    #[tokio::test]
+    async fn fake_trace_unset_answers_unsupported() {
+        let backend = FakeBackend::builder("basalt").build();
+        assert_eq!(backend.trace().await, Err(EngineError::Unsupported("trace")));
     }
 }
