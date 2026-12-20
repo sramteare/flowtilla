@@ -819,3 +819,577 @@ async fn a_request_arriving_while_a_resize_is_pending_waits_for_the_apply() {
         "resize applied before the second request completed"
     );
 }
+
+// ---------------------------------------------------------- POST /v1/answer_now ----
+
+/// A gated chat request held running in the engine: the request that the
+/// answer_now tests steer. The gate keeps it inside the engine, so its
+/// entry stands in `prompt` and its `GenRequest` is recorded by the fake.
+async fn gated_chat_server() -> (TestServer, Arc<FakeBackend>, Arc<Gate>) {
+    let gate = Gate::new();
+    let engine = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let server = TestServer::start_with(&["A"], vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.queue_beat = Duration::from_secs(1);
+    })
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engine starts");
+    (server, engine, gate)
+}
+
+#[tokio::test]
+async fn answer_now_steers_a_held_request_by_id_session_and_client_id() {
+    let (server, engine, gate) = gated_chat_server().await;
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post_json(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]})
+                    .to_string()
+                    .into_bytes(),
+                &[("x-session-id", "sess-1"), ("x-client-request-id", "client-9")],
+            )
+            .await
+    });
+    assert!(
+        wait_for(|| engine.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    // By session header: the reply names the request's own id and state.
+    let (status, body) = server
+        .post_json("/v1/answer_now", b"{}".to_vec(), &[("x-session-id", "sess-1")])
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["object"], "answer_now", "{body}");
+    assert_eq!(body["state"], "prompt", "{body}");
+    let id = body["request_id"].as_str().expect("the id").to_string();
+    assert!(id.starts_with("chatcmpl-"), "{id}");
+    // By id, with a bogus body session_id: the id names it, the session
+    // is not consulted.
+    let (status, body) = server
+        .post("/v1/answer_now", json!({"request_id": id, "session_id": "bogus"}))
+        .await;
+    assert_eq!(
+        (status, body["request_id"].as_str()),
+        (200, Some(id.as_str())),
+        "{body}"
+    );
+    // By body session_id, headers first falling through to the body.
+    let (status, body) = server.post("/v1/answer_now", json!({"session_id": "sess-1"})).await;
+    assert_eq!(
+        (status, body["request_id"].as_str()),
+        (200, Some(id.as_str())),
+        "{body}"
+    );
+    // By the client's x-client-request-id.
+    let (status, body) = server.post("/v1/answer_now", json!({"request_id": "client-9"})).await;
+    assert_eq!(
+        (status, body["request_id"].as_str()),
+        (200, Some(id.as_str())),
+        "{body}"
+    );
+    // The 200 set the flag the fake saw on the request it accepted.
+    let accepted = engine.last_request().expect("the fake recorded the request");
+    assert!(
+        accepted
+            .answer_now
+            .as_ref()
+            .is_some_and(flowtilla_engine::generate::AnswerNow::is_set),
+        "the flag was not set"
+    );
+    // The exact 200 bytes: Python's json.dumps spacing and key order.
+    let (status, raw) = raw_post(&server, "/v1/answer_now", &format!(r#"{{"request_id": "{id}"}}"#)).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        raw,
+        format!(r#"{{"object": "answer_now", "request_id": "{id}", "state": "prompt"}}"#),
+        "{raw}"
+    );
+    gate.release();
+    let (held_status, _held_body) = tokio::time::timeout(Duration::from_secs(10), held)
+        .await
+        .expect("the held request finishes")
+        .expect("the held request task joins");
+    assert_eq!(held_status, 200);
+    // After it ends: finished, not live, not unknown.
+    let (status, body) = server.post("/v1/answer_now", json!({"request_id": id})).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
+    assert_eq!(body["error"]["code"], "not_thinking", "{body}");
+    assert_eq!(body["error"]["message"], format!("request {id} has finished"), "{body}");
+    assert_eq!(body["error"]["state"], "finished", "{body}");
+    // An unknown id is a 404, and a non-string id and no target are 400s.
+    let (status, body) = server
+        .post("/v1/answer_now", json!({"request_id": "chatcmpl-nope"}))
+        .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["type"], "not_found_error", "{body}");
+    assert_eq!(body["error"]["code"], "unknown_request", "{body}");
+    let (status, body) = server.post("/v1/answer_now", json!({"request_id": 42})).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["message"], "request_id: a string", "{body}");
+    let (status, body) = server.post("/v1/answer_now", json!({})).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "no_target", "{body}");
+}
+
+#[tokio::test]
+async fn answer_now_answers_queued_for_a_request_behind_a_busy_replica() {
+    // Model B's request cannot be granted while A holds the replica on a
+    // gated engine: it must answer as `queued` before any grant, which
+    // only an entry opened before the join can do.
+    let gate = Gate::new();
+    let a = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let b = Arc::new(FakeBackend::builder("B").build());
+    let server = TestServer::start_with(
+        &["A", "B"],
+        vec![
+            Arc::clone(&a) as Arc<dyn ReplicaBackend>,
+            Arc::clone(&b) as Arc<dyn ReplicaBackend>,
+        ],
+        |cfg| {
+            cfg.queue_beat = Duration::from_secs(1);
+        },
+    )
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engines start");
+    let driver = server.driver();
+    let first = tokio::spawn(async move {
+        driver
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "first"}]}),
+            )
+            .await
+    });
+    assert!(
+        wait_for(|| a.generating() == 1).await,
+        "the first request never reached the engine"
+    );
+    let driver = server.driver();
+    let second = tokio::spawn(async move {
+        driver
+            .post_json(
+                "/v1/chat/completions",
+                json!({"model": "B", "messages": [{"role": "user", "content": "second"}]})
+                    .to_string()
+                    .into_bytes(),
+                &[("x-session-id", "sess-b")],
+            )
+            .await
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut queued = None;
+    while tokio::time::Instant::now() < deadline {
+        let (status, body) = server
+            .post_json("/v1/answer_now", b"{}".to_vec(), &[("x-session-id", "sess-b")])
+            .await;
+        if status == 200 && body["state"] == "queued" {
+            queued = Some(body["request_id"].as_str().expect("the id").to_string());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(queued.is_some(), "the queued request never answered as queued");
+    gate.release();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), first)
+            .await
+            .expect("first finishes")
+            .expect("joins")
+            .0,
+        200
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), second)
+            .await
+            .expect("second finishes")
+            .expect("joins")
+            .0,
+        200
+    );
+}
+
+#[tokio::test]
+async fn answer_now_refuses_a_thinking_off_request() {
+    let (server, engine, gate) = gated_chat_server().await;
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post_json(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "hi"}], "enable_thinking": false})
+                    .to_string()
+                    .into_bytes(),
+                &[("x-session-id", "sess-off")],
+            )
+            .await
+    });
+    assert!(
+        wait_for(|| engine.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    let (status, body) = server
+        .post_json("/v1/answer_now", b"{}".to_vec(), &[("x-session-id", "sess-off")])
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "not_thinking", "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.ends_with("runs with thinking off")),
+        "{body}"
+    );
+    assert_eq!(body["error"]["state"], "prompt", "{body}");
+    gate.release();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), held)
+            .await
+            .expect("held finishes")
+            .expect("joins")
+            .0,
+        200
+    );
+}
+
+#[tokio::test]
+async fn answer_now_does_not_refuse_a_completions_request_as_thinking_off() {
+    let gate = Gate::new();
+    let engine = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let server = TestServer::start_with(&["A"], vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.queue_beat = Duration::from_secs(1);
+    })
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engine starts");
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post_json(
+                "/v1/completions",
+                json!({"model": "A", "prompt": "hi"}).to_string().into_bytes(),
+                &[("x-session-id", "sess-raw")],
+            )
+            .await
+    });
+    assert!(
+        wait_for(|| engine.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    let (status, body) = server
+        .post_json("/v1/answer_now", b"{}".to_vec(), &[("x-session-id", "sess-raw")])
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["state"], "prompt", "{body}");
+    assert!(
+        body["request_id"].as_str().is_some_and(|id| id.starts_with("cmpl-")),
+        "{body}"
+    );
+    gate.release();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), held)
+            .await
+            .expect("held finishes")
+            .expect("joins")
+            .0,
+        200
+    );
+}
+
+#[tokio::test]
+async fn answer_now_closes_the_entry_when_the_grant_fails() {
+    // The model is configured but never raised: the request joins, the
+    // router refuses it, and the entry opened before the join must close -
+    // a later lookup is 409 finished, not a live hit.
+    let engine = Arc::new(FakeBackend::builder("A").build());
+    let server = TestServer::start_with(&["A"], vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>], |_| {})
+        .await
+        .expect("the server starts");
+    let (status, _body) = server
+        .post(
+            "/v1/chat/completions",
+            json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]}),
+        )
+        .await;
+    assert_eq!(status, 503, "the unraised engine refuses the request");
+    let first_id = format!("chatcmpl-{:024x}", 1);
+    let (status, body) = server.post("/v1/answer_now", json!({"request_id": first_id})).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["state"], "finished", "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        format!("request {first_id} has finished"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn the_answer_now_route_is_api_gated_not_own_page() {
+    let server = TestServer::start_with(&["basalt"], Vec::new(), |cfg| {
+        cfg.api_key = "s3cret".to_string();
+    })
+    .await
+    .expect("the server starts");
+    let (status, _body) = server.post("/v1/answer_now", json!({})).await;
+    assert_eq!(status, 401);
+    // Without a key, a foreign page hears the `/v1/` page check - and NOT
+    // the own-page sentence (answer_now is not an own-page route).
+    let server = TestServer::start(&["basalt"], Vec::new())
+        .await
+        .expect("the server starts");
+    let (status, body) = server
+        .post_json(
+            "/v1/answer_now",
+            b"{}".to_vec(),
+            &[("origin", "http://evil.example.com")],
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert!(!body.to_string().contains("only from the server's own page"), "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("http://evil.example.com")),
+        "{body}"
+    );
+    let (status, _body) = server.get_json("/v1/answer_now").await;
+    assert_ne!(status, 200);
+    assert_eq!(status, 404);
+}
+
+// ------------------------------------------------- answer_now id and header ----
+
+/// A gated responses request held running in the engine.
+async fn gated_responses_server() -> (TestServer, Arc<FakeBackend>, Arc<Gate>) {
+    let gate = Gate::new();
+    let engine = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let server = TestServer::start_with(&["A"], vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.queue_beat = Duration::from_secs(1);
+    })
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engine starts");
+    (server, engine, gate)
+}
+
+/// The response's own `id` is the live entry's id: answer_now by it while
+/// it runs answers 200, and after it ends the same id hears 409 finished.
+#[tokio::test]
+async fn responses_id_is_the_same_while_running_and_in_the_body() {
+    let (server, engine, gate) = gated_responses_server().await;
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post_json(
+                "/v1/responses",
+                json!({"model": "A", "input": "hi"}).to_string().into_bytes(),
+                &[("x-client-request-id", "resp-client-1")],
+            )
+            .await
+    });
+    assert!(
+        wait_for(|| engine.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    // The client id names the running request and its reply names the
+    // response's own id.
+    let (status, body) = server
+        .post("/v1/answer_now", json!({"request_id": "resp-client-1"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let id = body["request_id"].as_str().expect("the id").to_string();
+    assert!(id.starts_with("resp_"), "{id}");
+    // By that own id, while it still runs.
+    let (status, body) = server.post("/v1/answer_now", json!({"request_id": id})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["request_id"].as_str(), Some(id.as_str()));
+    gate.release();
+    let (status, body) = tokio::time::timeout(Duration::from_secs(10), held)
+        .await
+        .expect("the held request finishes")
+        .expect("the held request task joins");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["id"].as_str(),
+        Some(id.as_str()),
+        "the body carries the id the live entry held: {body}"
+    );
+    let (status, body) = server.post("/v1/answer_now", json!({"request_id": id})).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["message"], format!("request {id} has finished"), "{body}");
+    assert_eq!(body["error"]["state"], "finished", "{body}");
+}
+
+/// A held streamed chat: the `X-Request-Id` header carries the id, the
+/// first chunk names the same id, and answer_now by the header works.
+#[tokio::test]
+async fn streamed_chat_header_and_first_chunk_carry_the_live_id() {
+    let (server, engine, gate) = gated_chat_server().await;
+    let req = server.build_post(
+        "/v1/chat/completions",
+        json!({"model": "A", "messages": [{"role": "user", "content": "hi"}], "stream": true})
+            .to_string()
+            .into_bytes(),
+        &[],
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(10), server.response(req))
+        .await
+        .expect("the headers come");
+    assert_eq!(answer.status(), 200);
+    let id = answer
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("X-Request-Id on the streamed headers")
+        .to_string();
+    assert!(id.starts_with("chatcmpl-"), "{id}");
+    let mut frames = answer.into_body().into_data_stream();
+    let mut seen = String::new();
+    while !seen.contains(&format!("\"id\": \"{id}\"")) && !seen.contains(": keep-alive") {
+        match frames.next().await {
+            Some(Ok(chunk)) => seen.push_str(&String::from_utf8_lossy(&chunk)),
+            Some(Err(_)) | None => break,
+        }
+    }
+    assert!(
+        seen.contains(": keep-alive\n\n") || seen.contains(&id),
+        "the beat arrived: {seen:?}"
+    );
+    assert!(
+        wait_for(|| engine.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    let (status, body) = server.post("/v1/answer_now", json!({"request_id": id})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["request_id"].as_str(), Some(id.as_str()));
+    gate.release();
+    while let Some(chunk) = frames.next().await {
+        seen.push_str(&String::from_utf8_lossy(&chunk.expect("the frame reads")));
+    }
+    assert!(seen.contains(&id), "a chunk names the header's id: {seen:?}");
+}
+
+/// A collected answer carries `X-Request-Id` equal to its body's `id`.
+#[tokio::test]
+async fn collected_chat_header_matches_the_body_id() {
+    let engine = Arc::new(FakeBackend::builder("A").build());
+    let server = TestServer::start_with(&["A"], vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>], |_| {})
+        .await
+        .expect("the server starts");
+    server.raise().await.expect("the engine starts");
+    let req = server.build_post(
+        "/v1/chat/completions",
+        json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]})
+            .to_string()
+            .into_bytes(),
+        &[],
+    );
+    let answer = server.response(req).await;
+    assert_eq!(answer.status(), 200);
+    let header_id = answer
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("X-Request-Id on the collected answer")
+        .to_string();
+    let mut bytes = Vec::new();
+    let mut stream = answer.into_body().into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        bytes.extend_from_slice(&chunk.expect("the body chunk reads"));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&bytes).expect("the body is JSON");
+    assert_eq!(body["id"].as_str(), Some(header_id.as_str()), "{body}");
+}
+
+/// A thinking-off chat request held queued answers 200 "queued"; once
+/// granted it hears 409 "runs with thinking off".
+#[tokio::test]
+async fn thinking_off_is_not_recorded_until_the_grant() {
+    let gate_a = Gate::new();
+    let gate_b = Gate::new();
+    let a = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate_a)).build());
+    let b = Arc::new(FakeBackend::builder("B").gate_generate(Arc::clone(&gate_b)).build());
+    let server = TestServer::start_with(
+        &["A", "B"],
+        vec![
+            Arc::clone(&a) as Arc<dyn ReplicaBackend>,
+            Arc::clone(&b) as Arc<dyn ReplicaBackend>,
+        ],
+        |cfg| {
+            cfg.queue_beat = Duration::from_secs(1);
+        },
+    )
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engines start");
+    let driver = server.driver();
+    let first = tokio::spawn(async move {
+        driver
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "first"}]}),
+            )
+            .await
+    });
+    assert!(
+        wait_for(|| a.generating() == 1).await,
+        "the first request never reached the engine"
+    );
+    let driver = server.driver();
+    let second = tokio::spawn(async move {
+        driver
+            .post_json(
+                "/v1/chat/completions",
+                json!({"model": "B", "messages": [{"role": "user", "content": "second"}], "enable_thinking": false})
+                    .to_string()
+                    .into_bytes(),
+                &[("x-session-id", "sess-queued-off")],
+            )
+            .await
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut queued_id = None;
+    while tokio::time::Instant::now() < deadline {
+        let (status, body) = server
+            .post_json("/v1/answer_now", b"{}".to_vec(), &[("x-session-id", "sess-queued-off")])
+            .await;
+        if status == 200 && body["state"] == "queued" {
+            queued_id = Some(body["request_id"].as_str().expect("the id").to_string());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let id = queued_id.expect("the queued thinking-off request answered 200 queued");
+    gate_a.release();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), first)
+            .await
+            .expect("first finishes")
+            .expect("joins")
+            .0,
+        200
+    );
+    assert!(
+        wait_for(|| b.generating() == 1).await,
+        "the second request was never granted"
+    );
+    let (status, body) = server.post("/v1/answer_now", json!({"request_id": id})).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.ends_with("runs with thinking off")),
+        "{body}"
+    );
+    gate_b.release();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), second)
+            .await
+            .expect("second finishes")
+            .expect("joins")
+            .0,
+        200
+    );
+}

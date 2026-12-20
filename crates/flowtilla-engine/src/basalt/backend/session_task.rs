@@ -121,6 +121,13 @@ pub trait TokenSink: Send {
         false
     }
 
+    /// The sink asks for a soft stop (`stop_soon`, P4.10): the session hands
+    /// the core `Input::StopSoon` once per pass; the engine keeps writing and
+    /// ends on its own DONE/BDONE. Never a cancel.
+    fn wants_stop_soon(&self) -> bool {
+        false
+    }
+
     /// This sink's words to REPLACE the request's own for pass 1: asked of a fresh sink right
     /// after the maker made it, BEFORE the session sends the first GEN. `Some` must carry
     /// `prompt: None` (pass 1 is the request's own prompt); `None` - the default - keeps the

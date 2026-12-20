@@ -19,7 +19,7 @@ use crate::shaping::CTX_SLACK;
 
 use super::owner_send;
 use super::session_map::{claimed, pass_spec_of, spec_of};
-use super::session_run::{unlink_resolved, Bound, Channel, Event, Live, RequestSide, Task};
+use super::session_run::{unlink_resolved, Bound, Channel, Event, Live, RequestSide, SinkStops, Task};
 use super::session_run_ctl::depth_of;
 use super::session_run_live::{carries_a_token, prompt_len, round_ms, whole, PassTally, RequestOnce};
 use super::session_task::{PromptIdsCell, SessionRequest};
@@ -319,7 +319,7 @@ impl Task {
                     stop_delivered: 0,
                     bound: Bound::First { at: first },
                     stalled: false,
-                    sink_stop: false,
+                    stops: SinkStops::default(),
                     request,
                     own,
                     embeddings,
@@ -567,7 +567,10 @@ impl Task {
                         // generator's close, r1c3's input - not the `Input::Cancel` a client
                         // cancel reaches it as.
                         if req.sink.wants_stop() {
-                            req.sink_stop = true;
+                            req.stops.hard = true;
+                        }
+                        if req.sink.wants_stop_soon() {
+                            req.stops.soft = true;
                         }
                     }
                 }

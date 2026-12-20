@@ -82,7 +82,7 @@
 # acyclicity gate sees the concrete `routes` -> `telemetry` edge). Its handlers
 # are `super`-children that reach it back via the up-navigation rule, not
 # listed here, so it reaches no handler.
-routes = ["security", "model_text", "facts", "telemetry", "recorder"]
+routes = ["security", "model_text", "facts", "telemetry", "recorder", "routes::live"]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
 # retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`
@@ -112,6 +112,7 @@ routes = ["security", "model_text", "facts", "telemetry", "recorder"]
   "routes::body",
   "routes::error_map",
   "routes::gates",
+  "routes::live",
   "routes::turn",
 ]
 "routes::messages" = [
@@ -119,15 +120,17 @@ routes = ["security", "model_text", "facts", "telemetry", "recorder"]
   "routes::error_map",
   "routes::gates",
   "routes::pyjson",
+  "routes::live",
   "routes::turn",
 ]
 "routes::control" = ["routes::body", "routes::gates"]
-"routes::ops" = ["routes::body", "routes::gates"]
+"routes::ops" = ["routes::body", "routes::gates", "routes::live", "routes::turn"]
 "routes::responses" = [
   "routes::body",
   "routes::error_map",
   "routes::gates",
   "routes::pyjson",
+  "routes::live",
   "routes::turn",
 ]
 "routes::pyjson" = []
@@ -150,6 +153,7 @@ routes = ["security", "model_text", "facts", "telemetry", "recorder"]
   "routes::body",
   "routes::error_map",
   "routes::gates",
+  "routes::live",
   "routes::turn",
   "model_text",
 ]
@@ -181,11 +185,18 @@ routes = ["security", "model_text", "facts", "telemetry", "recorder"]
 # `routes` root already carries.
 "routes::turn" = [
   "routes::body",
+  "routes::live",
   "routes::media",
   "media",
   "security",
   "telemetry",
 ]
+
+# `live` is the answer-now request registry (the port of `serve/live.py`): the
+# queued/prompt/thinking/answering entries a generation opens and
+# `/v1/answer_now` resolves against. A leaf - plain state behind a mutex,
+# reaching no handler, helper or module.
+"routes::live" = []
 
 # `model_text` is the per-model tokenizer/chat-template port the three text
 # routes read: a leaf like `security` - the port trait, reaching no other module.

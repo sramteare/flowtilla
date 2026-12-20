@@ -11,7 +11,7 @@ use crate::basalt::session::{Core, End, Now, Output, SessionError, SessionSpec};
 use crate::outcome::EngineError;
 
 use super::session_map::{engine_end_error, engine_error};
-use super::session_run::{Bound, Live, RequestSide, Task};
+use super::session_run::{Bound, Live, RequestSide, SinkStops, Task};
 use super::session_task::NOT_SENT;
 
 /// What the drain of a pass's core owes its request: today's drop, the next pass, the end of
@@ -278,7 +278,7 @@ impl Task {
             // `gen.close()` - with the client's cancel set Python swallows it
             // (basalt @ 0db0a4faa, serve/service.py L2108-2114) and the reply ends as a
             // cancelled one (L2274-2275).
-            End::Error(SessionError::Silent(_)) if req.sink_stop && req.producer.cancelled() => {
+            End::Error(SessionError::Silent(_)) if req.stops.hard && req.producer.cancelled() => {
                 req.next = None;
                 req.finish_between_passes();
             }
@@ -379,7 +379,7 @@ impl Task {
         {
             req.bound = Bound::First { at: first };
             req.stop_delivered = 0;
-            req.sink_stop = false;
+            req.stops = SinkStops::default();
             req.stalled = false;
         }
         if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
@@ -420,7 +420,7 @@ impl Task {
             let first = Now(self.now().0 + self.bounds.first_token);
             req.bound = Bound::First { at: first };
             req.stop_delivered = 0;
-            req.sink_stop = false;
+            req.stops = SinkStops::default();
             req.stalled = false;
             // The old core KEEPS its place and its claims: this request side takes a new one.
             let free = self.cores.iter().position(Option::is_none);

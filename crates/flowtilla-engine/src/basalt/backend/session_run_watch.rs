@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use crate::basalt::session::Input;
-use crate::generate::{FinishReason, GenState, STOP_CANCEL, STOP_LEFT};
+use crate::generate::{FinishReason, GenState, STOP_CANCEL, STOP_LEFT, STOP_SOON};
 
 use super::session_run::{unlink_resolved, Bound, Task};
 
@@ -30,7 +30,10 @@ impl Task {
             .iter()
             .flatten()
             .filter_map(|live| live.req.as_ref())
-            .any(|req| req.sink_stop && req.stop_delivered & STOP_LEFT == 0)
+            .any(|req| {
+                (req.stops.hard && req.stop_delivered & STOP_LEFT == 0)
+                    || (req.stops.soft && req.stop_delivered & STOP_SOON == 0)
+            })
     }
 
     /// Whether the live core at `id` still serves the request whose shared state is `state`.
@@ -77,12 +80,12 @@ impl Task {
                 // A client cancel that also found the sink's stop set closes the generator
                 // too - with the cancel FLAG set, which is exactly Python's `else` branch:
                 // the release takes the `now + wait_s` bound (P1253-P1257).
-                if req.sink_stop {
+                if req.stops.hard {
                     vec![(STOP_CANCEL, Input::Cancel), (STOP_LEFT, Input::ConsumerLeft)]
                 } else {
                     vec![(STOP_CANCEL, Input::Cancel)]
                 }
-            } else if req.sink_stop {
+            } else if req.stops.hard {
                 // `LE1b` r1c3 (review H1): a stop string or an EndPass `break` is the
                 // generator's `close()` at the current yield - NEVER a cancel. The client's
                 // `cancel` flag stays down, so the batch release WAITS for the slot's `BDONE`
@@ -95,6 +98,13 @@ impl Task {
                 // `STOP_CANCEL` bit). r1c2 delivered a `Cancel` first here - wrong on all
                 // three counts.
                 vec![(STOP_LEFT, Input::ConsumerLeft)]
+            } else if req.stops.soft {
+                // P4.10 soft stop alone: `StopSoon` once per pass (the bit
+                // below), never Cancel/ConsumerLeft. When a hard stop or a
+                // cancel also applies, the branches above already end the
+                // pass, so the soft one is skipped: it would be redundant
+                // and the hard inputs are the ones the release reads.
+                vec![(STOP_SOON, Input::StopSoon)]
             } else {
                 continue;
             };
@@ -130,12 +140,19 @@ impl Task {
                 .and_then(|live| live.req.as_mut())
             {
                 req.stop_delivered |= *bit;
+                // A hard stop or a cancel/close delivering instead of the soft
+                // stop retires the soft ask too: the soft branch was skipped,
+                // so `STOP_SOON` must be marked delivered or `sink_stop_due`
+                // would report it forever.
+                if req.stops.soft && *bit != STOP_SOON {
+                    req.stop_delivered |= STOP_SOON;
+                }
                 // `LE1b` r1d F1 (stop table B20/S21): the sink's stop is `gen.close()`, and from
                 // here Python waits for the STOPped run's end bounded ONLY by the engine silence
                 // (basalt @ 0db0a4faa, serve/engine/process.py L1218-1226 batched, L2141-2156
                 // solo); Flowtilla's own stall bound is over - the core's drain deadline is the
                 // bound now.
-                if *bit == STOP_LEFT && req.sink_stop {
+                if *bit == STOP_LEFT && req.stops.hard {
                     req.bound = Bound::Over;
                 }
             }

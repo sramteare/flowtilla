@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use flowtilla_engine::basalt::backend::session_task::TokenSink;
-use flowtilla_engine::generate::{Delta, FinishReason, ToolCallDelta, ToolChoice};
+use flowtilla_engine::generate::{AnswerNow, Delta, FinishReason, ToolCallDelta, ToolChoice};
 use flowtilla_engine::shaping::shaper_sinks;
 
 #[path = "data/shaping_la7/shaper_dialect.rs"]
@@ -400,4 +400,87 @@ async fn the_sink_maker_makes_one_sink_per_request() {
     assert_eq!(r1, FinishReason::Stop, "the first ended on its stop");
     assert_eq!(r2, FinishReason::Stop, "the second ended on the engine");
     assert_eq!(y.content, "y", "the second sink kept its own text");
+}
+
+/// A soft-stops model for the answer-now tests.
+fn soft_model(
+    tok: flowtilla_models::byte_tok::ByteTokenizer,
+) -> flowtilla_engine::shaping::ShapeModel<
+    flowtilla_models::byte_tok::ByteTokenizer,
+    flowtilla_models::parse::OutputParser,
+> {
+    let mut m = model(tok);
+    m.caps.soft_stops = true;
+    m
+}
+
+fn push_ids(sink: &mut Box<dyn TokenSink>, tok: flowtilla_models::byte_tok::ByteTokenizer, text: &str) {
+    for id in ids(tok, text) {
+        sink.push(id, None);
+    }
+}
+
+#[tokio::test]
+async fn answer_now_set_after_token_k_soft_stops_once_in_the_pass() {
+    let tok = leaked_tok();
+    let m = soft_model(tok);
+    let mut req = thinking_req();
+    let flag = AnswerNow::new();
+    req.answer_now = Some(flag.clone());
+    let mut sink = sink_for(&m, &req, facts());
+    push_ids(&mut sink, tok, "ab");
+    assert!(!sink.wants_stop_soon(), "flag unset: no soft stop yet");
+    flag.set();
+    push_ids(&mut sink, tok, "c");
+    assert!(sink.wants_stop_soon(), "the token after the set soft-stops");
+    assert!(!sink.wants_stop(), "a soft stop is not a hard stop");
+    push_ids(&mut sink, tok, "de");
+    assert!(sink.wants_stop_soon(), "latched for the rest of the pass");
+}
+
+#[tokio::test]
+async fn answer_now_set_before_first_token_closes_at_first_reasoning_token() {
+    let tok = leaked_tok();
+    let m = soft_model(tok);
+    let mut req = thinking_req();
+    let flag = AnswerNow::new();
+    flag.set();
+    req.answer_now = Some(flag);
+    let mut sink = sink_for(&m, &req, facts());
+    assert!(!sink.wants_stop_soon());
+    sink.push(ids(tok, "a")[0], None);
+    assert!(sink.wants_stop_soon(), "queued request closes at its first token");
+}
+
+#[tokio::test]
+async fn answer_now_never_set_stays_false() {
+    let tok = leaked_tok();
+    let m = soft_model(tok);
+    let mut req = thinking_req();
+    req.answer_now = Some(AnswerNow::new());
+    let mut sink = sink_for(&m, &req, facts());
+    push_ids(&mut sink, tok, "abcdef");
+    assert!(!sink.wants_stop_soon());
+    assert!(!sink.wants_stop());
+}
+
+#[tokio::test]
+async fn answer_now_soft_stop_resets_for_the_next_pass() {
+    let tok = leaked_tok();
+    let m = soft_model(tok);
+    let mut req = thinking_req();
+    let flag = AnswerNow::new();
+    flag.set();
+    req.answer_now = Some(flag);
+    let mut f = facts();
+    f.prompt_ids = Some(std::sync::Arc::from([97u32, 98, 99, 100].as_slice()));
+    let mut sink = sink_for(&m, &req, f);
+    sink.push(ids(tok, "a")[0], None);
+    assert!(sink.wants_stop_soon(), "pass 1 soft-stops");
+    let next = sink.next_pass(FinishReason::Stop);
+    assert!(next.is_some(), "the soft-stopped pass continues: {next:?}");
+    assert!(!sink.wants_stop_soon(), "soft_asked resets when a new pass begins");
+    // The continuation answers (thinking closed), so no second soft stop.
+    sink.push(ids(tok, "b")[0], None);
+    assert!(!sink.wants_stop_soon(), "the answering pass does not soft-stop");
 }

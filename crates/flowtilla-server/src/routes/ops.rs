@@ -14,8 +14,12 @@ use axum::response::Response;
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{Reply, TelemetryView, Views, VramAnswer, VramStatus};
 
+use flowtilla_api::affinity::session_key;
+
 use super::body::{await_reply, confused_reply, err_body, json_control_body, json_response, q, router_error_response};
-use super::gates::post_gates;
+use super::gates::{api_gates, post_gates};
+use super::live::{AnswerNowRefused, LiveState};
+use super::turn::{header_pairs, json_chat_body};
 use super::{shown_or_answer, Shared};
 
 /// The `OWN_PAGE_ROUTES` sentence of `serve/handler.py` for the VRAM reserve:
@@ -244,6 +248,93 @@ pub(crate) async fn trace_route(State(shared): State<Shared>, req: Request) -> R
             &err_body("server_error", &err.to_string()),
         ),
     }
+}
+
+/// POST `/v1/answer_now`: end a running request's thinking now.
+///
+/// Python: `serve/handler.py` 742-750, `serve/live.py` 83-96. Not an
+/// own-page route: the key and the `/v1/` page check gate it (`api_gates`,
+/// not `post_gates`), and its body rides the payload cap, not the control
+/// cap. The lookup, the refusals and the flag are the live registry's
+/// (`super::live`); setting the flag is the whole soft stop (P4.10 step
+/// A), so the 200 is the registry's answer and nothing else is commanded.
+pub(crate) async fn answer_now_route(State(shared): State<Shared>, req: Request) -> Response {
+    let path = req.uri().path().to_string();
+    let (parts, body) = req.into_parts();
+    let headers = header_pairs(&parts.headers);
+    if let Err(deny) = api_gates(&shared, &path, &parts.headers) {
+        return deny;
+    }
+    let req = Request::from_parts(parts, body);
+    let fields = match json_chat_body(req, shared.cfg.max_payload).await {
+        Ok(fields) => fields,
+        Err(deny) => return deny,
+    };
+    // `request_id`: a string, or absent/null (`serve/handler.py` 743-745: a
+    // non-string is the 400).
+    let request_id = match fields.get("request_id") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &err_body("invalid_request_error", "request_id: a string"),
+            )
+        }
+    };
+    // The session the call names: the answer_now request's own conversation,
+    // read the way every generation route reads it - the session headers
+    // first, then the body's `session_id` (`serve/handler.py` 750: `None if
+    // rid else self._session_id(req)`; an empty id is falsy, so it falls
+    // through to the session too). A named request id needs no session.
+    let session = if request_id.as_deref().is_some_and(|id| !id.is_empty()) {
+        None
+    } else {
+        session_key(
+            &headers,
+            &shared.cfg.session_headers,
+            Some(&serde_json::Value::Object(fields)),
+        )
+    };
+    match shared
+        .cfg
+        .live_requests
+        .answer_now(request_id.as_deref(), session.as_deref())
+    {
+        Ok(answer) => json_response(StatusCode::OK, &answer_now_body(&answer.request_id, answer.state)),
+        Err(refused) => json_response(
+            StatusCode::from_u16(refused.status).unwrap_or(StatusCode::BAD_REQUEST),
+            &answer_now_refusal_body(&refused),
+        ),
+    }
+}
+
+/// The 200 body: `{"object": "answer_now", "request_id": <id>, "state": <state>}`
+/// (`serve/live.py` 96), with Python's `json.dumps` spacing and key order.
+fn answer_now_body(request_id: &str, state: LiveState) -> String {
+    format!(
+        "{{\"object\": \"answer_now\", \"request_id\": {}, \"state\": {}}}",
+        q(request_id),
+        q(state.as_str())
+    )
+}
+
+/// The refusal body: `{"error": {"type": ..., "code": ..., "message": ...}}`,
+/// with the request's `state` when the refusal names one
+/// (`serve/live.py` 27-30), with Python's `json.dumps` spacing and key order.
+fn answer_now_refusal_body(refused: &AnswerNowRefused) -> String {
+    use std::fmt::Write as _;
+    let mut body = format!(
+        "{{\"error\": {{\"type\": {}, \"code\": {}, \"message\": {}",
+        q(refused.error_type()),
+        q(refused.code),
+        q(&refused.message)
+    );
+    if let Some(state) = refused.state {
+        let _ = write!(body, ", \"state\": {}", q(state.as_str()));
+    }
+    body.push_str("}}");
+    body
 }
 
 /// The shown model's first replica's backend, read off the router's
