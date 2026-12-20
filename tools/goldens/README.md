@@ -78,6 +78,26 @@ instead of `OK`, and if no entry's python symbols could be checked it
 ends with a line saying so. A `ref = "none"` entry with `python`
 entries is `BAD`.
 
+## Citing the Python reference in Rust code
+
+New and touched Rust code cites Basalt Python by symbol, as
+`serve/x.py::name` or `serve/x.py::Class.method` (the same form as the
+`python` specs above), never by line numbers: line numbers rot on every
+upstream release, so a moved file must not break the trail. The `cite`
+step of `tools/check.sh` runs `tools/cite_check.py` over the diff of
+`crates/**/*.rs` against the merge base with `origin/integration/2026-12-21`
+(or `origin/main`, `main`, `$CITE_BASE`, or `--base REF`) and flags every
+added line that cites a `serve/*.py` file by line number. An added line
+whose whitespace-normalised text equals a removed line in the same diff
+is a pure move, not a touched line, and is not flagged (pairing is
+one-to-one); after move matching, an added line whose
+whitespace-normalised text already exists anywhere in the base tree's
+`crates/**/*.rs` is a copy of existing text, not a new citation, and is
+not flagged either (the summary reports moved and copied counts
+separately); `--range A..B` checks exactly `git diff A B` instead, so a
+merge commit `M` can be checked with `--range M^1..M`. The existing
+line citations stay until their line is touched.
+
 ## Moving a pin
 
 1. Point a checkout at the new commit and confirm it runs.
