@@ -160,12 +160,12 @@ NOTE = {"name": "note",
         "parameters": {"type": "object", "properties": {"note": {"type": "string"}}}}
 
 
-def _ser(obj):
+def _as_json(obj):
     """JSON-shaped: tuples as lists, everything else as it is."""
     if isinstance(obj, (tuple, list)):
-        return [_ser(x) for x in obj]
+        return [_as_json(x) for x in obj]
     if isinstance(obj, dict):
-        return {k: _ser(v) for k, v in obj.items()}
+        return {k: _as_json(v) for k, v in obj.items()}
     return obj
 
 
@@ -178,7 +178,7 @@ def _rec_event(e):
     """An Event as recorded. ToolCall.id is left out: a fresh uuid4 per call, so recording it
     would make --check fail on every run (the brief's record spec has the same fields)."""
     return {"kind": e.kind, "text": e.text,
-            "call": None if e.call is None else {"name": e.call.name, "arguments": _ser(e.call.arguments)}}
+            "call": None if e.call is None else {"name": e.call.name, "arguments": _as_json(e.call.arguments)}}
 
 
 def _run_parser(dialect, deltas, thinking, tools, stream_tools):
@@ -200,9 +200,9 @@ def _calls_body(name, params):
 def build_parser_corpus(mf, raw, tok, dialect, controls, sp):
     constants = {}
     for n in PARSER_CONSTANTS:
-        constants[n] = _ser(getattr(MG, n))
+        constants[n] = _as_json(getattr(MG, n))
     for n in DIALECT_ATTRS:
-        constants[n] = _ser(getattr(dialect, n))
+        constants[n] = _as_json(getattr(dialect, n))
 
     effort_inputs = ["low", "medium", "high", "xhigh", "max", "none", "minimal", "foo", "",
                      0, 8, 19, 20, 21, 100, 144, 145, 300, 384, 385, 512, 10000]
@@ -212,7 +212,7 @@ def build_parser_corpus(mf, raw, tok, dialect, controls, sp):
                  {"enable_thinking": False, "reasoning_effort": "high"},
                  {"reasoning_effort": "medium"}, {"preserve_reasoning": True},
                  {"preserve_reasoning": False, "enable_thinking": False}]
-    template_kwargs = [{"input": kw, "output": _ser(dialect.template_kwargs(kw))} for kw in kw_inputs]
+    template_kwargs = [{"input": kw, "output": _as_json(dialect.template_kwargs(kw))} for kw in kw_inputs]
 
     forced_opening = [{"input": n, "output": dialect.forced_opening(n)}
                       for n in (None, "get_weather", "ns.fn", 'a"b')]
@@ -249,8 +249,8 @@ def build_parser_corpus(mf, raw, tok, dialect, controls, sp):
     for name, tools_by_name, body in pcases:
         tools_by_name = _sorted(tools_by_name)
         calls = MG.parse_calls(body, tools_by_name)
-        parse_calls.append({"name": name, "body": body, "tools": _ser(tools_by_name),
-                            "output": None if calls is None else [[n, _ser(a)] for n, a in calls]})
+        parse_calls.append({"name": name, "body": body, "tools": _as_json(tools_by_name),
+                            "output": None if calls is None else [[n, _as_json(a)] for n, a in calls]})
 
     case3 = (' to=commentary<|message|>Checking.<|eom|><|start|>assistant to=get_weather<|message|>'
              '<atem:function_calls>\n<atem:invoke name="get_weather">\n'
@@ -304,7 +304,7 @@ def build_parser_corpus(mf, raw, tok, dialect, controls, sp):
         tools = _sorted(tools)
         for suffix, deltas in (("", [text]), ("/chars", list(text))):
             events, finish = _run_parser(dialect, deltas, True, tools, st)
-            parser_cases.append({"name": name + suffix, "thinking": True, "tools": _ser(tools),
+            parser_cases.append({"name": name + suffix, "thinking": True, "tools": _as_json(tools),
                                  "stream_tools": st, "deltas": deltas,
                                  "events": [_rec_event(e) for e in events],
                                  "finish": [_rec_event(e) for e in finish]})
@@ -344,9 +344,9 @@ def _run_render_case(sp, name, messages, tools, kwargs, extra=None):
     messages = _sorted(messages)
     tools = _sorted(tools)
     kwargs = _sorted(kwargs)
-    case = {"name": name, "messages": _ser(messages), "tools": _ser(tools), "kwargs": _ser(kwargs)}
+    case = {"name": name, "messages": _as_json(messages), "tools": _as_json(tools), "kwargs": _as_json(kwargs)}
     kwargs_after = sp.thinking_kwargs(kwargs)
-    case["kwargs_after"] = _ser(kwargs_after)
+    case["kwargs_after"] = _as_json(kwargs_after)
     try:
         text, plain, cuts = sp.render_text(messages, tools, kwargs_after)
     except Exception as exc:                       # the reference raised: record it as it is

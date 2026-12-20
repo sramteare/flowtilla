@@ -420,15 +420,23 @@ impl GlimmerParser {
         (isize::try_from(i).unwrap_or(isize::MAX), n)
     }
 
+    /// The kind the text message in flight carries: `Reasoning` while the
+    /// message is to `self`, `Content` otherwise - the split Python's `_text`
+    /// (basalt @ museglimmer.py:120-132) and `finish` (168-183) make on
+    /// `self.state` for `reasoning_content` and `content`.
+    fn text_kind(&self) -> EventKind {
+        if self.state == GlimmerState::Reasoning {
+            EventKind::Reasoning
+        } else {
+            EventKind::Content
+        }
+    }
+
     /// Python `_text` (basalt @ museglimmer.py:120-132): a text message's
     /// body; text is held back while it may still be the start of a marker.
     fn text(&mut self, out: &mut Vec<Event>) -> bool {
         let (i, n) = self.end();
-        let kind = if self.state == GlimmerState::Reasoning {
-            EventKind::Reasoning
-        } else {
-            EventKind::Content
-        };
+        let kind = self.text_kind();
         if i >= 0 {
             let i = usize::try_from(i).unwrap_or(0);
             if i > 0 {
@@ -544,11 +552,7 @@ impl GlimmerParser {
             }
             GlimmerState::Reasoning | GlimmerState::Content => {
                 if !self.buf.is_empty() {
-                    let kind = if self.state == GlimmerState::Reasoning {
-                        EventKind::Reasoning
-                    } else {
-                        EventKind::Content
-                    };
+                    let kind = self.text_kind();
                     out.push(Event {
                         kind,
                         text: std::mem::take(&mut self.buf),

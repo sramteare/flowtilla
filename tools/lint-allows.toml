@@ -351,6 +351,16 @@ lints = ["dead_code", "clippy::too_many_lines"]
 reason = "the corpus replay's converter carries the route shapes and the gap class in one fn, and the render_models helper set is loaded whole"
 
 [[allow]]
+path = "crates/flowtilla-engine/tests/basalt_museglimmer_render.rs"
+lints = ["dead_code"]
+reason = "the shared data/basalt_le4/render_models.rs helper set is loaded whole and only part is used"
+
+[[allow]]
+path = "crates/flowtilla-engine/tests/shaping_museglimmer.rs"
+lints = ["dead_code"]
+reason = "the shared shaper_dialect helper module is loaded whole and only its marks are used"
+
+[[allow]]
 path = "crates/flowtilla-server/tests/basalt_ds41_chat_binary.rs"
 lints = ["dead_code", "clippy::too_many_lines"]
 reason = "the rig copies basalt_qwen_chat_binary.rs's helpers whole (proc_guard::descendants belongs to the qwen rig's ended()), and the witness is one done-when test"

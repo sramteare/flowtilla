@@ -30,6 +30,7 @@ use flowtilla_models::jinja::{ChatTemplate, TemplateError};
 use flowtilla_models::parse::forced_call;
 use flowtilla_models::qwen4_dialect::{effort_level, EffortInput};
 use flowtilla_models::qwen4_encoding::{self, EncodeOptions};
+use flowtilla_models::qwen_dialect::Caps;
 
 use crate::generate::{GenRequest, Prompt, ToolChoice, ToolSpec};
 use crate::outcome::EngineError;
@@ -70,6 +71,34 @@ pub fn qwen4_effort_hook(level: &str) -> Result<String, String> {
         EffortInput::Str(level.to_string())
     };
     effort_level(&typed)
+}
+
+/// A dialect's `caps` as the JSON object `/props` answers under
+/// `chat_template_caps` (`dict(dialect.caps)`, basalt @ 0db0a4faa,
+/// serve/handler.py 945-980), in Python's key order - the one build both
+/// ported dialects share: [`deepseek41::caps_json`](deepseek41::caps_json)
+/// over `DeepSeek41.caps` (serve/models/deepseek41.py 241-242) and
+/// [`museglimmer::caps_json`](museglimmer::caps_json) over
+/// `MuseGlimmer.caps` (serve/models/museglimmer.py 252-253) - the same
+/// [`Caps`] fields in the same order.
+#[must_use]
+pub fn caps_json(caps: &Caps) -> Map<String, Value> {
+    let mut map = Map::new();
+    map.insert("supports_tool_calls".to_string(), json!(caps.supports_tool_calls));
+    map.insert(
+        "supports_parallel_tool_calls".to_string(),
+        json!(caps.supports_parallel_tool_calls),
+    );
+    map.insert(
+        "supports_reasoning_effort".to_string(),
+        json!(caps.supports_reasoning_effort),
+    );
+    map.insert("supports_system_role".to_string(), json!(caps.supports_system_role));
+    map.insert(
+        "supports_preserve_reasoning".to_string(),
+        json!(caps.supports_preserve_reasoning),
+    );
+    map
 }
 
 /// One model's chat render, built once at start-up by `LC5b` beside its

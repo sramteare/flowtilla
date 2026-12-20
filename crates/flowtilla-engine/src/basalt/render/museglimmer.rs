@@ -50,27 +50,13 @@ pub fn effort_hook(level: &str) -> Result<String, String> {
 
 /// The Muse Glimmer `caps` (basalt @ v0.10.0, serve/models/museglimmer.py
 /// 252-253) as the JSON object `/props` answers under `chat_template_caps`
-/// (`dict(dialect.caps)`), in Python's key order - the same build
-/// [`deepseek41::caps_json`](super::deepseek41::caps_json) does for V4.1.
+/// (`dict(dialect.caps)`), in Python's key order - the shared
+/// [`caps_json`](super::caps_json) build over [`museglimmer_dialect::CAPS`],
+/// the same build [`deepseek41::caps_json`](super::deepseek41::caps_json)
+/// does for V4.1.
 #[must_use]
 pub fn caps_json() -> Map<String, Value> {
-    let caps = museglimmer_dialect::CAPS;
-    let mut map = Map::new();
-    map.insert("supports_tool_calls".to_string(), json!(caps.supports_tool_calls));
-    map.insert(
-        "supports_parallel_tool_calls".to_string(),
-        json!(caps.supports_parallel_tool_calls),
-    );
-    map.insert(
-        "supports_reasoning_effort".to_string(),
-        json!(caps.supports_reasoning_effort),
-    );
-    map.insert("supports_system_role".to_string(), json!(caps.supports_system_role));
-    map.insert(
-        "supports_preserve_reasoning".to_string(),
-        json!(caps.supports_preserve_reasoning),
-    );
-    map
+    super::caps_json(&museglimmer_dialect::CAPS)
 }
 
 /// Build the Muse Glimmer chat render of one model: the pack's Jinja chat
