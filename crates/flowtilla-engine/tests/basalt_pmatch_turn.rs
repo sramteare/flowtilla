@@ -5,7 +5,9 @@
 //! `tools/pmatch_turn_fixtures.py` over Basalt v0.10.0, `tests/data/basalt_pmatch_turn/meet.json`
 //! (19 cases) and `pick_slot.json` (26 cases).  The JSON is the Python's own output: never edit it.
 
+use flowtilla_engine::basalt::session::board::SlotMatch;
 use flowtilla_engine::basalt::session::SlotBoard;
+use flowtilla_engine::basalt::wire::EngineLine;
 use serde_json::Value;
 
 const MEET: &str = include_str!("data/basalt_pmatch_turn/meet.json");
@@ -51,21 +53,21 @@ fn owners(v: &Value) -> Vec<Option<String>> {
         .collect()
 }
 
-/// One `_meet` reply: the board reads the line's words, and the reply is Python's - the refusal
-/// text, or the match and the turn positions - with the idle slots' held corrected as read.
+/// One `_meet` reply through the real path: parse the case's line with the wire's
+/// `EngineLine` parser, then call `apply_pmatch` with its typed entries. The reply is
+/// Python's - the refusal text, or the folded meet - with the idle slots' held
+/// corrected as read.
 fn meet_case(c: &Value) -> Result<(), String> {
     let name = c["name"].as_str().expect("the case is named");
     let batch = usize::try_from(c["batch"].as_u64().expect("the batch")).expect("the batch");
-    let fields: Vec<String> = c["line"]
-        .as_str()
-        .expect("the line")
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let line = c["line"].as_str().expect("the line");
+    let EngineLine::Pmatch { entries, raw, .. } = EngineLine::parse(line) else {
+        return Err(format!("{name}: wire did not parse the line as PMATCH"));
+    };
     let mut board = SlotBoard::new(batch);
     board.busy = bools(&c["busy"]);
     board.held = ints(&c["held_before"]);
-    let got = board.apply_pmatch(&fields, batch);
+    let got = board.apply_pmatch(&entries, batch, &raw);
     let mut bad: Vec<String> = Vec::new();
     if let Some(want) = c.get("error") {
         match got {
@@ -74,16 +76,23 @@ fn meet_case(c: &Value) -> Result<(), String> {
                     bad.push(format!("error text: got {err:?}, Python {want:?}"));
                 }
             }
-            Ok((meet, turns)) => bad.push(format!("refused by Python, read Ok(({meet:?}, {turns:?})")),
+            Ok(meet) => bad.push(format!("refused by Python, read Ok({meet:?})")),
         }
     } else {
         let want_meet = ints(&c["meet"]);
         let want_turns = turns(&c["turns"]);
         match got {
-            Ok((meet, got_turns)) => {
-                if meet != want_meet {
-                    bad.push(format!("meet: got {meet:?}, Python {want_meet:?}"));
+            Ok(meet) => {
+                let got_meet: Vec<i64> = meet.iter().map(|s| s.matched).collect();
+                if got_meet != want_meet {
+                    bad.push(format!("meet: got {got_meet:?}, Python {want_meet:?}"));
                 }
+                let got_turns: Vec<usize> = meet
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.turn)
+                    .map(|(b, _)| b)
+                    .collect();
                 if got_turns != want_turns {
                     bad.push(format!("turns: got {got_turns:?}, Python {want_turns:?}"));
                 }
@@ -112,12 +121,20 @@ fn pick_case(c: &Value) -> Result<(), String> {
     board.cancelled = bools(&c["cancelled"]);
     board.owner = owners(&c["owner"]);
     let want = c["want"].as_u64().map(|w| usize::try_from(w).expect("a slot"));
+    let turn_set = turns(&c["turns"]);
+    let meet: Vec<SlotMatch> = ints(&c["meet"])
+        .into_iter()
+        .enumerate()
+        .map(|(b, matched)| SlotMatch {
+            matched,
+            turn: turn_set.contains(&b),
+        })
+        .collect();
     let got = board.pick_slot(
-        &ints(&c["meet"]),
+        &meet,
         c["size"].as_i64().expect("the size"),
         c["session"].as_str(),
         c["pin"].as_bool().expect("the pin flag"),
-        &turns(&c["turns"]),
     );
     if got == want {
         Ok(())

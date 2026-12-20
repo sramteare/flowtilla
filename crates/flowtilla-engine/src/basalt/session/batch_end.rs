@@ -154,28 +154,28 @@ impl BatchCore {
         };
         let want = board.batch.max(slot + 1);
         if self.meet.len() < want {
-            self.meet.resize(want, 0);
+            self.meet.resize(want, super::board::SlotMatch::default());
         }
         if self.epoch.len() < want {
             self.epoch.resize(want, 0);
         }
         if let (Some(slot_meet), Some(slot_epoch)) = (self.meet.get_mut(slot), self.epoch.get_mut(slot)) {
-            *slot_meet = m;
+            slot_meet.matched = m; // the folded `:turn` flag is not `note`'s to touch
             *slot_epoch = e;
         }
     }
 
     /// `meets()` (P1469-1470): what each slot still covers of the prompt — nothing once its
     /// epoch moved.
-    pub(super) fn meets(&self, board: &SlotBoard) -> Vec<i64> {
+    pub(super) fn meets(&self, board: &SlotBoard) -> Vec<super::board::SlotMatch> {
         (0..board.batch)
             .map(|b| {
-                let m = self.meet.get(b).copied().unwrap_or(0);
+                let m = self.meet.get(b).copied().unwrap_or_default();
                 let e = self.epoch.get(b).copied().unwrap_or(0);
                 if e == board.epoch.get(b).copied().unwrap_or(0) {
                     m
                 } else {
-                    0
+                    super::board::SlotMatch::default()
                 }
             })
             .collect()

@@ -40,7 +40,6 @@ impl BatchCore {
                 self.size(),
                 self.spec.session.as_deref(),
                 self.spec.pin_session,
-                &self.turns,
             ) {
                 None => alone = false,
                 Some(s) => {
@@ -199,7 +198,6 @@ impl BatchCore {
                 self.size(),
                 self.spec.session.as_deref(),
                 self.spec.pin_session,
-                &self.turns,
             ) {
                 // the slot the partial read will wait in (P1540-1544)
                 board.busy[s] = true;
