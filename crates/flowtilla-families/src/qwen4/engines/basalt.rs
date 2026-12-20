@@ -70,8 +70,8 @@ impl Renderer for Qwen4Renderer {
 /// The `Qwen4` arm of the render's template match (the parent's
 /// `render_text`): the segment encoder over the
 /// template's own keyword options, with the request's preserve over the
-/// template's own default (`serve/frontend.py` 743 +
-/// `serve/models/qwen4_encoding.py` 147-151).
+/// template's own default (`serve/frontend.py::openai_to_messages` (743) +
+/// `serve/models/qwen4_encoding.py::Qwen4ChatEncoder.normalize_messages` (147-151)).
 ///
 /// # Errors
 ///
@@ -94,8 +94,9 @@ pub fn render(
             // above; an on request names no switch.
             enable_thinking: if thinking { None } else { Some(false) },
             reasoning_effort: effort.map(str::to_string),
-            // serve/frontend.py 743 + serve/models/qwen4_encoding.py
-            // 147-151: the request's preserve_reasoning over the
+            // `serve/frontend.py::openai_to_messages` (743) +
+            // `serve/models/qwen4_encoding.py::Qwen4ChatEncoder.normalize_messages`
+            // (147-151): the request's preserve_reasoning over the
             // template's own default (None = absent).
             preserve_thinking: preserve.or(base.preserve_thinking),
         },
@@ -143,7 +144,7 @@ pub fn shape_model(
     // exactly one id AND differ from its parse_special=False encoding (the
     // same bytes either way means the pack has no control token for it); the
     // id maps to the tag's mark text (Python's LITERAL_TAGS, here
-    // `dialect::mark`, the MARK dict of serve/models/qwen4.py 19).
+    // `dialect::mark`, the MARK dict of `serve/models/qwen4.py::MARK` (19)).
     let mut marks = HashMap::new();
     for tag in MARKED_TAGS {
         let ids = tok.encode(tag, true, &[], &[]).map_err(KitError::Tokenizer)?;
