@@ -2584,6 +2584,30 @@ mod tests {
         assert!(ops.try_recv().is_err(), "no account beyond the {HELD_CALLS} calls");
     }
 
+    /// The engine block of the `model-a` test model for `view`, with the
+    /// summed `not_understood` pair the caller counted.
+    fn engine_block_of(view: Option<&EngineView>, not_understood: Option<NotUnderstood>) -> Value {
+        ModelState {
+            name: "model-a",
+            status: None,
+            replicas: &[],
+            in_flight: 0,
+            live: Vec::new(),
+            records: Vec::new(),
+            live_facts: None,
+            facts: None,
+            queue_depth: None,
+            engine_view: view,
+            not_understood,
+            accounting: Accounting::zero(0),
+            best: None,
+            now_ns: 0,
+            telemetry: Value::Null,
+            prom: empty_prom(),
+        }
+        .engine_json()
+    }
+
     /// EU2 step B: the model's engine block carries the backend's engine-reply figures, and a model
     /// whose engine answers no view - every adapter but Basalt today - keeps its block exactly as
     /// it was.
@@ -2591,28 +2615,6 @@ mod tests {
     fn not_understood_the_engine_block_carries_the_backend_figures() {
         use flowtilla_engine::backend::NotUnderstood;
         use serde_json::json;
-
-        fn block(view: Option<&EngineView>) -> Value {
-            ModelState {
-                name: "model-a",
-                status: None,
-                replicas: &[],
-                in_flight: 0,
-                live: Vec::new(),
-                records: Vec::new(),
-                live_facts: None,
-                facts: None,
-                queue_depth: None,
-                engine_view: view,
-                not_understood: view.map(|view| view.not_understood),
-                accounting: Accounting::zero(0),
-                best: None,
-                now_ns: 0,
-                telemetry: Value::Null,
-                prom: empty_prom(),
-            }
-            .engine_json()
-        }
         let view = EngineView {
             not_understood: NotUnderstood {
                 malformed: 2,
@@ -2620,7 +2622,7 @@ mod tests {
             },
             ..EngineView::default()
         };
-        let engine = block(Some(&view));
+        let engine = engine_block_of(Some(&view), Some(view.not_understood));
         assert_eq!(
             engine["not_understood"],
             json!({"malformed": 2, "unknown_word": 1}),
@@ -2636,7 +2638,7 @@ mod tests {
             "the new key goes last and the old ones keep their place"
         );
         assert!(
-            block(None).get("not_understood").is_none(),
+            engine_block_of(None, None).get("not_understood").is_none(),
             "a model whose engine answers no view keeps its block as it was"
         );
     }
@@ -2647,28 +2649,6 @@ mod tests {
     fn wire_profile_the_engine_block_carries_the_profile() {
         use flowtilla_engine::basalt::wire_profile::{ProtocolId, WireProfile};
         use serde_json::json;
-
-        fn block(view: Option<&EngineView>) -> Value {
-            ModelState {
-                name: "model-a",
-                status: None,
-                replicas: &[],
-                in_flight: 0,
-                live: Vec::new(),
-                records: Vec::new(),
-                live_facts: None,
-                facts: None,
-                queue_depth: None,
-                engine_view: view,
-                not_understood: None,
-                accounting: Accounting::zero(0),
-                best: None,
-                now_ns: 0,
-                telemetry: Value::Null,
-                prom: empty_prom(),
-            }
-            .engine_json()
-        }
         let view = EngineView {
             wire_profile: Some(WireProfile {
                 protocol: ProtocolId::V010,
@@ -2680,7 +2660,7 @@ mod tests {
             }),
             ..EngineView::default()
         };
-        let engine = block(Some(&view));
+        let engine = engine_block_of(Some(&view), None);
         assert_eq!(
             engine["wire_profile"],
             json!({
@@ -2700,8 +2680,11 @@ mod tests {
             allow_unverified_engine: true,
             ..view.clone()
         };
-        assert_eq!(block(Some(&overridden))["allow_unverified_engine"], json!(true));
-        assert!(block(None).get("wire_profile").is_none());
+        assert_eq!(
+            engine_block_of(Some(&overridden), None)["allow_unverified_engine"],
+            json!(true)
+        );
+        assert!(engine_block_of(None, None).get("wire_profile").is_none());
     }
 
     /// EU2 fix 1 item 3: every replica of a pool model has its own backend

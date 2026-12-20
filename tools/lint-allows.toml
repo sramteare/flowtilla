@@ -103,7 +103,11 @@ reason = "handshake takes the eight distinct inputs: the stdout pipe, the contro
 
 [[allow]]
 path = "crates/flowtilla-engine/src/basalt/wire_profile.rs"
-lints = ["clippy::struct_excessive_bools", "clippy::unwrap_used", "clippy::expect_used"]
+lints = [
+  "clippy::struct_excessive_bools",
+  "clippy::unwrap_used",
+  "clippy::expect_used",
+]
 reason = "WireProfile's four flags are independent engine facts, not states; the unit table asserts on select's answers"
 
 [[allow]]
