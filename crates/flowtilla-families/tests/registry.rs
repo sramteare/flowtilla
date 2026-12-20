@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use std::collections::BTreeSet;
 
 use flowtilla_engine::basalt::pack::{dialect_for as engine_dialect_for, DialectKind, PackError};
@@ -20,7 +18,11 @@ fn named_archs_select_their_family_by_name() {
         ("museglimmer", "museglimmer", DialectKind::MuseGlimmer),
     ];
     for (arch, name, kind) in cases {
-        let selected = dialect_for(Some(arch), None, None).unwrap();
+        let Ok(selected) = dialect_for(Some(arch), None, None) else {
+            panic!(
+                "named_archs_select_their_family_by_name: dialect_for(Some({arch:?}), None, None) returned an error, a family was expected"
+            )
+        };
         assert_eq!(selected.family.spec().name, name, "arch {arch}");
         assert_eq!(selected.claim, Claim::Named, "arch {arch}");
         assert_eq!(
@@ -48,7 +50,11 @@ fn unknown_arch_gives_no_dialect_with_the_engine_message() {
     let Err(families_err) = dialect_for(Some("nope"), None, None) else {
         panic!("dialect_for(\"nope\") answered a family, NoDialect was expected")
     };
-    let engine_err = engine_dialect_for(Some("nope"), None, None).unwrap_err();
+    let Err(engine_err) = engine_dialect_for(Some("nope"), None, None) else {
+        panic!(
+            "unknown_arch_gives_no_dialect_with_the_engine_message: engine_dialect_for(Some(\"nope\"), None, None) answered a dialect, NoDialect was expected"
+        )
+    };
     assert_eq!(families_err, engine_err);
     if let PackError::NoDialect { arch } = families_err {
         assert_eq!(arch, "'nope'");
@@ -60,28 +66,44 @@ fn unknown_arch_gives_no_dialect_with_the_engine_message() {
 #[test]
 fn qwen35_template_probe_selects_qwen4() {
     // Design section 10, coverage test 2.
-    let selected = dialect_for(Some("qwen35"), Some(QWEN4_TEMPLATE), None).unwrap();
+    let Ok(selected) = dialect_for(Some("qwen35"), Some(QWEN4_TEMPLATE), None) else {
+        panic!(
+            "qwen35_template_probe_selects_qwen4: dialect_for(Some(\"qwen35\"), Some(QWEN4_TEMPLATE), None) returned an error, qwen4 was expected"
+        )
+    };
     assert_eq!(selected.family.spec().name, "qwen4");
     assert_eq!(selected.claim, Claim::Qwen4);
 }
 
 #[test]
 fn qwen35_real_template_selects_qwen_fallback() {
-    let selected = dialect_for(Some("qwen35"), Some(QWEN35_TEMPLATE), None).unwrap();
+    let Ok(selected) = dialect_for(Some("qwen35"), Some(QWEN35_TEMPLATE), None) else {
+        panic!(
+            "qwen35_real_template_selects_qwen_fallback: dialect_for(Some(\"qwen35\"), Some(QWEN35_TEMPLATE), None) returned an error, the qwen fallback was expected"
+        )
+    };
     assert_eq!(selected.family.spec().name, "qwen");
     assert_eq!(selected.claim, Claim::QwenFallback);
 }
 
 #[test]
 fn qwen4_protocol_with_no_template_selects_qwen4() {
-    let selected = dialect_for(Some("qwen35"), None, Some("qwen4")).unwrap();
+    let Ok(selected) = dialect_for(Some("qwen35"), None, Some("qwen4")) else {
+        panic!(
+            "qwen4_protocol_with_no_template_selects_qwen4: dialect_for(Some(\"qwen35\"), None, Some(\"qwen4\")) returned an error, qwen4 was expected"
+        )
+    };
     assert_eq!(selected.family.spec().name, "qwen4");
     assert_eq!(selected.claim, Claim::Qwen4);
 }
 
 #[test]
 fn none_arch_with_nothing_selects_qwen() {
-    let selected = dialect_for(None, None, None).unwrap();
+    let Ok(selected) = dialect_for(None, None, None) else {
+        panic!(
+            "none_arch_with_nothing_selects_qwen: dialect_for(None, None, None) returned an error, the qwen fallback was expected"
+        )
+    };
     assert_eq!(selected.family.spec().name, "qwen");
     assert_eq!(selected.claim, Claim::QwenFallback);
 }
