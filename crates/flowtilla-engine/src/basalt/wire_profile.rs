@@ -1,0 +1,256 @@
+//! The wire profile: which engine protocol a started engine speaks.
+//!
+//! The engine's version, known at READY (the `INFO engine=` word, else the
+//! BUILD.json seed), picks one of the verified ranges in [`RANGES`]. A range
+//! says what the wire reader may accept from its engines: the 0.10.0 range
+//! carries the `PMATCH` `:turn` reply, the older range does not (the live
+//! 0.7.2 fork has no `:turn` literal). `ERR context_kv_room` is NOT a version
+//! fact — the 0.7.2 fork backports it — so it stays accepted on every
+//! profile. `media_cache` is an INFO fact, not a version fact: it comes from
+//! the `INFO media_cache=1` word wherever the engine prints it.
+
+use std::fmt;
+
+use crate::basalt::metrics_agg::InfoWords;
+
+/// One verified engine protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtocolId {
+    /// Engines from 0.0.0 up to (not including) 0.10.0.
+    V07,
+    /// Engines from 0.10.0 up to (not including) 0.11.0.
+    V010,
+}
+
+impl fmt::Display for ProtocolId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProtocolId::V07 => write!(f, "v07"),
+            ProtocolId::V010 => write!(f, "v010"),
+        }
+    }
+}
+
+/// One verified range: `(protocol, start, end)`, start inclusive and end
+/// exclusive.
+pub type VersionRange = (ProtocolId, (u32, u32, u32), (u32, u32, u32));
+
+/// The one table of verified ranges, in version order. A version in a range
+/// speaks that protocol; a version at or past the last range's end is
+/// newer than every verified range.
+pub const RANGES: [VersionRange; 2] = [
+    (ProtocolId::V07, (0, 0, 0), (0, 10, 0)),
+    (ProtocolId::V010, (0, 10, 0), (0, 11, 0)),
+];
+
+/// The newest Basalt engine whose replies this wire reader is verified
+/// against: the newest range's start, 0.10.0. An engine NEWER than this may
+/// have changed a reply format this reader does not know; raise it only
+/// after an engine-delta run (`tools/engine_delta`) and the ports it lists.
+pub const VERIFIED_ENGINE_VERSION: (u32, u32, u32) = RANGES[1].1;
+
+/// The profile one started engine runs under, built once at READY and kept
+/// for the engine's life.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // the four flags are independent facts of the engine, not states
+pub struct WireProfile {
+    /// The protocol the engine's version picks.
+    pub protocol: ProtocolId,
+    /// The version the profile was picked from, `None` for the fallback.
+    pub version: Option<(u32, u32, u32)>,
+    /// `PMATCH` entries may end with `:turn` (V010 only).
+    pub pmatch_turn: bool,
+    /// The engine advertised `media_cache=1` in its INFO words.
+    pub media_cache: bool,
+    /// No version was known at READY: the newest protocol was picked.
+    pub fallback: bool,
+    /// Newer than every verified range, started under the model's
+    /// `allow-unverified-engine` override.
+    pub unverified: bool,
+}
+
+/// Why [`select`] refused: the engine's version is newer than every
+/// verified range and the model did not set `allow-unverified-engine`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// The version the engine reported.
+    pub version: (u32, u32, u32),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (major, minor, patch) = self.version;
+        let (v_major, v_minor, v_patch) = VERIFIED_ENGINE_VERSION;
+        write!(
+            f,
+            "engine {major}.{minor}.{patch} is newer than {v_major}.{v_minor}.{v_patch}, \
+             the newest version Flowtilla's wire reading is verified for"
+        )
+    }
+}
+
+/// Pick the profile for an engine whose version (the INFO `engine=` word,
+/// else the BUILD.json seed, else `None`) is `version`: a version in a
+/// verified range picks that range's protocol, a newer version is a
+/// [`Refusal`] unless `allow_unverified` (then the newest protocol,
+/// `unverified`), and no version picks the newest protocol as a `fallback`.
+/// `pmatch_turn` is true exactly for V010; `media_cache` comes from the
+/// INFO words, on every protocol.
+///
+/// # Errors
+/// A version newer than every verified range, unless `allow_unverified`.
+pub fn select(
+    version: Option<(u32, u32, u32)>,
+    info: &InfoWords,
+    allow_unverified: bool,
+) -> Result<WireProfile, Refusal> {
+    let media_cache = media_cache_of(info);
+    let Some(version) = version else {
+        let (protocol, _, _) = RANGES[RANGES.len() - 1];
+        return Ok(WireProfile {
+            protocol,
+            version: None,
+            pmatch_turn: protocol == ProtocolId::V010,
+            media_cache,
+            fallback: true,
+            unverified: false,
+        });
+    };
+    for &(protocol, start, end) in &RANGES {
+        if start <= version && version < end {
+            return Ok(WireProfile {
+                protocol,
+                version: Some(version),
+                pmatch_turn: protocol == ProtocolId::V010,
+                media_cache,
+                fallback: false,
+                unverified: false,
+            });
+        }
+    }
+    // Newer than every range (older than every range cannot happen: V07
+    // starts at 0.0.0).
+    if !allow_unverified {
+        return Err(Refusal { version });
+    }
+    let (protocol, _, _) = RANGES[RANGES.len() - 1];
+    Ok(WireProfile {
+        protocol,
+        version: Some(version),
+        pmatch_turn: protocol == ProtocolId::V010,
+        media_cache,
+        fallback: false,
+        unverified: true,
+    })
+}
+
+/// Whether the INFO words carry `media_cache=1` (an integer 1, or its
+/// string form).
+fn media_cache_of(info: &InfoWords) -> bool {
+    match info.map().get("media_cache") {
+        Some(serde_json::Value::Number(n)) => n.as_u64() == Some(1),
+        Some(serde_json::Value::String(s)) => s == "1",
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // tools/lint-allows.toml: the unit table asserts on select's answers
+mod tests {
+    use super::{select, ProtocolId, WireProfile, VERIFIED_ENGINE_VERSION};
+    use crate::basalt::metrics_agg::InfoWords;
+
+    fn info(line: Option<&str>) -> InfoWords {
+        let mut words = InfoWords::default();
+        if let Some(line) = line {
+            words.update_line(line);
+        }
+        words
+    }
+
+    fn picked(version: Option<(u32, u32, u32)>, line: Option<&str>, allow: bool) -> WireProfile {
+        select(version, &info(line), allow).expect("the version picks a profile")
+    }
+
+    #[test]
+    fn verified_version_is_the_newest_range_start() {
+        assert_eq!(VERIFIED_ENGINE_VERSION, (0, 10, 0));
+    }
+
+    #[test]
+    fn the_fake_engine_version_is_v07() {
+        let profile = picked(Some((0, 0, 1)), None, false);
+        assert_eq!(profile.protocol, ProtocolId::V07);
+        assert_eq!(profile.version, Some((0, 0, 1)));
+        assert!(!profile.pmatch_turn);
+        assert!(!profile.media_cache);
+        assert!(!profile.fallback);
+        assert!(!profile.unverified);
+    }
+
+    #[test]
+    fn the_live_072_is_v07() {
+        let profile = picked(Some((0, 7, 2)), None, false);
+        assert_eq!(profile.protocol, ProtocolId::V07);
+        assert!(!profile.pmatch_turn);
+    }
+
+    #[test]
+    fn versions_below_010_are_v07() {
+        assert_eq!(picked(Some((0, 9, 99)), None, false).protocol, ProtocolId::V07);
+        assert_eq!(picked(Some((0, 0, 0)), None, false).protocol, ProtocolId::V07);
+    }
+
+    #[test]
+    fn the_010_range_is_v010() {
+        for version in [(0, 10, 0), (0, 10, 7)] {
+            let profile = picked(Some(version), None, false);
+            assert_eq!(profile.protocol, ProtocolId::V010, "{version:?}");
+            assert!(profile.pmatch_turn, "{version:?}");
+            assert!(!profile.unverified);
+        }
+    }
+
+    #[test]
+    fn a_newer_version_is_refused() {
+        let words = info(None);
+        assert_eq!(select(Some((0, 11, 0)), &words, false).unwrap_err().version, (0, 11, 0));
+        assert!(select(Some((0, 12, 0)), &words, false).is_err());
+        assert!(select(Some((1, 0, 0)), &words, false).is_err());
+    }
+
+    #[test]
+    fn a_newer_version_with_the_override_is_unverified_newest() {
+        let profile = picked(Some((0, 11, 0)), None, true);
+        assert_eq!(profile.protocol, ProtocolId::V010);
+        assert!(profile.unverified);
+        assert!(profile.pmatch_turn);
+        assert!(!profile.fallback);
+        assert_eq!(profile.version, Some((0, 11, 0)));
+    }
+
+    #[test]
+    fn no_version_falls_back_to_the_newest() {
+        let profile = picked(None, None, false);
+        assert_eq!(profile.protocol, ProtocolId::V010);
+        assert_eq!(profile.version, None);
+        assert!(profile.fallback);
+        assert!(profile.pmatch_turn);
+        assert!(!profile.unverified);
+    }
+
+    #[test]
+    fn media_cache_comes_from_the_info_words_on_every_protocol() {
+        assert!(picked(Some((0, 10, 0)), Some("INFO media_cache=1"), false).media_cache);
+        assert!(picked(Some((0, 7, 2)), Some("INFO media_cache=1"), false).media_cache);
+        assert!(!picked(Some((0, 10, 0)), Some("INFO media_cache=0"), false).media_cache);
+        assert!(!picked(Some((0, 10, 0)), Some("INFO engine=0.10.0"), false).media_cache);
+        assert!(!picked(Some((0, 10, 0)), None, false).media_cache);
+    }
+
+    #[test]
+    fn protocol_display() {
+        assert_eq!(ProtocolId::V07.to_string(), "v07");
+        assert_eq!(ProtocolId::V010.to_string(), "v010");
+    }
+}

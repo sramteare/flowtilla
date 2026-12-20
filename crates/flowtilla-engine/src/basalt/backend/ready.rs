@@ -22,6 +22,7 @@ use tokio::sync::watch;
 
 use crate::basalt::metrics_agg::{InfoWords, InfoWordsCell};
 use crate::basalt::wire;
+use crate::basalt::wire_profile::{self, WireProfile};
 
 use super::facts;
 use super::lines::{deliver, RoutedLine, Sinks};
@@ -42,6 +43,9 @@ pub(crate) struct ReadyOk {
     pub can_stop: bool,
     /// The `INFO ` facts merged before READY: `self.info` (process.py:381).
     pub info: BTreeMap<String, String>,
+    /// The wire profile picked at READY from the engine's version: the
+    /// pump and the session task run under it for the engine's life.
+    pub wire_profile: WireProfile,
     /// The stdout pipe, positioned right after the READY line - the pump
     /// thread's start, where Python starts `self.pump` (process.py:479).
     pub pipe: BufReader<ChildStdout>,
@@ -144,9 +148,9 @@ fn ready_pump(
     }
 }
 
-/// What the version gate ([`version_gate`]) needs off the start at the READY
-/// point: the model the engine runs - the refusal's words name it - and the
-/// model's `allow-unverified-engine` option, the override the gate honours.
+/// What the wire-profile pick needs off the start at the READY point: the
+/// model the engine runs - the refusal's words name it - and the model's
+/// `allow-unverified-engine` option, the override the pick honours.
 pub(crate) struct VersionGateInput<'a> {
     /// The model's name ([`crate::backend::LaunchSpec::model`]).
     pub model: &'a str,
@@ -157,8 +161,8 @@ pub(crate) struct VersionGateInput<'a> {
 
 /// The handshake: pump thread out, READY facts back. Reads the control
 /// channel until `READY` within `ready_s` (the whole loop shares one
-/// deadline, like `ready_deadline` at process.py:378). At READY the
-/// version gate ([`version_gate`]) weighs the engine's version against
+/// deadline, like `ready_deadline` at process.py:378). At READY the wire
+/// profile pick weighs the engine's version against
 /// [`wire::VERIFIED_ENGINE_VERSION`]: a newer engine fails the start unless
 /// the model set `allow-unverified-engine`.
 #[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: the handshake's eight distinct inputs
@@ -251,16 +255,24 @@ pub(crate) async fn handshake(
     // The engine's own version (INFO engine=) beats the BUILD.json fallback
     // (process.py P437-439), at READY - after every pre-READY word is merged.
     words.send_modify(InfoWords::engine_override);
-    // The version gate (EU2 step A) at the same READY point: the version the
-    // words hold now - the INFO `engine=` word, else the BUILD.json seed, else
-    // none - against the newest engine this wire reader is verified for. Newer
-    // without the model's override: the start is refused and the child ends as
-    // every other failed start's does; newer with it, unknown or unparsable:
-    // one warning each, the start goes on.
+    // The wire profile (EU2 step A, PR2) at the same READY point: the version
+    // the words hold now - the INFO `engine=` word, else the BUILD.json seed,
+    // else none - picks the verified range the pump and the session run under.
+    // Newer without the model's override: the start is refused and the child
+    // ends as every other failed start's does; newer with it, or no usable
+    // version: one warning each, the start goes on.
     let raw_version = words.borrow().ready_version();
-    if let Err(message) = version_gate(gate.model, gate.allow_unverified_engine, raw_version.as_deref()) {
-        return Err(HandshakeFail::VersionGate { message, unparsed });
-    }
+    let parsed = raw_version.as_deref().and_then(wire::engine_version);
+    let wire_profile = match pick_profile(
+        gate.model,
+        gate.allow_unverified_engine,
+        parsed,
+        raw_version.as_deref(),
+        &words.borrow(),
+    ) {
+        Ok(profile) => profile,
+        Err(message) => return Err(HandshakeFail::VersionGate { message, unparsed }),
+    };
     let Ok(Some(pipe)) = tokio::time::timeout(PIPE_BACK, pipe_back_rx.recv()).await else {
         return Err(HandshakeFail::NoPipe { unparsed });
     };
@@ -268,10 +280,49 @@ pub(crate) async fn handshake(
         max_context,
         can_stop,
         info,
+        wire_profile,
         pipe,
         control: control_rx,
         unparsed,
     })
+}
+
+/// Pick the wire profile for the version the words hold at READY, warning
+/// for a fallback (no usable version) or an unverified start, and refusing
+/// a newer engine without the model's override. `raw` is the version string
+/// as the engine gave it, for the refusal's and warnings' words.
+fn pick_profile(
+    model: &str,
+    allow_unverified: bool,
+    parsed: Option<(u32, u32, u32)>,
+    raw: Option<&str>,
+    words: &InfoWords,
+) -> Result<WireProfile, String> {
+    let Ok(profile) = wire_profile::select(parsed, words, allow_unverified) else {
+        let seen = raw.unwrap_or_default();
+        return Err(format!(
+            "engine {seen} is newer than {}, the newest version Flowtilla's wire reading is verified for; \
+             set allow-unverified-engine: true on model {model} to run it anyway",
+            verified_version_text()
+        ));
+    };
+    if profile.fallback {
+        tracing::warn!(
+            model = %model,
+            "engine version unknown ({}); fell back to the newest wire profile {}",
+            raw.unwrap_or("none"),
+            profile.protocol
+        );
+    } else if profile.unverified {
+        let seen = raw.unwrap_or_default();
+        tracing::warn!(
+            model = %model,
+            "engine {seen} is newer than {}, the newest version Flowtilla's wire reading is verified for; \
+             allow-unverified-engine is set on model {model}, so the start goes on",
+            verified_version_text()
+        );
+    }
+    Ok(profile)
 }
 
 /// [`wire::VERIFIED_ENGINE_VERSION`] as the words say it: `0.10.0`.
@@ -280,45 +331,19 @@ fn verified_version_text() -> String {
     format!("{major}.{minor}.{patch}")
 }
 
-/// The version gate at the handshake's READY point (EU2 step A): the engine's
-/// version - the INFO `engine=` word's string as the engine gave it, else the
-/// BUILD.json seed, else none - against [`wire::VERIFIED_ENGINE_VERSION`], the
-/// newest engine this wire reader is verified for.
-///
-/// Newer: the start is refused (`Err`, the message naming both versions and the
-/// model's `allow-unverified-engine` override) unless the model set that
-/// override - then one `warn!` and the start goes on. Equal or older: nothing.
-/// Missing or unparsable: one `warn!` - the gate did not run - and the start
-/// goes on.
-fn version_gate(model: &str, allow_unverified_engine: bool, raw_version: Option<&str>) -> Result<(), String> {
-    let Some(parsed) = raw_version.and_then(wire::engine_version) else {
-        let shown = raw_version.unwrap_or("none");
-        tracing::warn!(model = %model, "engine version unknown ({shown}); the version gate did not run");
-        return Ok(());
-    };
-    if parsed <= wire::VERIFIED_ENGINE_VERSION {
-        return Ok(());
-    }
-    let verified = verified_version_text();
-    let seen = raw_version.unwrap_or_default();
-    if allow_unverified_engine {
-        tracing::warn!(
-            model = %model,
-            "engine {seen} is newer than {verified}, the newest version Flowtilla's wire reading is verified for; \
-             allow-unverified-engine is set on model {model}, so the start goes on"
-        );
-        return Ok(());
-    }
-    Err(format!(
-        "engine {seen} is newer than {verified}, the newest version Flowtilla's wire reading is verified for; \
-         set allow-unverified-engine: true on model {model} to run it anyway"
-    ))
-}
-
 /// EU2 fix 2: classify one line and count + warn it once, in the one
 /// place for its phase (the handshake pre-READY, the pump post-READY).
 fn note_not_understood(not_understood: &super::not_understood::Cell, model: &str, line: &str) {
-    match reader::not_understood(line) {
+    note_not_understood_profile(not_understood, model, line, true);
+}
+
+fn note_not_understood_profile(
+    not_understood: &super::not_understood::Cell,
+    model: &str,
+    line: &str,
+    pmatch_turn: bool,
+) {
+    match reader::not_understood_with(line, pmatch_turn) {
         Some(reader::NotUnderstood::Malformed) => {
             not_understood.note_malformed();
             tracing::warn!(model = %model, line = %line, "engine reply not understood");
@@ -343,6 +368,7 @@ pub(crate) fn pump(
     owner_ctl: &Sender<Command>,
     not_understood: &super::not_understood::Cell,
     model: &str,
+    wire_profile: &WireProfile,
 ) {
     // What Python's `line` variable and its finally carry (P518, P575-578):
     // the last line read, kept as the trailing `ERR`'s text.
@@ -379,7 +405,7 @@ pub(crate) fn pump(
         // EU2 fix 2: the one post-READY counting place - every line is
         // classified once here, whether or not a request is alive, and the
         // line still routes below exactly as before.
-        note_not_understood(not_understood, model, &text);
+        note_not_understood_profile(not_understood, model, &text, wire_profile.pmatch_turn);
         let routed = reader::route(&line, batch_slots);
         let fatal = matches!(routed.dest, Dest::Fatal);
         // The FATAL branch's `silent_note` (P546, P549), taken before the

@@ -36,6 +36,9 @@ pub(super) fn facts_of(ready: &Ready, can_stop: bool, silence_s: f64) -> EngineF
             text_prompt: on("text_prompt"),
             solo_any_slot: on("solo_any_slot"),
             slot0_solo: on("slot0_solo"),
+            // The wire profile sets this in `Task::new`; `facts_of` alone
+            // has no profile, so it stays strict until then.
+            pmatch_turn: false,
         },
         eos_ids: ready
             .info

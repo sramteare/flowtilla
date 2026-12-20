@@ -757,6 +757,28 @@ impl ModelState<'_> {
             pair.insert("unknown_word".to_string(), Value::from(counters.unknown_word));
             engine.insert("not_understood".to_string(), Value::Object(pair));
         }
+        // EU2 PR2: the wire profile the primary engine picked at READY (a
+        // Flowtilla addition, like `not_understood`), and the model's
+        // `allow_unverified_engine` switch, only when the model set it.
+        if let Some(profile) = view.and_then(|view| view.wire_profile.as_ref()) {
+            let mut wp = Map::new();
+            wp.insert("protocol".to_string(), Value::from(profile.protocol.to_string()));
+            wp.insert(
+                "version".to_string(),
+                match profile.version {
+                    Some((major, minor, patch)) => Value::from(format!("{major}.{minor}.{patch}")),
+                    None => Value::Null,
+                },
+            );
+            wp.insert("pmatch_turn".to_string(), Value::from(profile.pmatch_turn));
+            wp.insert("media_cache".to_string(), Value::from(profile.media_cache));
+            wp.insert("fallback".to_string(), Value::from(profile.fallback));
+            wp.insert("unverified".to_string(), Value::from(profile.unverified));
+            engine.insert("wire_profile".to_string(), Value::Object(wp));
+        }
+        if view.is_some_and(|view| view.allow_unverified_engine) {
+            engine.insert("allow_unverified_engine".to_string(), Value::from(true));
+        }
         Value::Object(engine)
     }
 
@@ -2617,6 +2639,69 @@ mod tests {
             block(None).get("not_understood").is_none(),
             "a model whose engine answers no view keeps its block as it was"
         );
+    }
+
+    /// EU2 PR2: the engine block carries the primary engine's wire profile,
+    /// and `allow_unverified_engine` only when the model set it.
+    #[test]
+    fn wire_profile_the_engine_block_carries_the_profile() {
+        use flowtilla_engine::basalt::wire_profile::{ProtocolId, WireProfile};
+        use serde_json::json;
+
+        fn block(view: Option<&EngineView>) -> Value {
+            ModelState {
+                name: "model-a",
+                status: None,
+                replicas: &[],
+                in_flight: 0,
+                live: Vec::new(),
+                records: Vec::new(),
+                live_facts: None,
+                facts: None,
+                queue_depth: None,
+                engine_view: view,
+                not_understood: None,
+                accounting: Accounting::zero(0),
+                best: None,
+                now_ns: 0,
+                telemetry: Value::Null,
+                prom: empty_prom(),
+            }
+            .engine_json()
+        }
+        let view = EngineView {
+            wire_profile: Some(WireProfile {
+                protocol: ProtocolId::V010,
+                version: Some((0, 10, 0)),
+                pmatch_turn: true,
+                media_cache: false,
+                fallback: false,
+                unverified: false,
+            }),
+            ..EngineView::default()
+        };
+        let engine = block(Some(&view));
+        assert_eq!(
+            engine["wire_profile"],
+            json!({
+                "protocol": "v010",
+                "version": "0.10.0",
+                "pmatch_turn": true,
+                "media_cache": false,
+                "fallback": false,
+                "unverified": false,
+            })
+        );
+        assert!(
+            engine.get("allow_unverified_engine").is_none(),
+            "unset, the key is absent: {engine}"
+        );
+        let overridden = EngineView {
+            allow_unverified_engine: true,
+            ..view.clone()
+        };
+        assert_eq!(block(Some(&overridden))["allow_unverified_engine"], json!(true));
+        assert!(block(None).get("wire_profile").is_none());
     }
 
     /// EU2 fix 1 item 3: every replica of a pool model has its own backend

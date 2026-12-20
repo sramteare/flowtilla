@@ -41,12 +41,9 @@ pub fn facts(line: &str) -> Vec<(String, String)> {
 /// `auto flags: ...`, printed once before READY (process.py:117).
 pub const AUTO_FLAGS: &str = "auto flags: ";
 
-/// The newest Basalt engine whose replies this wire reader is verified against: 0.10.0,
-/// the version that carries the PMATCH `:turn` reply (PR #224). An engine NEWER than
-/// this may have changed a reply format this reader does not know (the 0.10.0 change
-/// the gate exists for); raise it only after an engine-delta run (`tools/engine_delta`)
-/// and the ports it lists.
-pub const VERIFIED_ENGINE_VERSION: (u32, u32, u32) = (0, 10, 0);
+/// The newest verified engine version: the newest range's start in
+/// [`crate::basalt::wire_profile`].
+pub use crate::basalt::wire_profile::VERIFIED_ENGINE_VERSION;
 
 /// The version of an engine's `engine=` word: `major.minor.patch`, an optional `v` in
 /// front and an optional suffix after the patch (`0.10.0`, `v0.10.0`, `0.10.0-dev`,

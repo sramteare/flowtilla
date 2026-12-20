@@ -197,28 +197,41 @@ impl BasaltBackend {
         // media pipeline encodes through the sidecar's pipe when there is one.
         let resolved = self.resolved_vision();
         let sidecar = (resolved == Vision::Sidecar).then(|| self.sidecar()).flatten();
-        let handle = SessionTask::spawn(
-            lines,
-            ready,
-            BackendLinks {
-                door,
-                figures: Arc::clone(&self.conv_figures),
-                tm9: Arc::clone(&self.tm9),
-                suspend: self.suspend.watch_state(),
-                render,
-                vision: Arc::clone(vision),
-                video: self.video_watch(),
-                // Phase 4: the resolved kind the engine launched with (Fix 1's
-                // gates read it; `Off` is the no-vision text, a sidecar now
-                // ENCODES through its own process instead of being refused).
-                vision_mode: resolved,
-                sidecar,
-            },
-            replica,
-            generation,
-            sinks,
-            bounds,
-        );
+        let handle =
+            SessionTask::spawn(
+                lines,
+                ready,
+                BackendLinks {
+                    door,
+                    figures: Arc::clone(&self.conv_figures),
+                    tm9: Arc::clone(&self.tm9),
+                    suspend: self.suspend.watch_state(),
+                    render,
+                    vision: Arc::clone(vision),
+                    video: self.video_watch(),
+                    // Phase 4: the resolved kind the engine launched with (Fix 1's
+                    // gates read it; `Off` is the no-vision text, a sidecar now
+                    // ENCODES through its own process instead of being refused).
+                    vision_mode: resolved,
+                    sidecar,
+                    // EU2 PR2: the profile picked at READY, from the backend's
+                    // watch (set in `after_ready` before any session spawns).
+                    wire_profile: self.wire_profile.borrow().clone().unwrap_or(
+                        crate::basalt::wire_profile::WireProfile {
+                            protocol: crate::basalt::wire_profile::ProtocolId::V010,
+                            version: None,
+                            pmatch_turn: true,
+                            media_cache: false,
+                            fallback: true,
+                            unverified: false,
+                        },
+                    ),
+                },
+                replica,
+                generation,
+                sinks,
+                bounds,
+            );
         self.attach_session(handle.clone());
         Some(handle)
     }

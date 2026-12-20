@@ -322,6 +322,14 @@ pub enum NotUnderstood {
 /// result once per line, in the one place for its phase.
 #[must_use]
 pub fn not_understood(line: &str) -> Option<NotUnderstood> {
+    not_understood_with(line, true)
+}
+
+/// [`not_understood`] under a wire profile: on a profile without the
+/// `PMATCH` `:turn` form (`pmatch_turn` false), an entry ending `:turn` is
+/// malformed, as any `Err` entry is.
+#[must_use]
+pub fn not_understood_with(line: &str, pmatch_turn: bool) -> Option<NotUnderstood> {
     let s = wire::unframe(line);
     let word = s.split_whitespace().next()?;
     let known = PROTOCOL_LINES
@@ -335,7 +343,8 @@ pub fn not_understood(line: &str) -> Option<NotUnderstood> {
         let parsed = wire::EngineLine::parse(s);
         let malformed = matches!(parsed, wire::EngineLine::Other(_))
             || matches!(&parsed, wire::EngineLine::Pmatch { entries, .. }
-                if entries.iter().any(Result::is_err));
+                if entries.iter().any(Result::is_err)
+                    || (!pmatch_turn && entries.iter().any(|entry| entry.as_ref().is_ok_and(|e| e.turn))));
         return malformed.then_some(NotUnderstood::Malformed);
     }
     if word != "CUDA" && unknown_protocol_word(word) {
@@ -444,5 +453,18 @@ mod tests {
         assert_eq!(not_understood("ENCM"), Some(NotUnderstood::UnknownWord));
         // parse is not trimmed: a leading-whitespace INFO is refused as Other.
         assert_eq!(not_understood("  INFO engine=stub"), Some(NotUnderstood::Malformed));
+    }
+
+    /// A `:turn` entry is understood on a `:turn` profile and malformed on one
+    /// without it; a plain entry is understood on both.
+    #[test]
+    fn not_understood_with_turn_profile() {
+        use super::not_understood_with;
+        assert_eq!(not_understood_with("PMATCH 1 3:4:turn", true), None);
+        assert_eq!(
+            not_understood_with("PMATCH 1 3:4:turn", false),
+            Some(NotUnderstood::Malformed)
+        );
+        assert_eq!(not_understood_with("PMATCH 1 3:4", false), None);
     }
 }
