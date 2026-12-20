@@ -70,21 +70,22 @@ path. The "engines" are JSON knob files:
 ## Capturing wire transcripts
 
 Add `--wire-tap` and run the canary on a spare card (not the live router).
-Each engine gets its own `wire-tap` directory, `<out>/wire/current` and
-`<out>/wire/candidate`, and the report lists the resulting `*.wire` files
-relative to `--out`; a `wire:<engine>` check fails when an engine writes no
-transcript with the `# flowtilla wire tap v1` header. The canary's probes
-are synthetic (no user data), so captured transcripts contain only the
-canary's own prompts and replies.
+Each engine gets its own `wire-tap` directory, and transcripts are laid out
+as `<out>/wire/<engine>/<alias>/<generation>.wire`, and the report lists the
+resulting `*.wire` files relative to `--out`; a `wire:<engine>` check fails
+when an engine writes no transcript with the `# flowtilla wire tap v1`
+header. The canary's probes are synthetic (no user data), so captured
+transcripts contain only the canary's own prompts and replies.
 
 Never set wire-tap on the live router.
 
 After a passing capture, check the files for local paths and review them
 before copying:
 
-    grep -n -e "/h""ome/" -e "~""/" <out>/wire/*/*.wire <out>/wire/*/*/*.wire
+    find <out>/wire -type f -name '*.wire' -exec grep -n -e "/h""ome/" -e "/U""sers/" -e "/r""oot/" -e "~""/" {} +
 
-None are allowed. Then copy the reviewed files to
+No matches are allowed. Also scan by eye for hostnames, user names and
+tokens. Then copy the reviewed files to
 `crates/flowtilla-engine/tests/data/wire/<engine version>/` and run:
 
     cargo nextest run -p flowtilla-engine -E 'test(wire)'

@@ -421,7 +421,28 @@ class Canary:
     def wire_dir(self, name):
         return Path(self.a.out).resolve() / "wire" / name
 
+    def clear_wire_dir(self, name):
+        folder = self.wire_dir(name)
+        if folder.is_file() or folder.is_symlink():
+            folder.unlink()
+        if folder.is_dir():
+            for root, dirs, files in os.walk(folder, topdown=False):
+                for fn in files:
+                    if fn.endswith(".wire"):
+                        try:
+                            Path(root, fn).unlink()
+                        except OSError:
+                            pass
+                for d in dirs:
+                    try:
+                        Path(root, d).rmdir()
+                    except OSError:
+                        pass
+        folder.mkdir(parents=True, exist_ok=True)
+
     def write_config(self, name, engine):
+        if getattr(self.a, "wire_tap", False):
+            self.clear_wire_dir(name)
         out = Path(self.a.out)
         cache = out / f"cache-{name}"
         cache.mkdir(parents=True, exist_ok=True)
@@ -439,31 +460,40 @@ class Canary:
     def check_wire(self, name):
         if not getattr(self.a, "wire_tap", False):
             return
-        folder = self.wire_dir(name)
-        out_resolved = Path(self.a.out).resolve()
-        found = []
-        if folder.is_dir():
-            for path in sorted(folder.rglob("*.wire")):
-                if not path.is_file():
-                    continue
-                try:
+        try:
+            folder = self.wire_dir(name)
+            out_resolved = Path(self.a.out).resolve()
+            found = []
+            saw_file = False
+            if folder.is_dir():
+                for path in sorted(folder.rglob("*.wire")):
+                    if not path.is_file():
+                        continue
+                    saw_file = True
                     with open(path, encoding="utf-8", errors="replace") as f:
-                        first = f.readline()
-                except Exception:
-                    continue
-                if first.startswith("# flowtilla wire tap v1"):
-                    found.append(path.relative_to(out_resolved).as_posix())
-        if found:
-            for rel in found:
-                if rel not in self.wire_transcripts:
-                    self.wire_transcripts.append(rel)
-            if name in self.engines:
-                self.engines[name]["wire"] = {"status": "PASS", "files": found}
-            self.record(f"wire:{name}", "-", "-", "PASS", found[0])
-        else:
+                        first = f.readline().rstrip("\r\n")
+                    if first == "# flowtilla wire tap v1" or first.startswith("# flowtilla wire tap v1 "):
+                        found.append(path.relative_to(out_resolved).as_posix())
+            if found:
+                for rel in found:
+                    if rel not in self.wire_transcripts:
+                        self.wire_transcripts.append(rel)
+                if name in self.engines:
+                    self.engines[name]["wire"] = {"status": "PASS", "files": found}
+                self.record(f"wire:{name}", "-", "-", "PASS", found[0])
+            else:
+                if name in self.engines:
+                    self.engines[name]["wire"] = {"status": "FAIL", "files": []}
+                note = "transcript header not recognised" if saw_file else "no transcript written"
+                self.record(f"wire:{name}", "-", "-", "FAIL", note)
+        except OSError as e:
             if name in self.engines:
                 self.engines[name]["wire"] = {"status": "FAIL", "files": []}
-            self.record(f"wire:{name}", "-", "-", "FAIL", "no transcript written")
+            self.record(f"wire:{name}", "-", "-", "FAIL", str(e))
+        except Exception as e:
+            if name in self.engines:
+                self.engines[name]["wire"] = {"status": "FAIL", "files": []}
+            self.record(f"wire:{name}", "-", "-", "FAIL", str(e))
 
     def wait_ready(self, name):
         deadline = time.monotonic() + max(1.0, self.a.ready_timeout)
@@ -887,10 +917,11 @@ class Canary:
                     "clear_timeout": getattr(self.a, "clear_timeout", 300.0),
                     "min_free_mib": getattr(self.a, "min_free_mib", 80000),
                     "smoke_timeout": getattr(self.a, "smoke_timeout", 1200.0),
-                    "release_retry": getattr(self.a, "release_retry", 20.0),
-                    "wire_tap": getattr(self.a, "wire_tap", False)},
-                  "checks": self.checks, "engines": self.engines,
-                  "wire_transcripts": list(self.wire_transcripts)}
+                    "release_retry": getattr(self.a, "release_retry", 20.0)},
+                  "checks": self.checks, "engines": self.engines}
+        if getattr(self.a, "wire_tap", False):
+            report["args"]["wire_tap"] = True
+            report["wire_transcripts"] = list(self.wire_transcripts)
         if self.error_traceback:
             report["traceback"] = self.error_traceback
         (out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
@@ -904,10 +935,20 @@ class Canary:
             lines += ["Wire transcripts:"] + [f"- {rel}" for rel in self.wire_transcripts] + [""]
         (out / "report.md").write_text("\n".join(lines), encoding="utf-8")
 
+    def record_unrun_wire(self):
+        if not getattr(self.a, "wire_tap", False):
+            return
+        checked = {c["check"][5:] for c in self.checks
+                   if isinstance(c.get("check"), str) and c["check"].startswith("wire:")}
+        for name in ("current", "candidate"):
+            if name not in checked:
+                self.record(f"wire:{name}", "-", "-", "FAIL", "engine did not run")
+
     def run(self):
         try:
             Path(self.a.out).mkdir(parents=True, exist_ok=True)
         except Exception as e:
+            self.record_unrun_wire()
             raise SetupError(f"cannot create --out: {e}")
         try:
             self.step = "reserve"
@@ -920,6 +961,7 @@ class Canary:
             self.record("interrupted", "-", "-", "FAIL", f"interrupted during {self.step}")
             raise
         finally:
+            self.record_unrun_wire()
             self.stop_proc()
             self.release()
         overall = "FAIL" if any(c["result"] == "FAIL" for c in self.checks) else "PASS"
