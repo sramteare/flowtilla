@@ -1,6 +1,6 @@
 #!/bin/bash
 # Plants for the MF2 R1d corpus assertions in
-# crates/flowtilla-models/tests/deepseek41_render_parts.rs.
+# crates/flowtilla-families/tests/deepseek41_render_parts.rs.
 #
 # Each plant breaks one thing an R1d test guards, runs ONLY the
 # deepseek41_render_parts test binary (a filtered run; the Summary line must
@@ -35,8 +35,8 @@ set -u
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$DIR/../../../../.." && pwd)
-SRC="$ROOT/crates/flowtilla-models/src/deepseek41_encoding.rs"
-TST="$ROOT/crates/flowtilla-models/tests/deepseek41_render_parts.rs"
+SRC="$ROOT/crates/flowtilla-families/src/deepseek41/encoding.rs"
+TST="$ROOT/crates/flowtilla-families/tests/deepseek41_render_parts.rs"
 OUT="$ROOT/target/plants"
 mkdir -p "$OUT"
 cd "$ROOT"
@@ -68,7 +68,7 @@ plant() {
       ;;
   esac
   log="$OUT/$name.log"
-  cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_render_parts/)' --retries 0 > "$log" 2>&1
+  cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_render_parts/)' --retries 0 > "$log" 2>&1
   rc=$?
   cp "$OUT/$name.orig" "$file"
   restored=$(md5sum "$file" | cut -d" " -f1)
@@ -124,7 +124,7 @@ plant c4_last_user_dispatch  "$TST" find_last_user_index_matches_the_golden \
 
 # Baseline: the unplanted sources must pass again.
 log="$OUT/baseline.log"
-cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_render_parts/)' --retries 0 > "$log" 2>&1
+cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_render_parts/)' --retries 0 > "$log" 2>&1
 rc=$?
 after_src=$(md5sum "$SRC" | cut -d" " -f1)
 after_tst=$(md5sum "$TST" | cut -d" " -f1)

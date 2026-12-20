@@ -1,5 +1,5 @@
 //! Parity tests for the encoder template
-//! `flowtilla_models::deepseek41_dialect::DeepseekTemplate::render` against
+//! `flowtilla_families::deepseek41::dialect::DeepseekTemplate::render` against
 //! the BASALT Python reference.
 //!
 //! Goldens: the **23** `"fn": "DeepseekTemplate.render"` cases of
@@ -11,7 +11,7 @@
 //! text compared byte-for-byte with its `result` (or its `error` message,
 //! should one ever appear).
 
-use flowtilla_models::deepseek41_dialect::DeepseekTemplate;
+use flowtilla_families::deepseek41::dialect::DeepseekTemplate;
 use serde_json::Value;
 use std::fs;
 
@@ -22,7 +22,11 @@ const EXPECTED_TEMPLATE_CASES: usize = 23;
 const EXPECTED_TOTAL_CASES: usize = 966;
 
 fn data_path(rel: &str) -> String {
-    format!("{}/tests/data/deepseek41/{}", env!("CARGO_MANIFEST_DIR"), rel)
+    format!(
+        "{}/{}",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../flowtilla-models/tests/data/deepseek41"),
+        rel
+    )
 }
 
 /// Every case line of `encoding_corpus.jsonl`; the `{"header": ...}` line and

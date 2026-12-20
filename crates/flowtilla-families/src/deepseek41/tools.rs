@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
 
-use crate::deepseek41_encoding::EncodeError;
-use crate::pyfmt;
+use crate::deepseek41::encoding::EncodeError;
+use flowtilla_models::pyfmt;
 
 /// Serialize a value to a JSON string (basalt @ 0db0a4faa
 /// `serve/models/deepseek41_encoding.py` 78-83).
@@ -263,7 +263,7 @@ fn py_number(n: &serde_json::Number) -> String {
 
 /// `json.dumps(value, ensure_ascii=False)`: default separators `", "` and
 /// `": "`, keys in insertion order, ints as ints, floats via [`pyfmt::repr`],
-/// strings escaped the Python way. The crate's [`crate::jinja::py_json_dumps`]
+/// strings escaped the Python way. The crate's [`flowtilla_models::jinja::py_json_dumps`]
 /// takes a minijinja value and has no `serde_json::Value` form, so this
 /// module keeps its own small serializer.
 fn py_json_dumps(value: &Value) -> String {
@@ -578,23 +578,23 @@ pub fn sort_tool_results_by_call_order(messages: &serde_json::Value) -> serde_js
 ///
 /// # Errors
 ///
-/// [`EncodeError`](crate::deepseek41_encoding::EncodeError) carries the exact
+/// [`EncodeError`](crate::deepseek41::encoding::EncodeError) carries the exact
 /// message of Python's `ValueError`: `Malformed <image>path</image> tag` when
 /// a tag marker survives the match pass, and `Image path must not be empty`
 /// for an empty path.
-pub fn parse_tagged_text(text: &str) -> Result<serde_json::Value, crate::deepseek41_encoding::EncodeError> {
+pub fn parse_tagged_text(text: &str) -> Result<serde_json::Value, crate::deepseek41::encoding::EncodeError> {
     // Python's IMAGE_TAG_PATTERN is `re.compile(r"<image>(.*?)</image>",
     // re.DOTALL)` (basalt @ 0db0a4faa serve/models/deepseek41_encoding.py 42);
     // the regex is not ported as a const, this is the same pattern.
     let pattern = fancy_regex::Regex::new(r"(?s)<image>(.*?)</image>")
-        .map_err(|err| crate::deepseek41_encoding::EncodeError(err.to_string()))?;
+        .map_err(|err| crate::deepseek41::encoding::EncodeError(err.to_string()))?;
     let matches: Vec<fancy_regex::Captures> = pattern
         .captures_iter(text)
-        .map(|found| found.map_err(|err| crate::deepseek41_encoding::EncodeError(err.to_string())))
+        .map(|found| found.map_err(|err| crate::deepseek41::encoding::EncodeError(err.to_string())))
         .collect::<Result<Vec<_>, _>>()?;
     let remaining = pattern.replace_all(text, "");
     if remaining.contains("<image>") || remaining.contains("</image>") {
-        return Err(crate::deepseek41_encoding::EncodeError(
+        return Err(crate::deepseek41::encoding::EncodeError(
             "Malformed <image>path</image> tag".to_string(),
         ));
     }
@@ -612,7 +612,7 @@ pub fn parse_tagged_text(text: &str) -> Result<serde_json::Value, crate::deepsee
         }
         let path = caps.get(1).map_or("", |group| group.as_str());
         if path.is_empty() {
-            return Err(crate::deepseek41_encoding::EncodeError(
+            return Err(crate::deepseek41::encoding::EncodeError(
                 "Image path must not be empty".to_string(),
             ));
         }

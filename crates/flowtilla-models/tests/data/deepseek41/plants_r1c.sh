@@ -1,6 +1,6 @@
 #!/bin/bash
 # Plants for the MF2 R1c image assertions in
-# crates/flowtilla-models/tests/deepseek41_images.rs.
+# crates/flowtilla-families/tests/deepseek41_images.rs.
 #
 # Each plant breaks one thing the R1c tests guard, runs ONLY the
 # deepseek41_images test binary (a filtered run; the Summary line must show
@@ -47,8 +47,8 @@ set -u
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$DIR/../../../../.." && pwd)
-SRC="$ROOT/crates/flowtilla-models/src/deepseek41_images.rs"
-TEST="$ROOT/crates/flowtilla-models/tests/deepseek41_images.rs"
+SRC="$ROOT/crates/flowtilla-families/src/deepseek41/images.rs"
+TEST="$ROOT/crates/flowtilla-families/tests/deepseek41_images.rs"
 OUT="$ROOT/target/plants"
 mkdir -p "$OUT"
 cd "$ROOT"
@@ -90,7 +90,7 @@ plant() {
       ;;
   esac
   log="$OUT/$name.log"
-  cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_images/)' --retries 0 > "$log" 2>&1
+  cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_images/)' --retries 0 > "$log" 2>&1
   rc=$?
   cp "$OUT/$name.orig" "$file"
   restored=$(md5sum "$file" | cut -d" " -f1)
@@ -146,7 +146,7 @@ plant scanner_open_pattern src find_image_tags_matches_the_python_pattern \
 
 # Baseline: the unplanted sources must pass again.
 log="$OUT/r1c-baseline.log"
-cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_images/)' --retries 0 > "$log" 2>&1
+cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_images/)' --retries 0 > "$log" 2>&1
 rc=$?
 src_after=$(md5sum "$SRC" | cut -d" " -f1)
 test_after=$(md5sum "$TEST" | cut -d" " -f1)

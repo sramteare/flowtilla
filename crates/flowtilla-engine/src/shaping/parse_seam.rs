@@ -1,7 +1,6 @@
 //! The parser seam the Shaper reads through: `trait ShapeParser` of the LA7
 //! design, implemented for the models crate's output parsers
 //! (`flowtilla_models::parse::OutputParser`,
-//! `flowtilla_models::deepseek41_dialect::DeepseekParser` and
 //! `flowtilla_models::gemma4_dialect::Gemma4Parser` and
 //! `flowtilla_models::museglimmer_dialect::GlimmerParser`) using their public
 //! getters (state, buf, `ends_in_a_quote`; BASALT `serve/frontend.py`
@@ -20,7 +19,6 @@
 //! these implementations - it exists so the `may_think` rule (S1918-1919)
 //! keeps its Between arm exactly as the Python reads it.
 
-use flowtilla_models::deepseek41_dialect::DeepseekParser;
 use flowtilla_models::gemma4_dialect::Gemma4Parser;
 use flowtilla_models::museglimmer_dialect::{GlimmerParser, GlimmerState};
 use flowtilla_models::parse::{Event, OutputParser, ParserState};
@@ -91,40 +89,6 @@ impl ShapeParser for OutputParser {
 
     fn ends_in_a_quote(&self) -> bool {
         OutputParser::ends_in_a_quote(self)
-    }
-}
-
-impl ShapeParser for DeepseekParser {
-    fn feed(&mut self, delta: &str, _final_: bool) -> Vec<Event> {
-        // Python's `DeepseekParser.feed(delta)` (deepseek41.py 202-213)
-        // takes no final flag: the parser holds text back while it may still
-        // be the start of a marker and `finish` (deepseek41.py 215-233)
-        // flushes what is left, whatever the run's end says.
-        DeepseekParser::feed(self, delta)
-    }
-
-    fn finish(&mut self) -> Vec<Event> {
-        DeepseekParser::finish(self)
-    }
-
-    fn state(&self) -> PState {
-        match DeepseekParser::state(self) {
-            ParserState::Reasoning => PState::Reasoning,
-            ParserState::Content => PState::Content,
-            ParserState::Call => PState::Call,
-        }
-    }
-
-    fn buf(&mut self) -> &str {
-        DeepseekParser::buf(self)
-    }
-
-    fn ends_in_a_quote(&self) -> bool {
-        // Python's `ends_in_a_quote` (frontend.py 1444-1465) reads the
-        // parser's `line` through a `getattr` default of `""`, and a parser
-        // without a `line` never ends in a quote: the DeepSeek parser holds
-        // no `line` (deepseek41.py 71-233), so every answer answers false.
-        false
     }
 }
 

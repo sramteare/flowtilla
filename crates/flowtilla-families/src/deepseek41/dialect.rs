@@ -7,11 +7,12 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::deepseek41_encoding::{encode_messages, EncodeError, EncodeOptions, Mode};
-use crate::deepseek41_tools::to_json;
-use crate::dialect_base::Caps;
-use crate::dialect_shared::hold_back;
-use crate::parse::{py_json_dumps_ascii, Event, EventKind, ParserState, ToolCall};
+use crate::deepseek41::encoding::{encode_messages, EncodeError, EncodeOptions, Mode};
+use crate::deepseek41::tools::to_json;
+use flowtilla_engine::shaping::{PState, ShapeParser};
+use flowtilla_models::dialect_base::Caps;
+use flowtilla_models::dialect_shared::hold_back;
+use flowtilla_models::parse::{py_json_dumps_ascii, Event, EventKind, ParserState, ToolCall};
 
 // ---------------------------------------------------------------- class attributes
 
@@ -20,11 +21,11 @@ pub const NAME: &str = "deepseek41";
 
 /// Python `EOS` (basalt @ 0db0a4faa `serve/models/deepseek41.py:18`): the
 /// encoder's end-of-sentence token, `enc.eos_token`.
-pub const EOS: &str = crate::deepseek41_encoding::EOS_TOKEN;
+pub const EOS: &str = crate::deepseek41::encoding::EOS_TOKEN;
 
 /// Python `THINK_END` (basalt @ 0db0a4faa `serve/models/deepseek41.py:19`):
 /// the encoder's thinking-end token, `enc.thinking_end_token`.
-pub const THINK_END: &str = crate::deepseek41_encoding::THINKING_END_TOKEN;
+pub const THINK_END: &str = crate::deepseek41::encoding::THINKING_END_TOKEN;
 
 /// Python `CALLS_START` (basalt @ 0db0a4faa `serve/models/deepseek41.py:20`):
 /// `<` + the DSML token + the encoder's `calls` block name + `>`.
@@ -73,7 +74,7 @@ pub const EFFORTS: [(&str, Option<&str>); 4] = [
 
 /// Python `DeepSeek41.caps` (basalt @ 0db0a4faa
 /// `serve/models/deepseek41.py:241-242`), as the `Caps` of
-/// [`crate::dialect_base`]: DSML tools with several invokes per block,
+/// [`flowtilla_models::dialect_base`]: DSML tools with several invokes per block,
 /// effort 1-100 or low/high/max, a system message, and `drop_thinking`.
 pub const CAPS: Caps = Caps {
     supports_tool_calls: true,
@@ -89,7 +90,7 @@ pub const IN_ENGINE_VISION: bool = true;
 
 /// Python `DeepSeek41.image_pad` (basalt @ 0db0a4faa
 /// `serve/models/deepseek41.py:254`): the encoder's image placeholder.
-pub const IMAGE_PAD: &str = crate::deepseek41_encoding::IMAGE_PLACEHOLDER;
+pub const IMAGE_PAD: &str = crate::deepseek41::encoding::IMAGE_PLACEHOLDER;
 
 /// Python `DeepSeek41.image_start` (basalt @ 0db0a4faa
 /// `serve/models/deepseek41.py:255`): the empty string.
@@ -113,7 +114,7 @@ pub const NOTHINK_LEAD: &str = CALLS_GAP;
 
 // ---------------------------------------------------------------- pure functions
 
-pub use crate::effort::EffortInput;
+pub use flowtilla_models::effort::EffortInput;
 
 /// Python `DeepSeek41.effort_level` (basalt @ 0db0a4faa
 /// `serve/models/deepseek41.py:244-245`): the identity - the frontend's level
@@ -181,20 +182,20 @@ pub fn forced_opening(name: Option<&str>) -> String {
 
 /// Python `DeepSeek41.literal_tags` (basalt @ 0db0a4faa
 /// `serve/models/deepseek41.py:267-269`): the frontend's literal tags
-/// ([`crate::dialect_base::literal_tags`], basalt @ 0db0a4faa
+/// ([`flowtilla_models::dialect_base::literal_tags`], basalt @ 0db0a4faa
 /// `serve/frontend.py:271-275`) plus the DSML token mapped to `DSML_MARK`,
 /// every tag sorted longest-first by code-point count (Python's stable
 /// `sorted`). The dict merge gives a control that IS the DSML token its
 /// `DSML_MARK` at its own position.
 #[must_use]
 pub fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-    let mut tags = crate::dialect_base::literal_tags(controls);
+    let mut tags = flowtilla_models::dialect_base::literal_tags(controls);
     match tags
         .iter_mut()
-        .find(|(tag, _)| tag == crate::deepseek41_encoding::DSML_TOKEN)
+        .find(|(tag, _)| tag == crate::deepseek41::encoding::DSML_TOKEN)
     {
         Some(slot) => slot.1 = DSML_MARK,
-        None => tags.push((crate::deepseek41_encoding::DSML_TOKEN.to_string(), DSML_MARK)),
+        None => tags.push((crate::deepseek41::encoding::DSML_TOKEN.to_string(), DSML_MARK)),
     }
     tags.sort_by_key(|pair| std::cmp::Reverse(pair.0.chars().count()));
     tags
@@ -321,7 +322,7 @@ impl DeepseekParser {
     /// may follow in the buffer.
     pub fn feed(&mut self, delta: &str) -> Vec<Event> {
         self.buf.push_str(delta);
-        crate::dialect_shared::feed_loop(|out| match self.state {
+        flowtilla_models::dialect_shared::feed_loop(|out| match self.state {
             ParserState::Reasoning => self.reasoning(out),
             ParserState::Content => self.content(out),
             ParserState::Call => self.call_block(out),
@@ -347,11 +348,14 @@ impl DeepseekParser {
                     self.emit_args(&mut out, "}");
                     self.call = None;
                 } else if !self.block_called {
-                    out.push(crate::dialect_shared::opener_text_event(CALLS_START, &self.buf));
+                    out.push(flowtilla_models::dialect_shared::opener_text_event(
+                        CALLS_START,
+                        &self.buf,
+                    ));
                 }
             }
             ParserState::Reasoning | ParserState::Content => {
-                crate::dialect_shared::finish_held_text(&mut self.buf, self.state, &mut out);
+                flowtilla_models::dialect_shared::finish_held_text(&mut self.buf, self.state, &mut out);
             }
         }
         self.buf = String::new();
@@ -391,7 +395,7 @@ impl DeepseekParser {
     /// 91-94): close the streamed JSON and announce the finished call.
     fn end_call(&mut self, out: &mut Vec<Event>) {
         self.emit_args(out, "}");
-        crate::dialect_shared::end_call_event(&mut self.call, &self.args, out);
+        flowtilla_models::dialect_shared::end_call_event(&mut self.call, &self.args, out);
     }
 
     /// The id of the next announced call: Python's `ToolCall` id is a random
@@ -444,7 +448,7 @@ impl DeepseekParser {
             return true;
         }
         let gap_start = format!("{CALLS_GAP}{CALLS_START}");
-        crate::dialect_shared::emit_reasoning_tail(&mut self.buf, out, &[THINK_END, &gap_start, CALLS_START])
+        flowtilla_models::dialect_shared::emit_reasoning_tail(&mut self.buf, out, &[THINK_END, &gap_start, CALLS_START])
     }
 
     /// Python `_content` (basalt @ 0db0a4faa serve/models/deepseek41.py
@@ -629,6 +633,40 @@ impl DeepseekParser {
     }
 }
 
+impl ShapeParser for DeepseekParser {
+    fn feed(&mut self, delta: &str, _final_: bool) -> Vec<Event> {
+        // Python's `DeepseekParser.feed(delta)` (deepseek41.py 202-213)
+        // takes no final flag: the parser holds text back while it may still
+        // be the start of a marker and `finish` (deepseek41.py 215-233)
+        // flushes what is left, whatever the run's end says.
+        DeepseekParser::feed(self, delta)
+    }
+
+    fn finish(&mut self) -> Vec<Event> {
+        DeepseekParser::finish(self)
+    }
+
+    fn state(&self) -> PState {
+        match DeepseekParser::state(self) {
+            ParserState::Reasoning => PState::Reasoning,
+            ParserState::Content => PState::Content,
+            ParserState::Call => PState::Call,
+        }
+    }
+
+    fn buf(&mut self) -> &str {
+        DeepseekParser::buf(self)
+    }
+
+    fn ends_in_a_quote(&self) -> bool {
+        // Python's `ends_in_a_quote` (frontend.py 1444-1465) reads the
+        // parser's `line` through a `getattr` default of `""`, and a parser
+        // without a `line` never ends in a quote: the DeepSeek parser holds
+        // no `line` (deepseek41.py 71-233), so every answer answers false.
+        false
+    }
+}
+
 // ---------------------------------------------------------------- encoder template
 
 /// Python `EFFORTS` of `DeepseekTemplate.render` (basalt @ 0db0a4faa
@@ -728,10 +766,10 @@ impl DeepseekTemplate {
                 .and_then(Value::as_str)
                 .is_some_and(|role| matches!(role, "user" | "tool" | "system"));
             if ends_open {
-                let head = crate::deepseek41_encoding::ASSISTANT_SP_TOKEN;
+                let head = crate::deepseek41::encoding::ASSISTANT_SP_TOKEN;
                 if let Some(cut) = text.rfind(head) {
                     let rest = &text[cut + head.len()..];
-                    if rest == crate::deepseek41_encoding::THINKING_START_TOKEN || rest == THINK_END {
+                    if rest == crate::deepseek41::encoding::THINKING_START_TOKEN || rest == THINK_END {
                         text = text[..cut].to_owned();
                     }
                 }

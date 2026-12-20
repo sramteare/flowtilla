@@ -12,8 +12,6 @@ use flowtilla_families::qwen;
 use flowtilla_families::qwen::SPEC as QWEN_SPEC;
 use flowtilla_families::qwen4::dialect::{video_text as qwen4_video_text, VIDEO_MAX_TOKENS};
 use flowtilla_families::qwen4::SPEC as QWEN4_SPEC;
-use flowtilla_models::deepseek41_dialect;
-use flowtilla_models::deepseek41_encoding;
 use flowtilla_models::gemma4_dialect;
 use flowtilla_models::museglimmer_dialect;
 
@@ -57,7 +55,7 @@ fn qwen4_texts() -> DialectTexts {
 
 fn deepseek41_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: deepseek41_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: flowtilla_families::deepseek41::dialect::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
         call_newlines: 2,
@@ -145,12 +143,12 @@ fn deepseek41_engine_values_match_the_old_constructors() {
         texts: deepseek41_texts(),
         stop_ids: ids.clone(),
         reasoning_ban: String::new(),
-        forced_call_ends_reply: deepseek41_dialect::FORCED_CALL_ENDS_REPLY,
-        no_think_lead: deepseek41_dialect::NOTHINK_LEAD.to_string(),
+        forced_call_ends_reply: flowtilla_families::deepseek41::dialect::FORCED_CALL_ENDS_REPLY,
+        no_think_lead: flowtilla_families::deepseek41::dialect::NOTHINK_LEAD.to_string(),
     };
     assert_shape_eq(&ShapeDialect::of(&DEEPSEEK41_SPEC, ids), &old);
     let old_media = MediaDialect {
-        image_pad: deepseek41_encoding::IMAGE_PLACEHOLDER,
+        image_pad: flowtilla_families::deepseek41::encoding::IMAGE_PLACEHOLDER,
         image_start: "",
         video_pad: "",
         video_marker: "",

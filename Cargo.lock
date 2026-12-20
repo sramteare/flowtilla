@@ -598,6 +598,7 @@ dependencies = [
 name = "flowtilla-families"
 version = "0.1.0"
 dependencies = [
+ "fancy-regex",
  "flowtilla-engine",
  "flowtilla-models",
  "serde_json",
