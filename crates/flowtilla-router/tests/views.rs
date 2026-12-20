@@ -34,7 +34,8 @@ use flowtilla_router::bounds::OP_DEADLINE;
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::types::{
     Card, CardRow, Cards, Effect, Event, Generation, Hold, HoldId, HoldState, LoadKind, ModelId, ModelStatus,
-    ModelValue, Need, Op, OpKind, OpResult, PlacementId, ReplicaId, ReplicaState, Reply, SlotTarget, Unload, Views,
+    ModelValue, Need, Op, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState, Reply, SlotTarget, Unload,
+    Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -885,5 +886,89 @@ fn reload_after_idle_unload_loads_through_the_same_state() {
 
     driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
     assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loaded", None, None)]);
+    driver.assert_invariants();
+}
+
+// ------------------------------------------------------------- loads_done ----
+
+/// The load op the effects opened, or a panic naming what they carry instead.
+fn load_op(effects: &[Effect]) -> flowtilla_router::core::types::OpId {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::StartOp {
+                op, kind: OpKind::Load, ..
+            } => Some(*op),
+            Effect::StartOp { .. }
+            | Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
+            | Effect::Log { .. } => None,
+        })
+        .expect("the join opened a load")
+}
+
+/// A cold `A` on the books, its join's load answered `result` (the two shapes
+/// the loads_done tests drive: the answer a finished load gives and the one a
+/// failed load gives). Returns the model.
+fn joined_load(driver: &mut Driver, result: Result<OpResult, Outcome>) -> ModelId {
+    let model = driver.core().next_model();
+    let replica = cold_replica(driver, model, cards(&[0]));
+    register_model(driver, model, "A", vec![replica], false, Vec::new(), None);
+    let mark = driver.mark();
+    driver.join(model);
+    let load = load_op(driver.effects_since(mark));
+    driver.complete_op(load, result);
+    model
+}
+
+/// The eager start-up load's other reading of a standing row (the 2026-12-19
+/// failure): a re-place can unload the model the moment a load ends, so the
+/// poll's `unloaded` row may miss the `loaded` between its beats. The model's
+/// book counts every load that ended well, and the row carries the count, so
+/// a finished load stands even where the state word no longer does.
+#[test]
+fn a_successful_load_counts_in_loads_done_and_the_metrics_row_carries_it() {
+    let mut driver = driver_off();
+    let model = joined_load(&mut driver, Ok(OpResult::Loaded { measured_mib: None }));
+    assert_eq!(
+        driver.core().models.get(&model).expect("the model").loads_done,
+        1,
+        "the finished load is counted on the model"
+    );
+    let rows = metrics(&mut driver);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "A");
+    assert_eq!(rows[0].value, ModelValue::Loaded);
+    assert_eq!(rows[0].loads_done, 1, "the row carries the count");
+    driver.assert_invariants();
+}
+
+/// The same count stays at 0 where the load never ended well: a failed load is
+/// no standing row, and the eager poll's `unloaded`-after-`loading` rule still
+/// reads it as the boot failure it is (the rule the count must not touch).
+#[test]
+fn a_failed_load_leaves_loads_done_at_zero() {
+    let mut driver = driver_off();
+    let model = joined_load(
+        &mut driver,
+        Err(Outcome::EngineDied {
+            message: "the engine exited before it was ready".to_string(),
+        }),
+    );
+    assert_eq!(
+        driver.core().models.get(&model).expect("the model").loads_done,
+        0,
+        "a failed load is counted nowhere"
+    );
+    let rows = metrics(&mut driver);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "A");
+    assert_eq!(rows[0].loads_done, 0, "the row carries no finished load");
     driver.assert_invariants();
 }
