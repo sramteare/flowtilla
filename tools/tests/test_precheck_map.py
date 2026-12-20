@@ -1,7 +1,7 @@
 """Tests for tools/precheck_map.py (lane D pre-check, run 1).
 
 The hermetic rows (1)-(20) pin the golden table of classify(): each row is a
-constant graph (the nine packages of this workspace, dev-deps included, self
+constant graph (the ten packages of this workspace, dev-deps included, self
 edges removed - never a cargo call) plus the paths, the expected mode, the
 expected packages and the expected nextest filter. Row 18 also pins the
 doc_packages rule with a small custom graph where one package has no lib.
@@ -10,7 +10,7 @@ checks joins every package/rdeps plan (not repeated when an rdeps part already
 covers it), and a graph without the package gains nothing.
 
 The real-tools tests close the loop against the outside world, not Rust-vs-
-Rust: (a) workspace_graph() on this repo returns exactly the nine packages and
+Rust: (a) workspace_graph() on this repo returns exactly the ten packages and
 the dependency edges the lane brief lists, every package with a lib; (b) for
 EVERY package P, the packages `cargo nextest list -E 'rdeps(P)'` itself
 selects equal reverse_closure(deps, {P}) limited to the packages that have
@@ -47,13 +47,14 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 import precheck_map  # noqa: E402
 
-# The workspace graph as constants: cargo metadata's view of the nine members
+# The workspace graph as constants: cargo metadata's view of the ten members
 # (dev-deps included, self edges removed), verified by the real-repo tests.
 PKG_OF_DIR = {
     "flowtilla-api": "flowtilla-api",
     "flowtilla-config": "flowtilla-config",
     "flowtilla-conformance": "flowtilla-conformance",
     "flowtilla-engine": "flowtilla-engine",
+    "flowtilla-families": "flowtilla-families",
     "flowtilla-hw": "flowtilla-hw",
     "flowtilla-models": "flowtilla-models",
     "flowtilla-router": "flowtilla-router",
@@ -65,6 +66,7 @@ DEPS = {
     "flowtilla-config": set(),
     "flowtilla-conformance": set(),
     "flowtilla-engine": {"flowtilla-config", "flowtilla-models"},
+    "flowtilla-families": {"flowtilla-engine", "flowtilla-models"},
     "flowtilla-hw": set(),
     "flowtilla-models": set(),
     "flowtilla-router": {"flowtilla-config", "flowtilla-engine", "flowtilla-hw"},
@@ -72,6 +74,7 @@ DEPS = {
         "flowtilla-api",
         "flowtilla-config",
         "flowtilla-engine",
+        "flowtilla-families",
         "flowtilla-hw",
         "flowtilla-models",
         "flowtilla-router",
@@ -80,9 +83,10 @@ DEPS = {
 }
 HAS_LIB = {name: True for name in DEPS}
 ALL_PKGS = sorted(DEPS)
-API_ENGINE_ROUTER_SERVER = [
+ENGINE_RDEPS = [
     "flowtilla-api",
     "flowtilla-engine",
+    "flowtilla-families",
     "flowtilla-router",
     "flowtilla-server",
 ]
@@ -153,7 +157,7 @@ class GoldenRows(unittest.TestCase):
         self.assert_plan(
             ["crates/flowtilla-engine/src/basalt/render.rs"],
             "rdeps",
-            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+            ENGINE_RDEPS + ["flowtilla-workspace-checks"],
             "rdeps(flowtilla-engine) | package(=flowtilla-workspace-checks)",
         )
 
@@ -169,7 +173,7 @@ class GoldenRows(unittest.TestCase):
         self.assert_plan(
             ["crates/flowtilla-engine/Cargo.toml"],
             "rdeps",
-            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+            ENGINE_RDEPS + ["flowtilla-workspace-checks"],
             "rdeps(flowtilla-engine) | package(=flowtilla-workspace-checks)",
         )
 
@@ -195,6 +199,7 @@ class GoldenRows(unittest.TestCase):
                 "flowtilla-api",
                 "flowtilla-config",
                 "flowtilla-engine",
+                "flowtilla-families",
                 "flowtilla-router",
                 "flowtilla-server",
                 "flowtilla-workspace-checks",
@@ -263,7 +268,7 @@ class GoldenRows(unittest.TestCase):
         result = self.assert_plan(
             ["crates/flowtilla-engine/src/basalt/render.rs"],
             "rdeps",
-            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+            ENGINE_RDEPS + ["flowtilla-workspace-checks"],
             "rdeps(flowtilla-engine) | package(=flowtilla-workspace-checks)",
         )
         self.assertEqual(result["doc_packages"], result["packages"])
@@ -571,11 +576,11 @@ class Cli(unittest.TestCase):
         self.assertEqual(expected["mode"], "rdeps")
         self.assertEqual(
             expected["packages"],
-            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+            ENGINE_RDEPS + ["flowtilla-workspace-checks"],
         )
         self.assertEqual(
             expected["doc_packages"],
-            API_ENGINE_ROUTER_SERVER + ["flowtilla-workspace-checks"],
+            ENGINE_RDEPS + ["flowtilla-workspace-checks"],
         )
         self.assertEqual(
             expected["filter"],
