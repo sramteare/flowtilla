@@ -208,7 +208,7 @@ async fn a_refused_ram_check_wakes_the_engine() {
         "the driver never ran: {:?}",
         engine.fake.calls()
     );
-    bounded!(engine.backend.vram(7)).expect("the engine is awake again");
+    bounded!(engine.backend.vram(Some(7))).expect("the engine is awake again");
     assert!(
         bounded!(engine.backend.unload()).is_ok(),
         "an awake engine unloads on QUIT"

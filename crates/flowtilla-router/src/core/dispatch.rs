@@ -89,9 +89,12 @@ impl Core {
             Event::Release(release) => effects.extend(crate::holds::on_release(self, &release, now)),
             // The machine-wide reserve is a figure the books keep for the
             // next start; it decides nothing now.
-            Event::VramReserve { reserve_mib } => {
-                effects.extend(crate::schedule::on_vram_reserve(self, reserve_mib));
+            Event::VramReserve { reserve_mib, skip } => {
+                effects.extend(crate::schedule::on_vram_reserve(self, reserve_mib, &skip));
                 decides = false;
+            }
+            Event::VramApplied { replica } => {
+                crate::schedule::on_vram_applied(self, replica);
             }
             Event::SleepControl(control) => {
                 effects.extend(crate::sleep::on_sleep_control(self, control, now));
@@ -199,6 +202,7 @@ impl Core {
                 effects.extend(crate::schedule::fail::worker_error(self, head, &error, now));
             }
         }
+        crate::schedule::prune_vram_applying(self);
         if decides {
             // The re-place check (Phase 6 step 7) runs after every deciding
             // event and before the worker pass, so a re-place's preload and

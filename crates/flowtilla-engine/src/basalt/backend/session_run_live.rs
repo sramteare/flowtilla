@@ -31,6 +31,19 @@ pub(super) struct Live {
 /// Everything of a [`Live`] that speaks to the request: the ONE sink of all its passes, its
 /// producer, the pass tally and the next pass waiting - and the per-pass state the stop watch
 /// and the silence bounds read.
+/// The sink's asks of the engine for one pass: the hard stop (`wants_stop`,
+/// `Input::ConsumerLeft` via `deliver_stops`) and the soft stop
+/// (`wants_stop_soon`, P4.10: `Input::StopSoon`, never a cancel).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SinkStops {
+    /// The sink asked to stop the engine (`wants_stop` in `act`): not a
+    /// client cancel - the cancel bit stays down so the `finish` tail still
+    /// reaches the stream.
+    pub(super) hard: bool,
+    /// The sink asked for a soft stop (`wants_stop_soon`, P4.10).
+    pub(super) soft: bool,
+}
+
 pub(super) struct RequestSide {
     pub(super) sink: Box<dyn TokenSink>,
     pub(super) producer: Producer,
@@ -49,7 +62,9 @@ pub(super) struct RequestSide {
     /// (where this flag is read) hands the core its `Input::ConsumerLeft` (the generator's
     /// close, `LE1b` r1c3 - not a cancel); the stop lives inside
     /// the task, so the outside watch `undelivered` neither sees it nor needs to. Per pass.
-    pub(super) sink_stop: bool,
+    /// The sink's two asks of the engine, grouped (the bool lint's threshold):
+    /// the hard stop and the soft stop, both per pass.
+    pub(super) stops: SinkStops,
     /// The request itself, cloned when it started: the words of a pass are made from it
     /// ([`pass_spec_of`]), as the Python's loop keeps its `prompt`/`cap`/`sampling` across passes.
     pub(super) request: GenRequest,
@@ -404,7 +419,7 @@ impl RequestSide {
     /// channel (`Producer::delta`), which Python has no counterpart for, and a run that ended on
     /// its own keeps the engine's finish (`la4_fb5`, see `pass_done`).
     fn reported(&self, sink: FinishReason) -> FinishReason {
-        if self.sink_stop && self.producer.cancelled() {
+        if self.stops.hard && self.producer.cancelled() {
             FinishReason::Cancel
         } else {
             sink
@@ -650,7 +665,7 @@ pub(super) fn round_ms(ms: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bound, PassTally, RequestSide};
+    use super::{Bound, PassTally, RequestSide, SinkStops};
     use crate::basalt::backend::session_task::ByteSink;
     use crate::basalt::metrics_agg::new_cell;
     use crate::generate::{channel, GenRequest, Timings, Usage};
@@ -830,7 +845,7 @@ mod tests {
             stop_delivered: 0,
             bound: Bound::Over,
             stalled: false,
-            sink_stop: false,
+            stops: SinkStops::default(),
             request: GenRequest::text(String::new(), 5),
             own: None,
             embeddings: None,

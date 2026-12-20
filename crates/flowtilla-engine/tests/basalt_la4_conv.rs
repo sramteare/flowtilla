@@ -200,7 +200,7 @@ impl Engine {
 
     /// One `VRAM <n>` command: the test's stdin door through the session task.
     async fn trigger(&self, n: u64) {
-        match bounded!(self.backend.vram(n)) {
+        match bounded!(self.backend.vram(Some(n))) {
             Ok(()) => {}
             Err(e) => panic!("the stub answers the VRAM {n} command: {e:?}"),
         }

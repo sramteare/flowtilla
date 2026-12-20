@@ -74,6 +74,7 @@ async fn sleep_control_route(shared: Shared, req: Request, wake: bool) -> Respon
         | Reply::Unloaded { .. }
         | Reply::Reserved { .. }
         | Reply::Released { .. }
+        | Reply::Vram { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)
@@ -233,6 +234,7 @@ async fn load_command(shared: &Shared, model: ModelId, route: &str) -> Response 
         | Reply::Reserved { .. }
         | Reply::Released { .. }
         | Reply::Slept { .. }
+        | Reply::Vram { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)
@@ -282,6 +284,7 @@ async fn unload_command(shared: &Shared, model: ModelId, plain: bool) -> Respons
         | Reply::Reserved { .. }
         | Reply::Released { .. }
         | Reply::Slept { .. }
+        | Reply::Vram { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)

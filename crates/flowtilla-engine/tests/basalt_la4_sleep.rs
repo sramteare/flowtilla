@@ -208,7 +208,7 @@ impl Engine {
 #[tokio::test]
 async fn park_sleeps_then_suspends_in_order() {
     let engine = Engine::stub("park-ok", &[]).await;
-    bounded!(engine.backend.vram(50)).expect("the reserve applies");
+    bounded!(engine.backend.vram(Some(50))).expect("the reserve applies");
     assert_eq!(engine.backend.info().get("expert_slots").map(String::as_str), Some("2"));
     assert_eq!(
         engine.backend.info().get("vram_free_mib").map(String::as_str),
@@ -374,7 +374,7 @@ async fn an_err_sleep_is_the_engines_own_refusal() {
         !engine.stdin_log().lines().any(|line| line == "WAKE"),
         "no WAKE for a SLEEP that never happened"
     );
-    bounded!(engine.backend.vram(9)).expect("the engine is awake");
+    bounded!(engine.backend.vram(Some(9))).expect("the engine is awake");
     assert!(
         bounded!(engine.backend.unload()).is_ok(),
         "an awake engine unloads on QUIT"
