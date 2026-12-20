@@ -358,6 +358,8 @@ architectural part is to make the victim and ordering choice one pure function i
 conversations a swap would lose (from `CONV` and the slot table), with the Python rule as the default. The rest is
 policy and configuration.
 
+
+**Card sharing (pulled forward, 2026-12-20).** A separate phase-6 item: two models may share one card when both fit. The user asked for it to speed up coding, since today Qwen4 cannot load beside Glimmer on card 0 without a swap. Basalt has no per-process VRAM ceiling, so the rule guarantees only that a model starts where its whole `vram-budget-mib` is free and holds a `--kv-pool` floor; past that, the ported S6 swap applies unchanged. It sits behind a server switch, `card-share`, off by default, so the Python rule stays the default and the parity tests stand. Design: `docs/card-share-design.md` (card-share lane).
 ## Moved out of this plan
 
 - **Engine profiles** (P4.12): data files for the generic adapter. They are back in `docs/plan.md` as independent work.
