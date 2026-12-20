@@ -80,9 +80,11 @@ Decision 1 asks for one type per Python attribute. Today:
 
 Python's base class also carries helpers several families share. In Rust they live in `qwen_dialect.rs` today and are
 imported by other families: `Caps` and `literal_tags` (by `deepseek41_dialect.rs`, `gemma4_dialect.rs` and
-`museglimmer_dialect.rs`), `template_kwargs` (by `gemma4_dialect.rs`; DeepSeek41 has its own), `video_text` (by
-Qwen4). They are base-class behaviour, not Qwen's, so they move to a shared
-`flowtilla-models/src/dialect_base.rs` (beside `effort.rs` and #240's `dialect_shared.rs`), not into `qwen/`.
+`museglimmer_dialect.rs`) and `template_kwargs` (by `gemma4_dialect.rs`; DeepSeek41 has its own). They are
+base-class behaviour, not Qwen's, so they move to a shared `flowtilla-models/src/dialect_base.rs` (beside `effort.rs`
+and #240's `dialect_shared.rs`), not into `qwen/`. `video_text`, which Qwen4 also imports, is not one of them: Python's
+base `Dialect.video_text` raises `NotImplementedError` and the real one is `Qwen.video_text`, which `Qwen4` inherits, so
+it stays with Qwen (corrected in T2.1, #262).
 
 ## 3. `DialectSpec`
 
@@ -557,7 +559,7 @@ still touches `flowtilla-models` in its own PR first (decision 6), and each Basa
   their consumers are `fn` pointers.
 - Qwen and Qwen4 keep empty render caps through phase 2 (`rust_differs` in coverage test 5); filling them is a
   separate, behaviour-changing PR.
-- Base-class helpers in `qwen_dialect.rs` (`Caps`, `literal_tags`, `template_kwargs`, `video_text`) move to a shared
+- Base-class helpers in `qwen_dialect.rs` (`Caps`, `literal_tags`, `template_kwargs`) move to a shared
   `models/dialect_base.rs`, not into `qwen/`.
 
 ## 14. Departures from the plan (for the user's decision)
