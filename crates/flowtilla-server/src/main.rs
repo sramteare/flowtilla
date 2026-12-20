@@ -3027,7 +3027,7 @@ fn museglimmer_vision_check(mode: Option<&str>, meta: &serde_json::Value) -> Res
     // `if not (meta.get("gguf_kv") or {}).get(key)`.
     if !python_truthy(
         meta.get("gguf_kv")
-            .and_then(|kv| kv.get(flowtilla_models::museglimmer_dialect::VISION_LAYERS_KEY)),
+            .and_then(|kv| kv.get(flowtilla_families::museglimmer::dialect::VISION_LAYERS_KEY)),
     ) {
         return Err("this model file has no image encoder; drop --vision".to_string());
     }
@@ -3538,7 +3538,7 @@ mod tests {
     /// The meta of one Muse Glimmer pack with the encoder's block count under
     /// `museglimmer_dialect::VISION_LAYERS_KEY` (`museglimmer.vision.block_count`).
     fn glimmer_meta(blocks: &serde_json::Value) -> serde_json::Value {
-        serde_json::json!({"gguf_kv": {flowtilla_models::museglimmer_dialect::VISION_LAYERS_KEY: blocks}})
+        serde_json::json!({"gguf_kv": {flowtilla_families::museglimmer::dialect::VISION_LAYERS_KEY: blocks}})
     }
 
     /// Python's `if vision and ...` (`serve/engine/modelfile.py:125`): no

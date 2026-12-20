@@ -57,6 +57,49 @@ pub mod gemma4 {
     pub const NOTHINK_LEAD: &str = "";
 }
 
+/// Test-only copy of the `MuseGlimmer` dialect values the engine tests still pin,
+/// copied verbatim from `flowtilla_families::museglimmer::dialect`:
+/// the engine tests cannot depend on the families crate.
+pub mod museglimmer {
+
+    /// Python `IMAGE_PAD` (basalt v0.10.0 museglimmer.py:38).
+    pub const IMAGE_PAD: &str = "<|patch|>";
+    /// Python `VIDEO_PAD` (basalt v0.10.0 museglimmer.py:39).
+    pub const VIDEO_PAD: &str = "<|video|>";
+    /// Python `IMAGE_START` (basalt v0.10.0 museglimmer.py:40).
+    pub const IMAGE_START: &str = "<|image_start|>";
+    /// Python `IMAGE_END` (basalt v0.10.0 museglimmer.py:40).
+    pub const IMAGE_END: &str = "<|image_end|>";
+    /// Python `VID_START` (basalt v0.10.0 museglimmer.py:41).
+    pub const VID_START: &str = "<|vid_start|>";
+    /// Python `VID_END` (basalt v0.10.0 museglimmer.py:41).
+    pub const VID_END: &str = "<|vid_end|>";
+    /// Python `VID_SEP` (basalt v0.10.0 museglimmer.py:41).
+    pub const VID_SEP: &str = "<|vid_frame_separator|>";
+    /// Python `MuseGlimmer.reasoning_close` (basalt v0.10.0 museglimmer.py:241):
+    /// reasoning that reached its budget ends its message; the next message opens
+    /// and the model names its recipient. `concat!` takes literals only, so the
+    /// three fragments are spelled out; `EOM`, `START` and `ROLE` above hold the
+    /// same strings (the corpus test pins all four).
+    pub const REASONING_CLOSE: &str = concat!("<|eom|>", "<|start|>", "assistant");
+    /// Python `MuseGlimmer.video_marker` (basalt v0.10.0 museglimmer.py:247).
+    pub const VIDEO_MARKER: &str = VIDEO_PAD;
+    /// Python `video_text` (basalt v0.10.0 museglimmer.py:193-197): one video in
+    /// place of the template's `<|video|>`: `<|vid_start|>`, per two-frame group
+    /// `Time: {t:.1f}s` and a `<|video|>` per row, the groups joined by
+    /// `<|vid_frame_separator|>`, then `<|vid_end|>`. `times`: each group's first
+    /// frame's time in seconds. `f"{t:.1f}"` is Python's correctly rounded
+    /// one-decimal format, which Rust's `{t:.1}` gives (round-half-to-even on the
+    /// exact binary value; only a NaN would differ, and a frame time is never
+    /// one).
+    #[must_use]
+    pub fn video_text(times: &[f64], rows: usize) -> String {
+        let pad = VIDEO_PAD.repeat(rows);
+        let groups: Vec<String> = times.iter().map(|t| format!("Time: {t:.1}s{pad}")).collect();
+        format!("{VID_START}{}{VID_END}", groups.join(VID_SEP))
+    }
+}
+
 /// The Qwen values (`BASALT/serve/models/qwen.py` L13-14) over the base
 /// class: no answer lead (L22) and two call newlines (L26).
 #[must_use]
@@ -120,7 +163,7 @@ pub fn gemma4_texts() -> DialectTexts {
 
 /// The Muse Glimmer values (`BASALT/serve/models/museglimmer.py`
 /// L241-243) over the base class: the close is `EOM + START + ROLE`
-/// (L241, `flowtilla_models::museglimmer_dialect::REASONING_CLOSE`) -
+/// (L241, `museglimmer::REASONING_CLOSE`) -
 /// reasoning that reached its budget ends its message, the next message
 /// opens and the model names its recipient - and the base class's own for
 /// the rest: no wrap-up (L21), no answer lead (L22), zero call newlines
@@ -128,7 +171,7 @@ pub fn gemma4_texts() -> DialectTexts {
 #[must_use]
 pub fn museglimmer_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: flowtilla_models::museglimmer_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: museglimmer::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
         call_newlines: 0,
@@ -271,16 +314,13 @@ pub const DEEPSEEK41: MediaDialect = MediaDialect {
 /// pad run is `<|image_start|>`, the rows and `<|image_end|>` - the template's
 /// marker carries no start token, so the wrap says which run is an image.
 pub const MUSEGLIMMER: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::museglimmer_dialect::IMAGE_PAD,
+    image_pad: museglimmer::IMAGE_PAD,
     image_start: "",
-    video_pad: flowtilla_models::museglimmer_dialect::VIDEO_PAD,
-    video_marker: flowtilla_models::museglimmer_dialect::VIDEO_MARKER,
-    video_text: flowtilla_models::museglimmer_dialect::video_text,
+    video_pad: museglimmer::VIDEO_PAD,
+    video_marker: museglimmer::VIDEO_MARKER,
+    video_text: museglimmer::video_text,
     video_max_tokens: 0,
-    image_wrap: Some((
-        flowtilla_models::museglimmer_dialect::IMAGE_START,
-        flowtilla_models::museglimmer_dialect::IMAGE_END,
-    )),
+    image_wrap: Some((museglimmer::IMAGE_START, museglimmer::IMAGE_END)),
 };
 
 /// The `Gemma4` family reads no video (`serve/models/gemma4.py` 388-395:

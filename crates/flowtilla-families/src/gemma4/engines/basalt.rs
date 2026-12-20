@@ -242,7 +242,7 @@ pub fn effort_level(level: &str) -> Result<String, String> {
 /// (`dict(dialect.caps)`), in Python's key order - the shared
 /// [`caps_json`](flowtilla_engine::basalt::render::caps_json) build over [`dialect::CAPS`], the
 /// same build `crate::deepseek41::engines::basalt::caps_json` and
-/// [`museglimmer::caps_json`](flowtilla_engine::basalt::render::museglimmer::caps_json) do.
+/// [`museglimmer::caps_json`](crate::museglimmer::engines::basalt::caps_json) do.
 #[must_use]
 pub fn caps_json() -> Map<String, Value> {
     flowtilla_engine::basalt::render::caps_json(&dialect::CAPS)

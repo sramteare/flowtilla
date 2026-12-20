@@ -401,11 +401,11 @@ fn glimmer_sections() -> BTreeMap<String, Vec<u8>> {
         serde_json::from_slice(&sections["vocab.json"]).expect("the tiny vocab.json is JSON");
     let vocab_map = vocab.as_object_mut().expect("the vocab is a JSON object");
     vocab_map.insert(
-        flowtilla_models::museglimmer_dialect::EOT.to_string(),
+        flowtilla_families::museglimmer::dialect::EOT.to_string(),
         serde_json::json!(EOT_ID),
     );
     vocab_map.insert(
-        flowtilla_models::museglimmer_dialect::END_TEXT.to_string(),
+        flowtilla_families::museglimmer::dialect::END_TEXT.to_string(),
         serde_json::json!(END_ID),
     );
     sections.insert(
@@ -454,8 +454,8 @@ fn the_museglimmer_kit_carries_the_glimmer_dialect() {
         m.dialect.no_think_lead.is_empty(),
         "nothink_lead is the base class's empty (__init__.py 26)"
     );
-    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_models::museglimmer_dialect::GlimmerParser =
-        flowtilla_models::museglimmer_dialect::GlimmerParser::new;
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_families::museglimmer::dialect::GlimmerParser =
+        flowtilla_families::museglimmer::dialect::GlimmerParser::new;
     assert!(
         std::ptr::fn_addr_eq(m.parser, want),
         "the parser is GlimmerParser::new (museglimmer.py 237-243)"

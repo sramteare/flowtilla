@@ -75,7 +75,7 @@ pub fn gemma4_texts() -> DialectTexts {
 
 /// The Muse Glimmer values (`BASALT/serve/models/museglimmer.py`
 /// L241-243) over the base class: the close is `EOM + START + ROLE`
-/// (L241, `flowtilla_models::museglimmer_dialect::REASONING_CLOSE`) -
+/// (L241, `flowtilla_families::museglimmer::dialect::REASONING_CLOSE`) -
 /// reasoning that reached its budget ends its message, the next message
 /// opens and the model names its recipient - and the base class's own for
 /// the rest: no wrap-up (L21), no answer lead (L22), zero call newlines
@@ -83,7 +83,7 @@ pub fn gemma4_texts() -> DialectTexts {
 #[must_use]
 pub fn museglimmer_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: flowtilla_models::museglimmer_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: flowtilla_families::museglimmer::dialect::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
         call_newlines: 0,
@@ -193,15 +193,15 @@ pub const DEEPSEEK41: MediaDialect = MediaDialect {
 /// pad run is `<|image_start|>`, the rows and `<|image_end|>` - the template's
 /// marker carries no start token, so the wrap says which run is an image.
 pub const MUSEGLIMMER: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::museglimmer_dialect::IMAGE_PAD,
+    image_pad: flowtilla_families::museglimmer::dialect::IMAGE_PAD,
     image_start: "",
-    video_pad: flowtilla_models::museglimmer_dialect::VIDEO_PAD,
-    video_marker: flowtilla_models::museglimmer_dialect::VIDEO_MARKER,
-    video_text: flowtilla_models::museglimmer_dialect::video_text,
+    video_pad: flowtilla_families::museglimmer::dialect::VIDEO_PAD,
+    video_marker: flowtilla_families::museglimmer::dialect::VIDEO_MARKER,
+    video_text: flowtilla_families::museglimmer::dialect::video_text,
     video_max_tokens: 0,
     image_wrap: Some((
-        flowtilla_models::museglimmer_dialect::IMAGE_START,
-        flowtilla_models::museglimmer_dialect::IMAGE_END,
+        flowtilla_families::museglimmer::dialect::IMAGE_START,
+        flowtilla_families::museglimmer::dialect::IMAGE_END,
     )),
 };
 

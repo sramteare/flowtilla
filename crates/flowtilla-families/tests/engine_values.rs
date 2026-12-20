@@ -12,7 +12,6 @@ use flowtilla_families::qwen;
 use flowtilla_families::qwen::SPEC as QWEN_SPEC;
 use flowtilla_families::qwen4::dialect::{video_text as qwen4_video_text, VIDEO_MAX_TOKENS};
 use flowtilla_families::qwen4::SPEC as QWEN4_SPEC;
-use flowtilla_models::museglimmer_dialect;
 
 fn assert_shape_eq(new: &ShapeDialect, old: &ShapeDialect) {
     assert_eq!(new.texts, old.texts);
@@ -74,7 +73,7 @@ fn gemma4_texts() -> DialectTexts {
 
 fn museglimmer_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: museglimmer_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: flowtilla_families::museglimmer::dialect::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
         call_newlines: 0,
@@ -202,13 +201,16 @@ fn museglimmer_engine_values_match_the_old_constructors() {
     };
     assert_shape_eq(&ShapeDialect::of(&MUSEGLIMMER_SPEC, ids), &old);
     let old_media = MediaDialect {
-        image_pad: museglimmer_dialect::IMAGE_PAD,
+        image_pad: flowtilla_families::museglimmer::dialect::IMAGE_PAD,
         image_start: "",
-        video_pad: museglimmer_dialect::VIDEO_PAD,
-        video_marker: museglimmer_dialect::VIDEO_MARKER,
-        video_text: museglimmer_dialect::video_text,
+        video_pad: flowtilla_families::museglimmer::dialect::VIDEO_PAD,
+        video_marker: flowtilla_families::museglimmer::dialect::VIDEO_MARKER,
+        video_text: flowtilla_families::museglimmer::dialect::video_text,
         video_max_tokens: 0,
-        image_wrap: Some((museglimmer_dialect::IMAGE_START, museglimmer_dialect::IMAGE_END)),
+        image_wrap: Some((
+            flowtilla_families::museglimmer::dialect::IMAGE_START,
+            flowtilla_families::museglimmer::dialect::IMAGE_END,
+        )),
     };
     assert_media_eq(&flowtilla_families::museglimmer::engines::basalt::media(), &old_media);
     assert_eq!(DialectKind::MuseGlimmer.video_pad(), MUSEGLIMMER_SPEC.video_pad);

@@ -529,9 +529,9 @@ lints = ["clippy::expect_used", "clippy::unwrap_used"]
 reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
 
 [[allow]]
-path = "crates/flowtilla-engine/tests/shaping_museglimmer.rs"
-lints = ["dead_code"]
-reason = "the shared shaper_dialect helper module is loaded whole and only its marks are used"
+path = "crates/flowtilla-families/tests/shaping_museglimmer.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used", "dead_code"]
+reason = "the shared shaper_dialect helper module is loaded whole and only its marks are used; tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
 
 [[allow]]
 path = "crates/flowtilla-server/tests/basalt_ds41_chat_binary.rs"

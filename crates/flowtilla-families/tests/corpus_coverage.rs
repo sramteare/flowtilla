@@ -78,7 +78,7 @@ const ROWS: &[Row] = &[
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/museglimmer/parser_corpus.json",
-            "flowtilla-models --test museglimmer_dialect",
+            "flowtilla-families --test museglimmer_dialect",
         ),
         tokenizer: present(
             "crates/flowtilla-models/tests/data/museglimmer/tokenizer_corpus.json",
