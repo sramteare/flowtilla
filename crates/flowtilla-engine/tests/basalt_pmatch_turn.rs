@@ -544,7 +544,7 @@ fn pick_with_stamp(stamp: SlotStamp, board: &mut SlotBoard, at: f64) -> Option<i
 }
 
 #[test]
-fn stamp_carries_to_the_next_passs_pick() {
+fn stamp_carries_to_the_next_pass_pick() {
     let (stamp, mut board) = stamped_first_pass();
     assert_eq!(
         pick_with_stamp(stamp, &mut board, 4.0),
