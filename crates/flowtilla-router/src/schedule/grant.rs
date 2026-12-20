@@ -56,6 +56,10 @@ pub(crate) fn refused(core: &mut Core, join: &Join, error: Outcome) -> Vec<Effec
 /// first, and then [`super::coresident::may_grant`] decides against the models
 /// queued before it.
 pub(crate) fn admit(core: &Core, model: ModelId) -> bool {
+    // A queued VRAM resize holds the model's new turns until it applies.
+    if core.vram_queued.contains_key(&model) {
+        return false;
+    }
     if core.config.co_resident {
         return coresident::admit_co(core, model);
     }
@@ -118,6 +122,11 @@ pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Grant
             matches!(entry.kind, TurnKind::Load),
         )
     };
+    // A queued VRAM resize holds generation (request) turns of the model:
+    // `grant` returning None keeps the turn queued until the resize applies.
+    if !preload && !load && core.vram_queued.contains_key(&model) {
+        return None;
+    }
     let (replica, generation) = grantable_replica(core, model, own_generation, session, &prefix)?;
     if let Some(entry) = core.turns.get_mut(&turn) {
         entry.state = TurnState::Running { replica, generation };

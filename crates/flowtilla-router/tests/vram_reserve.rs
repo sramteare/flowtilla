@@ -40,7 +40,8 @@ use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::actor::{Hooks, ReplicaBackend, Router};
 use flowtilla_router::core::state::{Config, Core, Model};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, ModelId, OpId, OpKind, OpResult, ReplicaId, ReplicaState, Reply, SleepControl,
+    Card, Effect, Event, ModelId, OpId, OpKind, OpResult, ReplicaId, ReplicaState, Reply, SleepControl, TurnState,
+    VramStatus,
 };
 use flowtilla_router::driver::Driver;
 use flowtilla_router::sleep::{idle_check, IdleBounds};
@@ -216,12 +217,14 @@ fn the_reserve_event_reaches_every_replica_of_the_shown_model() {
     driver.core_mut().residents.push(model);
     driver.core_mut().current = Some(model);
 
-    let effects = driver.step(Event::VramReserve { reserve_mib: RESERVE });
+    let effects = driver.step(Event::VramReserve {
+        reserve_mib: Some(RESERVE),
+    });
 
     for replica in [first, second] {
         let want = Effect::ApplyVramReserve {
             replica,
-            reserve_mib: RESERVE,
+            reserve_mib: Some(RESERVE),
         };
         assert!(
             effects.contains(&want),
@@ -254,7 +257,9 @@ fn a_later_start_of_a_replica_carries_the_reserve() {
     let a = cold(&mut driver, "A", 0);
     let b = cold(&mut driver, "B", 1);
     chat(&mut driver, a);
-    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+    driver.step(Event::VramReserve {
+        reserve_mib: Some(RESERVE),
+    });
 
     let mark = driver.mark();
     chat(&mut driver, b);
@@ -262,7 +267,7 @@ fn a_later_start_of_a_replica_carries_the_reserve() {
     let replica = engine(&driver, b);
     let want = Effect::ApplyVramReserve {
         replica,
-        reserve_mib: RESERVE,
+        reserve_mib: Some(RESERVE),
     };
     let at = position_of(started, &want).unwrap_or_else(|| panic!("B's start carries the reserve: {started:?}"));
     let op = position_of_load(started, replica).expect("B's engine started");
@@ -290,7 +295,9 @@ fn a_restart_carries_the_reserve_again() {
     let replica = engine(&driver, a);
     // The machine's figure, kept before the first start (the `POST /v1/vram`
     // route is the server's; the figure in the books is what a start reads).
-    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+    driver.step(Event::VramReserve {
+        reserve_mib: Some(RESERVE),
+    });
 
     driver.join(a);
     let op = pending_op(&driver, OpKind::Load).expect("the join opened a load");
@@ -313,7 +320,7 @@ fn a_restart_carries_the_reserve_again() {
     let retry = driver.complete_op(op, Err(common::exited_before_ready()));
     let want = Effect::ApplyVramReserve {
         replica,
-        reserve_mib: RESERVE,
+        reserve_mib: Some(RESERVE),
     };
     let at = position_of(&retry, &want).unwrap_or_else(|| panic!("the restart carries the reserve: {retry:?}"));
     assert!(
@@ -348,13 +355,15 @@ fn a_wake_of_a_parked_replica_carries_the_reserve() {
         ),
         "A is parked while B is the resident"
     );
-    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+    driver.step(Event::VramReserve {
+        reserve_mib: Some(RESERVE),
+    });
 
     // A's next request wakes it: the old (B) parks, and A's wake is a load.
     let effects = chat_settled(&mut driver, a);
     let want = Effect::ApplyVramReserve {
         replica,
-        reserve_mib: RESERVE,
+        reserve_mib: Some(RESERVE),
     };
     let at = position_of(&effects, &want).unwrap_or_else(|| panic!("the wake carries the reserve: {effects:?}"));
     let wake = position_of_load(&effects, replica).expect("the wake is a load on A");
@@ -376,7 +385,9 @@ fn a_wake_of_a_parked_replica_carries_the_reserve() {
 fn the_control_wake_of_a_sleeping_replica_carries_the_reserve() {
     let mut driver = Driver::new(Config::default());
     let (_model, replica) = resident(driver.core_mut(), "A", None);
-    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+    driver.step(Event::VramReserve {
+        reserve_mib: Some(RESERVE),
+    });
 
     // The control sleeps the model's engine, and the engine answers.
     let effects = driver.step(Event::SleepControl(SleepControl { wake: false }));
@@ -396,7 +407,7 @@ fn the_control_wake_of_a_sleeping_replica_carries_the_reserve() {
     let effects = driver.step(Event::SleepControl(SleepControl { wake: true }));
     let want = Effect::ApplyVramReserve {
         replica,
-        reserve_mib: RESERVE,
+        reserve_mib: Some(RESERVE),
     };
     let at = position_of(&effects, &want).unwrap_or_else(|| panic!("the wake carries the reserve: {effects:?}"));
     let wake = position_of_wake(&effects, replica).expect("the wake starts");
@@ -424,7 +435,9 @@ fn the_queue_heads_wake_of_an_idle_slept_replica_carries_the_reserve() {
     let model = driver.core().next_model();
     let replica = cold_replica(driver.core_mut(), model, cards(&[0]));
     registered_model(driver.core_mut(), "A", model, vec![replica], Vec::new());
-    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+    driver.step(Event::VramReserve {
+        reserve_mib: Some(RESERVE),
+    });
 
     // A chat request end to end: the load, the grant, the turn's end - the
     // model is resident, and the grant stamped the idle measurement on.
@@ -457,7 +470,7 @@ fn the_queue_heads_wake_of_an_idle_slept_replica_carries_the_reserve() {
     let effects = driver.advance_to_next_deadline();
     let want = Effect::ApplyVramReserve {
         replica,
-        reserve_mib: RESERVE,
+        reserve_mib: Some(RESERVE),
     };
     let at = position_of(&effects, &want).unwrap_or_else(|| panic!("the wake carries the reserve: {effects:?}"));
     let wake = position_of_wake(&effects, replica).expect("the wake starts");
@@ -516,7 +529,7 @@ async fn the_actor_puts_the_reserve_on_the_engine_when_it_is_up() {
 
     assert_eq!(
         engine.vram_reserve_applied(),
-        Some(RESERVE),
+        Some(Some(RESERVE)),
         "the engine the load brought up carries the machine's reserve"
     );
     assert_eq!(engine.vram_calls(), 1, "and it was asked once");
@@ -634,7 +647,7 @@ async fn the_wake_re_applies_the_reserve_on_the_engine() {
     assert_eq!(engine.vram_calls(), 2, "the wake re-applies the reserve on the engine");
     assert_eq!(
         engine.vram_reserve_applied(),
-        Some(RESERVE),
+        Some(Some(RESERVE)),
         "and the figure the engine keeps is the machine's"
     );
 
@@ -701,4 +714,300 @@ async fn a_failed_load_leaves_the_reserve_off_the_engine() {
         ),
         "no engine came up on the failed load"
     );
+}
+
+// ------------------------------------------------- P4.9 step A: queue ----
+
+/// The `Reply::Vram` an effect list carries.
+fn vram_reply(
+    effects: &[Effect],
+) -> (
+    flowtilla_router::core::types::VramAnswer,
+    Vec<(String, flowtilla_router::core::types::VramAnswer)>,
+) {
+    effects
+        .iter()
+        .find_map(|effect| {
+            if let Effect::Reply(Reply::Vram { shown, models }) = effect {
+                Some((shown.clone(), models.clone()))
+            } else {
+                None
+            }
+        })
+        .expect("a Reply::Vram")
+}
+
+/// End a running turn, returning the effects (the leave and the pass).
+fn end_turn_effects(driver: &mut Driver, turn: flowtilla_router::core::types::TurnId) -> Vec<Effect> {
+    let (replica, generation) = match &driver.core().turns.get(&turn).expect("the turn").state {
+        TurnState::Running { replica, generation } => (*replica, *generation),
+        TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => panic!("turn {turn:?} is not running"),
+    };
+    driver.step(Event::RequestEnded {
+        turn,
+        replica,
+        generation,
+        summary: None,
+    })
+}
+
+/// A resident model on `card`, shown (current) when `shown` is true.
+fn loaded_model(driver: &mut Driver, name: &str, card: Card, shown: bool) -> (ModelId, ReplicaId) {
+    let model = driver.core().next_model();
+    let replica = cold_replica(driver.core_mut(), model, cards(&[card]));
+    let generation = driver.core().next_generation();
+    engine_state(
+        driver,
+        replica,
+        ReplicaState::Resident {
+            placement: None,
+            generation,
+            pid: Some(u32::try_from(2000 + replica.0).expect("a small pid")),
+            draining: None,
+            drain_deadline: None,
+        },
+    );
+    registered_model(driver.core_mut(), name, model, vec![replica], Vec::new());
+    if !driver.core().residents.contains(&model) {
+        driver.core_mut().residents.push(model);
+    }
+    if shown {
+        driver.core_mut().current = Some(model);
+    }
+    (model, replica)
+}
+
+#[test]
+fn idle_shown_model_applies_at_once_with_768() {
+    let mut driver = Driver::new(Config::default());
+    let (_model, replica) = loaded_model(&mut driver, "A", 0, true);
+    let effects = driver.step(Event::VramReserve { reserve_mib: Some(768) });
+    let (shown, models) = vram_reply(&effects);
+    assert_eq!(shown.status, VramStatus::Ok);
+    assert_eq!(shown.reserve_mib, Some(768));
+    assert_eq!(models.len(), 0);
+    assert!(effects.contains(&Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: Some(768)
+    }));
+    assert_eq!(driver.core().vram_reserve.get(&replica), Some(&768));
+    driver.assert_invariants();
+}
+
+#[test]
+fn busy_model_queues_then_applies_on_leave() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica) = loaded_model(&mut driver, "A", 0, true);
+    let turn = driver.join(model);
+    assert!(matches!(driver.core().turns[&turn].state, TurnState::Running { .. }));
+    let effects = driver.step(Event::VramReserve { reserve_mib: Some(512) });
+    let (shown, _) = vram_reply(&effects);
+    assert_eq!(shown.status, VramStatus::Pending { replaced: false });
+    assert_eq!(shown.reserve_mib, Some(512));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::ApplyVramReserve { .. })));
+    assert_eq!(driver.core().vram_queued.get(&model), Some(&Some(512)));
+    let effects = end_turn_effects(&mut driver, turn);
+    assert!(effects.contains(&Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: Some(512)
+    }));
+    assert!(!driver.core().vram_queued.contains_key(&model));
+    driver.assert_invariants();
+}
+
+#[test]
+fn a_second_reserve_while_queued_replaces_the_first() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica) = loaded_model(&mut driver, "A", 0, true);
+    let turn = driver.join(model);
+    let (first, _) = vram_reply(&driver.step(Event::VramReserve { reserve_mib: Some(512) }));
+    assert_eq!(first.status, VramStatus::Pending { replaced: false });
+    let (second, _) = vram_reply(&driver.step(Event::VramReserve {
+        reserve_mib: Some(1024),
+    }));
+    assert_eq!(second.status, VramStatus::Pending { replaced: true });
+    let effects = end_turn_effects(&mut driver, turn);
+    let applies: Vec<_> = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::ApplyVramReserve { .. }))
+        .collect();
+    assert_eq!(applies.len(), 1, "one apply: {effects:?}");
+    assert!(effects.contains(&Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: Some(1024)
+    }));
+    assert!(!effects.contains(&Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: Some(512)
+    }));
+    driver.assert_invariants();
+}
+
+#[test]
+fn a_turn_joining_while_queued_waits_until_the_apply() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica) = loaded_model(&mut driver, "A", 0, true);
+    let first = driver.join(model);
+    driver.step(Event::VramReserve { reserve_mib: Some(512) });
+    let second = driver.join(model);
+    assert!(
+        matches!(driver.core().turns[&second].state, TurnState::Queued { .. }),
+        "the join queued: {:?}",
+        driver.core().turns[&second].state
+    );
+    let effects = end_turn_effects(&mut driver, first);
+    assert!(effects.contains(&Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: Some(512)
+    }));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Reply(Reply::Granted { turn, .. }) if *turn == second)),
+        "granted right after the apply: {effects:?}"
+    );
+    assert!(matches!(driver.core().turns[&second].state, TurnState::Running { .. }));
+    driver.assert_invariants();
+}
+
+#[test]
+fn asleep_and_cold_shown_models_keep_the_figure() {
+    let mut driver = Driver::new(Config::default());
+    let (_model, replica) = loaded_model(&mut driver, "A", 0, true);
+    let generation = driver.core().next_generation();
+    engine_state(
+        &mut driver,
+        replica,
+        ReplicaState::Asleep {
+            external: false,
+            placement: None,
+            generation,
+            held_mib: 100,
+        },
+    );
+    let effects = driver.step(Event::VramReserve { reserve_mib: Some(512) });
+    let (shown, _) = vram_reply(&effects);
+    assert_eq!(shown.status, VramStatus::Asleep);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::ApplyVramReserve { .. })));
+    assert_eq!(driver.core().vram_reserve.get(&replica), Some(&512));
+
+    // No shown model at all (current None), cold model: NotLoaded, figure
+    // stored, applied at its load.
+    let mut driver2 = Driver::new(Config::default());
+    let cold = cold(&mut driver2, "B", 1);
+    assert_eq!(driver2.core().current, None);
+    let effects = driver2.step(Event::VramReserve { reserve_mib: Some(512) });
+    let (shown, _) = vram_reply(&effects);
+    assert_eq!(shown.status, VramStatus::NotLoaded);
+    let replica2 = engine(&driver2, cold);
+    assert_eq!(driver2.core().vram_reserve.get(&replica2), Some(&512));
+    let mark = driver2.mark();
+    chat(&mut driver2, cold);
+    assert!(driver2.effects_since(mark).contains(&Effect::ApplyVramReserve {
+        replica: replica2,
+        reserve_mib: Some(512)
+    }));
+    driver2.assert_invariants();
+}
+
+#[test]
+fn none_reserve_applies_bare_and_clears_the_stored_figure() {
+    let mut driver = Driver::new(Config::default());
+    let (_model, replica) = loaded_model(&mut driver, "A", 0, true);
+    driver.step(Event::VramReserve { reserve_mib: Some(512) });
+    assert_eq!(driver.core().vram_reserve.get(&replica), Some(&512));
+    let effects = driver.step(Event::VramReserve { reserve_mib: None });
+    let (shown, _) = vram_reply(&effects);
+    assert_eq!(shown.status, VramStatus::Ok);
+    assert_eq!(shown.reserve_mib, None);
+    assert!(effects.contains(&Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: None
+    }));
+    assert!(!driver.core().vram_reserve.contains_key(&replica));
+    driver.assert_invariants();
+}
+
+#[test]
+fn co_resident_models_all_apply_shown_first_and_cold_keeps_the_figure() {
+    let mut driver = driver_co();
+    let (a, replica_a) = loaded_model(&mut driver, "A", 0, false);
+    let (_b, replica_b) = loaded_model(&mut driver, "B", 1, true);
+    let c = cold(&mut driver, "C", 2);
+    let replica_c = engine(&driver, c);
+    let effects = driver.step(Event::VramReserve { reserve_mib: Some(512) });
+    let (shown, models) = vram_reply(&effects);
+    assert_eq!(shown.status, VramStatus::Ok);
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].0, "B");
+    assert_eq!(models[0].1.status, VramStatus::Ok);
+    assert_eq!(models[1].0, "A");
+    assert_eq!(models[1].1.status, VramStatus::Ok);
+    assert!(effects.contains(&Effect::ApplyVramReserve {
+        replica: replica_b,
+        reserve_mib: Some(512)
+    }));
+    assert!(effects.contains(&Effect::ApplyVramReserve {
+        replica: replica_a,
+        reserve_mib: Some(512)
+    }));
+    assert!(!effects.contains(&Effect::ApplyVramReserve {
+        replica: replica_c,
+        reserve_mib: Some(512)
+    }));
+    assert_eq!(driver.core().vram_reserve.get(&replica_c), Some(&512));
+    let _ = a;
+    driver.assert_invariants();
+}
+
+#[test]
+fn on_stop_clears_the_queue() {
+    let mut driver = Driver::new(Config::default());
+    let (model, _replica) = loaded_model(&mut driver, "A", 0, true);
+    let _turn = driver.join(model);
+    driver.step(Event::VramReserve { reserve_mib: Some(512) });
+    assert!(driver.core().vram_queued.contains_key(&model));
+    driver.step(Event::Stop);
+    assert!(driver.core().vram_queued.is_empty());
+    driver.assert_invariants();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_actor_applies_a_none_reserve_bare() {
+    let mut core = Core::new(Config::default());
+    let model = core.next_model();
+    let replica = cold_replica(&mut core, model, None);
+    registered_model(&mut core, "A", model, vec![replica], Vec::new());
+    let engine = Arc::new(FakeBackend::builder("A").can_vram(true).build());
+    let mut backends = BTreeMap::new();
+    backends.insert(replica, Arc::clone(&engine) as Arc<dyn ReplicaBackend>);
+    let handle = Router::spawn(core, backends, None, Hooks::logging());
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, model, true, false, None, String::new())
+        .expect("join");
+    drive().await;
+    let reply = settle(waiter).await.expect("load answered");
+    assert!(matches!(reply, Reply::Granted { .. }), "{reply:?}");
+    drive().await;
+    // End the running turn, or the reserve queues instead of applying.
+    let generation = handle.engine(replica).expect("the engine").generation;
+    handle
+        .request_ended(turn, replica, generation, None)
+        .expect("request_ended");
+    drive().await;
+    let before = engine.vram_calls();
+    let waiter = handle.vram_reserve(None).expect("vram_reserve");
+    drive().await;
+    let reply = settle(waiter).await.expect("vram answered");
+    let Reply::Vram { shown, models } = reply else {
+        panic!("expected Reply::Vram, got {reply:?}")
+    };
+    assert_eq!(shown.status, VramStatus::Ok);
+    assert_eq!(shown.reserve_mib, None);
+    assert_eq!(models.len(), 0);
+    drive().await;
+    assert_eq!(engine.vram_reserve_applied(), Some(None), "bare VRAM recorded");
+    assert_eq!(engine.vram_calls(), before + 1);
+    let _ = handle.stop().await.expect("stop");
 }

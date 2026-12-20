@@ -281,7 +281,7 @@ pub fn reserve_effects(core: &Core, replica: ReplicaId, again: bool) -> Vec<Effe
         },
         Effect::ApplyVramReserve {
             replica,
-            reserve_mib: reserve,
+            reserve_mib: Some(reserve),
         },
     ]
 }

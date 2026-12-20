@@ -1678,7 +1678,12 @@ impl Run {
                 );
             }
             Act::VramReserve(reserve_mib) => {
-                self.step(line, Event::VramReserve { reserve_mib });
+                self.step(
+                    line,
+                    Event::VramReserve {
+                        reserve_mib: Some(reserve_mib),
+                    },
+                );
             }
             Act::HolderExit(holder) => {
                 if !self.driver.core().config.co_resident {
@@ -2518,7 +2523,7 @@ fn describe_event(event: &Event) -> String {
         Event::Unload(unload) => format!("/unload {:?}", unload.model),
         Event::Reserve(reserve) => format!("reserve {:?} by {:?}", reserve.cards, reserve.holder),
         Event::Release(release) => format!("release {:?} by {:?}", release.cards, release.holder),
-        Event::VramReserve { reserve_mib } => format!("every engine keeps {reserve_mib} MiB free"),
+        Event::VramReserve { reserve_mib } => format!("every engine keeps {reserve_mib:?} MiB free"),
         Event::TotalsReset { model, ticket } => format!("totals reset of {model:?} (ticket {ticket})"),
         Event::TotalsResetDone { ticket, ok } => format!("totals reset outcome (ticket {ticket}, ok {ok})"),
         Event::SleepControl(control) => (if control.wake { "/wake" } else { "/sleep" }).to_string(),
@@ -2787,7 +2792,7 @@ fn the_fuzz_draws_every_event_variant() {
             holder: None,
         }),
         Event::SleepControl(SleepControl { wake: true }),
-        Event::VramReserve { reserve_mib: 0 },
+        Event::VramReserve { reserve_mib: Some(0) },
         Event::Stop,
         Event::Views(Views::Cards),
         Event::Registered {

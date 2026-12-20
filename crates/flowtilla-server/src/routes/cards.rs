@@ -76,6 +76,7 @@ async fn cards_state(shared: &Shared) -> Response {
         | Reply::Reserved { .. }
         | Reply::Released { .. }
         | Reply::Slept { .. }
+        | Reply::Vram { .. }
         | Reply::Slots(_)
         | Reply::Metrics(_)
         | Reply::History(_)
@@ -158,6 +159,7 @@ pub(crate) async fn cards_post(State(shared): State<Shared>, req: Request) -> Re
         | Reply::Unloaded { .. }
         | Reply::Reserved { .. }
         | Reply::Slept { .. }
+        | Reply::Vram { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)
@@ -253,6 +255,7 @@ async fn reserve_cards(
         | Reply::Unloaded { .. }
         | Reply::Released { .. }
         | Reply::Slept { .. }
+        | Reply::Vram { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)

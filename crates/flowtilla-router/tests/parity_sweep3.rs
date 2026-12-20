@@ -197,10 +197,21 @@ fn a_reserve_applies_to_the_models_loaded_later() {
         "no reserve was asked: {:?}",
         logged(&first, "VRAM reserve")
     );
+    // The chat's turn still runs; end it, or the reserve queues (P4.9).
+    let running = driver
+        .core()
+        .turns
+        .iter()
+        .find(|(_, entry)| entry.model == a && matches!(entry.state, TurnState::Running { .. }))
+        .map(|(turn, _)| *turn)
+        .expect("the chat's turn runs");
+    common::end_turn(&mut driver, running);
 
     // `POST /v1/vram`: the machine's figure; the running model's engine gets
     // the word at once, the idle one keeps it for its own start.
-    let effects = driver.step(Event::VramReserve { reserve_mib: 2048 });
+    let effects = driver.step(Event::VramReserve {
+        reserve_mib: Some(2048),
+    });
     assert_eq!(
         logged(&effects, "the 2048 MiB VRAM reserve"),
         vec!["applying the 2048 MiB VRAM reserve of A".to_string()],
@@ -230,7 +241,9 @@ fn a_reserve_applies_to_the_models_loaded_later() {
     );
 
     // A second `POST /vram` updates the figure every later start carries.
-    driver.step(Event::VramReserve { reserve_mib: 3072 });
+    driver.step(Event::VramReserve {
+        reserve_mib: Some(3072),
+    });
     assert_eq!(driver.core().vram_reserve.get(&engine(&driver, a)), Some(&3072));
     driver.assert_invariants();
 }

@@ -917,6 +917,7 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
         | Reply::Reserved { .. }
         | Reply::Released { .. }
         | Reply::Slept { .. }
+        | Reply::Vram { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)
@@ -3109,6 +3110,7 @@ async fn grant_and_start(
             | Reply::Reserved { .. }
             | Reply::Released { .. }
             | Reply::Slept { .. }
+            | Reply::Vram { .. }
             | Reply::Cards(_)
             | Reply::Slots(_)
             | Reply::Metrics(_)
@@ -3335,7 +3337,7 @@ mod writer_tests {
             self.inner.wake_from_sleep()
         }
 
-        fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        fn vram(&self, reserve_mib: Option<u64>) -> impl Future<Output = EngineResult<()>> + Send {
             self.inner.vram(reserve_mib)
         }
 

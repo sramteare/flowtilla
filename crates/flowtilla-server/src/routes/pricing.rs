@@ -147,6 +147,7 @@ async fn shown_model(shared: &Shared, route: &str) -> Result<Option<String>, Res
         | Reply::Reserved { .. }
         | Reply::Released { .. }
         | Reply::Slept { .. }
+        | Reply::Vram { .. }
         | Reply::Metrics(_)
         | Reply::History(_)
         | Reply::Cards(_)
