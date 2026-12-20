@@ -29,7 +29,7 @@ use flowtilla_models::bpe::Bpe;
 use flowtilla_models::dialect_base::Caps;
 use flowtilla_models::parse::forced_call;
 
-use crate::family::RenderInput;
+use crate::basalt::vision::prompt::MediaDialect;
 use crate::generate::{GenRequest, Prompt, ToolChoice, ToolSpec};
 use crate::outcome::EngineError;
 use crate::shaping::CTX_SLACK;
@@ -79,7 +79,7 @@ pub fn caps_json(caps: &Caps) -> Map<String, Value> {
 #[derive(Debug)]
 pub struct RenderModel {
     /// The family's prompt renderer (design section 5).
-    pub renderer: std::sync::Arc<dyn crate::family::Renderer>,
+    pub renderer: std::sync::Arc<dyn Renderer>,
     /// The same leaked tokenizer as ShapeModel.tok.
     pub tok: &'static Bpe,
     /// The dialect's no-think lead: the text between a no-thinking prompt and
@@ -123,6 +123,38 @@ pub struct RenderModel {
     /// until their caps are ported).
     pub caps: Map<String, Value>,
 }
+
+/// One family's prompt renderer (Python's `template()` object). Runs once per request, so it is `dyn`.
+pub trait Renderer: Send + Sync + std::fmt::Debug {
+    /// The family's media values.
+    fn media(&self) -> MediaDialect;
+    /// Whether a message's text parts reach the template joined. Qwen4 is
+    /// the one family that overrides it (its encoder reads the per-part
+    /// list); every other family takes this default.
+    fn joins_text(&self) -> bool {
+        true
+    }
+    /// The template source `/props` answers.
+    fn source(&self) -> &str;
+    /// The family's part of `render_text`: the prompt text with its plain spans and cut points.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`EngineError`] the render refuses with.
+    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError>;
+}
+
+/// What `render_text` has computed before the family's part (today the locals passed to each arm).
+pub struct RenderInput<'a> {
+    pub messages: &'a Value,
+    pub tools: Option<&'a Value>,
+    pub thinking: bool,
+    pub effort: Option<&'a str>,
+    pub preserve: Option<bool>,
+}
+
+/// Unchanged: the tuple each render module returns today.
+pub type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
 
 /// The pieces of Python's `PromptText` (basalt @ 0db0a4faa, serve/prompt.py
 /// 33-53) WITHOUT its ids: what [`render_text`] gives the text path, which sends

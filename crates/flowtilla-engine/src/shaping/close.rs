@@ -49,7 +49,7 @@
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::byte_tok::ByteTokenizer;
 
-use crate::family::DialectSpec;
+use crate::dialect_spec::DialectSpec;
 
 /// The tokenizer seam of the close plan: Python's
 /// `self.tok.encode(text, parse_special=...)` - every call of S2165-2219

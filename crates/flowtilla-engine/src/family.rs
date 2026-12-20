@@ -8,14 +8,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use flowtilla_models::bpe::{Bpe, BpeError};
-use flowtilla_models::dialect_base::Caps;
 use serde_json::Value;
 
 use crate::basalt::backend::session_task::SinkMaker;
 use crate::basalt::render::RenderModel;
-use crate::basalt::vision::prompt::MediaDialect;
-use crate::outcome::EngineError;
 use crate::shaping::{shaper_sinks, AnswerRoom, ShapeModel, ShapeParser};
+
+pub use crate::basalt::render::{RenderInput, Rendered, Renderer};
+pub use crate::dialect_spec::DialectSpec;
 
 /// The service-side settings the kit copies into every request's shaping.
 #[derive(Debug, Clone, Copy)]
@@ -119,50 +119,6 @@ impl std::error::Error for KitError {
     }
 }
 
-/// The data half of Python's `Dialect` (serve/models/__init__.py, class Dialect), for the attributes Rust reads.
-#[derive(Debug)]
-pub struct DialectSpec {
-    /// `name` (read by the coverage tests and the selection log line).
-    pub name: &'static str,
-    /// `stop_texts`: texts that end the model's turn (the kit turns them into stop ids).
-    pub stop_texts: &'static [&'static str],
-    /// `reasoning_close`.
-    pub reasoning_close: &'static str,
-    /// `reasoning_wrap_up`.
-    pub reasoning_wrap_up: &'static str,
-    /// `answer_lead`.
-    pub answer_lead: &'static str,
-    /// `reasoning_ban`.
-    pub reasoning_ban: &'static str,
-    /// `forced_call_ends_reply`.
-    pub forced_call_ends_reply: bool,
-    /// `nothink_lead`.
-    pub nothink_lead: &'static str,
-    /// `call_newlines` (base 2).
-    pub call_newlines: usize,
-    /// `thinks_in_blocks` (base false).
-    pub thinks_in_blocks: bool,
-    /// `minimal_effort` (base false). `RenderModel::minimal_off` is `!minimal_effort`.
-    pub minimal_effort: bool,
-    /// `image_pad` (base `<|image_pad|>`).
-    pub image_pad: &'static str,
-    /// `image_start` (base `<|vision_start|>`).
-    pub image_start: &'static str,
-    /// `video_pad` (base `""`: the model reads no video).
-    pub video_pad: &'static str,
-    /// `video_marker` (base `""`).
-    pub video_marker: &'static str,
-    /// `video_max_tokens` (base 0: the server's).
-    pub video_max_tokens: i64,
-    /// `vision_layers_key` (base `""`): read by Glimmer's `check_pack` today.
-    pub vision_layers_key: &'static str,
-    /// `marked_controls` (base `()`): the control tokens the parser reads by id. Qwen4's kit builds its marks from
-    /// them (`MARKED_TAGS` today), so this is a consumer, not a member left out.
-    pub marked_controls: &'static [&'static str],
-    /// `caps`.
-    pub caps: Caps,
-}
-
 pub trait Family: Send + Sync + 'static {
     /// The family's reply parser; the per-token loop is monomorphised over it.
     type Parser: ShapeParser + Send + 'static;
@@ -222,38 +178,6 @@ pub trait Family: Send + Sync + 'static {
     /// refuses before calling it).
     fn video_text(times: &[f64], rows: usize) -> String;
 }
-
-/// One family's prompt renderer (Python's `template()` object). Runs once per request, so it is `dyn`.
-pub trait Renderer: Send + Sync + std::fmt::Debug {
-    /// The family's media values.
-    fn media(&self) -> MediaDialect;
-    /// Whether a message's text parts reach the template joined. Qwen4 is
-    /// the one family that overrides it (its encoder reads the per-part
-    /// list); every other family takes this default.
-    fn joins_text(&self) -> bool {
-        true
-    }
-    /// The template source `/props` answers.
-    fn source(&self) -> &str;
-    /// The family's part of `render_text`: the prompt text with its plain spans and cut points.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`EngineError`] the render refuses with.
-    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError>;
-}
-
-/// What `render_text` has computed before the family's part (today the locals passed to each arm).
-pub struct RenderInput<'a> {
-    pub messages: &'a Value,
-    pub tools: Option<&'a Value>,
-    pub thinking: bool,
-    pub effort: Option<&'a str>,
-    pub preserve: Option<bool>,
-}
-
-/// Unchanged: the tuple each render module returns today.
-pub type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
 
 /// One entry's answer to `claims`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,6 +254,7 @@ impl<F: Family> DynFamily for F {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flowtilla_models::dialect_base::Caps;
     use flowtilla_models::parse::OutputParser;
 
     static STUB_SPEC: DialectSpec = DialectSpec {

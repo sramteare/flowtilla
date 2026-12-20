@@ -407,7 +407,12 @@ reason = "one row per EngineError variant: the mapping table grows with the enum
 
 [[allow]]
 path = "crates/flowtilla-families/tests/basalt_ds41_render.rs"
-lints = ["clippy::expect_used", "clippy::too_many_lines", "clippy::unwrap_used", "dead_code"]
+lints = [
+  "clippy::expect_used",
+  "clippy::too_many_lines",
+  "clippy::unwrap_used",
+  "dead_code",
+]
 reason = "the corpus replay's converter carries the route shapes and the gap class in one fn, and the render_models helper set is loaded whole"
 
 [[allow]]

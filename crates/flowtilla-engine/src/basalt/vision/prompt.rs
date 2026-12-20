@@ -19,7 +19,7 @@ use crate::basalt::session::text_prompt::{overflow_error_text, room_error_text};
 use crate::basalt::vision::cache::MediaResult;
 use crate::basalt::vision::sources::{IMAGE, VIDEO};
 use crate::basalt::vision::video::{Sampling, VideoOptions};
-use crate::family::DialectSpec;
+use crate::dialect_spec::DialectSpec;
 use crate::generate::{ChatMessage, ContentPart, Role};
 use crate::outcome::EngineError;
 use crate::shaping::CTX_SLACK;

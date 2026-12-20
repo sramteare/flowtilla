@@ -17,7 +17,7 @@
 
 use flowtilla_models::parse::Event;
 
-use crate::family::DialectSpec;
+use crate::dialect_spec::DialectSpec;
 use crate::shaping::budget::{AnswerRoom, RequestBudget};
 use crate::shaping::close::{DialectTexts, ShapeEncode};
 use crate::shaping::detok::{Detokenizer, ShapeTok};
