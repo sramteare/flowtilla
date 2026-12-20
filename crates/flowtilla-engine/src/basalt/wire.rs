@@ -239,6 +239,9 @@ pub enum EngineLine {
         handle: i64,
         pairs: Option<Vec<(i64, i64)>>,
         turns: Vec<usize>,
+        /// The line as received (unframed), so a reply whose pairs do not read
+        /// can be named whole in the error instead of rebuilt as `PMATCH <handle>`.
+        raw: String,
     },
     /// `VRAM k=v ...`: the expert cache's figures after a resize (process.py:844-852).
     Vram(Vec<(String, String)>),
@@ -397,7 +400,12 @@ fn parse_startup(s: &str) -> Option<EngineLine> {
             } else {
                 (Some(pairs), turns)
             };
-            return Some(EngineLine::Pmatch { handle, pairs, turns });
+            return Some(EngineLine::Pmatch {
+                handle,
+                pairs,
+                turns,
+                raw: s.to_string(),
+            });
         }
         return Some(EngineLine::Other(s.to_string()));
     }

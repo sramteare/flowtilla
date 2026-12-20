@@ -298,9 +298,30 @@ pub fn unknown_protocol_word(line: &str) -> bool {
     len >= 3
 }
 
+/// EU2 fix 1: whether a line is a malformed reply of a KNOWN protocol word - its first
+/// whitespace-separated word is one of the `PROTOCOL_LINES` words (trailing space trimmed)
+/// and [`crate::basalt::wire::EngineLine::parse`] refuses it as `Other`. `PROMPT` and
+/// `PMATCH` replies are excluded: the session reports those as `NOT_UNDERSTOOD` and
+/// counts them once itself (`session_run_passes`), so counting them here too would
+/// double-count. The pump calls this once per post-READY line, next to [`route`].
+#[must_use]
+pub fn malformed_known_word(line: &str) -> bool {
+    let s = wire::unframe(line);
+    let Some(word) = s.split_whitespace().next() else {
+        return false;
+    };
+    if matches!(word, "PROMPT" | "PMATCH") {
+        return false;
+    }
+    if !PROTOCOL_LINES.iter().any(|p| p.trim_end() == word) {
+        return false;
+    }
+    matches!(wire::EngineLine::parse(s), wire::EngineLine::Other(_))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::unknown_protocol_word;
+    use super::{malformed_known_word, unknown_protocol_word};
 
     /// EU2 step B: the first-word predicate, on every shape the brief names.
     #[test]
@@ -321,6 +342,46 @@ mod tests {
             "EN CM 1",
         ] {
             assert!(!unknown_protocol_word(line), "{line:?} is not a protocol word");
+        }
+    }
+
+    /// EU2 fix 1 item 1: a line whose first word is a known protocol word but
+    /// that `EngineLine::parse` refuses (returns `Other`) is malformed - once,
+    /// in the pump. `PROMPT`/`PMATCH` replies are excluded: the session
+    /// reports those as `NOT_UNDERSTOOD` and counts them itself.
+    #[test]
+    fn malformed_known_word_counts_refused_known_words_only() {
+        for line in [
+            "BDONE 0 x",
+            "BT 0 x",
+            "BP x 1 0.5",
+            "BADM 0 x",
+            "BWAIT x",
+            "DONE x",
+            "READY x",
+            "  BDONE 0 x",
+        ] {
+            assert!(malformed_known_word(line), "{line:?} is a malformed known word");
+        }
+        for line in [
+            // valid lines of the same words
+            "BDONE 0 1 stop 1.0",
+            "BT 0 1 2",
+            // PROMPT / PMATCH replies: the session path counts them
+            "PROMPT x",
+            "PMATCH x 1:2",
+            "PMATCH 1 3:4:turnX",
+            // tolerated shapes parse to a real variant, not `Other`
+            "P 1 x",
+            "RESUME x",
+            "BP 0",
+            "ERR boom",
+            // unknown words and chatter belong to the other counter
+            "ENCM 3 ok",
+            "Loading model",
+            "",
+        ] {
+            assert!(!malformed_known_word(line), "{line:?} is not counted here");
         }
     }
 }

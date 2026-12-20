@@ -420,9 +420,14 @@ impl BasaltBackend {
         // (process.py:479-480), now with the engine's real slot count.
         let pump_ctl = guard.tx.clone();
         let pump_name = format!("basalt-pump-{}", self.log_name);
+        // EU2 fix 1: the pump counts malformed known-word lines itself, so
+        // it takes the model's counter cell and name; the thread owns its
+        // clones, the pump borrows them for its run.
+        let pump_counters = Arc::clone(&self.not_understood);
+        let pump_model = self.log_name.clone();
         if std::thread::Builder::new()
             .name(pump_name)
-            .spawn(move || ready::pump(ok.pipe, sinks, batch, &pump_ctl))
+            .spawn(move || ready::pump(ok.pipe, sinks, batch, &pump_ctl, &pump_counters, &pump_model))
             .is_err()
         {
             // No pump: every queue of the [`Lines`](super::lines::Lines)

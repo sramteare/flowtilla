@@ -10,7 +10,7 @@
 //! after READY. Every await sits under [`tokio::time::timeout`] and every child carries a
 //! [`KillGuard`].
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::disallowed_types, clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -105,6 +105,92 @@ while True:
         print('PMATCH %s x' % line.split()[1], flush=True)
 ",
     )
+}
+
+/// The stub of a malformed batch reply: a held prompt answered, a `PMATCH`
+/// answered validly, and a `BGEN` answered with `BDONE 0 x` - a known word
+/// whose fields the wire refuses.
+fn bad_bdone_stub(dir: &Path) -> String {
+    write_stub::write_stub(
+        dir,
+        "bad_bdone_engine.py",
+        r"import sys
+rd = sys.stdin.buffer
+hseq = 0
+print('INFO engine=stub batch_slots=2', flush=True)
+print('READY 4096 stop', flush=True)
+while True:
+    raw = rd.readline()
+    if not raw:
+        break
+    line = raw.decode().strip()
+    if line == 'QUIT':
+        break
+    if line.startswith('PROMPT '):
+        rd.read(int(line.split()[1]))
+        hseq += 1
+        print('PROMPT %d 1' % hseq, flush=True)
+    elif line.startswith('PROMPTI'):
+        f = line.split()
+        ids = f[-1].split(',') if len(f) > 1 and f[-1] != 'img' else []
+        hseq += 1
+        print('PROMPT %d %d' % (hseq, len(ids)), flush=True)
+    elif line.startswith('PMATCH '):
+        print('PMATCH %s 0:0' % line.split()[1], flush=True)
+    elif line.startswith('BGEN ') or line.startswith('SGEN ') or line.startswith('GEN '):
+        print('BDONE 0 x', flush=True)
+",
+    )
+}
+
+/// A global `tracing` capture for this file's warn check: the pump runs on
+/// its own thread, so a thread-local `with_default` cannot see it. One
+/// process per test under nextest, so a single global default is safe.
+static CAPTURED: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<String>>>> = std::sync::OnceLock::new();
+
+struct CaptureVisitor<'a> {
+    fields: &'a mut Vec<String>,
+}
+
+impl tracing::field::Visit for CaptureVisitor<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.fields.push(format!("{}={value:?}", field.name()));
+    }
+}
+
+struct CaptureSubscriber;
+
+impl tracing::Subscriber for CaptureSubscriber {
+    fn enabled(&self, _meta: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _span: &tracing::span::Id, _fields: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Vec::new();
+        event.record(&mut CaptureVisitor { fields: &mut fields });
+        if let Some(captured) = CAPTURED.get() {
+            captured.lock().expect("the capture lock is free").push(format!(
+                "{} {:?} {:?}",
+                event.metadata().level(),
+                event.metadata().target(),
+                fields
+            ));
+        }
+    }
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+fn install_capture() -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    let captured = CAPTURED
+        .get_or_init(|| std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+        .clone();
+    let _ = tracing::subscriber::set_global_default(CaptureSubscriber);
+    captured
 }
 
 /// The stub of the unknown word: two slots, then two extra lines after READY - one whose first word
@@ -239,6 +325,43 @@ async fn not_understood_a_malformed_pmatch_counts_one_per_request() {
     let view = wait_view(&backend, (2, 0)).await;
     assert_eq!(view.not_understood.malformed, 2, "two failed requests, two malformed");
     bounded!(backend.unload()).expect("QUIT ends the stub");
+}
+
+/// EU2 fix 1 item 1: a malformed `BDONE` answering a request is counted once
+/// in the pump (not once per request in the session path) and warned about
+/// with the full line. The request itself is left in flight - the malformed
+/// line reads as silence downstream - so the test polls the counter and
+/// drops the stream; the `KillGuard` ends the stub.
+#[tokio::test]
+async fn not_understood_a_malformed_bdone_counts_once_in_the_pump() {
+    let captured = install_capture();
+    let dir = scratch("bad_bdone");
+    let (backend, _inbox, _guard) = start_one(&dir, bad_bdone_stub(&dir), 1).await;
+    assert_eq!(backend.not_understood().malformed, 0, "nothing has been asked yet");
+    let stream = bounded!(backend.generate(
+        Lease {
+            replica: REPLICA,
+            generation: 1,
+        },
+        GenRequest::new(Prompt::Tokens(vec![65, 66, 67]), 3),
+    ))
+    .expect("a lease of the running generation is taken");
+    // The stream stays open while the counter is polled: the request is in
+    // flight, and dropping it here would end it before the BDONE is read.
+    wait_view(&backend, (1, 0)).await;
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        backend.not_understood().malformed,
+        1,
+        "exactly one malformed for the one bad BDONE"
+    );
+    assert_eq!(backend.not_understood().unknown_word, 0, "BDONE is a known word");
+    let warns = captured.lock().expect("the capture lock is free");
+    assert!(
+        warns.iter().any(|w| w.contains("BDONE 0 x")),
+        "the warn names the full line: {warns:?}"
+    );
 }
 
 /// EU2 step B: a line whose first word looks like a protocol word counts once; ordinary engine

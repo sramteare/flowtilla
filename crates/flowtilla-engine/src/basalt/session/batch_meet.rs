@@ -44,9 +44,8 @@ impl BatchCore {
     }
 
     /// The `_meet` reply drain (P1925-1938): `apply_pmatch` reads the match and corrects the
-    /// idle slots' held counts; a malformed reply is the `EngineError` Python raises.  The
-    /// `EngineLine` kept no raw text for a `PMATCH` whose pairs did not parse, so that error
-    /// names the rebuilt `PMATCH <handle>` instead of Python's untouched line.
+    /// idle slots' held counts; a malformed reply is the `EngineError` Python raises, named
+    /// with the reply's whole line (`EngineLine::Pmatch` carries it as `raw`).
     pub(super) fn step_matching(&mut self, now: Now, input: I, board: &mut SlotBoard, out: &mut Vec<Output>) {
         match input {
             I::Cancel => self.events.cancel = true,
@@ -97,13 +96,18 @@ impl BatchCore {
     /// (process_batch.py:64-70): a match of the latest turn belongs to this prompt and epoch only.
     fn on_meet_reply(&mut self, line: L, snap_epoch: Vec<i64>, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
         match line {
-            L::Pmatch { handle, pairs, turns } => {
+            L::Pmatch {
+                handle,
+                pairs,
+                turns,
+                raw,
+            } => {
                 let reply = match pairs {
                     Some(ps) => {
                         let fields = pmatch_fields(handle, &ps, &turns);
                         board.apply_pmatch(&fields, board.batch)
                     }
-                    None => Err(format!("{NOT_UNDERSTOOD}: PMATCH {handle}")),
+                    None => Err(format!("{NOT_UNDERSTOOD}: {raw}")),
                 };
                 match reply {
                     Ok((meet, turns)) => {
@@ -121,10 +125,7 @@ impl BatchCore {
                         self.after_attach(now, board, out);
                     }
                     Err(why) => self.end_run(
-                        End::Error(SessionError::Engine {
-                            message: why,
-                            raw: format!("PMATCH {handle}"),
-                        }),
+                        End::Error(SessionError::Engine { message: why, raw }),
                         true,
                         true,
                         now,
@@ -219,6 +220,7 @@ mod tests {
             handle,
             pairs: Some(pairs),
             turns,
+            ..
         } = &parsed
         else {
             panic!("the wire must parse the reply as a PMATCH with pairs");
@@ -292,5 +294,52 @@ mod tests {
         assert!(out
             .iter()
             .any(|o| matches!(o, Output::Send(Command::SGen { slot, .. }) if *slot == 0)));
+    }
+
+    /// EU2 fix 1 item 2: a PMATCH whose pairs do not read ends the request
+    /// with the engine's whole line, not the rebuilt `PMATCH <handle>` -
+    /// `3:4:turnX` is the evidence, and the log (`session_run_passes`)
+    /// prints `raw` beside the message.
+    #[test]
+    fn a_malformed_pmatch_error_keeps_the_whole_line_as_raw() {
+        let spec = SessionSpec {
+            prompt: Prompt::Ids(vec![1, 2, 3]),
+            max_new: 5,
+            keys: String::new(),
+            embeddings: None,
+            session: Some("A".to_string()),
+            pin_session: false,
+        };
+        let facts = EngineFacts {
+            can_stop: false,
+            silence_s: 300.0,
+            info: InfoFacts {
+                solo_any_slot: true,
+                ..InfoFacts::default()
+            },
+            eos_ids: Vec::new(),
+            max_context: 4096,
+            known_ctx: 4096,
+            batch: BatchFacts {
+                continuous: false,
+                slot_cache: true,
+                prefill_yield_media: false,
+            },
+            slot_context: None,
+        };
+        let (mut core, _start) = BatchCore::start(&spec, &facts, now(1));
+        let mut board = SlotBoard::new(2);
+        let snap = board.epoch.clone();
+        let mut out = Vec::new();
+        core.on_meet_reply(L::parse("PMATCH 1 3:4:turnX"), snap, now(2), &mut board, &mut out);
+        let Some(Output::End(End::Error(SessionError::Engine { message, raw }))) = out.into_iter().next() else {
+            panic!("a malformed PMATCH must end the request with an engine error");
+        };
+        assert!(raw.contains("3:4:turnX"), "raw keeps the whole line: {raw:?}");
+        assert_eq!(raw, "PMATCH 1 3:4:turnX");
+        assert!(
+            message.contains("3:4:turnX"),
+            "message keeps the whole line: {message:?}"
+        );
     }
 }

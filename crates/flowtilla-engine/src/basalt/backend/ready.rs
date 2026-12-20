@@ -313,7 +313,14 @@ fn version_gate(model: &str, allow_unverified_engine: bool, raw_version: Option<
 /// queue, terminate and publish EOF on a fatal line, and close every queue
 /// when the output ends (the `finally` at P574-583 - here: the senders'
 /// drop).
-pub(crate) fn pump(mut pipe: BufReader<ChildStdout>, sinks: Sinks, batch_slots: usize, owner_ctl: &Sender<Command>) {
+pub(crate) fn pump(
+    mut pipe: BufReader<ChildStdout>,
+    sinks: Sinks,
+    batch_slots: usize,
+    owner_ctl: &Sender<Command>,
+    not_understood: &super::not_understood::Cell,
+    model: &str,
+) {
     // What Python's `line` variable and its finally carry (P518, P575-578):
     // the last line read, kept as the trailing `ERR`'s text.
     let mut state = ReaderState::default();
@@ -346,6 +353,14 @@ pub(crate) fn pump(mut pipe: BufReader<ChildStdout>, sinks: Sinks, batch_slots: 
             });
         }
         let text = wire::unframe(&line).to_string();
+        // EU2 fix 1: a malformed line of a KNOWN protocol word (the session's
+        // PROMPT/PMATCH replies excluded - it counts those itself) is counted
+        // and warned about here, once per line: the one place every post-READY
+        // stdout line passes. It still routes below exactly as before.
+        if reader::malformed_known_word(&line) {
+            not_understood.note_malformed();
+            tracing::warn!(model = %model, line = %text, "engine reply not understood");
+        }
         let routed = reader::route(&line, batch_slots);
         let fatal = matches!(routed.dest, Dest::Fatal);
         // The FATAL branch's `silent_note` (P546, P549), taken before the
