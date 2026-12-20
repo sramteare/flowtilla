@@ -4,16 +4,12 @@
 //! `media()` answers the engine's `basalt::vision::prompt` constants and
 //! `joins_text`/`source` answer as the families crate's renderers do.
 
-use std::sync::Arc;
-
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{RenderInput, Rendered, Renderer};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::deepseek41_dialect;
 use flowtilla_models::jinja::ChatTemplate;
-use flowtilla_models::literals::control_literals;
 
 /// The Qwen4 family's renderer, from the families crate.
 pub use flowtilla_families::qwen4::engines::basalt::Qwen4Renderer;
@@ -53,31 +49,8 @@ impl Renderer for JinjaRenderer {
     }
 }
 
-/// The `DeepSeek41` family's renderer: MF2's `DeepseekTemplate`, which
-/// carries no state.
-#[derive(Debug)]
-pub struct DeepSeek41Renderer;
-
-impl Renderer for DeepSeek41Renderer {
-    fn media(&self) -> MediaDialect {
-        crate::dialects::DEEPSEEK41
-    }
-
-    fn source(&self) -> &'static str {
-        "deepseek41 encoder (serve/models/deepseek41_encoding.py)"
-    }
-
-    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
-        flowtilla_engine::basalt::render::deepseek41::render(
-            model,
-            input.messages,
-            input.tools,
-            input.thinking,
-            input.effort,
-            input.preserve,
-        )
-    }
-}
+/// The `DeepSeek41` family's renderer, from the families crate.
+pub use flowtilla_families::deepseek41::engines::basalt::DeepSeek41Renderer;
 
 /// The Gemma 4 family's renderer: the pack's compiled Jinja template
 /// behind the dialect's `_Renderer`.
@@ -150,28 +123,17 @@ impl Renderer for MuseGlimmerRenderer {
     }
 }
 
-/// The `DeepSeek41` chat render of one model, as the engine's old
-/// `deepseek41::render_model` built it (now the families crate's).
+/// The `DeepSeek41` chat render of one model, built by the families crate's
+/// `render_model`.
 #[must_use]
 pub fn deepseek41_model(tok: &'static Bpe) -> RenderModel {
-    let controls = control_literals(tok);
-    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
-    RenderModel {
-        renderer: Arc::new(DeepSeek41Renderer),
-        tok,
-        no_think_lead: deepseek41_dialect::NOTHINK_LEAD.to_string(),
-        forced_opening: deepseek41_dialect::forced_opening,
-        fit_max_tokens: false,
-        effort_level: flowtilla_engine::basalt::render::deepseek41::effort_level,
-        minimal_off: true,
-        literal_tags: deepseek41_dialect::literal_tags(&refs),
-        caps: flowtilla_engine::basalt::render::deepseek41::caps_json(),
-    }
+    flowtilla_families::deepseek41::engines::basalt::render_model(tok)
 }
 
 // Keep every constructor whole in each including test, as the shared
 // `render_models.rs` helpers are kept whole with `const _` namings.
 const _: fn() -> Qwen4Renderer = Qwen4Renderer::new;
+const _: DeepSeek41Renderer = DeepSeek41Renderer;
 const _: fn(ChatTemplate) -> JinjaRenderer = JinjaRenderer::new;
 const _: fn(ChatTemplate) -> Gemma4Renderer = Gemma4Renderer::new;
 const _: fn(ChatTemplate) -> MuseGlimmerRenderer = MuseGlimmerRenderer::new;

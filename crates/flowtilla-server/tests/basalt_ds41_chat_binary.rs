@@ -125,7 +125,7 @@ fn ds41_pack(dir: &Path) -> PathBuf {
     // carries the encoder's EOS as this one control token.
     let mut vocab: Value = serde_json::from_slice(&tok("vocab.json")).expect("the vocab is JSON");
     vocab.as_object_mut().expect("the vocab is an object").insert(
-        flowtilla_models::deepseek41_dialect::STOP_TEXTS[0].to_string(),
+        flowtilla_families::deepseek41::dialect::STOP_TEXTS[0].to_string(),
         json!(262),
     );
     let vocab = serde_json::to_vec(&vocab).expect("the extended vocab is JSON");

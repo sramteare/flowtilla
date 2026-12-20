@@ -661,6 +661,21 @@ pub fn inside() -> DialectKind {
         self.assertEqual(rows[0]["line"], 1)
         self.assertEqual(rows[0]["family"], "qwen")
 
+    def test_family_module_families_crate_completion_one_row(self):
+        root = self.make_tree({
+            "crates/flowtilla-families/src/qwen/completion.rs": """
+pub fn inside() -> DialectKind {
+    DialectKind::Qwen
+}
+""",
+        })
+        rows = [d for d in self.dispatch(root, "--basalt", str(root / "basalt"))
+                if d["file"].endswith("qwen/completion.rs")]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["kind"], "family-module")
+        self.assertEqual(rows[0]["line"], 1)
+        self.assertEqual(rows[0]["family"], "qwen")
+
     def test_pretokenizer_key(self):
         root = self.make_tree({
             "crates/flowtilla-models/src/bpe.rs": """

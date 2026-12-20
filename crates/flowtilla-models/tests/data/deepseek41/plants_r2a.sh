@@ -1,6 +1,6 @@
 #!/bin/bash
 # Plants for the MF2 R2a render_message assertions in
-# crates/flowtilla-models/tests/deepseek41_render_message.rs.
+# crates/flowtilla-families/tests/deepseek41_render_message.rs.
 #
 # Each plant breaks one thing the R2a tests guard, runs ONLY the
 # deepseek41_render_message test binary (a filtered run; the Summary line
@@ -26,7 +26,7 @@ set -u
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$DIR/../../../../.." && pwd)
-SRC="$ROOT/crates/flowtilla-models/src/deepseek41_encoding.rs"
+SRC="$ROOT/crates/flowtilla-families/src/deepseek41/encoding.rs"
 OUT="$ROOT/target/plants"
 mkdir -p "$OUT"
 cd "$ROOT"
@@ -64,7 +64,7 @@ plant() {
       ;;
   esac
   log="$OUT/$name.log"
-  cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_render_message/)' --retries 0 > "$log" 2>&1
+  cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_render_message/)' --retries 0 > "$log" 2>&1
   rc=$?
   cp "$OUT/$name.orig" "$SRC"
   restored=$(md5sum "$SRC" | cut -d" " -f1)
@@ -102,7 +102,7 @@ plant effort_prompt_emptied render_message_matches_single_user_grid_slices \
 
 # Baseline: the unplanted source must pass again.
 log="$OUT/baseline.log"
-cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_render_message/)' --retries 0 > "$log" 2>&1
+cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_render_message/)' --retries 0 > "$log" 2>&1
 rc=$?
 after=$(md5sum "$SRC" | cut -d" " -f1)
 if [ "$rc" -ne 0 ]; then

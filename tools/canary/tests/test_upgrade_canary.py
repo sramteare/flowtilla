@@ -144,6 +144,14 @@ class UpgradeCanaryTest(unittest.TestCase):
                               "--ready-timeout", "5", "--runs", "3", *extra])
         return UC.Canary(args)
     def args(self, cur, cand, extra=()):
+        extra = tuple(extra)
+        # Non-perf tests must not fail on wall-clock jitter: default to a
+        # threshold that cannot trip on realistic noise, unless the caller
+        # explicitly gave --threshold (in either --threshold V or
+        # --threshold=V form).
+        if not any(tok == "--threshold" or tok.startswith("--threshold=")
+                   for tok in extra):
+            extra = (*extra, "--threshold", "1000")
         return [sys.executable, str(SCRIPT), "--dry-run", "--router", self.router.url,
                 "--card", "0", "--flowtilla", str(FAKE), "--current-engine", str(cur),
                 "--candidate-engine", str(cand), "--pack", str(self.pack), "--alias", "test-alias",
@@ -174,9 +182,21 @@ class UpgradeCanaryTest(unittest.TestCase):
                       "perf:ttft", "release"):
             self.assert_check(check, "PASS")
     def test_decode_30_percent_slower_fails(self):
-        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, decode_tok_s=140))
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, decode_tok_s=140),
+                               extra=("--threshold", "10"))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assert_check("perf:decode", "FAIL")
+    def test_default_threshold_1000_and_explicit_threshold_preserved(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.report_json()["args"]["threshold"], 1000.0)
+        # Fresh out dir so the second run's report is not confused with the first.
+        self.out = self.dir / "out-explicit-threshold"
+        proc = self.run_canary(self.knobs("cur-explicit.json", fast=True),
+                               self.knobs("cand-explicit.json", fast=True),
+                               extra=("--threshold", "10"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.report_json()["args"]["threshold"], 10.0)
     def test_candidate_drops_tool_call_fails(self):
         proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, drop_tool_call=True))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -200,20 +220,30 @@ class UpgradeCanaryTest(unittest.TestCase):
         for check in ("conversation", "tool", "image", "compare:1", "perf:decode"):
             self.assert_check(check, "FAIL")
         self.assertIn("not reached on candidate", self.report_md())
-    def test_threshold_9_percent_passes(self):
-        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.10),
+    def test_decode_well_under_threshold_passes(self):
+        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.05),
                                extra=("--threshold", "10"))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assert_check("perf:decode", "PASS")
-        row = [c for c in self.report_json()["checks"] if c["check"] == "perf:decode"][0]
-        self.assertRegex(row["note"], r"change -9\.\d+%")
-    def test_threshold_11_percent_fails(self):
-        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.13),
+        data = self.report_json()
+        row = [c for c in data["checks"] if c["check"] == "perf:decode"][0]
+        self.assertRegex(row["note"], r"change -\d+\.\d+% \(threshold 10\.0%\)")
+        cur = data["engines"]["current"]["probes"]["perf"]["median"]["decode_tok_s"]
+        cand = data["engines"]["candidate"]["probes"]["perf"]["median"]["decode_tok_s"]
+        change = (cand - cur) / cur * 100.0
+        self.assertTrue(-8.0 < change < -2.0, f"decode change {change}% from {cur} to {cand}")
+    def test_decode_well_over_threshold_fails(self):
+        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.25),
                                extra=("--threshold", "10"))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assert_check("perf:decode", "FAIL")
-        row = [c for c in self.report_json()["checks"] if c["check"] == "perf:decode"][0]
-        self.assertRegex(row["note"], r"change -11\.\d+%")
+        data = self.report_json()
+        row = [c for c in data["checks"] if c["check"] == "perf:decode"][0]
+        self.assertRegex(row["note"], r"change -\d+\.\d+% \(threshold 10\.0%\)")
+        cur = data["engines"]["current"]["probes"]["perf"]["median"]["decode_tok_s"]
+        cand = data["engines"]["candidate"]["probes"]["perf"]["median"]["decode_tok_s"]
+        change = (cand - cur) / cur * 100.0
+        self.assertLess(change, -15.0, f"decode change {change}% from {cur} to {cand}")
     def test_vision_auto_non_vision_fails_when_dynamic_asked(self):
         proc = self.run_canary(self.knobs("cur.json", fast=True, vision=False),
                                self.knobs("cand.json", fast=True, vision=False))

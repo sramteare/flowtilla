@@ -1118,17 +1118,17 @@ owner = "MF1"
 why = "the generic Qwen dialect's corpora (no pack bytes)"
 
 [[own]]
-glob = "crates/flowtilla-models/src/deepseek41_encoding.rs"
+glob = "crates/flowtilla-families/src/deepseek41/*.rs"
 owner = "MF2"
-why = "the DeepSeek-V4.1 encoder port (MIT, see NOTICE), lane D"
-
-[[own]]
-glob = "crates/flowtilla-models/src/deepseek41_dialect.rs"
-owner = "MF2"
-why = "the DeepSeek-V4.1 dialect and DSML parser, lane D"
+why = "the DeepSeek-V4.1 encoder, dialect and DSML parser (MIT, see NOTICE), lane D"
 
 [[own]]
 glob = "crates/flowtilla-models/tests/deepseek41_*.rs"
+owner = "MF2"
+why = "the DeepSeek-V4.1 format test that stayed in models (deepseek41_tokenizer)"
+
+[[own]]
+glob = "crates/flowtilla-families/tests/deepseek41_*.rs"
 owner = "MF2"
 why = "the DeepSeek-V4.1 format tests"
 

@@ -41,8 +41,8 @@ use flowtilla_engine::generate::{
 };
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::tree;
+use flowtilla_families::deepseek41::encoding::IMAGE_PLACEHOLDER;
 use flowtilla_models::bpe::{bytes_to_unicode, Bpe};
-use flowtilla_models::deepseek41_encoding::IMAGE_PLACEHOLDER;
 
 #[path = "support/renderers.rs"]
 mod renderers;

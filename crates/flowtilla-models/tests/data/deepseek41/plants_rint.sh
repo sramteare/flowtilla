@@ -27,7 +27,7 @@ set -u
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$DIR/../../../../.." && pwd)
-SRC="$ROOT/crates/flowtilla-models/src/deepseek41_tools.rs"
+SRC="$ROOT/crates/flowtilla-families/src/deepseek41/tools.rs"
 OUT="$ROOT/target/plants"
 mkdir -p "$OUT"
 cd "$ROOT"
@@ -58,7 +58,7 @@ plant() {
       ;;
   esac
   log="$OUT/$name.log"
-  cargo nextest run -p flowtilla-models -E "binary(/$binary/)" --retries 0 > "$log" 2>&1
+  cargo nextest run -p flowtilla-families -E "binary(/$binary/)" --retries 0 > "$log" 2>&1
   rc=$?
   cp "$OUT/$name.orig" "$SRC"
   restored=$(md5sum "$SRC" | cut -d" " -f1)
@@ -89,7 +89,7 @@ plant rint_dsml_key_separator parse_tool_calls_matches_the_corpus \
 # Baseline: the unplanted source must pass both binaries again.
 rc_all=0
 log="$OUT/baseline_render.log"
-cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_render_parts/)' --retries 0 > "$log" 2>&1
+cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_render_parts/)' --retries 0 > "$log" 2>&1
 rc=$?
 after=$(md5sum "$SRC" | cut -d" " -f1)
 if [ "$rc" -ne 0 ]; then
@@ -100,7 +100,7 @@ elif ! grep -qE 'Summary.*4 tests run: 4 passed' "$log"; then
   rc_all=1
 fi
 log="$OUT/baseline_completion.log"
-cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_completion/)' --retries 0 > "$log" 2>&1
+cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_completion/)' --retries 0 > "$log" 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "BASELINE completion: FAILED - the unplanted source does not pass (rc=$rc)"

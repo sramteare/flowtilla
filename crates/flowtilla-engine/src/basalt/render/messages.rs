@@ -31,7 +31,8 @@ pub(super) fn messages_json(msgs: &[ChatMessage], join_text: bool) -> Result<Val
 /// The literal marking of one render (basalt @ 0db0a4faa, serve/service.py
 /// 1373-1381): an array's messages go through [`mark_think_literals`], a
 /// non-array passes through unchanged with nothing marked.
-pub(super) fn marked_messages(
+#[must_use]
+pub fn marked_messages(
     messages: &Value,
     tools: Option<&Value>,
     tags: &[(String, char)],

@@ -245,7 +245,7 @@ fn a_zero_default_reasoning_budget_is_no_budget() {
 /// `marked_controls`; the base class's empty tuple,
 /// `serve/models/__init__.py 35`, makes `Service.marks` empty,
 /// `serve/service.py 136-147`), and the Qwen close texts
-/// (`DialectTexts::of`, `serve/models/qwen.py 13-14`). The pre check is
+/// (`DialectTexts::of`, `serve/models/qwen.py::Qwen` (13-14)). The pre check is
 /// the dialect's call now (`PK2`): a qwen4 `pre` builds here too.
 #[test]
 fn the_qwen_kit_carries_the_qwen_stop_texts_and_no_marks() {
@@ -292,7 +292,7 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
         serde_json::to_vec(&serde_json::json!({"pre": "joyai-llm"})).expect("the tokenizer.json is JSON"),
     );
     let m = deepseek41_shape_model(&sections, settings()).expect("the tiny deepseek41 pack builds a kit");
-    let eos = flowtilla_models::deepseek41_dialect::STOP_TEXTS[0];
+    let eos = flowtilla_families::deepseek41::dialect::STOP_TEXTS[0];
     let want: Vec<u32> = eos.bytes().map(u32::from).collect();
     assert_eq!(
         m.dialect.stop_ids, want,
@@ -311,8 +311,8 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
         m.marks.is_empty(),
         "the DeepSeek41 dialect marks nothing (__init__.py 35)"
     );
-    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_models::deepseek41_dialect::DeepseekParser =
-        flowtilla_models::deepseek41_dialect::DeepseekParser::new;
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_families::deepseek41::dialect::DeepseekParser =
+        flowtilla_families::deepseek41::dialect::DeepseekParser::new;
     assert!(
         std::ptr::fn_addr_eq(m.parser, want),
         "the parser is DeepseekParser::new (deepseek41.py 264-265)"
