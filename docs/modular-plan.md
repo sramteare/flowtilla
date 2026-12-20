@@ -193,12 +193,12 @@ they are claimed; it waits for them to merge.
   on `DialectKind` or `RenderTemplate`, a per-family constructor, impl, constant or kit function), and separately the
   shared capabilities each family uses. Its universe is production `src/`; tests, test data and tools are listed
   apart. Its reference is Basalt v0.10.0's `dialect_for`, not only `0db0a4faa` (`pack/dialect.rs` still cites
-  `0db0a4faa`). It also lists the members of `DialectSpec`/`Family` that each dispatch point needs (decision 1).
+  `0db0a4faa`). It also lists the members of `DialectSpec`/`Family` that each dispatch point needs (decision 1). CLAIMED (2026-12-20) by Claude session `modular-p1` (branch `claude/modular-p1-bf8084`).
 - [ ] T1.2 Design note `docs/modular-design.md`: decisions 1-7 written out, with the full `Family`, `DynFamily` and
   `DialectSpec` definitions (every field and method signature), the built type, the selector's result type, the
   unified `EffortInput` and integer types, the `flowtilla-families` layout and the engine items that become public
   (decision 3), the Python members left out and why (decision 1), the coverage tests, the migration order, and the
-  cost against today's code.
+  cost against today's code. CLAIMED (2026-12-20) by Claude session `modular-p1` (branch `claude/modular-p1-bf8084`).
 
 Gate:
 - The inventory's production list includes every production `src/` file that #223 (`0e617a6b`) and the parked ERNIE

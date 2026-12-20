@@ -28,6 +28,25 @@ pub(super) fn messages_json(msgs: &[ChatMessage], join_text: bool) -> Result<Val
     Ok(Value::Array(messages))
 }
 
+/// The literal marking of one render (basalt @ 0db0a4faa, serve/service.py
+/// 1373-1381): an array's messages go through [`mark_think_literals`], a
+/// non-array passes through unchanged with nothing marked.
+pub(super) fn marked_messages(
+    messages: &Value,
+    tools: Option<&Value>,
+    tags: &[(String, char)],
+) -> (Value, Option<Value>, bool) {
+    match messages {
+        Value::Array(msgs) => {
+            let (marked, marked_tools, changed) = flowtilla_models::literals::mark_think_literals(msgs, tools, tags);
+            (Value::Array(marked), marked_tools, changed)
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
+            (messages.clone(), tools.cloned(), false)
+        }
+    }
+}
+
 /// The `role` word of a message dict, for the run scan below.
 fn role_of(message: &Value) -> Option<&str> {
     message.get("role").and_then(Value::as_str)
