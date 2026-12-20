@@ -70,10 +70,10 @@ Proposed budgets (each includes the engine's CUDA context and its fixed part; th
 around 130k tokens) is ~10 GiB of KV, well inside the budget. The budgets are a first cut: the GPU check measures both
 engines loaded together and adjusts them.
 
-Decision for the orchestrator: with fp16 KV Glimmer alone can grow past 48,000 MiB (six full-context conversations),
-and then Qwen4 cannot join and the router swaps as today (no regression, just no gain at that moment). `kv: int8` on
-Glimmer would make its worst case ~40 GiB and the budget would hold by construction. It changes Glimmer's KV
-precision, so it is a separate call.
+Decided (2026-12-20): Glimmer keeps fp16 KV. With fp16, Glimmer alone can grow past 48,000 MiB (six full-context
+conversations); Qwen4 then cannot join and the router swaps as today, which is the designed fallback. `kv: int8` would
+cap Glimmer's worst case at ~40 GiB, but it changes the coders' model output, so it stays a later, separate decision
+backed by the fallback and over-budget lines' counts.
 
 ## The rule
 
@@ -96,10 +96,10 @@ Holds keep whole cards: a `CardHold` still clashes with any model on its cards (
 - `server."card-share"`: switch, default off. A server option like `co-resident`.
 - model entry `"vram-budget-mib"`: integer MiB, the most VRAM the model may hold on each of its cards, the weights,
   its KV and its CUDA context together. Router-only: never passed to the engine. A model without it never shares.
-- No new engine keys. Each model's floor uses the engine's `--kv-pool N`. Note: the config schema still reads
-  `kv-pool` as a 0.7-era switch (`true` / `false`, and `false` renders `--kv-pool off`, which Basalt 0.8+ refuses). For the
-  live roll the floor goes in each engine wrapper (`--kv-pool N`, one wrapper per model already); fixing the
-  schema to take a token count or `"full"` is a small separate change in `flowtilla-config`, offered as a follow-up.
+- No new engine keys. Each model's floor uses the engine's `--kv-pool N`. The config schema used to read `kv-pool`
+  as a 0.7-era switch, and `false` rendered `--kv-pool off`, which Basalt 0.8+ refuses. It now takes `true` (sent as
+  `on`), `"full"` or a token count (`1000000`, `"300k"`, `"1M"`), and refuses `false`, `"off"` and `--no-kv-pool`.
+  So the floor goes in each model entry as `"kv-pool": N`.
 
 ## What changes in the router
 
@@ -115,22 +115,31 @@ One new reading, `choice::shares(core, a, b) -> bool` (rules 1-5), and `conflict
   card a resident shares within budget.
 - **Unchanged:** `load_of` (R1.5) keeps the plain card overlap, since compute is still shared; holds (R2) keep the
   plain clash; `nowhere` (R1.10) is unchanged.
-- **Load gate:** a load that goes beside a sharer also passes the existing VRAM gate (`schedule/vram.rs`) with
-  `needed = max(min-free-vram-mib, vram-budget-mib)`, bounded by `MIN_FREE_VRAM_WAIT_S` as today, so a reading that
-  dropped between the decision and the start waits instead of starting an engine that cannot hold its floor.
+- **No separate load gate:** rule 5 reads the live free VRAM each time the router decides, so a short reading
+  turns into a swap before any engine starts. (The first draft also routed the load through `schedule/vram.rs`'s
+  wait; that gate's `min-free-vram-mib` is not wired at start-up today, and rule 5 covers the same case.) A reading
+  that drops between the decision and the engine's start can still fail that start (the engine refuses a floor that
+  does not fit); it then takes the ordinary failed-load path.
+- **Reserve:** `card_share_reserve_mib` is the model's `vram-reserve-mib` engine word when the config gives one,
+  else 1,024 MiB (Basalt's largest per-model default).
 - **Card total:** the core keeps NVML's `total_mib` beside each card's free reading (`FreeReading`), from the same
   hardware snapshot.
-- **Over budget:** the router cannot cap an engine. When a card's sharers together exceed their budgets (total
-  minus free minus outside processes, per card), the router logs one line per crossing and `/v1/cards` shows it
-  (`"over_budget": [model]`). It does not end an engine mid-turn. The next load that needs the room swaps per
-  rule 5.
+- **Fallback line:** when a swap ends a resident that the head would have shared with had rule 3, 4 or 5 held, the
+  router logs `[server] card-share: {head} cannot join {old} on card {c}: {why}; swapping`. Counting these lines
+  measures how often sharing falls back to a swap.
+- **Over budget:** the router cannot cap an engine. Each hardware snapshot sums the VRAM each budgeted model's own
+  engine pids hold per card. Crossing above the budget logs
+  `[server] card-share: {model} holds {used} MiB on card {c}, over its budget {budget} MiB` once, and dropping back
+  logs a "back within its budget" line. While the option is on, every `/v1/cards` row carries
+  `"over_budget": [model, ...]`; with it off the rows are unchanged. The router does not end an engine mid-turn: the
+  next load that needs the room swaps per rule 5.
 
 ## Engine flags each model needs
 
-| Model | Flags (wrapper or entry) |
+| Model | Settings (model entry) |
 | --- | --- |
-| Muse Glimmer 1.5 | `--kv-pool 1000000` (or the GPU check's figure); optional `kv: int8` (decision above) |
-| Qwen4-35B-A3B | `--kv-pool N` from `--gpu-plan` `kv.per_token`; Basalt recommends `kv: int8` for Qwen4 |
+| Muse Glimmer 1.5 | `"kv-pool": 1000000` (or the GPU check's figure); `"vram-budget-mib": 48000`; KV stays fp16 |
+| Qwen4-35B-A3B | `"kv-pool": N` from `--gpu-plan` `kv.per_token`; `"vram-budget-mib": 44000` |
 | Both | the shared `engine.vram-reserve-mib` (3,772) stays; `max-running 6` stays |
 
 ## Tests (router crate, fake hardware)
@@ -143,7 +152,9 @@ One new reading, `choice::shares(core, a, b) -> bool` (rules 1-5), and `conflict
 - Scheduling: a Qwen4 turn with Glimmer resident and fitting loads beside, with no unload effect, and Glimmer's
   queued turns keep being granted while Qwen4 loads; with free short, the same turn swaps Glimmer out as today.
 - Holds: a `CardHold` on card 0 still drains both sharers.
-- Load gate: a load beside waits for `vram-budget-mib` free and starts when the reading comes up.
+- Fallback line: the swap after a grown resident names `free ... < budget ...`.
+- Recursion: two queued, not-yet-placed budgeted models plus a resident on the card decide without looping (the
+  third-model reading of a queued model never picks a placement).
 - Config: `card-share` without `co-resident` refused; `vram-budget-mib` accepted on an entry and not rendered into
   engine words; the every-option and parity sweeps updated.
 - Over-budget line and `/v1/cards` field.
@@ -153,10 +164,10 @@ One new reading, `choice::shares(core, a, b) -> bool` (rules 1-5), and `conflict
 1. GPU check, nothing live touched: `--gpu-plan` for Qwen4 with the chosen `--kv-pool` and `kv`, to set its floor
    and confirm its fixed part.
 2. Build the PR's router; run it on a spare port with a copy of `config-eu.json` plus `card-share: true` and the two
-   budgets, and the wrappers with `--kv-pool`. Load Glimmer, then send a Qwen4 request: expect no swap line, both
+   budgets, and `"kv-pool"` on both entries. Load Glimmer, then send a Qwen4 request: expect no swap line, both
    resident on card 0, and `nvidia-smi` card 0 under 95,772 MiB. Run a Glimmer and a Qwen4 coding turn together.
 3. Reverse the order (Qwen4 first, then Glimmer) and repeat.
 4. Force the fallback: fill Glimmer's KV (long contexts on all six slots) until card 0's free is under 44,000 MiB,
    then send Qwen4: expect today's swap, not a failed start.
-5. Roll at the next checkpoint: config gets `card-share: true` and the budgets; wrappers get `--kv-pool`. Rollback
+5. Roll at the next checkpoint: config gets `card-share: true`, the budgets and the `"kv-pool"` floors. Rollback
    is `card-share: false` (behaviour is exactly today's) and a router restart, which keeps sessions.

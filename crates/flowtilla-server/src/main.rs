@@ -1713,6 +1713,9 @@ fn book_settings(
         let placement_ids = book_placements(setup, model_settings);
         let card = booked_card(model_settings);
         let (model, replica) = setup.stage_model(&spec.name, card, placement_ids.clone());
+        if let Some(mib) = model_settings.and_then(ModelSettings::vram_budget_mib) {
+            setup.vram_budget(model, mib);
+        }
         // The model-wide spec carries the vision the launch ends with: the
         // merged words' mode, an explicit `"off"` where the lazy drop took it
         // (`PL1b` - the engine reads the spec's mode first, `basalt/argv.rs`'s
@@ -3324,7 +3327,7 @@ mod tests {
         grammar_on, guarded, guarded_books, idle_announce_name, kill_engine_children, lazy_vision,
         museglimmer_vision_check, parked_footprint_reader, placement_launch, report_slots, spawn_cards_sampler,
         startup_registry, stop_after_first, stop_step, vision_of, Act, BasaltOptions, CheckedBackend, CudaDriver,
-        Duration, EagerRow, First, Future, Instant, PackInfo, Phase, ProbeCtx, StopEvent, StopState, Vision,
+        Duration, EagerRow, First, Future, Instant, PackInfo, Phase, ProbeCtx, Snapshot, StopEvent, StopState, Vision,
         BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
@@ -7422,6 +7425,103 @@ mod tests {
         // One slot short of the books: the mismatch is the whole start's.
         let answer = startup_registry(&mut setup, &booked, &settings[..1]);
         assert!(answer.is_none(), "a count mismatch gives up on the whole start");
+        Ok(())
+    }
+
+    /// Books two models on card 0 under card-share, loads both and reads the
+    /// card view's residents: the booked `vram-budget-mib` values are the
+    /// only thing that lets the second load stand beside the first, so the
+    /// residents are the booking's proof (the `Setup` core is not readable
+    /// from here). `budgets` gives both entries the same budget, or neither
+    /// the key.
+    async fn residents_after_two_loads(budgets: bool, file: &str) -> Result<Vec<String>, String> {
+        let budget = if budgets { ", \"vram-budget-mib\": 48000" } else { "" };
+        let text = format!(
+            r#"{{"server": {{"co-resident": true, "card-share": true}},
+                        "models": [
+                            {{"model": "packs/a.basalt", "alias": "A", "backend": "basalt"{budget}}},
+                            {{"model": "packs/b.basalt", "alias": "B", "backend": "basalt"{budget}}}]}}"#
+        );
+        let (loaded, settings) = merged(&text, file, 1)?;
+        let mut setup = Setup::new(Config {
+            co_resident: true,
+            card_share: true,
+            card_share_reserve_mib: 1024,
+            ..Config::default()
+        });
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        let (registry, slots) =
+            startup_registry(&mut setup, &booked, &settings).ok_or("the booked models and the start-up slots pair")?;
+        let (recorder, _rx) = ArgvRecorder::new();
+        let recorder = Arc::new(recorder);
+        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        for entry in &booked {
+            backends.insert(entry.replica, Arc::clone(&recorder) as Arc<dyn ReplicaBackend>);
+        }
+        let handle = setup.spawn_with_registry(registry, backends, None, Hooks::logging());
+        // Both budgets plus the reserve fit the total, and the free VRAM
+        // covers a budget, so a budgeted pair shares (docs/card-share-design.md).
+        handle
+            .hw(Snapshot {
+                taken_at: Instant::now(),
+                cards: vec![CardReading {
+                    nvml_index: 0,
+                    cuda_index: Some(0),
+                    total_mib: Some(100_000),
+                    free_mib: Some(90_000),
+                    processes: Some(Vec::new()),
+                }],
+                available_ram_mib: Some(65_536),
+            })
+            .map_err(|err| err.to_string())?;
+        report_slots(&handle.registry(), &slots, &[None, None]);
+        for entry in &booked {
+            let turn = handle.ids().next_turn();
+            let waiter = handle.load(turn, entry.model).map_err(|err| format!("{err:?}"))?;
+            answered(waiter).await?;
+        }
+        let mut residents = Vec::new();
+        for _ in 0..500 {
+            let waiter = handle.views(Views::Cards).map_err(|err| err.to_string())?;
+            let reply = tokio::time::timeout(Duration::from_secs(5), waiter)
+                .await
+                .map_err(|_| "the actor never answered the cards view".to_string())?
+                .map_err(|err| err.to_string())?;
+            let Reply::Cards(rows) = reply else {
+                return Err("the cards view answers with its rows".to_string());
+            };
+            residents = rows
+                .into_iter()
+                .find(|row| row.card == 0)
+                .map(|row| row.residents)
+                .unwrap_or_default();
+            residents.sort();
+            if residents == ["A".to_string(), "B".to_string()] || residents == ["B".to_string()] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        handle.stop().await.map_err(|err| format!("{err:?}"))?;
+        Ok(residents)
+    }
+
+    /// A `"vram-budget-mib": 48000` entry books `Model.vram_budget_mib ==
+    /// Some(48000)`: with budgets on both models the second load stands
+    /// beside the first on card 0. Without the key the budget is `None` and
+    /// the second load swaps the first out as S6 does today.
+    #[tokio::test]
+    async fn booking_a_vram_budget_shares_the_card() -> Result<(), String> {
+        assert_eq!(
+            residents_after_two_loads(true, "card_share_booking_budget.json").await?,
+            ["A".to_string(), "B".to_string()],
+            "two budgeted models share card 0"
+        );
+        assert_eq!(
+            residents_after_two_loads(false, "card_share_booking_no_budget.json").await?,
+            ["B".to_string()],
+            "without a budget the second load swaps the first out"
+        );
         Ok(())
     }
 
