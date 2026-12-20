@@ -182,6 +182,7 @@ def note_rows():
         note("below SHARED_HEAD_MIN", F, [0, 3000, 0, 0], NO, [100, 1023, 0, 0], 5000, None, 0),
         note("at SHARED_HEAD_MIN", F, [0, 2000, 0, 0], NO, [100, 1024, 0, 0], 5000, None, 0),
         note("m <= meet[slot] (tie, first max)", F, [0, 0, 0, 0], NO, [2000, 2000, 0, 0], 5000, None, 1),
+        note("tie for best: first max is named", F, [0, 3000, 3000, 0], NO, [100, 2000, 2000, 0], 5000, None, 0),
         note("another session's slot ignored", F, [0, 9999, 3000, 0], [None, "B", None, None],
              [100, 3000, 2000, 0], 5000, "A", 0),
         note("the session's own slot is eligible", F, [0, 3000, 0, 0], [None, "A", None, None],

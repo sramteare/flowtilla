@@ -109,6 +109,11 @@ pub struct EngineFacts {
     pub batch: BatchFacts,
     /// The context one slot holds; `None` when the engine takes no slots (design `EngineFacts`).
     pub slot_context: Option<i64>,
+    /// The engine's generation (process.py: a restart bumps it; `slot_epoch` resets
+    /// with it): the backend task's generation, stamped into a batch core's `gen`
+    /// so `stamp_slot`/`slot_hint` compare against the current engine, not the
+    /// incoming stamp's own generation. `0` for cores built without a task.
+    pub generation: i64,
 }
 
 /// The INFO switches of a solo-capable engine (process.py:108-113; design "GENT", `EngineFacts`).

@@ -714,6 +714,7 @@ fn batch_facts() -> EngineFacts {
             prefill_yield_media: false,
         },
         slot_context: Some(8192),
+        generation: 0,
     }
 }
 

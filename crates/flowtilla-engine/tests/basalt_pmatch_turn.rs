@@ -3,8 +3,9 @@
 //! The PMATCH `:turn` goldens: the `apply_pmatch` reply half (process_slots.py:316-338, `_meet`)
 //! and the `pick_slot` own-turn rule (process_slots.py:345-404) as the real Python printed them -
 //! `tools/pmatch_turn_fixtures.py` over Basalt v0.10.0, `tests/data/basalt_pmatch_turn/meet.json`
-//! (19 cases), `pick_slot.json` (37 cases, incl. the `prefer` hint), `slot_hint.json` (9) and
-//! `stamp_slot.json` (3).  The JSON is the Python's own output: never edit it.
+//! (19 cases), `pick_slot.json` (37 cases, incl. the `prefer` hint),
+//! `slot_choice_note.json` (13), `slot_hint.json` (9) and `stamp_slot.json` (3).
+//! The JSON is the Python's own output: never edit it.
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -206,7 +207,7 @@ fn note_case(c: &Value) -> Result<(), String> {
 fn slot_choice_note_matches_python() {
     let v: Value = serde_json::from_str(NOTE).expect("the golden parses");
     let cases = v["cases"].as_array().expect("the golden carries cases");
-    assert_eq!(cases.len(), 12, "the golden's case count");
+    assert_eq!(cases.len(), 13, "the golden's case count");
     let bad: Vec<String> = cases.iter().filter_map(|c| note_case(c).err()).collect();
     assert!(
         bad.is_empty(),
@@ -306,6 +307,7 @@ fn facts() -> EngineFacts {
         known_ctx: 8192,
         batch: BatchFacts::default(),
         slot_context: None,
+        generation: 0,
     }
 }
 
@@ -394,6 +396,10 @@ fn admission_emits_no_note_below_the_threshold() {
 }
 
 fn solo_any_facts() -> EngineFacts {
+    solo_any_facts_gen(0)
+}
+
+fn solo_any_facts_gen(generation: i64) -> EngineFacts {
     EngineFacts {
         can_stop: true,
         silence_s: 300.0,
@@ -409,6 +415,7 @@ fn solo_any_facts() -> EngineFacts {
             ..BatchFacts::default()
         },
         slot_context: None,
+        generation,
     }
 }
 
@@ -561,4 +568,243 @@ fn stamp_void_when_another_request_used_the_slot() {
         Some(0),
         "epoch moved: LRU picks slot 0"
     );
+}
+
+fn pick_with_stamp_gen(stamp: SlotStamp, board: &mut SlotBoard, at: f64, generation: i64) -> Option<i64> {
+    board.used = vec![0.0, 10.0, 2.0, 3.0];
+    let (mut core, _) = BatchCore::start(&solo_spec(Some(stamp)), &solo_any_facts_gen(generation), now(at));
+    let mut out = step(
+        &mut core,
+        board,
+        at + 1.0,
+        Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5000 }),
+    );
+    out.extend(step(&mut core, board, at + 1.0, pmatch_300_in_slot_1()));
+    sgen_slot(&out)
+}
+
+#[test]
+fn stamp_void_when_generation_moved_and_same_generation_honoured() {
+    let (mut stamp, mut board) = stamped_first_pass();
+    stamp.gen = 5;
+    // The board's epoch still matches the stamp: only the generation differs.
+    assert_eq!(stamp.epoch, board.epoch[1]);
+    let mut same_board = board.clone();
+    assert_eq!(
+        pick_with_stamp_gen(stamp, &mut same_board, 4.0, 5),
+        Some(1),
+        "same generation: the hint picks the stamped slot over LRU"
+    );
+    assert_eq!(
+        pick_with_stamp_gen(stamp, &mut board, 6.0, 6),
+        Some(0),
+        "generation moved: slot_hint is None and LRU picks slot 0"
+    );
+}
+
+#[test]
+fn admission_pick_with_a_stamp_prefers_the_stamped_slot() {
+    // Slot 1 is stamped (gen 0, epoch 0) and covers 300 of a 5000-token
+    // prompt while holding 900; slot 0 is the LRU empty slot. The admission
+    // pick (`batch_admit.rs`) resolves `slot_hint` as `prefer`, so it claims
+    // slot 1 over slot 0.
+    let mut board = SlotBoard::new(3);
+    board.held = vec![0, 900, 0];
+    board.used = vec![0.0, 10.0, 2.0];
+    let spec = SessionSpec {
+        prompt: Prompt::Ids(b"hello".iter().map(|&b| i64::from(b)).collect()),
+        max_new: 1,
+        keys: String::new(),
+        embeddings: None,
+        session: Some("A".to_string()),
+        pin_session: false,
+        last_slot: Some(SlotStamp {
+            slot: 1,
+            gen: 0,
+            epoch: 0,
+        }),
+    };
+    let (mut core, _) = BatchCore::start(&spec, &facts(), now(1.0));
+    step(
+        &mut core,
+        &mut board,
+        2.0,
+        Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5000 }),
+    );
+    let out = step(
+        &mut core,
+        &mut board,
+        2.0,
+        Input::Ctl(EngineLine::Pmatch {
+            handle: 1,
+            entries: vec![
+                Ok(PmatchEntry {
+                    matched: 0,
+                    held: 0,
+                    turn: false,
+                }),
+                Ok(PmatchEntry {
+                    matched: 300,
+                    held: 900,
+                    turn: false,
+                }),
+                Ok(PmatchEntry {
+                    matched: 0,
+                    held: 0,
+                    turn: false,
+                }),
+            ],
+            raw: String::new(),
+        }),
+    );
+    assert!(board.busy[1], "admission claimed the stamped slot 1: {out:?}");
+    assert!(!board.busy[0], "the LRU slot 0 was not taken: {out:?}");
+}
+
+#[test]
+fn first_pass_stamp_carries_the_core_generation() {
+    let mut board = SlotBoard::new(4);
+    board.used = vec![10.0, 1.0, 2.0, 3.0];
+    let (mut core, _) = BatchCore::start(&solo_spec(None), &solo_any_facts_gen(5), now(1.0));
+    assert_eq!(solo_pick_slot(&mut core, &mut board), 1);
+    let out = step(
+        &mut core,
+        &mut board,
+        3.0,
+        Input::Ctl(EngineLine::parse("DONE 1 5000 1.0 1.0 length")),
+    );
+    assert!(
+        out.iter().any(|o| matches!(o, Output::End(_))),
+        "the pass ends: {out:?}"
+    );
+    let stamp = core.last_slot().expect("the solo-in-slot pass stamps slot 1");
+    assert_eq!(stamp.slot, 1);
+    assert_eq!(stamp.gen, 5, "the stamp carries the core's generation, not 0");
+}
+
+fn pmatch_for(entries: &[(i64, i64)]) -> Input {
+    Input::Ctl(EngineLine::Pmatch {
+        handle: 1,
+        entries: entries
+            .iter()
+            .map(|&(matched, held)| {
+                Ok(PmatchEntry {
+                    matched,
+                    held,
+                    turn: false,
+                })
+            })
+            .collect(),
+        raw: String::new(),
+    })
+}
+
+#[test]
+fn solo_pick_emits_exactly_one_note_before_the_send() {
+    // The session's own slot 1 covers 2000 but holds 3000, so it is not
+    // continued; the solo pick falls through to the unowned LRU slot 0.
+    let mut board = SlotBoard::new(4);
+    board.held = vec![0, 3000, 0, 0];
+    board.owner[1] = Some("A".to_string());
+    board.used = vec![0.0, 10.0, 2.0, 3.0];
+    let (mut core, _) = BatchCore::start(&solo_spec(None), &solo_any_facts(), now(1.0));
+    let mut out = step(
+        &mut core,
+        &mut board,
+        2.0,
+        Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5000 }),
+    );
+    out.extend(step(
+        &mut core,
+        &mut board,
+        2.0,
+        pmatch_for(&[(100, 0), (2000, 3000), (0, 0), (0, 0)]),
+    ));
+    let parsed = Value::from_str(NOTE).expect("the golden parses");
+    let golden = parsed
+        .pointer("/cases")
+        .and_then(Value::as_array)
+        .expect("the golden carries cases")
+        .iter()
+        .find(|c| c["name"] == "parts from it, no turn checkpoint")
+        .and_then(|c| c["want"].as_str())
+        .expect("the parts golden case");
+    assert_eq!(notes(&out), vec![golden], "exactly one Note, the golden text: {out:?}");
+    let note_at = out
+        .iter()
+        .position(|o| matches!(o, Output::Note(_)))
+        .expect("a Note was emitted");
+    let send_at = out
+        .iter()
+        .position(|o| matches!(o, Output::Send(Command::SGen { slot: 0, .. })))
+        .expect("the SGen for slot 0 follows");
+    assert!(note_at < send_at, "the Note precedes the Send: {out:?}");
+}
+
+#[test]
+fn yield_pick_emits_exactly_one_note_before_the_byield() {
+    // A GEN (no solo slot) whose heartbeat gives way: the yield pick also
+    // falls through the session's own slot 1 to the LRU unowned slot 2.
+    let mut board = SlotBoard::new(4);
+    board.held = vec![0, 3000, 0, 0];
+    board.owner[1] = Some("A".to_string());
+    board.used = vec![0.0, 10.0, 2.0, 3.0];
+    let (mut core, _) = BatchCore::start(&solo_spec(None), &facts(), now(1.0));
+    step(
+        &mut core,
+        &mut board,
+        2.0,
+        Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5000 }),
+    );
+    step(
+        &mut core,
+        &mut board,
+        2.0,
+        pmatch_for(&[(100, 0), (2000, 3000), (0, 0), (0, 0)]),
+    );
+    board.busy[0] = true;
+    board.enter_waiting(Some("B".to_string()), 2);
+    let out = step(&mut core, &mut board, 12.5, Input::Tick);
+    assert_eq!(
+        out,
+        vec![
+            Output::Note(
+                "slot 2 takes a prompt of 5000 tokens (holds 0 of it); slot 1 holds 2000 of them (3000 held) but is not continued: the prompt parts from it at token 2000 of 3000 and no turn checkpoint of it ends there"
+                    .to_string(),
+            ),
+            Output::Send(Command::BYield { slot: 2 }),
+            Output::Heartbeat,
+        ],
+        "exactly one Note, before the BYield and the Heartbeat"
+    );
+}
+
+#[test]
+fn ticket_refused_admission_emits_no_note() {
+    // An older ticket waits first, so this request's ticket is not may_go:
+    // the pick happens but no claim (and no Note) follows.
+    let mut board = SlotBoard::new(2);
+    board.busy = vec![false, true];
+    board.held = vec![0, 3000];
+    board.admission.join();
+    let spec = SessionSpec {
+        prompt: Prompt::Ids(b"hello".iter().map(|&b| i64::from(b)).collect()),
+        max_new: 1,
+        keys: String::new(),
+        embeddings: None,
+        session: Some("A".to_string()),
+        pin_session: false,
+        last_slot: None,
+    };
+    let (mut core, _) = BatchCore::start(&spec, &facts(), now(1.0));
+    let mut out = step(
+        &mut core,
+        &mut board,
+        2.0,
+        Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5000 }),
+    );
+    out.extend(step(&mut core, &mut board, 2.0, pmatch_for(&[(100, 0), (2000, 3000)])));
+    assert!(notes(&out).is_empty(), "a refused ticket emits no Note: {out:?}");
+    assert!(!board.busy[0], "a refused ticket claims no slot: {out:?}");
+    assert_eq!(board.admission.len(), 2, "both tickets still wait");
 }

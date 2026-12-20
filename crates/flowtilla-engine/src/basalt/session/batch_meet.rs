@@ -209,6 +209,7 @@ mod tests {
                 prefill_yield_media: false,
             },
             slot_context: None,
+            generation: 0,
         };
         (spec, facts)
     }

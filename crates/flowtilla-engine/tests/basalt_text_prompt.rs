@@ -53,6 +53,7 @@ fn facts(max_context: i64) -> EngineFacts {
         known_ctx: max_context,
         batch: BatchFacts::default(),
         slot_context: None,
+        generation: 0,
     }
 }
 

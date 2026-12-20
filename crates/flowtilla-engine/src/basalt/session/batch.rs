@@ -120,12 +120,12 @@ pub struct BatchCore {
     pub windows: (i64, i64),
     /// `stamps["last_slot"]` (process_slots.py:408-412): the previous pass's stamp from
     /// the spec, refreshed at this pass's end in a slot; the solo/admission picks pass
-    /// [`SlotBoard::slot_hint`] over it as `prefer`. The engine generation is not
-    /// modelled (the module doc): a restart ends the core, so it is the incoming
-    /// stamp's generation, or 0 on a first pass, and stamps written here carry it.
+    /// [`SlotBoard::slot_hint`] over it as `prefer`, compared against [`BatchCore::gen`].
     pub(super) last_slot: Option<super::SlotStamp>,
-    /// The modelled engine generation for [`BatchCore::last_slot`]'s stamps: see the
-    /// field above.
+    /// The engine's current generation (process.py: bumped on a restart, with
+    /// `slot_epoch` reset): [`EngineFacts::generation`] of the task that built
+    /// this core. `stamp_slot` writes it and `slot_hint` compares against it,
+    /// so a stamp from a previous engine generation is void.
     pub(super) gen: i64,
 }
 
@@ -170,7 +170,7 @@ impl BatchCore {
             solo_again: 0,   // P1490
             windows: (0, 0), // P1427 `_reset_windows`
             last_slot: spec.last_slot,
-            gen: spec.last_slot.map_or(0, |s| s.gen),
+            gen: facts.generation,
         };
         (core, vec![Output::Send(cmd)])
     }

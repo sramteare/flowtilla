@@ -48,6 +48,7 @@ fn facts(can_stop: bool, silence_s: f64) -> EngineFacts {
         known_ctx: 4096,
         batch: BatchFacts::default(),
         slot_context: None,
+        generation: 0,
     }
 }
 

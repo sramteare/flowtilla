@@ -326,6 +326,38 @@
    ],
    "held": [
     0,
+    3000,
+    3000,
+    0
+   ],
+   "meet": [
+    100,
+    2000,
+    2000,
+    0
+   ],
+   "name": "tie for best: first max is named",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": "slot 0 takes a prompt of 5000 tokens (holds 100 of it); slot 1 holds 2000 of them (3000 held) but is not continued: the prompt parts from it at token 2000 of 3000 and no turn checkpoint of it ends there"
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
     9999,
     3000,
     0
