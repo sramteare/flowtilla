@@ -207,9 +207,90 @@
    "text": "the prompt cannot end in an imageexplains why"
   }
  ],
+ "chained": [
+  {
+   "class": "KvRoomRefused",
+   "err": "context_kv_room slot=2: prompt (700000 tokens) exceeds the context",
+   "name": "kv_room_missing_prompt",
+   "shown": "prompt (700000 tokens) exceeds the context",
+   "text": "prompt (700000 tokens) exceeds the context"
+  },
+  {
+   "class": "EngineError",
+   "err": "context_kv_room: the kv pool is full",
+   "name": "kv_room_no_fields",
+   "shown": "context_kv_room: the kv pool is full",
+   "text": "context_kv_room: the kv pool is full"
+  },
+  {
+   "class": "KvRoomRefused",
+   "err": "context_kv_room prompt=700000: prompt (700000 tokens) exceeds the context the KV pool has room for",
+   "name": "kv_room_with_prompt",
+   "shown": "request exceeds the context window: prompt (700000 tokens) exceeds the context the KV pool has room for; requests are never truncated",
+   "text": "request exceeds the context window: prompt (700000 tokens) exceeds the context the KV pool has room for; requests are never truncated"
+  },
+  {
+   "anthropic_text": "input length and `max_tokens` exceed context limit: 100 + 200 > 248; request exceeds the context window: prompt (100 tokens) + max tokens (200) exceeds the context (256); requests are never truncated. Send a smaller max_tokens (at most 148 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left",
+   "class": "ContextOverflow",
+   "context": 256,
+   "err": "context_overflow prompt=100 max_new=200 context=256: the prompt does not fit",
+   "max_new": 200,
+   "name": "overflow_all_fields",
+   "prompt": 100,
+   "shown": "request exceeds the context window: prompt (100 tokens) + max tokens (200) exceeds the context (256); requests are never truncated. Send a smaller max_tokens (at most 148 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left",
+   "text": "request exceeds the context window: prompt (100 tokens) + max tokens (200) exceeds the context (256); requests are never truncated. Send a smaller max_tokens (at most 148 here), or start the server with --fit-max-tokens (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the --config file) to shorten it to the room left"
+  },
+  {
+   "anthropic_text": "input length and `max_tokens` exceed context limit: 100 + 200 > 248; the prompt does not fit",
+   "class": "ContextOverflow",
+   "context": 256,
+   "err": "context_overflow slot=2 prompt=100 max_new=200 context=256: the prompt does not fit",
+   "max_new": 200,
+   "name": "overflow_with_slot",
+   "prompt": 100,
+   "shown": "the prompt does not fit",
+   "text": "the prompt does not fit"
+  },
+  {
+   "class": "EngineError",
+   "err": "the sampler exploded",
+   "name": "plain_message",
+   "shown": "the sampler exploded",
+   "text": "the sampler exploded"
+  }
+ ],
  "header": {
   "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
   "command": "$BASALT_REF/.venv/bin/python -I tools/err_kind_fixtures.py [--check]",
   "generated_by": "tools/err_kind_fixtures.py"
- }
+ },
+ "room_error": [
+  {
+   "anthropic_text": "prompt is too long: 5 tokens > 4 maximum; request exceeds the context window: prompt (5 tokens) leaves no room to answer in the context (13); requests are never truncated",
+   "context": 13,
+   "max_new": null,
+   "n": 5,
+   "name": "room_error_admit_slot",
+   "prompt": 5,
+   "text": "request exceeds the context window: prompt (5 tokens) leaves no room to answer in the context (13); requests are never truncated"
+  },
+  {
+   "anthropic_text": "prompt is too long: 5200 tokens > 4087 maximum; request exceeds the context window: prompt (5200 tokens) leaves no room to answer in the context (4096); requests are never truncated",
+   "context": 4096,
+   "max_new": null,
+   "n": 5200,
+   "name": "room_error_prompt_over_context",
+   "prompt": 5200,
+   "text": "request exceeds the context window: prompt (5200 tokens) leaves no room to answer in the context (4096); requests are never truncated"
+  },
+  {
+   "anthropic_text": "prompt is too long: 4088 tokens > 4087 maximum; request exceeds the context window: prompt (4088 tokens) leaves no room to answer in the context (4096); requests are never truncated",
+   "context": 4096,
+   "max_new": null,
+   "n": 4088,
+   "name": "room_error_room_zero",
+   "prompt": 4088,
+   "text": "request exceeds the context window: prompt (4088 tokens) leaves no room to answer in the context (4096); requests are never truncated"
+  }
+ ]
 }

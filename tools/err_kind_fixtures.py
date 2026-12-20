@@ -15,7 +15,15 @@ difference); regenerate, never edit by hand.
 
 Writes crates/flowtilla-engine/tests/data/basalt_err_kind/cases.json:
 
-    {"header": {generated_by, command, basalt_commit}, "cases": [...]}
+    {"header": {generated_by, command, basalt_commit}, "cases": [...], "room_error": [...],
+     "chained": [...]}
+
+A `chained` case is `request_err(err, PromptText(None, "x").explain(err))` - the
+text-prompt call sites (process.py 1915, 2136): `shown` is `explain`'s return,
+always a string. Covering a `context_kv_room` without a `prompt` field (explain
+declines, so `shown` is the bare message and the `kv_room_error` wrapper must
+not apply), one with a `prompt` field, an explained `context_overflow`, one
+with a `slot` field, and a plain message.
 
 A case is one `request_err(err, shown)` call:
 
@@ -28,9 +36,15 @@ exception has none) and `anthropic_text()`.
 
 Covering: the KV_ROOM line of serve/tests/test_engine_err_status.py, with and without
 `shown` and with a `slot=` field; `context_overflow` with prompt/context/max_new, with a
-`slot=` field, missing `max_new`, with `shown`; `context_no_room` with prompt/context, with
-a `slot=` field, without fields, with `shown`; every `REQUEST_ERRS` prefix; an engine
+`slot=` field, missing `max_new`, with `shown`; `context_no_room` with prompt/context, with a
+`slot=` field, without fields, with `shown`; every `REQUEST_ERRS` prefix; an engine
 failure text; an unknown code; and a coded word with no `: ` separator.
+
+A `room_error` case is one `room_error(n, ctx)` call (serve/prompt.py 16-20, raised
+directly at process_batch.py 319 for a slot with no room): `{"name", "n", "context",
+"prompt", "max_new", "text", "anthropic_text"}` - `max_new` is null, as the exception
+has none. Covering (5, 13) (the admission test's slot), (5200, 4096) (prompt over
+context) and (4088, 4096) (room 0 under the slack).
 
 The reference output is recorded exactly as produced - nothing filtered, mapped or invented.
 """
@@ -53,7 +67,7 @@ ROOT = Path(os.environ[REFERENCE])
 sys.path.insert(0, str(ROOT))
 
 from serve.engine.process_lines import REQUEST_ERRS, request_err  # noqa: E402
-from serve.prompt import ContextOverflow  # noqa: E402
+from serve.prompt import ContextOverflow, PromptText, room_error  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "crates/flowtilla-engine/tests/data/basalt_err_kind/cases.json"
@@ -126,6 +140,70 @@ def cases() -> list:
     return out
 
 
+def room_error_case(name: str, n: int, ctx: int) -> dict:
+    """One `room_error` call: the exception's text and counts, as raised directly."""
+    exc = room_error(n, ctx)
+    return {
+        "name": name,
+        "n": n,
+        "context": ctx,
+        "prompt": exc.prompt,
+        "max_new": exc.max_new,
+        "text": str(exc),
+        "anthropic_text": exc.anthropic_text(),
+    }
+
+
+def room_error_cases() -> list:
+    return [
+        room_error_case("room_error_admit_slot", 5, 13),
+        room_error_case("room_error_prompt_over_context", 5200, 4096),
+        room_error_case("room_error_room_zero", 4088, 4096),
+    ]
+
+
+def make_chained(name: str, err: str) -> dict:
+    """One chained call: `explain` first (its `shown` always stands), then `request_err`."""
+    shown = PromptText(None, "x").explain(err)
+    case = {"name": name, "err": err, "shown": shown}
+    exc = request_err(err, shown)
+    case["class"] = type(exc).__name__
+    case["text"] = str(exc)
+    if isinstance(exc, ContextOverflow):
+        case["prompt"] = exc.prompt
+        case["context"] = exc.context
+        case["max_new"] = exc.max_new
+        case["anthropic_text"] = exc.anthropic_text()
+    return case
+
+
+def chained_cases() -> list:
+    return [
+        # explain declines (no `prompt` field): `shown` is the bare message,
+        # so `request_err`'s kv_room arm answers it verbatim, no wrapper.
+        make_chained(
+            "kv_room_missing_prompt",
+            "context_kv_room slot=2: prompt (700000 tokens) exceeds the context",
+        ),
+        make_chained("kv_room_no_fields", "context_kv_room: the kv pool is full"),
+        # explain rewrites: the wrapper over the engine's message stands.
+        make_chained(
+            "kv_room_with_prompt",
+            "context_kv_room prompt=700000: prompt (700000 tokens) exceeds the context the KV pool has room for",
+        ),
+        make_chained(
+            "overflow_all_fields",
+            "context_overflow prompt=100 max_new=200 context=256: the prompt does not fit",
+        ),
+        # explain declines on the `slot` field: the bare message stands.
+        make_chained(
+            "overflow_with_slot",
+            "context_overflow slot=2 prompt=100 max_new=200 context=256: the prompt does not fit",
+        ),
+        make_chained("plain_message", "the sampler exploded"),
+    ]
+
+
 def header() -> dict:
     commit = subprocess.run(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
@@ -138,7 +216,16 @@ def header() -> dict:
 
 
 def render() -> str:
-    return json.dumps({"header": header(), "cases": cases()}, indent=1, sort_keys=True) + "\n"
+    return json.dumps(
+        {
+            "header": header(),
+            "cases": cases(),
+            "room_error": room_error_cases(),
+            "chained": chained_cases(),
+        },
+        indent=1,
+        sort_keys=True,
+    ) + "\n"
 
 
 def main():
@@ -161,7 +248,11 @@ def main():
     from collections import Counter
 
     counts = Counter(c["class"] for c in data["cases"])
-    print(f"wrote {OUT} with {len(data['cases'])} cases: {dict(sorted(counts.items()))}")
+    print(
+        f"wrote {OUT} with {len(data['cases'])} cases: {dict(sorted(counts.items()))} "
+        f"and {len(data['room_error'])} room_error cases "
+        f"and {len(data['chained'])} chained cases"
+    )
 
 
 if __name__ == "__main__":

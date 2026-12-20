@@ -298,10 +298,13 @@ impl BatchCore {
     /// - keeps the stripped message. Answers the `SessionError` Python raises.
     pub(super) fn explained(&mut self, err: &str) -> SessionError {
         let shown = match &self.spec.prompt {
-            Prompt::Text(_) => text_prompt::explain(err).map(|(shown, n)| {
-                self.n = n;
-                shown
-            }),
+            Prompt::Text(_) => {
+                let (shown, n) = text_prompt::explain(err);
+                if let Some(n) = n {
+                    self.n = n;
+                }
+                Some(shown)
+            }
             Prompt::Ids(_) => None,
         };
         super::err_kind::classify_raw(err, shown.as_deref())
@@ -332,11 +335,17 @@ impl BatchCore {
                                 self.spec.max_new = m;
                                 self.left = m;
                             }
-                            Err(text) => {
+                            Err(refusal) => {
+                                // Python's `settle` raises `room_error` /
+                                // `overflow_error` - a `ContextOverflow` with
+                                // the counts, not a plain `Request`.
                                 self.finish_run(
-                                    End::Error(SessionError::Request {
-                                        message: text.clone(),
-                                        raw: text,
+                                    End::Error(SessionError::ContextOverflow {
+                                        prompt: refusal.prompt,
+                                        context: refusal.context,
+                                        max_new: refusal.max_new,
+                                        message: refusal.message.clone(),
+                                        raw: refusal.message,
                                     }),
                                     true,
                                     out,

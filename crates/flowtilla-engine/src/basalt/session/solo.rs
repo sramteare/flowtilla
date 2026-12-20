@@ -347,7 +347,7 @@ impl SoloCore {
         // engine's message.
         let raw = raw_err_text(err);
         let explained = if self.kind == Kind::Text {
-            text_prompt::explain(&raw).map(|(shown, _)| shown)
+            Some(text_prompt::explain(&raw).0)
         } else {
             None
         };

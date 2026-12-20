@@ -219,8 +219,6 @@ pub enum SessionError {
     Silent(String),
     /// The process died mid-request (P2136, `Died`, process.py:218-222).
     Died,
-    /// A `context_no_room` `ERR`: `prompt` tokens do not fit a `context` window (prompt.py:16-20, process.py:8).
-    NoRoom { prompt: i64, context: i64 },
     /// `request_err`'s `ContextOverflow` (`process_lines.py` 162-166): a coded
     /// `context_overflow` with `prompt` + `context` + `max_new`, or a
     /// `context_no_room` with `prompt` + `context` (then `max_new` is `None`).

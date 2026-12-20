@@ -26,7 +26,9 @@ use std::time::Duration;
 
 use flowtilla_engine::basalt::session::batch::BatchCore;
 use flowtilla_engine::basalt::session::solo::SoloCore;
-use flowtilla_engine::basalt::session::text_prompt::{explain, overflow_error_text, room_error_text, settle};
+use flowtilla_engine::basalt::session::text_prompt::{
+    anthropic_text, explain, overflow_error_text, room_error_text, settle,
+};
 use flowtilla_engine::basalt::session::{
     BatchFacts, Core, End, EngineFacts, InfoFacts, Input, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard,
     TextPrompt,
@@ -111,10 +113,24 @@ fn settle_cases_match_python() {
         );
         let got = settle(n, max_new, ctx, clip);
         if let Some(err) = case.get("error") {
-            assert_eq!(got, Err(err.as_str().unwrap().to_string()), "settle {name}");
+            let refusal = got.unwrap_err();
+            assert_eq!(refusal.message, err.as_str().unwrap(), "settle {name}");
+            // The refusal is a `ContextOverflow`: prompt/context from the
+            // call, `max_new` only for the overflow (unclipped) arm.
+            assert_eq!(refusal.prompt, n, "settle {name}: prompt");
+            assert_eq!(refusal.context, ctx, "settle {name}: context");
+            assert_eq!(
+                refusal.max_new,
+                case.get("max_new_exc").and_then(Value::as_i64),
+                "settle {name}: max_new"
+            );
+            assert_eq!(
+                anthropic_text(refusal.prompt, refusal.context, refusal.max_new, &refusal.message),
+                case["anthropic_text"].as_str().unwrap(),
+                "settle {name}: anthropic_text"
+            );
         } else {
-            let want = case["max_new_out"].as_i64().unwrap();
-            assert_eq!(got, Ok(want), "settle {name}");
+            assert_eq!(got.unwrap(), case["max_new_out"].as_i64().unwrap(), "settle {name}");
         }
     }
     println!("settle: {} cases match Python", list.len());
@@ -134,13 +150,13 @@ fn explain_cases_match_python() {
             Some(v) if !v.is_null() => {
                 assert_eq!(
                     explain(err),
-                    Some((shown.to_string(), v.as_i64().unwrap())),
+                    (shown.to_string(), Some(v.as_i64().unwrap())),
                     "explain {name}"
                 );
             }
-            // Python returned the plain message: `None`, and the shown text IS `split_err`'s.
+            // Python returned the plain message: `shown` IS `split_err`'s, and no count.
             _ => {
-                assert_eq!(explain(err), None, "explain {name}");
+                assert_eq!(explain(err), (shown.to_string(), None), "explain {name}");
                 assert_eq!(shown, split_err(err).2, "explain {name}: the plain message");
             }
         }
@@ -223,7 +239,10 @@ fn batch_text_settle_refusal_ends_with_room_error_and_pfree() {
         out,
         vec![
             Output::Send(Command::PFree { handle: 7 }),
-            Output::End(End::Error(SessionError::Request {
+            Output::End(End::Error(SessionError::ContextOverflow {
+                prompt: 4088,
+                context: 4096,
+                max_new: None,
                 message: want.clone(),
                 raw: want,
             })),
@@ -254,7 +273,10 @@ fn batch_text_settle_refusal_ends_with_overflow_error() {
         out,
         vec![
             Output::Send(Command::PFree { handle: 3 }),
-            Output::End(End::Error(SessionError::Request {
+            Output::End(End::Error(SessionError::ContextOverflow {
+                prompt: 100,
+                context: 4096,
+                max_new: Some(5000),
                 message: want.clone(),
                 raw: want,
             })),
@@ -493,6 +515,47 @@ fn solo_err_overflow_is_explained_on_text_only() {
     );
 }
 
+/// A `context_kv_room` without a `prompt` field on a text prompt: `explain`
+/// declines, so `shown` is the bare message and the `kv_room_error` wrapper
+/// must not apply; an ids prompt keeps the wrapper (no `explain`).
+#[test]
+fn batch_prompt_err_kv_room_without_prompt_is_bare_on_text_only() {
+    let err = "context_kv_room slot=2: prompt (700000 tokens) exceeds the context";
+    let mut board = SlotBoard::new(1);
+    let (mut core, _start) = BatchCore::start(&text_spec(true, 8), &facts(4096), t(1.0));
+    let out = step(
+        &mut core,
+        &mut board,
+        2.0,
+        Input::Prompt(EngineLine::PromptErr(err.to_string())),
+    );
+    assert_eq!(
+        out,
+        vec![Output::End(End::Error(SessionError::Request {
+            message: "prompt (700000 tokens) exceeds the context".to_string(),
+            raw: err.to_string(),
+        }))],
+        "text: the bare message, no kv_room wrapper"
+    );
+
+    let mut board = SlotBoard::new(1);
+    let (mut core, _start) = BatchCore::start(&ids_spec(8), &facts(4096), t(1.0));
+    let out = step(
+        &mut core,
+        &mut board,
+        2.0,
+        Input::Prompt(EngineLine::PromptErr(err.to_string())),
+    );
+    assert_eq!(
+        out,
+        vec![Output::End(End::Error(SessionError::Request {
+            message: "request exceeds the context window: prompt (700000 tokens) exceeds the context; requests are never truncated".to_string(),
+            raw: err.to_string(),
+        }))],
+        "ids: the kv_room wrapper stands"
+    );
+}
+
 /// The same for `context_no_room` on a GENT run.
 #[test]
 fn solo_err_no_room_is_explained_on_text_only() {
@@ -531,6 +594,44 @@ fn solo_err_no_room_is_explained_on_text_only() {
             max_new: None,
             message: "the prompt cannot fit".to_string(),
             raw: NO_ROOM_ERR.to_string(),
+        }))],
+    );
+}
+
+/// A `context_kv_room` without a `prompt` field on a GENT (text) run: the
+/// bare message, as the batch path; on an ids run the wrapper stands.
+#[test]
+fn solo_err_kv_room_without_prompt_is_bare_on_text_only() {
+    let err = "context_kv_room slot=2: prompt (700000 tokens) exceeds the context";
+    let mut board = SlotBoard::default();
+    let (mut core, _start) = SoloCore::start(&text_spec(true, 8), &solo_text_facts(), t(0.0));
+    let out = step(
+        &mut core,
+        &mut board,
+        0.1,
+        Input::Ctl(EngineLine::parse(&format!("ERR {err}"))),
+    );
+    assert_eq!(
+        out,
+        vec![Output::End(End::Error(SessionError::Request {
+            message: "prompt (700000 tokens) exceeds the context".to_string(),
+            raw: err.to_string(),
+        }))],
+    );
+
+    let mut board = SlotBoard::default();
+    let (mut core, _start) = SoloCore::start(&ids_spec(8), &facts(4096), t(0.0));
+    let out = step(
+        &mut core,
+        &mut board,
+        0.1,
+        Input::Ctl(EngineLine::parse(&format!("ERR {err}"))),
+    );
+    assert_eq!(
+        out,
+        vec![Output::End(End::Error(SessionError::Request {
+            message: "request exceeds the context window: prompt (700000 tokens) exceeds the context; requests are never truncated".to_string(),
+            raw: err.to_string(),
         }))],
     );
 }

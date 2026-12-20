@@ -16,8 +16,8 @@
 
 use std::fs;
 
-use flowtilla_engine::basalt::session::err_kind::classify_err;
-use flowtilla_engine::basalt::session::text_prompt::anthropic_text;
+use flowtilla_engine::basalt::session::err_kind::{classify_err, classify_raw};
+use flowtilla_engine::basalt::session::text_prompt::{anthropic_text, explain, room_error_text};
 use flowtilla_engine::basalt::session::SessionError;
 use flowtilla_engine::basalt::wire::EngineLine;
 use serde_json::Value;
@@ -90,4 +90,94 @@ fn err_kind_matches_python() {
         }
     }
     println!("err_kind: {} cases match Python", list.len());
+}
+
+/// `room_error` (serve/prompt.py 16-20), raised directly by the admission at
+/// `process_batch.py` 319: the text is `room_error_text`, the counts carry
+/// `max_new: None`, and `anthropic_text` words it for the Messages route.
+#[test]
+fn room_error_matches_python() {
+    let corpus = cases();
+    let list = corpus["room_error"].as_array().unwrap();
+    assert!(!list.is_empty(), "the corpus must carry room_error cases");
+    for case in list {
+        let name = case["name"].as_str().unwrap();
+        let (n, ctx) = (case["n"].as_i64().unwrap(), case["context"].as_i64().unwrap());
+        assert_eq!(case["prompt"].as_i64().unwrap(), n, "room_error {name}: prompt is n");
+        assert!(case["max_new"].is_null(), "room_error {name}: no max_new");
+        assert_eq!(
+            room_error_text(n, ctx),
+            case["text"].as_str().unwrap(),
+            "room_error {name}"
+        );
+        assert_eq!(
+            anthropic_text(n, ctx, None, case["text"].as_str().unwrap()),
+            case["anthropic_text"].as_str().unwrap(),
+            "room_error {name}: anthropic_text"
+        );
+    }
+    println!("room_error: {} cases match Python", list.len());
+}
+
+/// The text-prompt call sites: `request_err(err, PromptText.explain(err))`.
+/// `explain` always returns a string, so a `context_kv_room` it declines
+/// (no `prompt` field) reaches `request_err` as the bare message - never
+/// the `kv_room_error` wrapper.
+#[test]
+fn chained_matches_python() {
+    let corpus = cases();
+    let list = corpus["chained"].as_array().unwrap();
+    assert!(!list.is_empty(), "the corpus must carry chained cases");
+    for case in list {
+        let name = case["name"].as_str().unwrap();
+        let err = case["err"].as_str().unwrap();
+        let (shown, _n) = explain(err);
+        assert_eq!(shown, case["shown"].as_str().unwrap(), "chained {name}: explain");
+        let want_class = case["class"].as_str().unwrap();
+        let want_text = case["text"].as_str().unwrap();
+        let got = classify_raw(err, Some(&shown));
+        match want_class {
+            "KvRoomRefused" | "ValueError" => assert_eq!(
+                got,
+                SessionError::Request {
+                    message: want_text.to_string(),
+                    raw: err.to_string(),
+                },
+                "chained {name}: {want_class} is the request's error"
+            ),
+            "ContextOverflow" => {
+                let (prompt, context, max_new) = (
+                    case["prompt"].as_i64().unwrap(),
+                    case["context"].as_i64().unwrap(),
+                    case.get("max_new").and_then(Value::as_i64),
+                );
+                assert_eq!(
+                    got,
+                    SessionError::ContextOverflow {
+                        prompt,
+                        context,
+                        max_new,
+                        message: want_text.to_string(),
+                        raw: err.to_string(),
+                    },
+                    "chained {name}: ContextOverflow keeps its counts"
+                );
+                assert_eq!(
+                    anthropic_text(prompt, context, max_new, want_text),
+                    case["anthropic_text"].as_str().unwrap(),
+                    "chained {name}: anthropic_text"
+                );
+            }
+            "EngineError" => assert_eq!(
+                got,
+                SessionError::Engine {
+                    message: want_text.to_string(),
+                    raw: err.to_string(),
+                },
+                "chained {name}: EngineError is the engine's failure"
+            ),
+            other => panic!("{name}: unknown golden class {other:?}"),
+        }
+    }
+    println!("chained: {} cases match Python", list.len());
 }

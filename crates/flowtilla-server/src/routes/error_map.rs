@@ -386,6 +386,13 @@ pub(super) fn value_errors() -> Vec<flowtilla_engine::outcome::EngineError> {
             kind: "server_error".to_string(),
             message: "cuda error".to_string(),
         },
+        // A `ContextOverflow` is a `ValueError` too (prompt.py 17).
+        EngineError::ContextOverflow {
+            prompt: 5200,
+            context: 4096,
+            max_new: None,
+            message: "request exceeds the context window".to_string(),
+        },
     ]
 }
 

@@ -250,6 +250,21 @@ fn engine_rows() -> Vec<EngineRow> {
             body: "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"bad\"}}",
         },
         EngineRow {
+            // v0.10.0 `request_err`'s ContextOverflow: a coded context refusal
+            // is the request's fault - 400 `invalid_request_error` with its
+            // text, no restart hint (the engine is alive).
+            name: "ContextOverflow",
+            error: EngineError::ContextOverflow {
+                prompt: 5200,
+                context: 4096,
+                max_new: None,
+                message: "request exceeds the context window: prompt (5200 tokens) leaves no room to answer in the context (4096); requests are never truncated".to_string(),
+            },
+            status: 400,
+            body: "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \
+                   \"request exceeds the context window: prompt (5200 tokens) leaves no room to answer in the context (4096); requests are never truncated\"}}",
+        },
+        EngineRow {
             // new (LB3): a 5xx from the still-alive engine -> 503 `server_error`
             // (neither the 5xx nor the child's own type pass through), no hint.
             name: "Failed (500)",

@@ -258,7 +258,6 @@ fn explain(out: &[Output]) -> Vec<Exp> {
             // A coded context ERR (v0.10.0 request_err) is the request's fault.
             Output::End(End::Error(SessionError::Request { .. } | SessionError::ContextOverflow { .. })) => Exp::ReqErr,
             Output::End(End::Error(SessionError::Engine { .. })) => Exp::EngErr,
-            Output::End(End::Error(SessionError::NoRoom { .. })) => panic!("the solo path never answers NoRoom"),
             Output::End(End::Done { .. }) => Exp::DoneEnd,
         })
         .collect()

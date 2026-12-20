@@ -4692,6 +4692,16 @@ mod writer_tests {
                 true,
             ),
             (
+                "ContextOverflow (a `ValueError`, prompt.py 17)",
+                EngineError::ContextOverflow {
+                    prompt: 5200,
+                    context: 4096,
+                    max_new: None,
+                    message: "request exceeds the context window".to_string(),
+                },
+                true,
+            ),
+            (
                 "EngineError (a DONE with no answer)",
                 EngineError::Failed {
                     status: Some(500),

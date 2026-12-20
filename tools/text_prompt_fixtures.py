@@ -20,7 +20,10 @@ Writes crates/flowtilla-engine/tests/data/basalt_text_prompt/cases.json:
 A settle case is one `PromptText(None, "x", clip=clip).settle(n, max_new, ctx)` call:
 
     {"name", "n", "max_new", "ctx", "clip", "max_new_out"}   on success, the returned cap
-    {"name", "n", "max_new", "ctx", "clip", "error"}          on refusal, `str(exc)` verbatim
+    {"name", "n", "max_new", "ctx", "clip", "error", "prompt", "context", "max_new_exc",
+     "anthropic_text"}                                        on refusal, `str(exc)` verbatim plus the
+    `ContextOverflow` counts (`max_new_exc` is null for `room_error`, the clip arm, and the
+    asked `max_new` for `overflow_error`) and `anthropic_text()`.
 
 covering both clip values and every boundary: room exactly 1, room 0 and a negative room;
 `max_new` equal to the room, the room plus one and the room minus one; the unset-style
@@ -59,7 +62,7 @@ if not os.environ.get(REFERENCE):
 ROOT = Path(os.environ[REFERENCE])
 sys.path.insert(0, str(ROOT))
 
-from serve.prompt import CTX_SLACK, PromptText  # noqa: E402
+from serve.prompt import CTX_SLACK, ContextOverflow, PromptText  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "crates/flowtilla-engine/tests/data/basalt_text_prompt/cases.json"
@@ -69,12 +72,18 @@ REL_SCRIPT = "tools/text_prompt_fixtures.py"
 
 
 def settle_case(name: str, n: int, max_new: int, ctx: int, clip: bool) -> dict:
-    """One `settle` call: the returned cap, or the refusal's text exactly as `str(exc)`."""
+    """One `settle` call: the returned cap, or the refusal's text and `ContextOverflow` counts."""
     case = {"name": name, "n": n, "max_new": max_new, "ctx": ctx, "clip": clip}
     try:
         case["max_new_out"] = PromptText(None, "x", clip=clip).settle(n, max_new, ctx)
-    except ValueError as exc:
+    except ContextOverflow as exc:
         case["error"] = str(exc)
+        # `settle` only raises `room_error` / `overflow_error`: both are
+        # `ContextOverflow`, so the counts and `anthropic_text()` ride along.
+        case["prompt"] = exc.prompt
+        case["context"] = exc.context
+        case["max_new_exc"] = exc.max_new
+        case["anthropic_text"] = exc.anthropic_text()
     return case
 
 

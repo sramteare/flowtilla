@@ -424,12 +424,15 @@ pub(crate) fn map_engine_error(error: EngineError) -> Result<OpResult, Outcome> 
             message,
             engine_refused: true,
         }),
-        // A context refusal is a live engine's answer to *this* request,
-        // never a death or a start failure; control ops never produce it,
-        // and the alive-refusal arm keeps it off the death path if one does.
+        // A context refusal is a generation error: a live engine's answer
+        // to *this* request, never a death or a start failure. Generation
+        // errors never pass here - control ops never produce one - and if
+        // one did, `engine_refused` stays false so `sleep::fold`'s
+        // `fold_wake` treats it as a plain refusal and never ends the
+        // engine through an unload/reload.
         EngineError::ContextOverflow { message, .. } => Err(Outcome::GpuBusy {
             message,
-            engine_refused: true,
+            engine_refused: false,
         }),
     }
 }
@@ -451,6 +454,29 @@ mod tests {
     /// false`, never `OpResult::Busy`. The test lives in this module, not in
     /// `tests/asleep_bounded.rs`, because `map_engine_error` is `pub(crate)`
     /// and no integration test can reach it (la4-hk brief).
+    /// A generation error never reaches a control op, but if one did it
+    /// must not end the engine: `engine_refused` stays false, so
+    /// `sleep::fold`'s `fold_wake` leaves the engine asleep and never
+    /// unloads/reloads it for a request's own context refusal.
+    #[test]
+    fn context_overflow_is_a_plain_refusal_the_engine_never_refused() {
+        assert!(
+            matches!(
+                map_engine_error(EngineError::ContextOverflow {
+                    prompt: 5200,
+                    context: 4096,
+                    max_new: None,
+                    message: "too long".to_string(),
+                }),
+                Err(Outcome::GpuBusy {
+                    engine_refused: false,
+                    ..
+                })
+            ),
+            "ContextOverflow must be an Err GpuBusy whose engine_refused is false"
+        );
+    }
+
     #[test]
     fn asleep_is_an_alive_refusal_the_engine_itself_never_refused() {
         assert!(
