@@ -1,0 +1,59 @@
+# Engine-upgrade canary
+
+`upgrade_canary.py` checks one model, one card, two engines — the CURRENT
+engine and the CANDIDATE engine — one after the other on the same card, then
+compares them and ends in a pass/fail report. It reserves the card itself
+through the card holds (router `POST /v1/cards`), so run it through the same
+booking that gives it the card; it waits until the card is clear, runs the
+candidate through `tools/smoke/basalt_smoke.sh`, then boots each engine under
+`flowtilla` in turn and probes it:
+
+- conversation: 3 turns, one `x-session-id` session; turns 2 and 3 must
+  report cached prompt tokens;
+- tool: a required `get_weather` tool call, streaming and non-streaming;
+- image: a small generated PNG, when vision is on (`--vision on`, or `auto`
+  and `/props` reports vision for the model);
+- compare set: 4 fixed prompts, streaming — prompt tokens, finish reason
+  and SSE event shape are compared (text is not: decode is not
+  deterministic);
+- perf: median of `--runs` long-prompt runs — TTFT, decode tok/s and
+  prefill tok/s, compared against `--threshold` percent.
+
+## Real run
+
+    python3 tools/canary/upgrade_canary.py \
+      --card 1 --router http://127.0.0.1:8000 \
+      --flowtilla target/release/flowtilla \
+      --current-engine <current engine binary> \
+      --candidate-engine <candidate engine binary> \
+      --pack <model pack> --alias <alias> --out <report dir>
+
+Add `--skip-smoke` to skip the smoke step. The card is released on every
+exit path, including SIGINT/SIGTERM.
+
+## Dry run
+
+    python3 tools/canary/upgrade_canary.py --dry-run --card 0 \
+      --current-engine <current knobs.json> --candidate-engine <candidate knobs.json> \
+      --pack <any file> --out <report dir>
+
+`--dry-run` uses `fake_flowtilla.py` next to the script (or `--flowtilla
+fake_flowtilla.py`), skips the smoke step, and otherwise runs the same code
+path. The "engines" are JSON knob files:
+`{"decode_tok_s": 200, "ttft_ms": 50, "drop_tool_call": false,
+"vision": true, "finish": "length", "never_ready": false, "usage_chunk": true}`.
+
+## Report and exit codes
+
+`<out>/report.md` is a table (check, current, candidate, result, note)
+followed by the overall PASS/FAIL; `<out>/report.json` records everything
+(the per-engine probe results, `/props` bodies, perf runs and medians).
+Each check also prints one line: `PASS <check>`, `FAIL <check>: <why>` or
+`SKIP <check>: <why>`.
+
+Exit 0 when every non-SKIP check passes, 1 when any check FAILs, 2 for a
+setup error (bad option, missing file, router refused the reservation).
+
+## Tests
+
+    python3 -m unittest discover -s tools/canary/tests -p 'test_upgrade_canary.py'
