@@ -33,6 +33,7 @@ pub const MODEL_OPTIONS: &[&str] = &[
     "idle-sleep",
     "idle-unload",
     "min-free-vram-mib",
+    "vram-budget-mib",
     "fit-max-tokens",
     "wire-tap",
     "allow-unverified-engine",
@@ -87,6 +88,7 @@ enum OptKind {
 fn server_option(name: &str) -> Option<OptKind> {
     let kind = match name {
         "allow-unverified-engine"
+        | "card-share"
         | "co-resident"
         | "debug"
         | "fit-max-tokens"
@@ -97,7 +99,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "open"
         | "request-lines"
         | "totals-reset" => OptKind::Switch,
-        "grammar" | "kv-pool" | "no-grammar" | "no-kv-pool" => OptKind::BoolOpt,
+        "grammar" | "no-grammar" | "no-kv-pool" => OptKind::BoolOpt,
         "allowed-host" | "cors-origin" | "image-dir" | "image-url-host" | "script" => OptKind::Append,
         "alias"
         | "answer-room"
@@ -119,6 +121,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "host"
         | "idle-sleep"
         | "idle-unload"
+        | "kv-pool"
         | "max-payload-mib"
         | "max-running"
         | "min-free-vram-mib"
@@ -149,6 +152,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "typical"
         | "video-max-tokens"
         | "vision"
+        | "vram-budget-mib"
         | "wire-tap"
         | "xtc-probability"
         | "xtc-threshold" => OptKind::Value,
@@ -386,6 +390,63 @@ fn blank_engine_bin(where_: &str, key: &str, value: &Value, detail: &str) -> Res
     Ok(())
 }
 
+/// The refusal for a `kv-pool` value Basalt 0.8+ does not take.
+pub(crate) const KV_POOL_USAGE: &str =
+    r#"kv-pool: "on", "full" or a token count (300000, "300k", "1M"); false/off is gone since Basalt 0.8"#;
+
+/// The one `kv-pool` value check, used by the config-file path
+/// (`option_words`) and the command-line path (`cli::parse_server_cli` and
+/// `cli::merge_once`): `"on"` and `"full"` as given, or a token count -
+/// digits alone, or digits with a `k` (x1000) or `M` (x1000000) suffix - of
+/// a positive number, passed as given. Anything else refuses with
+/// [`KV_POOL_USAGE`]. A JSON `true` is handled by the file path as `"on"`
+/// before this is called; the text `"true"` is not a value.
+pub(crate) fn kv_pool_value(text: &str) -> Result<String, String> {
+    if text == "on" || text == "full" {
+        return Ok(text.to_string());
+    }
+    let digits = text
+        .strip_suffix('k')
+        .or_else(|| text.strip_suffix('M'))
+        .unwrap_or(text);
+    let positive =
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.trim_start_matches('0').is_empty();
+    if positive {
+        Ok(text.to_string())
+    } else {
+        Err(KV_POOL_USAGE.to_string())
+    }
+}
+
+/// The `--kv-pool` words of one config-file value: JSON `true` is `"on"`,
+/// a string or number goes through [`kv_pool_value`], anything else refuses.
+fn kv_pool_words(where_: &str, key: &str, value: &Value, flag: &str) -> Result<Vec<String>, ConfigError> {
+    let text = match value {
+        Value::Bool(true) => return Ok(vec![flag.to_string(), "on".to_string()]),
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        Value::Bool(false) | Value::Null | Value::Array(_) | Value::Object(_) => {
+            return Err(error(format!("{where_}.{key}: {KV_POOL_USAGE}")));
+        }
+    };
+    kv_pool_value(&text).map_or_else(
+        |e| Err(error(format!("{where_}.{key}: {e}"))),
+        |word| Ok(vec![flag.to_string(), word]),
+    )
+}
+
+/// The `--vram-budget-mib` words of one config-file value: an integer MiB
+/// `> 0` only - a string, float, 0 or negative refuses.
+fn vram_budget_words(where_: &str, key: &str, value: &Value, flag: &str) -> Result<Vec<String>, ConfigError> {
+    let Some(mib) = value.as_u64().filter(|mib| *mib > 0) else {
+        return Err(error(format!(
+            "{where_}.{key}: an integer MiB > 0, not {}",
+            placements::py_repr(value)
+        )));
+    };
+    Ok(vec![flag.to_string(), mib.to_string()])
+}
+
 /// The command-line words of one server option from a config file, so every
 /// command-line check applies.
 fn option_words(
@@ -423,6 +484,15 @@ fn option_words(
             Ok(room) => Ok(vec![flag, room]),
             Err(e) => Err(error(format!("{where_}.{key}: {e}"))),
         };
+    }
+    if name == "kv-pool" {
+        return kv_pool_words(where_, key, value, &flag);
+    }
+    if name == "no-kv-pool" {
+        return Err(error(format!("{where_}.{key}: {KV_POOL_USAGE}")));
+    }
+    if name == "vram-budget-mib" {
+        return vram_budget_words(where_, key, value, &flag);
     }
     if (name == "gpu" || name == "gpu-share") && value.is_array() {
         let items = match value {
