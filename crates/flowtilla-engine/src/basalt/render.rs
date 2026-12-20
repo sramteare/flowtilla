@@ -36,16 +36,17 @@ use crate::shaping::CTX_SLACK;
 
 mod messages;
 
-pub mod deepseek41;
 pub mod gemma4;
 pub mod museglimmer;
 
 use messages::messages_json;
 
+pub use messages::marked_messages;
+
 /// A dialect's `caps` as the JSON object `/props` answers under
 /// `chat_template_caps` (`dict(dialect.caps)`, basalt @ 0db0a4faa,
 /// serve/handler.py 945-980), in Python's key order - the one build the
-/// ported dialects with caps share: [`deepseek41::caps_json`](deepseek41::caps_json)
+/// ported dialects with caps share: `deepseek41::caps_json`
 /// over `DeepSeek41.caps` (serve/models/deepseek41.py 241-242),
 /// [`gemma4::caps_json`](gemma4::caps_json) over `Gemma4.caps`
 /// (serve/models/gemma4.py 398-399) and

@@ -1,4 +1,4 @@
-//! Base tests for `flowtilla_models::deepseek41_encoding`: the special-token
+//! Base tests for `flowtilla_families::deepseek41::encoding`: the special-token
 //! and template constants, `Mode::parse` and the task-token lookups.
 //!
 //! Goldens: `tests/data/deepseek41/dialect.json` (the `constants` block) and
@@ -10,13 +10,17 @@
 use serde_json::Value;
 use std::fs;
 
-use flowtilla_models::deepseek41_encoding::{
+use flowtilla_families::deepseek41::encoding::{
     is_valid_task, task_token, Mode, ASSISTANT_SP_TOKEN, BOS_TOKEN, DS_TASK_SP_TOKENS, EOS_TOKEN, IMAGE_PLACEHOLDER,
     THINKING_END_TOKEN, THINKING_START_TOKEN, USER_SP_TOKEN,
 };
 
 fn data_path(rel: &str) -> String {
-    format!("{}/tests/data/deepseek41/{}", env!("CARGO_MANIFEST_DIR"), rel)
+    format!(
+        "{}/{}",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../flowtilla-models/tests/data/deepseek41"),
+        rel
+    )
 }
 
 /// Every case line of `encoding_corpus.jsonl`; the `{"header": ...}` line and

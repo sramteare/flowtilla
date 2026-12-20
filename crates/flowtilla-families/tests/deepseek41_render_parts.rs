@@ -1,4 +1,4 @@
-//! Parity tests for the R1d helpers of `flowtilla_models::deepseek41_encoding`:
+//! Parity tests for the R1d helpers of `flowtilla_families::deepseek41::encoding`:
 //! `render_reasoning_effort`, `render_tools`, `encode_arguments_to_dsml` and
 //! `find_last_user_index`.
 //!
@@ -8,7 +8,7 @@
 //! `gen_deepseek41_encoding_corpus.py`. Every case line is
 //! `{"id", "fn", "args", "result"}` or `{"id", "fn", "args", "error"}`; an
 //! error case compares the exact `error.message` against
-//! [`flowtilla_models::deepseek41_encoding::EncodeError`].
+//! [`flowtilla_families::deepseek41::encoding::EncodeError`].
 //!
 //! ORDER. The generator stores every entry with `sort_keys=True` and
 //! computes each golden from the args after a round trip through that same
@@ -21,7 +21,7 @@
 //! (which keep their order under `sort_keys`), so their stored args
 //! reproduce the Python input as-is.
 
-use flowtilla_models::deepseek41_encoding::{
+use flowtilla_families::deepseek41::encoding::{
     encode_arguments_to_dsml, find_last_user_index, render_reasoning_effort, render_tools,
 };
 use serde_json::Value;
@@ -35,7 +35,11 @@ const ARGS_FN: &str = "encode_arguments_to_dsml";
 const LAST_USER_FN: &str = "find_last_user_index";
 
 fn data_path(rel: &str) -> String {
-    format!("{}/tests/data/deepseek41/{}", env!("CARGO_MANIFEST_DIR"), rel)
+    format!(
+        "{}/{}",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../flowtilla-models/tests/data/deepseek41"),
+        rel
+    )
 }
 
 /// Every case line of `encoding_corpus.jsonl`; the `{"header": ...}` line and
@@ -102,7 +106,7 @@ fn effort_call_args(case: &Value) -> (i64, String, Option<Value>) {
 /// golden's `result` string or `error.message`) and record mismatches.
 fn check_string_case(
     case: &Value,
-    got: &Result<String, flowtilla_models::deepseek41_encoding::EncodeError>,
+    got: &Result<String, flowtilla_families::deepseek41::encoding::EncodeError>,
     fails: &mut Vec<String>,
 ) {
     let id = id_of(case);

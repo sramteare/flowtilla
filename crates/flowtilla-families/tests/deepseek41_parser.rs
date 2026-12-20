@@ -1,4 +1,4 @@
-// Tests for `flowtilla_models::deepseek41_dialect::DeepseekParser` (basalt @
+// Tests for `flowtilla_families::deepseek41::dialect::DeepseekParser` (basalt @
 // 0db0a4faa `serve/models/deepseek41.py` 62-233).
 //
 // `parser_corpus` replays the sessions of
@@ -21,18 +21,17 @@
 // `synthetic.unterminated_value_string` and
 // `synthetic.malformed_param_tag`), fed whole instead of in cuts.
 
-use flowtilla_models::deepseek41_dialect::DeepseekParser;
+use flowtilla_families::deepseek41::dialect::DeepseekParser;
 use flowtilla_models::parse::{Event, EventKind, ParserState, ToolCall};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn corpus_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("data")
-        .join("deepseek41")
-        .join("parser_corpus.jsonl")
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-models/tests/data/deepseek41/parser_corpus.jsonl"
+    ))
 }
 
 fn kind_of(s: &str) -> Option<EventKind> {

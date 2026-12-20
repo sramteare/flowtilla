@@ -1,6 +1,6 @@
 #!/bin/bash
 # Plants for the MF2 R2b encoder-entry assertions in
-# crates/flowtilla-models/tests/deepseek41_encode.rs.
+# crates/flowtilla-families/tests/deepseek41_encode.rs.
 #
 # This round's test binary is EXPECTED RED: `render_message` is the temporary
 # stand-in of the R2a round (TEMP until R2a), so
@@ -31,7 +31,7 @@ set -u
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$DIR/../../../../.." && pwd)
-SRC="$ROOT/crates/flowtilla-models/src/deepseek41_encoding.rs"
+SRC="$ROOT/crates/flowtilla-families/src/deepseek41/encoding.rs"
 OUT="$ROOT/target/plants"
 mkdir -p "$OUT"
 cd "$ROOT"
@@ -45,7 +45,7 @@ failed=0
 baseline() {
   label=$1
   log="$OUT/baseline-$label.log"
-  cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_encode/)' --retries 0 > "$log" 2>&1
+  cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_encode/)' --retries 0 > "$log" 2>&1
   rc=$?
   if ! grep -qE 'Summary.*3 tests run' "$log"; then
     echo "BASELINE $label: SCRIPT ERROR - no '3 tests run' in the Summary of $log"
@@ -93,7 +93,7 @@ plant() {
       ;;
   esac
   log="$OUT/$name.log"
-  cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_encode/)' --retries 0 > "$log" 2>&1
+  cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_encode/)' --retries 0 > "$log" 2>&1
   rc=$?
   cp "$OUT/$name.orig" "$SRC"
   restored=$(md5sum "$SRC" | cut -d" " -f1)

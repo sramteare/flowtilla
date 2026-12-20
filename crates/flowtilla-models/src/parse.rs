@@ -3170,7 +3170,8 @@ fn py_json_string(text: &str, ensure_ascii: bool) -> String {
 
 /// Python `json.dumps(text)` with its default `ensure_ascii=True`: the text as
 /// a quoted JSON string.
-pub(crate) fn py_json_dumps_ascii(text: &str) -> String {
+#[must_use]
+pub fn py_json_dumps_ascii(text: &str) -> String {
     py_json_string(text, true)
 }
 

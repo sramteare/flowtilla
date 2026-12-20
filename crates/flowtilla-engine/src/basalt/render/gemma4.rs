@@ -51,7 +51,7 @@ pub fn effort_level(level: &str) -> Result<String, String> {
 /// as the JSON object `/props` answers under `chat_template_caps`
 /// (`dict(dialect.caps)`), in Python's key order - the shared
 /// [`caps_json`](super::caps_json) build over [`gemma4_dialect::CAPS`], the
-/// same build [`deepseek41::caps_json`](super::deepseek41::caps_json) and
+/// same build `deepseek41::caps_json` and
 /// [`museglimmer::caps_json`](super::museglimmer::caps_json) do.
 #[must_use]
 pub fn caps_json() -> Map<String, Value> {
