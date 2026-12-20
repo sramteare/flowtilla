@@ -849,7 +849,9 @@ impl OpenAiChildBackend {
                     .run
                     .send_if_modified(|s| reclaim(s, generation, self.stops.load(Ordering::SeqCst) != stops_seen))
                 {
-                    self.ctl.send(None).ok();
+                    // No `ctl` clear here: the dead owner already cleared its
+                    // own registration by id. A bare clear would wipe a newer
+                    // owner's registration if a restart registered in the gap.
                     self.finish_cancelled_attempt(&end.exit, end.by_request, generation);
                     return Err(EngineError::Start(format!(
                         "the child died address-in-use on port {current_port}, but the engine was stopped or taken while relaunching"
@@ -2507,6 +2509,83 @@ mod tests {
             backend.stops.load(Ordering::SeqCst),
             before + 1,
             "the unload counted as a stop"
+        );
+    }
+
+    /// The failed re-claim in [`OpenAiChildBackend::decide_relaunch`] must not
+    /// touch a `ctl` registration that is not the dead attempt's own: the
+    /// dead owner already cleared its own registration by id, so a bare
+    /// unconditional clear there would wipe a newer start that registered in
+    /// the gap (unload saw `Exited`, returned `Ok`, bumped `stops`, and the
+    /// reload registered first) and its owner would stop its own child.
+    /// This drives `decide_relaunch` directly with that state: a stop came
+    /// through (`stops` 1 against `stops_seen` 0), the state is still the
+    /// dead attempt's `Exited`, and `ctl` holds a newer owner's id (999).
+    /// The integration gap itself has no hook between the owner's `Exited`
+    /// and the re-claim, so it cannot be forced without a sleep; this
+    /// covers the decision instead. A plant restoring the bare clear fails
+    /// the `ctl` assertion below.
+    #[test]
+    fn a_failed_reclaim_leaves_a_newer_owners_ctl_registration_alone() {
+        let backend = alias_backend();
+        let end = AttemptEnd {
+            exit: Exit {
+                pid: 7,
+                generation: Generation(3),
+                note: "bind: Address already in use".to_string(),
+            },
+            by_request: false,
+        };
+        assert!(backend
+            .run
+            .send(RunState::Exited {
+                exit: end.exit.clone(),
+                by_request: false,
+            })
+            .is_ok());
+        backend.stops.store(1, Ordering::SeqCst);
+        let (tx_newer, _rx_newer) = mpsc::channel::<Command>();
+        assert!(backend.ctl.send(Some((tx_newer, 999))).is_ok());
+
+        let retry = RetryState {
+            picked: true,
+            launches: 1,
+            tried: vec![18123],
+        };
+        let result = backend.decide_relaunch(&alias_spec(), &end, 18123, &retry, Generation(3), 0);
+        let EngineError::Start(note) = (match result {
+            Err(error) => error,
+            Ok(_) => panic!("a stop in the gap cancels the relaunch"),
+        }) else {
+            panic!("a cancelled relaunch is Start");
+        };
+        assert!(
+            note.contains("stopped or taken"),
+            "the error says the engine was stopped or taken while relaunching: {note}"
+        );
+        assert_eq!(
+            backend.ctl.borrow().as_ref().map(|(_, id)| *id),
+            Some(999),
+            "the failed re-claim left the newer owner's `ctl` registration alone"
+        );
+        assert!(
+            matches!(backend.state(), RunState::Exited { .. }),
+            "the dead attempt's `Exited` is left as the state, got {:?}",
+            backend.state()
+        );
+
+        // The id rule itself: clearing by a stale id is a no-op, clearing
+        // by the registration's own id clears it.
+        clear_ctl_sender(&backend.ctl, 7);
+        assert_eq!(
+            backend.ctl.borrow().as_ref().map(|(_, id)| *id),
+            Some(999),
+            "clearing by a stale id does not touch the newer registration"
+        );
+        clear_ctl_sender(&backend.ctl, 999);
+        assert!(
+            backend.ctl.borrow().is_none(),
+            "clearing by the registration's own id clears it"
         );
     }
 }

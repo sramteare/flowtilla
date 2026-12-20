@@ -571,6 +571,10 @@ async fn unload_then_immediate_restart_keeps_the_new_child_alive() {
     // `clear_ctl` after unload must not wipe the new owner's registration.
     // Unload, then start again IMMEDIATELY (no sleep), five times in a row:
     // the new child must still be Ready and alive 300 ms after readiness.
+    // This only narrows the race window and catches the old ordering
+    // probabilistically: it has no hook to force the window between the
+    // old owner's clear and the new owner's registration, so a green run
+    // here does not prove the window is closed.
     require_socat();
     let fake = start(routes());
     let dir = scratch("immediate_restart");
