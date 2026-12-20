@@ -194,7 +194,7 @@ they are claimed; it waits for them to merge.
   shared capabilities each family uses. Its universe is production `src/`; tests, test data and tools are listed
   apart. Its reference is Basalt v0.10.0's `dialect_for`, not only `0db0a4faa` (`pack/dialect.rs` still cites
   `0db0a4faa`). It also lists the members of `DialectSpec`/`Family` that each dispatch point needs (decision 1). CLAIMED (2026-12-20) by Claude session `modular-p1` (branch `claude/modular-p1-bf8084`).
-- [ ] T1.2 Design note `docs/modular-design.md`: decisions 1-7 written out, with the full `Family`, `DynFamily` and
+- [x] T1.2 Design note `docs/modular-design.md`: decisions 1-7 written out, with the full `Family`, `DynFamily` and
   `DialectSpec` definitions (every field and method signature), the built type, the selector's result type, the
   unified `EffortInput` and integer types, the `flowtilla-families` layout and the engine items that become public
   (decision 3), the Python members left out and why (decision 1), the coverage tests, the migration order, and the
@@ -208,7 +208,7 @@ Gate:
 
 ## Phase 2: Family registry (a quiet window)
 
-- [ ] T2.1 Create `flowtilla-families` (with its `deps-allowed.toml` entry and the plan §3 wording). Add
+- [x] T2.1 Create `flowtilla-families` (with its `deps-allowed.toml` entry and the plan §3 wording). Add
   `DialectSpec`, the `Family`, `DynFamily` and `Renderer` traits in the engine, the ordered selector, the
   `PRE_TOKENIZERS` table and the coverage tests (decision 5), with `mistral5` added to the not-ported list. The five
   families are registered beside the existing enums.
@@ -311,7 +311,7 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 - [x] E5 **Version gate** (EU2, first PR): the adapter reads the engine version at launch and refuses one outside the
   verified range unless that model allows it; the allowance shows per model on `/metrics`. Reply words that aren't
   understood are counted per model.
-- [ ] E6 **Wire profile** (EU2, second PR): a `WireProfile` built at READY from the engine version and the engine's
+- [x] E6 **Wire profile** (EU2, second PR): a `WireProfile` built at READY from the engine version and the engine's
   `INFO` flags (fields such as `pmatch_turn`, `context_kv_room`, `media_cache`), with the verified version ranges in
   one file.
   - Parsing is **strict inside the verified range**: known forms only, both of them when a release adds one, never a
@@ -335,7 +335,7 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 
 ### Promote
 
-- [ ] E9 **The 0.10.0 catch-up** (EU6), the pipeline's first run: `context_kv_room` as a 400, union-schema tool
+- [x] E9 **The 0.10.0 catch-up** (EU6), the pipeline's first run: `context_kv_room` as a 400, union-schema tool
   decoding, the slot hint, the slot-choice log line, and a decision on the media cache. It comes before E10 and E11 for
   that run, because a model can't be promoted onto 0.10.0 before 0.10.0 is ported.
 - [x] E10 **Canary** (EU4): one model on the candidate engine on a spare card, compared against the current engine,
