@@ -292,7 +292,7 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 ### Detect
 
 - [x] E1 **Release delta** (EU1): re-run every golden generator against the new tag and classify the `serve/` diff.
-- [ ] E2 **Parity tooling** (EU9):
+- [x] E2 **Parity tooling** (EU9):
   - one reference-pin file that every fixture script reads, instead of about 25 scripts each naming their own commit;
   - one golden runner (`--ref <tag> [--check] [--family X]`);
   - a manifest that lists, for each golden, the Python symbols it exercises and the Rust module that owns the port;
@@ -302,8 +302,9 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
   - New and touched Rust code cites `serve/x.py::Symbol` instead of line numbers. The roughly 2,400 existing line
     citations are not mass-rewritten.
   - Status (2026-12-20): pin file and runner (#274), symbol delta (#278) and manifest (#283) merged; the `cite`
-    gate (move- and copy-aware) is in review. On the real 0.7 to 0.10 delta the manifest names goldens and Rust
-    owners for 89 of 515 changed symbols, including the `context_kv_room` backport.
+    gate (move- and copy-aware) followed. On the real 0.7 to 0.10 delta the manifest names goldens and Rust
+    owners for 89 of 515 changed symbols, including the `context_kv_room` backport. Done: the `cite` step is in
+    `tools/check.sh fast` (#292, move- and copy-aware), so new citations use `serve/x.py::Symbol`.
 - [x] E3 **Wire tap and replay corpus** (EU10): a `--wire-tap` option records the engine's real stdin and stdout per
   model. Transcripts are stored per engine version under `tests/data/wire/<version>/` and replayed through the wire
   reader and the session state machines, asserting nothing is left not understood. This is the only check that covers
@@ -357,7 +358,7 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 
 Gate: one Basalt release goes from tag to one promoted live model through E1-E11, with its delta report, its replay
 corpus, its canary report and a rehearsed rollback. E9 is that first run.
-Gate status (2026-12-20): met for Basalt 0.10.0 on Qwen4 except E2's last step. Delta report (E1), canary PASS on
+Gate status (2026-12-20): met for Basalt 0.10.0 on Qwen4. Delta report (E1), canary PASS on
 the second run (the first found the 0.10.0 build lacked Qwen4), rehearsed rollback (E11), replay corpus (E3), and
 Qwen4 promoted live with a clean 30-minute rollback watch.
 
