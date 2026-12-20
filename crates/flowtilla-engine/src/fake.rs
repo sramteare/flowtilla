@@ -144,7 +144,8 @@ struct State {
     load_status: BTreeMap<String, String>,
     /// The last VRAM reserve the engine was asked to keep free (task A10: the
     /// figure a router test reads back, in the place of the Python's mock call).
-    vram_reserve: Option<u64>,
+    #[allow(clippy::option_option)] // None: never asked; Some(None): bare VRAM; Some(Some): a figure.
+    vram_reserve: Option<Option<u64>>,
     /// The last request this engine accepted: the request copy a test reads
     /// back to check the request's fields reach the engine whole (P0a round 3:
     /// `Sampling` carries every sampling word the Python service forwards).
@@ -320,7 +321,7 @@ impl FakeBackend {
     /// what `Backend::vram` applied, in the place of the Python's
     /// `engine.vram` mock call). `None` where none was applied.
     #[must_use]
-    pub fn vram_reserve_applied(&self) -> Option<u64> {
+    pub fn vram_reserve_applied(&self) -> Option<Option<u64>> {
         self.lock_state().vram_reserve
     }
 
@@ -766,7 +767,7 @@ impl Backend for FakeBackend {
     /// (L831-833) is the `up` gate below, and an engine without the capability
     /// is the Python's engine without the method, which `serve/service.py`
     /// skips (L523, L534, L806).
-    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+    fn vram(&self, reserve_mib: Option<u64>) -> impl Future<Output = EngineResult<()>> + Send {
         let cfg = Arc::clone(&self.cfg);
         let shared = Arc::clone(&self.shared);
         async move {

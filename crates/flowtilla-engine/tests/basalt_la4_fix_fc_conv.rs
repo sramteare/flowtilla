@@ -142,7 +142,7 @@ impl Engine {
     /// One `VRAM <n>` command: the stub answers it with its `CONV ` line, so
     /// this is the test's door for the CONV figures (as in `basalt_la4_conv.rs`).
     async fn trigger(&self, n: u64) {
-        match bounded!(self.backend.vram(n)) {
+        match bounded!(self.backend.vram(Some(n))) {
             Ok(()) => {}
             Err(e) => panic!("the stub answers the VRAM {n} command: {e:?}"),
         }

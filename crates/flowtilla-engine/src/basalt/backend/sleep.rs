@@ -186,8 +186,12 @@ impl BasaltBackend {
     /// The body of [`Backend::vram`] (`process.py` P778-781 with `_vram_command`):
     /// the `VRAM <mib>` command and its figures; the refusal is the engine's own
     /// text, still alive.
-    pub(super) async fn vram_engine(&self, reserve_mib: u64) -> EngineResult<()> {
-        match self.ctl(format!("VRAM {reserve_mib}")).await {
+    pub(super) async fn vram_engine(&self, reserve_mib: Option<u64>) -> EngineResult<()> {
+        let line = match reserve_mib {
+            None => "VRAM".to_string(),
+            Some(mib) => format!("VRAM {mib}"),
+        };
+        match self.ctl(line).await {
             CtlOutcome::Figures(figures) => {
                 self.note_figures(&figures);
                 Ok(())

@@ -299,6 +299,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/wake", post(control::wake_route))
         .route("/load", post(control::load_route))
         .route("/unload", post(control::unload_route))
+        .route("/v1/vram", post(ops::vram_route))
         .route("/v1/trace", post(ops::trace_route))
         .route("/v1/load", post(control::v1_load))
         .route("/v1/unload", post(control::v1_unload))
