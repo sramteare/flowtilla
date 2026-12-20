@@ -6,8 +6,8 @@ the types and signatures phase 2 builds. It is written from the code on the inte
 `tools/family_inventory.py` (T1.1), whose output is summarised in "Inventory" below. Python names and line numbers are
 Basalt v0.10.0 (`a4cfc94f7`). Every Rust signature quoted as "today" was checked against the source at that commit.
 
-Status: proposal, revised once after an independent Opus review and a DeepSeek review. Its gate is the user's review
-(plan, phase 1 gate). Section 11 proposes one change to the plan's task list (a T2.1b step); it is called out there.
+Status: proposal, revised twice: after an independent Opus review, then after a DeepSeek review. Its gate is the user's review
+(plan, phase 1 gate). Section 14 lists where this note departs from the plan; each needs the user's agreement.
 
 ## 1. Inventory (from T1.1)
 
@@ -34,7 +34,7 @@ that family modules import (`jinja.rs`, `parse.rs`, `pyfmt.rs`, `literals.rs`, `
 production file touched by #223 (`0e617a6b`) and by the parked ERNIE commit (`cfd1aafa`) is in the list (ERNIE's change
 to `vision/video.rs` is test-only).
 
-Three family constants carry no family name, so the script does not find them; they are added here by hand and
+Four family constants carry no family name, so the script does not find them; they are added here by hand and
 listed as a T1.1 follow-up: `STOP_TEXTS` and `MARKED_TAGS` in `server/basalt_kit.rs` (Qwen and Qwen4) and
 `QWEN35_PATTERN`/`JOYAI_PATTERNS` in `models/bpe.rs` (pre-tokenizer patterns, which decision 6 turns into the
 `PRE_TOKENIZERS` table).
@@ -59,7 +59,10 @@ What the inventory adds to the plan's table ("Where one family lives today"):
   `buf(&mut self)`; `DeepseekParser`, `Gemma4Parser` and `GlimmerParser` take `feed(delta)` and `buf(&self)` and have no
   `ends_in_a_quote` (the seam answers `false`). The `ShapeParser` impls absorb this, and they stay the adapter.
 - `pack/file.rs` has a string-keyed family table the plan's table does not name: `PROTOCOL_PRETOKENIZERS`
-  (`[("qwen4", "qwen4")]`), which ties a pack's chat protocol to its pre-tokenizer. It moves into Qwen4's directory.
+  (`[("qwen4", "qwen4")]`), which ties a pack's chat protocol to its pre-tokenizer. `pack_info` uses it to fill
+  `PackInfo::chat_protocol` from `tokenizer.ggml.pre`, and the selector then reads that protocol, so it stays in the
+  engine's pack layer as data (the engine cannot see the families crate). Moving the protocol derivation into the
+  selector is possible later; it is not part of phase 2.
 - Basalt diff (`dialect_for`, v0.10.0): `mistral5` is in Python's selector and in neither Rust list, so it answers
   `NoDialect` today instead of `NotPorted`.
 
@@ -76,14 +79,18 @@ Decision 1 asks for one type per Python attribute. Today:
 | `caps` | `qwen_dialect::Caps` (5 bools) per family; `caps_json` per render module. The Qwen and Qwen4 render models answer an empty map today (`basalt_kit.rs`, `qwen_render_model`, `qwen4_render_model`) although `qwen_dialect::CAPS` exists and Python's Qwen caps are all true | `Caps` moves to the shared base module (below); one `caps_json(&Caps)` (it exists in `render.rs`). `DialectSpec.caps` holds Python's value; what `RenderModel.caps` answers does not change in phase 2, so Qwen and Qwen4 keep the empty map (section 3) |
 
 Python's base class also carries helpers several families share. In Rust they live in `qwen_dialect.rs` today and are
-imported by other families: `Caps`, `literal_tags` and `template_kwargs` (by `deepseek41_dialect.rs` and
-`gemma4_dialect.rs`), `video_text` (by Qwen4). They are base-class behaviour, not Qwen's, so they move to a shared
+imported by other families: `Caps` and `literal_tags` (by `deepseek41_dialect.rs`, `gemma4_dialect.rs` and
+`museglimmer_dialect.rs`), `template_kwargs` (by `gemma4_dialect.rs`; DeepSeek41 has its own), `video_text` (by
+Qwen4). They are base-class behaviour, not Qwen's, so they move to a shared
 `flowtilla-models/src/dialect_base.rs` (beside `effort.rs` and #240's `dialect_shared.rs`), not into `qwen/`.
 
 ## 3. `DialectSpec`
 
-Engine crate, `flowtilla-engine/src/family.rs`. A plain `'static` value per family, written in the family's
-`engines/basalt.rs`. It holds the Python data attributes that a Rust code path reads today, with Python's names. No
+The type is in the engine crate (`flowtilla-engine/src/family.rs`); each family's value is a plain `'static` in the
+family's shared part, `src/<model>/mod.rs`, as the plan's layout (decision 3) puts it: these are Python's dialect
+attributes, not Basalt's. It holds the Python data attributes that a Rust code path reads today, with Python's names
+(`name` is the exception: nothing reads it in production today; the registry's coverage tests and its log line name
+the selected family by it). No
 field has a Rust default: a family that forgets one does not compile. Where Python's base class has a default, the
 family writes it out (the base default is named in the comment so the reviewer can check it).
 
@@ -91,7 +98,7 @@ family writes it out (the base default is named in the comment so the reviewer c
 /// The data half of Python's `Dialect` (serve/models/__init__.py, class Dialect), for the attributes Rust reads.
 #[derive(Debug)]
 pub struct DialectSpec {
-    /// `name`.
+    /// `name` (read by the coverage tests and the selection log line).
     pub name: &'static str,
     /// `stop_texts`: texts that end the model's turn (the kit turns them into stop ids).
     pub stop_texts: &'static [&'static str],
@@ -306,7 +313,7 @@ Order: `NOT_PORTED` first (its names are disjoint from every ported one, so this
 entries in list order, first non-`No` claim wins. Named architectures come first, Qwen4 before Qwen, so Qwen4's template
 probe runs only for Qwen architectures, as in Python. An architecture nothing claims answers
 `PackError::NoDialect { arch: py_repr(arch) }`, unchanged. `PackError` keeps its two selector variants (`NotPorted { arch }`,
-`NoDialect { arch }`; it has 16 in all); the `Result` plus `Claim` keeps the three coverage outcomes distinct (decision 5).
+`NoDialect { arch }`; it has 15 in all); the `Result` plus `Claim` keeps the three coverage outcomes distinct (decision 5).
 
 `claims` takes the template source because Qwen4's probe renders it. The probe (`is_qwen4_template`) and `py_repr`
 move with the selector to `registry.rs`.
@@ -369,13 +376,14 @@ non-UTF-8 section gives no renderer). T2.5's PR also shows the conformance rows 
 
 ```
 crates/flowtilla-families/
-    Cargo.toml                      deps: flowtilla-config, flowtilla-engine, flowtilla-models, serde_json
+    Cargo.toml                      deps: flowtilla-config, flowtilla-engine, flowtilla-models, serde_json, fancy-regex
+                                    (Glimmer's and DeepSeek41's tool parsers use it, as flowtilla-models does)
     src/lib.rs                      pub mod registry; pub mod kit; one `pub mod <model>;` per family
     src/registry.rs                 FAMILIES, NOT_PORTED, dialect_for, is_qwen4_template, py_repr
     src/kit.rs                      tokenizer_of, stop_ids_of, TOKENIZER_NEEDED
     src/qwen/mod.rs                 today's models/qwen_dialect.rs (constants, effort_level, template_kwargs,
                                     forced_opening, video_text, literal_tags, QwenTemplate)
-    src/qwen/engines/basalt.rs      QWEN: Family; its DialectSpec; the Jinja renderer; MediaDialect QWEN; the kit
+    src/qwen/engines/basalt.rs      QWEN: Family; the Jinja renderer; MediaDialect QWEN; the kit (its DialectSpec value is in mod.rs)
     src/qwen4/mod.rs                models/qwen4_dialect.rs and qwen4_encoding.rs
     src/qwen4/engines/basalt.rs     QWEN4; the segment-encoder renderer; MediaDialect QWEN4; MARKED_TAGS marks
     src/deepseek41/mod.rs           models/deepseek41_{dialect,encoding,completion,images,tools}.rs
@@ -404,7 +412,8 @@ Family code moves out of the engine crate, so whatever it uses that is crate-pri
 inventory's shared-capabilities list gives the uses. The list, kept short:
 
 - `basalt/render/messages.rs`: `marked_messages` (`pub(super)` today), used by the DeepSeek41 and Gemma 4 render
-  modules. `messages_json` stays `pub(super)`: only the shared `render_text` calls it.
+  modules. `messages` is a private module of `render`, so it becomes reachable as `pub use messages::marked_messages;`
+  in `render.rs` (path `flowtilla_engine::basalt::render::marked_messages`). `messages_json` stays `pub(super)`: only the shared `render_text` calls it.
 - `basalt/render.rs`: `request_error` (used by all three render modules) and `engine_error` (used by Glimmer's), both
   private today.
 - `basalt/vision/prompt.rs`: `no_video_text` (private; backs the DeepSeek41 and Gemma 4 `MediaDialect` values). Its one
@@ -432,7 +441,7 @@ The models crate widens too, because the parsers that move use its crate-private
 | `parser_for_prompt` | No Rust consumer: the server always calls `parser`. **But** v0.10.0's Gemma 4 overrides it: with thinking on and a request grammar of kind `json_schema` or `json_object` (Python keys it on the request's sampling grammar, `serve/service.py`, not on the engine's `--grammar` flag), the parser starts with `reply_opens_think` unless the prompt already ends with `<|channel>thought\n`. Rust has no `reply_opens_think`. Whether Rust forwards a response-format grammar today was not checked here; if it does, Gemma 4 with JSON output differs now. Recorded as a follow-up (a trait method with a default that calls `parser`), outside phase 2's no-behaviour rule. |
 | `template_kwargs` | Each renderer applies its family's version inside `Renderer::render`; there is no shared caller to hand it to. |
 | `effort_turn` | Base `""`, no Rust reader. |
-| `grammar_bans_thinking` | Gemma 4 sets it; Rust has no grammar path in production (EU8). It joins `DialectSpec` with the grammar work. |
+| `grammar_bans_thinking` | Qwen sets it (`serve/models/qwen.py`; Qwen4 inherits it) and Gemma 4 does; Rust keeps a `GRAMMAR_BANS_THINKING` constant in `qwen_dialect.rs` that nothing reads. No grammar path reads it in production (EU8). It joins `DialectSpec` with the grammar work. |
 | `in_engine_vision` | Python reads it at load (`modelfile.py`) for DeepSeek41, Gemma 4 and Glimmer; Rust has only Glimmer's vision check (`museglimmer_vision_check`), a known gap. It joins `DialectSpec` when that check is generalised into `check_pack`. |
 | `none_effort` | Base false, no Rust reader. |
 | `image_ids` (as a method) | Kept as `MediaDialect::image_wrap` (section 4). Signature difference recorded: Python `(tok, pad, rows)`, Rust port `(start, end, pad, rows)`. |
@@ -440,8 +449,8 @@ The models crate widens too, because the parsers that move use its crate-private
 
 ## 10. Coverage tests (decision 5)
 
-They replace the exhaustive matches and the case-count tests that conflicted in #228. All live in
-`flowtilla-families/tests/`.
+They replace the exhaustive matches and the case-count tests that conflicted in #228. Tests 1-3 and 5 live in
+`flowtilla-families/tests/`; test 4 in `flowtilla-server/tests/`.
 
 1. **Selector against Python.** A generated list of `(arch, template, protocol, expected)` rows made from the pinned
    Python's `dialect_for` (an extra section in a fixture script, so it is regenerated and checked like the other
@@ -452,8 +461,11 @@ They replace the exhaustive matches and the case-count tests that conflicted in 
    with `Claim::Qwen4`; Qwen3.5's template (newlines inside) selects Qwen with `Claim::QwenFallback`.
 3. **Corpus per entry.** A table in the test names each entry's render, parser and tokenizer corpora by path (where
    they sit today, for example `flowtilla-models/tests/data/qwen4/`). The test fails if an entry has no row, or a row
-   names a file that does not exist. The corpora's own tests stay where they are and keep running; this test only
-   makes a missing corpus a failure. Gemma 4 has render and parser corpora after P4.2's corpus PR, and no tokenizer
+   names a file that does not exist or holds no case. It also names, per corpus, the test target that checks it
+   (`flowtilla-models --test qwen4_dialect`, ...), and fails if that target is missing from `cargo test --list`'s
+   output in the same run. Those tests stay where they are; that they pass is enforced by their own run in the same
+   gate, not re-run here. The plan says "exist and pass"; this test covers "exist", and the gate's nextest run covers
+   "pass" (section 14). Gemma 4 has render and parser corpora after P4.2's corpus PR, and no tokenizer
    corpus (there is no Gemma 4 pack on this machine). Its row records that gap with a reason, so the hole is visible
    rather than silent.
 4. **Wrappers reach the registry.** Through phase 2, each old public function stays as a wrapper. A typed kit
@@ -462,10 +474,18 @@ They replace the exhaustive matches and the case-count tests that conflicted in 
    (`<Qwen4 as Family>::shape_model`), and that impl is the static the registry lists. The test asserts, per family,
    that `dialect_for` on that family's architecture selects an entry whose `spec()` is the same `&'static DialectSpec`
    (pointer equality) as the wrapper's family, and that `render_of` (an untyped wrapper) and `Built::render` give the
-   same rendered text for one case.
+   same rendered text for one case. The wrappers live in the server (`basalt_kit.rs`), which depends on the families
+   crate, so this test lives in `flowtilla-server/tests/`, not with the others.
+
+   The plan's rule says the live path goes through the registry from T2.2. Until T2.5 it cannot, fully: `main.rs`
+   (frozen for EU2, EU3 and EU8) still calls the engine's `dialect_for` and the five-arm match. What does go through
+   family code from T2.1 is the build: the match calls the `basalt_kit.rs` wrappers, and they call the families'
+   impls. The registry's selection becomes live in T2.5. Section 14 records this.
 5. **Spec against Python.** Each family's `DialectSpec` values are compared with the Python dialect's attributes
-   (an extra section in each fixture script). This replaces the per-family constant tests. A field may be marked
-   `rust_differs` with a reason; the only such mark in phase 2 is the Qwen and Qwen4 render caps (section 3).
+   (an extra section in each fixture script). This replaces the per-family constant tests. `DialectSpec.caps` is
+   compared like every other field (it holds Python's value). The render caps are checked by a separate assertion:
+   `RenderModel.caps` equals `caps_json(&spec.caps)` for every family except Qwen and Qwen4, whose render caps are
+   asserted empty, marked `rust_differs` with the reason in section 3.
 
 **Where today's tests go.** About 40 engine test files and in-`src` test modules name `RenderTemplate`,
 `DialectKind` or a family module (for example `tests/basalt_{gemma4,ds41,museglimmer}_render.rs`,
@@ -487,8 +507,8 @@ build. So the engine stops naming family modules **before** any family moves. Th
 
 | Task | Moves / adds | Files | Leaves |
 | --- | --- | --- | --- |
-| T2.1 | the crate, `family.rs` (all types above), `registry.rs`, `kit.rs`, `models/{effort,dialect_base}.rs`, `PRE_TOKENIZERS`, coverage tests 1-3 and 5; the five families registered by impls that call today's functions | new crate, `models/` (new files), `bpe.rs`, `deps-allowed.toml` | every enum and match |
-| T2.1b | the engine switch, behaviour unchanged: `RenderModel::renderer` replaces `template` (the `Renderer` impls live in the families crate and call today's `render/<family>.rs` functions, which are `pub`); `media_dialect` and the `join_text` `matches!` become `renderer.media()`/`joins_text()`; `DialectTexts::of`, `ShapeDialect::of`, `MediaDialect::of` replace the eight constructors and five constants; `DialectKind::video_pad`/`video_max_tokens` read a small table in `pack/dialect.rs` instead of the family modules, pinned to the families' specs by a families test; the server's `basalt_kit.rs` builds through the families' impls | engine `render.rs`, `session_run_media.rs`, `close.rs`, `shaper.rs`, `vision/prompt.rs`, `pack/dialect.rs`; server `basalt_kit.rs` (not `main.rs`) | `DialectKind`, the `main.rs` match |
+| T2.1 | the crate, `family.rs` (all types above), `registry.rs`, `kit.rs`, `models/{effort,dialect_base}.rs`, `PRE_TOKENIZERS`, coverage tests 1-3 and 5. The kit assembly moves from `server/basalt_kit.rs` into the families crate (the five `*_shape_model` bodies, `qwen_render_model`, `qwen4_render_model`, `tokenizer_of`, `stop_ids_of`), because the families' impls must call it and the families crate cannot see the server; `basalt_kit.rs` keeps its public functions as wrappers and re-exports `KitSettings`/`KitError` so `main.rs` needs no change. The five families are registered by impls over that code and the engine's public render functions | new crate, `models/` (new files), `bpe.rs`, `deps-allowed.toml`, `server/basalt_kit.rs` (not `main.rs`) | every enum and match |
+| T2.1b | the engine switch, behaviour unchanged: first extract the inline Qwen and Qwen4 render arms of `render_text` into `render/qwen.rs` and `render/qwen4.rs` (a move); then `RenderModel` gains `renderer: Arc<dyn Renderer>` (the `Renderer` impls live in the families crate and call the `render/<family>.rs` functions); `media_dialect` and the `join_text` `matches!` become `renderer.media()`/`joins_text()`; `DialectTexts::of`, `ShapeDialect::of`, `MediaDialect::of` replace the eight constructors and five constants; `DialectKind::video_pad`/`video_max_tokens` read a small table in `pack/dialect.rs`, pinned to the families' specs by a families test. `main.rs` reads `render.template` in `template_source_of`, so `RenderModel::template` is replaced there by `render.renderer.source()`: a two-line change in `main.rs`. T2.1b therefore waits for EU2, EU3 and EU8 like T2.5 | engine `render.rs`, `render/*.rs`, `session_run_media.rs`, `close.rs`, `shaper.rs`, `vision/prompt.rs`, `pack/dialect.rs`; server `basalt_kit.rs`, `main.rs` (two lines) | `DialectKind`, the `main.rs` match |
 | T2.2 | Qwen and Qwen4 into `qwen/`, `qwen4/`: `models/qwen4_*`, the Qwen4 render path, `Qwen4Parser` with its `impl ShapeParser`, the Qwen kits. `qwen_dialect.rs`'s base-class helpers already went to `dialect_base.rs` in T2.1; `OutputParser` and its impl stay (section 8). Old public functions become wrappers | pure moves plus wrappers | |
 | T2.3 | DeepSeek41 the same way (`models/deepseek41_*`, `render/deepseek41.rs`, `DeepseekParser` and impl, kit) | | |
 | T2.4 | Gemma 4 and Muse Glimmer the same way | | |
@@ -498,8 +518,11 @@ build. So the engine stops naming family modules **before** any family moves. Th
 After T2.1b the engine's production code names no family module except the ones T2.2-T2.4 move out whole
 (`render/<family>.rs`, the four parser impls), so each later PR is a move plus wrappers and passes the plan's move
 check. T2.1b is not a move; it is the one phase-2 PR with real logic change in the engine, and it carries the
-no-behaviour gate (goldens and conformance unchanged). It waits for the same things as T2.1 (EU6 confirmed done in
-`render*`, `shaping/`, `vision/prompt.rs`). It does not touch `main.rs`, so it does not wait for EU2, EU3 or EU8.
+no-behaviour gate (goldens and conformance unchanged). It waits for what T2.1 waits for (EU6 confirmed done in
+`render*`, `shaping/`, `vision/prompt.rs`) and, because of its two `main.rs` lines, for EU2, EU3 and EU8. A
+compatibility `template` field kept until T2.5 would avoid that wait, but it would keep `RenderTemplate`, whose Qwen4
+variant holds `qwen4_encoding::EncodeOptions`, a family type that T2.2 moves out of the engine's reach; so the note
+prefers the wait. Phase 2 runs in a quiet window after the EU track anyway (plan, "Ordering").
 
 ## 12. Cost against today's code
 
@@ -508,7 +531,7 @@ no-behaviour gate (goldens and conformance unchanged). It waits for the same thi
 | Files touched to add a family | 13 modified + 2 added for Glimmer (#223) | one directory, one registry line, one `mod` line, its test data (T2.7's gate) |
 | Closed enums | `DialectKind` (5 variants), `RenderTemplate` (5) | none |
 | Per-family dispatch points | 86 in 11 dispatch files plus 13 family modules (T1.1) | the registry list; `NOT_PORTED` |
-| Engine public surface | | + the `family` module and two `of` constructors (section 8) |
+| Engine public surface | | + the `family` module, three `of` constructors and four helpers (section 8) |
 | Crates | 9 | 10 |
 | Runtime | `match` per model build; enum `match` per request in render and media | one `dyn` call per request for render and media (the per-token loop stays monomorphised) |
 
@@ -527,7 +550,8 @@ still touches `flowtilla-models` in its own PR first (decision 6), and each Basa
 - Gemma 4's `parser_for_prompt` is a known gap, recorded as a follow-up (section 9), not ported in phase 2 (phase 2
   changes no behaviour).
 - A T2.1b step switches the engine off the family modules before any family moves (section 11); without it T2.2
-  does not compile. This changes the plan's task list and needs the user's agreement.
+  does not compile. T2.1 also moves the kit assembly out of the server.
+- `PROTOCOL_PRETOKENIZERS` stays in the engine's pack layer (it feeds `PackInfo::chat_protocol`).
 - `OutputParser`'s `ShapeParser` impl stays in the engine (orphan rule); the other four impls move with their parser.
 - `effort_level`, `forced_opening`, `literal_tags` and `video_text` are associated functions, as `parser` is, because
   their consumers are `fn` pointers.
@@ -535,3 +559,24 @@ still touches `flowtilla-models` in its own PR first (decision 6), and each Basa
   separate, behaviour-changing PR.
 - Base-class helpers in `qwen_dialect.rs` (`Caps`, `literal_tags`, `template_kwargs`, `video_text`) move to a shared
   `models/dialect_base.rs`, not into `qwen/`.
+
+## 14. Departures from the plan (for the user's decision)
+
+1. **T2.1b** is a new task between T2.1 and T2.2 (section 11), and it touches two lines of `main.rs`, so it waits for
+   EU2, EU3 and EU8. T2.1 grows by the kit assembly moving out of `server/basalt_kit.rs`.
+2. **"The live path goes through the registry from T2.2"** (plan, rules) holds only for the build until T2.5; the
+   selection becomes the registry's in T2.5, when `main.rs` is free (section 10, test 4).
+3. **The corpus coverage test** checks that each entry's corpora exist, are not empty and have their consuming test
+   target; that they pass is the gate's nextest run, not this test (section 10, test 3).
+4. **Qwen and Qwen4 render caps** stay empty through phase 2 (section 3).
+5. **`OutputParser`'s `ShapeParser` impl** stays in the engine, not in `qwen/` (section 8, orphan rule).
+
+## Decision 7 (no engine-adapter contract now)
+
+As the plan decides: the `Backend` trait already carries capabilities, health and metrics, `BackendKind` lives in
+`flowtilla-config`, and there are two engine kinds. Nothing in this note adds an engine-adapter layer: the `Family`
+trait is Basalt-shaped (its kit builds a Basalt `ShapeModel`, its renderer feeds the Basalt render seam), and a second
+engine's part of a family would be a second file under `src/<model>/engines/`, designed when a third engine kind is
+real. Phase 3 (moving the Basalt launch out of `main.rs`, consolidating the per-model facts) is unaffected by this
+note.
+
