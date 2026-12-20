@@ -11,8 +11,8 @@
 //! reply is an `Err`, as `_meet` raises (P1936-1938).
 
 use super::{
-    first_max, AdmissionQueue, EngineFacts, RoomWaiter, SlotBoard, TakeResult, WaitEntry, WaitTicket, SHARED_HEAD_MIN,
-    SOLO_AGAIN_MAX, SOLO_AGAIN_MIN_LEFT,
+    first_max, AdmissionQueue, EngineFacts, RoomWaiter, SlotBoard, TakeResult, WaitEntry, WaitTicket, NOT_UNDERSTOOD,
+    SHARED_HEAD_MIN, SOLO_AGAIN_MAX, SOLO_AGAIN_MIN_LEFT,
 };
 
 impl AdmissionQueue {
@@ -174,10 +174,7 @@ impl SlotBoard {
     }
 
     fn not_understood(reply_fields: &[String]) -> String {
-        format!(
-            "the engine's reply to a prompt was not understood: {}",
-            reply_fields.join(" ")
-        )
+        format!("{NOT_UNDERSTOOD}: {}", reply_fields.join(" "))
     }
 
     // ------------------------------------------------------ slot choice ----

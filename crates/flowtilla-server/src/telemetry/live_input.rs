@@ -685,6 +685,18 @@ impl ModelState<'_> {
         if let Some(totals) = view.and_then(|view| view.console_prom_totals.clone()) {
             engine.insert("console_prom_totals".to_string(), Value::Object(totals));
         }
+        // EU2 step B: the engine-reply figures the Basalt backend counts (a Flowtilla addition -
+        // Python's engine block has no such key). Only an engine that ANSWERED a view carries
+        // them, so a model whose adapter reports no view keeps this block exactly as it was.
+        if let Some(view) = view {
+            let mut pair = Map::new();
+            pair.insert("malformed".to_string(), Value::from(view.not_understood.malformed));
+            pair.insert(
+                "unknown_word".to_string(),
+                Value::from(view.not_understood.unknown_word),
+            );
+            engine.insert("not_understood".to_string(), Value::Object(pair));
+        }
         Value::Object(engine)
     }
 
@@ -2485,5 +2497,61 @@ mod tests {
         // Everything was read; nothing further was queued.
         tokio::task::yield_now().await;
         assert!(ops.try_recv().is_err(), "no account beyond the {HELD_CALLS} calls");
+    }
+
+    /// EU2 step B: the model's engine block carries the backend's engine-reply figures, and a model
+    /// whose engine answers no view - every adapter but Basalt today - keeps its block exactly as
+    /// it was.
+    #[test]
+    fn not_understood_the_engine_block_carries_the_backend_figures() {
+        use flowtilla_engine::backend::NotUnderstood;
+        use serde_json::json;
+
+        fn block(view: Option<&EngineView>) -> Value {
+            ModelState {
+                name: "model-a",
+                status: None,
+                replicas: &[],
+                in_flight: 0,
+                live: Vec::new(),
+                records: Vec::new(),
+                live_facts: None,
+                facts: None,
+                queue_depth: None,
+                engine_view: view,
+                accounting: Accounting::zero(0),
+                best: None,
+                now_ns: 0,
+                telemetry: Value::Null,
+                prom: empty_prom(),
+            }
+            .engine_json()
+        }
+        let view = EngineView {
+            not_understood: NotUnderstood {
+                malformed: 2,
+                unknown_word: 1,
+            },
+            ..EngineView::default()
+        };
+        let engine = block(Some(&view));
+        assert_eq!(
+            engine["not_understood"],
+            json!({"malformed": 2, "unknown_word": 1}),
+            "the pair reaches the engine block as the backend counted it"
+        );
+        let Some(words) = engine.as_object() else {
+            panic!("the engine block is an object, it is {engine}");
+        };
+        let keys: Vec<&str> = words.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec!["info", "prefill_tok_s_mean", "conversation", "not_understood"],
+            "the new key goes last and the old ones keep their place"
+        );
+        assert!(
+            block(None).get("not_understood").is_none(),
+            "a model whose engine answers no view keeps its block as it was"
+        );
     }
 }

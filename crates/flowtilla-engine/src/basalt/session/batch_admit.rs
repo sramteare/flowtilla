@@ -27,7 +27,7 @@ use super::batch::{BatchCore, PROMPT_SILENT};
 use super::batch_back::{prompt_reply, AttachBack, BatchState, PromptReply};
 use super::ctl::LOST_STEP;
 use super::err_kind::request_or_engine;
-use super::{End, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard};
+use super::{End, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard, NOT_UNDERSTOOD};
 
 /// `self.slot_cv.wait(timeout=10.0)` (P1622): the cap of one wait for a free slot.
 pub(super) const SLOT_WAIT_S: f64 = 10.0;
@@ -277,7 +277,7 @@ impl BatchCore {
                     );
                 }
                 PromptReply::Unreadable(s) => {
-                    let message = format!("the engine's reply to a prompt was not understood: {s}");
+                    let message = format!("{NOT_UNDERSTOOD}: {s}");
                     self.end_run(
                         End::Error(SessionError::Engine { message, raw: s }),
                         true,

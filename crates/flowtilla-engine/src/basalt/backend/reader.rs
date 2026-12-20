@@ -268,3 +268,59 @@ pub fn logged_unparsed(line: &str) -> bool {
     let s = wire::unframe(line);
     PROTOCOL_LINES.iter().all(|p| !s.starts_with(p)) && !s.trim().is_empty()
 }
+
+/// EU2 step B: whether an unparsed line's FIRST whitespace-separated word looks like a protocol
+/// word this router does not know - upper-case letters, digits and underscore only, at least three
+/// of them, nothing else in the word (`ENCM 3 ok`, `SVM1 x`, `PMATCH2 1`, `ABC_1`; not `CUDA:`,
+/// `Loading model`, `WARNING: x`, `ab`, `""`, `Ab3`).  A new engine's protocol word is the shape a
+/// missed engine change takes on the wire; [`logged_unparsed`] says the line is the engine's to
+/// say, this says which of them are words of a protocol.  The caller only asks it of a line
+/// [`logged_unparsed`] already accepted, and counts one `unknown_word` per such line.
+#[must_use]
+pub fn unknown_protocol_word(line: &str) -> bool {
+    let Some(word) = line.split_whitespace().next() else {
+        return false;
+    };
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_uppercase() {
+        return false;
+    }
+    let mut len = 1;
+    for c in chars {
+        if !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+            return false;
+        }
+        len += 1;
+    }
+    len >= 3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unknown_protocol_word;
+
+    /// EU2 step B: the first-word predicate, on every shape the brief names.
+    #[test]
+    fn not_understood_first_word_predicate() {
+        for line in ["ENCM 3 ok", "SVM1 x", "PMATCH2 1", "ABC_1", "ENCM", "  PMATCH 7 3:4"] {
+            assert!(unknown_protocol_word(line), "{line:?} is a protocol word");
+        }
+        for line in [
+            "CUDA:",
+            "Loading model",
+            "WARNING: x",
+            "ab",
+            "",
+            "Ab3",
+            "a",
+            "AB",
+            "EN-CM 1",
+            "EN CM 1",
+        ] {
+            assert!(!unknown_protocol_word(line), "{line:?} is not a protocol word");
+        }
+    }
+}

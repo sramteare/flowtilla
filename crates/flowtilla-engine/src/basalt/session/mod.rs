@@ -366,6 +366,12 @@ struct RoomWaiter {
 /// process.py:81-84).
 pub const SHARED_HEAD_MIN: i64 = 1024;
 
+/// The one text a reply the wire reader recognised by its word but could not read starts with: every
+/// site that builds such an error prefixes it (the five are `board.rs`, `batch.rs`, `batch_admit.rs`
+/// and `batch_meet.rs` twice), and the backend counts a `malformed` when the text reaches it
+/// (EU2 step B). The text is Python's `EngineError` wording (`process_slots.py:324-325`).
+pub(crate) const NOT_UNDERSTOOD: &str = "the engine's reply to a prompt was not understood";
+
 /// Times a request alone in a slot returns to the solo path (`SOLO_AGAIN_MAX`, P1396).
 pub const SOLO_AGAIN_MAX: i64 = 2;
 /// ... and only with this many tokens still allowed (`SOLO_AGAIN_MIN_LEFT`, P1397).

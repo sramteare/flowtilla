@@ -6,7 +6,7 @@ use super::batch::BatchCore;
 use super::batch_back::{AttachBack, BatchState};
 use super::ctl::LOST_STEP;
 use super::drain::{drain_silent, DrainCtl, DrainEnd};
-use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
+use super::{End, Input as I, Now, Output, SessionError, SlotBoard, NOT_UNDERSTOOD};
 
 impl BatchCore {
     /// `attach` (P1452-1460): this engine's prompt, and what its slots cover of it.  The first
@@ -103,9 +103,7 @@ impl BatchCore {
                         let fields = pmatch_fields(handle, &ps, &turns);
                         board.apply_pmatch(&fields, board.batch)
                     }
-                    None => Err(format!(
-                        "the engine's reply to a prompt was not understood: PMATCH {handle}"
-                    )),
+                    None => Err(format!("{NOT_UNDERSTOOD}: PMATCH {handle}")),
                 };
                 match reply {
                     Ok((meet, turns)) => {
@@ -138,7 +136,7 @@ impl BatchCore {
             L::Other(s) => {
                 // the drain returned a `PMATCH`-prefixed line the wire would not parse: the
                 // raw text survives only in `Other`, which carries Python's own line.
-                let message = format!("the engine's reply to a prompt was not understood: {s}");
+                let message = format!("{NOT_UNDERSTOOD}: {s}");
                 self.end_run(
                     End::Error(SessionError::Engine { message, raw: s }),
                     true,

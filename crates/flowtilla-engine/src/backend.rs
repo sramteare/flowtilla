@@ -409,6 +409,20 @@ pub struct LiveFacts {
     pub batch: u32,
 }
 
+/// The engine-reply figures one backend counts (EU2 step B): a reply the wire
+/// reader recognised by its word but could not read (`malformed`), and a line
+/// whose first word looks like a protocol word the router does not know
+/// (`unknown_word`).  Flowtilla's own - Python's engine block has no such key -
+/// and alive across the engine's restarts: a promoted engine that keeps failing
+/// shows a rising number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NotUnderstood {
+    /// Replies the reader recognised but could not read, one per failed request.
+    pub malformed: u64,
+    /// Unparsed lines whose first word looks like a protocol word, one per line.
+    pub unknown_word: u64,
+}
+
 /// What an engine shows of itself beyond its counters: the figures Python's
 /// `/metrics` engine and live blocks and `prom_snapshot` read off the engine
 /// object (basalt @ 0db0a4faa serve/service.py 1222-1235, 1240, 1257-1262).
@@ -430,6 +444,9 @@ pub struct EngineView {
     /// `engine.prefill_tok_s_mean`, the read line's fifth field); `None` until
     /// one came, and again at every spawn.
     pub prefill_tok_s_mean: Option<f64>,
+    /// EU2 step B: the engine-reply figures this backend counted.  Every backend
+    /// but Basalt reports [`NotUnderstood::default`] (zeros).
+    pub not_understood: NotUnderstood,
 }
 
 /// What one engine's counters say.

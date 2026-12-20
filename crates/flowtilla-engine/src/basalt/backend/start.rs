@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::process::ChildStdout;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
@@ -304,6 +305,10 @@ impl BasaltBackend {
             stop_bounds,
             log_path: self.log_path(),
             silent: self.silent.clone(),
+            // EU2 step B: the model's engine-reply counters and its name - the
+            // owner thread counts an `unknown_word` where it writes the line.
+            not_understood: Arc::clone(&self.not_understood),
+            model: self.log_name.clone(),
         };
         if let Err(note) = owner::spawn_owner(format!("basalt-{}", self.log_name), owner) {
             // No thread, no child: the state goes back to what the claim
