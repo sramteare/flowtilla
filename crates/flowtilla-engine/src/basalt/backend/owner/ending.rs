@@ -40,6 +40,11 @@ pub(super) struct Ending<'a> {
     pub bounds: &'a StopBounds,
     /// The wire profile of this child: cleared when the child ends.
     pub wire_profile: &'a watch::Sender<Option<crate::basalt::wire_profile::WireProfile>>,
+    /// The wire tap for this child, `None` when untapped: the full
+    /// stop ladder records its `QUIT` here, as `process::stop`
+    /// writes it through `Supervised::write_quit`, bypassing the
+    /// writer thread and its tap.
+    pub wire_tap: Option<std::sync::Arc<super::super::wire_tap::WireTap>>,
 }
 
 /// Which rungs an end runs: the whole close ladder (`Full`), the FATAL
@@ -152,6 +157,14 @@ pub(super) fn stop_owned(
             let mut bounds = *ending.bounds;
             if side.busy() {
                 bounds.quit = None;
+            }
+            // The only ladder whose first rung writes QUIT: record it
+            // immediately before the ladder runs, and only when the
+            // QUIT rung is enabled (not disabled by a busy writer).
+            if bounds.quit.is_some() {
+                if let Some(tap) = &ending.wire_tap {
+                    tap.stdin(b"QUIT\n");
+                }
             }
             stop(child, &bounds)
         }

@@ -99,6 +99,7 @@ fn ready_pump(
     control: UnboundedSender<RoutedLine>,
     pipe_back: &UnboundedSender<BufReader<ChildStdout>>,
     eof: &UnboundedSender<Option<String>>,
+    wire_tap: Option<&std::sync::Arc<super::wire_tap::WireTap>>,
 ) {
     let mut state = ReaderState::default();
     let mut raw: Vec<u8> = Vec::new();
@@ -126,6 +127,9 @@ fn ready_pump(
         let line = String::from_utf8_lossy(&raw);
         state.note_line(&line);
         let text = wire::unframe(&line).to_string();
+        if let Some(tap) = wire_tap {
+            tap.stdout(&text);
+        }
         let is_ready = text.starts_with("READY");
         // Routed with 0 slots before READY, as the brief asks: nothing can
         // reach a slot queue that does not exist yet.
@@ -177,6 +181,7 @@ pub(crate) async fn handshake(
     words: &InfoWordsCell,
     gate: &VersionGateInput<'_>,
     not_understood: &super::not_understood::Cell,
+    wire_tap: Option<std::sync::Arc<super::wire_tap::WireTap>>,
 ) -> Result<ReadyOk, HandshakeFail> {
     let (pipe_back_tx, mut pipe_back_rx) = unbounded_channel();
     let (eof_tx, mut eof_rx) = unbounded_channel();
@@ -184,13 +189,24 @@ pub(crate) async fn handshake(
     // The handle is dropped on purpose: the pump ends when the output ends
     // or the start future is gone (its StopOnDrop ends the child), exactly
     // like the Python daemon thread (`_ready_pump`, process.py:495).
-    std::thread::spawn(move || ready_pump(BufReader::new(stdout), pump_control, &pipe_back_tx, &eof_tx));
+    std::thread::spawn(move || {
+        ready_pump(
+            BufReader::new(stdout),
+            pump_control,
+            &pipe_back_tx,
+            &eof_tx,
+            wire_tap.as_ref(),
+        );
+    });
     let mut info = BTreeMap::new();
     // The lines `log_unparsed` would write to the engine log (the
     // `_ready_pump` half of P502-503: every line before READY is tested, the
     // routed ones included). The handshake holds no log path, so it keeps
     // them and the failed start appends them (see `HandshakeFail::unparsed`).
     let mut unparsed: Vec<String> = Vec::new();
+    // The pre-READY `INFO` lines, raw: `wire_profile::profile_for` folds
+    // them exactly as the replay folds a transcript's.
+    let mut info_lines: Vec<String> = Vec::new();
     let deadline = tokio::time::Instant::now() + ready_s;
     let (context, can_stop) = loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -222,6 +238,7 @@ pub(crate) async fn handshake(
                             // P394) - the BTreeMap above keeps lane A's strings, the
                             // words keep the order and the types.
                             words.send_modify(|held| held.update_line(&line.text));
+                            info_lines.push(line.text.clone());
                         }
                         // Everything else is read from the line text, as the
                         // Python's READY loop does (process.py:379-386): a
@@ -254,23 +271,26 @@ pub(crate) async fn handshake(
     let Some(max_context) = context else {
         return Err(HandshakeFail::NoContext { unparsed });
     };
+    // The BUILD.json seed, before the READY overwrite moves `version`
+    // (process.py P437-439): `profile_for` re-folds the INFO lines
+    // over this seed, exactly as the replay folds a transcript's.
+    let build_version = words.borrow().map().get("version").cloned();
     // The engine's own version (INFO engine=) beats the BUILD.json fallback
     // (process.py P437-439), at READY - after every pre-READY word is merged.
     words.send_modify(InfoWords::engine_override);
-    // The wire profile (EU2 step A, PR2) at the same READY point: the version
-    // the words hold now - the INFO `engine=` word, else the BUILD.json seed,
-    // else none - picks the verified range the pump and the session run under.
-    // Newer without the model's override: the start is refused and the child
-    // ends as every other failed start's does; newer with it, or no usable
+    // The wire profile (EU2 step A, PR2) at the same READY point: the
+    // one `profile_for` pick the replay calls too. Newer without the
+    // model's override: the start is refused and the child ends as
+    // every other failed start's does; newer with it, or no usable
     // version: one warning each, the start goes on.
     let raw_version = words.borrow().ready_version();
-    let parsed = raw_version.as_deref().and_then(wire::engine_version);
+    let info_refs: Vec<&str> = info_lines.iter().map(String::as_str).collect();
     let wire_profile = match pick_profile(
         gate.model,
         gate.allow_unverified_engine,
-        parsed,
+        &info_refs,
+        build_version,
         raw_version.as_deref(),
-        &words.borrow(),
     ) {
         Ok(profile) => profile,
         Err(message) => return Err(HandshakeFail::VersionGate { message, unparsed }),
@@ -289,18 +309,20 @@ pub(crate) async fn handshake(
     })
 }
 
-/// Pick the wire profile for the version the words hold at READY, warning
-/// for a fallback (no usable version) or an unverified start, and refusing
-/// a newer engine without the model's override. `raw` is the version string
-/// as the engine gave it, for the refusal's and warnings' words.
+/// The READY wire-profile pick through the one
+/// [`wire_profile::profile_for`](crate::basalt::wire_profile::profile_for)
+/// the replay calls too, warning for a fallback (no usable version)
+/// or an unverified start, and refusing a newer engine without the
+/// model's override. `raw` is the version string as the words hold
+/// it, for the fallback warning's words.
 fn pick_profile(
     model: &str,
     allow_unverified: bool,
-    parsed: Option<(u32, u32, u32)>,
+    info_lines: &[&str],
+    build_version: Option<serde_json::Value>,
     raw: Option<&str>,
-    words: &InfoWords,
 ) -> Result<WireProfile, String> {
-    let profile = match wire_profile::select(parsed, words, allow_unverified) {
+    let profile = match wire_profile::profile_for(info_lines, build_version, allow_unverified) {
         Ok(profile) => profile,
         Err(refusal) => return Err(refusal.message(model)),
     };
@@ -312,8 +334,6 @@ fn pick_profile(
             profile.protocol
         );
     } else if profile.unverified {
-        // The reported version parsed (an unverified profile only comes
-        // from one); the warning reuses the refusal's single clause.
         let refusal = wire_profile::Refusal {
             version: profile.version.unwrap_or_default(),
         };
@@ -356,6 +376,7 @@ fn note_not_understood_profile(
 /// queue, terminate and publish EOF on a fatal line, and close every queue
 /// when the output ends (the `finally` at P574-583 - here: the senders'
 /// drop).
+#[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: the pump's eight distinct inputs, as the handshake's
 pub(crate) fn pump(
     mut pipe: BufReader<ChildStdout>,
     sinks: Sinks,
@@ -364,6 +385,7 @@ pub(crate) fn pump(
     not_understood: &super::not_understood::Cell,
     model: &str,
     wire_profile: &WireProfile,
+    wire_tap: Option<&std::sync::Arc<super::wire_tap::WireTap>>,
 ) {
     // What Python's `line` variable and its finally carry (P518, P575-578):
     // the last line read, kept as the trailing `ERR`'s text.
@@ -397,6 +419,9 @@ pub(crate) fn pump(
             });
         }
         let text = wire::unframe(&line).to_string();
+        if let Some(tap) = wire_tap {
+            tap.stdout(&text);
+        }
         // EU2 fix 2: the one post-READY counting place - every line is
         // classified once here, whether or not a request is alive, and the
         // line still routes below exactly as before.
