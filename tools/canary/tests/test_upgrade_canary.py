@@ -144,6 +144,14 @@ class UpgradeCanaryTest(unittest.TestCase):
                               "--ready-timeout", "5", "--runs", "3", *extra])
         return UC.Canary(args)
     def args(self, cur, cand, extra=()):
+        extra = tuple(extra)
+        # Non-perf tests must not fail on wall-clock jitter: default to a
+        # threshold that cannot trip on realistic noise, unless the caller
+        # explicitly gave --threshold (in either --threshold V or
+        # --threshold=V form).
+        if not any(tok == "--threshold" or tok.startswith("--threshold=")
+                   for tok in extra):
+            extra = (*extra, "--threshold", "1000")
         return [sys.executable, str(SCRIPT), "--dry-run", "--router", self.router.url,
                 "--card", "0", "--flowtilla", str(FAKE), "--current-engine", str(cur),
                 "--candidate-engine", str(cand), "--pack", str(self.pack), "--alias", "test-alias",
@@ -174,9 +182,21 @@ class UpgradeCanaryTest(unittest.TestCase):
                       "perf:ttft", "release"):
             self.assert_check(check, "PASS")
     def test_decode_30_percent_slower_fails(self):
-        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, decode_tok_s=140))
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, decode_tok_s=140),
+                               extra=("--threshold", "10"))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assert_check("perf:decode", "FAIL")
+    def test_default_threshold_1000_and_explicit_threshold_preserved(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.report_json()["args"]["threshold"], 1000.0)
+        # Fresh out dir so the second run's report is not confused with the first.
+        self.out = self.dir / "out-explicit-threshold"
+        proc = self.run_canary(self.knobs("cur-explicit.json", fast=True),
+                               self.knobs("cand-explicit.json", fast=True),
+                               extra=("--threshold", "10"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.report_json()["args"]["threshold"], 10.0)
     def test_candidate_drops_tool_call_fails(self):
         proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, drop_tool_call=True))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
