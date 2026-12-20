@@ -16,13 +16,25 @@
 #              10 s a new short chat answers 200 again.
 #   unload     POST /v1/unload stops the Basalt engine child: the run's scope
 #              then holds flowtilla alone (no pattern match, no pid walk).
-#   vram_load  some card's used memory rose by more than 1024 MiB on the load;
-#              those are "the engine's cards".
-#   vram_card  no card other than the `--gpu` one rose by more than 1024 MiB on
-#              the load: the engine sits on the reserved card alone.
-#   vram_back  after the unload every one of those cards is back within
-#              512 MiB of its reading before the start, read again once a
-#              second for up to VRAM_BACK_WAIT (30 s) while the driver frees it.
+#   vram_load  the `--gpu` card's used memory rose by more than 1024 MiB on
+#              the load.
+#   vram_card  no process of the run (a pid in the run's scope, same start
+#              time) holds memory on a card other than the `--gpu` one at the
+#              loaded snapshot: the engine sits on the reserved card alone.
+#              Attribution is trusted only when the snapshot shows a run
+#              process with memory on `--gpu`; otherwise the check falls back
+#              to the whole-card rule and says so (no run process visible, or
+#              nvidia-smi cannot list compute apps). Another card's whole-card
+#              rise with no run process on it is a NOTE, not a FAIL (a live
+#              resident on another card is not the smoke's engine).
+#   vram_back  after the unload no run process holds memory on any card and
+#              the `--gpu` card is back within 512 MiB of its reading before
+#              the start, read again once a second for up to VRAM_BACK_WAIT
+#              (30 s) while the driver frees it. The decision recorded at
+#              load is reused: when attribution was trusted, a successful
+#              query listing no run process (even an empty list) is the good
+#              case and other cards' totals are NOTE lines; only a failed
+#              query falls back to the whole-card rule and says so.
 #   stop       SIGTERM ends flowtilla with code 0 within 30 s and takes the
 #              Basalt engine child with it: the run's scope reads empty.
 # Before them the three preflight steps of their own: `prereq` (the tools and
@@ -145,6 +157,8 @@ ST_PRINT_WAIT=0
 unset ST_CGROUP_PATH
 # A self-test hook only (st_s8): never taken from the caller's environment.
 unset ST_FORCE_PROC_READ_FAIL
+# A self-test hook only (s17-s22): stands in for /proc in pid-identity checks.
+unset ST_PROC_ROOT
 
 while (($# > 0)); do
   case "$1" in
@@ -462,10 +476,147 @@ vram_snapshot() {
   tr ',' ' ' <"$raw" | tr -s ' ' >"$rows" 2>>"$SINK" || return 1
 }
 
-# Every raised card back within 512 MiB of its before reading. The FAIL reason
-# names each card with its three readings.
+# Per-process VRAM, one `<pid> <card> <mib>` line per compute app, with the
+# gpu_bus_id of each app mapped to a card index through the bus-id list.
+# Fails when either nvidia-smi query fails, the bus-id list is empty, or an
+# app line is malformed or names a bus id no card lists; an empty compute-apps
+# answer snapshots to an empty file - a successful snapshot, not a failure
+# (its meaning depends on the decision recorded at load: see vram_back).
+vram_apps_snapshot() {
+  local out=$1
+  local bus="${out}.bus" raw="${out}.raw"
+  nvidia-smi --query-gpu=index,pci.bus_id --format=csv,noheader \
+    >"$bus" 2>>"$SINK" || return 1
+  nvidia-smi --query-compute-apps=pid,used_memory,gpu_bus_id \
+    --format=csv,noheader,nounits >"$raw" 2>>"$SINK" || return 1
+  python3 - "$bus" "$raw" "$out" <<'PY'
+import sys
+
+
+def norm(bus):
+    return ":".join((part.lstrip("0") or "0") for part in bus.strip().lower().split(":"))
+
+
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+        cards = {}
+        for line in handle:
+            fields = [f.strip() for f in line.split(",") if f.strip()]
+            if len(fields) >= 2:
+                cards[norm(fields[1])] = fields[0]
+    if not cards:
+        raise SystemExit(1)
+    apps = []
+    with open(sys.argv[2], encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            fields = [f.strip() for f in line.split(",")]
+            if len(fields) != 3 or norm(fields[2]) not in cards:
+                raise SystemExit(1)
+            apps.append((int(fields[0]), cards[norm(fields[2])], int(float(fields[1]))))
+except (OSError, ValueError):
+    raise SystemExit(1)
+with open(sys.argv[3], "w", encoding="utf-8") as handle:
+    for pid, card, mib in sorted(apps):
+        handle.write("%d %s %d\n" % (pid, card, mib))
+PY
+}
+
+# pid_starttime <pid>: field 22 of /proc/<pid>/stat (start time), the pid's
+# identity - a recycled number carries a different one. Fails when the entry
+# is gone or unreadable. ST_PROC_ROOT (self-test only) stands in for /proc.
+pid_starttime() {
+  python3 - "$1" <<'PY'
+import os
+import sys
+
+try:
+    with open(os.path.join(os.environ.get("ST_PROC_ROOT", "/proc"),
+                           sys.argv[1], "stat"),
+              encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    print(text.rsplit(")", 1)[1].split()[19])
+except (OSError, IndexError, ValueError):
+    raise SystemExit(1)
+PY
+}
+
+# record_run_pids <file>: union the pids of the last scope_read (SCOPE_PIDS)
+# into the run-pid file as "<pid> <starttime>", skipping pids already filed
+# and pids whose start time cannot be read. The caller re-reads the scope
+# first; a non-procs read leaves the file untouched.
+record_run_pids() {
+  local file=$1 pid start
+  ((${#SCOPE_PIDS[@]} > 0)) || return 1
+  : >>"$file" || return 1
+  for pid in "${SCOPE_PIDS[@]}"; do
+    if grep -q "^${pid}[[:space:]]" "$file" 2>>"$SINK"; then
+      continue
+    fi
+    start=$(pid_starttime "$pid") || continue
+    printf '%s %s\n' "$pid" "$start" >>"$file" || return 1
+  done
+  return 0
+}
+
+# vram_attribution_trusted <pids> <apps> <gpu>: 0 when the loaded snapshot
+# SEEN the run - at least one run pid (same start time in /proc) appears in
+# the compute-apps list with > 0 MiB on the --gpu card. Any other answer
+# (no run pid listed, 0 MiB, foreign only, recycled/gone pid, bad files) is
+# not trusted.
+vram_attribution_trusted() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import os
+import sys
+
+
+def proc_starttime(pid):
+    try:
+        with open(os.path.join(os.environ.get("ST_PROC_ROOT", "/proc"),
+                               str(pid), "stat"),
+                  encoding="utf-8", errors="replace") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+try:
+    pids = {}
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 2:
+                pids[int(fields[0])] = fields[1]
+    apps = []
+    with open(sys.argv[2], encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) != 3:
+                raise ValueError("bad apps line")
+            apps.append((int(fields[0]), fields[1], int(float(fields[2]))))
+except (OSError, ValueError):
+    raise SystemExit(1)
+for pid, card, mib in apps:
+    if card == sys.argv[3] and mib > 0 and pid in pids \
+            and proc_starttime(pid) == pids[pid]:
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+# vram_back <before> <loaded> <after> <cards> [<pids> <apps> <gpu> <decision>]:
+# decision is the outcome recorded at load: trusted, no-visible or cannot-list.
+# trusted: FAIL only when a run process (same start time in /proc) still holds
+# memory on any card, or the --gpu card is not within 512 MiB of its before
+# reading; other cards' totals are NOTE lines. A successful post-unload query
+# with no run pid in it (even an empty list) is the good case, not a fallback.
+# no-visible / cannot-list: the whole-card rule - every raised card and the
+# --gpu card (even if not raised) within 512 MiB - named by that fallback.
+# Without a decision, or with an unparsable apps file, it is cannot-list.
 vram_back() {
-  python3 - "$1" "$2" "$3" "$4" <<'PY'
+  python3 - "$@" <<'PY'
+import os
 import sys
 
 
@@ -479,17 +630,87 @@ def read(path):
     return used
 
 
+def read_pids(path):
+    pids = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 2:
+                pids[int(fields[0])] = fields[1]
+    return pids
+
+
+def read_apps(path):
+    apps = []
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) != 3:
+                raise ValueError("bad apps line")
+            apps.append((int(fields[0]), fields[1], int(float(fields[2]))))
+    return apps
+
+
+def proc_starttime(pid):
+    try:
+        with open(os.path.join(os.environ.get("ST_PROC_ROOT", "/proc"),
+                               str(pid), "stat"),
+                  encoding="utf-8", errors="replace") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def is_run(pid):
+    return pid in pids and proc_starttime(pid) == pids[pid]
+
+
 before, loaded, after = read(sys.argv[1]), read(sys.argv[2]), read(sys.argv[3])
 cards = [c for c in sys.argv[4].split(",") if c]
-bad = [c for c in cards
-       if c not in after or abs(after[c] - before[c]) > 512]
+pids, apps, gpu, decision = {}, [], "", "cannot-list"
+if len(sys.argv) >= 7:
+    try:
+        pids, apps, gpu = read_pids(sys.argv[5]), read_apps(sys.argv[6]), sys.argv[7]
+    except (OSError, ValueError):
+        pids, apps, gpu, decision = {}, [], "", "cannot-list"
+    else:
+        decision = sys.argv[8] if len(sys.argv) >= 9 else "cannot-list"
+        if decision not in ("trusted", "no-visible", "cannot-list"):
+            decision = "cannot-list"
+if decision == "trusted":
+    held = [(pid, card, mib) for pid, card, mib in apps if is_run(pid) and mib > 0]
+    if held:
+        print("; ".join("run pid %d still holds %d MiB on card %s after the unload"
+                        % held_entry for held_entry in
+                        [(pid, mib, card) for pid, card, mib in held]))
+        raise SystemExit(1)
+    if gpu not in before or gpu not in after or abs(after[gpu] - before[gpu]) > 512:
+        print("card %s before %s, loaded %s, after %s MiB (not within 512 MiB of before)"
+              % (gpu, before.get(gpu, "gone"), loaded.get(gpu, "gone"),
+                 after.get(gpu, "gone")))
+        raise SystemExit(1)
+    print("card %s back: card %s %d -> %d MiB" % (gpu, gpu, before[gpu], after[gpu]))
+    for c in cards:
+        if c != gpu and c in before and c in after and abs(after[c] - before[c]) > 512:
+            print("NOTE card %s total %d -> %d MiB (no run process on it)"
+                  % (c, before[c], after[c]))
+    raise SystemExit(0)
+if decision == "no-visible":
+    prefix = "fallback (no run process visible in the compute-apps list): "
+else:
+    prefix = "fallback (nvidia-smi cannot list compute apps): "
+checked = ([gpu] if gpu else []) + [c for c in cards if c != gpu]
+bad = [c for c in checked
+       if c not in before or c not in after or abs(after[c] - before[c]) > 512]
 if bad:
-    print("; ".join("card %s before %d, loaded %s, after %s MiB (not within 512 MiB of before)"
-                    % (c, before[c], loaded.get(c, "gone"), after.get(c, "gone"))
-                    for c in bad))
+    print(prefix + "; ".join("card %s before %s, loaded %s, after %s MiB (not within 512 MiB of before)"
+                             % (c, before.get(c, "(no before reading)"),
+                                loaded.get(c, "gone"), after.get(c, "gone"))
+                             for c in bad))
     raise SystemExit(1)
-print("cards " + ",".join(cards) + " back: " +
-      "; ".join("card %s %d -> %s MiB" % (c, before[c], after[c]) for c in cards))
+print(prefix + "cards " + ",".join(checked) + " back: " +
+      "; ".join("card %s %s -> %s MiB" % (c, before.get(c, "(no before reading)"),
+                                      after.get(c, "gone")) for c in checked))
 PY
 }
 
@@ -502,16 +723,32 @@ PY
 # its own call of vram_back_wait, never through the environment of a real run.
 VRAM_BACK_WAIT=30
 
-# vram_back_wait <before> <loaded> <after.raw> <after.rows> <cards>: re-read the
-# after snapshot until every raised card is back (vram_back) or VRAM_BACK_WAIT
-# seconds pass, one reading a second. Prints vram_back's line of the last
+# vram_back_wait <before> <loaded> <after.raw> <after.rows> <cards>
+#                [<run-pids> <after.apps> <gpu> <decision>]: re-read the after
+# snapshot until it is back (vram_back) or VRAM_BACK_WAIT seconds pass, one
+# reading a second. With run pids it also re-reads the per-process snapshot
+# each poll and passes the decision recorded at load; a successful snapshot
+# with no run pid in it is the good case. Only a failed snapshot falls back
+# to the whole-card rule (cannot-list). Prints vram_back's line of the last
 # reading; fails only at the deadline.
 vram_back_wait() {
-  local before=$1 loaded=$2 raw=$3 after=$4 cards=$5 deadline=$((SECONDS + VRAM_BACK_WAIT)) back=""
+  local before=$1 loaded=$2 raw=$3 after=$4 cards=$5 pids=${6-} apps_out=${7-} gpu=${8-} decision=${9-} deadline=$((SECONDS + VRAM_BACK_WAIT)) back=""
+  [[ -n $apps_out ]] || apps_out="$after.apps"
+  case $decision in
+    trusted | no-visible) ;;
+    *) decision=cannot-list ;;
+  esac
   while :; do
-    if vram_snapshot "$raw" "$after" && back=$(vram_back "$before" "$loaded" "$after" "$cards"); then
-      printf '%s\n' "$back"
-      return 0
+    if vram_snapshot "$raw" "$after"; then
+      if [[ -n $pids ]] && vram_apps_snapshot "$apps_out"; then
+        if back=$(vram_back "$before" "$loaded" "$after" "$cards" "$pids" "$apps_out" "$gpu" "$decision"); then
+          printf '%s\n' "$back"
+          return 0
+        fi
+      elif back=$(vram_back "$before" "$loaded" "$after" "$cards"); then
+        printf '%s\n' "$back"
+        return 0
+      fi
     fi
     if ((SECONDS >= deadline)); then
       printf '%s\n' "${back:-nvidia-smi did not answer}"
@@ -519,6 +756,149 @@ vram_back_wait() {
     fi
     sleep 1
   done
+}
+
+# The cards whose used memory rose by more than 1024 MiB between two snapshots:
+# printed as a comma list on success, the readings as the reason on failure.
+vram_raised() {
+  python3 - "$1" "$2" <<'PY'
+import sys
+
+
+def read(path):
+    used = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 2:
+                used[fields[0]] = int(float(fields[1]))
+    return used
+
+
+before, loaded = read(sys.argv[1]), read(sys.argv[2])
+raised = [c for c in before if c in loaded and loaded[c] - before[c] > 1024]
+if raised:
+    print(",".join(raised))
+    raise SystemExit(0)
+print("no card rose by more than 1024 MiB: " +
+      "; ".join("card %s %d -> %s MiB" % (c, before[c], loaded.get(c, "gone"))
+                for c in sorted(before)))
+raise SystemExit(1)
+PY
+}
+
+# raised_has_card <raised comma list> <card>: 0 when the list holds the card.
+raised_has_card() {
+  case ",$1," in
+    *",$2,"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# vram_one_card <before> <loaded> <gpu> [<pids> <apps>]: attribution is
+# trusted only when the loaded snapshot SEEN the run - a run pid (same start
+# time in /proc) with > 0 MiB on --gpu. Then FAIL only when a run process
+# holds memory on a card other than --gpu (any amount over 0 MiB), naming
+# the pid and card; a whole-card rise on another card with no run process on
+# it is a NOTE line. A successful snapshot with no such run pid falls back
+# named "fallback (no run process visible in the compute-apps list)"; no
+# args or an unparsable snapshot falls back named cannot list compute apps.
+# Either fallback is the whole-card rule: --gpu must rise, no other card may.
+vram_one_card() {
+  python3 - "$@" <<'PY'
+import os
+import sys
+
+
+def read(path):
+    used = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 2:
+                used[fields[0]] = int(float(fields[1]))
+    return used
+
+
+def read_pids(path):
+    pids = {}
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 2:
+                pids[int(fields[0])] = fields[1]
+    return pids
+
+
+def read_apps(path):
+    apps = []
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) != 3:
+                raise ValueError("bad apps line")
+            apps.append((int(fields[0]), fields[1], int(float(fields[2]))))
+    return apps
+
+
+def proc_starttime(pid):
+    try:
+        with open(os.path.join(os.environ.get("ST_PROC_ROOT", "/proc"),
+                               str(pid), "stat"),
+                  encoding="utf-8", errors="replace") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def is_run(pid):
+    return pid in pids and proc_starttime(pid) == pids[pid]
+
+
+before, loaded = read(sys.argv[1]), read(sys.argv[2])
+card = sys.argv[3]
+pids, apps = {}, []
+mode = "cannot-list"
+if len(sys.argv) >= 5:
+    try:
+        pids, apps = read_pids(sys.argv[4]), read_apps(sys.argv[5])
+    except (OSError, ValueError):
+        pids, apps, mode = {}, [], "cannot-list"
+    else:
+        mode = "trusted" if any(is_run(pid) and c == card and mib > 0
+                                for pid, c, mib in apps) else "no-visible"
+if mode == "trusted":
+    foreign = [(pid, c, mib) for pid, c, mib in apps
+               if is_run(pid) and c != card and mib > 0]
+    if foreign:
+        print("; ".join("run pid %d holds %d MiB on card %s (not the --gpu card %s)"
+                        % (pid, mib, c, card) for pid, c, mib in foreign))
+        raise SystemExit(1)
+    print("no run process holds memory on a card other than card %s" % card)
+    for c in before:
+        if c != card and c in loaded and loaded[c] - before[c] > 1024:
+            print("NOTE card %s %d -> %d MiB rose on the load (no run process on it)"
+                  % (c, before[c], loaded[c]))
+    raise SystemExit(0)
+if mode == "no-visible":
+    prefix = "fallback (no run process visible in the compute-apps list): "
+else:
+    prefix = "fallback (nvidia-smi cannot list compute apps): "
+raised = [c for c in before if c in loaded and loaded[c] - before[c] > 1024]
+foreign = sorted(c for c in raised if c != card)
+if card not in raised:
+    print(prefix + "card %s did not rise by more than 1024 MiB on the load (card %s %s -> %s MiB), "
+          "so the engine is not on the card the job reserved" %
+          (card, card, before.get(card, "gone"), loaded.get(card, "gone")))
+    raise SystemExit(1)
+if foreign:
+    print(prefix + "the engine must sit on card %s alone (the --gpu card the job reserved): " % card +
+          "; ".join("card %s %d -> %d MiB rose on the load" % (c, before[c], loaded[c])
+                    for c in foreign))
+    raise SystemExit(1)
+print(prefix + "no card but %s rose by more than 1024 MiB: card %s %s -> %s MiB" %
+      (card, card, before.get(card, "gone"), loaded.get(card, "gone")))
+PY
 }
 
 # --------------------------------------------------------------------------------
@@ -996,6 +1376,459 @@ st_s12() {
   return 0
 }
 
+# st_fake_stat <root> <pid> <starttime>: a /proc/<pid>/stat of the self-test's
+# own, field 22 (starttime) set as given - the pid-identity checks read it
+# through ST_PROC_ROOT instead of the real /proc.
+st_fake_stat() {
+  mkdir -p "$1/$2"
+  printf '%d (fake) R 1 %d %d 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' \
+    "$2" "$2" "$2" "$3" >"$1/$2/stat"
+}
+
+# s13 (a): another card's total rises during the run, but no run pid is on it
+# (a resident pid 999 is). vram_card passes with a NOTE naming the rise and
+# vram_back passes, the --gpu card having come back. The old whole-card rule
+# failed both.
+st_s13() {
+  local out="" bin="$WORK/s13-bin" pids="$WORK/s13-pids.txt" apps="$WORK/s13-loaded.apps" after_apps="$WORK/s13-after.apps" proc="$WORK/s13-proc"
+  printf '0 1000\n1 85653\n' >"$WORK/s13-before.rows"
+  printf '0 60000\n1 91646\n' >"$WORK/s13-loaded.rows"
+  printf '0 1100\n1 93556\n' >"$WORK/s13-after.rows"
+  printf '111 1000\n' >"$pids"
+  st_fake_stat "$proc" 111 1000
+  st_fake_stat "$proc" 999 2000
+  printf '111 0 55000\n999 1 6000\n' >"$apps"
+  printf '999 1 7000\n' >"$after_apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_one_card "$WORK/s13-before.rows" "$WORK/s13-loaded.rows" 0 "$pids" "$apps" 2>>"$SINK"); then
+    if [[ $out == *NOTE* && $out == *"card 1 85653 -> 91646"* ]]; then
+      st_ok "s13: a rise on card 1 with no run pid on it passes vram_card with a NOTE ($out)"
+    else
+      st_bad "s13: vram_card passed but its NOTE does not name card 1 85653 -> 91646: $out"
+    fi
+  else
+    st_bad "s13: vram_card failed although no run pid is on card 1: $out"
+  fi
+  if out=$(ST_PROC_ROOT="$proc" vram_back "$WORK/s13-before.rows" "$WORK/s13-loaded.rows" "$WORK/s13-after.rows" "0,1" "$pids" "$after_apps" 0 trusted 2>>"$SINK"); then
+    if [[ $out == *NOTE* && $out == *"card 1"* ]]; then
+      st_ok "s13: card 1 still high with no run pid on it passes vram_back with a NOTE ($out)"
+    else
+      st_bad "s13: vram_back passed but its NOTE does not name card 1: $out"
+    fi
+  else
+    st_bad "s13: vram_back failed although no run pid is left and card 0 is back: $out"
+  fi
+  if declare -F raised_has_card >/dev/null; then
+    if raised_has_card "0,1" 0 && ! raised_has_card "1" 0; then
+      st_ok "s13: vram_load's raised list must contain the --gpu card"
+    else
+      st_bad "s13: raised_has_card accepted/rejected the wrong raised list for card 0"
+    fi
+  else
+    st_bad "s13: raised_has_card is missing"
+  fi
+  mkdir -p "$bin"
+  cat >"$bin/nvidia-smi" <<'SH'
+#!/bin/bash
+case "$*" in
+  *--query-compute-apps=*) printf '999, 7000, 00000000:01:10.0\n' ;;
+  *--query-gpu=index,pci.bus_id*) printf '0, 00000000:00:10.0\n1, 00000000:01:10.0\n' ;;
+  *--query-gpu=index,memory.used*) printf '0, 1100\n1, 93556\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$bin/nvidia-smi"
+  if out=$(PATH="$bin:$PATH" ST_PROC_ROOT="$proc" VRAM_BACK_WAIT=2 vram_back_wait "$WORK/s13-before.rows" "$WORK/s13-loaded.rows" "$WORK/s13-after.raw" "$WORK/s13-after2.rows" "0,1" "$pids" "$WORK/s13-wait.apps" 0 trusted 2>>"$SINK"); then
+    if [[ $out == *NOTE* && $out == *"card 1"* ]]; then
+      st_ok "s13: vram_back_wait passes on a resident-only card 1 with a NOTE ($out)"
+    else
+      st_bad "s13: vram_back_wait passed but its NOTE does not name card 1: $out"
+    fi
+  else
+    st_bad "s13: vram_back_wait failed although card 0 is back and no run pid is left: $out"
+  fi
+  return 0
+}
+
+# s14 (b): a run pid holds memory on a card other than --gpu. vram_card fails,
+# naming the pid and the card - any amount over 0 MiB, not the 1024 MiB whole-
+# card threshold. A run pid at 0 MiB on that card is no hit.
+st_s14() {
+  local out="" pids="$WORK/s14-pids.txt" proc="$WORK/s14-proc"
+  printf '0 1000\n1 85653\n' >"$WORK/s14-before.rows"
+  printf '0 60000\n1 91646\n' >"$WORK/s14-loaded.rows"
+  printf '111 1000\n' >"$pids"
+  st_fake_stat "$proc" 111 1000
+  printf '111 0 55000\n111 1 5\n' >"$WORK/s14-loaded.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_one_card "$WORK/s14-before.rows" "$WORK/s14-loaded.rows" 0 "$pids" "$WORK/s14-loaded.apps" 2>>"$SINK"); then
+    st_bad "s14: vram_card passed although run pid 111 holds 5 MiB on card 1: $out"
+  elif [[ $out == *"pid 111"* && $out == *"card 1"* ]]; then
+    st_ok "s14: a run pid on card 1 fails vram_card, naming pid and card ($out)"
+  else
+    st_bad "s14: vram_card failed but did not name pid 111 and card 1: $out"
+  fi
+  printf '111 0 55000\n111 1 0\n' >"$WORK/s14-zero.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_one_card "$WORK/s14-before.rows" "$WORK/s14-loaded.rows" 0 "$pids" "$WORK/s14-zero.apps" 2>>"$SINK"); then
+    st_ok "s14: a run pid at 0 MiB on card 1 is no hit"
+  else
+    st_bad "s14: vram_card failed on a run pid at 0 MiB on card 1: $out"
+  fi
+  return 0
+}
+
+# s15 (c): a run pid still holds memory after the unload - on the --gpu card
+# and on a foreign card - and, separately, the --gpu card total itself is not
+# back within 512 MiB. All fail vram_back.
+st_s15() {
+  local out="" pids="$WORK/s15-pids.txt" proc="$WORK/s15-proc"
+  printf '0 1000\n1 2000\n' >"$WORK/s15-before.rows"
+  printf '0 60000\n1 2100\n' >"$WORK/s15-loaded.rows"
+  printf '111 1000\n' >"$pids"
+  st_fake_stat "$proc" 111 1000
+  printf '0 60000\n1 2100\n' >"$WORK/s15-after-gpu.rows"
+  printf '111 0 50000\n' >"$WORK/s15-after-gpu.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_back "$WORK/s15-before.rows" "$WORK/s15-loaded.rows" "$WORK/s15-after-gpu.rows" "0" "$pids" "$WORK/s15-after-gpu.apps" 0 trusted 2>>"$SINK"); then
+    st_bad "s15: vram_back passed although run pid 111 is still on card 0: $out"
+  elif [[ $out == *"pid 111"* && $out == *"card 0"* ]]; then
+    st_ok "s15: a run pid still on card 0 after the unload fails vram_back ($out)"
+  else
+    st_bad "s15: vram_back failed but did not name pid 111 and card 0: $out"
+  fi
+  printf '0 1100\n1 9000\n' >"$WORK/s15-after-foreign.rows"
+  printf '111 1 4000\n' >"$WORK/s15-after-foreign.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_back "$WORK/s15-before.rows" "$WORK/s15-loaded.rows" "$WORK/s15-after-foreign.rows" "0" "$pids" "$WORK/s15-after-foreign.apps" 0 trusted 2>>"$SINK"); then
+    st_bad "s15: vram_back passed although run pid 111 is still on card 1: $out"
+  elif [[ $out == *"pid 111"* && $out == *"card 1"* ]]; then
+    st_ok "s15: a run pid still on card 1 after the unload fails vram_back ($out)"
+  else
+    st_bad "s15: vram_back failed but did not name pid 111 and card 1: $out"
+  fi
+  printf '999 0 50000\n' >"$WORK/s15-after-other.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_back "$WORK/s15-before.rows" "$WORK/s15-loaded.rows" "$WORK/s15-after-gpu.rows" "0" "$pids" "$WORK/s15-after-other.apps" 0 trusted 2>>"$SINK"); then
+    st_bad "s15: vram_back passed although card 0 is not within 512 MiB of before: $out"
+  elif [[ $out == *"card 0"* ]]; then
+    st_ok "s15: card 0 not back within 512 MiB fails vram_back with no run pid on it ($out)"
+  else
+    st_bad "s15: vram_back failed but did not name card 0: $out"
+  fi
+  return 0
+}
+
+# s16 (d): nvidia-smi cannot list compute apps. The snapshot fails, and the
+# checks fall back to today's whole-card rule, saying so. Bus-id mapping,
+# unknown bus ids and empty compute-apps output are covered too.
+st_s16() {
+  local out="" bin="$WORK/s16-bin" pids="$WORK/s16-pids.txt" proc="$WORK/s16-proc"
+  if ! declare -F vram_apps_snapshot >/dev/null; then
+    st_bad "s16: vram_apps_snapshot is missing"
+    return 0
+  fi
+  mkdir -p "$bin"
+  cat >"$bin/nvidia-smi" <<'SH'
+#!/bin/bash
+case "$*" in
+  *--query-compute-apps=*)
+    if [[ -n ${ST_S16_FAIL_APPS-} ]]; then exit 1; fi
+    if [[ -n ${ST_S16_EMPTY_APPS-} ]]; then exit 0; fi
+    printf '111, 50000, %s\n' "${ST_S16_BUS:-00000000:00:10.0}"
+    ;;
+  *--query-gpu=index,pci.bus_id*) printf '0, 00000000:00:10.0\n1, 00000000:01:10.0\n' ;;
+  *--query-gpu=index,memory.used*) printf '0, 60000\n1, 2000\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$bin/nvidia-smi"
+  printf '111 1000\n' >"$pids"
+  st_fake_stat "$proc" 111 1000
+  printf '0 1000\n1 1000\n' >"$WORK/s16-before.rows"
+  printf '0 60000\n1 2100\n' >"$WORK/s16-loaded-foreign.rows"
+  printf '0 60000\n1 1200\n' >"$WORK/s16-loaded-gpu.rows"
+  if out=$(PATH="$bin:$PATH" vram_apps_snapshot "$WORK/s16.apps" 2>>"$SINK") && [[ $(cat "$WORK/s16.apps") == "111 0 50000" ]]; then
+    st_ok "s16: compute-apps bus id maps to card 0 (out: $out)"
+  else
+    st_bad "s16: vram_apps_snapshot did not map 111 to card 0: $out ($(cat "$WORK/s16.apps" 2>>"$SINK" || true))"
+  fi
+  if PATH="$bin:$PATH" ST_S16_BUS=00000000:09:10.0 vram_apps_snapshot "$WORK/s16-unknown.apps" 2>>"$SINK"; then
+    st_bad "s16: vram_apps_snapshot accepted an unknown bus id"
+  else
+    st_ok "s16: an unknown bus id makes the apps snapshot fail"
+  fi
+  if PATH="$bin:$PATH" ST_S16_FAIL_APPS=1 vram_apps_snapshot "$WORK/s16-fail.apps" 2>>"$SINK"; then
+    st_bad "s16: vram_apps_snapshot passed although the compute-apps query failed"
+  else
+    st_ok "s16: a failing compute-apps query makes the apps snapshot fail"
+  fi
+  if out=$(vram_one_card "$WORK/s16-before.rows" "$WORK/s16-loaded-foreign.rows" 0 2>>"$SINK"); then
+    st_bad "s16: the whole-card fallback passed although card 1 rose: $out"
+  elif [[ $out == *"fallback"* ]]; then
+    st_ok "s16: compute-apps failure falls back to the whole-card rule, named ($out)"
+  else
+    st_bad "s16: the whole-card fallback failed but did not name the fallback: $out"
+  fi
+  if out=$(vram_one_card "$WORK/s16-before.rows" "$WORK/s16-loaded-gpu.rows" 0 2>>"$SINK"); then
+    if [[ $out == *"fallback"* ]]; then
+      st_ok "s16: compute-apps failure falls back and passes on the --gpu card alone, named ($out)"
+    else
+      st_bad "s16: the fallback passed but did not name the fallback: $out"
+    fi
+  else
+    st_bad "s16: the whole-card fallback failed although only card 0 rose: $out"
+  fi
+  : >"$WORK/s16-empty.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_one_card "$WORK/s16-before.rows" "$WORK/s16-loaded-foreign.rows" 0 "$pids" "$WORK/s16-empty.apps" 2>>"$SINK"); then
+    st_bad "s16: empty compute-apps passed although card 1 rose: $out"
+  elif [[ $out == *"fallback (no run process visible in the compute-apps list)"* ]]; then
+    st_ok "s16: empty compute-apps while a card rose falls back, named no run process visible ($out)"
+  else
+    st_bad "s16: empty compute-apps failed but did not name the no-visible fallback: $out"
+  fi
+  if PATH="$bin:$PATH" ST_S16_EMPTY_APPS=1 vram_apps_snapshot "$WORK/s16-empty2.apps" 2>>"$SINK" && [[ ! -s $WORK/s16-empty2.apps ]]; then
+    st_ok "s16: empty compute-apps output snapshots to an empty apps file (a successful snapshot, not a failure)"
+  else
+    st_bad "s16: empty compute-apps output did not snapshot to an empty apps file"
+  fi
+  return 0
+}
+
+# s17 (a): the loaded compute-apps list holds only a resident pid - no run pid
+# visible. Attribution is not trusted: vram_card falls back, named
+# "fallback (no run process visible in the compute-apps list)", on the old
+# whole-card rule, and vram_back with the recorded untrusted decision does the
+# same. A run pid at 0 MiB on --gpu, or >0 only on a foreign card, is also not
+# a visible run process on --gpu.
+st_s17() {
+  local out="" pids="$WORK/s17-pids.txt" proc="$WORK/s17-proc"
+  printf '0 1000\n1 85653\n' >"$WORK/s17-before.rows"
+  printf '0 60000\n1 91646\n' >"$WORK/s17-loaded.rows"
+  printf '0 1100\n1 93556\n' >"$WORK/s17-after.rows"
+  printf '111 1000\n' >"$pids"
+  st_fake_stat "$proc" 111 1000
+  st_fake_stat "$proc" 999 2000
+  printf '999 1 6000\n' >"$WORK/s17-resident.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_one_card "$WORK/s17-before.rows" "$WORK/s17-loaded.rows" 0 "$pids" "$WORK/s17-resident.apps" 2>>"$SINK"); then
+    st_bad "s17: vram_card passed although no run pid was visible at load: $out"
+  elif [[ $out == *"fallback (no run process visible in the compute-apps list)"* ]]; then
+    st_ok "s17: only a resident pid at load falls back, named no run process visible ($out)"
+  else
+    st_bad "s17: vram_card failed but did not name the no-visible fallback: $out"
+  fi
+  printf '111 0 0\n999 1 6000\n' >"$WORK/s17-zero.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_one_card "$WORK/s17-before.rows" "$WORK/s17-loaded.rows" 0 "$pids" "$WORK/s17-zero.apps" 2>>"$SINK"); then
+    st_bad "s17: vram_card passed although the run pid held 0 MiB on --gpu: $out"
+  elif [[ $out == *"fallback (no run process visible in the compute-apps list)"* ]]; then
+    st_ok "s17: a run pid at 0 MiB on --gpu is not a visible run process ($out)"
+  else
+    st_bad "s17: a 0-MiB run pid failed but did not name the no-visible fallback: $out"
+  fi
+  printf '111 1 5000\n' >"$WORK/s17-foreign.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_one_card "$WORK/s17-before.rows" "$WORK/s17-loaded.rows" 0 "$pids" "$WORK/s17-foreign.apps" 2>>"$SINK"); then
+    st_bad "s17: vram_card passed although the run pid held memory only on a foreign card: $out"
+  elif [[ $out == *"fallback (no run process visible in the compute-apps list)"* ]]; then
+    st_ok "s17: a run pid only on a foreign card is not visible on --gpu ($out)"
+  else
+    st_bad "s17: a foreign-only run pid failed but did not name the no-visible fallback: $out"
+  fi
+  if out=$(ST_PROC_ROOT="$proc" vram_back "$WORK/s17-before.rows" "$WORK/s17-loaded.rows" "$WORK/s17-after.rows" "0,1" "$pids" "$WORK/s17-resident.apps" 0 no-visible 2>>"$SINK"); then
+    st_bad "s17: untrusted vram_back passed although card 1 stayed high: $out"
+  elif [[ $out == *"fallback (no run process visible in the compute-apps list)"* && $out == *"card 1"* ]]; then
+    st_ok "s17: untrusted vram_back uses the whole-card fallback, named ($out)"
+  else
+    st_bad "s17: untrusted vram_back failed but did not name the no-visible fallback and card 1: $out"
+  fi
+  return 0
+}
+
+# s18 (b): attribution trusted at load (a run pid >0 on --gpu), then an empty
+# compute-apps list after the unload - the GOOD case. Card 1 (a resident)
+# stayed high 85653 -> 91646 -> 93556 while card 0 came back: vram_back PASSes
+# with a NOTE, and vram_back_wait does the same on a successful empty query.
+st_s18() {
+  local out="" bin="$WORK/s18-bin" pids="$WORK/s18-pids.txt" proc="$WORK/s18-proc"
+  printf '0 1000\n1 85653\n' >"$WORK/s18-before.rows"
+  printf '0 60000\n1 91646\n' >"$WORK/s18-loaded.rows"
+  printf '0 1100\n1 93556\n' >"$WORK/s18-after.rows"
+  printf '111 1000\n' >"$pids"
+  st_fake_stat "$proc" 111 1000
+  st_fake_stat "$proc" 999 2000
+  printf '111 0 55000\n999 1 6000\n' >"$WORK/s18-loaded.apps"
+  if ST_PROC_ROOT="$proc" vram_attribution_trusted "$pids" "$WORK/s18-loaded.apps" 0; then
+    st_ok "s18: a run pid >0 on --gpu at load records attribution as trusted"
+  else
+    st_bad "s18: a run pid >0 on --gpu at load did not record attribution as trusted"
+  fi
+  : >"$WORK/s18-after.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_back "$WORK/s18-before.rows" "$WORK/s18-loaded.rows" "$WORK/s18-after.rows" "0,1" "$pids" "$WORK/s18-after.apps" 0 trusted 2>>"$SINK"); then
+    if [[ $out == *NOTE* && $out == *"card 1"* ]]; then
+      st_ok "s18: empty compute-apps after unload passes vram_back with a NOTE on card 1 ($out)"
+    else
+      st_bad "s18: empty compute-apps passed but its NOTE does not name card 1: $out"
+    fi
+  else
+    st_bad "s18: empty compute-apps after unload failed vram_back although card 0 is back: $out"
+  fi
+  mkdir -p "$bin"
+  cat >"$bin/nvidia-smi" <<'SH'
+#!/bin/bash
+case "$*" in
+  *--query-compute-apps=*) exit 0 ;;
+  *--query-gpu=index,pci.bus_id*) printf '0, 00000000:00:10.0\n1, 00000000:01:10.0\n' ;;
+  *--query-gpu=index,memory.used*) printf '0, 1100\n1, 93556\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$bin/nvidia-smi"
+  if out=$(PATH="$bin:$PATH" ST_PROC_ROOT="$proc" VRAM_BACK_WAIT=2 vram_back_wait "$WORK/s18-before.rows" "$WORK/s18-loaded.rows" "$WORK/s18-after.raw" "$WORK/s18-after2.rows" "0,1" "$pids" "$WORK/s18-wait.apps" 0 trusted 2>>"$SINK"); then
+    if [[ $out == *NOTE* && $out == *"card 1"* ]]; then
+      st_ok "s18: vram_back_wait passes on an empty post-unload list with a NOTE on card 1 ($out)"
+    else
+      st_bad "s18: vram_back_wait passed but its NOTE does not name card 1: $out"
+    fi
+  else
+    st_bad "s18: vram_back_wait failed on a successful empty post-unload list: $out"
+  fi
+  return 0
+}
+
+# s19 (c): the post-unload compute-apps query fails. vram_back_wait falls back
+# to the whole-card rule, labelled "fallback (nvidia-smi cannot list compute
+# apps)" - a card still high then fails.
+st_s19() {
+  local out="" bin="$WORK/s19-bin" pids="$WORK/s19-pids.txt" proc="$WORK/s19-proc"
+  printf '0 1000\n1 85653\n' >"$WORK/s19-before.rows"
+  printf '0 60000\n1 91646\n' >"$WORK/s19-loaded.rows"
+  printf '111 1000\n' >"$pids"
+  st_fake_stat "$proc" 111 1000
+  mkdir -p "$bin"
+  cat >"$bin/nvidia-smi" <<'SH'
+#!/bin/bash
+case "$*" in
+  *--query-compute-apps=*) exit 1 ;;
+  *--query-gpu=index,pci.bus_id*) printf '0, 00000000:00:10.0\n1, 00000000:01:10.0\n' ;;
+  *--query-gpu=index,memory.used*) printf '0, 1100\n1, 93556\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$bin/nvidia-smi"
+  if out=$(PATH="$bin:$PATH" ST_PROC_ROOT="$proc" VRAM_BACK_WAIT=2 vram_back_wait "$WORK/s19-before.rows" "$WORK/s19-loaded.rows" "$WORK/s19-after.raw" "$WORK/s19-after.rows" "0,1" "$pids" "$WORK/s19-wait.apps" 0 trusted 2>>"$SINK"); then
+    st_bad "s19: vram_back_wait passed although the compute-apps query failed and card 1 stayed high: $out"
+  elif [[ $out == *"fallback (nvidia-smi cannot list compute apps)"* && $out == *"card 1"* ]]; then
+    st_ok "s19: a failed post-unload query falls back, named cannot list compute apps ($out)"
+  else
+    st_bad "s19: vram_back_wait failed but did not name the cannot-list fallback and card 1: $out"
+  fi
+  printf '0 1100\n1 93556\n' >"$WORK/s19-after.rows"
+  : >"$WORK/s19-after.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_back "$WORK/s19-before.rows" "$WORK/s19-loaded.rows" "$WORK/s19-after.rows" "0,1" "$pids" "$WORK/s19-after.apps" 0 cannot-list 2>>"$SINK"); then
+    st_bad "s19: cannot-list vram_back passed although card 1 stayed high: $out"
+  elif [[ $out == *"fallback (nvidia-smi cannot list compute apps)"* ]]; then
+    st_ok "s19: a cannot-list decision uses the whole-card fallback, named ($out)"
+  else
+    st_bad "s19: a cannot-list decision failed but did not name the fallback: $out"
+  fi
+  return 0
+}
+
+# s20 (d): a run pid recycled - the same number, a different start time - on a
+# foreign card is not blamed; a pid whose /proc entry is gone is not a run
+# process any more either.
+st_s20() {
+  local out="" pids="$WORK/s20-pids.txt" recycled="$WORK/s20-recycled-proc" gone="$WORK/s20-gone-proc"
+  printf '0 1000\n1 85653\n' >"$WORK/s20-before.rows"
+  printf '0 60000\n1 91646\n' >"$WORK/s20-loaded.rows"
+  printf '0 1100\n1 93556\n' >"$WORK/s20-after.rows"
+  printf '111 1000\n' >"$pids"
+  printf '111 1 4000\n' >"$WORK/s20-after.apps"
+  st_fake_stat "$recycled" 111 2000
+  if out=$(ST_PROC_ROOT="$recycled" vram_back "$WORK/s20-before.rows" "$WORK/s20-loaded.rows" "$WORK/s20-after.rows" "0,1" "$pids" "$WORK/s20-after.apps" 0 trusted 2>>"$SINK"); then
+    st_ok "s20: a recycled pid (different start time) on card 1 is not blamed ($out)"
+  else
+    st_bad "s20: a recycled pid on card 1 was blamed: $out"
+  fi
+  mkdir -p "$gone"
+  if out=$(ST_PROC_ROOT="$gone" vram_back "$WORK/s20-before.rows" "$WORK/s20-loaded.rows" "$WORK/s20-after.rows" "0,1" "$pids" "$WORK/s20-after.apps" 0 trusted 2>>"$SINK"); then
+    st_ok "s20: a pid with no /proc entry is not a run process any more ($out)"
+  else
+    st_bad "s20: a pid with no /proc entry was blamed: $out"
+  fi
+  return 0
+}
+
+# s21 (e): a worker pid that appears only at the pre-unload scope read is unioned
+# into the run-pid file (with its start time, no duplicate of the first pid),
+# and still holding memory on card 1 after the unload fails vram_back naming it.
+st_s21() {
+  local out="" dir="$WORK/s21-cgroup" pids="$WORK/s21-pids.txt" a="" b="" rc=0
+  sleep 30 &
+  a=$!
+  sleep 30 &
+  b=$!
+  mkdir -p "$dir"
+  printf 'populated 1\nfrozen 0\n' >"$dir/cgroup.events"
+  printf '%s\n' "$a" >"$dir/cgroup.procs"
+  : >"$pids"
+  ST_CGROUP_PATH=$dir
+  scope_read "s21.scope"
+  if [[ $SCOPE_STATE == procs ]]; then
+    record_run_pids "$pids" || true
+  fi
+  printf '%s\n%s\n' "$a" "$b" >"$dir/cgroup.procs"
+  scope_read "s21.scope"
+  if [[ $SCOPE_STATE == procs ]]; then
+    record_run_pids "$pids" || true
+  fi
+  ST_CGROUP_PATH=""
+  if [[ $(wc -l <"$pids") == 2 ]] && grep -q "^$a " "$pids" && grep -q "^$b " "$pids"; then
+    st_ok "s21: the pre-unload scope read unions the late worker pid into the run-pid file ($pids: $(tr '\n' ' ' <"$pids"))"
+  else
+    st_bad "s21: the pre-unload scope read did not union both pids once each (file: $(tr '\n' ' ' <"$pids" 2>>"$SINK" || true))"
+  fi
+  printf '0 1000\n1 85653\n' >"$WORK/s21-before.rows"
+  printf '0 60000\n1 91646\n' >"$WORK/s21-loaded.rows"
+  printf '0 1100\n1 93556\n' >"$WORK/s21-after.rows"
+  printf '%s 1 4000\n' "$b" >"$WORK/s21-after.apps"
+  if out=$(vram_back "$WORK/s21-before.rows" "$WORK/s21-loaded.rows" "$WORK/s21-after.rows" "0,1" "$pids" "$WORK/s21-after.apps" 0 trusted 2>>"$SINK"); then
+    st_bad "s21: vram_back passed although late worker pid $b still holds card 1: $out"
+  elif [[ $out == *"pid $b"* && $out == *"card 1"* ]]; then
+    st_ok "s21: a worker seen only at the pre-unload read, still on card 1, fails vram_back naming it ($out)"
+  else
+    st_bad "s21: vram_back failed but did not name pid $b and card 1: $out"
+  fi
+  kill "$a" "$b" 2>>"$SINK" || true
+  wait "$a" 2>>"$SINK" || true
+  wait "$b" 2>>"$SINK" || true
+  return 0
+}
+
+# s22 (f): in fallback mode a card missing from `before` fails with the card
+# named "(no before reading)" - no traceback - and the --gpu card is checked
+# even when it was not among the raised cards.
+st_s22() {
+  local out="" pids="$WORK/s22-pids.txt" proc="$WORK/s22-proc"
+  printf '111 1000\n' >"$pids"
+  st_fake_stat "$proc" 111 1000
+  printf '0 1000\n' >"$WORK/s22-before.rows"
+  printf '0 60000\n1 2100\n' >"$WORK/s22-loaded.rows"
+  printf '0 1100\n1 2100\n' >"$WORK/s22-after.rows"
+  : >"$WORK/s22.apps"
+  if out=$(ST_PROC_ROOT="$proc" vram_back "$WORK/s22-before.rows" "$WORK/s22-loaded.rows" "$WORK/s22-after.rows" "0,1" "$pids" "$WORK/s22.apps" 0 cannot-list 2>>"$SINK"); then
+    st_bad "s22: fallback vram_back passed although card 1 has no before reading: $out"
+  elif [[ $out == *"(no before reading)"* && $out != *Traceback* && $out != *KeyError* ]]; then
+    st_ok "s22: a card missing from before fails named '(no before reading)', no traceback ($out)"
+  else
+    st_bad "s22: a card missing from before failed wrongly: $out"
+  fi
+  printf '0 1000\n1 1000\n' >"$WORK/s22-before2.rows"
+  printf '0 1100\n1 60000\n' >"$WORK/s22-loaded2.rows"
+  printf '0 6000\n1 1100\n' >"$WORK/s22-after2.rows"
+  if out=$(ST_PROC_ROOT="$proc" vram_back "$WORK/s22-before2.rows" "$WORK/s22-loaded2.rows" "$WORK/s22-after2.rows" "1" "$pids" "$WORK/s22.apps" 0 no-visible 2>>"$SINK"); then
+    st_bad "s22: fallback vram_back passed although --gpu card 0 was not back and not raised: $out"
+  elif [[ $out == *"card 0"* && $out == *"fallback (no run process visible in the compute-apps list)"* ]]; then
+    st_ok "s22: fallback vram_back checks --gpu even when it was not raised ($out)"
+  else
+    st_bad "s22: fallback vram_back did not fail on the unraised --gpu card: $out"
+  fi
+  return 0
+}
+
 # st_config: write_config must produce the version-2, one-model config the start
 # step boots on. With a fake work dir, card 3, the pack logs/fake.basalt and the
 # alias st, the written JSON has exactly the top-level keys version, server,
@@ -1178,6 +2011,16 @@ st_main() {
   st_s10
   st_s11
   st_s12
+  st_s13
+  st_s14
+  st_s15
+  st_s16
+  st_s17
+  st_s18
+  st_s19
+  st_s20
+  st_s21
+  st_s22
   st_config
   st_loaded
   st_args
@@ -1364,6 +2207,10 @@ VRAM_BEFORE="$WORK/vram-before.rows"
 VRAM_LOADED="$WORK/vram-loaded.rows"
 VRAM_AFTER="$WORK/vram-after.rows"
 VRAM_READY=0
+VRAM_LOADED_APPS_OK=0
+# The attribution decision recorded at load (trusted / no-visible /
+# cannot-list) - vram_back_wait uses it, not a fresh guess after the unload.
+VRAM_ATTRIB=cannot-list
 # Set when the before-load snapshot is the step that failed: the boot is then
 # skipped, because there is nothing to compare the load's readings against.
 NO_VRAM_BASELINE=0
@@ -1528,73 +2375,6 @@ log_tail() {
   tail -c 400 "$WORK/flowtilla.log" 2>>"$SINK" | tr '\n' '|'
 }
 
-# The cards whose used memory rose by more than 1024 MiB between two snapshots:
-# printed as a comma list on success, the readings as the reason on failure.
-vram_raised() {
-  python3 - "$1" "$2" <<'PY'
-import sys
-
-
-def read(path):
-    used = {}
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            fields = line.split()
-            if len(fields) >= 2:
-                used[fields[0]] = int(float(fields[1]))
-    return used
-
-
-before, loaded = read(sys.argv[1]), read(sys.argv[2])
-raised = [c for c in before if c in loaded and loaded[c] - before[c] > 1024]
-if raised:
-    print(",".join(raised))
-    raise SystemExit(0)
-print("no card rose by more than 1024 MiB: " +
-      "; ".join("card %s %d -> %s MiB" % (c, before[c], loaded.get(c, "gone"))
-                for c in sorted(before)))
-raise SystemExit(1)
-PY
-}
-
-# The load on the given card alone: any card other than the `--gpu` one whose
-# used memory rose by more than 1024 MiB between the two snapshots is a FAIL
-# with its readings - the engine must sit on the card the job reserved. And the
-# `--gpu` card itself has to be among the cards that rose: with no rise on it
-# there is nothing that puts the engine on the reserved card.
-vram_one_card() {
-  python3 - "$1" "$2" "$3" <<'PY'
-import sys
-
-
-def read(path):
-    used = {}
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            fields = line.split()
-            if len(fields) >= 2:
-                used[fields[0]] = int(float(fields[1]))
-    return used
-
-
-before, loaded = read(sys.argv[1]), read(sys.argv[2])
-card = sys.argv[3]
-raised = [c for c in before if c in loaded and loaded[c] - before[c] > 1024]
-foreign = sorted(c for c in raised if c != card)
-if card not in raised:
-    print("card %s did not rise by more than 1024 MiB on the load (card %s %s -> %s MiB), "
-          "so the engine is not on the card the job reserved" %
-          (card, card, before.get(card, "gone"), loaded.get(card, "gone")))
-    raise SystemExit(1)
-if foreign:
-    print("the engine must sit on card %s alone (the --gpu card the job reserved): " % card +
-          "; ".join("card %s %d -> %d MiB rose on the load" % (c, before[c], loaded[c])
-                    for c in foreign))
-    raise SystemExit(1)
-print("no card but %s rose by more than 1024 MiB: card %s %s -> %s MiB" %
-      (card, card, before.get(card, "gone"), loaded.get(card, "gone")))
-PY
-}
 
 # --------------------------------------------------------------------------------
 # 1. start: boot flowtilla on the config and wait for the model to read loaded
@@ -1709,12 +2489,34 @@ if ((FAILED == 0)); then
         VRAM_READY=0
         fail vram_loaded "nvidia-smi did not answer (see $SINK)"
       fi
+      # Per-process VRAM at the loaded moment, for the vram_card/vram_back
+      # attribution; a failure here only sends those checks to their
+      # whole-card fallback, it does not fail the start.
+      if ((VRAM_READY == 1)) && vram_apps_snapshot "$WORK/vram-loaded.apps"; then
+        VRAM_LOADED_APPS_OK=1
+      fi
       # The engine child is in the scope beside flowtilla: the unload and
       # stop steps look for it there.
       scope_read "$SCOPE"
       if [[ $SCOPE_STATE != procs ]] || ((${#SCOPE_PIDS[@]} < 2)); then
         fail start "the model reads loaded but the scope $SCOPE holds no engine process beside flowtilla ($SCOPE_STATE: ${SCOPE_PIDS[*]-})"
       else
+        # The run's processes, from the scope's own list - the same source
+        # the unload/stop steps read - saved for the VRAM attribution, with
+        # each pid's start time. Attribution is recorded trusted only when
+        # the loaded snapshot SEEN the run on --gpu; vram_back uses this
+        # decision, not a fresh guess after the unload.
+        : >"$WORK/vram-run-pids.txt"
+        record_run_pids "$WORK/vram-run-pids.txt" || true
+        if ((VRAM_LOADED_APPS_OK == 1)) && [[ -s $WORK/vram-run-pids.txt ]] \
+           && vram_attribution_trusted "$WORK/vram-run-pids.txt" "$WORK/vram-loaded.apps" "$GPU"; then
+          VRAM_ATTRIB=trusted
+        elif ((VRAM_LOADED_APPS_OK == 1)); then
+          VRAM_ATTRIB=no-visible
+        else
+          VRAM_ATTRIB=cannot-list
+        fi
+        printf '%s\n' "$VRAM_ATTRIB" >"$WORK/vram-attrib.state"
         pass start
         STARTED=1
       fi
@@ -1834,6 +2636,13 @@ fi
 # answers to is the 404. The alias is what /v1/models lists
 # (crates/flowtilla-server/src/routes/status.rs:95-105).
 if ((STARTED == 1)); then
+  # Just before the unload: re-read the scope and union any pid that arrived
+  # after the load snapshot (a worker, a restarted engine) into the run-pid
+  # file, so vram_back can blame it. A non-procs read leaves the file alone.
+  scope_read "$SCOPE"
+  if [[ $SCOPE_STATE == procs ]]; then
+    record_run_pids "$WORK/vram-run-pids.txt" || true
+  fi
   code=$(http POST /v1/unload "$WORK/unload.body" "$(unload_body)" 60)
   if [[ $code != 200 ]]; then
     fail unload "HTTP $code: $(body_of "$WORK/unload.body")"
@@ -1860,14 +2669,32 @@ if ((STARTED == 1)); then
 
   if ((VRAM_READY == 1)) && vram_snapshot "$WORK/vram-after.raw" "$VRAM_AFTER"; then
     if raised=$(vram_raised "$VRAM_BEFORE" "$VRAM_LOADED" 2>>"$SINK"); then
-      pass vram_load
-      if only=$(vram_one_card "$VRAM_BEFORE" "$VRAM_LOADED" "$GPU" 2>>"$SINK"); then
+      if raised_has_card "$raised" "$GPU"; then
+        pass vram_load
+      else
+        fail vram_load "card $GPU did not rise by more than 1024 MiB on the load (raised cards: $raised)"
+      fi
+      if ((VRAM_LOADED_APPS_OK == 1)) && [[ -s $WORK/vram-run-pids.txt ]]; then
+        if only=$(vram_one_card "$VRAM_BEFORE" "$VRAM_LOADED" "$GPU" "$WORK/vram-run-pids.txt" "$WORK/vram-loaded.apps"); then
+          pass vram_card
+          printf '%s\n' "$only"
+        else
+          fail vram_card "$only"
+        fi
+      elif only=$(vram_one_card "$VRAM_BEFORE" "$VRAM_LOADED" "$GPU"); then
         pass vram_card
+        printf '%s\n' "$only"
       else
         fail vram_card "$only"
       fi
-      if back=$(vram_back_wait "$VRAM_BEFORE" "$VRAM_LOADED" "$WORK/vram-after.raw" "$VRAM_AFTER" "$raised" 2>>"$SINK"); then
+      if [[ -s $WORK/vram-run-pids.txt ]] && back=$(vram_back_wait "$VRAM_BEFORE" "$VRAM_LOADED" "$WORK/vram-after.raw" "$VRAM_AFTER" "$raised" "$WORK/vram-run-pids.txt" "$WORK/vram-after.apps" "$GPU" "$VRAM_ATTRIB"); then
         pass vram_back
+        printf '%s\n' "$back"
+      elif [[ -s $WORK/vram-run-pids.txt ]]; then
+        fail vram_back "$back"
+      elif back=$(vram_back_wait "$VRAM_BEFORE" "$VRAM_LOADED" "$WORK/vram-after.raw" "$VRAM_AFTER" "$raised"); then
+        pass vram_back
+        printf '%s\n' "$back"
       else
         fail vram_back "$back"
       fi
