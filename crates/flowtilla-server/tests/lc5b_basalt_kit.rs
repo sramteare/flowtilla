@@ -332,7 +332,7 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
 /// `P4`: the Gemma 4 kit (`basalt_kit::gemma4_shape_model`) over the same
 /// tiny sections: the stop ids are the dialect's three stop texts
 /// (`stop_texts = (END_TURN, EOS, RESPONSE)`,
-/// `serve/models/gemma4.py 390`; `flowtilla_families::gemma4::dialect::STOP_TEXTS`) encoded
+/// `serve/models/gemma4.py::Gemma4.stop_texts` (390); `flowtilla_families::gemma4::dialect::STOP_TEXTS`) encoded
 /// `parse_special=True` (`serve/service.py 156-161`) - the tiny vocab's byte
 /// alphabet at ids 0..255 makes that encoding the texts' UTF-8 bytes - the
 /// dialect carries the base class's `FORCED_CALL_ENDS_REPLY` (false,
