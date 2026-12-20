@@ -2053,6 +2053,52 @@ fn footprint_of(hardware: &Arc<dyn Hardware>, pid: u32) -> Vec<(u32, u64)> {
 /// # Errors
 ///
 /// The reason this model's checks failed, in the Python's own words.
+fn check_model(
+    spec: &ModelSpec,
+    model: Option<&ModelSettings>,
+    log_dir: &Path,
+    replica: ReplicaId,
+    multi: bool,
+    hardware: &Arc<dyn Hardware>,
+    probe: &mut ProbeCtx,
+) -> Result<CheckedBackend, String> {
+    let checked = match spec.backend {
+        BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi, hardware, probe)?,
+        BackendKind::OpenAiChild => {
+            // `load_config_file_with_profiles` refuses an `openai_child`
+            // entry without a profile, so this is the one case the loader
+            // never leaves.
+            let Some(profile) = spec.profile.clone() else {
+                return Err(format!(
+                    "--config: model {}: an \"openai_child\" entry carries no profile",
+                    spec.name
+                ));
+            };
+            let backend = OpenAiChildBackend::new(profile, log_dir.to_path_buf(), spec.name.clone())
+                .with_bounds(LifeBounds::production());
+            // The generic adapter has no chat template of its own (Python's
+            // Basalt-only `/props` has no counterpart here): the facts'
+            // `chat_template` stays empty (ENGINE-FACTS P3). MV1b slice 1: it
+            // carries no dialect and no `VIDEO ` line either, so its video
+            // facts stay `None` and the route's video checks skip it, as the
+            // vision fact does.
+            CheckedBackend {
+                backend: Arc::new(backend) as Arc<dyn ReplicaBackend>,
+                caps: serde_json::Map::new(),
+                template_source: String::new(),
+                reads_video: None,
+                video: None,
+                // B2: the generic adapter has no Basalt pack and no tokenizer
+                // of its own, so its models keep the port-less 503.
+                text: None,
+                flags_checked: None,
+                known: None,
+            }
+        }
+    };
+    Ok(checked)
+}
+
 /// EU8: one distinct engine binary's `--list-flags` outcome, cached for the
 /// whole start-up so two models on one binary probe once.
 #[derive(Clone)]
@@ -2104,9 +2150,10 @@ impl ProbeCtx {
     }
 }
 
-/// EU8: probe `engine_bin` and, when it lists its flags, check the model's
-/// file then command-line engine words against them; answers the known set
-/// for [`BasaltBackend::new`] and whether the model was checked.
+/// EU8: probe `engine_bin` and check the model's file then command-line
+/// engine words against the flags it lists (or, unchecked, still refuse the
+/// `--gpu*` server words); answers the known set for [`BasaltBackend::new`]
+/// and whether the model was checked.
 ///
 /// # Errors
 /// The refusal for a binary that lists no flags or an engine word it does
@@ -2131,55 +2178,16 @@ fn probe_model_flags(
         FlagProbe::NoFlagList(why) => Err(format!("--config: model {}: {why}", spec.name)),
         FlagProbe::Unchecked => {
             tracing::warn!(model = %spec.name, engine_bin, "the engine's flags could not be read; starting without the flag check");
+            if let Some(m) = model {
+                let place = format!("--config {}", probe.config_path.display());
+                probe::check_engine_flags(&m.file_words, None, &place)
+                    .map_err(|why| format!("--config: model {}: {why}", spec.name))?;
+                probe::check_engine_flags(&m.cli_words, None, "command line")
+                    .map_err(|why| format!("--config: model {}: {why}", spec.name))?;
+            }
             Ok((None, Some(false)))
         }
     }
-}
-
-fn check_model(
-    spec: &ModelSpec,
-    model: Option<&ModelSettings>,
-    log_dir: &Path,
-    replica: ReplicaId,
-    multi: bool,
-    hardware: &Arc<dyn Hardware>,
-    probe: &mut ProbeCtx,
-) -> Result<CheckedBackend, String> {
-    let checked = match spec.backend {
-        BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi, hardware, probe)?,
-        BackendKind::OpenAiChild => {
-            // `load_config_file_with_profiles` refuses an `openai_child`
-            // entry without a profile, so this is the one case the loader
-            // never leaves.
-            let Some(profile) = spec.profile.clone() else {
-                return Err(format!(
-                    "--config: model {}: an \"openai_child\" entry carries no profile",
-                    spec.name
-                ));
-            };
-            let backend = OpenAiChildBackend::new(profile, log_dir.to_path_buf(), spec.name.clone())
-                .with_bounds(LifeBounds::production());
-            // The generic adapter has no chat template of its own (Python's
-            // Basalt-only `/props` has no counterpart here): the facts'
-            // `chat_template` stays empty (ENGINE-FACTS P3). MV1b slice 1: it
-            // carries no dialect and no `VIDEO ` line either, so its video
-            // facts stay `None` and the route's video checks skip it, as the
-            // vision fact does.
-            CheckedBackend {
-                backend: Arc::new(backend) as Arc<dyn ReplicaBackend>,
-                caps: serde_json::Map::new(),
-                template_source: String::new(),
-                reads_video: None,
-                video: None,
-                // B2: the generic adapter has no Basalt pack and no tokenizer
-                // of its own, so its models keep the port-less 503.
-                text: None,
-                flags_checked: None,
-                known: None,
-            }
-        }
-    };
-    Ok(checked)
 }
 
 /// What [`checked_books`] answers with: every booked model in the config's
