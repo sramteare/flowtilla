@@ -270,6 +270,43 @@ fn listen_port(listen: &str) -> u16 {
         .unwrap_or_else(|e| panic!("the listen spec holds no numeric port {digits:?}: {e}"))
 }
 
+/// Whether `n` occurs in `text` as a whole number: bounded on both sides by
+/// a non-digit (or the string start/end). A bare `contains` is a substring
+/// test and matches the digits inside a longer number (`3712` in `37120`,
+/// or in `13712`), so it cannot prove a port never entered a text that also
+/// holds other numbers.
+fn contains_number(text: &str, n: u16) -> bool {
+    let needle = n.to_string();
+    let bytes = text.as_bytes();
+    text.match_indices(needle.as_str()).any(|(start, _)| {
+        let before = start == 0 || !bytes[start - 1].is_ascii_digit();
+        let after = start + needle.len() == bytes.len()
+            || !bytes[start + needle.len()].is_ascii_digit();
+        before && after
+    })
+}
+
+#[test]
+fn contains_number_only_matches_whole_numbers() {
+    assert!(contains_number("x:3712,", 3712));
+    assert!(!contains_number("x:37120,", 3712));
+    assert!(!contains_number("13712", 3712));
+    assert!(contains_number("3712", 3712));
+    assert!(contains_number(" 3712 ", 3712));
+}
+
+/// Single-shot health check: `start` has already proved readiness, so a
+/// non-`Ready` answer here is a real failure (e.g. a stale owner clearing
+/// the new owner's `ctl` and stopping its child), not a transient to poll
+/// through.
+async fn assert_ready(backend: &OpenAiChildBackend, what: &str) {
+    assert_eq!(
+        bounded!(backend.health()).expect(what),
+        Health::Ready,
+        "{what} did not read Ready on a single-shot check"
+    );
+}
+
 /// The fake's routes: the health probe that is ready at once and stays
 /// ready, plus the engine's own data-plane route a launch's readiness must
 /// never touch — it answers with the recorded llama.cpp stream (after a
@@ -401,16 +438,15 @@ async fn two_portless_launches_render_their_picked_ports_and_share_one_fingerpri
         cmdline.contains(&format!("TCP:127.0.0.1:{}", fake.port)),
         "the child forwards the picked port to the fake: {cmdline:?}"
     );
-    assert_eq!(
-        bounded!(backend.health()).expect("health of a live child"),
-        Health::Ready
-    );
+    assert_ready(&backend, "health of a live child").await;
     let fingerprint = backend.launch_fingerprint();
 
     bounded!(backend.unload()).expect("unload ends the child");
     assert!(wait_gone(root).await, "the child is gone after unload");
 
-    // ---- The second portless start of the SAME profile and spec.
+    // ---- The second portless start of the SAME profile and spec,
+    // begun immediately after unload (no grace sleep: the stale-owner
+    // `ctl` race this guards against is exactly what a sleep hides).
     std::fs::remove_file(&port_file).expect("the recorded listen resets for start two");
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec, Generation(2), report.into_report()))
@@ -450,14 +486,11 @@ async fn two_portless_launches_render_their_picked_ports_and_share_one_fingerpri
         "the rendered env is in the fingerprint: {fingerprint}"
     );
     assert!(
-        !fingerprint.contains(&port1.to_string()) && !fingerprint.contains(&port2.to_string()),
+        !contains_number(&fingerprint, port1) && !contains_number(&fingerprint, port2),
         "no picked port enters the resident identity: {fingerprint}"
     );
 
-    assert_eq!(
-        bounded!(backend.health()).expect("health of the second child"),
-        Health::Ready
-    );
+    assert_ready(&backend, "health of the second child").await;
     bounded!(backend.unload()).expect("unload ends the second child");
     assert!(wait_gone(root2).await, "the second child is gone after unload");
 }
@@ -530,4 +563,61 @@ async fn a_reserved_port_is_still_refused_before_anything_is_spawned() {
         assert!(note.contains("reserved"), "{note}");
         assert!(seen.try_recv().is_err(), "the refused start spawned nothing");
     }
+}
+
+#[tokio::test]
+async fn unload_then_immediate_restart_keeps_the_new_child_alive() {
+    // Regression guard for the stale-owner `ctl` race: the first owner's
+    // `clear_ctl` after unload must not wipe the new owner's registration.
+    // Unload, then start again IMMEDIATELY (no sleep), five times in a row:
+    // the new child must still be Ready and alive 300 ms after readiness.
+    require_socat();
+    let fake = start(routes());
+    let dir = scratch("immediate_restart");
+    let port_file = dir.join("listen.txt");
+    let body = format!(
+        "printf %s \"$1\" > \"$0\"; exec socat \"$1\" \"TCP:127.0.0.1:{}\"",
+        fake.port
+    );
+    let listen = "TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork";
+    let port_file_text = port_file.display().to_string();
+    let backend = OpenAiChildBackend::new(
+        profile("pr2", &["sh", "-c", &body, &port_file_text, listen], &port_env()),
+        dir.clone(),
+        "replica",
+    )
+    .with_bounds(bounds(Duration::from_secs(10)));
+    let spec = LaunchSpec::new("m", "/m/x.gguf");
+
+    let (report, seen) = spawn_report();
+    bounded!(backend.start(&spec, Generation(1), report.into_report())).expect("the first launch reaches ready");
+    let spawned = seen.try_recv().expect("the spawn was reported");
+    let mut root = spawned.pids.first().copied().expect("a reported tree has a root");
+    let mut guard = KillGuard::new(root);
+    assert_ready(&backend, "health of the first child").await;
+
+    for round in 2..=6u32 {
+        bounded!(backend.unload()).expect("unload ends the child");
+        assert!(wait_gone(root).await, "the child is gone after unload");
+        drop(guard);
+        // Start again IMMEDIATELY: no sleep between unload and start.
+        if port_file.exists() {
+            std::fs::remove_file(&port_file).expect("the recorded listen resets");
+        }
+        let (report, seen) = spawn_report();
+        bounded!(backend.start(&spec, Generation(u64::from(round)), report.into_report()))
+            .expect("the immediate restart reaches ready");
+        let spawned = seen.try_recv().expect("the restart spawn was reported");
+        root = spawned.pids.first().copied().expect("a reported tree has a root");
+        guard = KillGuard::new(root);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            Path::new(&format!("/proc/{root}")).exists(),
+            "the restarted child {root} is still alive 300 ms after readiness (round {round})"
+        );
+        assert_ready(&backend, "health of the restarted child").await;
+    }
+
+    bounded!(backend.unload()).expect("the final unload ends the child");
+    assert!(wait_gone(root).await, "the last child is gone after unload");
 }

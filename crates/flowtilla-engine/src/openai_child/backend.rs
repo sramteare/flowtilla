@@ -91,6 +91,10 @@ const DEATH_WAIT: Duration = REAP_POLL.saturating_mul(3);
 /// naming every port tried — the retry is bounded, never endless.
 const MAX_LAUNCHES: usize = 3;
 
+/// Unique id of one `ctl` registration, so a stale owner can clear only its
+/// own entry (see `clear_ctl`).
+static NEXT_CTL_ID: AtomicU64 = AtomicU64::new(1);
+
 /// The one command the owner thread takes for the child it owns. The ready
 /// stamp is not a command: the readiness loop and every `health` answer
 /// publish it into the watch themselves (`send_modify`), so the owner's queue
@@ -326,6 +330,10 @@ impl LifeBounds {
 /// This is LB4 run (a): the process lifecycle. Run (b) adds `generate`, the
 /// checkpoint sleep/wake and the `/slots` + `/metrics` reads; until then those
 /// trait methods answer [`EngineError::Unsupported`].
+/// The `ctl` watch: the current child's command sender plus its unique
+/// registration id, so a stale owner clears only its own entry.
+type CtlWatch = watch::Sender<Option<(Sender<Command>, u64)>>;
+
 pub struct OpenAiChildBackend {
     /// How to launch, probe and stop this engine.
     profile: EngineProfile,
@@ -342,7 +350,7 @@ pub struct OpenAiChildBackend {
     /// stopping its child — when this sender goes, which is how a dropped
     /// backend stops its child even though a `std` thread cannot be
     /// cancelled by a runtime's shutdown.
-    ctl: Arc<watch::Sender<Option<Sender<Command>>>>,
+    ctl: Arc<CtlWatch>,
     /// What the last launch named itself: the fingerprint and the weights
     /// file, kept across the child's end so [`Backend::launch_fingerprint`]
     /// stays stable and [`Backend::weights_bytes`] keeps its answer.
@@ -371,7 +379,7 @@ pub struct OpenAiChildBackend {
     /// have. Held, never read — reads go through `run` (`state`, `exited`).
     _run_seen: watch::Receiver<RunState>,
     /// The receiver of `ctl`, held for the same reason as `_run_seen`.
-    _ctl_seen: watch::Receiver<Option<Sender<Command>>>,
+    _ctl_seen: watch::Receiver<Option<(Sender<Command>, u64)>>,
     /// The receiver of `launch`, held for the same reason as `_run_seen`.
     _launch_seen: watch::Receiver<Option<Launch>>,
 }
@@ -492,7 +500,9 @@ impl OpenAiChildBackend {
     /// this backend or a child runs.
     fn commands(&self) -> Option<Sender<Command>> {
         match self.state() {
-            RunState::Running { .. } | RunState::Starting { .. } => self.ctl.borrow().clone(),
+            RunState::Running { .. } | RunState::Starting { .. } => {
+                self.ctl.borrow().as_ref().map(|(tx, _)| tx.clone())
+            }
             RunState::Down | RunState::Exited { .. } => None,
         }
     }
@@ -943,12 +953,14 @@ impl OpenAiChildBackend {
         // The `ctl` sender always points at the CURRENT child: a relaunch
         // replaces it before its owner thread spawns, so a stop — or a
         // dropped start — reaches the live child, never a dead one.
-        self.ctl.send(Some(tx.clone())).ok();
+        let ctl_id = NEXT_CTL_ID.fetch_add(1, Ordering::SeqCst);
+        self.ctl.send(Some((tx.clone(), ctl_id))).ok();
         let owner = Owner {
             rx,
             reply: reply_tx,
             run: self.run.clone(),
             ctl: Arc::downgrade(&self.ctl),
+            ctl_id,
             attempt: watch.attempt,
             promoted: watch.promoted,
             request,
@@ -959,7 +971,7 @@ impl OpenAiChildBackend {
             log_path: self.log_path(),
         };
         if let Err(note) = Self::spawn_owner(format!("openai-child-{}", self.log_name), owner) {
-            self.ctl.send(None).ok();
+            clear_ctl_sender(&self.ctl, ctl_id);
             self.run.send(prior.clone()).ok();
             return Err(EngineError::Start(note));
         }
@@ -977,7 +989,7 @@ impl OpenAiChildBackend {
                 // child and ends it on this command.
                 let (abandon, _gone) = oneshot::channel();
                 let _ = tx.send(Command::Stop { reply: abandon });
-                self.ctl.send(None).ok();
+                clear_ctl_sender(&self.ctl, ctl_id);
                 self.run.send(RunState::Down).ok();
                 return Err(EngineError::TimedOut {
                     op: "start",
@@ -985,7 +997,7 @@ impl OpenAiChildBackend {
                 });
             }
             Ok(Err(_)) => {
-                self.ctl.send(None).ok();
+                clear_ctl_sender(&self.ctl, ctl_id);
                 self.run.send(RunState::Down).ok();
                 return Err(EngineError::Start(
                     "the engine's owner thread died before it reported the spawn".to_string(),
@@ -994,7 +1006,7 @@ impl OpenAiChildBackend {
             Ok(Ok(Err(note))) => {
                 // The thread published Down before answering: no process
                 // ever existed (C: Down when no process existed).
-                self.ctl.send(None).ok();
+                clear_ctl_sender(&self.ctl, ctl_id);
                 return Err(EngineError::Start(note));
             }
             Ok(Ok(Ok((_pid, pids)))) => pids,
@@ -1696,7 +1708,11 @@ struct Owner {
     /// The backend's `ctl` watch, weak so this thread does not keep the
     /// command channel alive on a backend drop; cleared when this owner ends so
     /// a stop cannot reach a dead or replaced child.
-    ctl: std::sync::Weak<watch::Sender<Option<Sender<Command>>>>,
+    ctl: std::sync::Weak<CtlWatch>,
+    /// This owner's unique `ctl` registration id: `clear_ctl` clears only
+    /// while `ctl` still holds THIS id, so a stale owner cannot wipe a
+    /// newer owner's registration.
+    ctl_id: u64,
     /// The per-launch attempt-end reporter (BP2): an attempt that may be
     /// retried stays out of the public `RunState::Exited` stream.
     attempt: watch::Sender<Option<AttemptEnd>>,
@@ -1717,11 +1733,27 @@ struct Owner {
 }
 
 /// Clear the backend's `ctl` from an owner thread ending, only while the
-/// backend still holds the watch (a dropped backend already closed the channel).
-fn clear_ctl(ctl: &std::sync::Weak<watch::Sender<Option<Sender<Command>>>>) {
+/// backend still holds the watch (a dropped backend already closed the channel)
+/// AND `ctl` still holds this owner's own registration id. A new start begun as soon
+/// as an unload returns registers its own sender in `ctl`; an unconditional
+/// clear from the stale owner would wipe that registration and disconnect the
+/// new owner, which would then stop its own child.
+fn clear_ctl(ctl: &std::sync::Weak<CtlWatch>, own: u64) {
     if let Some(ctl) = ctl.upgrade() {
-        ctl.send(None).ok();
+        clear_ctl_sender(&ctl, own);
     }
+}
+
+/// Clear `ctl` only while it still holds `own`'s registration id (see `clear_ctl`).
+fn clear_ctl_sender(ctl: &CtlWatch, own: u64) {
+    ctl.send_if_modified(|slot| {
+        if slot.as_ref().is_some_and(|(_, id)| *id == own) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    });
 }
 
 impl Owner {
@@ -1737,6 +1769,7 @@ impl Owner {
             reply,
             run,
             ctl,
+            ctl_id,
             attempt,
             promoted,
             request,
@@ -1751,7 +1784,7 @@ impl Owner {
             Err(e) => {
                 // No process ever existed: (C) the state goes Down, and the
                 // error is the start's `Start`.
-                clear_ctl(&ctl);
+                clear_ctl(&ctl, ctl_id);
                 run.send(RunState::Down).ok();
                 let _ = reply.send(Err(format!("the engine did not start: {e}")));
                 return;
@@ -1789,15 +1822,22 @@ impl Owner {
                 Ok(Command::Stop { reply: answer }) => {
                     let outcome = stop_owned(&mut child, pid, generation, &bounds, &log_path, &run);
                     let ended = matches!(outcome, Ok(StopOutcome::Exited { .. } | StopOutcome::Killed { .. }));
+                    if ended {
+                        // Clear (owned-only) BEFORE answering: a caller that
+                        // restarts as soon as unload returns must never race
+                        // this owner's clear, and the sweep follows the answer.
+                        clear_ctl(&ctl, ctl_id);
+                        let _ = answer.send(match &outcome {
+                            Ok(outcome) => Ok(outcome.clone()),
+                            Err(note) => Err(note.clone()),
+                        });
+                        let _ = sweep(&Scope::Engine(marker.clone()));
+                        return;
+                    }
                     let _ = answer.send(match &outcome {
                         Ok(outcome) => Ok(outcome.clone()),
                         Err(note) => Err(note.clone()),
                     });
-                    if ended {
-                        clear_ctl(&ctl);
-                        let _ = sweep(&Scope::Engine(marker.clone()));
-                        return;
-                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     let note = match child.reap() {
@@ -1811,7 +1851,7 @@ impl Owner {
                         // attempt internally while readiness is still running,
                         // or publicly if readiness was already promoted (or the
                         // start receiver is gone).
-                        clear_ctl(&ctl);
+                        clear_ctl(&ctl, ctl_id);
                         let exit = Exit { pid, generation, note };
                         let public = promoted.load(Ordering::SeqCst)
                             || attempt
@@ -1836,7 +1876,7 @@ impl Owner {
                     // A `std` thread is immune to the runtime's shutdown —
                     // this is the path that makes the drop clean.
                     let _ = stop_owned(&mut child, pid, generation, &bounds, &log_path, &run);
-                    clear_ctl(&ctl);
+                    clear_ctl(&ctl, ctl_id);
                     let _ = sweep(&Scope::Engine(marker.clone()));
                     return;
                 }
