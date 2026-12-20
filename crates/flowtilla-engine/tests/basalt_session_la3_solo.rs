@@ -255,9 +255,9 @@ fn explain(out: &[Output]) -> Vec<Exp> {
             Output::KillEngine { .. } => Exp::Kill,
             Output::End(End::Error(SessionError::Silent(m))) => Exp::Silent(m.clone()),
             Output::End(End::Error(SessionError::Died)) => Exp::Died,
-            Output::End(End::Error(SessionError::Request { .. })) => Exp::ReqErr,
+            // A coded context ERR (v0.10.0 request_err) is the request's fault.
+            Output::End(End::Error(SessionError::Request { .. } | SessionError::ContextOverflow { .. })) => Exp::ReqErr,
             Output::End(End::Error(SessionError::Engine { .. })) => Exp::EngErr,
-            Output::End(End::Error(SessionError::NoRoom { .. })) => panic!("the solo path never answers NoRoom"),
             Output::End(End::Done { .. }) => Exp::DoneEnd,
         })
         .collect()
@@ -955,9 +955,11 @@ fn allow_zero_drain_waits_forever() {
     assert_eq!(core.deadline(), None);
 }
 
-// The `REQUEST_ERRS` classification (P200-202, P205-209). The harness ran `request_err(err)` in
-// BASALT for every prefix plus an engine error: each prefix raises ValueError (the request's
-// fault, a 400); "the sampler exploded" and the coded `context_no_room` raise EngineError (a 500).
+// The `REQUEST_ERRS` classification (process_lines.py 155-167). The harness ran `request_err(err)`
+// in BASALT for every prefix plus an engine error: each prefix raises ValueError (the request's
+// fault, a 400); "the sampler exploded" raises EngineError (a 500). A coded `context_no_room`
+// with its fields is a `ContextOverflow` (process_lines.py 165-166) - a 400, not an engine
+// error (the v0.10.0 answer, pinned by tools/err_kind_fixtures.py).
 #[test]
 fn request_errs_classification() {
     let mut bad: Vec<String> = Vec::new();
@@ -976,7 +978,8 @@ fn request_errs_classification() {
         bad.push(format!("engine error: {end:?} raw {raw:?}"));
     }
     let (end, raw) = one_err_end("ERR context_no_room prompt=5200 context=4096: the prompt cannot fit");
-    if !matches!(&end, SessionError::Engine { message, .. } if message == "the prompt cannot fit") {
+    if !matches!(&end, SessionError::ContextOverflow { prompt: 5200, context: 4096, max_new: None, message, .. } if message == "the prompt cannot fit")
+    {
         bad.push(format!("coded: {end:?}"));
     }
     if raw != "context_no_room prompt=5200 context=4096: the prompt cannot fit" {
@@ -992,7 +995,10 @@ fn one_err_end(line: &str) -> (SessionError, String) {
     core.step(t(0.1), Input::Ctl(EngineLine::parse(line)), &mut board, &mut out);
     for o in out {
         if let Output::End(End::Error(e)) = o {
-            let (SessionError::Request { raw, .. } | SessionError::Engine { raw, .. }) = &e else {
+            let (SessionError::Request { raw, .. }
+            | SessionError::Engine { raw, .. }
+            | SessionError::ContextOverflow { raw, .. }) = &e
+            else {
                 panic!("not an ERR end: {e:?}");
             };
             let raw = raw.clone();

@@ -32,13 +32,12 @@
 
 use std::time::Duration;
 
-use super::super::wire::{split_err, Logprobs, REQUEST_ERRS};
+use super::super::wire::Logprobs;
 use super::allow::HEARTBEAT_S;
 use super::batch_admit::SLOT_WAIT_S;
 use super::batch_admit_send::ROOM_WAIT_POLL_S;
 use super::batch_back::{prompt_reply, AttachBack, BatchState, Phase, PromptReply};
 use super::ctl::{CtlRun, PollEvents, LOST_STEP};
-use super::err_kind::request_or_engine;
 use super::tally::Tally;
 use super::text_prompt;
 use super::{
@@ -288,25 +287,27 @@ impl Core for BatchCore {
 impl BatchCore {
     /// A held prompt's `PROMPT ERR` as `request_err(err, shown)` reads it (P1905-1907,
     /// P1913-1915), shared by [`BatchCore::step_holding`] and the room wait's re-hold
-    /// (`step_rehold`, process.py 1721): `split_err` (errors.py:8-20) strips the code prefix, the
-    /// `REQUEST_ERRS` classification reads the stripped message, and a text prompt's coded
-    /// context ERR is shown in the server's words (`PromptText.explain`, prompt.py:118-128),
-    /// which also sets `n`. Any other error - and every error of an ids prompt - keeps the
-    /// stripped message. Answers (whether it is a request error, the message to show).
-    pub(super) fn explained(&mut self, err: &str) -> (bool, String) {
-        let message = split_err(err).2;
-        let request = REQUEST_ERRS.iter().any(|p| message.starts_with(p));
-        let message = match &self.spec.prompt {
-            Prompt::Text(_) => match text_prompt::explain(err) {
-                Some((shown, n)) => {
+    /// (`step_rehold`, process.py 1721): `request_err` (`process_lines.py` 155-167)
+    /// over `split_err` (errors.py:8-20) - a coded context ERR is the
+    /// request's (`context_kv_room` worded as a prompt over the context,
+    /// `context_overflow` / `context_no_room` with their fields as a
+    /// `ContextOverflow`), a `REQUEST_ERRS` message is the request's fault,
+    /// anything else the engine's - and a text prompt's coded context ERR is
+    /// shown in the server's words (`PromptText.explain`, prompt.py 151-164),
+    /// which also sets `n`. Any other error - and every error of an ids prompt
+    /// - keeps the stripped message. Answers the `SessionError` Python raises.
+    pub(super) fn explained(&mut self, err: &str) -> SessionError {
+        let shown = match &self.spec.prompt {
+            Prompt::Text(_) => {
+                let (shown, n) = text_prompt::explain(err);
+                if let Some(n) = n {
                     self.n = n;
-                    shown
                 }
-                None => message,
-            },
-            Prompt::Ids(_) => message,
+                Some(shown)
+            }
+            Prompt::Ids(_) => None,
         };
-        (request, message)
+        super::err_kind::classify_raw(err, shown.as_deref())
     }
 
     /// The held-prompt reply wait (P1902-1914).  A cancel is only remembered: Python checks it
@@ -334,11 +335,17 @@ impl BatchCore {
                                 self.spec.max_new = m;
                                 self.left = m;
                             }
-                            Err(text) => {
+                            Err(refusal) => {
+                                // Python's `settle` raises `room_error` /
+                                // `overflow_error` - a `ContextOverflow` with
+                                // the counts, not a plain `Request`.
                                 self.finish_run(
-                                    End::Error(SessionError::Request {
-                                        message: text.clone(),
-                                        raw: text,
+                                    End::Error(SessionError::ContextOverflow {
+                                        prompt: refusal.prompt,
+                                        context: refusal.context,
+                                        max_new: refusal.max_new,
+                                        message: refusal.message.clone(),
+                                        raw: refusal.message,
                                     }),
                                     true,
                                     out,
@@ -355,17 +362,17 @@ impl BatchCore {
                 }
                 PromptReply::Err(err) => {
                     // `request_err(err, shown)` (P1905-1907, P1913-1915) with `split_err`
-                    // (errors.py:8-20): the code prefix is stripped first, and BOTH the
-                    // `REQUEST_ERRS` classification and the message use the stripped message;
+                    // (errors.py:8-20): the code prefix is stripped first, and the
+                    // classification and the message use the stripped message;
                     // only `raw` keeps the unsplit text (as `err_of` does, wire.rs).  A text
                     // prompt's coded context ERR is shown in the server's words
-                    // (`PromptText.explain`, prompt.py:118-128), which also sets `n`; any
+                    // (`PromptText.explain`, prompt.py 151-164), which also sets `n`; any
                     // other error - and every error of an ids prompt - keeps the stripped
                     // message, `shown` being None there.  No hold ever completed: the finally
                     // never saw a handle, so no PFREE, nothing to release.
-                    let (request, message) = self.explained(&err);
+                    let end = self.explained(&err);
                     self.state = BatchState::Ended;
-                    out.push(Output::End(End::Error(request_or_engine(request, message, err))));
+                    out.push(Output::End(End::Error(end)));
                 }
                 PromptReply::Unreadable(s) => {
                     // `int(f[1]), int(f[2])` refused: EngineError (P1911-1914), before the hold.

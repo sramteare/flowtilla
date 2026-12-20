@@ -38,55 +38,118 @@ pub fn overflow_error_text(n: i64, max_new: i64, ctx: i64) -> String {
     )
 }
 
+/// A `settle` refusal: Python's `room_error` / `overflow_error` `ContextOverflow`
+/// (serve/prompt.py 17-29) as the Rust cores carry it - the counts beside the
+/// text, so the refusal ends as [`super::SessionError::ContextOverflow`] and the
+/// Messages route can word it with `anthropic_text`. `max_new` is `None` for
+/// `room_error` (the clip arm), which carries none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettleRefusal {
+    /// The prompt's token count, `n`.
+    pub prompt: i64,
+    /// The context window, `ctx`.
+    pub context: i64,
+    /// The asked cap for `overflow_error`; `None` for `room_error`.
+    pub max_new: Option<i64>,
+    /// The refusal's text exactly as Python's `str(exc)` gives it.
+    pub message: String,
+}
+
 /// `PromptText.settle` (basalt @ 0db0a4faa, serve/prompt.py 100-111): the answer cap for a
 /// prompt the engine counted to `n` tokens.  `room` is `ctx - CTX_SLACK - n`; a clipping
 /// prompt is cut to the room, and an unclipped one that does not fit is refused.
 ///
 /// # Errors
 ///
-/// `Err` is the refusal's text exactly as Python's `str(exc)` gives it: [`room_error_text`]
-/// when a clipping prompt leaves no room to answer, [`overflow_error_text`] when an
-/// unclipped `max_new` exceeds the room.
-pub fn settle(n: i64, max_new: i64, ctx: i64, clip: bool) -> Result<i64, String> {
+/// `Err` is the refusal with its counts: [`room_error_text`] when a clipping
+/// prompt leaves no room to answer, [`overflow_error_text`] when an unclipped
+/// `max_new` exceeds the room.
+pub fn settle(n: i64, max_new: i64, ctx: i64, clip: bool) -> Result<i64, SettleRefusal> {
     let room = ctx - CTX_SLACK - n;
     if clip {
         if room < 1 {
-            return Err(room_error_text(n, ctx));
+            return Err(SettleRefusal {
+                prompt: n,
+                context: ctx,
+                max_new: None,
+                message: room_error_text(n, ctx),
+            });
         }
         Ok(max_new.min(room))
     } else if max_new > room {
-        Err(overflow_error_text(n, max_new, ctx))
+        Err(SettleRefusal {
+            prompt: n,
+            context: ctx,
+            max_new: Some(max_new),
+            message: overflow_error_text(n, max_new, ctx),
+        })
     } else {
         Ok(max_new)
     }
 }
 
-/// `PromptText.explain` (basalt @ 0db0a4faa, serve/prompt.py 118-128): the engine's ERR text
-/// in the server's words.  A `context_overflow` with the `prompt`, `max_new` and `context`
-/// fields and no `slot` field becomes [`overflow_error_text`] over those fields, and a
-/// `context_no_room` with `prompt` and `context` becomes [`room_error_text`]; each also sets
-/// the prompt count, returned beside the shown text.  `None` is Python's last line - the
-/// error is shown as the engine worded it, and the message is `split_err(raw).2`.
+/// `ContextOverflow.anthropic_text` (basalt @ v0.10.0, serve/prompt.py 24-29):
+/// the Messages route's wording of a context refusal - `text` is the
+/// exception's own text, `max_new` `None` for a `context_no_room`.
 #[must_use]
-pub fn explain(raw: &str) -> Option<(String, i64)> {
-    let (code, fields, _message) = split_err(raw);
+pub fn anthropic_text(prompt: i64, context: i64, max_new: Option<i64>, text: &str) -> String {
+    let maximum = context - CTX_SLACK - 1;
+    if max_new.is_none() || prompt > maximum {
+        format!("prompt is too long: {prompt} tokens > {maximum} maximum; {text}")
+    } else {
+        format!(
+            "input length and `max_tokens` exceed context limit: {prompt} + {} > {}; {text}",
+            max_new.unwrap_or(0),
+            context - CTX_SLACK
+        )
+    }
+}
+
+/// `kv_room_error` (basalt @ v0.10.0, serve/prompt.py 54-56): the KV pool's
+/// refusal worded as a prompt over the context - `message` is the engine's.
+#[must_use]
+pub fn kv_room_error_text(message: &str) -> String {
+    format!("request exceeds the context window: {message}; requests are never truncated")
+}
+
+/// `PromptText.explain` (basalt @ v0.10.0, serve/prompt.py 151-164): the engine's ERR text
+/// in the server's words.  A `context_overflow` with the `prompt`, `max_new` and `context`
+/// fields and no `slot` field becomes [`overflow_error_text`] over those fields, a
+/// `context_no_room` with `prompt` and `context` becomes [`room_error_text`], and a
+/// `context_kv_room` with a `prompt` field becomes [`kv_room_error_text`] over the engine's
+/// message; each also sets the prompt count, returned beside the shown text.  Python's
+/// last line returns the message as the engine worded it (`split_err(raw).2`), with no
+/// count - so this always returns a shown string: a declined `context_kv_room` must
+/// reach `request_err` as that bare message, never as the `kv_room_error` wrapper.
+#[must_use]
+pub fn explain(raw: &str) -> (String, Option<i64>) {
+    let (code, fields, message) = split_err(raw);
     match code.as_deref() {
         Some("context_overflow")
             if !fields.iter().any(|(k, _)| k == "slot") && has_all(&fields, &["prompt", "max_new", "context"]) =>
         {
             let (prompt, max_new, context) = (
-                field(&fields, "prompt")?,
-                field(&fields, "max_new")?,
-                field(&fields, "context")?,
+                field(&fields, "prompt"),
+                field(&fields, "max_new"),
+                field(&fields, "context"),
             );
-            Some((overflow_error_text(prompt, max_new, context), prompt))
+            if let (Some(prompt), Some(max_new), Some(context)) = (prompt, max_new, context) {
+                return (overflow_error_text(prompt, max_new, context), Some(prompt));
+            }
         }
         Some("context_no_room") if has_all(&fields, &["prompt", "context"]) => {
-            let (prompt, context) = (field(&fields, "prompt")?, field(&fields, "context")?);
-            Some((room_error_text(prompt, context), prompt))
+            if let (Some(prompt), Some(context)) = (field(&fields, "prompt"), field(&fields, "context")) {
+                return (room_error_text(prompt, context), Some(prompt));
+            }
         }
-        _ => None,
+        Some("context_kv_room") if has_all(&fields, &["prompt"]) => {
+            if let Some(prompt) = field(&fields, "prompt") {
+                return (kv_room_error_text(&message), Some(prompt));
+            }
+        }
+        _ => {}
     }
+    (message, None)
 }
 
 /// Python's `{"prompt", "max_new", "context"} <= f.keys()`: every key present at least once.

@@ -346,6 +346,7 @@ pub(super) fn start_error(route: Route, error: &EngineError) -> StartError {
             kind: cell.kind.unwrap_or("server_error").to_string(),
             message: error.to_string(),
             cause,
+            overflow: super::turn::OverflowCounts::of(error).map(Box::new),
         }),
     }
 }
@@ -384,6 +385,13 @@ pub(super) fn value_errors() -> Vec<flowtilla_engine::outcome::EngineError> {
             status: Some(500),
             kind: "server_error".to_string(),
             message: "cuda error".to_string(),
+        },
+        // A `ContextOverflow` is a `ValueError` too (prompt.py 17).
+        EngineError::ContextOverflow {
+            prompt: 5200,
+            context: 4096,
+            max_new: None,
+            message: "request exceeds the context window".to_string(),
         },
     ]
 }
@@ -480,6 +488,7 @@ pub(super) fn assert_refusal_heads(format: &dyn super::turn::Format) {
             kind: "server_error".to_owned(),
             message: "refused".to_owned(),
             cause: cause.clone(),
+            overflow: None,
         };
         assert_eq!((status, retry), format.refusal_head(&error), "{cause:?}");
     }
@@ -497,6 +506,7 @@ pub(super) fn assert_died_words(make: &dyn Fn(Stopping) -> Box<dyn super::turn::
         kind: "server_error".to_owned(),
         message: format!("exit status 1{RESTART_HINT}"),
         cause: Cause::Engine(EngineCause::Died),
+        overflow: None,
     };
     for (stopping, hinted) in [(false, true), (true, false)] {
         let format = make(std::sync::Arc::new(move || stopping));
@@ -520,6 +530,19 @@ pub(super) fn assert_died_words(make: &dyn Fn(Stopping) -> Box<dyn super::turn::
     }
 }
 
+/// The non-death `BAD_REQUEST` both `OpenAI` formats answer the same
+/// whether stopping or not: a bad prompt with a failed-engine cause.
+#[cfg(test)]
+pub(crate) fn non_death_bad_request() -> super::turn::Error {
+    super::turn::Error {
+        status: StatusCode::BAD_REQUEST,
+        kind: "invalid_request_error".to_string(),
+        message: "prompt: a string or a list of one string".to_string(),
+        cause: Cause::Engine(EngineCause::Failed),
+        overflow: None,
+    }
+}
+
 /// The `OpenAI` counterpart of [`assert_died_words`] for a NON-death: a message
 /// that merely ENDS with the restart hint but carries a non-death cause (here
 /// [`EngineCause::Failed`]) must keep every word of it while stopping, both
@@ -533,6 +556,7 @@ pub(super) fn assert_non_death_keeps_its_hint(make: &dyn Fn(Stopping) -> Box<dyn
         kind: "server_error".to_owned(),
         message: format!("the engine was not ready{RESTART_HINT}"),
         cause: Cause::Engine(EngineCause::Failed),
+        overflow: None,
     };
     let format = make(std::sync::Arc::new(|| true));
     let before = format.error_body_cause(error.status, &error.kind, &error.message, &error.cause);

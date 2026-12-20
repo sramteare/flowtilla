@@ -54,11 +54,18 @@ impl BatchCore {
                 return;
             }
             // P1666: `raise room_error(size(), slot_ctx)` (prompt.py:16-20) - the slot's
-            // context leaves no room to answer, and requests are never truncated.
+            // context leaves no room to answer, and requests are never truncated. A
+            // `ContextOverflow` (max_new None, as `room_error` carries none), so every
+            // route answers 400 `invalid_request_error` with Python's text and
+            // Messages words it with `anthropic_text`.
+            let message = super::text_prompt::room_error_text(self.size(), slot_ctx);
             self.end_run(
-                End::Error(SessionError::NoRoom {
+                End::Error(SessionError::ContextOverflow {
                     prompt: self.size(),
                     context: slot_ctx,
+                    max_new: None,
+                    message: message.clone(),
+                    raw: message,
                 }),
                 true,
                 true,
@@ -200,7 +207,7 @@ impl BatchCore {
                 self.after_admit_ctl(cont, no_token_yet, now, board, out);
             }
             // P1159-1161: `raise request_err(...)` out of the read.
-            Some(CtlEnd::Err(err)) => self.ctl_err_end(err, now, board, out),
+            Some(CtlEnd::Err(err)) => self.ctl_err_end(&err, now, board, out),
             // P1092-1094: the silence allowance ran out: the engine is doomed.
             Some(CtlEnd::Silent) => {
                 out.push(Output::KillEngine {

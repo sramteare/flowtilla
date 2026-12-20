@@ -10,7 +10,7 @@ use super::allow::HEARTBEAT_S;
 use super::batch::BatchCore;
 use super::batch_back::{BatchState, DrainFor, Phase};
 use super::drain::{DrainCtl, DrainEnd};
-use super::err_kind::request_or_engine;
+use super::err_kind::classify_err;
 use super::{raw_err_text, End, Input as I, Now, Output, SessionError, SlotBoard, TakeResult};
 
 impl BatchCore {
@@ -297,10 +297,12 @@ impl BatchCore {
 
     /// Python's `request_err` raising out of the run: no STOP, no drain, but the lines go back
     /// and a live engine still gets the PFREE (P1154-1156, P1861, P1436).
-    pub(super) fn ctl_err_end(&mut self, err: EngineErr, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
-        let raw = raw_err_text(&err);
-        let (message, raw) = (err.message, raw);
-        let end = request_or_engine(err.request, message, raw);
+    pub(super) fn ctl_err_end(&mut self, err: &EngineErr, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        // Python's control path raises `request_err(line[4:].strip())` with
+        // no `shown`: a coded context ERR is the request's (the kv_room
+        // wording included), never explained here.
+        let raw = raw_err_text(err);
+        let end = classify_err(err, &raw, None);
         self.end_run(End::Error(end), true, true, now, board, out);
     }
 

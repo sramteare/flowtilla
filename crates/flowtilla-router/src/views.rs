@@ -173,6 +173,10 @@ fn model_statuses(core: &Core) -> Vec<ModelStatus> {
                     | ModelValue::Parked
                     | ModelValue::Asleep => None,
                 },
+                // EU5 step A fix: the sticky record, in every state - the
+                // status word may say loading/loaded while `core.errors`
+                // still holds the failed load, and /metrics needs it.
+                last_load_error: core.errors.get(model).cloned(),
                 value,
                 progress_percent: None,
                 parked_mib,

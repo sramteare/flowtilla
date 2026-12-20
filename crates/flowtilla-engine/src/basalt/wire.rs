@@ -71,7 +71,7 @@ pub fn engine_version(s: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// The ERR codes with a machine-readable form: `ERR <code> key=N ...: <message>` (errors.py:6).
-pub const ERR_CODES: [&str; 2] = ["context_overflow", "context_no_room"];
+pub const ERR_CODES: [&str; 3] = ["context_overflow", "context_no_room", "context_kv_room"];
 
 /// ERR texts that are the request's fault, so a 400; any other ERR of a request is an engine failure, a 500
 /// (process.py:198-200).
@@ -144,7 +144,7 @@ pub struct Bdone {
 /// An `ERR` line, split as `split_err` does and classified as `request_err` does (process.py:203-208).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineErr {
-    /// `context_overflow` or `context_no_room`; `None` for a plain `ERR <text>`.
+    /// `context_overflow`, `context_no_room` or `context_kv_room`; `None` for a plain `ERR <text>`.
     pub code: Option<String>,
     /// The integer `key=N` fields of a coded error, in the order the engine wrote them.
     pub fields: Vec<(String, i64)>,
@@ -576,12 +576,32 @@ fn parse_solo(s: &str) -> EngineLine {
 fn err_of(s: &str, fatal: bool) -> EngineErr {
     let text = s.strip_prefix("ERR").unwrap_or(s).trim();
     let (code, fields, message) = split_err(text);
+    // `request_err` (process_lines.py 155-167): a coded `context_kv_room` is
+    // always the request's, and a `context_overflow` / `context_no_room`
+    // with the fields its arm needs is too; anything else falls through to
+    // the `REQUEST_ERRS` check on the stripped message.
+    let request = coded_request(code.as_ref(), &fields) || REQUEST_ERRS.iter().any(|p| message.starts_with(p));
     EngineErr {
-        request: REQUEST_ERRS.iter().any(|p| message.starts_with(p)),
-        fatal,
         code,
         fields,
         message,
+        request,
+        fatal,
+    }
+}
+
+/// Whether a coded ERR is the request's by its code and fields alone
+/// (`request_err`'s first three arms): `context_kv_room` with any fields,
+/// `context_overflow` with `prompt` + `context` + `max_new`, `context_no_room`
+/// with `prompt` + `context`.
+#[must_use]
+pub(crate) fn coded_request(code: Option<&String>, fields: &[(String, i64)]) -> bool {
+    let has = |keys: &[&str]| keys.iter().all(|k| fields.iter().any(|(f, _)| f == k));
+    match code.map(String::as_str) {
+        Some("context_kv_room") => true,
+        Some("context_overflow") => has(&["prompt", "context", "max_new"]),
+        Some("context_no_room") => has(&["prompt", "context"]),
+        _ => false,
     }
 }
 

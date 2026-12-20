@@ -367,6 +367,55 @@ pub(super) struct Error {
     /// arrive as `server_error` - and an API answers them differently
     /// ([`Format::error_body_cause`], [`AnswerWriter::failed`]).
     pub(super) cause: Cause,
+    /// The counts of a `ContextOverflow` (prompt.py 17-29), when this error
+    /// is one: the Messages route answers with Python's `anthropic_text()`
+    /// over them (handler.py 835-836); every other route answers `message`.
+    // Boxed: `Error` sits in `Refusal`, whose size clippy bounds.
+    pub(super) overflow: Option<Box<OverflowCounts>>,
+}
+
+/// The counts of Python's `ContextOverflow` (prompt.py 20-22).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OverflowCounts {
+    /// The prompt's token count.
+    pub prompt: i64,
+    /// The context window.
+    pub context: i64,
+    /// The answer cap; `None` for a `context_no_room` refusal.
+    pub max_new: Option<i64>,
+}
+
+/// Python's `ContextOverflow.anthropic_text` (prompt.py 24-29) over this
+/// file's counts and the exception's text.
+pub(super) fn anthropic_text(counts: OverflowCounts, text: &str) -> String {
+    flowtilla_engine::basalt::session::text_prompt::anthropic_text(counts.prompt, counts.context, counts.max_new, text)
+}
+
+impl OverflowCounts {
+    /// The counts of an [`EngineError::ContextOverflow`], when it is one.
+    pub(super) fn of(error: &EngineError) -> Option<Self> {
+        match error {
+            EngineError::ContextOverflow {
+                prompt,
+                context,
+                max_new,
+                ..
+            } => Some(Self {
+                prompt: *prompt,
+                context: *context,
+                max_new: *max_new,
+            }),
+            EngineError::Start(_)
+            | EngineError::Died { .. }
+            | EngineError::Stuck { .. }
+            | EngineError::WakeBlocked { .. }
+            | EngineError::Unsupported(_)
+            | EngineError::Busy
+            | EngineError::Asleep
+            | EngineError::TimedOut { .. }
+            | EngineError::Failed { .. } => None,
+        }
+    }
 }
 
 /// The family an [`Error`] belongs to, structured so a format can answer each
@@ -477,7 +526,10 @@ pub(super) fn engine_cause(error: &EngineError) -> EngineCause {
         EngineError::Failed {
             status: Some(400..=499),
             ..
-        } => EngineCause::Refused,
+        }
+        // A coded context refusal is the request's fault (v0.10.0
+        // `request_err`, process_lines.py 162-166).
+        | EngineError::ContextOverflow { .. } => EngineCause::Refused,
         // The 5xx and the malformed `Failed`, and every other engine error:
         // the failure family.
         EngineError::Stuck { .. }
@@ -564,8 +616,9 @@ pub(super) fn raised_as_value_error(error: &EngineError) -> bool {
         // `EngineDied` - a `RuntimeError`, held.
         EngineError::Failed { status: None, kind, .. } => kind == ENGINE_ERROR_KIND,
         // The engine's ERR line of *this* request, whichever of the two
-        // `ValueError`s it is: re-raised before the headers.
-        EngineError::Failed { .. } => true,
+        // `ValueError`s it is: re-raised before the headers. Python's
+        // `ContextOverflow` is a `ValueError` too (prompt.py 17).
+        EngineError::Failed { .. } | EngineError::ContextOverflow { .. } => true,
     }
 }
 
@@ -598,6 +651,7 @@ impl Error {
             kind: kind.to_string(),
             message: message.into(),
             cause,
+            overflow: None,
         }
     }
 
@@ -628,13 +682,21 @@ impl Error {
             kind: data.kind,
             message: data.message,
             cause,
+            overflow: None,
         }
     }
 
     /// The body this error is answered with: the format's
-    /// [`Format::error_body_cause`], with this error's cause.
+    /// [`Format::error_body_cause`], with this error's cause. A
+    /// `ContextOverflow` on the Messages route is worded with Python's
+    /// `anthropic_text()` over its counts (handler.py 835-836) before the
+    /// format sees it; every other route keeps `message`.
     fn render(&self, format: &dyn Format) -> String {
-        format.error_body_cause(self.status, &self.kind, &self.message, &self.cause)
+        let message = match (&self.overflow, format.route()) {
+            (Some(counts), "messages") => anthropic_text(**counts, &self.message),
+            _ => self.message.clone(),
+        };
+        format.error_body_cause(self.status, &self.kind, &message, &self.cause)
     }
 }
 
@@ -651,7 +713,11 @@ impl Error {
 /// own words.
 fn engine_error(error: &EngineError) -> Error {
     match engine_error_data(error) {
-        Some(data) => Error::from_data(data, Cause::Engine(engine_cause(error))),
+        Some(data) => {
+            let mut built = Error::from_data(data, Cause::Engine(engine_cause(error)));
+            built.overflow = OverflowCounts::of(error).map(Box::new);
+            built
+        }
         // `Unsupported` has no error object and no generation produces it:
         // the control routes answer it `501 {"status": "unsupported"}` and
         // no streamed answer ever sees it, so the cause it would carry is
@@ -4622,6 +4688,16 @@ mod writer_tests {
                     status: Some(400),
                     kind: "invalid_request_error".to_string(),
                     message: "the prompt is too large".to_string(),
+                },
+                true,
+            ),
+            (
+                "ContextOverflow (a `ValueError`, prompt.py 17)",
+                EngineError::ContextOverflow {
+                    prompt: 5200,
+                    context: 4096,
+                    max_new: None,
+                    message: "request exceeds the context window".to_string(),
                 },
                 true,
             ),

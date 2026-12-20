@@ -1265,7 +1265,9 @@ impl OpenAiChildBackend {
             | EngineError::WakeBlocked { .. }
             | EngineError::Unsupported(_)
             | EngineError::Busy
-            | EngineError::Asleep => false,
+            | EngineError::Asleep
+            // A definite 400 from a live engine, never a death.
+            | EngineError::ContextOverflow { .. } => false,
         }
     }
 

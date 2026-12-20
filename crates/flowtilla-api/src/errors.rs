@@ -346,6 +346,15 @@ pub fn engine_error_data(error: &EngineError) -> Option<ErrorData> {
             kind: "server_error".to_string(),
             message: died(&error.to_string()),
         },
+        // v0.10.0 `request_err`'s ContextOverflow: a coded context refusal
+        // is the request's fault - 400 `invalid_request_error` with its
+        // text (handler.py 863-867; the Messages route rewords it from the
+        // counts, prompt.py 24-29).
+        EngineError::ContextOverflow { message, .. } => ErrorData {
+            status: 400,
+            kind: "invalid_request_error".to_string(),
+            message: message.clone(),
+        },
         // new (LB3): the live engine refused *this* request with a client error.
         // Its 4xx and its own error `type` and `message` go straight to the
         // client (the OpenAI error shape the child sent), not a 503: a bad

@@ -107,6 +107,21 @@ pub enum EngineError {
         /// The message the client sees (`Display` shows this).
         message: String,
     },
+    /// Python's `ContextOverflow` (serve/prompt.py 17-29): a coded context
+    /// refusal with the counts the Messages route needs for
+    /// `anthropic_text()`. A 400 `invalid_request_error` on every route;
+    /// `message` is the text the non-Anthropic routes answer with.
+    ContextOverflow {
+        /// The prompt's token count, from the ERR's `prompt=` field.
+        prompt: i64,
+        /// The context window, from the ERR's `context=` field.
+        context: i64,
+        /// The answer cap, from the ERR's `max_new=` field; `None` for a
+        /// `context_no_room` ERR.
+        max_new: Option<i64>,
+        /// The message the client sees on the non-Anthropic routes.
+        message: String,
+    },
 }
 
 /// One card whose free VRAM fell short of what a parked engine's state needs
@@ -177,8 +192,9 @@ impl fmt::Display for EngineError {
             Self::TimedOut { op, after_s } => {
                 write!(f, "the engine did not finish {op} within {after_s} s")
             }
-            // LB3: the message the live engine answered this request with.
-            Self::Failed { message, .. } => f.write_str(message),
+            // LB3: the message the live engine answered this request with;
+            // a ContextOverflow's own text on the non-Anthropic routes.
+            Self::Failed { message, .. } | Self::ContextOverflow { message, .. } => f.write_str(message),
         }
     }
 }

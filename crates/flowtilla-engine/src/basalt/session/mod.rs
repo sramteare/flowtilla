@@ -22,7 +22,7 @@ mod batch_solo;
 pub mod board;
 pub mod ctl;
 pub mod drain;
-mod err_kind;
+pub mod err_kind;
 mod ordering;
 pub mod solo;
 pub mod tally;
@@ -219,8 +219,26 @@ pub enum SessionError {
     Silent(String),
     /// The process died mid-request (P2136, `Died`, process.py:218-222).
     Died,
-    /// A `context_no_room` `ERR`: `prompt` tokens do not fit a `context` window (prompt.py:16-20, process.py:8).
-    NoRoom { prompt: i64, context: i64 },
+    /// `request_err`'s `ContextOverflow` (`process_lines.py` 162-166): a coded
+    /// `context_overflow` with `prompt` + `context` + `max_new`, or a
+    /// `context_no_room` with `prompt` + `context` (then `max_new` is `None`).
+    /// The counts ride with it so the Messages route can answer with
+    /// Python's `anthropic_text()` (prompt.py 24-29); `message` is the text
+    /// the other routes answer with - `shown` when a text prompt explained
+    /// the ERR, else the engine's message.
+    ContextOverflow {
+        /// The prompt's token count, from the ERR's `prompt=` field.
+        prompt: i64,
+        /// The context window, from the ERR's `context=` field.
+        context: i64,
+        /// The answer cap, from the ERR's `max_new=` field; `None` for a
+        /// `context_no_room` ERR, which carries no such field.
+        max_new: Option<i64>,
+        /// The text the client sees on the non-Anthropic routes.
+        message: String,
+        /// The ERR text as the engine wrote it (`line[4:]`).
+        raw: String,
+    },
 }
 
 /// `self.last` as `_parse_done` leaves it (process.py:752-766): the wire's parsed `DONE` fields in the

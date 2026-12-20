@@ -2303,6 +2303,27 @@ fn checked_books_with_probe(
         {
             fit.insert(entry.model);
         }
+        // EU5 step A fix (H1): record the model's identity BEFORE the check,
+        // so a refused model still carries its backend kind and its
+        // configured engine_bin to /metrics. The `Ok` arm below overwrites
+        // this provisional record with the full facts (template source,
+        // vision, `flags_checked`); an `Err` keeps it, and the failed
+        // registry slot (reported from `failures`) then gives
+        // `rollback_signals` a `boot_failed` entry for it. Without this, a
+        // refused Basalt model had no facts at all and no engine word for
+        // the live writer to mark it Basalt.
+        statics.insert(
+            entry.model,
+            booked_facts(
+                &loaded.models[entry.index],
+                settings.get(entry.index),
+                "",
+                cfg.sampling_defaults.get(&entry.model),
+                None,
+                fit.contains(&entry.model),
+                None,
+            ),
+        );
         match check_model(
             &loaded.models[entry.index],
             settings.get(entry.index),
@@ -6341,6 +6362,7 @@ mod tests {
             name: "m".to_string(),
             value,
             error: None,
+            last_load_error: None,
             progress_percent: None,
             parked_mib: None,
             loads_done,

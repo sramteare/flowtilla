@@ -26,7 +26,6 @@ use super::super::wire::Command;
 use super::batch::{BatchCore, PROMPT_SILENT};
 use super::batch_back::{prompt_reply, AttachBack, BatchState, PromptReply};
 use super::ctl::LOST_STEP;
-use super::err_kind::request_or_engine;
 use super::{End, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard, NOT_UNDERSTOOD};
 
 /// `self.slot_cv.wait(timeout=10.0)` (P1622): the cap of one wait for a free slot.
@@ -263,17 +262,10 @@ impl BatchCore {
                 PromptReply::Err(err) => {
                     // The room wait re-holds the prompt (process.py 1721), and the re-hold's
                     // PROMPT ERR (process.py 1913-1915) goes through `PromptText.explain` for a
-                    // text prompt - as `step_holding`'s Err arm does; the classification stays
-                    // `REQUEST_ERRS` over the stripped message.
-                    let (request, message) = self.explained(&err);
-                    self.end_run(
-                        End::Error(request_or_engine(request, message, err)),
-                        true,
-                        true,
-                        now,
-                        board,
-                        out,
-                    );
+                    // text prompt - as `step_holding`'s Err arm does; the classification is
+                    // `request_err`'s (process_lines.py 155-167) either way.
+                    let end = self.explained(&err);
+                    self.end_run(End::Error(end), true, true, now, board, out);
                 }
                 PromptReply::Unreadable(s) => {
                     let message = format!("{NOT_UNDERSTOOD}: {s}");

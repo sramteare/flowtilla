@@ -243,6 +243,7 @@ for line in sys.stdin:
         | EngineError::Busy
         | EngineError::Asleep
         | EngineError::TimedOut { .. }
+        | EngineError::ContextOverflow { .. }
         | EngineError::Failed { .. }) => panic!("the failure is a Start, not {other:?}"),
     };
     assert!(
