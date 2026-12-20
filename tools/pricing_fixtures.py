@@ -109,7 +109,8 @@ sorting, and a trailing newline:
 
 `--check` regenerates in memory and compares with the file on disk (exit 1 and name each
 differing file otherwise); it also refuses a folder that holds a file generation would not
-write. Every case's answer is checked against the status the table above owes, and every
+write, except `plants.sh` and `plants_mount.sh`, which belong to the tests. Every case's
+answer is checked against the status the table above owes, and every
 `shown()` answer against the S1 table, so a moved reference fails here, not in the Rust runs.
 
 Regenerate, never edit by hand:
@@ -150,6 +151,9 @@ from serve.util.text import ByteTokenizer  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT = REPO_ROOT / "crates/flowtilla-server/tests/data/pricing_tm10b2b2"
+
+# Files that live in the goldens folder and are not the generator's to write.
+KNOWN = {OUT / "plants.sh", OUT / "plants_mount.sh"}
 SCRATCH = REPO_ROOT / "logs/tmp/tm10b2b2-goldens"
 FAKE_ENGINE = REPO_ROOT / "conformance/fake-engine/fake_batch.py"
 
@@ -541,7 +545,7 @@ def main() -> int:
             bad.append((path, "differs"))
         if OUT.is_dir():
             for extra in sorted(OUT.iterdir()):
-                if extra != path:
+                if extra != path and extra not in KNOWN:
                     bad.append((extra, "unexpected"))
         if bad:
             for item, why in bad:
