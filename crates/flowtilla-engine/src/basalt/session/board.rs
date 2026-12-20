@@ -175,9 +175,20 @@ impl SlotBoard {
     /// recently used), then the session's other own slot, and only then another session's.
     /// `None` when none is free. With `pin_session` the session waits on its own slot instead
     /// of taking an unowned one. Python's `max`/`min` keep the FIRST maximal/minimal slot, so
-    /// equal slots tie by `slot_order`.
+    /// equal slots tie by `slot_order`. `prefer` (see [`SlotBoard::slot_hint`]) is the slot
+    /// this request's last pass ended in: in `best` it stands in for the least recently used
+    /// slot — after the held prefix and shared head, when it is in the pool, covers some of
+    /// the prompt, and is this session's or unowned — and in the `mine` branch only when no
+    /// unowned slot holds a start of the prompt (`hinted`).
     #[must_use]
-    pub fn pick_slot(&self, meet: &[SlotMatch], size: i64, session: Option<&str>, pin_session: bool) -> Option<usize> {
+    pub fn pick_slot(
+        &self,
+        meet: &[SlotMatch],
+        size: i64,
+        session: Option<&str>,
+        pin_session: bool,
+        prefer: Option<usize>,
+    ) -> Option<usize> {
         if pin_session
             && session.is_some()
             && (0..self.batch).any(|b| self.busy[b] && self.owner[b].as_deref() == session)
@@ -193,21 +204,56 @@ impl SlotBoard {
             .copied()
             .filter(|&b| session.is_some() && self.owner[b].as_deref() == session)
             .collect();
+        let unowned: Vec<usize> = free.iter().copied().filter(|&b| self.owner[b].is_none()).collect();
         if !mine.is_empty() {
-            let top = self.best(&mine, meet, size, session);
+            let top = self.best(&mine, meet, size, session, prefer);
+            // the hint only stands in for the least recently used slot: an unowned slot holding
+            // a start of the prompt ranks above it, as it ranks above that slot (P389-393)
+            let hinted = prefer == Some(top)
+                && meet.get(top).is_some_and(|m| m.matched > 0)
+                && !unowned
+                    .iter()
+                    .any(|&b| self.held_prefix(meet, size, session, b) > 0 || self.shared_head(meet, size, b) > 0);
             if pin_session
                 || self.held_prefix(meet, size, session, top) > 0
                 || (self.slot_cancelled(top) && self.shared_head(meet, size, top) > 0)
                 || self.held[top] == 0
+                || hinted
             {
                 return Some(top);
             }
         }
-        let unowned: Vec<usize> = free.iter().copied().filter(|&b| self.owner[b].is_none()).collect();
         if !unowned.is_empty() {
-            return Some(self.best(&unowned, meet, size, session));
+            return Some(self.best(&unowned, meet, size, session, prefer));
         }
-        Some(self.best(if mine.is_empty() { &free } else { &mine }, meet, size, session))
+        Some(self.best(if mine.is_empty() { &free } else { &mine }, meet, size, session, prefer))
+    }
+
+    /// `stamp_slot` (process_slots.py:408-412): the stamp for a pass that just ended in
+    /// `slot`, after the pass's `_hold` moved the slot's epoch. `None` past the tables —
+    /// Python would raise `IndexError` on `slot_epoch[slot]`; the callers only stamp a
+    /// slot the board holds.
+    #[must_use]
+    pub fn stamp_slot(&self, slot: usize, gen: i64) -> Option<super::SlotStamp> {
+        self.epoch.get(slot).map(|&epoch| super::SlotStamp { slot, gen, epoch })
+    }
+
+    /// `slot_hint` (process_slots.py:414-423): the stamped slot, only while the engine
+    /// generation is unchanged, the slot's epoch is the one the pass left, and the slot
+    /// is not busy; else `None`.
+    #[must_use]
+    pub fn slot_hint(&self, last: Option<super::SlotStamp>, gen: i64) -> Option<usize> {
+        let h = last?;
+        if h.gen != gen {
+            return None;
+        }
+        if h.slot >= self.epoch.len() || h.slot >= self.busy.len() {
+            return None;
+        }
+        if self.epoch[h.slot] != h.epoch || self.busy[h.slot] {
+            return None;
+        }
+        Some(h.slot)
     }
 
     /// `slot_choice_note` (process_slots.py:425-447): why a prompt of `size` tokens went to
@@ -300,10 +346,18 @@ impl SlotBoard {
     }
 
     /// `best` (process_slots.py:345-404, inside `pick_slot`): the longest held prefix; failing that
-    /// the best shared head (`shared_head`, cancelled, least recently used); failing that the first
-    /// slot holding nothing, oldest use first. Ties keep the FIRST winner, as Python's `max`/`min`
-    /// do.
-    fn best(&self, pool: &[usize], meet: &[SlotMatch], size: i64, session: Option<&str>) -> usize {
+    /// the best shared head (`shared_head`, cancelled, least recently used); failing that
+    /// `prefer` when it is in the pool, covers some of the prompt, and is this session's or
+    /// unowned; failing that the first slot holding nothing, oldest use first. Ties keep
+    /// the FIRST winner, as Python's `max`/`min` do.
+    fn best(
+        &self,
+        pool: &[usize],
+        meet: &[SlotMatch],
+        size: i64,
+        session: Option<&str>,
+        prefer: Option<usize>,
+    ) -> usize {
         let top = first_max(pool, |a, b| {
             self.held_prefix(meet, size, session, a) > self.held_prefix(meet, size, session, b)
         });
@@ -319,6 +373,15 @@ impl SlotBoard {
         });
         if self.shared_head(meet, size, head) > 0 {
             return head;
+        }
+        if let Some(p) = prefer {
+            let owned = self
+                .owner
+                .get(p)
+                .is_none_or(|o| o.as_deref().is_none_or(|owner| session.is_some_and(|s| owner == s)));
+            if pool.contains(&p) && meet.get(p).is_some_and(|m| m.matched > 0) && owned {
+                return p;
+            }
         }
         first_max(pool, |a, b| {
             (self.held[a] > 0)

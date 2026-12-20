@@ -153,6 +153,7 @@ pub(super) fn pass_spec_of(
         embeddings: None,
         session: req.session.clone(),
         pin_session: req.pin_session,
+        last_slot: None,
     })
 }
 

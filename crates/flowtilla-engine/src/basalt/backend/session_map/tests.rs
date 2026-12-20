@@ -27,6 +27,7 @@ fn spec_of_plain_text_request_is_pinned() {
             embeddings: None,
             session: None,
             pin_session: false,
+            last_slot: None,
         }
     );
 }

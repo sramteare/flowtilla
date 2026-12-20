@@ -59,6 +59,7 @@ fn ids_spec(len: usize) -> SessionSpec {
         embeddings: None,
         session: None,
         pin_session: false,
+        last_slot: None,
     }
 }
 
@@ -96,6 +97,7 @@ fn spec_from_drives(drives: &str) -> SessionSpec {
         embeddings: None,
         session: None,
         pin_session: false,
+        last_slot: None,
     }
 }
 
@@ -1145,6 +1147,7 @@ fn a_text_prompt_that_cannot_go_as_gent_ends_at_start() {
         embeddings: None,
         session: None,
         pin_session: false,
+        last_slot: None,
     };
     let (core, out) = SoloCore::start(&spec, &facts(true, 0.0), t(0.0));
     assert!(core.finished(), "no GENT: the request ends at once");
@@ -1180,6 +1183,7 @@ fn gent_allowance_uses_the_char_estimate() {
         embeddings: None,
         session: None,
         pin_session: false,
+        last_slot: None,
     };
     let mut f = facts(true, 8.0);
     f.info.text_prompt = true;

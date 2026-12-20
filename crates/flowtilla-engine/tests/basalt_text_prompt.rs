@@ -69,6 +69,7 @@ fn text_spec(clip: bool, max_new: i64) -> SessionSpec {
         embeddings: None,
         session: None,
         pin_session: false,
+        last_slot: None,
     }
 }
 
@@ -80,6 +81,7 @@ fn ids_spec(max_new: i64) -> SessionSpec {
         embeddings: None,
         session: None,
         pin_session: false,
+        last_slot: None,
     }
 }
 

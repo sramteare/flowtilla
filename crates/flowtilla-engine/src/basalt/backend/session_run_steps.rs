@@ -330,6 +330,7 @@ impl Task {
                     last_done: None,
                     ending: false,
                     next: None,
+                    last_slot: None,
                     parked: None,
                     sent: RequestOnce::default(),
                     counted_n: None,

@@ -29,6 +29,7 @@ fn spec(text: &str, max_new: i64) -> SessionSpec {
         embeddings: None,
         session: None,
         pin_session: false,
+        last_slot: None,
     }
 }
 

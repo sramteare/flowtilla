@@ -102,6 +102,11 @@ pub(super) struct RequestSide {
     /// The pass waiting for this pass's END (`LE1b` r1b, `LE1b` r1c F1): set when the sink's
     /// `next_pass` said `Some`, taken when the request moves to the next pass's core.
     pub(super) next: Option<SessionSpec>,
+    /// `stamps["last_slot"]` from the pass that just ended (process_slots.py:408-412):
+    /// taken from the core at its `End` and stamped into the next pass's spec, so its
+    /// solo/admission pick can prefer the slot the request last ended in. `None` until
+    /// a pass ends in a slot; a new request starts with none.
+    pub(super) last_slot: Option<crate::basalt::session::SlotStamp>,
     /// C1a round 3b: the request PARKED at its pass end - the sink's [`PassStep::Wait`] answered
     /// because the rendered prompt's ids are not in its cell yet. `Some` is the parked state and
     /// carries the engine finish of the pass that parked, which [`TokenSink::resume_pass`]'s
@@ -856,6 +861,7 @@ mod tests {
             last_done: None,
             ending: false,
             next: None,
+            last_slot: None,
             parked: None,
             sent: super::RequestOnce::default(),
             counted_n: None,

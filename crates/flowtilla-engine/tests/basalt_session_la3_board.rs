@@ -418,7 +418,7 @@ fn pick_slot_matches_python() {
             .iter()
             .map(|&matched| SlotMatch { matched, turn: false })
             .collect();
-        let got = board.pick_slot(&meet, c.size, c.ses, c.pin);
+        let got = board.pick_slot(&meet, c.size, c.ses, c.pin, None);
         if got != c.want {
             bad.push(format!("{i:02}: got {got:?}, Python {want:?}", want = c.want));
         }

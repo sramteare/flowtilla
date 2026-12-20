@@ -36,7 +36,14 @@ impl BatchCore {
             // P1504-1508: the slot holding the longest start, else a free one; claiming it
             // parks the run's KV there (`reserved_gen` is the glue's generation business).
             let meet = self.meets(board);
-            match board.pick_slot(&meet, self.size(), self.spec.session.as_deref(), self.spec.pin_session) {
+            let prefer = board.slot_hint(self.last_slot, self.gen);
+            match board.pick_slot(
+                &meet,
+                self.size(),
+                self.spec.session.as_deref(),
+                self.spec.pin_session,
+                prefer,
+            ) {
                 None => alone = false,
                 Some(s) => {
                     if let Some(note) = board.slot_choice_note(s, &meet, self.size(), self.spec.session.as_deref()) {
@@ -193,7 +200,14 @@ impl BatchCore {
         }
         if self.solo_slot.is_none() {
             let meet = self.meets(board);
-            if let Some(s) = board.pick_slot(&meet, self.size(), self.spec.session.as_deref(), self.spec.pin_session) {
+            // the yield pick (P190) passes no `prefer`: the partial read parks, not resumes
+            if let Some(s) = board.pick_slot(
+                &meet,
+                self.size(),
+                self.spec.session.as_deref(),
+                self.spec.pin_session,
+                None,
+            ) {
                 if let Some(note) = board.slot_choice_note(s, &meet, self.size(), self.spec.session.as_deref()) {
                     out.push(Output::Note(note));
                 }
@@ -240,6 +254,7 @@ impl BatchCore {
             );
             if let Some(s) = self.solo_slot {
                 self.note(s, board);
+                self.stamp_slot(s, board); // P215: the solo-in-slot pass ended here
             }
             if reserved < board.busy.len() {
                 board.busy[reserved] = false; // the room waiters wake via the engine task
