@@ -17,6 +17,7 @@
 
 use flowtilla_models::parse::Event;
 
+use crate::dialect_spec::DialectSpec;
 use crate::shaping::budget::{AnswerRoom, RequestBudget};
 use crate::shaping::close::{DialectTexts, ShapeEncode};
 use crate::shaping::detok::{Detokenizer, ShapeTok};
@@ -50,63 +51,15 @@ pub struct ShapeDialect {
 }
 
 impl ShapeDialect {
-    /// The DeepSeek-V4.1 dialect's values (`BASALT/serve/models/deepseek41.py`
-    /// L237-262) over the base class, built from MF2's constants:
-    /// `reasoning_ban` stays the base class's empty (L24: DeepSeek sets
-    /// none), `forced_call_ends_reply` is `FORCED_CALL_ENDS_REPLY` (L258) and
-    /// `no_think_lead` is `NOTHINK_LEAD` (L259, the `CALLS_GAP` `"\n\n"`).
-    /// The `stop_ids` are the caller's: the dialect's one stop text
-    /// (`STOP_TEXTS = (EOS,)`, L256) encoded `parse_special=True` by the
-    /// `stop_ids` property (`serve/service.py` 156-161) needs the model's
-    /// tokenizer, which only the kit's caller holds.
+    /// Build the value from Python's dialect attributes, as a [`DialectSpec`].
     #[must_use]
-    pub fn deepseek41(stop_ids: Vec<u32>) -> Self {
+    pub fn of(spec: &DialectSpec, stop_ids: Vec<u32>) -> Self {
         Self {
-            texts: DialectTexts::deepseek41(),
+            texts: DialectTexts::of(spec),
             stop_ids,
-            reasoning_ban: String::new(),
-            forced_call_ends_reply: flowtilla_models::deepseek41_dialect::FORCED_CALL_ENDS_REPLY,
-            no_think_lead: flowtilla_models::deepseek41_dialect::NOTHINK_LEAD.to_string(),
-        }
-    }
-
-    /// The Gemma 4 dialect's values (`BASALT/serve/models/gemma4.py`
-    /// L388-399) over the base class: `reasoning_ban` stays the base class's
-    /// empty (L24: Gemma4 sets none), `forced_call_ends_reply` is the base
-    /// class's `false` (L25) and `no_think_lead` the base class's `""` (L26).
-    /// The `stop_ids` are the caller's: the dialect's three stop texts
-    /// (`STOP_TEXTS = (END_TURN, EOS, RESPONSE)`, L390) encoded
-    /// `parse_special=True` by the `stop_ids` property (`serve/service.py`
-    /// 156-161) need the model's tokenizer, which only the kit's caller holds.
-    #[must_use]
-    pub fn gemma4(stop_ids: Vec<u32>) -> Self {
-        Self {
-            texts: DialectTexts::gemma4(),
-            stop_ids,
-            reasoning_ban: flowtilla_models::gemma4_dialect::REASONING_BAN.to_string(),
-            forced_call_ends_reply: flowtilla_models::gemma4_dialect::FORCED_CALL_ENDS_REPLY,
-            no_think_lead: flowtilla_models::gemma4_dialect::NOTHINK_LEAD.to_string(),
-        }
-    }
-
-    /// The Muse Glimmer dialect's values (`BASALT/serve/models/museglimmer.py`
-    /// L238-243, the base class `BASALT/serve/models/__init__.py` L20-35):
-    /// the texts of [`DialectTexts::museglimmer`], `reasoning_ban` stays the
-    /// base class's empty (L24: Muse Glimmer sets none),
-    /// `forced_call_ends_reply` is the base class's false (L25) and
-    /// `no_think_lead` the base class's empty (L26). The `stop_ids` are the
-    /// caller's: the dialect's stop texts (`STOP_TEXTS = (EOT, END_TEXT)`,
-    /// L239) encoded `parse_special=True` by the `stop_ids` property
-    /// (`serve/service.py` 156-161) need the model's tokenizer, which only
-    /// the kit's caller holds.
-    #[must_use]
-    pub fn museglimmer(stop_ids: Vec<u32>) -> Self {
-        Self {
-            texts: DialectTexts::museglimmer(),
-            stop_ids,
-            reasoning_ban: String::new(),
-            forced_call_ends_reply: false,
-            no_think_lead: String::new(),
+            reasoning_ban: spec.reasoning_ban.to_string(),
+            forced_call_ends_reply: spec.forced_call_ends_reply,
+            no_think_lead: spec.nothink_lead.to_string(),
         }
     }
 }

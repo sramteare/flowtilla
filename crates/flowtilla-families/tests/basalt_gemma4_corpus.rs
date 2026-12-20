@@ -2,8 +2,9 @@
 #![allow(dead_code)]
 //! The Gemma 4 render goldens: the corpus of `tools/gemma4_fixtures.py`
 //! over the Basalt v0.10.0 @ a4cfc94 reference (`serve/models/gemma4.py`,
-//! `tests/data/gemma4/render_corpus.json`), replayed through the production
-//! Gemma 4 render arm (`flowtilla_engine::basalt::render::gemma4::render`)
+//! `tests/data/gemma4/render_corpus.json`), replayed through the model's
+//! own renderer (`model.renderer.render`, delegating to the production
+//! Gemma 4 render arm `flowtilla_engine::basalt::render::gemma4::render`)
 //! over the checked-in llama.cpp template and the byte-per-char stand-in
 //! tokenizer (`render_models::fake_bpe`, as `basalt_gemma4_render.rs` uses
 //! it).
@@ -14,7 +15,7 @@
 //! `mark_think_literals` / `unmark_think_literals` around the render exactly
 //! as `ServicePrompt.render_text` does for a non-segmented template - the
 //! Rust arm does the same marking, so the Python side must too. The replay
-//! builds the model with `gemma4::render_model` and overrides
+//! builds the model with the families crate's Gemma 4 `render_model` and overrides
 //! `literal_tags` with `gemma4_dialect::literal_tags` over the corpus'
 //! `controls` (the dialect's own tokens; the stand-in tokenizer carries
 //! other control tokens), and derives thinking / preserve from the case's
@@ -38,20 +39,25 @@
 //! `invalid_request_error` or a 500 `server_error` refusal both satisfy
 //! it; requiring the 400 would fail the one such case in the corpus.
 
-use flowtilla_engine::basalt::render::{gemma4, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::RenderModel;
+use flowtilla_engine::family::RenderInput;
 use flowtilla_engine::outcome::EngineError;
+use flowtilla_families::gemma4::engines::basalt as gemma4_basalt;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::gemma4_dialect;
 use serde_json::Value;
 
-#[path = "data/basalt_le4/render_models.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
 mod render_models;
 
 use render_models::fake_bpe;
 
 /// The corpus, relative to this crate's directory (the tests run with the
 /// package root as the working directory).
-const CORPUS: &str = "tests/data/gemma4/render_corpus.json";
+const CORPUS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../flowtilla-engine/tests/data/gemma4/render_corpus.json"
+);
 
 type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
 
@@ -63,7 +69,7 @@ fn corpus() -> Value {
 fn corpus_model(corpus: &Value) -> RenderModel {
     let source = corpus["template"].as_str().expect("the corpus carries the template");
     let tok: &'static Bpe = Box::leak(Box::new(fake_bpe()));
-    let mut model = gemma4::render_model(tok, source).expect("the corpus' template compiles");
+    let mut model = gemma4_basalt::render_model(tok, source).expect("the corpus' template compiles");
     let controls: Vec<&str> = corpus["controls"]
         .as_array()
         .expect("the corpus carries the controls")
@@ -72,18 +78,6 @@ fn corpus_model(corpus: &Value) -> RenderModel {
         .collect();
     model.literal_tags = gemma4_dialect::literal_tags(&controls);
     model
-}
-
-fn corpus_template(model: &RenderModel) -> &flowtilla_models::jinja::ChatTemplate {
-    match &model.template {
-        RenderTemplate::Gemma4(template) => template,
-        RenderTemplate::Qwen4(_)
-        | RenderTemplate::Jinja(_)
-        | RenderTemplate::DeepSeek41
-        | RenderTemplate::MuseGlimmer(_) => {
-            panic!("the corpus model is the Gemma 4 kind, got {:?}", model.template)
-        }
-    }
 }
 
 /// (thinking, preserve) from the case's `kwargs_after` - the kwargs after
@@ -153,15 +147,32 @@ fn render_matches_the_gemma4_render_corpus() {
     let corpus = corpus();
     let cases = corpus["cases"].as_array().expect("the corpus has cases");
     let model = corpus_model(&corpus);
-    let template = corpus_template(&model);
+    assert_eq!(
+        model.renderer.source(),
+        corpus["template"].as_str().expect("the corpus carries the template"),
+        "the model's renderer carries the corpus' template"
+    );
+    assert_eq!(
+        model.renderer.media().video_pad,
+        gemma4_basalt::media().video_pad,
+        "the model's renderer carries the Gemma 4 family's media values"
+    );
     let mut checked = 0usize;
     let mut mismatches: Vec<String> = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap_or("<unnamed>");
         let (thinking, preserve) = case_inputs(case);
         let tools = case.get("tools").filter(|v| !v.is_null()).cloned();
-        let result: Result<Rendered, EngineError> =
-            gemma4::render(&model, template, &case["messages"], tools.as_ref(), thinking, preserve);
+        let result: Result<Rendered, EngineError> = model.renderer.render(
+            &model,
+            &RenderInput {
+                messages: &case["messages"],
+                tools: tools.as_ref(),
+                thinking,
+                effort: None,
+                preserve,
+            },
+        );
         checked += 1;
         if let Some(error) = case.get("error") {
             check_refusal(name, error, &result, &mut mismatches);

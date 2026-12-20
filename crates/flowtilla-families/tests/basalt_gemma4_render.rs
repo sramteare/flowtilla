@@ -11,14 +11,15 @@
 //! `data/basalt_le4/render_models.rs` (the ids are not the pack's; only the
 //! rendered text is asserted here).
 
-use flowtilla_engine::basalt::render::{gemma4, render, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{gemma4, render, RenderModel};
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolSpec,
 };
+use flowtilla_families::gemma4::engines::basalt as gemma4_basalt;
 use flowtilla_models::bpe::Bpe;
 use serde_json::json;
 
-#[path = "data/basalt_le4/render_models.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
 mod render_models;
 
 use render_models::fake_bpe;
@@ -29,7 +30,7 @@ fn tok() -> &'static Bpe {
 
 /// The Gemma 4 render over the stand-in tokenizer and a template of `source`.
 fn gemma4_model(source: &str) -> RenderModel {
-    gemma4::render_model(tok(), source).expect("the template compiles")
+    gemma4_basalt::render_model(tok(), source).expect("the template compiles")
 }
 
 fn text(role: Role, body: &str) -> ChatMessage {
@@ -211,15 +212,17 @@ fn the_effort_hook_is_the_identity_and_refuses_a_number() {
     );
 }
 
-/// The render carries the dialect's values: the `Gemma4` template variant, the
+/// The render carries the dialect's values: the Gemma 4 renderer's template
+/// source, the
 /// own-token-aware literal tags, the caps as `/props`' `chat_template_caps`
 /// (serve/models/gemma4.py 393-399, 422-425).
 #[test]
 fn the_render_carries_the_dialects_values() {
     let model = gemma4_model("{{ messages[0].content }}");
-    assert!(
-        matches!(model.template, RenderTemplate::Gemma4(_)),
-        "the template variant is the Gemma 4 one"
+    assert_eq!(
+        model.renderer.source(),
+        "{{ messages[0].content }}",
+        "the renderer carries the Gemma 4 pack's template source"
     );
     assert!(
         model

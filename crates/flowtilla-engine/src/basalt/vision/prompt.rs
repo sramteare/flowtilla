@@ -19,6 +19,7 @@ use crate::basalt::session::text_prompt::{overflow_error_text, room_error_text};
 use crate::basalt::vision::cache::MediaResult;
 use crate::basalt::vision::sources::{IMAGE, VIDEO};
 use crate::basalt::vision::video::{Sampling, VideoOptions};
+use crate::dialect_spec::DialectSpec;
 use crate::generate::{ChatMessage, ContentPart, Role};
 use crate::outcome::EngineError;
 use crate::shaping::CTX_SLACK;
@@ -59,78 +60,30 @@ pub struct MediaDialect {
     pub image_wrap: Option<(&'static str, &'static str)>,
 }
 
-/// The Qwen dialect's media values (basalt @ 0db0a4faa `serve/models/qwen.py`
-/// 16-17, 33-36 over `serve/models/__init__.py` 28-32): the Qwen3.8 family.
-pub const QWEN: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::qwen_dialect::IMAGE_PAD,
-    image_start: flowtilla_models::qwen_dialect::IMAGE_START,
-    video_pad: flowtilla_models::qwen_dialect::VIDEO_PAD,
-    video_marker: flowtilla_models::qwen_dialect::VIDEO_MARKER,
-    video_text: flowtilla_models::qwen_dialect::video_text,
-    video_max_tokens: 0,
-    image_wrap: None,
-};
-
-/// The Qwen4 dialect's media values (basalt @ 0db0a4faa `serve/models/qwen4.py`
-/// 117, 122-124): the Qwen3.8 values with the video processor's own budget and
-/// the marker's pad-only replacement.
-pub const QWEN4: MediaDialect = MediaDialect {
-    video_text: flowtilla_models::qwen4_dialect::video_text,
-    video_max_tokens: flowtilla_models::qwen4_dialect::VIDEO_MAX_TOKENS,
-    ..QWEN
-};
-
-/// The `DeepSeek41` family reads no video (`serve/models/deepseek41.py`
-/// 237-255: `video_pad` inherits the base "" ), and its image pad is the
-/// encoder's placeholder with every pad an image row (`image_start` "").
-pub const DEEPSEEK41: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::deepseek41_encoding::IMAGE_PLACEHOLDER,
-    image_start: "",
-    video_pad: "",
-    video_marker: "",
-    video_text: no_video_text,
-    video_max_tokens: 0,
-    image_wrap: None,
-};
-
-/// The Muse Glimmer dialect's media values (basalt @ v0.10.0
-/// `serve/models/museglimmer.py` 237-248: `image_pad` `IMAGE_PAD`, `image_start`
-/// "" - every pad is an image row, `video_pad`/`video_marker` `VIDEO_PAD`,
-/// `video_text` the dialect's own groups' text, no video budget of its own)
-/// with the `image_ids` wrap (`museglimmer.py` 186-190, 277-278): an image's
-/// pad run is `<|image_start|>`, the rows and `<|image_end|>` - the template's
-/// marker carries no start token, so the wrap says which run is an image.
-pub const MUSEGLIMMER: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::museglimmer_dialect::IMAGE_PAD,
-    image_start: "",
-    video_pad: flowtilla_models::museglimmer_dialect::VIDEO_PAD,
-    video_marker: flowtilla_models::museglimmer_dialect::VIDEO_MARKER,
-    video_text: flowtilla_models::museglimmer_dialect::video_text,
-    video_max_tokens: 0,
-    image_wrap: Some((
-        flowtilla_models::museglimmer_dialect::IMAGE_START,
-        flowtilla_models::museglimmer_dialect::IMAGE_END,
-    )),
-};
-
-/// The `Gemma4` family reads no video (`serve/models/gemma4.py` 388-395:
-/// `video_pad` inherits the base "" ); its image pad is `<|image|>` and the
-/// token its pad run follows is `<|image>` - the renderer expands the
-/// template's `<|image|>` to the `<|image><|image|><image|>` block the
-/// expansion reads (serve/models/gemma4.py 362-364, 393-394).
-pub const GEMMA4: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::gemma4_dialect::IMAGE_PAD,
-    image_start: flowtilla_models::gemma4_dialect::IMAGE,
-    video_pad: "",
-    video_marker: "",
-    video_text: no_video_text,
-    video_max_tokens: 0,
-    image_wrap: None,
-};
+impl MediaDialect {
+    /// Build the value from Python's dialect attributes, as a [`DialectSpec`].
+    #[must_use]
+    pub fn of(
+        spec: &DialectSpec,
+        video_text: fn(&[f64], usize) -> String,
+        image_wrap: Option<(&'static str, &'static str)>,
+    ) -> Self {
+        Self {
+            image_pad: spec.image_pad,
+            image_start: spec.image_start,
+            video_pad: spec.video_pad,
+            video_marker: spec.video_marker,
+            video_text,
+            video_max_tokens: spec.video_max_tokens,
+            image_wrap,
+        }
+    }
+}
 
 /// The `DeepSeek41` family's `video_text`: unreachable - a video part is refused
 /// before the splice (`check_videos`, "this model reads no video").
-fn no_video_text(_times: &[f64], _rows: usize) -> String {
+#[must_use]
+pub fn no_video_text(_times: &[f64], _rows: usize) -> String {
     String::new()
 }
 

@@ -21,6 +21,9 @@ mod shaper_dialect;
 #[path = "data/shaping_le1/sink_units.rs"]
 mod sink_units;
 
+#[path = "support/dialects.rs"]
+mod dialects;
+
 /// A whole zero-argument call of `done` (the LA8 tools), closed on its tags.
 const CALL_DONE: &str = "<tool_call>\n<function=done>\n</function>\n</tool_call>";
 

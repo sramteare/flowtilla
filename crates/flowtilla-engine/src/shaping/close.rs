@@ -49,6 +49,8 @@
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::byte_tok::ByteTokenizer;
 
+use crate::dialect_spec::DialectSpec;
+
 /// The tokenizer seam of the close plan: Python's
 /// `self.tok.encode(text, parse_special=...)` - every call of S2165-2219
 /// leaves the `plain` ranges and the `cuts` at their defaults, so this seam
@@ -103,82 +105,15 @@ pub struct DialectTexts {
 }
 
 impl DialectTexts {
-    /// The Qwen values (`BASALT/serve/models/qwen.py` L13-14) over the base
-    /// class: no answer lead (L22) and two call newlines (L26).
+    /// Build the value from Python's dialect attributes, as a [`DialectSpec`].
     #[must_use]
-    pub fn qwen() -> Self {
+    pub fn of(spec: &DialectSpec) -> Self {
         Self {
-            reasoning_close: "\n</think>\n\n".to_string(),
-            reasoning_wrap_up: "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
-                .to_string(),
-            answer_lead: String::new(),
-            call_newlines: 2,
-            thinks_in_blocks: false,
-        }
-    }
-
-    /// The Qwen4 values (`BASALT/serve/models/qwen4.py` L113-114) over the
-    /// base class: no answer lead (L22) and two call newlines (L26).
-    #[must_use]
-    pub fn qwen4() -> Self {
-        Self {
-            reasoning_close: "</think>".to_string(),
-            reasoning_wrap_up: "\n\nI have thought about this long enough; time to give my answer.</think>".to_string(),
-            answer_lead: String::new(),
-            call_newlines: 2,
-            thinks_in_blocks: false,
-        }
-    }
-
-    /// The DeepSeek-V4.1 values (`BASALT/serve/models/deepseek41.py`
-    /// L237-262) over the base class: the close `"\n</think>"` (L257,
-    /// `flowtilla_models::deepseek41_dialect::REASONING_CLOSE`), and the
-    /// base class's own for the rest - no wrap-up (L21), no answer lead
-    /// (L22), two call newlines (L26) and no thinking blocks (L35);
-    /// DeepSeek sets none of them.
-    #[must_use]
-    pub fn deepseek41() -> Self {
-        Self {
-            reasoning_close: flowtilla_models::deepseek41_dialect::REASONING_CLOSE.to_string(),
-            reasoning_wrap_up: String::new(),
-            answer_lead: String::new(),
-            call_newlines: 2,
-            thinks_in_blocks: false,
-        }
-    }
-
-    /// The Gemma 4 values (`BASALT/serve/models/gemma4.py` L388-399) over the
-    /// base class: the close `"<channel|>"` (L391,
-    /// `flowtilla_models::gemma4_dialect::REASONING_CLOSE`), and the base
-    /// class's own for the rest - no wrap-up (L21), no answer lead (L22) and
-    /// no thinking blocks (L35) - except `call_newlines` `0` (L392: a call
-    /// follows the thinking's close or the answer directly).
-    #[must_use]
-    pub fn gemma4() -> Self {
-        Self {
-            reasoning_close: flowtilla_models::gemma4_dialect::REASONING_CLOSE.to_string(),
-            reasoning_wrap_up: String::new(),
-            answer_lead: String::new(),
-            call_newlines: 0,
-            thinks_in_blocks: false,
-        }
-    }
-
-    /// The Muse Glimmer values (`BASALT/serve/models/museglimmer.py`
-    /// L241-243) over the base class: the close is `EOM + START + ROLE`
-    /// (L241, `flowtilla_models::museglimmer_dialect::REASONING_CLOSE`) -
-    /// reasoning that reached its budget ends its message, the next message
-    /// opens and the model names its recipient - and the base class's own for
-    /// the rest: no wrap-up (L21), no answer lead (L22), zero call newlines
-    /// (L243) and no thinking blocks (L35).
-    #[must_use]
-    pub fn museglimmer() -> Self {
-        Self {
-            reasoning_close: flowtilla_models::museglimmer_dialect::REASONING_CLOSE.to_string(),
-            reasoning_wrap_up: String::new(),
-            answer_lead: String::new(),
-            call_newlines: 0,
-            thinks_in_blocks: false,
+            reasoning_close: spec.reasoning_close.to_string(),
+            reasoning_wrap_up: spec.reasoning_wrap_up.to_string(),
+            answer_lead: spec.answer_lead.to_string(),
+            call_newlines: spec.call_newlines,
+            thinks_in_blocks: spec.thinks_in_blocks,
         }
     }
 }

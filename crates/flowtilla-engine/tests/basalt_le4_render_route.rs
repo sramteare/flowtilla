@@ -7,16 +7,23 @@
 //! of the same request already carrying the form Python's rule produces, never
 //! a value copied from a run.
 
-use flowtilla_engine::basalt::render::{deepseek41, qwen4_effort_hook, render, RenderModel, RenderTemplate};
+use std::sync::Arc;
+
+use flowtilla_engine::basalt::render::{render, RenderModel};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
-use flowtilla_models::qwen4_encoding::EncodeOptions;
 use serde_json::Value;
 
 #[path = "data/basalt_le4/render_models.rs"]
 mod render_models;
+
+#[path = "support/renderers.rs"]
+mod renderers;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 
 use render_models::{base_effort, fake_bpe, qwen_forced_opening};
 
@@ -28,12 +35,12 @@ fn tok() -> &'static Bpe {
 fn qwen4_model() -> RenderModel {
     RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
+        renderer: Arc::new(renderers::Qwen4Renderer::new()),
         tok: tok(),
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }
@@ -43,7 +50,9 @@ fn qwen4_model() -> RenderModel {
 fn jinja_model(source: &str) -> RenderModel {
     RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Jinja(ChatTemplate::new(source).expect("the template compiles")),
+        renderer: Arc::new(renderers::JinjaRenderer::new(
+            ChatTemplate::new(source).expect("the template compiles"),
+        )),
         tok: tok(),
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
@@ -328,7 +337,7 @@ fn the_developer_word_reaches_the_jinja_template() {
 /// for the same word.
 #[test]
 fn a_developer_message_is_refused_on_deepseek41() {
-    let model = deepseek41::render_model(tok());
+    let model = renderers::deepseek41_model(tok());
     let request = GenRequest::new(Prompt::Messages(vec![text(Role::Developer, "hi")]), 64);
     let error = render(&model, &request, 4096).expect_err("the unknown role is refused");
     let EngineError::Failed { status, message, .. } = error else {

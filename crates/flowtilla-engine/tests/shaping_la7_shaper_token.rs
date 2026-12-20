@@ -15,6 +15,9 @@ mod shaper_dialect;
 use shaper_dialect::{marks, qwen_dialect};
 #[path = "data/shaping_la7/shaper_units.rs"]
 mod shaper_units;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaper_units::unit_cfg;
 
 /// The Traps' `n` rule: `n += 1` runs BEFORE the stop-id test, so the end

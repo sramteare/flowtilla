@@ -4,14 +4,12 @@
 //! `effort_level` (244-245), the DSML-aware literal tags (267-269) and the
 //! dialect's `caps` as `/props`'s `chat_template_caps` (241-242).
 
-use flowtilla_models::bpe::Bpe;
 use flowtilla_models::deepseek41_dialect::{self, DeepseekTemplate, EffortInput};
-use flowtilla_models::literals::control_literals;
 use serde_json::{json, Map, Value};
 
 use crate::outcome::EngineError;
 
-use super::{RenderModel, RenderTemplate};
+use super::RenderModel;
 
 /// The pieces the parent's template match carries on for one render.
 type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
@@ -69,34 +67,6 @@ pub fn effort_value(effort: &str) -> Value {
 #[must_use]
 pub fn caps_json() -> Map<String, Value> {
     super::caps_json(&deepseek41_dialect::CAPS)
-}
-
-/// Build the `DeepSeek41` chat render of one model: MF2's `DeepseekTemplate`
-/// (basalt @ 0db0a4faa, serve/models/deepseek41.py 260-261: `template` hands
-/// back a `DeepseekTemplate` and ignores the pack's Jinja source) over the
-/// model's own leaked tokenizer, with the dialect's values - `nothink_lead`
-/// `CALLS_GAP` (259), `forced_opening` (271-273), the identity `effort_level`
-/// (244-245), `minimal_off` true (the base `minimal_effort = False`,
-/// serve/models/__init__.py 38, not overridden) and the DSML-aware literal
-/// tags (267-269) over the tokenizer's control literals.
-#[must_use]
-pub fn render_model(tok: &'static Bpe) -> RenderModel {
-    // serve/service.py 181: `self._literals = dialect.literal_tags(
-    // control_literals(tok))`.
-    let controls = control_literals(tok);
-    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
-    RenderModel {
-        template: RenderTemplate::DeepSeek41,
-        tok,
-        no_think_lead: deepseek41_dialect::NOTHINK_LEAD.to_string(),
-        forced_opening: deepseek41_dialect::forced_opening,
-        // Python's default; the config cannot set it yet.
-        fit_max_tokens: false,
-        effort_level,
-        minimal_off: true,
-        literal_tags: deepseek41_dialect::literal_tags(&refs),
-        caps: caps_json(),
-    }
 }
 
 /// The `DeepSeek41` arm of the render's template match (the parent's

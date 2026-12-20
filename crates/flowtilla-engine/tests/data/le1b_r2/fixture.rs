@@ -50,7 +50,7 @@ pub const BUDGET: i64 = 4;
 /// the wrap-up close keeps its room (S2186-2189) and pass 2 keeps `max_new - n` (S1917).
 pub const MAX_NEW: u32 = 256;
 
-/// The Qwen wrap-up the budget's close writes (`DialectTexts::qwen`'s `reasoning_wrap_up`,
+/// The Qwen wrap-up the budget's close writes (`qwen_texts`'s `reasoning_wrap_up`,
 /// the Python's `serve/models/qwen.py` L21, chosen at S2178-2180).
 pub const WRAP_UP: &str = "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n";
 
@@ -64,7 +64,7 @@ pub const FORCE: &str = "<tool_call>\n<function=search>\n";
 pub const BAN: &str = "<|content_thinking|>";
 
 /// The Qwen bare close: what the ended-thinking close writes and what the budget's close
-/// falls back to when the wrap-up does not fit (`DialectTexts::qwen`'s `reasoning_close`,
+/// falls back to when the wrap-up does not fit (`qwen_texts`'s `reasoning_close`,
 /// `serve/models/qwen.py` L13, chosen at S2162-2175 / S2178-2180).
 pub const CLOSE: &str = "\n</think>\n\n";
 

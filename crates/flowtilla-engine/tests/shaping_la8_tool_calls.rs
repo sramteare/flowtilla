@@ -25,6 +25,9 @@ mod shaper_units;
 use shaper_units::unit_cfg;
 #[path = "data/shaping_la7/shaper_start.rs"]
 mod shaper_start;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaper_start::start;
 
 /// The parser's `tools`: the corpus session's `openai_to_messages` pair.

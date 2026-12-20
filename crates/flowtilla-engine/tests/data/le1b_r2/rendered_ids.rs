@@ -26,18 +26,18 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use flowtilla_engine::basalt::backend::session_task::{PromptIdsCell, SinkFacts, SinkMaker};
-use flowtilla_engine::basalt::render::{encode_rendered, qwen4_effort_hook, render_text, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{encode_rendered, render_text, RenderModel};
 use flowtilla_engine::basalt::session::text_prompt;
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, FinishReason, GenEvent, GenRequest, GenStream, Prompt, Role,
 };
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::qwen4_encoding::EncodeOptions;
 
 use super::render_helpers::junction_bpe;
 use super::render_models::{fake_bpe, qwen_forced_opening};
 use crate::fixture::{collect, ids, maker, sink_n, Served, BUDGET, MAX_NEW, WRAP_UP};
+use crate::renderers;
 
 /// The bound of every await: the fake decodes one token per 20 ms (`fake_batch.py` 20, 240).
 const WAIT: Duration = Duration::from_secs(30);
@@ -92,12 +92,12 @@ const FAKE_SPECIALS: [&str; 7] = [
 pub fn rendered_model(tok: &'static Bpe) -> RenderModel {
     RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
+        renderer: Arc::new(renderers::Qwen4Renderer::new()),
         tok,
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: crate::dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }
