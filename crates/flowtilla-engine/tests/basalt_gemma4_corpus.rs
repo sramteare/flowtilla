@@ -112,22 +112,13 @@ fn first_difference(golden: &str, got: &str) -> String {
 /// only the refusal itself is required (a 400 `invalid_request_error`
 /// or the 500 `server_error` the Rust arm gives a template error),
 /// never the message.
-fn check_refusal(
-    name: &str,
-    error: &Value,
-    result: &Result<Rendered, EngineError>,
-    mismatches: &mut Vec<String>,
-) {
+fn check_refusal(name: &str, error: &Value, result: &Result<Rendered, EngineError>, mismatches: &mut Vec<String>) {
     match result {
         Ok(_) => mismatches.push(format!(
             "{name}: the reference raised {:?} ({:?}), the render answered Ok",
             error["type"], error["message"]
         )),
-        Err(EngineError::Failed {
-            status,
-            kind,
-            message,
-        }) => {
+        Err(EngineError::Failed { status, kind, message }) => {
             if error["type"].as_str() == Some("ValueError") {
                 if status != &Some(400) || kind != "invalid_request_error" {
                     mismatches.push(format!(

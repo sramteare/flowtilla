@@ -397,9 +397,7 @@ fn json_str(s: &str, i: usize) -> Result<Option<(String, usize)>, ValueError> {
                             if s[pos..].starts_with("\\u") {
                                 match unicode_escape(s, pos)? {
                                     Some((low, after)) if (0xdc00..0xe000).contains(&low) => {
-                                        let combined = 0x10000
-                                            + ((unit - 0xd800) << 10)
-                                            + (low - 0xdc00);
+                                        let combined = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00);
                                         out.push(char::from_u32(combined).unwrap_or(char::REPLACEMENT_CHARACTER));
                                         pos = after;
                                     }

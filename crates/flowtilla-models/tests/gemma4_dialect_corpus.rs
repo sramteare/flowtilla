@@ -19,10 +19,9 @@
 //! `dialect_no_rust_api_attributes_are_recorded`, and listed in the report.
 
 use flowtilla_models::gemma4_dialect::{
-    effort_level, forced_opening, literal_tags, template_kwargs, Gemma4Parser, BOS, CALL, CALL_END,
-    CALL_NEWLINES, CAPS, CHANNEL, CLOSE, END_TURN, EOS, FORCED_CALL_ENDS_REPLY, HEAD, IMAGE, IMAGE_END,
-    IMAGE_PAD, IN_ENGINE_VISION, MARK0, NAME, NOTHINK_LEAD, OWN_TOKENS, QUOTE, REASONING_BAN,
-    REASONING_CLOSE, RESPONSE, STOP_TEXTS, THOUGHT,
+    effort_level, forced_opening, literal_tags, template_kwargs, Gemma4Parser, BOS, CALL, CALL_END, CALL_NEWLINES,
+    CAPS, CHANNEL, CLOSE, END_TURN, EOS, FORCED_CALL_ENDS_REPLY, HEAD, IMAGE, IMAGE_END, IMAGE_PAD, IN_ENGINE_VISION,
+    MARK0, NAME, NOTHINK_LEAD, OWN_TOKENS, QUOTE, REASONING_BAN, REASONING_CLOSE, RESPONSE, STOP_TEXTS, THOUGHT,
 };
 use flowtilla_models::parse::{Event, EventKind, ToolCall};
 use flowtilla_models::qwen4_dialect::EffortInput;
@@ -92,7 +91,11 @@ fn want_event(v: &Value) -> Event {
 #[test]
 fn constants_match_corpus() {
     let c = &read_corpus()["constants"];
-    assert_eq!(c.as_object().map_or(0, serde_json::Map::len), 16, "the corpus holds 16 constants");
+    assert_eq!(
+        c.as_object().map_or(0, serde_json::Map::len),
+        16,
+        "the corpus holds 16 constants"
+    );
     let mut fails: Vec<String> = Vec::new();
 
     let strs: [(&str, &str, &Value); 14] = [
@@ -141,7 +144,11 @@ fn constants_match_corpus() {
 #[test]
 fn dialect_matches_corpus() {
     let d = &read_corpus()["dialect"];
-    assert_eq!(d.as_object().map_or(0, serde_json::Map::len), 23, "the corpus holds 23 dialect attributes");
+    assert_eq!(
+        d.as_object().map_or(0, serde_json::Map::len),
+        23,
+        "the corpus holds 23 dialect attributes"
+    );
     let mut fails: Vec<String> = Vec::new();
 
     let strs: [(&str, &str, &Value); 7] = [
@@ -175,7 +182,9 @@ fn dialect_matches_corpus() {
     }
     match d["forced_call_ends_reply"].as_bool() {
         Some(b) if b == FORCED_CALL_ENDS_REPLY => {}
-        other => fails.push(format!("forced_call_ends_reply: got {FORCED_CALL_ENDS_REPLY}, want {other:?}")),
+        other => fails.push(format!(
+            "forced_call_ends_reply: got {FORCED_CALL_ENDS_REPLY}, want {other:?}"
+        )),
     }
     match d["thinks_in_blocks"].as_bool() {
         Some(b) if b == THINKS_IN_BLOCKS => {}
@@ -197,7 +206,9 @@ fn dialect_matches_corpus() {
         a.iter().map(|v| v.as_str().unwrap_or_default()).collect::<Vec<&str>>()
     });
     if want_marked != MARKED_CONTROLS.to_vec() {
-        fails.push(format!("marked_controls: got {MARKED_CONTROLS:?}, want {want_marked:?}"));
+        fails.push(format!(
+            "marked_controls: got {MARKED_CONTROLS:?}, want {want_marked:?}"
+        ));
     }
 
     if let Some(caps) = d["caps"].as_object() {
@@ -404,7 +415,9 @@ fn parser_matches_corpus() {
     let mut fails: Vec<String> = Vec::new();
 
     for case in &cases {
-        let name = case["name"].as_str().unwrap_or_else(|| panic!("a parser case has no `name`: {case}"));
+        let name = case["name"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a parser case has no `name`: {case}"));
         let thinking = case["thinking"]
             .as_bool()
             .unwrap_or_else(|| panic!("{name}: parser case is missing `thinking`"));
