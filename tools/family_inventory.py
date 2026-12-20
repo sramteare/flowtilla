@@ -55,6 +55,13 @@ KNOWN_ITEMS = {
     "MUSEGLIMMER": "museglimmer",
 }
 
+# Items that live in a family module (qwen_dialect / qwen4_dialect) but
+# are shared by every family: `Caps` is used by every family's CAPS and
+# `EffortInput` is the effort type all render modules use, whatever
+# family they belong to.  References to them get family `shared`, not
+# the family of the module they happen to be defined in.
+SHARED_ITEMS = {"Caps", "EffortInput"}
+
 # Rust items mapped to the Python `Dialect` members they implement.
 # Plain data so a reviewer can read it.  A key matches when it is the
 # enclosing fn/impl/const/enum name, or appears as a `_`-separated word
@@ -86,7 +93,32 @@ RENDER_TEMPLATE_FAMILY = {"Jinja": "qwen"}
 # Functions that take a dialect/template and answer family-specific
 # behaviour.  A call site is a dispatch point in its own right: the
 # caller does not switch on the family, but the call dispatches on it.
-DISPATCH_CALLS = ("dialect_for", "media_dialect", "render_text")
+# `render_text` is not here: its family switch is inside `render.rs`,
+# already listed as enum-match / enum-test rows.
+DISPATCH_CALLS = ("dialect_for", "media_dialect")
+
+# `pre` values in `bpe.rs` comparisons, mapped to the family whose
+# pack uses them.  `joyai-llm` is the DeepSeek-V4.1 pack's pre
+# (crates/flowtilla-models/tests/deepseek41_tokenizer.rs and the
+# DeepSeek-V4.1 tokenizer corpus generator name it as such; the
+# `bpe.rs` comments alone do not name a family).  `qwen35` is Qwen3.5,
+# the plain Qwen family.
+PRE_KEY_FAMILY = {
+    "qwen4": "qwen4",
+    "qwen35": "qwen",
+    "museglimmer": "museglimmer",
+    "joyai-llm": "deepseek41",
+}
+
+# Kinds that are dispatch points.  `family-ref` / `family-mod` are
+# references, not dispatch; `family-module` is its own role.
+DISPATCH_KINDS = frozenset((
+    "enum-match", "enum-test", "enum-construct", "family-fn",
+    "family-impl", "family-const", "dispatch-call",
+    "pretokenizer-key", "string-key"))
+REFERENCE_KINDS = frozenset(("family-ref", "family-mod"))
+# Strongest first.
+ROLE_ORDER = ("family-module", "dispatch", "reference", "shared")
 
 DIALECT_RS = Path("crates/flowtilla-engine/src/basalt/pack/dialect.rs")
 RENDER_RS = Path("crates/flowtilla-engine/src/basalt/render.rs")
@@ -217,6 +249,20 @@ def tokenize(src):
             toks.append(Token("string", src[start:j], _unescape(src[start + 1:max(start + 1, j - 1)]), tline, start, j))
             advance_to(j)
             continue
+        if c == "b" and i + 1 < n and src[i + 1] == "r" and i + 2 < n \
+                and (src[i + 2] == '"' or (src[i + 2] == "#" and '"' in src[i + 2:i + 11])):
+            # Raw byte string `br"..."` / `br#"..."#`: no escapes.
+            hashes = 0
+            j = i + 2
+            while j < n and src[j] == "#":
+                hashes += 1; j += 1
+            if j < n and src[j] == '"':
+                closer = '"' + "#" * hashes
+                k = src.find(closer, j + 1)
+                end = n if k == -1 else k + len(closer)
+                toks.append(Token("string", src[start:end], src[j + 1:n if k == -1 else k], tline, start, end))
+                advance_to(end)
+                continue
         if c == "b" and i + 1 < n and src[i + 1] == '"':
             j = i + 2
             while j < n:
@@ -284,7 +330,7 @@ def tokenize(src):
             continue
         if c.isdigit():
             j = i
-            while j < n and (src[j] in _IDENT_CHAR or (src[j] == "." and j + 1 < n and src[j + 1] != ".")):
+            while j < n and (src[j] in _IDENT_CHAR or (src[j] == "." and j + 1 < n and src[j + 1].isdigit())):
                 j += 1
             toks.append(Token("number", src[start:j], None, tline, start, j))
             advance_to(j)
@@ -317,25 +363,52 @@ def brace_end(toks, open_idx):
     return None
 
 
-def _cfg_test_attr(toks, i):
-    """If toks[i] starts `#[cfg(... test ...)]`, return index past `]`, else None."""
-    if not (_is(toks[i], "#") and _is(toks[i + 1], "[") and _is(toks[i + 2], "cfg")
-            and _is(toks[i + 3], "(")):
+def _cfg_expr_is_test(inner):
+    """True only for `test` or `all(test, ...)` (direct `test` argument)."""
+    if len(inner) == 1 and inner[0].kind == "ident" and inner[0].text == "test":
+        return True
+    if len(inner) >= 4 and inner[0].kind == "ident" and inner[0].text == "all" \
+            and _is(inner[1], "(") and _is(inner[-1], ")"):
+        depth = 0
+        for t in inner[2:-1]:
+            if t.text == "(":
+                depth += 1
+            elif t.text == ")":
+                depth -= 1
+            elif depth == 0 and t.kind == "ident" and t.text == "test":
+                return True
+    return False
+
+
+def _cfg_bracket_is_test(toks, bracket_idx):
+    """(is_test, index_past_]) for `#[cfg(...)]` / `#![cfg(...)]` at `[`."""
+    if bracket_idx + 2 >= len(toks):
+        return None
+    if not (_is(toks[bracket_idx], "[") and toks[bracket_idx + 1].kind == "ident"
+            and toks[bracket_idx + 1].text == "cfg" and _is(toks[bracket_idx + 2], "(")):
         return None
     depth = 0
-    has_test = False
-    for j in range(i + 3, len(toks)):
+    for j in range(bracket_idx + 2, len(toks)):
         if toks[j].text == "(":
             depth += 1
         elif toks[j].text == ")":
             depth -= 1
             if depth == 0:
-                if _is(toks[j + 1], "]"):
-                    return j + 2 if has_test else None
+                if j + 1 < len(toks) and _is(toks[j + 1], "]"):
+                    return _cfg_expr_is_test(toks[bracket_idx + 3:j]), j + 2
                 return None
-        elif toks[j].kind == "ident" and toks[j].text == "test":
-            has_test = True
     return None
+
+
+def _cfg_test_attr(toks, i):
+    """If toks[i] starts a test `#[cfg(...)]`, return index past `]`, else None."""
+    if i + 1 >= len(toks) or not _is(toks[i], "#") or not _is(toks[i + 1], "["):
+        return None
+    parsed = _cfg_bracket_is_test(toks, i + 1)
+    if parsed is None:
+        return None
+    is_test, past = parsed
+    return past if is_test else None
 
 
 def find_test_regions(toks, file_path):
@@ -346,6 +419,11 @@ def find_test_regions(toks, file_path):
     declarations pointing at `name.rs` / `name/mod.rs` beside
     `file_path`, which are test files entirely.
     """
+    # An inner `#![cfg(test)]` at the top makes the whole file test code.
+    if len(toks) >= 3 and _is(toks[0], "#") and _is(toks[1], "!"):
+        parsed = _cfg_bracket_is_test(toks, 2)
+        if parsed is not None and parsed[0]:
+            return [(0, len(toks) - 1)], []
     regions = []
     external = []
     i = 0
@@ -356,7 +434,7 @@ def find_test_regions(toks, file_path):
             continue
         j = past
         # Skip stacked attributes.
-        while _is(toks[j], "#") and _is(toks[j + 1], "["):
+        while j + 1 < len(toks) and _is(toks[j], "#") and _is(toks[j + 1], "["):
             k = j + 2
             depth = 1
             while k < len(toks) and depth:
@@ -367,27 +445,56 @@ def find_test_regions(toks, file_path):
                 k += 1
             j = k
         end = None
-        if _is(toks[j], "mod") and j + 1 < len(toks) and toks[j + 1].kind == "ident":
-            name = toks[j + 1].text
-            if _is(toks[j + 2], ";"):
-                for cand in (file_path.parent / f"{name}.rs",
-                             file_path.parent / name / "mod.rs"):
+        # Skip `pub` / `pub(crate)` before `mod`.
+        mod_idx = j
+        if mod_idx < len(toks) and _is(toks[mod_idx], "pub"):
+            mod_idx += 1
+            if mod_idx + 2 < len(toks) and _is(toks[mod_idx], "("):
+                mod_idx += 3  # `(` ident `)`
+        if mod_idx < len(toks) and _is(toks[mod_idx], "mod") \
+                and mod_idx + 1 < len(toks) and toks[mod_idx + 1].kind == "ident":
+            name = toks[mod_idx + 1].text
+            if mod_idx + 2 < len(toks) and _is(toks[mod_idx + 2], ";"):
+                candidates = [file_path.parent / f"{name}.rs",
+                              file_path.parent / name / "mod.rs"]
+                if name == "tests" and file_path.stem not in ("mod", "lib", "main"):
+                    # `mod tests;` in foo.rs is foo/tests.rs, not tests.rs
+                    # beside foo.rs (beside it only for mod/lib/main).
+                    candidates = [file_path.parent / file_path.stem / f"{name}.rs",
+                                  file_path.parent / file_path.stem / name / "mod.rs"
+                                  ] + candidates
+                for cand in candidates:
                     if cand.is_file():
                         external.append(cand)
                         break
-                end = j + 2
-            elif _is(toks[j + 2], "{"):
-                end = brace_end(toks, j + 2)
+                end = mod_idx + 2
+            elif mod_idx + 2 < len(toks) and _is(toks[mod_idx + 2], "{"):
+                end = brace_end(toks, mod_idx + 2)
         if end is None:
-            # fn / impl / struct / ...: first `{` (brace-matched) or `;`.
+            # fn / impl / struct / ...: the `}` matching the first `{`
+            # at bracket depth 0, or a `;` at bracket depth 0 when no
+            # `{` comes first.  `;` inside `[]`/`()` (e.g. `[u8; 4]`)
+            # does not end the region.
+            paren = brack = 0
             k = j
-            while k < len(toks) and not _is(toks[k], "{") and not _is(toks[k], ";"):
+            while k < len(toks):
+                t = toks[k]
+                if t.text == "(":
+                    paren += 1
+                elif t.text == ")":
+                    paren = max(0, paren - 1)
+                elif t.text == "[":
+                    brack += 1
+                elif t.text == "]":
+                    brack = max(0, brack - 1)
+                elif paren == 0 and brack == 0 and t.text == "{":
+                    end = brace_end(toks, k)
+                    break
+                elif paren == 0 and brack == 0 and t.text == ";":
+                    end = k
+                    break
                 k += 1
-            if k < len(toks) and _is(toks[k], "{"):
-                end = brace_end(toks, k)
-            elif k < len(toks):
-                end = k
-            else:
+            if end is None:
                 end = j
         if end is None:
             end = j
@@ -420,8 +527,20 @@ def find_items(toks):
     for i, tok in enumerate(toks):
         if tok.kind == "ident" and tok.text == "fn" and i + 1 < len(toks) and toks[i + 1].kind == "ident":
             name = toks[i + 1].text
+            # First `{`/`;` at bracket depth 0 (a `;` in `[u8; 4]` is not it).
+            paren = brack = 0
             k = i + 2
-            while k < len(toks) and not _is(toks[k], "{") and not _is(toks[k], ";"):
+            while k < len(toks):
+                if toks[k].text == "(":
+                    paren += 1
+                elif toks[k].text == ")":
+                    paren = max(0, paren - 1)
+                elif toks[k].text == "[":
+                    brack += 1
+                elif toks[k].text == "]":
+                    brack = max(0, brack - 1)
+                elif paren == 0 and brack == 0 and toks[k].text in ("{", ";"):
+                    break
                 k += 1
             if k < len(toks) and _is(toks[k], "{"):
                 end = brace_end(toks, k)
@@ -551,7 +670,10 @@ def parse_use_tree(toks, i):
             j += 1
             continue
         break
-    if not entries and segments:
+    if not entries and segments and j < len(toks) and _is(toks[j], "*"):
+        entries.append(("*", segments))
+        j += 1
+    elif not entries and segments:
         if _is(toks[j], "as") and j + 1 < len(toks) and toks[j + 1].kind == "ident":
             entries.append((toks[j + 1].text, segments))
             j += 2
@@ -562,16 +684,29 @@ def parse_use_tree(toks, i):
     return entries, j
 
 
+class Imports(dict):
+    """Imported name -> path segments, plus `.globs`: module paths of
+    `use ...::*;` imports (any item used from such a module)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.globs = []
+
+
 def collect_imports(toks, regions):
     """Map imported name -> path segments for `use` statements outside
     test regions."""
-    imports = {}
+    imports = Imports()
+    imports.globs = []
     i = 0
     while i < len(toks):
         if toks[i].kind == "ident" and toks[i].text == "use" and not in_regions(regions, i):
             entries, j = parse_use_tree(toks, i + 1)
             for name, path in entries:
-                imports[name] = path
+                if name == "*":
+                    imports.globs.append(path)
+                else:
+                    imports[name] = path
             i = max(j, i + 1)
         else:
             i += 1
@@ -599,7 +734,8 @@ def parse_enum_variants(toks, enum_name):
                     depth += 1
                 elif t.text == "}":
                     depth -= 1
-                elif depth == 1 and t.kind == "ident" and prev in ("{", ",", "}"):
+                elif depth == 1 and t.kind == "ident" and prev in ("{", ",", "}", "]"):
+                    # `]` covers a variant after an attribute, e.g. `#[default] Qwen`.
                     variants.append(t.text)
                 prev = t.text
             return variants
@@ -658,10 +794,17 @@ def is_family_module_rel(rel, keys):
 
 
 def resolve_item_family(name, imports, keys, aliases):
-    """(a) import module, (b) KNOWN_ITEMS, (c) None."""
+    """(a) SHARED_ITEMS, (b) import module, (c) KNOWN_ITEMS, (d) None."""
+    if name in SHARED_ITEMS:
+        return "shared"
     path = imports.get(name)
     if path:
         for seg in path:
+            fam = family_for_segment(seg, keys)
+            if fam:
+                return fam
+    for glob in getattr(imports, "globs", ()):
+        for seg in glob:
             fam = family_for_segment(seg, keys)
             if fam:
                 return fam
@@ -691,60 +834,121 @@ def _contains_seq(words, seq):
     return any(words[k:k + len(seq)] == seq for k in range(len(words) - len(seq) + 1))
 
 
-def _dict_matches(candidates, toks, a, b, kind):
-    """Members from RUST_TO_PYTHON for the given candidate names."""
+def _dict_matches_seeds(candidates):
+    """RUST_TO_PYTHON members for item-name candidates (word sequences)."""
     found = set()
-    cand_words = {}
-    for cand in candidates:
-        if cand:
-            cand_words[cand.lower()] = cand.lower().split("_")
+    cand_words = [c.lower().split("_") for c in candidates if c]
     for key, members in RUST_TO_PYTHON.items():
-        kw = key.lower().split("_")
-        if any(_contains_seq(w, kw) for w in cand_words.values()):
+        if key == "dialect_for":
+            continue  # the selector, not a `Dialect` member
+        if any(_contains_seq(w, key.lower().split("_")) for w in cand_words):
             found.update(members)
-        elif kind == "family-const":
-            for t in toks[a:b + 1]:
-                if t.kind == "ident" and t.text.lower() == key.lower():
-                    found.update(members)
-                    break
     return found
 
 
+def _statement_bounds(toks, idx):
+    """Token range of the statement containing idx.
+
+    Stops at `;`/`{`/`}`/`=>`/`,` at bracket depth 0, so a struct
+    literal field is its own statement, not the whole literal.
+    """
+    a = idx
+    depth = 0
+    while a > 0:
+        prev = toks[a - 1].text
+        if prev in (")", "]"):
+            depth += 1
+        elif prev in ("(", "["):
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and prev in (";", "{", "}", "=>", ","):
+            break
+        a -= 1
+    b = idx
+    depth = 0
+    while b + 1 < len(toks):
+        nxt = toks[b + 1].text
+        if nxt in ("(", "["):
+            depth += 1
+        elif nxt in (")", "]"):
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and nxt in (";", "{", "}", "=>", ","):
+            break
+        b += 1
+    return a, b
+
+
+def _match_arm_bounds(toks, idx):
+    """Token range of the match body whose `match` is at idx, or None."""
+    k = idx + 1
+    while k < len(toks) and not _is(toks[k], "{") and not _is(toks[k], ";"):
+        k += 1
+    if k >= len(toks) or not _is(toks[k], "{"):
+        return None
+    end = brace_end(toks, k)
+    return (k, end) if end is not None else None
+
+
 def compute_members(toks, item, dispatch_idx, kind, enum_name, python_members):
-    if item is None:
-        a, b = dispatch_idx, dispatch_idx
-        candidates = [enum_name] if enum_name else []
-        header = candidates[:]
-    else:
-        a, b = item.start, item.end
-        candidates = []
-        header = []
+    """Members of the dispatch point's own region only.
+
+    enum-match: its arms; enum-test/construct (and dispatch-call,
+    pretokenizer-key, family-ref): its statement; family-fn/impl/const:
+    the item's own span.  Python member names match only as whole
+    identifiers or UPPER_CASE constants in that region; RUST_TO_PYTHON
+    matches only whole identifiers in the region (RenderTemplate only
+    as the matched enum `RenderTemplate::...`), plus word sequences in
+    the item's own name for family-* / enum-match points.
+    """
+    if item is not None and getattr(item, "kind", None) == "mod":
+        return []
+    seeds = []
+    if kind in ("family-fn", "family-impl", "family-const") and item is not None:
         if item.kind == "fn":
-            candidates.append(item.name)
-            header.append(item.name)
+            seeds.append(item.name)
         elif item.kind == "impl":
-            candidates.extend([item.trait, item.type_name])
-            header.extend([item.trait, item.type_name])
+            seeds.extend([item.trait, item.type_name])
         else:
-            candidates.append(item.name)
-            header.append(item.name)
-            if item.type_text:
-                header.append(item.type_text.split("::")[-1].strip())
-        if enum_name:
-            candidates.append(enum_name)
-            header.append(enum_name)
-        # Header idents (before the body `{` or the const `=`).
-        k = item.start
-        while k <= item.end and not _is(toks[k], "{") and not _is(toks[k], "="):
-            if toks[k].kind == "ident":
-                header.append(toks[k].text)
-            k += 1
-    found = _dict_matches(candidates + header, toks, a, b, kind)
+            seeds.append(item.name)
+        a, b = item.start, item.end
+    elif kind == "enum-match":
+        bounds = _match_arm_bounds(toks, dispatch_idx)
+        if bounds is None:
+            return []
+        a, b = bounds
+        if item is not None and item.kind == "fn":
+            seeds.append(item.name)
+        elif item is not None and item.kind == "impl":
+            seeds.extend([item.trait, item.type_name])
+    elif kind == "string-key" and item is not None and dispatch_idx == item.start:
+        a, b = item.start, item.end
+    elif kind == "string-key":
+        a = dispatch_idx
+        b = a
+        while b + 1 < len(toks) and not _is(toks[b + 1], "=>"):
+            b += 1
+    else:
+        a, b = _statement_bounds(toks, dispatch_idx)
+    found = _dict_matches_seeds(seeds)
+    # RUST_TO_PYTHON by whole identifier in the region.
+    for k in range(a, b + 1):
+        t = toks[k]
+        if t.kind != "ident" or t.text not in RUST_TO_PYTHON or t.text == "dialect_for":
+            continue
+        if t.text == "RenderTemplate":
+            if k + 1 <= b and _is(toks[k + 1], "::"):
+                found.update(RUST_TO_PYTHON["RenderTemplate"])
+            continue
+        found.update(RUST_TO_PYTHON[t.text])
     if python_members:
-        words = _word_list_from_tokens(toks, a, b)
-        for member in python_members:
-            if _contains_seq(words, member.split("_")):
-                found.add(member)
+        pm = set(python_members)
+        for t in toks[a:b + 1]:
+            if t.kind == "ident" and (t.text in pm or (t.text.isupper()
+                                                       and t.text.lower() in pm)):
+                found.add(t.text if t.text in pm else t.text.lower())
     return sorted(found)
 
 
@@ -759,7 +963,97 @@ class Row:
         self.family, self.item, self.members, self.arms = family, item, members, arms
 
 
-def scan_file(root, path, rel, families, keys, variants, python_members):
+def _string_key_family(values, keys, arch_families, is_list):
+    """Family for string literals in a const/static item or match arm.
+
+    A family key or alias wins; an architecture name (from Python's
+    or Rust's `dialect_for`) maps to its family, or to `all` for an
+    architecture list.
+    """
+    values = [v for v in values if v]
+    for key in ordered_keys(keys):
+        if key in values or any(a in values for a in ALIASES.get(key, ())):
+            return key
+    if arch_families:
+        for v in values:
+            if v in arch_families:
+                if is_list:
+                    return "all"
+                return arch_families[v] or v
+    return None
+
+
+def _rust_dialect_for_arch_map(root):
+    """arch -> DialectKind variant (lowercased) from Rust `dialect_for`.
+
+    Also adds Rust's QWEN_ARCHS entries as `qwen` and NOT_PORTED
+    entries as None (known architecture, no family variant).  Test
+    regions are excluded.
+    """
+    mapping = {}
+    path = Path(root) / DIALECT_RS
+    if not path.is_file():
+        return mapping
+    toks = tokenize(path.read_text(encoding="utf-8", errors="replace"))
+    regions, _ = find_test_regions(toks, path)
+    # Tables first (so direct `arch ==` tests win below).
+    _arch_eq, not_ported, qwen_archs = _rust_arch_tables(toks, regions)
+    for arch in not_ported:
+        mapping.setdefault(arch, None)
+    for arch in qwen_archs:
+        mapping.setdefault(arch, "qwen")
+    items = find_items(toks)
+    for it in items:
+        if it.kind != "fn" or it.name != "dialect_for" or in_regions(regions, it.start):
+            continue
+        for idx in range(it.start, it.end - 2):
+            if in_regions(regions, idx):
+                continue
+            if toks[idx].kind == "ident" and toks[idx].text == "arch" \
+                    and _is(toks[idx + 1], "==") and toks[idx + 2].kind == "string":
+                arch = toks[idx + 2].value or ""
+                # Next `return Ok(DialectKind::V)` (a bare
+                # `return DialectKind::V` is accepted too) after this test.
+                for j in range(idx + 3, it.end):
+                    if toks[j].kind == "ident" and toks[j].text == "return":
+                        k = j + 1
+                        if k + 1 < len(toks) and toks[k].kind == "ident" \
+                                and toks[k].text == "Ok" and _is(toks[k + 1], "("):
+                            k += 2
+                        if k + 2 < len(toks) and toks[k].kind == "ident" \
+                                and _is(toks[k + 1], "::") and toks[k + 2].kind == "ident":
+                            mapping[arch] = toks[k + 2].text
+                        break
+                    if toks[j].kind == "ident" and toks[j].text == "if" and j > idx + 3:
+                        break
+    return mapping
+
+
+def _git_describe(basalt_dir):
+    try:
+        proc = subprocess.run(["git", "-C", str(basalt_dir), "describe", "--tags"],
+                              capture_output=True, text=True)
+    except OSError:
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
+
+
+def _rust_has_if_let_some_arch(toks, regions):
+    """True when production `dialect_for` starts with `if let Some(arch)`."""
+    for it in find_items(toks):
+        if it.kind != "fn" or it.name != "dialect_for" or in_regions(regions, it.start):
+            continue
+        for j in range(it.start, max(it.start, it.end - 4)):
+            if toks[j].kind == "ident" and toks[j].text == "if" \
+                    and toks[j + 1].kind == "ident" and toks[j + 1].text == "let" \
+                    and toks[j + 2].kind == "ident" and toks[j + 2].text == "Some" \
+                    and _is(toks[j + 3], "(") and toks[j + 4].kind == "ident" \
+                    and toks[j + 4].text == "arch":
+                return True
+    return False
+
+
+def scan_file(root, path, rel, families, keys, variants, python_members, arch_families=None):
     """Dispatch rows, test-region line set and imports for one src file.
 
     Returns (rows, unresolved, test_lines, imports, test_region_tok_ranges).
@@ -799,7 +1093,9 @@ def scan_file(root, path, rel, families, keys, variants, python_members):
         return row
 
     # -- enum-match: one row per match whose arms name a variant.
-    consumed = []  # token ranges of match bodies with variant arms
+    # Only arm *patterns* are consumed; arm bodies are scanned too, so
+    # a family match nested in an arm is found as its own row.
+    consumed = []  # token ranges of match arm patterns
     i = 0
     while i < len(toks):
         if toks[i].kind == "ident" and toks[i].text == "match" and not in_regions(regions, i) \
@@ -812,10 +1108,8 @@ def scan_file(root, path, rel, families, keys, variants, python_members):
                 if end is not None:
                     has_variant, arms = _match_has_variants(toks, k, end, variants, items)
                     if has_variant:
-                        consumed.append((k, end))
+                        consumed.extend(_match_pattern_ranges(toks, k, end))
                         add(i, "enum-match", "all", arms=arms)
-                        i = end + 1
-                        continue
         i += 1
 
     # -- enum-test / enum-construct
@@ -864,6 +1158,61 @@ def scan_file(root, path, rel, families, keys, variants, python_members):
             fam2 = resolve_item_family(it.name, imports, keys, ALIASES)
             add(it.start, "family-const", fam2 or "?")
 
+    # -- string-key: const/static or match arm keyed only by a string
+    # literal (family key, alias, or architecture name).
+    for it in items:
+        if it.kind not in ("const", "static") or in_regions(regions, it.start):
+            continue
+        _vals = [t.value for t in toks[it.start:it.end + 1]
+                 if t.kind == "string" and t.value]
+        if not _vals:
+            continue
+        _fam = _string_key_family(_vals, keys, arch_families,
+                                  bool(it.type_text and "[" in it.type_text))
+        if _fam:
+            add(it.start, "string-key", _fam)
+    for _mi in range(len(toks)):
+        if not (toks[_mi].kind == "ident" and toks[_mi].text == "match"
+                and not in_regions(regions, _mi)):
+            continue
+        _k = _mi + 1
+        while _k < len(toks) and not _is(toks[_k], "{") and not _is(toks[_k], ";"):
+            _k += 1
+        if _k >= len(toks) or not _is(toks[_k], "{"):
+            continue
+        _end = brace_end(toks, _k)
+        if _end is None:
+            continue
+        _brace = _paren = _brack = 0
+        _pat_start = _k + 1
+        _in_pat = True
+        for _p in range(_k, _end + 1):
+            _t = toks[_p]
+            if _t.text == "{":
+                _brace += 1
+            elif _t.text == "}":
+                _brace -= 1
+            elif _t.text == "(":
+                _paren += 1
+            elif _t.text == ")":
+                _paren -= 1
+            elif _t.text == "[":
+                _brack += 1
+            elif _t.text == "]":
+                _brack -= 1
+            if _brace == 1 and _paren == 0 and _brack == 0:
+                if _in_pat and _t.text == "=>":
+                    _vals = [t.value for t in toks[_pat_start:_p]
+                             if t.kind == "string" and t.value]
+                    _fam = _string_key_family(_vals, keys, arch_families, False)
+                    if _fam and _pat_start < len(toks) \
+                            and not in_regions(regions, _pat_start):
+                        add(_pat_start, "string-key", _fam)
+                    _in_pat = False
+                elif not _in_pat and _t.text == ",":
+                    _pat_start = _p + 1
+                    _in_pat = True
+
     # -- family-mod
     for idx in range(len(toks) - 2):
         if not (_is(toks[idx], "mod") and toks[idx + 1].kind == "ident"
@@ -885,6 +1234,9 @@ def scan_file(root, path, rel, families, keys, variants, python_members):
         chain = _path_chain(toks, idx)
         if len(chain) < 2:
             continue
+        if chain[-1] in SHARED_ITEMS:
+            add(idx, "family-ref", "shared")
+            continue
         for seg in chain[1:]:
             fam = family_for_segment(seg, keys)
             if fam:
@@ -898,11 +1250,13 @@ def scan_file(root, path, rel, families, keys, variants, python_members):
                 continue
             if toks[idx].kind == "ident" and toks[idx].text == "pre" and idx + 2 < len(toks) \
                     and toks[idx + 1].text in ("==", "!=") and toks[idx + 2].kind == "string":
-                _pretokenizer_row(rows, toks, idx, idx + 2, items, keys, python_members, rel)
+                _pretokenizer_row(rows, toks, idx, idx + 2, items, keys, python_members, rel,
+                                  arch_families, unresolved)
             elif toks[idx].kind == "string" and idx + 2 < len(toks) \
                     and toks[idx + 1].text in ("==", "!=") and toks[idx + 2].kind == "ident" \
                     and toks[idx + 2].text == "pre":
-                _pretokenizer_row(rows, toks, idx, idx, items, keys, python_members, rel)
+                _pretokenizer_row(rows, toks, idx, idx, items, keys, python_members, rel,
+                                  arch_families, unresolved)
 
     # -- dispatch-call
     for idx, tok in enumerate(toks):
@@ -923,6 +1277,39 @@ def _module_members(toks, python_members):
         return []
     words = _word_list_from_tokens(toks, 0, len(toks) - 1)
     return sorted(m for m in python_members if _contains_seq(words, m.split("_")))
+
+
+def _match_pattern_ranges(toks, open_idx, end):
+    """Token ranges of the arm patterns of a match body (up to `=>`)."""
+    ranges = []
+    depth = 0
+    in_pat = True
+    pat_start = open_idx + 1
+    pending = None
+    for k in range(open_idx, end + 1):
+        t = toks[k]
+        if t.text == "{":
+            depth += 1
+            continue
+        if t.text == "}":
+            depth -= 1
+            if depth == 1 and not in_pat:
+                pending = k + 1
+            continue
+        if depth != 1:
+            continue
+        if in_pat and t.text == "=>":
+            ranges.append((pat_start, k - 1))
+            in_pat = False
+            pending = None
+        elif not in_pat and pending is not None:
+            if t.text == ",":
+                pat_start, in_pat, pending = k + 1, True, None
+            else:
+                pat_start, in_pat, pending = pending, True, None
+        elif not in_pat and t.text == ",":
+            pat_start, in_pat = k + 1, True
+    return ranges
 
 
 def _match_has_variants(toks, open_idx, end, variants, items):
@@ -1022,14 +1409,22 @@ def _path_chain(toks, idx):
     return chain
 
 
-def _pretokenizer_row(rows, toks, idx, lit_idx, items, keys, python_members, rel):
+def _pretokenizer_row(rows, toks, idx, lit_idx, items, keys, python_members, rel,
+                        arch_families=None, unresolved=None):
     lit = toks[lit_idx].value or ""
-    fam = None
-    for key in ordered_keys(keys):
-        if lit == key or lit in ALIASES.get(key, ()):
-            fam = key
-            break
+    fam = PRE_KEY_FAMILY.get(lit)
     if not fam:
+        for key in ordered_keys(keys):
+            if lit == key or lit in ALIASES.get(key, ()):
+                fam = key
+                break
+    if not fam and arch_families and lit in arch_families:
+        fam = arch_families[lit]
+    if not fam:
+        # Unknown pre literals are reported, never silently dropped.
+        if unresolved is not None:
+            unresolved.append({"file": rel.as_posix(), "line": toks[idx].line,
+                               "kind": "pretokenizer-key", "name": lit})
         return
     it = enclosing_item(items, idx)
     rows.append(Row(rel.as_posix(), toks[idx].line, "pretokenizer-key", fam,
@@ -1090,6 +1485,8 @@ def _dialect_for_archs(test):
         for elt in right.elts:
             if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
                 out.append(elt.value)
+            elif isinstance(elt, ast.Constant) and elt.value is None:
+                out.append("None")
         return out
     return []
 
@@ -1103,11 +1500,13 @@ def _returns_in(stmts):
                 yield from _returns_in([child])
 
 
-def _rust_arch_tables(toks):
+def _rust_arch_tables(toks, regions=None):
     """(arch_eq_set, not_ported_list, qwen_archs_list) from dialect.rs."""
     arch_eq = set()
     tables = {}
     for i, tok in enumerate(toks):
+        if regions and in_regions(regions, i):
+            continue
         if tok.kind == "ident" and tok.text == "const" and i + 1 < len(toks) and toks[i + 1].kind == "ident":
             name = toks[i + 1].text
             if name in ("NOT_PORTED", "QWEN_ARCHS"):
@@ -1135,15 +1534,33 @@ def _rust_arch_tables(toks):
 
 def build_basalt_diff(basalt_dir, root):
     members, branches = parse_basalt_members(basalt_dir)
-    dialect_toks = tokenize((root / DIALECT_RS).read_text(encoding="utf-8", errors="replace"))
-    arch_eq, not_ported, qwen_archs = _rust_arch_tables(dialect_toks)
-    ported = arch_eq | set(qwen_archs)
+    if not branches:
+        raise InputError(
+            "basalt: no dialect_for branches parsed from serve/models/__init__.py")
+    dialect_path = root / DIALECT_RS
+    dialect_toks = tokenize(dialect_path.read_text(encoding="utf-8", errors="replace"))
+    regions, _ = find_test_regions(dialect_toks, dialect_path)
+    arch_eq, not_ported, qwen_archs = _rust_arch_tables(dialect_toks, regions)
+    variant_by_arch = _rust_dialect_for_arch_map(root)
+    has_if_let_some = _rust_has_if_let_some_arch(dialect_toks, regions)
+    describe = _git_describe(basalt_dir)
+    qwen_special = "ported (Qwen or Qwen4 by protocol or template)"
     rows = []
     python_archs = set()
     for branch in branches:
         for arch in branch["archs"]:
             python_archs.add(arch)
-            if arch in ported:
+            if arch in ("qwen4exp", "qwen35", "qwen35moe") and arch in qwen_archs:
+                status = qwen_special
+            elif arch == "None" and has_if_let_some:
+                status = qwen_special
+            elif arch in variant_by_arch and variant_by_arch[arch]:
+                rust_variant = variant_by_arch[arch]
+                if branch.get("class") and rust_variant.lower() == branch["class"].lower():
+                    status = "ported"
+                else:
+                    status = f"ported-wrong (python {branch.get('class') or ''}, rust {rust_variant})"
+            elif arch in arch_eq:
                 status = "ported"
             elif arch in not_ported:
                 status = "not-ported"
@@ -1151,7 +1568,14 @@ def build_basalt_diff(basalt_dir, root):
                 status = "missing"
             rows.append({"arch": arch, "python_class": branch["class"], "status": status})
     rust_only = sorted((arch_eq | set(not_ported) | set(qwen_archs)) - python_archs)
-    return {"members": members, "rows": rows, "rust_only": rust_only}
+    arch_families = {}
+    for branch in branches:
+        for arch in branch["archs"]:
+            if branch.get("class"):
+                arch_families[arch] = branch["class"].lower()
+    return {"members": members, "rows": rows, "rust_only": rust_only,
+            "arch_families": arch_families,
+            "describe": describe, "git_describe": describe}
 
 
 # ------------------------------------------------------------- inventory
@@ -1270,6 +1694,11 @@ def _shared_for_family(root, crate_map, module_files, fn_sources, keys):
     """
     found = set()
     local = set(crate_map)
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        local.update(d.name.replace("-", "_") for d in crates_dir.iterdir()
+                     if d.is_dir())
+    heads = ("crate", "self", "super") + tuple(sorted(local))
     for rel in module_files:
         path = root / rel
         if not path.is_file():
@@ -1278,14 +1707,14 @@ def _shared_for_family(root, crate_map, module_files, fn_sources, keys):
         regions, _ = find_test_regions(toks, path)
         imports = collect_imports(toks, regions)
         for p in imports.values():
-            _add_shared(found, p, keys, local)
+            _add_shared(found, p, keys, local, rel)
         for i, tok in enumerate(toks):
-            if tok.kind == "ident" and tok.text in ("crate",) + tuple(crate_map) \
+            if tok.kind == "ident" and tok.text in heads \
                     and i + 1 < len(toks) and _is(toks[i + 1], "::") \
                     and not in_regions(regions, i):
                 chain = _path_chain(toks, i)
-                if len(chain) >= 3:
-                    _add_shared(found, chain, keys, local)
+                if len(chain) >= 2:
+                    _add_shared(found, chain, keys, local, rel)
     for rel, fn_name in fn_sources:
         path = root / rel
         if not path.is_file():
@@ -1300,30 +1729,71 @@ def _shared_for_family(root, crate_map, module_files, fn_sources, keys):
             used = {t.text for t in toks[it.start:it.end + 1] if t.kind == "ident"}
             for name, p in imports.items():
                 if name in used:
-                    _add_shared(found, p, keys, local)
+                    _add_shared(found, p, keys, local, rel)
             for i in range(it.start, it.end + 1):
                 tok = toks[i]
-                if tok.kind == "ident" and tok.text in ("crate",) + tuple(crate_map) \
+                if tok.kind == "ident" and tok.text in heads \
                         and i + 1 < len(toks) and _is(toks[i + 1], "::"):
                     chain = _path_chain(toks, i)
-                    if len(chain) >= 3:
-                        _add_shared(found, chain, keys, local)
+                    if len(chain) >= 2:
+                        _add_shared(found, chain, keys, local, rel)
     return sorted(found)
 
 
-def _add_shared(found, path, keys, local_crates):
+def _crate_name_for_rel(rel):
+    parts = Path(rel).parts
+    if len(parts) >= 3 and parts[0] == "crates":
+        return parts[1].replace("-", "_")
+    return None
+
+
+def _module_prefix_segments(rel):
+    parts = Path(rel).parts
+    if len(parts) >= 4 and parts[0] == "crates" and parts[2] == "src":
+        segs = list(parts[3:-1])
+        if Path(rel).stem != "mod":
+            segs.append(Path(rel).stem)
+        return segs
+    return []
+
+
+def _resolve_shared_path(path, keys, local_crates, current_rel):
+    """Full crate-qualified path for a use/qualified path, or None."""
     if not path or len(path) < 2:
-        return
-    if path[0] not in ("crate", "self", "super") and path[0] not in local_crates:
-        return  # external crate (std, serde_json, ...): not a shared capability
-    rest = list(path[1:])
-    while rest and rest[0] in ("self", "super"):
-        rest = rest[1:]
-    if len(rest) < 2:
-        return
-    if any(family_for_segment(seg, keys) for seg in rest):
-        return
-    found.add(f"crate::{rest[0]}::{rest[-1]}")
+        return None
+    if path[0] == "crate":
+        crate_name = _crate_name_for_rel(current_rel)
+        if not crate_name or len(path) < 3:
+            return None
+        if any(family_for_segment(seg, keys) for seg in path[1:]):
+            return None
+        return "::".join([crate_name] + list(path[1:]))
+    if path[0] in ("self", "super"):
+        crate_name = _crate_name_for_rel(current_rel)
+        if not crate_name:
+            return None
+        prefix = _module_prefix_segments(current_rel)
+        rest = list(path)
+        while rest and rest[0] in ("self", "super"):
+            if rest[0] == "super" and prefix:
+                prefix.pop()
+            rest = rest[1:]
+        if not rest or len(prefix) + len(rest) < 2:
+            return None
+        if any(family_for_segment(seg, keys) for seg in rest):
+            return None
+        return "::".join([crate_name] + prefix + rest)
+    if path[0] in local_crates and len(path) >= 3:
+        if any(family_for_segment(seg, keys) for seg in path[1:]):
+            return None
+        return "::".join(path)
+    return None  # external crate (std, serde_json, ...)
+
+
+def _add_shared(found, path, keys, local_crates, current_rel=None):
+    resolved = _resolve_shared_path(path, keys, local_crates, current_rel)
+    if resolved:
+        found.add(resolved)
 
 
 def build_inventory(root, basalt_dir=None):
@@ -1347,9 +1817,12 @@ def build_inventory(root, basalt_dir=None):
 
     python_members = None
     basalt = None
+    arch_families = {k: (v.lower() if isinstance(v, str) else v)
+                     for k, v in _rust_dialect_for_arch_map(root).items()}
     if basalt_dir is not None:
         basalt = build_basalt_diff(basalt_dir, root)
         python_members = basalt["members"]
+        arch_families.update(basalt.get("arch_families", {}))
 
     src_files = []
     for crate_src in sorted((root / "crates").glob("*/src")):
@@ -1376,7 +1849,7 @@ def build_inventory(root, basalt_dir=None):
         if rel.as_posix() in external_test_files:
             continue
         frows, funres, test_lines, imports, _regions = scan_file(
-            root, path, rel, variants, keys, variant_map, python_members)
+            root, path, rel, variants, keys, variant_map, python_members, arch_families)
         rows.extend(frows)
         unresolved.extend(funres)
         test_lines_by_file[rel.as_posix()] = test_lines
@@ -1421,7 +1894,21 @@ def build_inventory(root, basalt_dir=None):
                     i += 1
 
     dispatch_files = sorted({r.file for r in rows})
-    production_files = sorted(set(dispatch_files) | shared_files)
+    _all_files = sorted(set(dispatch_files) | shared_files)
+    _kinds_by_file = {}
+    for _r in rows:
+        _kinds_by_file.setdefault(_r.file, set()).add(_r.kind)
+    production_files = []
+    for _f in _all_files:
+        if is_family_module_rel(Path(_f), keys)[1] is not None:
+            _role = "family-module"
+        elif _kinds_by_file.get(_f, set()) & DISPATCH_KINDS:
+            _role = "dispatch"
+        elif _kinds_by_file.get(_f, set()) & REFERENCE_KINDS:
+            _role = "reference"
+        else:
+            _role = "shared"
+        production_files.append({"file": _f, "role": _role})
 
     # Shared capabilities per family.
     shared = {}
@@ -1498,16 +1985,17 @@ def build_inventory(root, basalt_dir=None):
             deduped.append(r)
     unresolved.sort(key=lambda u: (u["file"], u["line"], u["kind"], u["name"]))
 
+    def _row_dict(r):
+        return {"file": r.file, "line": r.line, "kind": r.kind, "family": r.family,
+                "item": r.item, "members": r.members,
+                **({"arms": r.arms} if r.arms is not None else {})}
+
     return {
         "families": [{"variant": v, "key": v.lower(),
                       "aliases": list(ALIASES.get(v.lower(), ()))} for v in variants],
         "keys": keys,
-        "dispatch": [
-            {"file": r.file, "line": r.line, "kind": r.kind, "family": r.family,
-             "item": r.item, "members": r.members,
-             **({"arms": r.arms} if r.arms is not None else {})}
-            for r in deduped
-        ],
+        "dispatch": [_row_dict(r) for r in deduped if r.kind not in REFERENCE_KINDS],
+        "references": [_row_dict(r) for r in deduped if r.kind in REFERENCE_KINDS],
         "production_files": production_files,
         "unresolved": unresolved,
         "shared": shared,
@@ -1548,44 +2036,9 @@ def _is_test_path(rel, inventory):
     return rel in set(inventory.get("external_test_files", ()))
 
 
-def _test_only_change(root, rev, rel, inventory):
-    """True when every added line of the diff vs REV^1 lies in a test
-    region of the REV tree version of the file."""
-    proc = _git(root, ["diff", "-U0", f"{rev}^1", rev, "--", rel])
-    if proc.returncode != 0:
-        return False
-    added = []
-    current = None
-    for line in proc.stdout.splitlines():
-        if line.startswith("@@ "):
-            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
-            current = int(m.group(1)) if m else None
-        elif line.startswith("+") and not line.startswith("+++") and current is not None:
-            added.append(current)
-            current += 1
-        elif line.startswith("-") and not line.startswith("---"):
-            pass
-        elif line.startswith(" ") and current is not None:
-            current += 1
-    if not added:
-        return False
-    test_lines = inventory.get("test_lines_by_file", {}).get(rel, set())
-    return bool(test_lines) and all(n in test_lines for n in added)
-
-
-def run_gate(root, rev):
-    """Return (results, ok).  results: list of {file, status}."""
-    proc = _git(root, ["rev-parse", "--verify", f"{rev}^{{commit}}"])
-    if proc.returncode != 0:
-        raise GateUnknown(f"gate {rev}: unknown revision")
-    proc = _git(root, ["diff", "--name-only", f"{rev}^1", rev, "--", "crates/*/src/**"])
-    if proc.returncode != 0:
-        raise GateUnknown(f"gate {rev}: cannot diff against first parent")
-    touched = [ln for ln in proc.stdout.splitlines() if ln.strip()]
-    if not touched:
-        return [], False, "no production file touched; wrong revision?"
+def _inventory_for_rev(root, sha, rev):
     with tempfile.TemporaryDirectory() as tmp:
-        archive = subprocess.Popen(["git", "archive", rev, "crates"],
+        archive = subprocess.Popen(["git", "archive", sha, "crates"],
                                    cwd=str(root), stdout=subprocess.PIPE)
         try:
             tar = subprocess.run(["tar", "-x", "-C", tmp], stdin=archive.stdout)
@@ -1595,21 +2048,91 @@ def run_gate(root, rev):
         archive.wait()
         if archive.returncode != 0 or tar.returncode != 0:
             raise GateUnknown(f"gate {rev}: cannot extract revision tree")
-        inventory = build_inventory(Path(tmp))
-        production = set(inventory["production_files"])
-        results = []
-        ok = True
-        for rel in touched:
-            if _is_test_path(rel, inventory):
-                results.append({"file": rel, "status": "test"})
-            elif rel in production:
-                results.append({"file": rel, "status": "OK"})
-            elif _test_only_change(root, rev, rel, inventory):
+        return build_inventory(Path(tmp))
+
+
+def _test_only_change(root, sha, rel, inventory, parent_inventory):
+    """True when every added line lies in a test region of the REV tree
+    and every removed line lies in a test region of the parent tree.
+
+    Hunk headers give both old and new line numbers.  Only the
+    `---`/`+++` file-header lines before the first hunk are skipped:
+    after a hunk, `+++x` / `---x` are content lines (`++x` / `--x`).
+    """
+    proc = _git(root, ["diff", "-U0", f"{sha}^1", sha, "--", rel])
+    if proc.returncode != 0:
+        return False
+    added, removed = [], []
+    old_cur = new_cur = None
+    seen_hunk = False
+    for line in proc.stdout.splitlines():
+        if line.startswith("@@ "):
+            m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            if not m:
+                return False
+            old_cur, new_cur = int(m.group(1)), int(m.group(2))
+            seen_hunk = True
+        elif not seen_hunk:
+            continue
+        elif line.startswith("+"):
+            added.append(new_cur); new_cur += 1
+        elif line.startswith("-"):
+            removed.append(old_cur); old_cur += 1
+        elif line.startswith(" "):
+            old_cur += 1; new_cur += 1
+        elif line.startswith("\\"):
+            pass
+    if not added and not removed:
+        return False
+    test_lines = inventory.get("test_lines_by_file", {}).get(rel, set())
+    if not all(n in test_lines for n in added):
+        return False
+    if removed:
+        parent_lines = (parent_inventory or {}).get(
+            "test_lines_by_file", {}).get(rel, set())
+        if not all(n in parent_lines for n in removed):
+            return False
+    return bool(added or removed)
+
+
+def run_gate(root, rev):
+    """Return (results, ok).  results: list of {file, status}."""
+    proc = _git(root, ["rev-parse", "--verify", f"{rev}^{{commit}}"])
+    if proc.returncode != 0:
+        raise GateUnknown(f"gate {rev}: unknown revision")
+    sha = proc.stdout.strip()
+    proc = _git(root, ["diff", "--name-only", f"{sha}^1", sha, "--", "crates/*/src/**"])
+    if proc.returncode != 0:
+        raise GateUnknown(f"gate {rev}: cannot diff against first parent")
+    touched = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    if not touched:
+        return [], False, "no production file touched; wrong revision?"
+    inventory = _inventory_for_rev(root, sha, rev)
+    _prod = inventory["production_files"]
+    production = {}
+    for _entry in _prod:
+        if isinstance(_entry, dict):
+            production[_entry["file"]] = _entry.get("role")
+        else:
+            production[_entry] = None
+    parent_inventory = None
+    results = []
+    ok = True
+    for rel in touched:
+        if _is_test_path(rel, inventory):
+            results.append({"file": rel, "status": "test"})
+        elif rel in production:
+            results.append({"file": rel, "status": "OK",
+                            "role": production[rel]})
+        else:
+            if parent_inventory is None:
+                parent_inventory = _inventory_for_rev(root, f"{sha}^1", rev)
+            if _test_only_change(root, sha, rel, inventory, parent_inventory):
                 results.append({"file": rel, "status": "test"})
             else:
                 results.append({"file": rel, "status": "MISSING"})
                 ok = False
-        return results, ok, None
+    return results, ok, None
 
 
 # ------------------------------------------------------------- output
@@ -1622,15 +2145,35 @@ def render_markdown(inv, gates):
         if fam["aliases"]:
             suffix = ", alias: " + ", ".join(f"`{a}`" for a in fam["aliases"])
         out.append(f"- {fam['variant']} (`{fam['key']}`{suffix})")
+    def _kind_counts(rows):
+        counts = {}
+        for _r in rows:
+            counts[_r["kind"]] = counts.get(_r["kind"], 0) + 1
+        return counts
+
+    def _table(rows):
+        out.append("| file | line | kind | family | item | arms | members |")
+        out.append("| --- | --- | --- | --- | --- | --- | --- |")
+        for d in rows:
+            out.append(f"| {d['file']} | {d['line']} | {d['kind']} | {d['family']} | "
+                       f"{d['item']} | {d.get('arms', '')} | {', '.join(d['members'])} |")
+
     out += ["", "## Production dispatch points", ""]
-    out.append("| file | line | kind | family | item | arms | members |")
-    out.append("| --- | --- | --- | --- | --- | --- | --- |")
-    for d in inv["dispatch"]:
-        out.append(f"| {d['file']} | {d['line']} | {d['kind']} | {d['family']} | "
-                   f"{d['item']} | {d.get('arms', '')} | {', '.join(d['members'])} |")
+    for _kind in sorted(_kind_counts(inv["dispatch"])):
+        out.append(f"- {_kind}: {_kind_counts(inv['dispatch'])[_kind]}")
+    out.append("")
+    _table(inv["dispatch"])
+    out += ["", "## References", ""]
+    for _kind in sorted(_kind_counts(inv.get("references", []))):
+        out.append(f"- {_kind}: {_kind_counts(inv.get('references', []))[_kind]}")
+    out.append("")
+    _table(inv.get("references", []))
     out += ["", "## Production files", ""]
-    for f in inv["production_files"]:
-        out.append(f"- {f}")
+    for entry in inv["production_files"]:
+        if isinstance(entry, dict):
+            out.append(f"- {entry['file']} ({entry.get('role', '')})")
+        else:
+            out.append(f"- {entry}")
     out += ["", "## Unresolved", ""]
     if inv["unresolved"]:
         for u in inv["unresolved"]:
@@ -1657,10 +2200,13 @@ def render_markdown(inv, gates):
         out.append("- tools: " + (", ".join(t.get("tools", [])) or "none"))
         out.append(f"- test-region matches: {t.get('test_region_matches', 0)}")
         out.append("")
-    out += ["## Basalt diff", ""]
+    _describe = (inv["basalt"] or {}).get("describe") if inv.get("basalt") else None
+    out += [f"## Basalt diff ({_describe})" if _describe else "## Basalt diff", ""]
     if inv["basalt"] is None:
         out.append("skipped: no --basalt and BASALT_REF unset")
     else:
+        if _describe and _describe != "v0.10.0":
+            out.append(f"warning: basalt describe is {_describe}, expected v0.10.0")
         out.append("| arch | python class | status |")
         out.append("| --- | --- | --- |")
         for row in inv["basalt"]["rows"]:
@@ -1676,7 +2222,18 @@ def render_markdown(inv, gates):
             if gate.get("note"):
                 out.append(f"gate {gate['rev']}: {gate['note']}")
             for res in gate["results"]:
-                out.append(f"- {res['file']}: {res['status']}")
+                if res["status"] == "OK" and res.get("role"):
+                    out.append(f"- {res['file']}: OK ({res['role']})")
+                else:
+                    out.append(f"- {res['file']}: {res['status']}")
+            _counts = {role: 0 for role in ROLE_ORDER}
+            for res in gate["results"]:
+                if res["status"] == "OK" and res.get("role") in _counts:
+                    _counts[res["role"]] += 1
+            out.append("")
+            out.append("Role counts:")
+            for role in ROLE_ORDER:
+                out.append(f"- {role}: {_counts[role]}")
             out.append("")
     return "\n".join(out).rstrip() + "\n"
 
@@ -1718,7 +2275,12 @@ def main(argv=None):
             except InputError as exc:
                 print(f"error: gate {rev}: {exc}", file=sys.stderr)
                 return 2
-            gates.append({"rev": rev, "results": results, "ok": ok, "note": note})
+            _rc = {role: 0 for role in ROLE_ORDER}
+            for _res in results:
+                if _res["status"] == "OK" and _res.get("role") in _rc:
+                    _rc[_res["role"]] += 1
+            gates.append({"rev": rev, "results": results, "ok": ok, "note": note,
+                          "role_counts": _rc})
             if not ok:
                 exit_code = 1
 
@@ -1726,6 +2288,7 @@ def main(argv=None):
         payload = {
             "families": inv["families"],
             "dispatch": inv["dispatch"],
+            "references": inv.get("references", []),
             "production_files": inv["production_files"],
             "unresolved": inv["unresolved"],
             "shared": inv["shared"],
