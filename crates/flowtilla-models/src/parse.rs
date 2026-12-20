@@ -199,17 +199,17 @@ pub(crate) fn py_is_space(c: char) -> bool {
 
 /// Python `text.strip()` with no argument: [`py_is_space`] characters
 /// trimmed from both ends.
-pub(crate) fn py_strip(s: &str) -> &str {
+pub fn py_strip(s: &str) -> &str {
     s.trim_matches(py_is_space)
 }
 
 /// Python `text.lstrip()` with no argument.
-pub(crate) fn py_lstrip(s: &str) -> &str {
+pub fn py_lstrip(s: &str) -> &str {
     s.trim_start_matches(py_is_space)
 }
 
 /// Python `text.rstrip()` with no argument.
-pub(crate) fn py_rstrip(s: &str) -> &str {
+pub fn py_rstrip(s: &str) -> &str {
     s.trim_end_matches(py_is_space)
 }
 

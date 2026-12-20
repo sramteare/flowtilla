@@ -27,7 +27,7 @@ use flowtilla_engine::shaping::{
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::parse::OutputParser;
 
-use crate::shaper_dialect::{marks, qwen_dialect};
+use crate::shaper_dialect::{marks, qwen_shape_dialect};
 
 /// The request's prompt: two ids that end with nothing of the fake's reply, so `reply()`
 /// answers all of `R` (`fake_batch.py` 83-84: `k` is the prompt's longest suffix that is a
@@ -95,10 +95,12 @@ fn scratch(name: &str) -> PathBuf {
 
 /// The fake wrapped in the stdin recorder (`tests/basalt_la4/tee_engine.py`).
 fn tee_bin() -> String {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/basalt_la4/tee_engine.py")
-        .display()
-        .to_string()
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-engine/tests/basalt_la4/tee_engine.py"
+    ))
+    .display()
+    .to_string()
 }
 
 fn options(dir: &Path) -> BasaltOptions {
@@ -409,7 +411,7 @@ fn kit(ban: &str) -> ShapeModel<ByteTokenizer, OutputParser> {
         tok,
         dialect: ShapeDialect {
             reasoning_ban: ban.to_string(),
-            ..qwen_dialect(*tok)
+            ..qwen_shape_dialect(*tok)
         },
         marks: marks(),
         parser: OutputParser::new,

@@ -2,18 +2,18 @@
 //! `serve/models/qwen.py` (basalt @ 0db0a4faa), the `Dialect` base attributes
 //! it inherits unchanged from `serve/models/__init__.py`, and the two frontend
 //! pieces it delegates to - the Jinja `ChatTemplate` and the `OutputParser` -
-//! which are [`crate::jinja`] and [`crate::parse`] respectively. Text and
+//! which are [`flowtilla_models::jinja`] and [`flowtilla_models::parse`] respectively. Text and
 //! events only: no tokenizer work.
 //!
 //! Every citation is to basalt @ 0db0a4faa.
 
 use serde_json::{Map, Value};
 
-use crate::jinja::{ChatTemplate, TemplateError};
-use crate::parse::{Event, OutputParser, ParserConfig, ParserState, CALL_START};
-use crate::qwen4_dialect::EffortInput;
+use flowtilla_models::effort::EffortInput;
+use flowtilla_models::jinja::{ChatTemplate, TemplateError};
+use flowtilla_models::parse::{Event, OutputParser, ParserConfig, ParserState, CALL_START};
 
-pub use crate::dialect_base::{literal_tags, template_kwargs, Caps};
+pub use flowtilla_models::dialect_base::{literal_tags, template_kwargs, Caps};
 
 // ---------------------------------------------------------------- class attributes
 
@@ -86,14 +86,14 @@ pub const CAPS: Caps = Caps {
 
 // ---------------------------------------------------------------- pure functions
 
-/// Python `Dialect.effort_level` (basalt @ 0db0a4faa `serve/models/__init__.py:53-57`), which `Qwen` inherits unchanged: `"high"` and `"max"` become `"xhigh"`, any other string is returned unchanged; non-string levels go through [`crate::dialect_base::effort_not_text`].
+/// Python `Dialect.effort_level` (basalt @ 0db0a4faa `serve/models/__init__.py:53-57`), which `Qwen` inherits unchanged: `"high"` and `"max"` become `"xhigh"`, any other string is returned unchanged; non-string levels go through [`flowtilla_models::dialect_base::effort_not_text`].
 ///
 /// # Errors
 ///
-/// Non-string levels: [`crate::dialect_base::effort_not_text`].
+/// Non-string levels: [`flowtilla_models::dialect_base::effort_not_text`].
 pub fn effort_level(level: &EffortInput) -> Result<String, String> {
     match level {
-        EffortInput::Null | EffortInput::Int(_) => crate::dialect_base::effort_not_text(level),
+        EffortInput::Null | EffortInput::Int(_) => flowtilla_models::dialect_base::effort_not_text(level),
         EffortInput::Str(s) => Ok(if s == "high" || s == "max" {
             "xhigh".to_string()
         } else {
@@ -157,7 +157,7 @@ pub struct RenderOptions {
 
 /// Python `Qwen.template` (basalt @ 0db0a4faa `serve/models/qwen.py:24-25`):
 /// the model's Jinja chat template, rendered with the `ChatTemplate` of
-/// [`crate::jinja`] (basalt @ 0db0a4faa `serve/frontend.py:47-71`).
+/// [`flowtilla_models::jinja`] (basalt @ 0db0a4faa `serve/frontend.py:47-71`).
 #[derive(Debug)]
 pub struct QwenTemplate {
     inner: ChatTemplate,
@@ -200,9 +200,9 @@ impl QwenTemplate {
 // ---------------------------------------------------------------- parser
 
 /// Python `Qwen.parser` (basalt @ 0db0a4faa `serve/models/qwen.py:27-28`):
-/// the `OutputParser` of [`crate::parse`] with its default `ParserConfig`
+/// the `OutputParser` of [`flowtilla_models::parse`] with its default `ParserConfig`
 /// (basalt @ 0db0a4faa `serve/frontend.py`), the same surface as
-/// [`crate::qwen4_dialect::Qwen4Parser`] but without that dialect's mark
+/// `Qwen4Parser` but without that dialect's mark
 /// rewriting - this dialect's events are the parser's own.
 #[derive(Debug, Clone)]
 pub struct QwenParser {

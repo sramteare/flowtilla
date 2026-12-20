@@ -16,7 +16,7 @@ mod dialect;
 
 #[path = "support/dialects.rs"]
 mod dialects;
-use dialect::{marks, qwen_dialect};
+use dialect::{marks, qwen_shape_dialect};
 
 /// A unit [`ShapeConfig`] as run 8a's: the trap units spell their own fields.
 fn unit_cfg(thinking: bool) -> ShapeConfig {
@@ -49,7 +49,7 @@ fn unit_cfg(thinking: bool) -> ShapeConfig {
 fn start_unit(cfg: ShapeConfig, tok: &ByteTokenizer) -> Shaper<'_, ByteTokenizer, OutputParser> {
     let (shaper, _) = Shaper::new(
         cfg,
-        qwen_dialect(*tok),
+        qwen_shape_dialect(*tok),
         tok,
         marks(),
         OutputParser::new(true, None, true),
@@ -115,7 +115,7 @@ fn the_extras_count_thinking_n_before_their_feed() {
 #[test]
 fn a_stop_in_the_extras_ends_the_reply_with_their_events() {
     let tok = ByteTokenizer::new();
-    let mut dialect = qwen_dialect(tok);
+    let mut dialect = qwen_shape_dialect(tok);
     dialect.texts.answer_lead = " ANSWER!".to_string();
     let cfg = ShapeConfig {
         budget: Some(3),
@@ -150,7 +150,7 @@ fn a_stop_in_the_extras_ends_the_reply_with_their_events() {
 #[test]
 fn ban_next_is_sticky_across_the_later_passes() {
     let tok = ByteTokenizer::new();
-    let mut dialect = qwen_dialect(tok);
+    let mut dialect = qwen_shape_dialect(tok);
     dialect.reasoning_ban = "a".to_string();
     let cfg = ShapeConfig {
         thinking_loop_tokens: 2,
@@ -250,7 +250,7 @@ fn grammar_at0_seeds_pass0_and_a_quoted_continuation_keeps_it() {
     };
     let (mut shaper, _opening) = Shaper::new(
         cfg,
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(false, None, true),

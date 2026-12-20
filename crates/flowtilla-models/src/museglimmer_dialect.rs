@@ -17,10 +17,10 @@ use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
 use crate::dialect_base::Caps;
+use crate::effort::EffortInput;
 use crate::parse::{
     decode_param, hold_back, py_json_dumps_compact, py_strip, tool_properties, Event, EventKind, ToolCall,
 };
-use crate::qwen4_dialect::EffortInput;
 
 // ------------------------------------------------------------- constants
 

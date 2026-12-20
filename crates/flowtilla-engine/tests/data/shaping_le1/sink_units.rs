@@ -8,7 +8,7 @@ use flowtilla_engine::shaping::{AnswerRoom, ShapeCaps, ShapeEncode, ShapeModel, 
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::parse::OutputParser;
 
-use crate::shaper_dialect::{marks, qwen_dialect};
+use crate::shaper_dialect::{marks, qwen_shape_dialect};
 
 /// The unit tokenizer (the byte tokenizer is stateless and `Copy`).
 pub fn leaked_tok() -> ByteTokenizer {
@@ -24,7 +24,7 @@ pub fn model(tok: ByteTokenizer) -> ShapeModel<ByteTokenizer, OutputParser> {
     let tok: &'static ByteTokenizer = Box::leak(Box::new(tok));
     ShapeModel {
         tok,
-        dialect: qwen_dialect(*tok),
+        dialect: qwen_shape_dialect(*tok),
         marks: marks(),
         parser: OutputParser::new,
         caps: ShapeCaps {

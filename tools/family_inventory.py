@@ -55,7 +55,7 @@ KNOWN_ITEMS = {
     "MUSEGLIMMER": "museglimmer",
 }
 
-# Items that live in a family module (qwen_dialect / qwen4_dialect) but
+# Items that live in a family module (qwen::dialect / qwen4::dialect) but
 # are shared by every family: `Caps` is used by every family's CAPS and
 # `EffortInput` is the effort type all render modules use, whatever
 # family they belong to.  References to them get family `shared`, not
@@ -788,6 +788,11 @@ def is_family_module_rel(rel, keys):
                     return fam, "family-module"
             if parts[1] == "flowtilla-engine" and parts[3:-1] == ("basalt", "render"):
                 fam = family_for_segment(stem, keys)
+                if fam:
+                    return fam, "family-module"
+            if (parts[1] == "flowtilla-families" and len(parts) == 5
+                    and stem in ("dialect", "encoding")):
+                fam = family_for_segment(parts[3], keys)
                 if fam:
                     return fam, "family-module"
     return None, None

@@ -61,7 +61,10 @@ fn lc5b() -> &'static Bpe {
 /// The golden corpus, read at run time: `tools/c1a_reply_fixtures.py`'s record of what Python's
 /// `PromptText.ids()` answers for each case on that tokenizer.
 fn golden() -> serde_json::Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/le1b_r2/reply_golden.json");
+    let path = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-engine/tests/data/le1b_r2/reply_golden.json"
+    ));
     let raw = std::fs::read_to_string(&path)
         .unwrap_or_else(|why| panic!("the golden corpus is there at {}: {why}", path.display()));
     serde_json::from_str(&raw).unwrap_or_else(|why| panic!("the golden corpus is JSON: {why}"))

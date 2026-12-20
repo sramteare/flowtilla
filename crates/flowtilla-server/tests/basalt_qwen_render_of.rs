@@ -236,7 +236,7 @@ fn a_qwen_pack_with_a_template_gets_the_jinja_render() {
         !render.literal_tags.is_empty(),
         "the literal tags are non-empty (serve/service.py 181)"
     );
-    // `flowtilla_models::qwen_dialect::literal_tags` sorts longest-first
+    // `flowtilla_models::dialect_base::literal_tags` sorts longest-first
     // (`serve/frontend.py` 271-275), so the think tags sit at the END of the
     // list; the pair check is the order-free one of the brief.
     assert!(

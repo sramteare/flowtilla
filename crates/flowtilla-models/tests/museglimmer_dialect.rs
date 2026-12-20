@@ -12,6 +12,7 @@
 //! event compares kind, text and call name + arguments; the call id is a
 //! random uuid in Python and is not compared.
 
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::museglimmer_dialect::{
     effort_level, forced_opening, literal_tags, parse_calls, template_kwargs, video_text, GlimmerParser, ANSWER_LEAD,
     BOS, CALLS, CALLS_END, CALL_NEWLINES, CAPS, EFFORTS, END_TEXT, EOM, EOT, IMAGE_END, IMAGE_PAD, IMAGE_START,
@@ -19,7 +20,6 @@ use flowtilla_models::museglimmer_dialect::{
     STOP_TEXTS, VIDEO_MARKER, VIDEO_PAD, VID_END, VID_SEP, VID_START, VISION_LAYERS_KEY,
 };
 use flowtilla_models::parse::{Event, EventKind, ToolCall};
-use flowtilla_models::qwen4_dialect::EffortInput;
 use serde_json::Value;
 use std::path::PathBuf;
 

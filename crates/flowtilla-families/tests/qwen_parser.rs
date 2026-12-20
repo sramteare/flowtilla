@@ -1,4 +1,4 @@
-// Parity test for `flowtilla_models::qwen_dialect::QwenParser`.
+// Parity test for `flowtilla_families::qwen::dialect::QwenParser`.
 //
 // The Qwen dialect's parser (serve/models/qwen.py:27-28) is the default-config
 // `serve.frontend.OutputParser`, so the recorded sessions of
@@ -16,8 +16,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use flowtilla_families::qwen::dialect::QwenParser;
 use flowtilla_models::parse::{Event, EventKind};
-use flowtilla_models::qwen_dialect::QwenParser;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -44,11 +44,10 @@ impl ParserLike for QwenParser {
 }
 
 fn corpus_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("data")
-        .join("qwen4")
-        .join("parser_corpus.jsonl")
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-models/tests/data/qwen4/parser_corpus.jsonl"
+    ))
 }
 
 fn kind_of(s: &str) -> Option<EventKind> {

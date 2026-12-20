@@ -39,8 +39,6 @@ mod messages;
 pub mod deepseek41;
 pub mod gemma4;
 pub mod museglimmer;
-pub mod qwen;
-pub mod qwen4;
 
 use messages::messages_json;
 
@@ -432,7 +430,8 @@ fn tool_json(tool: &ToolSpec) -> Value {
 
 /// A request the model refuses: the 400 the routes answer it with
 /// (serve/frontend.py 1013-1035's `ValueError` and the encoder's request errors).
-fn request_error(message: String) -> EngineError {
+#[must_use]
+pub fn request_error(message: String) -> EngineError {
     EngineError::Failed {
         status: Some(400),
         kind: "invalid_request_error".to_string(),
