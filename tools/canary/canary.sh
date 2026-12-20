@@ -308,6 +308,7 @@ reserve_card() {
     RESERVE_PENDING=1 # PLANT:pending
     code="$(http_code POST "$ROUTER/v1/cards" "$body")"
     case "$code" in 4*) RESERVE_PENDING=0 ;; esac
+    case "$code" in 4*) log "card $CARD reserve refused (HTTP $code); retrying" ;; esac
     if [ "${code:0:1}" = "2" ]; then
       RESERVED=1
       RESERVE_PENDING=0
