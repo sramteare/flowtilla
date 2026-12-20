@@ -229,7 +229,12 @@ class Canary:
         self.error_traceback = None
 
     def model_vision(self):
-        return getattr(self.a, "model_vision", "dynamic") or "dynamic"
+        given = getattr(self.a, "model_vision", None)
+        if given is not None:
+            return given
+        if getattr(self.a, "vision", "auto") == "off":
+            return "off"
+        return "dynamic"
 
     def emit(self, result, check, note=""):
         print(f"{result} {check}" + (f": {note}" if note else ""), flush=True)
@@ -726,38 +731,38 @@ class Canary:
         self.compare_probe("tool", "tool")
         self.compare_probe("image", "image")
         if self.model_vision() == "off":
-            self.record("vision", "-", "-", "SKIP", "vision off (--model-vision off)")
-        elif self.a.vision == "off":
             self.record("vision", "-", "-", "SKIP", "vision off")
         else:
+            asked = self.model_vision()
+            written = MODEL_VISION_CONFIG.get(asked, "dynamic")
             mods = {}
+            bad = []
             for eng in ("current", "candidate"):
-                mods[eng] = self.engines.get(eng, {}).get("props", {}).get("modalities")
-            if self.model_vision() in ("on", "dynamic"):
-                asked_missing = [eng for eng in ("current", "candidate")
-                                 if not isinstance(mods[eng], dict) or mods[eng].get("vision") is not True]
-                if asked_missing:
-                    for eng in asked_missing:
+                props = self.engines.get(eng, {}).get("props")
+                if not isinstance(props, dict):
+                    bad.append((eng, "missing"))
+                    continue
+                mods[eng] = props.get("modalities")
+                status = props.get("status")
+                if not (isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300) \
+                        or not isinstance(mods[eng], dict):
+                    bad.append((eng, "missing"))
+                elif mods[eng].get("vision") is not True:
+                    bad.append((eng, "no-vision"))
+            if bad:
+                for eng, kind in bad:
+                    if kind == "missing":
                         self.record(f"vision:{eng}", "-", "-", "FAIL",
-                                    f"the model was started with vision {self.model_vision()} but reports no vision")
-                elif mods["current"] == mods["candidate"]:
-                    self.record("vision", json.dumps(mods["current"], sort_keys=True),
-                                json.dumps(mods["candidate"], sort_keys=True), "PASS")
-                else:
-                    self.record("vision", json.dumps(mods["current"], sort_keys=True),
-                                json.dumps(mods["candidate"], sort_keys=True), "FAIL", "vision status fields differ")
+                                    "cannot tell whether the model reads images (/props missing)")
+                    else:
+                        self.record(f"vision:{eng}", "-", "-", "FAIL",
+                                    f"vision was asked (--model-vision {asked}, written as {written}) but the model reports no vision")
+            elif mods["current"] == mods["candidate"]:
+                self.record("vision", json.dumps(mods["current"], sort_keys=True),
+                            json.dumps(mods["candidate"], sort_keys=True), "PASS")
             else:
-                missing = [eng for eng in ("current", "candidate") if not isinstance(mods[eng], dict)]
-                if missing:
-                    for eng in missing:
-                        self.record(f"vision:{eng}", "-", "-", "FAIL",
-                                    "cannot tell whether the model reads images")
-                elif mods["current"] == mods["candidate"]:
-                    self.record("vision", json.dumps(mods["current"], sort_keys=True),
-                                json.dumps(mods["candidate"], sort_keys=True), "PASS")
-                else:
-                    self.record("vision", json.dumps(mods["current"], sort_keys=True),
-                                json.dumps(mods["candidate"], sort_keys=True), "FAIL", "vision status fields differ")
+                self.record("vision", json.dumps(mods["current"], sort_keys=True),
+                            json.dumps(mods["candidate"], sort_keys=True), "FAIL", "vision status fields differ")
         self.compare_prompts()
         self.compare_perf()
 
@@ -895,7 +900,7 @@ def parse_args(argv):
     ap.add_argument("--threshold", type=float, default=10.0)
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--vision", choices=["auto", "on", "off"], default="auto")
-    ap.add_argument("--model-vision", dest="model_vision", choices=["off", "on", "dynamic"], default="dynamic")
+    ap.add_argument("--model-vision", dest="model_vision", choices=["off", "on", "dynamic"], default=None)
     ap.add_argument("--skip-smoke", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--ready-timeout", type=float, default=300.0)
@@ -915,6 +920,10 @@ def parse_args(argv):
             or args.request_timeout <= 0 or args.smoke_timeout <= 0 or args.release_retry < 0 \
             or args.min_free_mib < 0:
         ap.error("bad --threshold/--runs/--timeouts/--min-free-mib")
+    if args.vision == "on" and args.model_vision == "off":
+        ap.error("--vision on conflicts with --model-vision off: --vision asks for vision but --model-vision starts the model with vision off")
+    if args.vision == "off" and args.model_vision in ("on", "dynamic"):
+        ap.error(f"--vision off conflicts with --model-vision {args.model_vision}: --vision off starts the model with vision off but --model-vision asks for vision")
     if args.dry_run and args.flowtilla is None:
         args.flowtilla = str(Path(__file__).resolve().parent / "fake_flowtilla.py")
     if args.flowtilla is None:

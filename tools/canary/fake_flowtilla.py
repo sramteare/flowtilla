@@ -32,6 +32,9 @@ def load_knobs(config):
             if given.get("vision") is False:
                 knob_vision_forced_off = True
             knobs.update(given)
+        # A knob "vision": false only forces OFF; otherwise the config
+        # "vision" wins, so a knob "vision": true cannot turn an "off"
+        # config on.
         if not knob_vision_forced_off and "vision" in model:
             v = model.get("vision")
             if isinstance(v, bool):
