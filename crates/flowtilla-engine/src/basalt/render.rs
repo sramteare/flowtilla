@@ -95,9 +95,10 @@ pub struct RenderModel {
     pub fit_max_tokens: bool,
     /// The dialect's `effort_level`: the frontend's level (minimal, low,
     /// medium, high, max) as this model's template takes it (basalt @
-    /// 0db0a4faa, serve/service.py 1344-1349 `template_args`; the Qwen4
-    /// dialect's `effort_level` (serve/models/qwen4.py 129-133); the base dialect maps high/max to xhigh, serve/models/__init__.py
-    /// 53-57). An `Err` is the dialect's `ValueError`, a 400. The server's
+    /// 0db0a4faa, `serve/service.py::Service.template_args` (1344-1349); the Qwen4
+    /// dialect's `effort_level` (`serve/models/qwen4.py::Qwen4.effort_level` (129-133)); the base
+    /// dialect maps high/max to xhigh, `serve/models/__init__.py::Dialect.effort_level` (53-57).
+    /// An `Err` is the dialect's `ValueError`, a 400. The server's
     /// default effort is not applied here: the API fills it, normalized, before
     /// the request reaches the engine (flowtilla-api `openai/request.rs`,
     /// `effort_kind`).

@@ -4,11 +4,12 @@
 Behaviour comes from the model's "engine-bin" path, a small JSON knob file:
 {"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0,
  "drop_tool_call": false, "vision": true, "finish": "length",
- "never_ready": false, "usage_chunk": true}
+ "never_ready": false, "usage_chunk": true, "no_wire_tap": false}
 Timings are real sleeps, sized so scheduler jitter is far below 10%.
 """
 import argparse, base64, json, signal, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 KNOBS_DEFAULT = {"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0,
                  "drop_tool_call": False, "vision": True, "finish": "length",
@@ -16,7 +17,7 @@ KNOBS_DEFAULT = {"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0,
                  "props_missing": False, "no_modalities": False,
                  "no_finish": False,                  "perf_no_usage": False,
                  "perf_fail_first": False, "spawn_stubborn_child": False,
-                 "hang_health": False}
+                 "hang_health": False, "no_wire_tap": False}
 
 def load_knobs(config):
     knobs = dict(KNOBS_DEFAULT)
@@ -66,11 +67,21 @@ def main():
         while True:
             time.sleep(3600)
     alias = "upgrade-canary"
+    wire_tap = None
     try:
         with open(args.config, encoding="utf-8") as f:
-            alias = json.load(f)["models"][0].get("alias", alias)
+            model = json.load(f)["models"][0]
+            alias = model.get("alias", alias)
+            wire_tap = model.get("wire-tap")
     except Exception:
         pass
+    if wire_tap and not knobs.get("no_wire_tap"):
+        try:
+            target = Path(wire_tap) / alias / "0.wire"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# flowtilla wire tap v1\n< READY 4096 stop\n", encoding="utf-8")
+        except Exception:
+            pass
     sessions = {}
     perf_seen = {"n": 0}
     lock = threading.Lock()
