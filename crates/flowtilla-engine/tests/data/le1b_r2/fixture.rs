@@ -95,10 +95,12 @@ fn scratch(name: &str) -> PathBuf {
 
 /// The fake wrapped in the stdin recorder (`tests/basalt_la4/tee_engine.py`).
 fn tee_bin() -> String {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/basalt_la4/tee_engine.py")
-        .display()
-        .to_string()
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-engine/tests/basalt_la4/tee_engine.py"
+    ))
+    .display()
+    .to_string()
 }
 
 fn options(dir: &Path) -> BasaltOptions {

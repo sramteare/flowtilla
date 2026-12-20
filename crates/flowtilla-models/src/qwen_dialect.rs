@@ -9,9 +9,9 @@
 
 use serde_json::{Map, Value};
 
+use crate::effort::EffortInput;
 use crate::jinja::{ChatTemplate, TemplateError};
 use crate::parse::{Event, OutputParser, ParserConfig, ParserState, CALL_START};
-use crate::qwen4_dialect::EffortInput;
 
 pub use crate::dialect_base::{literal_tags, template_kwargs, Caps};
 
@@ -202,7 +202,7 @@ impl QwenTemplate {
 /// Python `Qwen.parser` (basalt @ 0db0a4faa `serve/models/qwen.py:27-28`):
 /// the `OutputParser` of [`crate::parse`] with its default `ParserConfig`
 /// (basalt @ 0db0a4faa `serve/frontend.py`), the same surface as
-/// [`crate::qwen4_dialect::Qwen4Parser`] but without that dialect's mark
+/// `Qwen4Parser` but without that dialect's mark
 /// rewriting - this dialect's events are the parser's own.
 #[derive(Debug, Clone)]
 pub struct QwenParser {

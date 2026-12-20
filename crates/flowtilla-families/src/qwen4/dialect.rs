@@ -3,7 +3,7 @@
 //! `serve/frontend.py:258-265`), `_as_text` (61-75), `_event_text` (78-85),
 //! `Qwen4Parser` (88-106) and the model's `effort_level` (129-133).
 //!
-//! The parser itself is [`crate::parse::OutputParser`], configured through
+//! The parser itself is [`flowtilla_models::parse::OutputParser`], configured through
 //! [`ParserConfig`]; this module only swaps the class attributes to marks and
 //! puts every event's text back through [`as_text`], so a control token the
 //! reply holds as (escaped) text reads as its tag's text.
@@ -12,7 +12,8 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
 
-use crate::parse::{Event, OutputParser, ParserConfig, ParserState};
+use flowtilla_engine::shaping::{PState, ShapeParser};
+use flowtilla_models::parse::{Event, OutputParser, ParserConfig, ParserState};
 
 /// The mark of `<think>`: `frontend.py:258` (`THINK_TAGS`).
 pub const THINK_OPEN_MARK: char = '\u{F0E01}';
@@ -46,7 +47,7 @@ pub const VIDEO_MAX_TOKENS: i64 = 12288;
 pub fn video_text(times: &[f64], rows: usize) -> String {
     format!(
         "<|vision_start|>{}<|vision_end|>",
-        crate::qwen_dialect::video_text(times, rows)
+        flowtilla_models::qwen_dialect::video_text(times, rows)
     )
 }
 
@@ -209,16 +210,42 @@ impl Qwen4Parser {
     }
 }
 
-pub use crate::effort::EffortInput;
+impl ShapeParser for Qwen4Parser {
+    fn feed(&mut self, delta: &str, final_: bool) -> Vec<Event> {
+        Qwen4Parser::feed(self, delta, final_)
+    }
 
-/// Python `effort_level` (qwen4.py:129-133): `max` and `xhigh` become `xhigh`, `high` and `medium` become `high`, `low` stays `low`, any other string is returned unchanged; non-string levels go through [`crate::dialect_base::effort_not_text`].
+    fn finish(&mut self) -> Vec<Event> {
+        Qwen4Parser::finish(self)
+    }
+
+    fn state(&self) -> PState {
+        match Qwen4Parser::state(self) {
+            ParserState::Reasoning => PState::Reasoning,
+            ParserState::Content => PState::Content,
+            ParserState::Call => PState::Call,
+        }
+    }
+
+    fn buf(&mut self) -> &str {
+        Qwen4Parser::buf(self)
+    }
+
+    fn ends_in_a_quote(&self) -> bool {
+        Qwen4Parser::ends_in_a_quote(self)
+    }
+}
+
+pub use flowtilla_models::effort::EffortInput;
+
+/// Python `effort_level` (qwen4.py:129-133): `max` and `xhigh` become `xhigh`, `high` and `medium` become `high`, `low` stays `low`, any other string is returned unchanged; non-string levels go through [`flowtilla_models::dialect_base::effort_not_text`].
 ///
 /// # Errors
 ///
-/// Non-string levels: [`crate::dialect_base::effort_not_text`].
+/// Non-string levels: [`flowtilla_models::dialect_base::effort_not_text`].
 pub fn effort_level(level: &EffortInput) -> Result<String, String> {
     match level {
-        EffortInput::Null | EffortInput::Int(_) => crate::dialect_base::effort_not_text(level),
+        EffortInput::Null | EffortInput::Int(_) => flowtilla_models::dialect_base::effort_not_text(level),
         EffortInput::Str(s) => Ok(match s.as_str() {
             "max" | "xhigh" => "xhigh",
             "high" | "medium" => "high",

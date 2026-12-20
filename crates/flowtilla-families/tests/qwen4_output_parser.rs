@@ -24,10 +24,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use flowtilla_families::qwen4::dialect::{as_text, effort_level, EffortInput, Qwen4Parser};
 use flowtilla_models::parse::{
     Event, EventKind, OutputParser, ParserState, CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,
 };
-use flowtilla_models::qwen4_dialect::{as_text, effort_level, EffortInput, Qwen4Parser};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -69,11 +69,10 @@ impl ParserLike for Qwen4Parser {
 }
 
 fn corpus_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("data")
-        .join("qwen4")
-        .join("parser_corpus.jsonl")
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-models/tests/data/qwen4/parser_corpus.jsonl"
+    ))
 }
 
 fn kind_of(s: &str) -> Option<EventKind> {

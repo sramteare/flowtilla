@@ -89,11 +89,11 @@ const ROWS: &[Row] = &[
         name: "qwen4",
         render: present(
             "crates/flowtilla-models/tests/data/qwen4/encoding_corpus.jsonl",
-            "flowtilla-models --test qwen4_encoding",
+            "flowtilla-families --test qwen4_encoding",
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/qwen4/parser_corpus.jsonl",
-            "flowtilla-models --test qwen4_output_parser",
+            "flowtilla-families --test qwen4_output_parser",
         ),
         tokenizer: present(
             "crates/flowtilla-models/tests/data/qwen4/tokenizer_corpus.jsonl",

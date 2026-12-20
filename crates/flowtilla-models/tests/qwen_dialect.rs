@@ -9,7 +9,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_models::qwen4_dialect::EffortInput;
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::qwen_dialect::{
     effort_level, forced_opening, literal_tags, template_kwargs, video_text, ANSWER_LEAD, CALL_NEWLINES, CAPS,
     EFFORT_TURN, FORCED_CALL_ENDS_REPLY, GRAMMAR_BANS_THINKING, IMAGE_PAD, IMAGE_START, IN_ENGINE_VISION,

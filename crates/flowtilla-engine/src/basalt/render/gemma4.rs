@@ -8,9 +8,9 @@
 //! template, the dialect's kwargs (`template_kwargs`, 407-414) and the
 //! image-pad expansion (385).
 
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::gemma4_dialect;
 use flowtilla_models::jinja::{ChatTemplate, TemplateError};
-use flowtilla_models::qwen4_dialect::EffortInput;
 use serde_json::{json, Map, Value};
 
 use crate::outcome::EngineError;

@@ -219,12 +219,12 @@ owner = "LA5"
 why = "Qwen4-35B-A3B BPE tokenizer"
 
 [[own]]
-glob = "crates/flowtilla-models/src/qwen4_encoding.rs"
+glob = "crates/flowtilla-families/src/qwen4/encoding.rs"
 owner = "LA5"
 why = "Qwen4-35B-A3B encoding"
 
 [[own]]
-glob = "crates/flowtilla-models/src/qwen4_dialect.rs"
+glob = "crates/flowtilla-families/src/qwen4/dialect.rs"
 owner = "LA5"
 why = "Qwen4-35B-A3B dialect"
 
@@ -657,6 +657,11 @@ why = "LA1's cargo-fuzz target for the wire codec (its own crate with [workspace
 glob = "crates/flowtilla-models/tests/qwen4_*.rs"
 owner = "LA5"
 why = "LA5's tests: BPE tokenizer, encoding, dialect, parser against tests/data/qwen4"
+
+[[own]]
+glob = "crates/flowtilla-families/tests/qwen4_*.rs"
+owner = "LA5"
+why = "LA5's tests: encoding and dialect, moved with the Qwen4 family to the families crate"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/mock_la6*.rs"

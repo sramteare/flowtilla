@@ -1,7 +1,7 @@
 //! Test-only copies of the engine's deleted per-family dialect values:
 //! the `DialectTexts` constructors of `shaping/close.rs`, the `ShapeDialect`
 //! constructors of `shaping/shaper.rs`, the `MediaDialect` constants of
-//! `basalt/vision/prompt.rs` and `qwen4_effort_hook` of `basalt/render.rs`,
+//! `basalt/vision/prompt.rs`,
 //! as plain functions and constants. Production code builds these values
 //! from a family's `DialectSpec` (`DialectTexts::of`, `ShapeDialect::of`,
 //! `MediaDialect::of`, the families' `media()`); engine tests still pin the
@@ -10,7 +10,6 @@
 
 use flowtilla_engine::basalt::vision::prompt::{no_video_text, MediaDialect};
 use flowtilla_engine::shaping::{DialectTexts, ShapeDialect};
-use flowtilla_models::qwen4_dialect::{effort_level, EffortInput};
 
 /// The Qwen values (`BASALT/serve/models/qwen.py` L13-14) over the base
 /// class: no answer lead (L22) and two call newlines (L26).
@@ -163,15 +162,6 @@ pub const QWEN: MediaDialect = MediaDialect {
     image_wrap: None,
 };
 
-/// The Qwen4 dialect's media values (basalt @ 0db0a4faa `serve/models/qwen4.py`
-/// 117, 122-124): the Qwen3.8 values with the video processor's own budget and
-/// the marker's pad-only replacement.
-pub const QWEN4: MediaDialect = MediaDialect {
-    video_text: flowtilla_models::qwen4_dialect::video_text,
-    video_max_tokens: flowtilla_models::qwen4_dialect::VIDEO_MAX_TOKENS,
-    ..QWEN
-};
-
 /// The `DeepSeek41` family reads no video (`serve/models/deepseek41.py`
 /// 237-255: `video_pad` inherits the base "" ), and its image pad is the
 /// encoder's placeholder with every pad an image row (`image_start` "").
@@ -220,36 +210,6 @@ pub const GEMMA4: MediaDialect = MediaDialect {
     image_wrap: None,
 };
 
-/// The Qwen4 dialect's `effort_level` (`basalt @ 0db0a4faa, serve/models/qwen4.py`
-/// 129-133): the frontend's level as the Qwen4 template takes it; the `Err` is
-/// Python's `ValueError`.
-///
-/// Python's `effort_kwargs` (`serve/frontend.py` 115-127) hands the dialect an
-/// `int` for a value that is a run of digits 1..=100 - the number the client
-/// sent, or the number's text - and the Qwen4 dialect refuses an int
-/// (`serve/models/qwen4.py` 129-133) with `unknown reasoning effort {n}: use
-/// none, low, medium, high or max`. Every other level is the string it is.
-/// `effort_kind` (`crates/flowtilla-api/src/openai/request.rs` 2144-2151) is
-/// the one helper the Anthropic, Chat Completions and Responses translations
-/// all admit a digit 1..=100 through, and the engine's `ReasoningSpec::effort`
-/// carries it as text, so this is the last seam that can still tell Python's
-/// two types apart - and the one place a numeric effort has to be fixed for
-/// all three routes at once.
-///
-/// # Errors
-/// The Qwen4 dialect's `unknown reasoning effort` message for a numeric level.
-pub fn qwen4_effort_hook(level: &str) -> Result<String, String> {
-    let typed = if level.bytes().all(|b| b.is_ascii_digit()) && !level.is_empty() {
-        match level.parse::<i64>() {
-            Ok(number) => EffortInput::Int(number),
-            Err(_) => EffortInput::Str(level.to_string()),
-        }
-    } else {
-        EffortInput::Str(level.to_string())
-    };
-    effort_level(&typed)
-}
-
 // Keep every item whole in each including test, as the shared
 // `renderers.rs` helpers are kept whole with `const _` namings.
 const _: fn() -> DialectTexts = qwen_texts;
@@ -261,8 +221,6 @@ const _: fn(Vec<u32>) -> ShapeDialect = deepseek41_dialect;
 const _: fn(Vec<u32>) -> ShapeDialect = gemma4_dialect;
 const _: fn(Vec<u32>) -> ShapeDialect = museglimmer_dialect;
 const _: &MediaDialect = &QWEN;
-const _: &MediaDialect = &QWEN4;
 const _: &MediaDialect = &DEEPSEEK41;
 const _: &MediaDialect = &MUSEGLIMMER;
 const _: &MediaDialect = &GEMMA4;
-const _: fn(&str) -> Result<String, String> = qwen4_effort_hook;

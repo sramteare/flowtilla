@@ -516,7 +516,7 @@ pub fn qwen_effort() {}
     def test_family_impl_import_resolved(self):
         root = self.make_tree({
             "crates/flowtilla-engine/src/extra.rs": """
-use flowtilla_models::qwen4_dialect::Qwen4Parser;
+use flowtilla_families::qwen4::dialect::Qwen4Parser;
 
 impl ShapeParser for Qwen4Parser {}
 """,
@@ -558,7 +558,7 @@ impl ShapeParser for Mystery {}
         root = self.make_tree({
             "crates/flowtilla-engine/src/extra.rs": """
 use flowtilla_models::qwen_dialect::Caps;
-use flowtilla_models::qwen4_dialect::EffortInput;
+use flowtilla_models::effort::EffortInput;
 
 impl ShapeParser for Caps {}
 impl ShapeParser for EffortInput {}

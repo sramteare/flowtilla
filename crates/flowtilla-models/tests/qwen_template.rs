@@ -28,8 +28,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::jinja::TemplateError;
-use flowtilla_models::qwen4_dialect::EffortInput;
 use flowtilla_models::qwen_dialect::{effort_level, QwenTemplate, RenderOptions};
 use serde_json::Value;
 use sha2::{Digest, Sha256};

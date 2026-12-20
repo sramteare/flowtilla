@@ -2,6 +2,8 @@
 
 use flowtilla_engine::family::DialectSpec;
 
+pub mod dialect;
+pub mod encoding;
 pub mod engines;
 
 /// The dialect's stop texts both ported Qwen dialects spell
@@ -32,7 +34,7 @@ pub static SPEC: DialectSpec = DialectSpec {
     // base default (inherited from `Dialect`).
     forced_call_ends_reply: flowtilla_models::qwen_dialect::FORCED_CALL_ENDS_REPLY,
     // qwen4.py: `video_max_tokens`.
-    video_max_tokens: flowtilla_models::qwen4_dialect::VIDEO_MAX_TOKENS,
+    video_max_tokens: crate::qwen4::dialect::VIDEO_MAX_TOKENS,
     // base default (inherited from `Dialect`).
     nothink_lead: flowtilla_models::qwen_dialect::NOTHINK_LEAD,
     // base default (inherited from `Dialect`).

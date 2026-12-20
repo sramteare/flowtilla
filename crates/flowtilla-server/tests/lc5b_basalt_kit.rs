@@ -19,8 +19,8 @@ use std::sync::Arc;
 use flowtilla_engine::basalt::backend::session_task::SinkFacts;
 use flowtilla_engine::generate::{GenRequest, ReasoningSpec};
 use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
+use flowtilla_families::qwen4::dialect::{mark, Qwen4Parser};
 use flowtilla_models::parse::OutputParser;
-use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
 use flowtilla_server::basalt_kit::{
     deepseek41_shape_model, gemma4_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model, KitError,
     KitSettings,

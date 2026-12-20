@@ -20,8 +20,8 @@ use std::fmt::Write;
 
 use serde_json::{Map, Value};
 
-use crate::parse::{py_lstrip, py_rstrip, py_strip};
-use crate::pyfmt;
+use flowtilla_models::parse::{py_lstrip, py_rstrip, py_strip};
+use flowtilla_models::pyfmt;
 
 // canonical control-token strings (Python 23-35). The tool_response pair is
 // "no longer in use" in the Python too; it stays exported like a module

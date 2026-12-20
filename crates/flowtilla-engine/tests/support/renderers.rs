@@ -14,54 +14,6 @@ use flowtilla_models::bpe::Bpe;
 use flowtilla_models::deepseek41_dialect;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
-use flowtilla_models::qwen4_encoding::EncodeOptions;
-
-/// The Qwen4 family's renderer: the segment encoder's keyword options.
-#[derive(Debug)]
-pub struct Qwen4Renderer {
-    base: EncodeOptions,
-}
-
-impl Qwen4Renderer {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            base: EncodeOptions::default(),
-        }
-    }
-}
-
-impl Default for Qwen4Renderer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Renderer for Qwen4Renderer {
-    fn media(&self) -> MediaDialect {
-        crate::dialects::QWEN4
-    }
-
-    fn joins_text(&self) -> bool {
-        false
-    }
-
-    fn source(&self) -> &'static str {
-        "qwen4 encoder (serve/models/qwen4_encoding.py)"
-    }
-
-    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
-        flowtilla_engine::basalt::render::qwen4::render(
-            model,
-            &self.base,
-            input.messages,
-            input.tools,
-            input.thinking,
-            input.effort,
-            input.preserve,
-        )
-    }
-}
 
 /// The Qwen family's renderer: the pack's compiled Jinja template.
 #[derive(Debug)]
@@ -216,7 +168,6 @@ pub fn deepseek41_model(tok: &'static Bpe) -> RenderModel {
 
 // Keep every constructor whole in each including test, as the shared
 // `render_models.rs` helpers are kept whole with `const _` namings.
-const _: fn() -> Qwen4Renderer = Qwen4Renderer::new;
 const _: fn(ChatTemplate) -> JinjaRenderer = JinjaRenderer::new;
 const _: fn(ChatTemplate) -> Gemma4Renderer = Gemma4Renderer::new;
 const _: fn(ChatTemplate) -> MuseGlimmerRenderer = MuseGlimmerRenderer::new;

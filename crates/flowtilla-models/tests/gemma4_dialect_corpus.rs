@@ -18,13 +18,13 @@
 //! this crate - are checked only as recorded in the corpus, by
 //! `dialect_no_rust_api_attributes_are_recorded`, and listed in the report.
 
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::gemma4_dialect::{
     effort_level, forced_opening, literal_tags, template_kwargs, Gemma4Parser, BOS, CALL, CALL_END, CALL_NEWLINES,
     CAPS, CHANNEL, CLOSE, END_TURN, EOS, FORCED_CALL_ENDS_REPLY, HEAD, IMAGE, IMAGE_END, IMAGE_PAD, IN_ENGINE_VISION,
     MARK0, NAME, NOTHINK_LEAD, OWN_TOKENS, QUOTE, REASONING_BAN, REASONING_CLOSE, RESPONSE, STOP_TEXTS, THOUGHT,
 };
 use flowtilla_models::parse::{Event, EventKind, ToolCall};
-use flowtilla_models::qwen4_dialect::EffortInput;
 use flowtilla_models::qwen_dialect::{
     ANSWER_LEAD, MARKED_CONTROLS, MINIMAL_EFFORT, NONE_EFFORT, THINKS_IN_BLOCKS, VIDEO_MAX_TOKENS,
 };

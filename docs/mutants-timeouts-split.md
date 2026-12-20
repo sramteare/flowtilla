@@ -75,10 +75,10 @@ test that hangs is terminated and reported as a failure after about 120 s.
 | `flowtilla-models/src/parse.rs:322:19` | `count_before` | binary op -> `-` | `parser_corpus` |
 | `flowtilla-models/src/parse.rs:385:44` | `param_end_info` | binary op -> `-` | `parser_corpus` |
 | `flowtilla-models/src/parse.rs:385:44` | `param_end_info` | binary op -> `*` | `parser_corpus` |
-| `flowtilla-models/src/qwen4_dialect.rs:39:5` | `mark` | replace mark body with None | `parser_corpus` |
-| `flowtilla-models/src/qwen4_encoding.rs:520:16` | `Qwen4Encoder::reorder_tool_results` | delete ! | `encoding_corpus_segments_and_spans` |
-| `flowtilla-models/src/qwen4_encoding.rs:529:21` | `Qwen4Encoder::reorder_tool_results` | binary op -> `==` | `encoding_corpus_segments_and_spans` |
-| `flowtilla-models/src/qwen4_encoding.rs:529:21` | `Qwen4Encoder::reorder_tool_results` | binary op -> `>` | `encoding_corpus_segments_and_spans` |
+| `crates/flowtilla-families/src/qwen4/dialect.rs:39:5` | `mark` | replace mark body with None | `parser_corpus` |
+| `crates/flowtilla-families/src/qwen4/encoding.rs:520:16` | `Qwen4Encoder::reorder_tool_results` | delete ! | `encoding_corpus_segments_and_spans` |
+| `crates/flowtilla-families/src/qwen4/encoding.rs:529:21` | `Qwen4Encoder::reorder_tool_results` | binary op -> `==` | `encoding_corpus_segments_and_spans` |
+| `crates/flowtilla-families/src/qwen4/encoding.rs:529:21` | `Qwen4Encoder::reorder_tool_results` | binary op -> `>` | `encoding_corpus_segments_and_spans` |
 | `flowtilla-router/src/schedule.rs:1279:5` | `co_resident` | replace co_resident body with true | `a_holder_that_exits_is_reaped_and_the_waiting_turn_proceeds` |
 
 ### B: loop cause by group (code reading; three confirmed by probe)
@@ -91,7 +91,7 @@ test that hangs is terminated and reported as a failure after about 120 s.
 - **`open_call` -> ()**: hangs `OutputParser::feed`'s loop, not `scan`'s: the state stays Content and the buffer is never cut, so `feed_content` finds the same opener every pass.
 - **`feed_content`** 2603 `-=`->`/=`: the trailing-newline trim `while j > 0 && buf[j-1] == b'\n' { j /= 1 }` never decreases `j`. It runs only with `trim_newlines` (the default config; Qwen4 sets it false), which corpus sessions use.
 - **`byte_tail`** 2841 `+=`->`*=`: the snap to a char boundary does `start *= 1`, so a start inside a multibyte character never moves.
-- **`qwen4_dialect::mark` -> None**: `mark` only builds `Qwen4Parser::new`'s config (qwen4_dialect.rs:130-132); with None, `think_close`, `call_open` and `call_close` are all `""`. An empty tag matches at the current position with length 0, so `feed_content` opens a "call" at once, `open_call` cuts 0 bytes, and that repeats forever.
+- **`qwen4_dialect::mark` -> None**: `mark` only builds `Qwen4Parser::new`'s config (dialect.rs:130-132); with None, `think_close`, `call_open` and `call_close` are all `""`. An empty tag matches at the current position with length 0, so `feed_content` opens a "call" at once, `open_call` cuts 0 bytes, and that repeats forever.
 - **`Qwen4Encoder::reorder_tool_results`** 520:16 (delete `!`), 529:21 (`<`->`==`, `>`): a tool message reaches the collect loop with a guard that never admits it (or a non-tool one skips the `i += 1`), so the outer `while i < n` never advances `i`.
 - **`ByteTokenizer::encode`** 118:16 (delete `!`): an unmatched character no longer takes the branch that advances `i`, so the encode loop spins.
 - **Liveness hang (actor), on its own:** `flowtilla-router/src/schedule.rs:1279:5` `co_resident -> true`. In `co_resident`, `true` means "decide again" and `false` the wait (doc comment; caller at schedule.rs:1225-1229). With `true` always, `schedule()` hits `continue`, re-admits the same head and spins synchronously inside the actor. The actor never handles the holder's exit, so the test's reply never comes. The test is `#[tokio::test(start_paused = true)]` on a current-thread runtime, so the spin blocks the only thread.
@@ -103,7 +103,7 @@ Script `logs/tmp/hangprobe.sh` in the mut-mto worktree. Each probe plants one mu
 | Probe | Mutant | Test | Baseline | Mutant |
 |---|---|---|---|---|
 | p2603 | `parse.rs:2603:19` `j /= 1` | `qwen4_output_parser::parser_corpus` | 0 s, pass | killed at 300 s |
-| e520 | `qwen4_encoding.rs:520:16` delete `!` | `qwen4_encoding::encoding_corpus_segments_and_spans` | 0 s, pass | killed at 300 s |
+| e520 | `encoding.rs:520:16` delete `!` | `qwen4_encoding::encoding_corpus_segments_and_spans` | 0 s, pass | killed at 300 s |
 | co1279 | `schedule.rs:1279:5` `co_resident -> true` | `actor_pid::a_holder_that_exits_is_reaped_and_the_waiting_turn_proceeds` | 0 s, pass | killed at 300 s |
 
 ## Result

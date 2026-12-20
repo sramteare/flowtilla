@@ -22,12 +22,12 @@ use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
 use flowtilla_engine::basalt::render::RenderModel;
 pub use flowtilla_engine::family::{KitError, KitSettings};
 use flowtilla_engine::shaping::ShapeModel;
+use flowtilla_families::qwen4::dialect::Qwen4Parser;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::deepseek41_dialect::DeepseekParser;
 use flowtilla_models::gemma4_dialect::Gemma4Parser;
 use flowtilla_models::museglimmer_dialect::GlimmerParser;
 use flowtilla_models::parse::OutputParser;
-use flowtilla_models::qwen4_dialect::Qwen4Parser;
 
 /// Build the qwen4 shaping kit of one configured model from its pack's
 /// tokenizer sections: the `ShapeModel<Bpe, Qwen4Parser>` to hand to

@@ -55,7 +55,7 @@ KNOWN_ITEMS = {
     "MUSEGLIMMER": "museglimmer",
 }
 
-# Items that live in a family module (qwen_dialect / qwen4_dialect) but
+# Items that live in a family module (qwen_dialect / qwen4::dialect) but
 # are shared by every family: `Caps` is used by every family's CAPS and
 # `EffortInput` is the effort type all render modules use, whatever
 # family they belong to.  References to them get family `shared`, not

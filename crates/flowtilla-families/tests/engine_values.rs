@@ -9,12 +9,12 @@ use flowtilla_families::deepseek41::SPEC as DEEPSEEK41_SPEC;
 use flowtilla_families::gemma4::SPEC as GEMMA4_SPEC;
 use flowtilla_families::museglimmer::SPEC as MUSEGLIMMER_SPEC;
 use flowtilla_families::qwen::SPEC as QWEN_SPEC;
+use flowtilla_families::qwen4::dialect::{video_text as qwen4_video_text, VIDEO_MAX_TOKENS};
 use flowtilla_families::qwen4::SPEC as QWEN4_SPEC;
 use flowtilla_models::deepseek41_dialect;
 use flowtilla_models::deepseek41_encoding;
 use flowtilla_models::gemma4_dialect;
 use flowtilla_models::museglimmer_dialect;
-use flowtilla_models::qwen4_dialect;
 use flowtilla_models::qwen_dialect;
 
 fn assert_shape_eq(new: &ShapeDialect, old: &ShapeDialect) {
@@ -128,8 +128,8 @@ fn qwen4_engine_values_match_the_old_constructors() {
         image_start: qwen_dialect::IMAGE_START,
         video_pad: qwen_dialect::VIDEO_PAD,
         video_marker: qwen_dialect::VIDEO_MARKER,
-        video_text: qwen4_dialect::video_text,
-        video_max_tokens: qwen4_dialect::VIDEO_MAX_TOKENS,
+        video_text: qwen4_video_text,
+        video_max_tokens: VIDEO_MAX_TOKENS,
         image_wrap: None,
     };
     assert_media_eq(&flowtilla_families::qwen4::engines::basalt::media(), &old_media);

@@ -7,10 +7,10 @@ use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
 use flowtilla_models::parse::OutputParser;
-use flowtilla_models::qwen4_dialect::EffortInput;
 use serde_json::{Map, Value};
 
 use crate::kit::{stop_ids_of, template_of, tokenizer_of};
