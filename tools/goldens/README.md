@@ -90,7 +90,11 @@ step of `tools/check.sh` runs `tools/cite_check.py` over the diff of
 added line that cites a `serve/*.py` file by line number. An added line
 whose whitespace-normalised text equals a removed line in the same diff
 is a pure move, not a touched line, and is not flagged (pairing is
-one-to-one); `--range A..B` checks exactly `git diff A B` instead, so a
+one-to-one); after move matching, an added line whose
+whitespace-normalised text already exists anywhere in the base tree's
+`crates/**/*.rs` is a copy of existing text, not a new citation, and is
+not flagged either (the summary reports moved and copied counts
+separately); `--range A..B` checks exactly `git diff A B` instead, so a
 merge commit `M` can be checked with `--range M^1..M`. The existing
 line citations stay until their line is touched.
 

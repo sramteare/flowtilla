@@ -281,14 +281,64 @@ class CiteCheckTest(unittest.TestCase):
         self.assertIn(f"{OTHER}:1:", rc.stdout)
         self.assertIn("cite serve/router.py::Symbol, not line numbers", rc.stdout)
 
-    def test_moved_added_twice_removed_once_one_flagged(self):
+    def test_moved_added_twice_removed_once_move_and_copy(self):
+        # First added occurrence consumes the removed one (move); the
+        # second is a copy of text still present in the base tree.
         self._land_citation_on_main()
         self.write(LIB, "// baseline\n")
         self.write(OTHER, "// see serve/router.py:123\n// see serve/router.py:123\n")
         rc = self.check()
+        self.assert_passes(rc)
+        self.assertIn("1 moved", rc.stdout)
+        self.assertIn("1 copied", rc.stdout)
+
+    # copies of base text: an existing line copied, not a new citation -----
+    def test_copied_citation_into_new_file_passes(self):
+        self._land_citation_on_main()
+        self.write(OTHER, "    // see serve/router.py:123\n")
+        rc = self.check()
+        self.assert_passes(rc)
+        self.assertIn("1 copied", rc.stdout)
+
+    def test_copied_citation_pasted_three_times_passes(self):
+        self._land_citation_on_main()
+        self.write(OTHER, "// see serve/router.py:123\n" * 3)
+        rc = self.check()
+        self.assert_passes(rc)
+        self.assertIn("3 copied", rc.stdout)
+
+    def test_genuinely_new_citation_next_to_copies_is_flagged(self):
+        self._land_citation_on_main()
+        self.write(
+            OTHER,
+            "// see serve/router.py:123\n// see serve/router.py:999\n",
+        )
+        rc = self.check()
         self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
         self.assertEqual(rc.stdout.count("cite serve/router.py::Symbol"), 1, rc.stdout)
         self.assertIn(f"{OTHER}:2:", rc.stdout)
+
+    def test_copy_of_text_only_in_non_crates_file_is_flagged(self):
+        run_git(self.repo, "checkout", "-q", "main")
+        self.write("src/outside.rs", "// see serve/router.py:123\n")
+        self.commit_all("citation only outside crates")
+        run_git(self.repo, "checkout", "-q", "-b", "copy-work", "main")
+        self.base_rev = run_git(self.repo, "rev-parse", "HEAD").strip()
+        self.write(OTHER, "// see serve/router.py:123\n")
+        rc = self.check()
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn(f"{OTHER}:1:", rc.stdout)
+
+    def test_range_copy_from_range_start_passes(self):
+        self.append(LIB, "// see serve/router.py:123\n")
+        self.commit_all("bad citation")
+        bad_rev = run_git(self.repo, "rev-parse", "HEAD").strip()
+        self.write(OTHER, "// see serve/router.py:123\n")
+        self.commit_all("copy")
+        copy_rev = run_git(self.repo, "rev-parse", "HEAD").strip()
+        rc = run_checker(self.repo, "--range", f"{bad_rev}..{copy_rev}")
+        self.assert_passes(rc)
+        self.assertIn("1 copied", rc.stdout)
 
     # --range: exactly that commit range --------------------------------------
     def test_range_checks_only_that_range(self):

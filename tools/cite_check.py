@@ -23,7 +23,13 @@ An ADDED line whose whitespace-normalised text (stripped, runs of
 whitespace collapsed to one space) equals a REMOVED line anywhere in
 the same diff is a pure move, not a touched line: pairing is
 one-to-one, each added line consuming one matching removed occurrence,
-and moved lines are not checked. Every other ADDED line (``+`` in the
+and moved lines are not checked. After move matching, an ADDED line
+whose whitespace-normalised text already exists anywhere in the base
+tree's ``crates/**/*.rs`` (the merge base, or ``A`` for ``--range
+A..B``) is a copy of existing text, not a new citation, and is not
+checked either; only citation-bearing lines that survived move
+matching are looked up in the base tree. The summary reports moved
+and copied counts separately. Every other ADDED line (``+`` in the
 unified diff, not context and not a removal) that mentions a ``serve/<path>.py`` and
 carries a line-number citation for that file -- a number right after
 the file token, optionally after a backtick, a colon, a space,
@@ -219,6 +225,89 @@ def filter_moved(
     return kept, moved
 
 
+def _base_copied_texts(root: Path, base_ref: str, wanted: set[str]) -> set[str] | None:
+    """Wanted normalised texts present in `base_ref`'s crates/**/*.rs.
+
+    Reads base blobs via a single `git cat-file --batch`, stopping as
+    soon as every wanted text is found. Returns None on git failure.
+    """
+    if not wanted:
+        return set()
+    proc = run_git(root, "ls-tree", "-r", "-z", base_ref, "--", "crates")
+    if proc.returncode != 0:
+        return None
+    oids: list[str] = []
+    for chunk in proc.stdout.split("\0"):
+        meta, sep, path = chunk.partition("\t")
+        if not sep:
+            continue
+        parts = meta.split()
+        if len(parts) == 3 and parts[1] == "blob" and path.startswith("crates/") and path.endswith(".rs"):
+            oids.append(parts[2])
+    if not oids:
+        return set()
+    try:
+        batch = subprocess.Popen(
+            ["git", "-C", str(root), "cat-file", "--batch"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )
+    except OSError:
+        return None
+    found: set[str] = set()
+    try:
+        assert batch.stdin is not None and batch.stdout is not None
+        for oid in oids:
+            if len(found) == len(wanted):
+                break
+            batch.stdin.write(f"{oid}\n".encode())
+            batch.stdin.flush()
+            header = batch.stdout.readline()
+            if not header:
+                return None
+            parts = header.decode("utf-8", errors="replace").split()
+            if len(parts) != 3 or parts[0] != oid or parts[1] != "blob":
+                return None
+            try:
+                size = int(parts[2])
+            except ValueError:
+                return None
+            data = batch.stdout.read(size)
+            if len(data) != size:
+                return None
+            batch.stdout.read(1)  # trailing newline after blob contents
+            for raw_line in data.decode("utf-8", errors="replace").splitlines():
+                norm = _normalize(raw_line)
+                if norm in wanted and norm not in found:
+                    found.add(norm)
+                    if len(found) == len(wanted):
+                        break
+    except (OSError, ValueError):
+        return None
+    finally:
+        if batch.poll() is None:
+            batch.terminate()
+    return found
+
+
+def filter_copied(
+    added: list[tuple[str, int, str]], root: Path, base_ref: str
+) -> tuple[list[tuple[str, int, str]], int] | None:
+    """Drop added lines copied from the base tree; return (kept, copied).
+
+    Only citation-bearing lines are looked up. A match is unlimited:
+    every added occurrence of a base text is a copy, unlike the
+    one-to-one move pairing. Returns None when a git command fails.
+    """
+    wanted = {_normalize(item[2]) for item in added if offending_serve_paths(item[2])}
+    if not wanted:
+        return added, 0
+    found = _base_copied_texts(root, base_ref, wanted)
+    if found is None:
+        return None
+    kept = [item for item in added if _normalize(item[2]) not in found]
+    return kept, len(added) - len(kept)
+
+
 def untracked_rs_lines(root: Path) -> list[tuple[str, int, str]]:
     """Every line of every untracked, non-ignored .rs file under crates/.
 
@@ -288,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: git diff {start} {end} failed: {diff.stderr.strip()}", file=sys.stderr)
             return 2
         added, removed = parse_diff(diff.stdout)
+        base_ref = start
         vs = args.range
     else:
         base = resolve_base(root, args.base)
@@ -306,9 +396,15 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         added, removed = parse_diff(diff.stdout)
         added = added + untracked_rs_lines(root)
+        base_ref = base
         vs = base
 
     added, moved = filter_moved(added, removed)
+    copied_result = filter_copied(added, root, base_ref)
+    if copied_result is None:
+        print(f"error: git lookup of base tree {base_ref} failed", file=sys.stderr)
+        return 2
+    added, copied = copied_result
     hits = 0
     for path, lineno, line in added:
         for serve_path in offending_serve_paths(line):
@@ -317,8 +413,8 @@ def main(argv: list[str] | None = None) -> int:
     if hits:
         return 1
     print(
-        f"cite check: OK - no line-number citations in {len(added) + moved} added line(s) "
-        f"({moved} moved line(s)) in crates/**/*.rs vs {vs}"
+        f"cite check: OK - no line-number citations in {len(added) + moved + copied} added line(s) "
+        f"({moved} moved line(s), {copied} copied line(s)) in crates/**/*.rs vs {vs}"
     )
     return 0
 
