@@ -23,9 +23,9 @@ use flowtilla_engine::basalt::render::RenderModel;
 pub use flowtilla_engine::family::{KitError, KitSettings};
 use flowtilla_engine::shaping::ShapeModel;
 use flowtilla_families::deepseek41::dialect::DeepseekParser;
+use flowtilla_families::gemma4::dialect::Gemma4Parser;
 use flowtilla_families::qwen4::dialect::Qwen4Parser;
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::gemma4_dialect::Gemma4Parser;
 use flowtilla_models::museglimmer_dialect::GlimmerParser;
 use flowtilla_models::parse::OutputParser;
 

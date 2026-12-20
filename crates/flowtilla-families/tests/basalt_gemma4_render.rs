@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #![allow(dead_code)] // the shared render_models.rs helpers this file does not use
 //! The Gemma 4 chat render (P4): the `Gemma4` arm of the Basalt render
-//! (`flowtilla_engine::basalt::render::gemma4`) against the Python reference
+//! (`flowtilla_families::gemma4::engines::basalt`) against the Python reference
 //! (`serve/models/gemma4.py`, basalt @ 0db0a4faa) - the dialect's kwargs over
 //! `template_args` (407-414), the `_Renderer`'s tool-result tying and tool
 //! wrap (370-383), the image-pad expansion (385), the identity `effort_level`
@@ -11,10 +11,11 @@
 //! `data/basalt_le4/render_models.rs` (the ids are not the pack's; only the
 //! rendered text is asserted here).
 
-use flowtilla_engine::basalt::render::{gemma4, render, RenderModel};
+use flowtilla_engine::basalt::render::{render, RenderModel};
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolSpec,
 };
+use flowtilla_families::gemma4::engines::basalt as gemma4;
 use flowtilla_families::gemma4::engines::basalt as gemma4_basalt;
 use flowtilla_models::bpe::Bpe;
 use serde_json::json;

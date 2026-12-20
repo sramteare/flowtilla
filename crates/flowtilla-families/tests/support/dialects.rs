@@ -58,14 +58,14 @@ pub fn deepseek41_texts() -> DialectTexts {
 
 /// The Gemma 4 values (`BASALT/serve/models/gemma4.py` L388-399) over the
 /// base class: the close `"<channel|>"` (L391,
-/// `flowtilla_models::gemma4_dialect::REASONING_CLOSE`), and the base
+/// `flowtilla_families::gemma4::dialect::REASONING_CLOSE`), and the base
 /// class's own for the rest - no wrap-up (L21), no answer lead (L22) and
 /// no thinking blocks (L35) - except `call_newlines` `0` (L392: a call
 /// follows the thinking's close or the answer directly).
 #[must_use]
 pub fn gemma4_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: flowtilla_models::gemma4_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: flowtilla_families::gemma4::dialect::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
         call_newlines: 0,
@@ -124,9 +124,9 @@ pub fn gemma4_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
     ShapeDialect {
         texts: gemma4_texts(),
         stop_ids,
-        reasoning_ban: flowtilla_models::gemma4_dialect::REASONING_BAN.to_string(),
-        forced_call_ends_reply: flowtilla_models::gemma4_dialect::FORCED_CALL_ENDS_REPLY,
-        no_think_lead: flowtilla_models::gemma4_dialect::NOTHINK_LEAD.to_string(),
+        reasoning_ban: flowtilla_families::gemma4::dialect::REASONING_BAN.to_string(),
+        forced_call_ends_reply: flowtilla_families::gemma4::dialect::FORCED_CALL_ENDS_REPLY,
+        no_think_lead: flowtilla_families::gemma4::dialect::NOTHINK_LEAD.to_string(),
     }
 }
 
@@ -211,8 +211,8 @@ pub const MUSEGLIMMER: MediaDialect = MediaDialect {
 /// template's `<|image|>` to the `<|image><|image|><image|>` block the
 /// expansion reads (serve/models/gemma4.py 362-364, 393-394).
 pub const GEMMA4: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::gemma4_dialect::IMAGE_PAD,
-    image_start: flowtilla_models::gemma4_dialect::IMAGE,
+    image_pad: flowtilla_families::gemma4::dialect::IMAGE_PAD,
+    image_start: flowtilla_families::gemma4::dialect::IMAGE,
     video_pad: "",
     video_marker: "",
     video_text: no_video_text,

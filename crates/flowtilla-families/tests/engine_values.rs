@@ -12,7 +12,6 @@ use flowtilla_families::qwen;
 use flowtilla_families::qwen::SPEC as QWEN_SPEC;
 use flowtilla_families::qwen4::dialect::{video_text as qwen4_video_text, VIDEO_MAX_TOKENS};
 use flowtilla_families::qwen4::SPEC as QWEN4_SPEC;
-use flowtilla_models::gemma4_dialect;
 use flowtilla_models::museglimmer_dialect;
 
 fn assert_shape_eq(new: &ShapeDialect, old: &ShapeDialect) {
@@ -65,10 +64,10 @@ fn deepseek41_texts() -> DialectTexts {
 
 fn gemma4_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: gemma4_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: flowtilla_families::gemma4::dialect::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
-        call_newlines: gemma4_dialect::CALL_NEWLINES,
+        call_newlines: flowtilla_families::gemma4::dialect::CALL_NEWLINES,
         thinks_in_blocks: false,
     }
 }
@@ -171,14 +170,14 @@ fn gemma4_engine_values_match_the_old_constructors() {
     let old = ShapeDialect {
         texts: gemma4_texts(),
         stop_ids: ids.clone(),
-        reasoning_ban: gemma4_dialect::REASONING_BAN.to_string(),
-        forced_call_ends_reply: gemma4_dialect::FORCED_CALL_ENDS_REPLY,
-        no_think_lead: gemma4_dialect::NOTHINK_LEAD.to_string(),
+        reasoning_ban: flowtilla_families::gemma4::dialect::REASONING_BAN.to_string(),
+        forced_call_ends_reply: flowtilla_families::gemma4::dialect::FORCED_CALL_ENDS_REPLY,
+        no_think_lead: flowtilla_families::gemma4::dialect::NOTHINK_LEAD.to_string(),
     };
     assert_shape_eq(&ShapeDialect::of(&GEMMA4_SPEC, ids.clone()), &old);
     let old_media = MediaDialect {
-        image_pad: gemma4_dialect::IMAGE_PAD,
-        image_start: gemma4_dialect::IMAGE,
+        image_pad: flowtilla_families::gemma4::dialect::IMAGE_PAD,
+        image_start: flowtilla_families::gemma4::dialect::IMAGE,
         video_pad: "",
         video_marker: "",
         video_text: prompt::no_video_text,

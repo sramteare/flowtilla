@@ -19,10 +19,11 @@
 
 use serde_json::{Map, Value};
 
-use crate::dialect_base::Caps;
-use crate::dialect_shared::hold_back;
-use crate::effort::EffortInput;
-use crate::parse::{
+use flowtilla_engine::shaping::{PState, ShapeParser};
+use flowtilla_models::dialect_base::Caps;
+use flowtilla_models::dialect_shared::hold_back;
+use flowtilla_models::effort::EffortInput;
+use flowtilla_models::parse::{
     py_is_space, py_json_dumps_compact, py_json_dumps_text, py_strip, Event, EventKind, ParserState, ToolCall,
 };
 
@@ -140,7 +141,7 @@ pub const FORCED_CALL_ENDS_REPLY: bool = false;
 pub const NOTHINK_LEAD: &str = "";
 
 /// Python `Gemma4.caps` (gemma4.py:398-399) as the [`Caps`] of
-/// [`crate::dialect_base`]: tools with several calls per turn, a thinking
+/// [`flowtilla_models::dialect_base`]: tools with several calls per turn, a thinking
 /// switch with no levels (so no effort), a system role and
 /// `preserve_thinking`.
 pub const CAPS: Caps = Caps {
@@ -153,14 +154,14 @@ pub const CAPS: Caps = Caps {
 
 // ---------------------------------------------------------------- pure functions
 
-/// Python `Gemma4.effort_level` (gemma4.py:401-404): every string level reaches the template unchanged; non-string levels go through [`crate::dialect_base::effort_not_text`].
+/// Python `Gemma4.effort_level` (gemma4.py:401-404): every string level reaches the template unchanged; non-string levels go through [`flowtilla_models::dialect_base::effort_not_text`].
 ///
 /// # Errors
 ///
-/// Non-string levels: [`crate::dialect_base::effort_not_text`].
+/// Non-string levels: [`flowtilla_models::dialect_base::effort_not_text`].
 pub fn effort_level(level: &EffortInput) -> Result<String, String> {
     match level {
-        EffortInput::Null | EffortInput::Int(_) => crate::dialect_base::effort_not_text(level),
+        EffortInput::Null | EffortInput::Int(_) => flowtilla_models::dialect_base::effort_not_text(level),
         EffortInput::Str(s) => Ok(s.clone()),
     }
 }
@@ -168,7 +169,7 @@ pub fn effort_level(level: &EffortInput) -> Result<String, String> {
 /// Python `Gemma4.template_kwargs` (gemma4.py:407-414): the frontend's template
 /// kwargs as the model's template takes them - the base class's rename of
 /// `preserve_reasoning` to `preserve_thinking`
-/// ([`crate::dialect_base::template_kwargs`]), then the template's thinking
+/// ([`flowtilla_models::dialect_base::template_kwargs`]), then the template's thinking
 /// switch: `reasoning_effort` is dropped (the template has no levels),
 /// `enable_thinking` is set to `true` unless the kwargs already name it (the
 /// template's own default is off), and `bos_token` is [`BOS`], which opens the
@@ -179,7 +180,7 @@ pub fn effort_level(level: &EffortInput) -> Result<String, String> {
 /// the render arm of the Basalt adapter spells the same kwargs.
 #[must_use]
 pub fn template_kwargs(kwargs: &Map<String, Value>) -> Map<String, Value> {
-    let mut out = crate::dialect_base::template_kwargs(kwargs);
+    let mut out = flowtilla_models::dialect_base::template_kwargs(kwargs);
     out.shift_remove("reasoning_effort");
     out.entry("enable_thinking".to_string()).or_insert(Value::Bool(true));
     out.insert("bos_token".to_string(), Value::String(BOS.to_string()));
@@ -198,7 +199,7 @@ pub fn forced_opening(name: Option<&str>) -> String {
 }
 
 /// Python `Gemma4.literal_tags` (gemma4.py:422-425): the frontend's literal
-/// tags ([`crate::dialect_base::literal_tags`]) plus the dialect's own tokens
+/// tags ([`flowtilla_models::dialect_base::literal_tags`]) plus the dialect's own tokens
 /// mapped to `chr(MARK0 + k)` over [`OWN_TOKENS`]' order, every tag sorted
 /// longest-first by code-point count (Python's stable `sorted`). The dict
 /// merge gives a control that IS one of the dialect's own tokens its [`MARK0`]
@@ -206,7 +207,7 @@ pub fn forced_opening(name: Option<&str>) -> String {
 #[must_use]
 #[allow(clippy::cast_possible_truncation)] // [`OWN_TOKENS`] has 22 entries: the mark index never passes 21
 pub fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-    let mut tags = crate::dialect_base::literal_tags(controls);
+    let mut tags = flowtilla_models::dialect_base::literal_tags(controls);
     for (k, tok) in OWN_TOKENS.iter().enumerate() {
         let mark = char::from_u32(MARK0 + k as u32).unwrap_or(char::REPLACEMENT_CHARACTER);
         match tags.iter_mut().find(|(tag, _)| tag == tok) {
@@ -475,7 +476,10 @@ fn value(s: &str, i: usize) -> Result<Option<(Value, usize)>, ValueError> {
     if number_full_match(raw) {
         return Ok(Some((number_value(raw), end)));
     }
-    Err(ValueError(format!("{} is no value", crate::pyfmt::py_repr_str(raw))))
+    Err(ValueError(format!(
+        "{} is no value",
+        flowtilla_models::pyfmt::py_repr_str(raw)
+    )))
 }
 
 /// The `[...]` branch of Python `_value` (gemma4.py:60-77).
@@ -676,7 +680,7 @@ impl Gemma4Parser {
     /// runs while a state changed and more may follow in the buffer.
     pub fn feed(&mut self, delta: &str) -> Vec<Event> {
         self.buf.push_str(delta);
-        crate::dialect_shared::feed_loop(|out| match self.state {
+        flowtilla_models::dialect_shared::feed_loop(|out| match self.state {
             ParserState::Reasoning => self.reasoning(out),
             ParserState::Content => self.content(out),
             ParserState::Call => self.call_block(out),
@@ -701,11 +705,11 @@ impl Gemma4Parser {
                     self.emit_args(&mut out, "}");
                     self.call = None;
                 } else if self.sub == Sub::Name && !py_strip(&self.buf).is_empty() {
-                    out.push(crate::dialect_shared::opener_text_event(CALL, &self.buf));
+                    out.push(flowtilla_models::dialect_shared::opener_text_event(CALL, &self.buf));
                 }
             }
             ParserState::Reasoning | ParserState::Content => {
-                crate::dialect_shared::finish_held_text(&mut self.buf, self.state, &mut out);
+                flowtilla_models::dialect_shared::finish_held_text(&mut self.buf, self.state, &mut out);
             }
         }
         self.buf = String::new();
@@ -788,7 +792,7 @@ impl Gemma4Parser {
     /// finished call announced.
     fn end(&mut self, out: &mut Vec<Event>) {
         self.emit_args(out, "}");
-        if crate::dialect_shared::end_call_event(&mut self.call, &self.args, out) {
+        if flowtilla_models::dialect_shared::end_call_event(&mut self.call, &self.args, out) {
             self.sub = Sub::Tail;
         }
     }
@@ -830,7 +834,7 @@ impl Gemma4Parser {
             self.state = ParserState::Content;
             return true;
         }
-        crate::dialect_shared::emit_reasoning_tail(&mut self.buf, out, &[CLOSE])
+        flowtilla_models::dialect_shared::emit_reasoning_tail(&mut self.buf, out, &[CLOSE])
     }
 
     /// Python `_content` (gemma4.py:177-201): advance the answer state; `true`
@@ -1090,6 +1094,40 @@ impl Gemma4Parser {
         }
         let keep = hold_back(&self.buf, &[CALL_END]);
         self.buf = self.buf[self.buf.len() - keep..].to_string();
+        false
+    }
+}
+
+impl ShapeParser for Gemma4Parser {
+    fn feed(&mut self, delta: &str, _final_: bool) -> Vec<Event> {
+        // Python's `Gemma4Parser.feed(delta)` (gemma4.py 323-334) takes no
+        // final flag: the parser holds text back while it may still be the
+        // start of a marker and `finish` (gemma4.py 336-353) flushes what is
+        // left, whatever the run's end says.
+        Gemma4Parser::feed(self, delta)
+    }
+
+    fn finish(&mut self) -> Vec<Event> {
+        Gemma4Parser::finish(self)
+    }
+
+    fn state(&self) -> PState {
+        match Gemma4Parser::state(self) {
+            ParserState::Reasoning => PState::Reasoning,
+            ParserState::Content => PState::Content,
+            ParserState::Call => PState::Call,
+        }
+    }
+
+    fn buf(&mut self) -> &str {
+        Gemma4Parser::buf(self)
+    }
+
+    fn ends_in_a_quote(&self) -> bool {
+        // As the DeepSeek parser: `ends_in_a_quote` (frontend.py 1444-1465)
+        // reads the parser's `line` through a `getattr` default of `""`, and
+        // the Gemma parser holds no `line` (gemma4.py 120-353), so every
+        // answer answers false.
         false
     }
 }

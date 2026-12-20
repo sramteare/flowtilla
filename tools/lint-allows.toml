@@ -140,17 +140,17 @@ lints = ["clippy::struct_excessive_bools"]
 reason = "Caps: the five bools are the Python's five separate capability questions (tools, parallel tools, reasoning effort, system role, preserve reasoning); they do not form states"
 
 [[allow]]
-path = "crates/flowtilla-models/src/gemma4_dialect.rs"
+path = "crates/flowtilla-families/src/gemma4/dialect.rs"
 lints = ["clippy::cast_possible_truncation"]
 reason = "literal_tags: OWN_TOKENS has 22 entries, so the mark index never passes 21 and fits the char offset"
 
 [[allow]]
-path = "crates/flowtilla-models/src/gemma4_dialect.rs"
+path = "crates/flowtilla-families/src/gemma4/dialect.rs"
 lints = ["clippy::struct_excessive_bools"]
 reason = "Gemma4Parser's four bools are the Python parser's four switches, each its own"
 
 [[allow]]
-path = "crates/flowtilla-models/src/gemma4_dialect.rs"
+path = "crates/flowtilla-families/src/gemma4/dialect.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the in-file `#[cfg(test)] mod tests` asserts on parser output; a panic there is the test failing"
 
