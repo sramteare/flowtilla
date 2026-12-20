@@ -395,7 +395,10 @@ fn pmatch_a_malformed_pair_refuses_the_whole_line() {
 fn pmatch_turn_positions_are_read_and_the_suffix_comes_off() {
     // process_slots.py:326-330 (`_meet`): a `:turn` suffix comes off once, and its position is
     // recorded before the rest must be exactly `int:int`.
-    if let Pmatch { handle, pairs, turns } = parse("PMATCH 7 3:4:turn 5:6") {
+    if let Pmatch {
+        handle, pairs, turns, ..
+    } = parse("PMATCH 7 3:4:turn 5:6")
+    {
         assert_eq!(handle, 7);
         assert_eq!(pairs, Some(vec![(3, 4), (5, 6)]));
         assert_eq!(turns, vec![0]);
@@ -432,7 +435,10 @@ fn pmatch_a_malformed_turn_entry_refuses_the_whole_line() {
         "3:4:5",
     ] {
         let line = format!("PMATCH 7 {bad} 5:6 0:0");
-        if let Pmatch { handle, pairs, turns } = parse(&line) {
+        if let Pmatch {
+            handle, pairs, turns, ..
+        } = parse(&line)
+        {
             assert_eq!(handle, 7, "{bad}");
             assert_eq!(pairs, None, "{bad}: the pairs must be refused");
             assert!(turns.is_empty(), "{bad}: the turns must be empty");

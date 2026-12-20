@@ -226,6 +226,8 @@ impl Owner {
                     }
                 }
                 Ok(Command::WriteLine { bytes, reply: answer }) => side.forward(bytes, answer),
+                // EU2 fix 2: the line goes to the engine log as it came;
+                // counting it is the pump's, once per post-READY line.
                 Ok(Command::LogUnparsed { line }) => startfail::append_unparsed(&log_path, &line),
                 Ok(Command::LastErr { text }) => last_err = Some(text),
                 Err(RecvTimeoutError::Timeout) => {

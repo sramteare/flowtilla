@@ -24,8 +24,8 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use crate::backend::{
-    Backend, EngineView, Exit, Generation, Health, LaunchSpec, LiveFacts, Metrics, ParkCheck, ParkOutcome, Ready,
-    SlotRow, SlotTable, SpawnReport,
+    Backend, EngineView, Exit, Generation, Health, LaunchSpec, LiveFacts, Metrics, NotUnderstood, ParkCheck,
+    ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport,
 };
 use crate::basalt::backend::session_task::SessionHandle;
 use crate::basalt::metrics_agg::{new_cell, Tm9Cell};
@@ -63,6 +63,13 @@ pub struct BasaltBackend {
     /// Bounds a test injected; `None` runs on [`Bounds::production`] of
     /// each launch's own argv.
     pub(super) bounds: Option<Bounds>,
+    /// EU2 step A: the model's `allow-unverified-engine` switch, off by
+    /// default and set through
+    /// [`with_allow_unverified_engine`](Self::with_allow_unverified_engine).
+    /// The READY handshake's version gate (against
+    /// [`crate::basalt::wire::VERIFIED_ENGINE_VERSION`]) lets a newer engine
+    /// start only when it is on.
+    pub(super) allow_unverified_engine: bool,
     /// The child's lifecycle state.
     pub(super) run: watch::Sender<RunState>,
     /// The command channel to the owner thread of the current child; its
@@ -135,6 +142,11 @@ pub struct BasaltBackend {
     /// The sleep family's book (R4): driver, reader, bound, asleep state, figures.
     pub(super) suspend: SuspendBook,
     pub(super) conv_figures: ConvFiguresCell, // R5a: CONV figures, fed by the side drain (P532-541)
+    /// EU2 step B: the two engine-reply figures of this model (`malformed`, `unknown_word`),
+    /// written by the session task and by the owner thread of the live process, read by
+    /// [`Backend::engine_view`](crate::backend::Backend::engine_view). Never reset by a
+    /// restart: the figures belong to the model, not to one engine process.
+    pub(super) not_understood: super::not_understood::Cell,
     /// TM9 (lane F, telemetry): the INFO words and the metrics counters of the live
     /// process (`metrics_agg.rs`) - the side task feeds the words after READY, the
     /// session task the counters, `engine_info`/`metrics` read them; reset every spawn.
@@ -192,6 +204,7 @@ impl BasaltBackend {
                 log_dir,
                 log_name: log_name.into(),
                 bounds: None,
+                allow_unverified_engine: false,
                 run,
                 ctl,
                 stop,
@@ -205,6 +218,7 @@ impl BasaltBackend {
                 lines_tx,
                 suspend: SuspendBook::default(),
                 conv_figures: super::conv::new_cell(),
+                not_understood: super::not_understood::new_cell(),
                 tm9: new_cell(),
                 vision: std::sync::OnceLock::new(),
                 sidecar: std::sync::OnceLock::new(),
@@ -226,6 +240,14 @@ impl BasaltBackend {
     #[must_use]
     pub fn with_bounds(mut self, bounds: Bounds) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    /// The model's allow-unverified-engine switch: the version gate at READY
+    /// lets a newer engine start only when it is on.
+    #[must_use]
+    pub fn with_allow_unverified_engine(mut self, on: bool) -> Self {
+        self.allow_unverified_engine = on;
         self
     }
 
@@ -438,6 +460,16 @@ impl BasaltBackend {
         self.log_dir.join(format!("{}.log", self.log_name))
     }
 
+    /// EU2 step B: the engine-reply figures this model has counted - the pair
+    /// [`Backend::engine_view`](crate::backend::Backend::engine_view) exposes, read
+    /// directly. Zeros at server start, and KEPT across an engine restart: the
+    /// figures belong to the model, so a promoted engine that keeps failing shows a
+    /// rising number.
+    #[must_use]
+    pub fn not_understood(&self) -> NotUnderstood {
+        self.not_understood.snapshot()
+    }
+
     /// The command sender of the live owner thread, when a child runs or a
     /// start claimed this backend.
     pub(super) fn commands(&self) -> Option<Sender<Command>> {
@@ -632,6 +664,7 @@ impl Backend for BasaltBackend {
             conversation_totals,
             console_prom_totals: None,
             prefill_tok_s_mean: None,
+            not_understood: self.not_understood.snapshot(),
         }))
     }
 

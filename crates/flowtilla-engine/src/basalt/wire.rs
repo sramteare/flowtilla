@@ -41,6 +41,35 @@ pub fn facts(line: &str) -> Vec<(String, String)> {
 /// `auto flags: ...`, printed once before READY (process.py:117).
 pub const AUTO_FLAGS: &str = "auto flags: ";
 
+/// The newest Basalt engine whose replies this wire reader is verified against: 0.10.0,
+/// the version that carries the PMATCH `:turn` reply (PR #224). An engine NEWER than
+/// this may have changed a reply format this reader does not know (the 0.10.0 change
+/// the gate exists for); raise it only after an engine-delta run (`tools/engine_delta`)
+/// and the ports it lists.
+pub const VERIFIED_ENGINE_VERSION: (u32, u32, u32) = (0, 10, 0);
+
+/// The version of an engine's `engine=` word: `major.minor.patch`, an optional `v` in
+/// front and an optional suffix after the patch (`0.10.0`, `v0.10.0`, `0.10.0-dev`,
+/// `0.10.0+a4cfc94f7`, `v0.11.0rc1` -> `(0, 11, 0)`). `None` where the word is not a
+/// version at all (`""`, `abc`, `1.2`, `1.2.x`).
+#[must_use]
+pub fn engine_version(s: &str) -> Option<(u32, u32, u32)> {
+    /// The leading ASCII digits of `s` as a number, with the rest of the string.
+    fn digits(s: &str) -> Option<(u32, &str)> {
+        let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+        let (head, rest) = s.split_at(end);
+        if head.is_empty() {
+            return None;
+        }
+        Some((head.parse().ok()?, rest))
+    }
+    let rest = s.strip_prefix('v').unwrap_or(s);
+    let (major, rest) = digits(rest)?;
+    let (minor, rest) = digits(rest.strip_prefix('.')?)?;
+    let (patch, _suffix) = digits(rest.strip_prefix('.')?)?;
+    Some((major, minor, patch))
+}
+
 /// The ERR codes with a machine-readable form: `ERR <code> key=N ...: <message>` (errors.py:6).
 pub const ERR_CODES: [&str; 2] = ["context_overflow", "context_no_room"];
 
@@ -210,6 +239,9 @@ pub enum EngineLine {
         handle: i64,
         pairs: Option<Vec<(i64, i64)>>,
         turns: Vec<usize>,
+        /// The line as received (unframed), so a reply whose pairs do not read
+        /// can be named whole in the error instead of rebuilt as `PMATCH <handle>`.
+        raw: String,
     },
     /// `VRAM k=v ...`: the expert cache's figures after a resize (process.py:844-852).
     Vram(Vec<(String, String)>),
@@ -368,7 +400,12 @@ fn parse_startup(s: &str) -> Option<EngineLine> {
             } else {
                 (Some(pairs), turns)
             };
-            return Some(EngineLine::Pmatch { handle, pairs, turns });
+            return Some(EngineLine::Pmatch {
+                handle,
+                pairs,
+                turns,
+                raw: s.to_string(),
+            });
         }
         return Some(EngineLine::Other(s.to_string()));
     }
@@ -1156,4 +1193,44 @@ pub fn bdone_last(prior: &Last, f: &[&str]) -> Result<Last, WireError> {
     })?);
     last.generated = if digits(f[2]) { py_int(f[2]) } else { prior.generated };
     Ok(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{engine_version, VERIFIED_ENGINE_VERSION};
+
+    /// Every shape the `engine=` word carries in the wild: the bare version, the `v`
+    /// form, and a suffix after the patch.
+    #[test]
+    fn engine_version_reads_the_shapes_engines_print() {
+        assert_eq!(engine_version("0.10.0"), Some((0, 10, 0)));
+        assert_eq!(engine_version("v0.10.0"), Some((0, 10, 0)));
+        assert_eq!(engine_version("0.10.0-dev"), Some((0, 10, 0)));
+        assert_eq!(engine_version("0.10.0+a4cfc94f7"), Some((0, 10, 0)));
+        assert_eq!(engine_version("v0.11.0rc1"), Some((0, 11, 0)));
+    }
+
+    /// The words that are no version at all: the gate reads them as unknown, never as
+    /// a number.
+    #[test]
+    fn engine_version_refuses_what_is_not_a_version() {
+        assert_eq!(engine_version(""), None);
+        assert_eq!(engine_version("abc"), None);
+        assert_eq!(engine_version("1.2"), None);
+        assert_eq!(engine_version("1.2.x"), None);
+    }
+
+    /// The gate's comparison: the tuple order is the verdict, so a version past any of
+    /// the three numbers is newer and the verified version itself (and anything below
+    /// it) is not.
+    #[test]
+    fn engine_version_compares_against_the_verified_version() {
+        let verified = VERIFIED_ENGINE_VERSION;
+        for newer in [(0, 10, 1), (0, 11, 0), (1, 0, 0)] {
+            assert!(newer > verified, "{newer:?} is newer than {verified:?}");
+        }
+        for not_newer in [(0, 10, 0), (0, 7, 2)] {
+            assert!(not_newer <= verified, "{not_newer:?} is not newer than {verified:?}");
+        }
+    }
 }

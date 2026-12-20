@@ -74,6 +74,16 @@ pub(crate) enum HandshakeFail {
     NoContext { unparsed: Vec<String> },
     /// The READY pump died between its READY line and the pipe hand-back.
     NoPipe { unparsed: Vec<String> },
+    /// READY came, but the engine's version is newer than
+    /// [`wire::VERIFIED_ENGINE_VERSION`] and the model did not set
+    /// `allow-unverified-engine`: the start is refused with `message` - the gate's exact
+    /// words, naming both versions and the override - and the child ends as every other
+    /// failed start's child does ([`super::start_fail`]).
+    VersionGate {
+        /// The refusal's exact text.
+        message: String,
+        unparsed: Vec<String>,
+    },
 }
 
 /// `_ready_pump` (process.py:496-511): feed the lines up to READY to the
@@ -134,9 +144,24 @@ fn ready_pump(
     }
 }
 
+/// What the version gate ([`version_gate`]) needs off the start at the READY
+/// point: the model the engine runs - the refusal's words name it - and the
+/// model's `allow-unverified-engine` option, the override the gate honours.
+pub(crate) struct VersionGateInput<'a> {
+    /// The model's name ([`crate::backend::LaunchSpec::model`]).
+    pub model: &'a str,
+    /// The model's `allow-unverified-engine` option (the server reads it off
+    /// the model's settings).
+    pub allow_unverified_engine: bool,
+}
+
 /// The handshake: pump thread out, READY facts back. Reads the control
 /// channel until `READY` within `ready_s` (the whole loop shares one
-/// deadline, like `ready_deadline` at process.py:378).
+/// deadline, like `ready_deadline` at process.py:378). At READY the
+/// version gate ([`version_gate`]) weighs the engine's version against
+/// [`wire::VERIFIED_ENGINE_VERSION`]: a newer engine fails the start unless
+/// the model set `allow-unverified-engine`.
+#[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: the handshake's eight distinct inputs
 pub(crate) async fn handshake(
     stdout: ChildStdout,
     control_tx: &UnboundedSender<RoutedLine>,
@@ -144,6 +169,8 @@ pub(crate) async fn handshake(
     ready_s: Duration,
     video_state: &watch::Sender<Option<String>>,
     words: &InfoWordsCell,
+    gate: &VersionGateInput<'_>,
+    not_understood: &super::not_understood::Cell,
 ) -> Result<ReadyOk, HandshakeFail> {
     let (pipe_back_tx, mut pipe_back_rx) = unbounded_channel();
     let (eof_tx, mut eof_rx) = unbounded_channel();
@@ -170,6 +197,11 @@ pub(crate) async fn handshake(
             line = control_rx.recv() => match line {
                 None => return Err(HandshakeFail::Died { reason: None, unparsed }),
                 Some(line) => {
+                    // EU2 fix 2: the one pre-READY counting place - every
+                    // line read before READY is classified, not only the
+                    // logged ones. Lines the handshake understands (INFO,
+                    // READY, auto flags) classify as `None`.
+                    note_not_understood(not_understood, gate.model, &line.text);
                     if reader::logged_unparsed(&line.text) {
                         unparsed.push(line.text.clone());
                     }
@@ -219,6 +251,16 @@ pub(crate) async fn handshake(
     // The engine's own version (INFO engine=) beats the BUILD.json fallback
     // (process.py P437-439), at READY - after every pre-READY word is merged.
     words.send_modify(InfoWords::engine_override);
+    // The version gate (EU2 step A) at the same READY point: the version the
+    // words hold now - the INFO `engine=` word, else the BUILD.json seed, else
+    // none - against the newest engine this wire reader is verified for. Newer
+    // without the model's override: the start is refused and the child ends as
+    // every other failed start's does; newer with it, unknown or unparsable:
+    // one warning each, the start goes on.
+    let raw_version = words.borrow().ready_version();
+    if let Err(message) = version_gate(gate.model, gate.allow_unverified_engine, raw_version.as_deref()) {
+        return Err(HandshakeFail::VersionGate { message, unparsed });
+    }
     let Ok(Some(pipe)) = tokio::time::timeout(PIPE_BACK, pipe_back_rx.recv()).await else {
         return Err(HandshakeFail::NoPipe { unparsed });
     };
@@ -232,12 +274,76 @@ pub(crate) async fn handshake(
     })
 }
 
+/// [`wire::VERIFIED_ENGINE_VERSION`] as the words say it: `0.10.0`.
+fn verified_version_text() -> String {
+    let (major, minor, patch) = wire::VERIFIED_ENGINE_VERSION;
+    format!("{major}.{minor}.{patch}")
+}
+
+/// The version gate at the handshake's READY point (EU2 step A): the engine's
+/// version - the INFO `engine=` word's string as the engine gave it, else the
+/// BUILD.json seed, else none - against [`wire::VERIFIED_ENGINE_VERSION`], the
+/// newest engine this wire reader is verified for.
+///
+/// Newer: the start is refused (`Err`, the message naming both versions and the
+/// model's `allow-unverified-engine` override) unless the model set that
+/// override - then one `warn!` and the start goes on. Equal or older: nothing.
+/// Missing or unparsable: one `warn!` - the gate did not run - and the start
+/// goes on.
+fn version_gate(model: &str, allow_unverified_engine: bool, raw_version: Option<&str>) -> Result<(), String> {
+    let Some(parsed) = raw_version.and_then(wire::engine_version) else {
+        let shown = raw_version.unwrap_or("none");
+        tracing::warn!(model = %model, "engine version unknown ({shown}); the version gate did not run");
+        return Ok(());
+    };
+    if parsed <= wire::VERIFIED_ENGINE_VERSION {
+        return Ok(());
+    }
+    let verified = verified_version_text();
+    let seen = raw_version.unwrap_or_default();
+    if allow_unverified_engine {
+        tracing::warn!(
+            model = %model,
+            "engine {seen} is newer than {verified}, the newest version Flowtilla's wire reading is verified for; \
+             allow-unverified-engine is set on model {model}, so the start goes on"
+        );
+        return Ok(());
+    }
+    Err(format!(
+        "engine {seen} is newer than {verified}, the newest version Flowtilla's wire reading is verified for; \
+         set allow-unverified-engine: true on model {model} to run it anyway"
+    ))
+}
+
+/// EU2 fix 2: classify one line and count + warn it once, in the one
+/// place for its phase (the handshake pre-READY, the pump post-READY).
+fn note_not_understood(not_understood: &super::not_understood::Cell, model: &str, line: &str) {
+    match reader::not_understood(line) {
+        Some(reader::NotUnderstood::Malformed) => {
+            not_understood.note_malformed();
+            tracing::warn!(model = %model, line = %line, "engine reply not understood");
+        }
+        Some(reader::NotUnderstood::UnknownWord) => {
+            not_understood.note_unknown_word();
+            tracing::warn!(model = %model, line = %line, "engine reply word not understood");
+        }
+        None => {}
+    }
+}
+
 /// `_pump` (process.py:513-583) as a thread: route every line with the
 /// engine's real slot count, stamp the two counters, put the line in its
 /// queue, terminate and publish EOF on a fatal line, and close every queue
 /// when the output ends (the `finally` at P574-583 - here: the senders'
 /// drop).
-pub(crate) fn pump(mut pipe: BufReader<ChildStdout>, sinks: Sinks, batch_slots: usize, owner_ctl: &Sender<Command>) {
+pub(crate) fn pump(
+    mut pipe: BufReader<ChildStdout>,
+    sinks: Sinks,
+    batch_slots: usize,
+    owner_ctl: &Sender<Command>,
+    not_understood: &super::not_understood::Cell,
+    model: &str,
+) {
     // What Python's `line` variable and its finally carry (P518, P575-578):
     // the last line read, kept as the trailing `ERR`'s text.
     let mut state = ReaderState::default();
@@ -270,6 +376,10 @@ pub(crate) fn pump(mut pipe: BufReader<ChildStdout>, sinks: Sinks, batch_slots: 
             });
         }
         let text = wire::unframe(&line).to_string();
+        // EU2 fix 2: the one post-READY counting place - every line is
+        // classified once here, whether or not a request is alive, and the
+        // line still routes below exactly as before.
+        note_not_understood(not_understood, model, &text);
         let routed = reader::route(&line, batch_slots);
         let fatal = matches!(routed.dest, Dest::Fatal);
         // The FATAL branch's `silent_note` (P546, P549), taken before the

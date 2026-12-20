@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::process::ChildStdout;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
@@ -198,9 +199,16 @@ impl BasaltBackend {
             generation,
         });
         // The READY handshake (process.py:376-399): the control channel is
-        // the queue the handshake reads and R3 reads on from.
+        // the queue the handshake reads and R3 reads on from. The version
+        // gate at its READY point (EU2 step A) weighs the engine's version
+        // against the verified one: the model's name and its
+        // `allow-unverified-engine` option ride along.
         let mut guard = forked.guard;
         let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
+        let gate = ready::VersionGateInput {
+            model: &spec.model,
+            allow_unverified_engine: self.allow_unverified_engine,
+        };
         match ready::handshake(
             forked.stdout,
             &control_tx,
@@ -208,6 +216,8 @@ impl BasaltBackend {
             bounds.ready_s,
             &self.video,
             &self.tm9.info,
+            &gate,
+            &self.not_understood,
         )
         .await
         {
@@ -407,9 +417,14 @@ impl BasaltBackend {
         // (process.py:479-480), now with the engine's real slot count.
         let pump_ctl = guard.tx.clone();
         let pump_name = format!("basalt-pump-{}", self.log_name);
+        // EU2 fix 1: the pump counts malformed known-word lines itself, so
+        // it takes the model's counter cell and name; the thread owns its
+        // clones, the pump borrows them for its run.
+        let pump_counters = Arc::clone(&self.not_understood);
+        let pump_model = self.log_name.clone();
         if std::thread::Builder::new()
             .name(pump_name)
-            .spawn(move || ready::pump(ok.pipe, sinks, batch, &pump_ctl))
+            .spawn(move || ready::pump(ok.pipe, sinks, batch, &pump_ctl, &pump_counters, &pump_model))
             .is_err()
         {
             // No pump: every queue of the [`Lines`](super::lines::Lines)

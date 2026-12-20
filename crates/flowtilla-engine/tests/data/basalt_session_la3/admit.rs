@@ -68,6 +68,7 @@ pub(super) fn pmatch(core: &mut BatchCore, board: &mut SlotBoard, now: f64, pair
             handle: 1,
             pairs: Some(pairs),
             turns: Vec::new(),
+            raw: String::new(),
         }),
     )
 }
@@ -396,6 +397,7 @@ fn a_moved_epoch_on_an_idle_held_slot_sends_the_core_attaching_again() {
             handle: 1,
             pairs: Some(vec![(0, 7)]),
             turns: Vec::new(),
+            raw: String::new(),
         }),
     );
     assert_eq!(

@@ -41,7 +41,9 @@ use super::ctl::{CtlRun, PollEvents, LOST_STEP};
 use super::err_kind::request_or_engine;
 use super::tally::Tally;
 use super::text_prompt;
-use super::{Core, End, EngineFacts, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard};
+use super::{
+    Core, End, EngineFacts, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard, NOT_UNDERSTOOD,
+};
 
 /// The held prompt said nothing for `silence_s`: `_hold_prompt`'s `_batch_timeout`
 /// (P1905-1906) with the `; the server ended the engine` suffix (P1068).
@@ -368,7 +370,7 @@ impl BatchCore {
                 }
                 PromptReply::Unreadable(s) => {
                     // `int(f[1]), int(f[2])` refused: EngineError (P1911-1914), before the hold.
-                    let message = format!("the engine's reply to a prompt was not understood: {s}");
+                    let message = format!("{NOT_UNDERSTOOD}: {s}");
                     self.state = BatchState::Ended;
                     out.push(Output::End(End::Error(SessionError::Engine { message, raw: s })));
                 }

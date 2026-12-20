@@ -2477,6 +2477,11 @@ fn basalt_backend(
     // P317's seed: the model's own `--max-context`, read off the merged words
     // before any start (a start zeroes it at the claim, P351).
     let backend = backend.with_configured_context(configured_context(model));
+    // EU2 step A: the model's `allow-unverified-engine` switch, the one word
+    // the merged words carry when the entry or the "engine" section set it:
+    // the version gate at the engine's READY goes on with a newer engine only
+    // when it is on.
+    let backend = backend.with_allow_unverified_engine(model.is_some_and(|m| m.has("--allow-unverified-engine")));
     let served = ServedBasalt::new(backend, inbox, replica, sinks);
     // lane E's caps: the served model's RenderModel caps - /props'
     // chat_template_caps, and the overlay of the booked model's static

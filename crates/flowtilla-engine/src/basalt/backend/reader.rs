@@ -268,3 +268,179 @@ pub fn logged_unparsed(line: &str) -> bool {
     let s = wire::unframe(line);
     PROTOCOL_LINES.iter().all(|p| !s.starts_with(p)) && !s.trim().is_empty()
 }
+
+/// EU2 step B: whether an unparsed line's FIRST whitespace-separated word looks like a protocol
+/// word this router does not know - upper-case letters, digits and underscore only, at least three
+/// of them, nothing else in the word (`ENCM 3 ok`, `SVM1 x`, `PMATCH2 1`, `ABC_1`; not `CUDA:`,
+/// `Loading model`, `WARNING: x`, `ab`, `""`, `Ab3`).  A new engine's protocol word is the shape a
+/// missed engine change takes on the wire; [`logged_unparsed`] says the line is the engine's to
+/// say, this says which of them are words of a protocol.  [`not_understood`] asks it of a
+/// first word, after the known-word check, and counts one `unknown_word` per such line.
+#[must_use]
+pub fn unknown_protocol_word(line: &str) -> bool {
+    let Some(word) = line.split_whitespace().next() else {
+        return false;
+    };
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_uppercase() {
+        return false;
+    }
+    let mut len = 1;
+    for c in chars {
+        if !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+            return false;
+        }
+        len += 1;
+    }
+    len >= 3
+}
+
+/// EU2 fix 2: what a line that is not understood is. `Malformed` - a known
+/// protocol word whose reply [`wire::EngineLine::parse`] refuses (`Other`, or
+/// a `Pmatch` whose pairs do not read); `UnknownWord` - a first word of the
+/// protocol-word shape that no known word matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotUnderstood {
+    /// A known word, a reply that does not read.
+    Malformed,
+    /// A word of protocol shape, known to no word.
+    UnknownWord,
+}
+
+/// EU2 fix 2: classify one engine line as not understood, or `None` when it
+/// is understood (or is not the engine's protocol at all). The first
+/// whitespace-separated word of the unframed line decides, by whole-word
+/// equality against the known words - never by prefix, so `DONE_EXTRA`
+/// is not `DONE` and `READY2` is not `READY`. A known word counts only
+/// when `parse` refuses it (`Other`) or yields a `Pmatch` with no pairs;
+/// tolerated parses (`P`, `RESUME`, `BP 0`) are understood. Otherwise a
+/// first word of the [`unknown_protocol_word`] shape is an unknown word,
+/// except `CUDA`, engine chatter of that shape. The caller counts the
+/// result once per line, in the one place for its phase.
+#[must_use]
+pub fn not_understood(line: &str) -> Option<NotUnderstood> {
+    let s = wire::unframe(line);
+    let word = s.split_whitespace().next()?;
+    let known = PROTOCOL_LINES
+        .iter()
+        .chain(CONSOLE_LINES.iter())
+        .any(|p| p.trim_end() == word)
+        || wire::AUTO_FLAGS.trim_end() == word;
+    if known {
+        return matches!(
+            wire::EngineLine::parse(s),
+            wire::EngineLine::Other(_) | wire::EngineLine::Pmatch { pairs: None, .. }
+        )
+        .then_some(NotUnderstood::Malformed);
+    }
+    if word != "CUDA" && unknown_protocol_word(word) {
+        return Some(NotUnderstood::UnknownWord);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{not_understood, unknown_protocol_word, NotUnderstood};
+
+    /// EU2 step B: the first-word predicate, on every shape the brief names.
+    #[test]
+    fn not_understood_first_word_predicate() {
+        for line in ["ENCM 3 ok", "SVM1 x", "PMATCH2 1", "ABC_1", "ENCM", "  PMATCH 7 3:4"] {
+            assert!(unknown_protocol_word(line), "{line:?} is a protocol word");
+        }
+        for line in [
+            "CUDA:",
+            "Loading model",
+            "WARNING: x",
+            "ab",
+            "",
+            "Ab3",
+            "a",
+            "AB",
+            "EN-CM 1",
+            "EN CM 1",
+        ] {
+            assert!(!unknown_protocol_word(line), "{line:?} is not a protocol word");
+        }
+    }
+
+    #[test]
+    fn not_understood_malformed_known_words() {
+        for line in [
+            "INFO",
+            "PROMPT",
+            "PMATCH",
+            "ENC",
+            "VRAM",
+            "PMATCH 1 3:4:turnX",
+            "PROMPT x",
+            "BDONE 0 x",
+            "BT 0 x",
+            "BP x 1 0.5",
+            "BADM 0 x",
+            "BWAIT x",
+            "DONE x",
+            "READY x",
+            "  BDONE 0 x",
+            "PMATCH x 1:2",
+            "T",
+            "  PMATCH 1 3:4:turnX",
+        ] {
+            assert_eq!(
+                not_understood(line),
+                Some(NotUnderstood::Malformed),
+                "{line:?} is malformed"
+            );
+        }
+    }
+
+    #[test]
+    fn not_understood_unknown_words() {
+        for line in [
+            "DONE_EXTRA 1",
+            "ERR_NEW x",
+            "READY2 foo",
+            "ENCM 3 ok",
+            "SVM1 x",
+            "PMATCH2 1",
+        ] {
+            assert_eq!(
+                not_understood(line),
+                Some(NotUnderstood::UnknownWord),
+                "{line:?} is an unknown protocol word"
+            );
+        }
+    }
+
+    #[test]
+    fn not_understood_none_for_chatter_and_valid_lines() {
+        for line in [
+            "CUDA error: x",
+            "Loading model",
+            "",
+            "  ",
+            "PMATCH 1 3:4 5:6:turn",
+            "DONE 5 100 1.5 2.0 stop",
+            "READY 4096",
+            "ERR context_kv_room",
+            "XSLOT 0 8 3 100 50 20 1.5",
+            "INFO engine=stub batch_slots=2",
+            "BDONE 0 1 stop 1.0",
+            "BT 0 1 2",
+            "P 1 x",
+            "RESUME x",
+            "BP 0",
+            "ERR boom",
+            "auto flags: --x 1",
+        ] {
+            assert_eq!(not_understood(line), None, "{line:?} is not not-understood");
+        }
+        assert_eq!(not_understood("ENCM"), Some(NotUnderstood::UnknownWord));
+        // parse is not trimmed: a leading-whitespace INFO is refused as Other.
+        assert_eq!(not_understood("  INFO engine=stub"), Some(NotUnderstood::Malformed));
+    }
+}
