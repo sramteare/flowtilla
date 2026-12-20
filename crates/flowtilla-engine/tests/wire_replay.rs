@@ -2,10 +2,12 @@
 //! `*.wire` file under `tests/data/wire/<version>/` is parsed record
 //! by record; the wire profile is picked from the pre-READY `INFO`
 //! lines exactly as the READY handshake picks it, and every `<` line
-//! must be understood by `wire::EngineLine::parse` and by
-//! `reader::not_understood_with` under that profile (the reader's
-//! classifier takes the profile's `pmatch_turn` flag). Every `>`
-//! line must start with a command word `wire::Command` produces.
+//! is classified exactly as the live pump does: the reader's
+//! `not_understood_with` classifier under that profile (the profile's
+//! `pmatch_turn` flag), nothing more. Engine chatter such as
+//! `Loading model` or `CUDA: ...` and blank lines count zero live,
+//! so they replay clean. Every `>` line must start with a command
+//! word `wire::Command` produces.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -13,8 +15,6 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use flowtilla_engine::basalt::backend::reader;
-use flowtilla_engine::basalt::metrics_agg::InfoWords;
-use flowtilla_engine::basalt::wire::{self, EngineLine};
 use flowtilla_engine::basalt::wire_profile;
 
 const KNOWN_COMMANDS: &[&str] = &[
@@ -42,26 +42,27 @@ fn collect_wires(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// The profile the handshake would pick from this transcript's
-/// pre-READY `INFO` lines: merge them into `InfoWords`, apply the
-/// READY overwrite, and pick by the `engine=` version.
+/// pre-READY `INFO` lines, through the one `wire_profile::profile_for`
+/// the handshake calls. The replay passes no BUILD.json: transcripts
+/// carry none, so a transcript without `INFO engine=` uses the same
+/// fallback as live. A version newer than every verified range replays
+/// under the newest profile, as the handshake would with the override.
 fn profile_of(lines: &[&str]) -> bool {
-    let mut words = InfoWords::default();
+    let mut info_lines: Vec<&str> = Vec::new();
     for line in lines {
         let Some(text) = line.strip_prefix("< ") else {
             continue;
         };
         if text.starts_with("INFO ") {
-            words.update_line(text);
+            info_lines.push(text);
         } else if text.starts_with("READY") {
             break;
         }
     }
-    words.engine_override();
-    let parsed = words.ready_version().as_deref().and_then(wire::engine_version);
-    match wire_profile::select(parsed, &words, false) {
-        Ok(profile) => profile.pmatch_turn,
-        Err(_) => true, // newer than every range: replay under the newest profile
-    }
+    wire_profile::profile_for(&info_lines, None, false)
+        .or_else(|_| wire_profile::profile_for(&info_lines, None, true))
+        .expect("the newest profile always picks")
+        .pmatch_turn
 }
 
 fn failure(file: &str, line: usize, text: &str) -> String {
@@ -114,13 +115,7 @@ fn check_transcript(file: &str, text: &str) -> Vec<String> {
             i += 2;
             continue;
         } else if let Some(engine_line) = line.strip_prefix("< ") {
-            if matches!(EngineLine::parse(engine_line), EngineLine::Other(_)) {
-                failures.push(failure(
-                    file,
-                    number,
-                    &format!("EngineLine does not understand: {engine_line}"),
-                ));
-            } else if reader::not_understood_with(engine_line, pmatch_turn).is_some() {
+            if reader::not_understood_with(engine_line, pmatch_turn).is_some() {
                 failures.push(failure(
                     file,
                     number,
@@ -158,6 +153,24 @@ fn replay_dir(dir: &Path) -> Result<(), String> {
 #[test]
 fn wire_replay_committed_corpus_replays_clean() {
     replay_dir(&corpus_root()).expect("every committed transcript replays clean");
+}
+
+#[test]
+fn wire_replay_chatter_and_blank_lines_replay_clean() {
+    // Live, the pump classifies with reader::not_understood_with only:
+    // engine chatter and a blank line count zero even though
+    // EngineLine::parse answers Other for them.
+    let text = "# flowtilla wire tap v1 model=chatter generation=1\n\
+                < INFO engine=0.0.1\n\
+                < Loading model\n\
+                < CUDA: device 0\n\
+                < \n\
+                < READY 4096 stop\n\
+                < T 111\n";
+    assert!(
+        check_transcript("chatter.wire", text).is_empty(),
+        "chatter and a blank line replay clean"
+    );
 }
 
 #[test]

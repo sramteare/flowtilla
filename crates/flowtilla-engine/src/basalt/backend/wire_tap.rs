@@ -37,15 +37,46 @@ impl WireTap {
     /// for the failure, and the process runs untapped.
     pub(crate) fn open(dir: Option<&Path>, alias: &str, generation: u64) -> Option<Arc<Self>> {
         let dir = dir?;
-        let path = dir.join(alias).join(format!("{generation}.wire"));
+        // An alias is one path component: a separator, `.` or `..` or
+        // an empty alias would join outside (or not into) the tap
+        // dir, so refuse the tap with one warning instead.
+        if alias.is_empty() || alias == "." || alias == ".." || alias.contains('/') || alias.contains('\\') {
+            tracing::warn!(
+                model = %alias,
+                generation,
+                "wire tap alias is not a single path component; continuing without it"
+            );
+            return None;
+        }
+        let parent = dir.join(alias);
         let opened = (|| -> std::io::Result<File> {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(&parent)?;
+            // Never overwrite: `create_new` fails on an existing
+            // `<generation>.wire`, so take `-2`, `-3`, ... until a
+            // fresh name is found; any other error is a real failure.
+            let mut suffix = 1u64;
+            loop {
+                let name = if suffix == 1 {
+                    format!("{generation}.wire")
+                } else {
+                    format!("{generation}-{suffix}.wire")
+                };
+                let mut file = match std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(parent.join(&name))
+                {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        suffix += 1;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                writeln!(file, "# flowtilla wire tap v1 model={alias} generation={generation}")?;
+                file.flush()?;
+                return Ok(file);
             }
-            let mut file = File::create(&path)?;
-            writeln!(file, "# flowtilla wire tap v1 model={alias} generation={generation}")?;
-            file.flush()?;
-            Ok(file)
         })();
         match opened {
             Ok(file) => Some(Arc::new(Self {
@@ -82,6 +113,12 @@ impl WireTap {
         }
     }
 
+    /// Record that a stdin write, already recorded by [`Self::stdin`]
+    /// before the write, failed.
+    pub(crate) fn stdin_write_failed(&self) {
+        self.write_record("# stdin write failed");
+    }
+
     /// Record one stdin write, as the writer thread carried it: a
     /// header line alone, or a header line plus the raw body bytes
     /// behind it (`wire::Command::to_parts` sends the body with no
@@ -113,8 +150,61 @@ fn stdin_record(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)] // tools/lint-allows.toml: the unit tests assert on opened transcripts
 mod tests {
     use super::stdin_record;
+
+    #[test]
+    fn existing_generation_gets_a_numeric_suffix_instead_of_overwriting() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/wire_tap_suffix");
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = super::WireTap::open(Some(&dir), "alias", 1).expect("the first tap opens");
+        first.stdin(b"STATS\n");
+        let second = super::WireTap::open(Some(&dir), "alias", 1).expect("the second tap opens");
+        second.stdin(b"QUIT\n");
+        let third = super::WireTap::open(Some(&dir), "alias", 1).expect("the third tap opens");
+        drop(third);
+        drop(second);
+        drop(first);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("alias").join("1.wire")).expect("1.wire reads"),
+            "# flowtilla wire tap v1 model=alias generation=1\n> STATS\n",
+            "the first transcript is not overwritten"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("alias").join("1-2.wire")).expect("1-2.wire reads"),
+            "# flowtilla wire tap v1 model=alias generation=1\n> QUIT\n"
+        );
+        assert!(dir.join("alias").join("1-3.wire").exists(), "the third open takes -3");
+    }
+
+    #[test]
+    fn unsafe_alias_is_refused_without_creating_a_directory() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/wire_tap_alias");
+        let _ = std::fs::remove_dir_all(&dir);
+        for alias in ["", ".", "..", "a/b", "a\\b"] {
+            assert!(
+                super::WireTap::open(Some(&dir), alias, 1).is_none(),
+                "alias {alias:?} is refused"
+            );
+        }
+        assert!(!dir.exists(), "no directory is created for a refused alias");
+    }
+
+    #[test]
+    fn stdin_write_failed_is_a_comment_record() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/wire_tap_unit");
+        let _ = std::fs::remove_dir_all(&dir);
+        let tap = super::WireTap::open(Some(&dir), "alias", 1).expect("the tap opens");
+        tap.stdin(b"STATS\n");
+        tap.stdin_write_failed();
+        drop(tap);
+        let text = std::fs::read_to_string(dir.join("alias").join("1.wire")).expect("the transcript reads");
+        assert_eq!(
+            text,
+            "# flowtilla wire tap v1 model=alias generation=1\n> STATS\n# stdin write failed\n"
+        );
+    }
 
     #[test]
     fn plain_line_is_one_record() {

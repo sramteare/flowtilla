@@ -119,12 +119,19 @@ fn stdin_writer(
     for job in jobs {
         match job {
             StdinJob::Write { bytes, reply } => {
+                // Record before the write, so the record always
+                // precedes the engine's reply; `write_record` holds
+                // the tap lock only for its own write, never across
+                // the pipe write below.
+                if let Some(tap) = wire_tap {
+                    tap.stdin(&bytes);
+                }
                 let written = stdin
                     .as_mut()
                     .is_some_and(|stdin| stdin.write_all(&bytes).and_then(|()| stdin.flush()).is_ok());
-                if written {
+                if !written {
                     if let Some(tap) = wire_tap {
-                        tap.stdin(&bytes);
+                        tap.stdin_write_failed();
                     }
                 }
                 pending.fetch_sub(1, Ordering::AcqRel);

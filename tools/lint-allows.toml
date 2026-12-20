@@ -108,8 +108,8 @@ reason = "after_ready takes the post-READY set-up's eight distinct inputs; start
 
 [[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/wire_tap.rs"
-lints = ["clippy::disallowed_types"]
-reason = "the tap file is shared by the stdin writer thread and the two reader threads; the std Mutex guards only one record write, never held across an await, and is not router state"
+lints = ["clippy::disallowed_types", "clippy::expect_used", "clippy::unwrap_used"]
+reason = "the tap file is shared by the stdin writer thread and the two reader threads; the std Mutex guards only one record write, never held across an await, and is not router state; the unit tests assert on opened transcripts"
 
 [[allow]]
 path = "crates/flowtilla-engine/src/basalt/wire_profile.rs"

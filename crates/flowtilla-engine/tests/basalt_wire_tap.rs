@@ -190,6 +190,38 @@ async fn tap_records_stdin_and_stdout_in_order() {
     let info_at = text.find("< INFO").expect("INFO tapped");
     let stats_at = text.find("> STATS").expect("STATS tapped");
     assert!(info_at < stats_at, "the transcript is in pipe order: {text}");
+    // The stop ladder's QUIT, written through Supervised::write_quit,
+    // is recorded by the owner's ending path, as the last line.
+    assert_eq!(
+        lines.last(),
+        Some(&"> QUIT"),
+        "a normal unload's transcript ends with the stop ladder's QUIT: {text}"
+    );
+}
+
+#[tokio::test]
+async fn two_backends_same_generation_write_two_files() {
+    let dir = scratch("no-overwrite");
+    let tap_dir = dir.join("tap");
+    let first = Engine::start("no-overwrite-a", "tapmodel", Some(tap_dir.clone())).await;
+    let second = Engine::start("no-overwrite-b", "tapmodel", Some(tap_dir.clone())).await;
+    assert_eq!(first.generate().await, "ok, done.");
+    assert_eq!(second.generate().await, "ok, done.");
+    first.unload().await;
+    second.unload().await;
+    let plain = tap_dir.join("tapmodel").join("1.wire");
+    let suffixed = tap_dir.join("tapmodel").join("1-2.wire");
+    assert!(plain.exists(), "the first backend writes 1.wire: {plain:?}");
+    assert!(
+        suffixed.exists(),
+        "the second backend writes 1-2.wire, not over 1.wire: {suffixed:?}"
+    );
+    assert!(std::fs::read_to_string(&plain)
+        .expect("1.wire reads")
+        .contains("> QUIT"));
+    assert!(std::fs::read_to_string(&suffixed)
+        .expect("1-2.wire reads")
+        .contains("> QUIT"));
 }
 
 #[tokio::test]
@@ -217,6 +249,14 @@ async fn fake_batch_transcript_matches_committed_corpus() {
     assert_eq!(engine.generate().await, "ok, done.");
     engine.unload().await;
     let generated = engine.transcript();
+    // Order across directions: the stdin record lands before the bytes
+    // are written, so it always precedes the engine's reply.
+    let sent = generated.find("> PROMPT ").expect("the prompt send is tapped");
+    let replied = generated.find("< PROMPT ").expect("the prompt reply is tapped");
+    assert!(
+        sent < replied,
+        "the `> PROMPT` record precedes its `< PROMPT` reply: {generated}"
+    );
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/wire/0.0.1/fake-batch.wire");
     if std::env::var_os("EU10_GENERATE_CORPUS").is_some_and(|v| v == "1") {
         if let Some(parent) = committed.parent() {

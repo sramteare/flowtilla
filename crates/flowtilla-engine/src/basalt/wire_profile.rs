@@ -113,6 +113,35 @@ fn fmt_version((major, minor, patch): (u32, u32, u32)) -> String {
     format!("{major}.{minor}.{patch}")
 }
 
+/// The one profile pick, shared by the live READY handshake and the wire
+/// replay: fold the pre-READY `INFO` lines into fresh [`InfoWords`],
+/// seeded with `build_json_version` (the BUILD.json `version`, `None`
+/// when the caller has none - the replay passes `None`, transcripts
+/// carry no BUILD.json), apply the READY `engine=` overwrite, and pick
+/// by the version that holds. A transcript without `INFO engine=`
+/// therefore uses the same fallback as live: the seed, else the newest
+/// protocol as a `fallback`.
+///
+/// # Errors
+/// A version newer than every verified range, unless `allow_unverified`.
+pub fn profile_for(
+    info_lines: &[&str],
+    build_json_version: Option<serde_json::Value>,
+    allow_unverified: bool,
+) -> Result<WireProfile, Refusal> {
+    let mut words = InfoWords::default();
+    words.set_version(build_json_version.unwrap_or(serde_json::Value::Null));
+    for line in info_lines {
+        words.update_line(line);
+    }
+    words.engine_override();
+    let parsed = words
+        .ready_version()
+        .as_deref()
+        .and_then(crate::basalt::wire::engine_version);
+    select(parsed, &words, allow_unverified)
+}
+
 /// Pick the profile for an engine whose version (the INFO `engine=` word,
 /// else the BUILD.json seed, else `None`) is `version`: a version in a
 /// verified range picks that range's protocol, a newer version is a
@@ -199,6 +228,43 @@ mod tests {
     #[test]
     fn verified_version_is_the_newest_range_start() {
         assert_eq!(VERIFIED_ENGINE_VERSION, (0, 10, 0));
+    }
+
+    #[test]
+    fn profile_for_engine_word_beats_the_build_seed() {
+        let profile = super::profile_for(
+            &["INFO engine=0.7.2"],
+            Some(serde_json::Value::String("0.10.0".to_string())),
+            false,
+        )
+        .expect("the engine word picks a profile");
+        assert_eq!(profile.protocol, ProtocolId::V07);
+        assert_eq!(profile.version, Some((0, 7, 2)));
+    }
+
+    #[test]
+    fn profile_for_build_seed_used_without_engine_word_and_none_falls_back() {
+        let seeded = super::profile_for(
+            &["INFO text_prompt=1"],
+            Some(serde_json::Value::String("0.10.0".to_string())),
+            false,
+        )
+        .expect("the build seed picks a profile");
+        assert_eq!(seeded.protocol, ProtocolId::V010);
+        assert!(!seeded.fallback);
+        let fallback = super::profile_for(&["INFO text_prompt=1"], None, false).expect("no version falls back");
+        assert_eq!(fallback.protocol, ProtocolId::V010);
+        assert!(fallback.fallback);
+        assert_eq!(fallback.version, None);
+    }
+
+    #[test]
+    fn profile_for_newer_refuses_without_allow_and_is_unverified_with_it() {
+        assert!(super::profile_for(&["INFO engine=0.11.0"], None, false).is_err());
+        let profile =
+            super::profile_for(&["INFO engine=0.11.0"], None, true).expect("the override picks the newest profile");
+        assert!(profile.unverified);
+        assert_eq!(profile.protocol, ProtocolId::V010);
     }
 
     #[test]

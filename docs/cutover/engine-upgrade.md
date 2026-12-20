@@ -123,8 +123,8 @@ sends it).
 ## Wire tap and replay
 
 To capture a transcript of a candidate engine, set `wire-tap` to a
-directory on that one model's entry (or under `"engine"` for every
-Basalt model) and restart the router:
+directory on that one model's entry (or under `"engine"` to turn the
+tap on for every Basalt model in the file) and restart the router:
 
 ```json
 "wire-tap": "/path/to/tap"
@@ -136,7 +136,10 @@ wire tap v1` header first, `> <line>` for stdin writes (a raw prompt
 body as `>raw <n>` plus a base64 line), `< <line>` for stdout lines.
 The tap is off by default, costs an `Option` check when off, and a
 directory it cannot make disables it with one warning - never a
-failed request.
+failed request. The `QUIT` the stop ladder writes through
+`Supervised::write_quit` is recorded as `> QUIT` at the stop ladder
+(the owner's ending path), so a normal unload's transcript ends with
+it.
 
 Capture only on a spare card, only with synthetic prompts (the
 capture holds real prompts in clear text), and never on the live

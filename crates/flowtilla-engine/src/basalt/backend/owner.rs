@@ -194,7 +194,7 @@ impl Owner {
             wire_tap_dir,
             wire_tap_alias,
         } = self;
-        let Some((mut child, side, pid)) = start_child(
+        let Some((mut child, side, pid, wire_tap)) = start_child(
             &request,
             reply,
             &run,
@@ -212,6 +212,7 @@ impl Owner {
             run: &run,
             bounds: &stop_bounds,
             wire_profile: &wire_profile,
+            wire_tap,
         };
         // The reader's trailing `ERR` (`last_err`, P577-578): this thread's
         // own slot, fed by the pump's `LastErr` command over the same FIFO
@@ -314,7 +315,12 @@ fn start_child(
     writer_name: String,
     wire_tap_dir: Option<&std::path::Path>,
     wire_tap_alias: &str,
-) -> Option<(Supervised, WriteSide, u32)> {
+) -> Option<(
+    Supervised,
+    WriteSide,
+    u32,
+    Option<std::sync::Arc<super::wire_tap::WireTap>>,
+)> {
     let mut child = match spawn(request) {
         Ok(child) => child,
         Err(e) => {
@@ -358,6 +364,6 @@ fn start_child(
         generation,
     })
     .ok();
-    let _ = reply.send(Ok((pid, pids, stdout, wire_tap)));
-    Some((child, side, pid))
+    let _ = reply.send(Ok((pid, pids, stdout, wire_tap.clone())));
+    Some((child, side, pid, wire_tap))
 }

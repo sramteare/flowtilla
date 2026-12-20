@@ -204,6 +204,9 @@ pub(crate) async fn handshake(
     // routed ones included). The handshake holds no log path, so it keeps
     // them and the failed start appends them (see `HandshakeFail::unparsed`).
     let mut unparsed: Vec<String> = Vec::new();
+    // The pre-READY `INFO` lines, raw: `wire_profile::profile_for` folds
+    // them exactly as the replay folds a transcript's.
+    let mut info_lines: Vec<String> = Vec::new();
     let deadline = tokio::time::Instant::now() + ready_s;
     let (context, can_stop) = loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -235,6 +238,7 @@ pub(crate) async fn handshake(
                             // P394) - the BTreeMap above keeps lane A's strings, the
                             // words keep the order and the types.
                             words.send_modify(|held| held.update_line(&line.text));
+                            info_lines.push(line.text.clone());
                         }
                         // Everything else is read from the line text, as the
                         // Python's READY loop does (process.py:379-386): a
@@ -267,23 +271,26 @@ pub(crate) async fn handshake(
     let Some(max_context) = context else {
         return Err(HandshakeFail::NoContext { unparsed });
     };
+    // The BUILD.json seed, before the READY overwrite moves `version`
+    // (process.py P437-439): `profile_for` re-folds the INFO lines
+    // over this seed, exactly as the replay folds a transcript's.
+    let build_version = words.borrow().map().get("version").cloned();
     // The engine's own version (INFO engine=) beats the BUILD.json fallback
     // (process.py P437-439), at READY - after every pre-READY word is merged.
     words.send_modify(InfoWords::engine_override);
-    // The wire profile (EU2 step A, PR2) at the same READY point: the version
-    // the words hold now - the INFO `engine=` word, else the BUILD.json seed,
-    // else none - picks the verified range the pump and the session run under.
-    // Newer without the model's override: the start is refused and the child
-    // ends as every other failed start's does; newer with it, or no usable
+    // The wire profile (EU2 step A, PR2) at the same READY point: the
+    // one `profile_for` pick the replay calls too. Newer without the
+    // model's override: the start is refused and the child ends as
+    // every other failed start's does; newer with it, or no usable
     // version: one warning each, the start goes on.
     let raw_version = words.borrow().ready_version();
-    let parsed = raw_version.as_deref().and_then(wire::engine_version);
+    let info_refs: Vec<&str> = info_lines.iter().map(String::as_str).collect();
     let wire_profile = match pick_profile(
         gate.model,
         gate.allow_unverified_engine,
-        parsed,
+        &info_refs,
+        build_version,
         raw_version.as_deref(),
-        &words.borrow(),
     ) {
         Ok(profile) => profile,
         Err(message) => return Err(HandshakeFail::VersionGate { message, unparsed }),
@@ -302,18 +309,20 @@ pub(crate) async fn handshake(
     })
 }
 
-/// Pick the wire profile for the version the words hold at READY, warning
-/// for a fallback (no usable version) or an unverified start, and refusing
-/// a newer engine without the model's override. `raw` is the version string
-/// as the engine gave it, for the refusal's and warnings' words.
+/// The READY wire-profile pick through the one
+/// [`wire_profile::profile_for`](crate::basalt::wire_profile::profile_for)
+/// the replay calls too, warning for a fallback (no usable version)
+/// or an unverified start, and refusing a newer engine without the
+/// model's override. `raw` is the version string as the words hold
+/// it, for the fallback warning's words.
 fn pick_profile(
     model: &str,
     allow_unverified: bool,
-    parsed: Option<(u32, u32, u32)>,
+    info_lines: &[&str],
+    build_version: Option<serde_json::Value>,
     raw: Option<&str>,
-    words: &InfoWords,
 ) -> Result<WireProfile, String> {
-    let profile = match wire_profile::select(parsed, words, allow_unverified) {
+    let profile = match wire_profile::profile_for(info_lines, build_version, allow_unverified) {
         Ok(profile) => profile,
         Err(refusal) => return Err(refusal.message(model)),
     };
@@ -325,8 +334,6 @@ fn pick_profile(
             profile.protocol
         );
     } else if profile.unverified {
-        // The reported version parsed (an unverified profile only comes
-        // from one); the warning reuses the refusal's single clause.
         let refusal = wire_profile::Refusal {
             version: profile.version.unwrap_or_default(),
         };
