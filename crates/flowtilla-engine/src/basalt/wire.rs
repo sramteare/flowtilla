@@ -200,12 +200,16 @@ pub enum EngineLine {
     },
     /// `PROMPT ERR <why>` (process.py:1899-1901).
     PromptErr(String),
-    /// `PMATCH <handle> <match>:<held> ...` (process.py:1910-1921).  The pairs are `Some` only when every one of
-    /// them is `int:int`: the engine reads them positionally, one per slot, so a malformed pair shifts the later
-    /// slots and the whole line is refused (`None`), as Python's `_meet` raises (process.py:1925-1938).
+    /// `PMATCH <handle> <match>:<held>[:turn] ...` (process_slots.py:316-338, `_meet`).  The pairs are
+    /// `Some` only when every one of them is `int:int` (after one `:turn` suffix is stripped): the engine
+    /// reads them positionally, one per slot, so a malformed pair shifts the later slots and the whole line
+    /// is refused (`None`, `turns` empty), as Python's `_meet` raises.  `turns` holds the 0-based positions
+    /// of the entries that ended with `:turn` - a partial match that keeps the slot's latest turn
+    /// checkpoint - stripped once each, as Python's `removesuffix(":turn")` does.
     Pmatch {
         handle: i64,
         pairs: Option<Vec<(i64, i64)>>,
+        turns: Vec<usize>,
     },
     /// `VRAM k=v ...`: the expert cache's figures after a resize (process.py:844-852).
     Vram(Vec<(String, String)>),
@@ -339,18 +343,32 @@ fn parse_startup(s: &str) -> Option<EngineLine> {
         let f = fields(s);
         if let Some(handle) = f.get(1).copied().and_then(int) {
             let mut pairs = Vec::new();
+            let mut turns = Vec::new();
             let mut malformed = false;
-            for w in &f[2..] {
-                if let Some((a, b)) = w.split_once(':') {
-                    if let (Some(a), Some(b)) = (int(a), int(b)) {
-                        pairs.push((a, b));
+            for (b, w) in f[2..].iter().enumerate() {
+                // `_meet` (process_slots.py:326-330): a `:turn` suffix comes off once, and its
+                // position is recorded before the rest must be exactly `int:int`.
+                let w = match w.strip_suffix(":turn") {
+                    Some(rest) => {
+                        turns.push(b);
+                        rest
+                    }
+                    None => *w,
+                };
+                if let Some((a, h)) = w.split_once(':') {
+                    if let (Some(a), Some(h)) = (int(a), int(h)) {
+                        pairs.push((a, h));
                         continue;
                     }
                 }
                 malformed = true;
             }
-            let pairs = if malformed { None } else { Some(pairs) };
-            return Some(EngineLine::Pmatch { handle, pairs });
+            let (pairs, turns) = if malformed {
+                (None, Vec::new())
+            } else {
+                (Some(pairs), turns)
+            };
+            return Some(EngineLine::Pmatch { handle, pairs, turns });
         }
         return Some(EngineLine::Other(s.to_string()));
     }
