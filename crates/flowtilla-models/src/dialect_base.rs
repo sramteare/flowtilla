@@ -3,6 +3,7 @@
 //! @ 0db0a4faa `serve/models/__init__.py`, `serve/models/qwen.py` and
 //! `serve/frontend.py`).
 
+use crate::effort::EffortInput;
 use serde_json::{Map, Value};
 
 /// Python `Dialect.caps` as the `Qwen` class sets it (basalt @ 0db0a4faa
@@ -96,4 +97,25 @@ pub fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
     }
     tags.sort_by_key(|pair| std::cmp::Reverse(pair.0.chars().count()));
     tags
+}
+
+/// Python's base `Dialect.effort_level` (basalt @ 0db0a4faa
+/// `serve/models/__init__.py:53-57`) for a level that is not a string: `None`
+/// is returned unchanged, and an `int` is what Python's `ValueError` rejects.
+/// A string level answers itself unchanged.
+///
+/// # Errors
+///
+/// Python's `ValueError` message for an int:
+/// `f"unknown reasoning effort {level!r}: use none, low, medium, high or max"`,
+/// whose `{level!r}` of an int is its decimal.
+pub fn effort_not_text(level: &EffortInput) -> Result<String, String> {
+    match level {
+        // Python returns `None` unchanged; a `String` cannot hold `None`, so answer the empty string.
+        EffortInput::Null => Ok(String::new()),
+        EffortInput::Int(n) => Err(format!(
+            "unknown reasoning effort {n}: use none, low, medium, high or max"
+        )),
+        EffortInput::Str(s) => Ok(s.clone()),
+    }
 }

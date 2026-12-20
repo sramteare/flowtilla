@@ -174,14 +174,6 @@ impl Family for Qwen4 {
         Qwen4Parser::new(thinking, tools, stream_tools)
     }
 
-    fn shape_model(
-        &self,
-        sections: &BTreeMap<String, Vec<u8>>,
-        settings: KitSettings,
-    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
-        shape_model(sections, settings)
-    }
-
     fn render_model(&self, tok: &'static Bpe, _sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
         Some(render_model(tok))
     }
@@ -190,15 +182,40 @@ impl Family for Qwen4 {
         qwen4_effort_hook(level)
     }
 
+    fn shape_model(
+        &self,
+        sections: &BTreeMap<String, Vec<u8>>,
+        settings: KitSettings,
+    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
+        crate::qwen4::engines::basalt::shape_model(sections, settings)
+    }
+
     fn forced_opening(name: Option<&str>) -> String {
         forced_opening(name)
     }
 
-    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-        flowtilla_models::qwen_dialect::literal_tags(controls)
+    fn literal_tags(_controls: &[&str]) -> Vec<(String, char)> {
+        // Python's `Qwen4` inherits `Qwen.literal_tags`, but the Qwen4 encoder
+        // never reads literal tags, so the Rust answer is today's render's
+        // empty list (`rust_differs`, unobservable).
+        Vec::new()
     }
 
     fn video_text(times: &[f64], rows: usize) -> String {
         flowtilla_models::qwen4_dialect::video_text(times, rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_tags_is_empty() {
+        let tags: Vec<&str> = flowtilla_models::qwen4_dialect::MARKED
+            .iter()
+            .map(|(tag, _)| *tag)
+            .collect();
+        assert_eq!(<Qwen4 as Family>::literal_tags(&tags), Vec::new());
     }
 }

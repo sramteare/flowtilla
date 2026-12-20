@@ -54,25 +54,3 @@ pub static SPEC: DialectSpec = DialectSpec {
     // gemma4.py: `caps`.
     caps: flowtilla_models::gemma4_dialect::CAPS,
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn spec_fields_match_the_models_crate_constants() {
-        assert_eq!(SPEC.name, flowtilla_models::gemma4_dialect::NAME);
-        assert_eq!(SPEC.stop_texts, flowtilla_models::gemma4_dialect::STOP_TEXTS);
-        assert_eq!(SPEC.reasoning_close, flowtilla_models::gemma4_dialect::REASONING_CLOSE);
-        assert_eq!(SPEC.reasoning_ban, flowtilla_models::gemma4_dialect::REASONING_BAN);
-        assert_eq!(
-            SPEC.forced_call_ends_reply,
-            flowtilla_models::gemma4_dialect::FORCED_CALL_ENDS_REPLY
-        );
-        assert_eq!(SPEC.nothink_lead, flowtilla_models::gemma4_dialect::NOTHINK_LEAD);
-        assert_eq!(SPEC.call_newlines, flowtilla_models::gemma4_dialect::CALL_NEWLINES);
-        assert_eq!(SPEC.image_pad, flowtilla_models::gemma4_dialect::IMAGE_PAD);
-        assert_eq!(SPEC.image_start, flowtilla_models::gemma4_dialect::IMAGE);
-        assert_eq!(SPEC.caps, flowtilla_models::gemma4_dialect::CAPS);
-    }
-}

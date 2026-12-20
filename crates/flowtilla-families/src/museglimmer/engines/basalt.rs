@@ -7,7 +7,7 @@ use flowtilla_models::bpe::Bpe;
 use flowtilla_models::museglimmer_dialect::GlimmerParser;
 use serde_json::Value;
 
-use crate::kit::{stop_ids_of, tokenizer_of};
+use crate::kit::{stop_ids_of, template_of, tokenizer_of};
 
 pub use super::super::MUSEGLIMMER_STOP_TEXTS;
 
@@ -94,23 +94,21 @@ impl Family for MuseGlimmer {
         GlimmerParser::new(thinking, tools, stream_tools)
     }
 
-    fn shape_model(
-        &self,
-        sections: &BTreeMap<String, Vec<u8>>,
-        settings: KitSettings,
-    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
-        shape_model(sections, settings)
-    }
-
     fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
-        let template = sections
-            .get("chat_template.jinja")
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())?;
+        let template = template_of(sections)?;
         flowtilla_engine::basalt::render::museglimmer::render_model(tok, template)
     }
 
     fn effort_level(level: &str) -> Result<String, String> {
         flowtilla_engine::basalt::render::museglimmer::effort_hook(level)
+    }
+
+    fn shape_model(
+        &self,
+        sections: &BTreeMap<String, Vec<u8>>,
+        settings: KitSettings,
+    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
+        crate::museglimmer::engines::basalt::shape_model(sections, settings)
     }
 
     fn forced_opening(name: Option<&str>) -> String {

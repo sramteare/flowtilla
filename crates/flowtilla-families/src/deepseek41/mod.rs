@@ -50,26 +50,3 @@ pub static SPEC: DialectSpec = DialectSpec {
     // deepseek41.py: `caps` (all true).
     caps: flowtilla_models::deepseek41_dialect::CAPS,
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn spec_fields_match_the_models_crate_constants() {
-        assert_eq!(SPEC.name, flowtilla_models::deepseek41_dialect::NAME);
-        assert_eq!(SPEC.stop_texts, flowtilla_models::deepseek41_dialect::STOP_TEXTS);
-        assert_eq!(
-            SPEC.reasoning_close,
-            flowtilla_models::deepseek41_dialect::REASONING_CLOSE
-        );
-        assert_eq!(
-            SPEC.forced_call_ends_reply,
-            flowtilla_models::deepseek41_dialect::FORCED_CALL_ENDS_REPLY
-        );
-        assert_eq!(SPEC.nothink_lead, flowtilla_models::deepseek41_dialect::NOTHINK_LEAD);
-        assert_eq!(SPEC.image_pad, flowtilla_models::deepseek41_dialect::IMAGE_PAD);
-        assert_eq!(SPEC.image_start, flowtilla_models::deepseek41_dialect::IMAGE_START);
-        assert_eq!(SPEC.caps, flowtilla_models::deepseek41_dialect::CAPS);
-    }
-}

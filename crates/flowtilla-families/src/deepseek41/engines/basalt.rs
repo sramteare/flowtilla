@@ -95,20 +95,20 @@ impl Family for DeepSeek41 {
         DeepseekParser::new(thinking, tools, stream_tools)
     }
 
-    fn shape_model(
-        &self,
-        sections: &BTreeMap<String, Vec<u8>>,
-        settings: KitSettings,
-    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
-        shape_model(sections, settings)
-    }
-
     fn render_model(&self, tok: &'static Bpe, _sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
         Some(flowtilla_engine::basalt::render::deepseek41::render_model(tok))
     }
 
     fn effort_level(level: &str) -> Result<String, String> {
         flowtilla_engine::basalt::render::deepseek41::effort_level(level)
+    }
+
+    fn shape_model(
+        &self,
+        sections: &BTreeMap<String, Vec<u8>>,
+        settings: KitSettings,
+    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
+        crate::deepseek41::engines::basalt::shape_model(sections, settings)
     }
 
     fn forced_opening(name: Option<&str>) -> String {

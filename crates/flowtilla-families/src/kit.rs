@@ -82,6 +82,15 @@ pub fn tokenizer_of(tokenizer: &BTreeMap<String, Vec<u8>>) -> Result<(&'static B
     Ok((Box::leak(Box::new(bpe)), pre))
 }
 
+/// The pack's `chat_template.jinja` section as UTF-8, `None` if the section
+/// is absent or not UTF-8.
+#[must_use]
+pub fn template_of(sections: &BTreeMap<String, Vec<u8>>) -> Option<&str> {
+    sections
+        .get("chat_template.jinja")
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+}
+
 /// The dialect's stop texts encoded `parse_special=True` into ids (the
 /// `stop_ids` property, `basalt @ 0db0a4faa, serve/service.py 156-161`):
 /// [`crate::qwen::engines::basalt::STOP_TEXTS`] the way both ported Qwen dialects spell them, and
