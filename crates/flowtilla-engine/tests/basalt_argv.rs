@@ -898,6 +898,10 @@ fn the_model_s_own_engine_bin_argv_starts_with_the_model_s_binary() {
     let cli = flowtilla_config::cli::parse_server_cli(&words).expect("the command line parses");
     let settings = flowtilla_config::cli::model_settings(&loaded.file, &cli).expect("the merge stands");
     let engine_bin = settings[0].get("--engine-bin").expect("the model's engine-bin");
+    assert_eq!(
+        engine_bin, "/opt/engine-a/basalt",
+        "the merged value is the literal the config entry set, not a derived one"
+    );
     let want = engine_bin.to_string();
     let spec = LaunchSpec::from_model_spec(&loaded.models[0]);
     let got = argv::launch(&spec, engine_bin, None, &all_switches_off());

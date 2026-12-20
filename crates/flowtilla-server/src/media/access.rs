@@ -449,6 +449,7 @@ mod tests {
             variants: Vec::new(),
             placement_group: None,
             from_shape: false,
+            engine_bin_cli_ignored: None,
         }
     }
 

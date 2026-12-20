@@ -496,6 +496,11 @@ pub struct ModelSettings {
     pub placement_group: Option<usize>,
     /// true when a shape ("any"/"all") stood for this placement
     pub from_shape: bool,
+    /// `Some((kept, ignored))` when this model's file set `engine-bin` and
+    /// the command line's `--engine-bin` was dropped for it: the kept file
+    /// value and the ignored command-line value, for the start-up log.
+    /// `None` when the command line's value was kept or none was given.
+    pub engine_bin_cli_ignored: Option<(String, String)>,
 }
 
 impl ModelSettings {
@@ -1099,19 +1104,38 @@ fn merge_once(
     // set `engine-bin` (its entry's, then the "engine" section's) keeps it,
     // and the command line's `--engine-bin` is the fallback for the models
     // that set none. Every other option keeps the command line over the file.
-    let file_set_engine_bin = schema::flag_value(model_words, "--engine-bin").is_some();
-    let mut drop_engine_bin = false;
+    let file_engine_bin = schema::flag_value(model_words, "--engine-bin").map(str::to_string);
+    // `parse_server_cli` normalises `--flag=value` into two words, but `Cli`
+    // is public, so a direct caller may pass `--engine-bin=...`: split it
+    // into two words here, in the kept-words path, before the drop below.
+    let mut cli_words_in: Vec<String> = Vec::with_capacity(cli.words.len());
     for word in &cli.words {
+        match word.strip_prefix("--engine-bin=") {
+            Some(value) => {
+                cli_words_in.push("--engine-bin".to_string());
+                cli_words_in.push(value.to_string());
+            }
+            None => cli_words_in.push(word.clone()),
+        }
+    }
+    let mut drop_engine_bin = false;
+    let mut ignored_engine_bin: Option<String> = None;
+    for (idx, word) in cli_words_in.iter().enumerate() {
         if drop_engine_bin {
             drop_engine_bin = false;
+            ignored_engine_bin = cli_words_in.get(idx).cloned();
             continue;
         }
-        if file_set_engine_bin && (word == "--engine-bin" || word.starts_with("--engine-bin=")) {
-            drop_engine_bin = word == "--engine-bin";
+        if file_engine_bin.is_some() && word == "--engine-bin" {
+            drop_engine_bin = true;
             continue;
         }
         merged.push(word.clone());
     }
+    let engine_bin_cli_ignored = match (file_engine_bin, ignored_engine_bin) {
+        (Some(kept), Some(ignored)) => Some((kept, ignored)),
+        _ => None,
+    };
     let mut file_words = engine_words.to_vec();
     let mut cli_words = cli.engine_words.clone();
     // the engine takes its model options as flags; the side that set it speaks
@@ -1147,6 +1171,7 @@ fn merge_once(
         variants: Vec::new(),
         placement_group,
         from_shape,
+        engine_bin_cli_ignored,
     })
 }
 

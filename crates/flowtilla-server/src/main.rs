@@ -1543,6 +1543,15 @@ fn drain_deadline(stop_ended_at: tokio::time::Instant) -> tokio::time::Instant {
 fn read_models(cli: &Cli, config_path: &Path, card_count: u32) -> Result<(LoadedConfig, Vec<ModelSettings>), String> {
     let loaded = load_config_file_with_profiles(config_path, card_count).map_err(|err| format!("--config: {err}"))?;
     let settings = model_settings(&loaded.file, cli).map_err(|err| format!("--config: {err}"))?;
+    // Once per top-level model (not per placement variant): `merge_once`
+    // has no tracing and no model name, so it records the fact on the
+    // settings and this caller, which has both, logs it.
+    for (i, setting) in settings.iter().enumerate() {
+        if let Some((kept, ignored)) = &setting.engine_bin_cli_ignored {
+            let name = loaded.models.get(i).map_or("model", |model| model.name.as_str());
+            tracing::info!(model = %name, kept = %kept, ignored = %ignored, "engine-bin from the config file wins over the command line");
+        }
+    }
     Ok((loaded, settings))
 }
 
@@ -3864,12 +3873,15 @@ mod tests {
 
     /// EU3 step B: the generic adapter's model has no engine binary of its own
     /// to report - `booked_facts` answers `None` for an `openai_child` model
-    /// even when its entry carries an `engine-bin` word (the binary belongs to
-    /// the child's server, not to this model's launch).
+    /// even when the `engine` section carries an `engine-bin` (an entry's own
+    /// is refused for non-Basalt models; the section's applies to Basalt
+    /// models only, and the binary belongs to the child's server, not to
+    /// this model's launch).
     #[test]
     fn booked_facts_of_an_openai_child_model_holds_no_engine_bin() -> Result<(), String> {
         let text = r#"{
             "version": 2,
+            "engine": {"engine-bin": "/opt/unused/basalt"},
             "profiles": [{
                 "name": "child", "argv": ["fake-child"], "env": [],
                 "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
@@ -3877,8 +3889,7 @@ mod tests {
                 "caps": {"tools": false, "grammar": false, "logprobs": false,
                          "vision": false, "prompt_cache": false, "multi_card": "one"}
             }],
-            "models": [{"model": "m.gguf", "backend": "openai_child", "profile": "child",
-                        "engine-bin": "/opt/unused/basalt"}]
+            "models": [{"model": "m.gguf", "backend": "openai_child", "profile": "child"}]
         }"#;
         let (loaded, path) = write_config(text, "eu3b_child.json")?;
         let words = ["--config".to_string(), path.display().to_string()];

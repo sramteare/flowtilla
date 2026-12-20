@@ -742,6 +742,50 @@ fn engine_bin_the_file_beats_the_command_line() {
     );
 }
 
+/// EU3 fix 1: when the file's `engine-bin` drops the command line's, the
+/// merge records the fact (kept file value, ignored CLI value) for the
+/// server's start-up log; with no file value there is no fact.
+#[test]
+fn engine_bin_dropped_cli_value_is_recorded() {
+    let a = parse(
+        "eb_drop",
+        &["--engine-bin", "/cli/bin"],
+        Some(json!({"engine": {"engine-bin": "/shared/bin"}})),
+    );
+    assert_eq!(
+        a.engine_bin_cli_ignored,
+        Some(("/shared/bin".to_string(), "/cli/bin".to_string())),
+        "the dropped CLI value is recorded against the kept file value"
+    );
+    let a = parse(
+        "eb_no_drop",
+        &["--engine-bin", "/cli/bin"],
+        Some(json!({"engine": {"kv": "int8"}})),
+    );
+    assert_eq!(a.engine_bin_cli_ignored, None, "the CLI value is kept, not dropped");
+    // A direct `Cli` caller may pass the `=` form (its fields are public,
+    // although `parse_server_cli` normalises it away): the merge splits it.
+    let p = conf(
+        "eb_eq_form",
+        &json!({"engine": {"engine-bin": "/shared/bin"}, "models": [{"model": "m.basalt"}]}),
+    );
+    let file = schema::load_config_file(&p).expect("the file must load");
+    let mut parsed = parse_cli(&strs(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "--engine-bin",
+        "/cli/bin",
+    ]));
+    parsed.words = strs(&["--config", p.to_str().expect("utf-8"), "--engine-bin=/cli/bin"]);
+    let settings = cli::model_settings(&file, &parsed).expect("the merge stands");
+    assert_eq!(settings[0].get("--engine-bin"), Some("/shared/bin"));
+    assert_eq!(
+        settings[0].engine_bin_cli_ignored,
+        Some(("/shared/bin".to_string(), "/cli/bin".to_string())),
+        "the `=` form is split and dropped the same way"
+    );
+}
+
 /// EU3: a model whose file sets no `engine-bin` takes the command line's.
 #[test]
 fn engine_bin_the_command_line_is_the_fallback() {
