@@ -54,16 +54,16 @@ import json
 import os
 import sys
 from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
 # The reference tree is named by the environment and by nothing else: no home-directory default, no path baked into
 # the file, so a golden can only ever come from the tree the caller points at.
-try:
-    ROOT = Path(os.environ["BASALT_REF"])
-except KeyError:
-    sys.exit(
-        "BASALT_REF is not set: it must name the Python reference tree, e.g.\n"
-        "  BASALT_REF=/path/to/basalt-live-main $BASALT_REF/.venv/bin/python -I tools/ld3_fixtures.py"
-    )
+ROOT = Path(os.environ["BASALT_REF"])
 if not ROOT.is_dir():
     sys.exit(
         f"BASALT_REF={ROOT} is not a directory: it must name the Python reference tree"
