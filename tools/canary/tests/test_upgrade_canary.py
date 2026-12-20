@@ -214,11 +214,13 @@ class UpgradeCanaryTest(unittest.TestCase):
         self.assert_check("perf:decode", "FAIL")
         row = [c for c in self.report_json()["checks"] if c["check"] == "perf:decode"][0]
         self.assertRegex(row["note"], r"change -11\.\d+%")
-    def test_vision_auto_non_vision_skips_image(self):
+    def test_vision_auto_non_vision_fails_when_dynamic_asked(self):
         proc = self.run_canary(self.knobs("cur.json", fast=True, vision=False),
                                self.knobs("cand.json", fast=True, vision=False))
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assert_check("image", "SKIP")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("vision:current", "FAIL")
+        self.assert_check("vision:candidate", "FAIL")
+        self.assertIn("vision was asked (--model-vision dynamic, written as dynamic) but the model reports no vision", self.report_md())
     def test_router_refuses_reservation_exit_2(self):
         self.router.reserve_status = 409
         proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True))
@@ -373,7 +375,7 @@ class UpgradeCanaryTest(unittest.TestCase):
                                        self.knobs("cand.json", fast=True, **kw))
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
                 self.assert_check("vision:current", "FAIL")
-                self.assertIn("cannot tell whether the model reads images", self.report_md())
+                self.assertIn("cannot tell whether the model reads images (/props missing)", self.report_md())
     # --- Item 9b: missing finish_reason -> compare FAIL ---
     def test_compare_no_finish_fails(self):
         proc = self.run_canary(self.knobs("cur.json", fast=True),
@@ -524,6 +526,125 @@ class UpgradeCanaryTest(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+    # --- E10: --model-vision ---
+    def test_default_dynamic_image_pass_and_vision_compared(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_check("image", "PASS")
+        self.assert_check("vision", "PASS")
+        cfg = json.loads((self.out / "config-current.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["models"][0]["vision"], "dynamic")
+    def test_model_vision_off_image_skip_overall_pass(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True),
+                               extra=("--model-vision", "off"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_check("image", "SKIP")
+        self.assertIn("| vision | - | - | SKIP | vision off |", self.report_md())
+        self.assert_check("vision", "SKIP")
+        cfg = json.loads((self.out / "config-current.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["models"][0]["vision"], "off")
+    def test_model_vision_on_writes_dynamic_and_image_pass(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True),
+                               extra=("--model-vision", "on"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_check("image", "PASS")
+        cfg = json.loads((self.out / "config-current.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["models"][0]["vision"], "dynamic")
+    def test_candidate_no_vision_while_dynamic_asked_fails(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True),
+                               self.knobs("cand.json", fast=True, vision=False))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("vision:candidate", "FAIL")
+        row = [c for c in self.report_json()["checks"] if c["check"] == "vision:candidate"][0]
+        self.assertEqual(row["note"], "vision was asked (--model-vision dynamic, written as dynamic) but the model reports no vision")
+    def test_generated_config_vision_as_asked(self):
+        for asked, written in (("dynamic", "dynamic"), ("off", "off"), ("on", "dynamic")):
+            with self.subTest(asked=asked):
+                canary = self.make_canary(extra=("--model-vision", asked))
+                self.out.mkdir(parents=True, exist_ok=True)
+                path = canary.write_config("current", self.knobs(f"cfg-{asked}.json", fast=True))
+                cfg = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(cfg["models"][0]["vision"], written)
+    # --- E10 fix round 1: one rule for --vision / --model-vision ---
+    def test_vision_on_model_vision_off_rejected(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True),
+                               extra=("--vision", "on", "--model-vision", "off"))
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("--vision", proc.stderr)
+        self.assertIn("--model-vision", proc.stderr)
+    def test_vision_off_model_vision_dynamic_rejected(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True),
+                               extra=("--vision", "off", "--model-vision", "dynamic"))
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("--vision", proc.stderr)
+        self.assertIn("--model-vision", proc.stderr)
+    def test_vision_off_model_vision_on_rejected_parse_args(self):
+        import contextlib, io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            UC.parse_args(["--dry-run", "--router", self.router.url, "--card", "0",
+                           "--flowtilla", str(FAKE),
+                           "--current-engine", str(self.knobs("p-cur.json", fast=True)),
+                           "--candidate-engine", str(self.knobs("p-cand.json", fast=True)),
+                           "--pack", str(self.pack), "--alias", "test-alias",
+                           "--port", str(free_port()), "--out", str(self.out),
+                           "--vision", "off", "--model-vision", "on"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--vision", err.getvalue())
+        self.assertIn("--model-vision", err.getvalue())
+    def test_vision_off_alone_writes_off_skip_pass(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True),
+                               extra=("--vision", "off"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Overall: PASS", self.report_md())
+        cfg = json.loads((self.out / "config-current.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["models"][0]["vision"], "off")
+        self.assert_check("image", "SKIP")
+        self.assert_check("vision", "SKIP")
+    def test_model_vision_on_fail_note_names_asked_and_written(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True, vision=False),
+                               self.knobs("cand.json", fast=True, vision=False),
+                               extra=("--model-vision", "on"))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("vision:current", "FAIL")
+        row = [c for c in self.report_json()["checks"] if c["check"] == "vision:current"][0]
+        self.assertEqual(row["note"], "vision was asked (--model-vision on, written as dynamic) but the model reports no vision")
+    def test_props_missing_default_cannot_tell_note(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True, props_missing=True),
+                               self.knobs("cand.json", fast=True, props_missing=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("vision:current", "FAIL")
+        self.assert_check("vision:candidate", "FAIL")
+        for eng in ("current", "candidate"):
+            row = [c for c in self.report_json()["checks"] if c["check"] == f"vision:{eng}"][0]
+            self.assertEqual(row["note"], "cannot tell whether the model reads images (/props missing)")
+    def test_never_ready_vision_cannot_tell_note(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True),
+                               self.knobs("cand.json", fast=True, never_ready=True),
+                               extra=("--ready-timeout", "3"))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("vision:candidate", "FAIL")
+        row = [c for c in self.report_json()["checks"] if c["check"] == "vision:candidate"][0]
+        self.assertEqual(row["note"], "cannot tell whether the model reads images (/props missing)")
+    def _fake_load_knobs(self, config_vision, knob_data):
+        _spec = importlib.util.spec_from_file_location(
+            "fake_flowtilla_mod", FAKE)
+        assert _spec is not None and _spec.loader is not None
+        mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(mod)
+        knob = self.dir / "fake-knob.json"
+        knob.write_text(json.dumps(knob_data), encoding="utf-8")
+        cfg = self.dir / "fake-config.json"
+        cfg.write_text(json.dumps({"models": [{"alias": "test-alias",
+                                               "engine-bin": str(knob),
+                                               "vision": config_vision}]}), encoding="utf-8")
+        return mod.load_knobs(str(cfg))
+    def test_fake_config_off_beats_true_knob(self):
+        self.assertIs(self._fake_load_knobs("off", {"vision": True})["vision"], False)
+    def test_fake_config_dynamic_no_vision_knob_true(self):
+        self.assertIs(self._fake_load_knobs("dynamic", {})["vision"], True)
+    def test_fake_knob_vision_false_forces_off(self):
+        self.assertIs(self._fake_load_knobs("dynamic", {"vision": False})["vision"], False)
     def test_no_home_paths_in_new_files(self):
         home_needle = "/" + "home" + "/"
         tilde_needle = "~" + "/"
