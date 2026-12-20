@@ -406,11 +406,6 @@ lints = ["clippy::too_many_lines"]
 reason = "one row per EngineError variant: the mapping table grows with the enum"
 
 [[allow]]
-path = "crates/flowtilla-engine/src/basalt/render.rs"
-lints = ["clippy::too_many_lines"]
-reason = "lane E's DeepSeek41 arm adds to render_text's body; its render lives in render/deepseek41.rs and the match arm stays a call"
-
-[[allow]]
 path = "crates/flowtilla-engine/tests/basalt_ds41_render.rs"
 lints = ["dead_code", "clippy::too_many_lines"]
 reason = "the corpus replay's converter carries the route shapes and the gap class in one fn, and the render_models helper set is loaded whole"

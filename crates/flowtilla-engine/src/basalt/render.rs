@@ -26,10 +26,10 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::jinja::{ChatTemplate, TemplateError};
+use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::parse::forced_call;
 use flowtilla_models::qwen4_dialect::{effort_level, EffortInput};
-use flowtilla_models::qwen4_encoding::{self, EncodeOptions};
+use flowtilla_models::qwen4_encoding::EncodeOptions;
 use flowtilla_models::qwen_dialect::Caps;
 
 use crate::generate::{GenRequest, Prompt, ToolChoice, ToolSpec};
@@ -41,6 +41,8 @@ mod messages;
 pub mod deepseek41;
 pub mod gemma4;
 pub mod museglimmer;
+mod qwen;
+mod qwen4;
 
 use messages::messages_json;
 
@@ -330,9 +332,6 @@ pub fn encode_rendered(model: &RenderModel, text: &RenderedText) -> Result<Vec<u
 /// [`EngineError::Failed`] with 400 for a non-message prompt, a `tool_choice`
 /// `forced_call` refuses and a template that raises its request error; 500 for
 /// a template failure.
-// lane E's DeepSeek41 arm adds to this fn's body; its render lives in
-// `deepseek41.rs` and the match arm stays a call.
-#[allow(clippy::too_many_lines)]
 pub fn render_text(
     model: &RenderModel,
     req: &GenRequest,
@@ -386,25 +385,15 @@ pub fn render_text(
         .transpose()
         .map_err(request_error)?;
     let (body, plain, cuts) = match &model.template {
-        RenderTemplate::Qwen4(base) => {
-            let rendered = qwen4_encoding::render_spans(
-                &messages,
-                tools.as_ref(),
-                &EncodeOptions {
-                    add_generation_prompt: base.add_generation_prompt,
-                    // enable_thinking false when thinking is off, the effort
-                    // above; an on request names no switch.
-                    enable_thinking: if thinking { None } else { Some(false) },
-                    reasoning_effort: effort.clone(),
-                    // serve/frontend.py 743 + serve/models/qwen4_encoding.py
-                    // 147-151: the request's preserve_reasoning over the
-                    // template's own default (None = absent).
-                    preserve_thinking: req.reasoning.preserve.or(base.preserve_thinking),
-                },
-            )
-            .map_err(|e| request_error(e.to_string()))?;
-            (rendered.prompt, rendered.plain, rendered.cuts)
-        }
+        RenderTemplate::Qwen4(base) => qwen4::render(
+            model,
+            base,
+            &messages,
+            tools.as_ref(),
+            thinking,
+            effort.as_deref(),
+            req.reasoning.preserve,
+        )?,
         // serve/service.py 1368-1381: the DeepSeek template is not
         // segmented, so it takes the marking path and the template's own
         // keywords (deepseek41.rs).
@@ -444,59 +433,15 @@ pub fn render_text(
             effort.as_deref(),
             &museglimmer::utc_today(),
         )?,
-        RenderTemplate::Jinja(template) => {
-            let mut kwargs = Map::new();
-            if !thinking {
-                kwargs.insert("enable_thinking".to_string(), json!(false));
-            }
-            if let Some(eff) = &effort {
-                kwargs.insert("reasoning_effort".to_string(), json!(eff));
-            }
-            // `preserve_reasoning` as the template's own `preserve_thinking`
-            // kwarg: Python's `preserve_kwargs` (serve/frontend.py 156-163)
-            // answers {} for None but `{"preserve_reasoning": value}` for ANY
-            // bool, and `template_kwargs` (serve/models/__init__.py 44-50)
-            // renames the PRESENT key to `preserve_thinking`, keeping the value
-            // (frontend.py 743 updates the kwargs with it). So a request that
-            // names the ask - true OR false - reaches the template with the
-            // same bool; only None keeps the kwarg absent. The template reads
-            // the word as its own switch: false renders an assistant turn
-            // before the last query WITHOUT its think block (a turn after the
-            // last query keeps its thinking - the template's own rule; the
-            // reasoning stays in the messages the template reads).
-            if let Some(preserve) = req.reasoning.preserve {
-                kwargs.insert("preserve_thinking".to_string(), json!(preserve));
-            }
-            // Qwen3.8 step 1c: the Jinja render marks the literal tags before
-            // the template and restores them after (basalt @ 0db0a4faa,
-            // serve/service.py 1373-1381); the Qwen4 arm above never marks.
-            let (render_messages, render_tools, changed) = match &messages {
-                Value::Array(msgs) => {
-                    let (marked, marked_tools, changed) =
-                        flowtilla_models::literals::mark_think_literals(msgs, tools.as_ref(), &model.literal_tags);
-                    (Value::Array(marked), marked_tools, changed)
-                }
-                other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => {
-                    (other.clone(), tools.clone(), false)
-                }
-            };
-            let text = template
-                .render(&render_messages, render_tools.as_ref(), true, &kwargs)
-                .map_err(|e| match e {
-                    TemplateError::Request(message) => request_error(message),
-                    TemplateError::Template(message) => EngineError::Failed {
-                        status: Some(500),
-                        kind: "server_error".to_string(),
-                        message,
-                    },
-                })?;
-            let (body, plain) = if changed {
-                flowtilla_models::literals::unmark_think_literals(&text, &model.literal_tags)
-            } else {
-                (text, Vec::new())
-            };
-            (body, plain, Vec::new())
-        }
+        RenderTemplate::Jinja(template) => qwen::render(
+            model,
+            template,
+            &messages,
+            tools.as_ref(),
+            thinking,
+            effort.as_deref(),
+            req.reasoning.preserve,
+        )?,
     };
 
     // S1491: the tail is the no-think lead plus the forced opening, only with
