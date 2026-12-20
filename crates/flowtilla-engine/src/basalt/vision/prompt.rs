@@ -54,8 +54,8 @@ pub struct MediaDialect {
     /// rows`, so `None` here): the start and end token texts an image's pad run
     /// is wrapped in instead of the bare run (`serve/models/museglimmer.py`
     /// 186-190 `image_ids`: `[start] + [pad] * rows + [end]`, the ids looked
-    /// up as specials). `None` for the Qwen family and `DeepSeek41` (neither
-    /// overrides `image_ids`).
+    /// up as specials). `None` for the Qwen family, `DeepSeek41` and `Gemma4`
+    /// (none overrides `image_ids`).
     pub image_wrap: Option<(&'static str, &'static str)>,
 }
 
@@ -111,6 +111,21 @@ pub const MUSEGLIMMER: MediaDialect = MediaDialect {
         flowtilla_models::museglimmer_dialect::IMAGE_START,
         flowtilla_models::museglimmer_dialect::IMAGE_END,
     )),
+};
+
+/// The `Gemma4` family reads no video (`serve/models/gemma4.py` 388-395:
+/// `video_pad` inherits the base "" ); its image pad is `<|image|>` and the
+/// token its pad run follows is `<|image>` - the renderer expands the
+/// template's `<|image|>` to the `<|image><|image|><image|>` block the
+/// expansion reads (serve/models/gemma4.py 362-364, 393-394).
+pub const GEMMA4: MediaDialect = MediaDialect {
+    image_pad: flowtilla_models::gemma4_dialect::IMAGE_PAD,
+    image_start: flowtilla_models::gemma4_dialect::IMAGE,
+    video_pad: "",
+    video_marker: "",
+    video_text: no_video_text,
+    video_max_tokens: 0,
+    image_wrap: None,
 };
 
 /// The `DeepSeek41` family's `video_text`: unreachable - a video part is refused

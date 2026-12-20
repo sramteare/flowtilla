@@ -18,16 +18,16 @@
 //! and [`msg_body`], as the app's `fallback` writes it.
 //!
 //! Python reads the files from disk at each request (472, 489, 498:
-//! `f.read_bytes()`); Flowtilla embeds the five served files in the one
-//! static table below (`include_bytes!`) and looks them up by name, so a
-//! name the table lacks is the 404 like a missing file is. `monitor.html`
-//! carries the three branding edits (user decision, 2026-12-11): the
-//! Flowtilla title and wordmark, Basalt's logo and icon lines removed, and
-//! the "Back to Basalt" link deleted - so Basalt's logo and icon files
-//! (`mark.svg`, `favicon.svg`, `favicon-32.png`, `apple-touch-icon.png`) are
-//! deliberately not served; `/web/` answers them 404 like any file the table
-//! lacks. `fonts/OFL.txt` is the fonts' license: it ships beside them in the
-//! tree and is never served (469, 486).
+//! `f.read_bytes()`); Flowtilla embeds the served files in the one static
+//! table below (`include_bytes!`) and looks them up by name, so a
+//! name the table lacks is the 404 like a missing file is. `index.html` and
+//! `monitor.html` carry the Flowtilla branding edits (user decision, 2026-12-11):
+//! the Flowtilla title and wordmark, Basalt's logo, icon and support lines
+//! removed, and the "Back to Basalt" link deleted - so Basalt's logo and icon
+//! files (`mark.svg`, `favicon.svg`, `favicon-32.png`, `apple-touch-icon.png`)
+//! are deliberately not served; `/web/` answers them 404 like any file the
+//! table lacks. `fonts/OFL.txt` is the fonts' license: it ships beside them in
+//! the tree and is never served (469, 486).
 
 use axum::body::Bytes;
 use axum::extract::OriginalUri;
@@ -45,10 +45,18 @@ struct Served {
     content_type: &'static str,
 }
 
-/// The five files the page loads, embedded as one table of name, bytes and
-/// content type. The page itself is reached only through `/api-monitor`; its
-/// table entry keeps the five files in one place.
-static TABLE: [(&str, Served); 5] = [
+/// The files the two pages load, embedded as one table of name, bytes and
+/// content type. The pages themselves are reached through `/` (the stats page)
+/// and `/api-monitor` (the request monitor); the table keeps every served
+/// file in one place.
+static TABLE: [(&str, Served); 8] = [
+    (
+        "index.html",
+        Served {
+            bytes: include_bytes!("../../web/index.html"),
+            content_type: "text/html; charset=utf-8",
+        },
+    ),
     (
         "monitor.html",
         Served {
@@ -60,6 +68,20 @@ static TABLE: [(&str, Served); 5] = [
         "monitor.js",
         Served {
             bytes: include_bytes!("../../web/monitor.js"),
+            content_type: "text/javascript; charset=utf-8",
+        },
+    ),
+    (
+        "app.js",
+        Served {
+            bytes: include_bytes!("../../web/app.js"),
+            content_type: "text/javascript; charset=utf-8",
+        },
+    ),
+    (
+        "logs.js",
+        Served {
+            bytes: include_bytes!("../../web/logs.js"),
             content_type: "text/javascript; charset=utf-8",
         },
     ),
@@ -140,6 +162,16 @@ fn extension(name: &str) -> &str {
     }
 }
 
+/// `GET /` (551-553): the stats page, no key and no `Cache-Control`. Python's
+/// `request_path` folds `/` to `""`; the route answers only that folded path
+/// (an `/index.html` path stays the 404, as it is not a `/web/` type).
+async fn index() -> Response {
+    let Some(served) = lookup("index.html") else {
+        return not_found();
+    };
+    file_response(served, served.content_type, None)
+}
+
 /// `GET /api-monitor` (497-503): the page, no key and no `Cache-Control`.
 /// The routes that land here are `/api-monitor`, `/api-monitor/` and
 /// `/api-monitor/{*rest}`, so the folded path - every trailing `/` stripped,
@@ -205,6 +237,7 @@ async fn font_file(uri: OriginalUri) -> Response {
 #[must_use = "these routes do nothing unless they are merged into the app"]
 pub fn router() -> Router {
     Router::new()
+        .route("/", get(index))
         .route("/api-monitor", get(page))
         .route("/api-monitor/", get(page))
         .route("/api-monitor/{*rest}", get(page))

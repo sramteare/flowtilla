@@ -209,13 +209,14 @@ fn a_qwen_arch_pack_without_the_protocol_gets_no_render() {
     );
 }
 
-/// (d) arch `gemma4`: known but not ported (`serve/models/__init__.py`
-/// 89-107) - no render.
+/// (d) arch `ernie55`: known but not ported (`serve/models/__init__.py`
+/// 89-107) - no render. (A ported-but-other dialect, `gemma4` included, also
+/// gets no render here: `qwen4_render_of` answers the Qwen4 one only.)
 #[test]
 fn an_unported_arch_pack_gets_no_render() {
-    let dir = scratch("gemma4_unported");
+    let dir = scratch("ernie55_unported");
     let path = dir.join("model.basalt");
-    let meta = meta_json(json!({ "general.architecture": "gemma4" }));
+    let meta = meta_json(json!({ "general.architecture": "ernie55" }));
     write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
     assert!(
         qwen4_render_of(&path, kit_tok()).is_none(),

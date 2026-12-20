@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
@@ -39,7 +39,7 @@ use super::owner::Command;
 use super::sleep_book::SuspendBook;
 use super::state::{Bounds, Launch, RunState};
 use super::{conv::ConvFiguresCell, facts};
-use crate::basalt::argv::BasaltOptions;
+use crate::basalt::argv::{BasaltOptions, Vision};
 
 /// One replica's Basalt engine process and its life cycle.
 ///
@@ -81,6 +81,22 @@ pub struct BasaltBackend {
     /// engine's restarts. Claimed on first use (the first session attaches);
     /// its scratch directory dies with the backend.
     pub(super) vision: std::sync::OnceLock<Arc<crate::basalt::vision::cache::VisionCache>>,
+    /// The external vision sidecar (plan §5 phase 4): Python's `Service.vision`
+    /// when the model's `--vision` is `cpu` or a GPU number (basalt @ 0db0a4faa
+    /// serve/server.py 448-453 - the `Vision` half, as opposed to `dynamic`'s
+    /// `EngineVision`). Claimed on the first start that resolves to a sidecar
+    /// and alive across the engine's restarts, like the cache; the encoder
+    /// process itself ends with the backend ([`drop`](super::drop)) and goes
+    /// down with the engine's unload. `None` for a model that runs no sidecar.
+    pub(super) sidecar: std::sync::OnceLock<Arc<crate::basalt::vision::sidecar::SidecarVision>>,
+    /// The RESOLVED vision kind of the last start (phase 4): the spec's own
+    /// `--vision` over the model-wide [`BasaltOptions::vision`], the same
+    /// resolution [`argv::launch`](crate::basalt::argv::launch) makes, stored
+    /// as a [`u8`](Vision::as_u8) so the session's gates read the kind the
+    /// engine actually launched with - a placement that overrides the model's
+    /// vision reaches the session through it (the model-wide option alone
+    /// cannot answer that).
+    pub(super) resolved_vision: std::sync::atomic::AtomicU8,
     /// The session task of the live process, once the wiring started one (R3):
     /// [`attach_session`](super::session_task::BasaltBackend::attach_session)
     /// publishes it and [`Backend::generate`](crate::backend::Backend::generate)
@@ -164,6 +180,10 @@ impl BasaltBackend {
         // [`BasaltBackend::with_configured_context`] (see [`BasaltBackend::facts`]).
         let (facts, _) = watch::channel(LiveFacts::default());
         let (inbox, lines_tx) = lines::inbox_channel();
+        // Phase 4: the resolved vision kind starts at the model-wide option; the
+        // first start records the spec's own resolution over it. Read before
+        // `opts` moves into the struct.
+        let resolved_vision = opts.vision.as_u8();
         (
             Self {
                 engine_bin: engine_bin.into(),
@@ -187,6 +207,8 @@ impl BasaltBackend {
                 conv_figures: super::conv::new_cell(),
                 tm9: new_cell(),
                 vision: std::sync::OnceLock::new(),
+                sidecar: std::sync::OnceLock::new(),
+                resolved_vision: AtomicU8::new(resolved_vision),
                 _run_seen: keep_run,
                 _ctl_seen: keep_ctl,
                 _stop_seen: keep_stop,
@@ -280,6 +302,134 @@ impl BasaltBackend {
             kind: "server_error".to_string(),
             message: "the vision cache vanished after it was claimed".to_string(),
         })
+    }
+
+    /// The RESOLVED vision kind of the last start (phase 4): the spec's own
+    /// `--vision` over the model-wide option, the resolution
+    /// [`argv::launch`](crate::basalt::argv::launch) makes. The session's gates
+    /// read it, so a placement that overrides the model's vision reaches them.
+    #[must_use]
+    pub(crate) fn resolved_vision(&self) -> Vision {
+        Vision::from_u8(self.resolved_vision.load(Ordering::Acquire))
+    }
+
+    /// The backend's sidecar encoder, when one is claimed (phase 4): `None` for
+    /// a model that runs no sidecar. The session's media pipeline spends it
+    /// through the [`Encoder`](crate::basalt::vision::cache::Encoder) seam.
+    #[must_use]
+    pub(crate) fn sidecar(&self) -> Option<Arc<crate::basalt::vision::sidecar::SidecarVision>> {
+        self.sidecar.get().cloned()
+    }
+
+    /// Phase 4, the start's vision half: resolve the launch's vision kind the
+    /// way [`argv::launch`](crate::basalt::argv::launch) does, record it for the
+    /// session's gates, and - when the kind is a sidecar - claim the encoder and
+    /// bring it up BEFORE the engine forks, as the service does ("first: a GPU
+    /// encoder takes its VRAM before the engine sizes its cache", basalt @
+    /// 0db0a4faa serve/service.py 520-522). A model with no sidecar kind answers
+    /// `Ok(())` without touching the encoder.
+    ///
+    /// # Errors
+    /// [`EngineError::Start`] when the sidecar's program is missing (the
+    /// `modelfile.py` 79-80 refusal) or its start failed the handshake; the
+    /// caller gives the claimed start back.
+    pub(super) async fn begin_start(&self, spec: &LaunchSpec) -> EngineResult<()> {
+        let vision = spec
+            .vision
+            .as_deref()
+            .map_or(self.opts.vision, crate::basalt::argv::vision_of_mode);
+        self.resolved_vision.store(vision.as_u8(), Ordering::Release);
+        if vision != Vision::Sidecar {
+            return Ok(());
+        }
+        let sidecar = self.claim_sidecar(spec)?;
+        // `start` blocks on the handshake (a cold encoder load is not a hang,
+        // `vision.py` 22-24): a blocking task carries it off the runtime.
+        match tokio::task::spawn_blocking(move || sidecar.start()).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(EngineError::Start(error.to_string())),
+            Err(join) => Err(EngineError::Start(format!(
+                "the vision sidecar could not be started ({join})"
+            ))),
+        }
+    }
+
+    /// Claim the sidecar encoder for this launch (`modelfile.py` 72-81
+    /// `vision_config`): the config off the engine binary, the pack and the
+    /// mode, claimed ONCE per backend and alive across the engine's restarts
+    /// like the vision cache. A missing sidecar program refuses the start with
+    /// the Python's own words.
+    ///
+    /// # Errors
+    /// [`EngineError::Start`] with the `modelfile.py` 79-80 text when the
+    /// program is not a file, or when the claim vanished after it was set.
+    fn claim_sidecar(&self, spec: &LaunchSpec) -> EngineResult<Arc<crate::basalt::vision::sidecar::SidecarVision>> {
+        if let Some(sidecar) = self.sidecar.get() {
+            return Ok(Arc::clone(sidecar));
+        }
+        // The mode text: the spec's own `--vision` (a placement's), falling back
+        // to `cpu` when the model-wide kind is a sidecar but the spec carries no
+        // mode - the server always writes one for a sidecar model, so this is
+        // the never-case's safe answer (no `--gpu`, the engine's env inherited).
+        let mode = spec.vision.as_deref().unwrap_or("cpu");
+        let cards: Vec<String> = spec.cards.iter().map(ToString::to_string).collect();
+        let engine_env = crate::basalt::argv::child_env(&cards);
+        let config =
+            crate::basalt::vision::sidecar::sidecar_config(&self.engine_bin, &spec.model_path, mode, &engine_env);
+        // `modelfile.py` 79-80: the sidecar program is the engine's sibling
+        // `basalt-vision`; a model whose file has no projector, or whose sidecar
+        // was not built, is refused here with the Python's own words.
+        if !config.vision_bin.is_file() {
+            return Err(EngineError::Start(format!(
+                "{} not found (build the vision sidecar), or drop --vision",
+                config.vision_bin.display()
+            )));
+        }
+        let sidecar = Arc::new(crate::basalt::vision::sidecar::SidecarVision::new(
+            config,
+            Some(self.log_path()),
+        ));
+        // Another caller may have claimed it between the `get` and the `set`;
+        // the one that stays is the one every holder spends.
+        let _ = self.sidecar.set(Arc::clone(&sidecar));
+        self.sidecar
+            .get()
+            .cloned()
+            .ok_or_else(|| EngineError::Start("the vision sidecar vanished after it was claimed".to_string()))
+    }
+
+    /// End the sidecar with the engine (phase 4; Python's `vision.unload()`
+    /// after the engine's end, basalt @ 0db0a4faa serve/service.py 771-772,
+    /// 816-817): best effort, and the encoded images stay cached on disk (the
+    /// cache is not here). A sidecar that was never claimed owes nothing.
+    pub(super) fn sidecar_end(&self) {
+        if let Some(sidecar) = self.sidecar.get() {
+            sidecar.end();
+        }
+    }
+
+    /// `close_engine` then the sidecar on success, as one future: the trait's
+    /// `unload` stays a delegation like [`start`](Backend::start), and the
+    /// sidecar only goes down once the engine is actually down - a `Stuck`
+    /// engine keeps its encoder, as Python's exception skips `vision.unload()`
+    /// (serve/service.py 771-772).
+    pub(super) async fn unload_with_sidecar(&self) -> EngineResult<()> {
+        let outcome = self.close_engine().await;
+        if outcome.is_ok() {
+            self.sidecar_end();
+        }
+        outcome
+    }
+
+    /// `evict_engine` then the sidecar on success (serve/service.py 816-817):
+    /// the same order and the same "only once the process is really down" rule
+    /// as [`unload_with_sidecar`](Self::unload_with_sidecar).
+    pub(super) async fn evict_with_sidecar(&self) -> EngineResult<()> {
+        let outcome = self.evict_engine().await;
+        if outcome.is_ok() {
+            self.sidecar_end();
+        }
+        outcome
     }
 
     /// The child's log file: `<log_dir>/<log_name>.log`.
@@ -384,14 +534,18 @@ impl Backend for BasaltBackend {
 
     /// End the engine: `close` resumes a sleeping engine first, killing it when that
     /// fails (P2196-2205), then the ladder: QUIT, TERM, KILL - `Stuck` if it survives.
+    /// The sidecar encoder goes down with it (phase 4; Python's `vision.unload()`
+    /// after `engine.unload()`, serve/service.py 771-772 - and only after it: a
+    /// `Stuck` engine keeps its encoder, as Python's exception skips the unload).
     fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
-        self.close_engine()
+        self.unload_with_sidecar()
     }
 
     /// End the process without a GPU-state promise: a sleeping engine is killed
-    /// where it sleeps (Python's `discard`, P691-702), then unloaded.
+    /// where it sleeps (Python's `discard`, P691-702), then unloaded, and the
+    /// sidecar encoder goes down with it (phase 4; serve/service.py 816-817).
     fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
-        self.evict_engine()
+        self.evict_with_sidecar()
     }
 
     /// Park: `SLEEP`, the fits check over the measurement, then `suspend` (P788-805).

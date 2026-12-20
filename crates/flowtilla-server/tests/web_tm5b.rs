@@ -275,7 +275,6 @@ async fn unserved_paths_answer_404() {
         "/web/fonts/OFL.txt",
         "/web/OFL.txt",
         "/fonts/OFL.txt",
-        "/web/app.js",
         "/web/..%2Fapp.css",
         "/web/a/b.css",
         "/fonts/geist-latin-wght.ttf",

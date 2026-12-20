@@ -3,10 +3,12 @@
 //! (`flowtilla_models::parse::OutputParser`,
 //! `flowtilla_models::qwen4_dialect::Qwen4Parser`,
 //! `flowtilla_models::deepseek41_dialect::DeepseekParser` and
+//! `flowtilla_models::gemma4_dialect::Gemma4Parser` and
 //! `flowtilla_models::museglimmer_dialect::GlimmerParser`) using their public
 //! getters (state, buf, `ends_in_a_quote`; BASALT `serve/frontend.py`
 //! 1466-1520, `serve/models/qwen4.py` 88-106,
-//! `serve/models/deepseek41.py`, `serve/models/museglimmer.py`).
+//! `serve/models/deepseek41.py`, `serve/models/gemma4.py`,
+//! `serve/models/museglimmer.py`).
 //!
 //! Python spells the parser's `state` as the strings `"reasoning"`,
 //! `"content"` and `"call"` (frontend.py 1470, 1779); `"between"` is the state
@@ -20,6 +22,7 @@
 //! keeps its Between arm exactly as the Python reads it.
 
 use flowtilla_models::deepseek41_dialect::DeepseekParser;
+use flowtilla_models::gemma4_dialect::Gemma4Parser;
 use flowtilla_models::museglimmer_dialect::{GlimmerParser, GlimmerState};
 use flowtilla_models::parse::{Event, OutputParser, ParserState};
 use flowtilla_models::qwen4_dialect::Qwen4Parser;
@@ -149,6 +152,40 @@ impl ShapeParser for DeepseekParser {
         // parser's `line` through a `getattr` default of `""`, and a parser
         // without a `line` never ends in a quote: the DeepSeek parser holds
         // no `line` (deepseek41.py 71-233), so every answer answers false.
+        false
+    }
+}
+
+impl ShapeParser for Gemma4Parser {
+    fn feed(&mut self, delta: &str, _final_: bool) -> Vec<Event> {
+        // Python's `Gemma4Parser.feed(delta)` (gemma4.py 323-334) takes no
+        // final flag: the parser holds text back while it may still be the
+        // start of a marker and `finish` (gemma4.py 336-353) flushes what is
+        // left, whatever the run's end says.
+        Gemma4Parser::feed(self, delta)
+    }
+
+    fn finish(&mut self) -> Vec<Event> {
+        Gemma4Parser::finish(self)
+    }
+
+    fn state(&self) -> PState {
+        match Gemma4Parser::state(self) {
+            ParserState::Reasoning => PState::Reasoning,
+            ParserState::Content => PState::Content,
+            ParserState::Call => PState::Call,
+        }
+    }
+
+    fn buf(&mut self) -> &str {
+        Gemma4Parser::buf(self)
+    }
+
+    fn ends_in_a_quote(&self) -> bool {
+        // As the DeepSeek parser: `ends_in_a_quote` (frontend.py 1444-1465)
+        // reads the parser's `line` through a `getattr` default of `""`, and
+        // the Gemma parser holds no `line` (gemma4.py 120-353), so every
+        // answer answers false.
         false
     }
 }

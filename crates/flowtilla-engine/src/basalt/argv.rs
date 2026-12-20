@@ -98,6 +98,31 @@ impl Vision {
             Self::Sidecar => Some("--vision-external"),
         }
     }
+
+    /// The discriminant the [`BasaltBackend`](crate::basalt::backend::life::BasaltBackend)
+    /// stores the RESOLVED kind in per start (an `AtomicU8`: the kind a
+    /// placement's own `--vision` ends with, which the session's gates read -
+    /// the model-wide [`BasaltOptions::vision`] alone cannot answer when a
+    /// placement overrides it).
+    #[must_use]
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::InEngine => 1,
+            Self::Sidecar => 2,
+        }
+    }
+
+    /// [`as_u8`](Self::as_u8)'s inverse: an unknown discriminant reads as
+    /// [`Off`](Self::Off), the kind a backend that never started carries.
+    #[must_use]
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::InEngine,
+            2 => Self::Sidecar,
+            _ => Self::Off,
+        }
+    }
 }
 
 /// The engine's vision kind from a `--vision` MODE text (modelfile.py:118,

@@ -22,7 +22,8 @@ use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
 use flowtilla_models::parse::OutputParser;
 use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
 use flowtilla_server::basalt_kit::{
-    deepseek41_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model, KitError, KitSettings,
+    deepseek41_shape_model, gemma4_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model, KitError,
+    KitSettings,
 };
 
 /// One of the tiny-pack dirs under `tests/data/`.
@@ -320,6 +321,59 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
         m.dialect.texts,
         flowtilla_engine::shaping::DialectTexts::deepseek41(),
         "the DeepSeek close texts (deepseek41.py 257)"
+    );
+    assert!(m.caps.soft_stops, "soft_stops on");
+    assert!(!m.caps.has_grammar, "has_grammar false");
+    assert_eq!(m.thinking_loop_tokens, 64, "the setting copied (service.py 277)");
+    assert_eq!(m.answer_room, AnswerRoom::Auto, "the setting copied (service.py 275)");
+    assert_eq!(m.reasoning_budget_tokens, None, "no default budget (service.py 274)");
+}
+
+/// `P4`: the Gemma 4 kit (`basalt_kit::gemma4_shape_model`) over the same
+/// tiny sections: the stop ids are the dialect's three stop texts
+/// (`stop_texts = (END_TURN, EOS, RESPONSE)`,
+/// `serve/models/gemma4.py 390`; `gemma4_dialect::STOP_TEXTS`) encoded
+/// `parse_special=True` (`serve/service.py 156-161`) - the tiny vocab's byte
+/// alphabet at ids 0..255 makes that encoding the texts' UTF-8 bytes - the
+/// dialect carries the base class's `FORCED_CALL_ENDS_REPLY` (false,
+/// `serve/models/__init__.py 25`) and `NOTHINK_LEAD` ("" , `__init__.py 26`),
+/// no reasoning ban (the base class, `__init__.py 24`), NO marks (the base
+/// class's empty `marked_controls`, `__init__.py 35`), the parser is
+/// `Gemma4Parser::new` (`gemma4.py 419-420`) and the close texts are Gemma's
+/// (`DialectTexts::gemma4`, `gemma4.py 391-392`: the close `<channel|>` and
+/// zero call newlines). The pre check is the dialect's call (P4: the arch
+/// decides): a `qwen4` `pre` builds here too, as it does in the Qwen kit.
+#[test]
+fn the_gemma4_kit_carries_the_gemma_dialect() {
+    let m = gemma4_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the tiny gemma4 pack builds a kit");
+    let want: Vec<u32> = flowtilla_models::gemma4_dialect::STOP_TEXTS
+        .iter()
+        .flat_map(|text| text.bytes().map(u32::from))
+        .collect();
+    assert_eq!(
+        m.dialect.stop_ids, want,
+        "the stop ids are STOP_TEXTS' encoding (gemma4.py 390 + service.py 156-161)"
+    );
+    assert!(
+        !m.dialect.forced_call_ends_reply,
+        "forced_call_ends_reply false (__init__.py 25)"
+    );
+    assert!(
+        m.dialect.no_think_lead.is_empty(),
+        "nothink_lead empty (__init__.py 26)"
+    );
+    assert!(m.dialect.reasoning_ban.is_empty(), "no reasoning ban (__init__.py 24)");
+    assert!(m.marks.is_empty(), "the Gemma4 dialect marks nothing (__init__.py 35)");
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_models::gemma4_dialect::Gemma4Parser =
+        flowtilla_models::gemma4_dialect::Gemma4Parser::new;
+    assert!(
+        std::ptr::fn_addr_eq(m.parser, want),
+        "the parser is Gemma4Parser::new (gemma4.py 419-420)"
+    );
+    assert_eq!(
+        m.dialect.texts,
+        flowtilla_engine::shaping::DialectTexts::gemma4(),
+        "the Gemma close texts (gemma4.py 391-392)"
     );
     assert!(m.caps.soft_stops, "soft_stops on");
     assert!(!m.caps.has_grammar, "has_grammar false");

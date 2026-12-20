@@ -147,6 +147,23 @@ impl DialectTexts {
         }
     }
 
+    /// The Gemma 4 values (`BASALT/serve/models/gemma4.py` L388-399) over the
+    /// base class: the close `"<channel|>"` (L391,
+    /// `flowtilla_models::gemma4_dialect::REASONING_CLOSE`), and the base
+    /// class's own for the rest - no wrap-up (L21), no answer lead (L22) and
+    /// no thinking blocks (L35) - except `call_newlines` `0` (L392: a call
+    /// follows the thinking's close or the answer directly).
+    #[must_use]
+    pub fn gemma4() -> Self {
+        Self {
+            reasoning_close: flowtilla_models::gemma4_dialect::REASONING_CLOSE.to_string(),
+            reasoning_wrap_up: String::new(),
+            answer_lead: String::new(),
+            call_newlines: 0,
+            thinks_in_blocks: false,
+        }
+    }
+
     /// The Muse Glimmer values (`BASALT/serve/models/museglimmer.py`
     /// L241-243) over the base class: the close is `EOM + START + ROLE`
     /// (L241, `flowtilla_models::museglimmer_dialect::REASONING_CLOSE`) -

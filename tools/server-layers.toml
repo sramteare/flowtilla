@@ -263,6 +263,11 @@ telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 # one edge is the shared `routes::body` the app's fallback 404 goes through.
 "routes::web" = ["routes::body"]
 
+# The stats page's live state stream (`/api/state/stream`): the key gate and
+# the stream body are the shared helpers, and the metrics frame is the same
+# live snapshot and assembly `routes::status` answers (`ui_state_frame`).
+"routes::ui_state" = ["routes::body", "routes::gates", "routes::status"]
+
 # `startup` is the start-up settings (`serve/server.py:637-668`, LC5): it
 # builds the `ServerConfig` that lives in the `routes` root from the parsed
 # cli through the `security` helpers (both helper-facing, like `routes`' own

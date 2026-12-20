@@ -4,8 +4,10 @@
 //! 494-498): the pack's `chat_template.jinja` when it has one, then
 //! `dialect_for(arch, template, chat_protocol)`; Qwen4 keeps the Qwen4
 //! render, the Qwen dialect gets the Jinja render over the pack's own
-//! template, and a template-less Qwen pack stays refused (this port has no
-//! copy of the bundled template - the `rust_differs` in `render_of`).
+//! template, the `Gemma4` dialect gets its `_Renderer` render over the pack's
+//! own template (P4), and a template-less Qwen or Gemma pack stays refused
+//! (this port has no copy of the bundled template - the `rust_differs` in
+//! `render_of`).
 //!
 //! The packs are written under `logs/tmp/basalt_qwen_render_of` (no `/tmp`;
 //! `logs/` is git-ignored) by the minimal writer of
@@ -44,6 +46,12 @@ const QWEN4_TEMPLATE: &str = "{% if enable_thinking %}reasoning{% else %}<think>
 /// dialect's Jinja render takes (`basalt @ 0db0a4faa, serve/models/qwen.py`
 /// `Qwen.template` = `frontend.ChatTemplate`).
 const QWEN_TEMPLATE: &str = "{% for m in messages %}[{{ m.role }}]{{ m.content }}{% endfor %}{% if add_generation_prompt %}[assistant]{% endif %}";
+
+/// A minimal Gemma 4-style template: the thinking switch over a message loop,
+/// what the `Gemma4` dialect's `_Renderer` compiles (`basalt @ 0db0a4faa,
+/// serve/models/gemma4.py` 366-368, 416-417).
+const GEMMA4_TEMPLATE: &str =
+    "{% if enable_thinking %}<|think|>{% else %}<|channel>thought\n<channel|>{% endif %}{% for m in messages %}[{{ m.role }}]{{ m.content }}{% endfor %}";
 
 /// The scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is
 /// git-ignored), the pattern `basalt_s_binary.rs`'s `scratch` uses.
@@ -288,14 +296,14 @@ fn a_qwen4_pack_keeps_the_qwen4_render() {
     );
 }
 
-/// (d) arch `gemma4`: known but not ported (`serve/models/__init__.py`
+/// (d) arch `ernie55`: known but not ported (`serve/models/__init__.py`
 /// 89-107) - no render. (e) An empty file: not a pack, `Pack::open` refuses
 /// - no render.
 #[test]
 fn an_unported_arch_pack_and_an_empty_file_get_no_render() {
     let dir = scratch("unported_and_empty");
     let path = dir.join("model.basalt");
-    let meta = meta_json(json!({ "general.architecture": "gemma4" }));
+    let meta = meta_json(json!({ "general.architecture": "ernie55" }));
     write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
     assert!(
         render_of(&path, kit_tok()).is_none(),
@@ -304,6 +312,93 @@ fn an_unported_arch_pack_and_an_empty_file_get_no_render() {
     let empty = dir.join("empty.basalt");
     fs::write(&empty, b"").unwrap();
     assert!(render_of(&empty, kit_tok()).is_none(), "an empty file is not a pack");
+}
+
+/// (f) The Gemma 4 pack (P4): arch `gemma4`, a `tokenizer/chat_template.jinja`
+/// section - the render is the `Gemma4` one over the pack's own template
+/// (`serve/models/gemma4.py` 416-417: `template` hands back a `_Renderer`
+/// over the source), with the dialect's values: the identity `effort_level`
+/// (401-404, a numeric level is its `ValueError`), the `forced_opening` of
+/// 427-428, the own-token-aware literal tags (422-425) and the `caps` of
+/// 398-399.
+#[test]
+fn a_gemma4_pack_gets_the_gemma4_render() {
+    let dir = scratch("gemma4_with_template");
+    let path = dir.join("model.basalt");
+    let meta = meta_json(json!({ "general.architecture": "gemma4" }));
+    write_pack(
+        &path,
+        &[
+            ("meta", &meta),
+            ("tokenizer/vocab.json", b"{}"),
+            ("tokenizer/chat_template.jinja", GEMMA4_TEMPLATE.as_bytes()),
+        ],
+    );
+    let render = render_of(&path, kit_tok()).expect("the gemma4 pack gets a render");
+    assert!(
+        matches!(render.template, RenderTemplate::Gemma4(_)),
+        "the pack's own template compiles to the Gemma4 render (serve/models/gemma4.py 416-417)"
+    );
+    assert!(
+        render.no_think_lead.is_empty(),
+        "no_think_lead empty (serve/models/__init__.py 26)"
+    );
+    assert!(render.minimal_off, "minimal_off true (serve/models/__init__.py 38)");
+    assert!(!render.fit_max_tokens, "fit_max_tokens false: Python's default");
+    assert_eq!(
+        (render.effort_level)("high"),
+        Ok("high".to_string()),
+        "every level thinks: the identity (serve/models/gemma4.py 401-404)"
+    );
+    assert!(
+        (render.effort_level)("5").is_err(),
+        "a numeric level is the dialect's ValueError (serve/models/gemma4.py 401-404)"
+    );
+    assert_eq!(
+        (render.forced_opening)(Some("f")),
+        "<|tool_call>call:f{".to_string(),
+        "the named tool's opening (serve/models/gemma4.py 427-428)"
+    );
+    assert_eq!(
+        (render.forced_opening)(None),
+        "<|tool_call>call:".to_string(),
+        "the unnamed opening (serve/models/gemma4.py 427-428)"
+    );
+    // The own-token-aware literal tags (serve/models/gemma4.py 422-425): the
+    // frontend's think tags keep Python's marks, the dialect's own tokens carry
+    // the MARK0 marks.
+    assert!(
+        render.literal_tags.contains(&("<think>".to_string(), '\u{F0E01}')),
+        "<think> carries Python's mark (serve/frontend.py 258)"
+    );
+    assert!(
+        render
+            .literal_tags
+            .contains(&("<|channel>".to_string(), char::from_u32(0xF2500 + 6).unwrap())),
+        "<|channel> carries the dialect's own mark (serve/models/gemma4.py 34-36)"
+    );
+    // The caps as /props' chat_template_caps (serve/models/gemma4.py 398-399).
+    assert_eq!(render.caps["supports_tool_calls"], json!(true));
+    assert_eq!(render.caps["supports_parallel_tool_calls"], json!(true));
+    assert_eq!(render.caps["supports_reasoning_effort"], json!(false));
+    assert_eq!(render.caps["supports_system_role"], json!(true));
+    assert_eq!(render.caps["supports_preserve_reasoning"], json!(true));
+}
+
+/// (g) The Gemma 4 pack without a template: `rust_differs` - Python falls back
+/// to the bundled `serve/chat_template.jinja` (`serve/server.py` 496-497),
+/// this port has no copy, so the pack gets no render (as the Qwen family's
+/// template-less pack does).
+#[test]
+fn a_gemma4_pack_without_a_template_gets_no_render() {
+    let dir = scratch("gemma4_no_template");
+    let path = dir.join("model.basalt");
+    let meta = meta_json(json!({ "general.architecture": "gemma4" }));
+    write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
+    assert!(
+        render_of(&path, kit_tok()).is_none(),
+        "the template-less Gemma pack is refused (render_of's rust_differs)"
+    );
 }
 
 /// The real Qwen3.8 pack (`FLOWTILLA_QWEN38_PACK`): the Jinja render over

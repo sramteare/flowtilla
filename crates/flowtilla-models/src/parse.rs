@@ -2917,10 +2917,18 @@ pub(crate) fn py_json_dumps_ascii(text: &str) -> String {
     py_json_string(text, true)
 }
 
+/// Python `json.dumps(text, ensure_ascii=False)`: the text as a quoted JSON
+/// string with non-ASCII kept raw (the Gemma 4 parser's key and string-value
+/// writer, gemma4.py 146-147, 270).
+pub(crate) fn py_json_dumps_text(text: &str) -> String {
+    py_json_string(text, false)
+}
+
 /// Python `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`: the
-/// value as JSON with no space around the separators (the Muse Glimmer parser's
-/// streamed arguments, museglimmer.py:143), which `serde_json::to_string`
-/// does not produce either.
+/// value as JSON with no space around the separators (the Gemma 4 parser's
+/// streamed argument value, gemma4.py 147; the Muse Glimmer parser's streamed
+/// arguments, museglimmer.py:143), which `serde_json::to_string` does not
+/// produce either.
 pub(crate) fn py_json_dumps_compact(value: &Value) -> String {
     let mut out = String::new();
     py_dump_into(value, false, ",", ":", &mut out);

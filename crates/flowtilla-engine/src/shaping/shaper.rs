@@ -70,6 +70,25 @@ impl ShapeDialect {
         }
     }
 
+    /// The Gemma 4 dialect's values (`BASALT/serve/models/gemma4.py`
+    /// L388-399) over the base class: `reasoning_ban` stays the base class's
+    /// empty (L24: Gemma4 sets none), `forced_call_ends_reply` is the base
+    /// class's `false` (L25) and `no_think_lead` the base class's `""` (L26).
+    /// The `stop_ids` are the caller's: the dialect's three stop texts
+    /// (`STOP_TEXTS = (END_TURN, EOS, RESPONSE)`, L390) encoded
+    /// `parse_special=True` by the `stop_ids` property (`serve/service.py`
+    /// 156-161) need the model's tokenizer, which only the kit's caller holds.
+    #[must_use]
+    pub fn gemma4(stop_ids: Vec<u32>) -> Self {
+        Self {
+            texts: DialectTexts::gemma4(),
+            stop_ids,
+            reasoning_ban: flowtilla_models::gemma4_dialect::REASONING_BAN.to_string(),
+            forced_call_ends_reply: flowtilla_models::gemma4_dialect::FORCED_CALL_ENDS_REPLY,
+            no_think_lead: flowtilla_models::gemma4_dialect::NOTHINK_LEAD.to_string(),
+        }
+    }
+
     /// The Muse Glimmer dialect's values (`BASALT/serve/models/museglimmer.py`
     /// L238-243, the base class `BASALT/serve/models/__init__.py` L20-35):
     /// the texts of [`DialectTexts::museglimmer`], `reasoning_ban` stays the

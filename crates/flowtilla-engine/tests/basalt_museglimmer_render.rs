@@ -86,7 +86,10 @@ fn corpus_model(corpus: &Value) -> RenderModel {
 fn corpus_template(model: &RenderModel) -> &flowtilla_models::jinja::ChatTemplate {
     match &model.template {
         RenderTemplate::MuseGlimmer(template) => template,
-        RenderTemplate::Qwen4(_) | RenderTemplate::Jinja(_) | RenderTemplate::DeepSeek41 => {
+        RenderTemplate::Qwen4(_)
+        | RenderTemplate::Jinja(_)
+        | RenderTemplate::DeepSeek41
+        | RenderTemplate::Gemma4(_) => {
             panic!("the corpus model is the Glimmer kind, got {:?}", model.template)
         }
     }

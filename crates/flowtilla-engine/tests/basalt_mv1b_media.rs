@@ -111,10 +111,11 @@ fn options(dir: &Path, vision: Vision) -> BasaltOptions {
         gbnf_grammar: false,
         debug: false,
         // MV1b slice 6: the media gates read the engine's `--vision` (Python's
-        // `self.vision is None`, service.py 1449, 1508). Fix 1: the KIND -
+        // `self.vision is None`, service.py 1449, 1508). Phase 4: the KIND -
         // `dynamic` is the in-engine encoder the media path reads through, a
-        // sidecar mode is refused with the mode's own words and `off` with the
-        // `--vision` text.
+        // sidecar mode (`cpu`/a card number) encodes through its own process
+        // (`tests/basalt_p4_sidecar.rs` covers it; this file's harness runs no
+        // sidecar binary) and `off` with the `--vision` text.
         vision,
         cache_dir: dir.join("cache"),
     }
@@ -806,8 +807,9 @@ impl Engine {
         Self::start_as(name, mode_words, render, Vision::InEngine).await
     }
 
-    /// [`Engine::start_with`] with a chosen vision kind (fix 1: the no-vision
-    /// and the sidecar refusals).
+    /// [`Engine::start_with`] with a chosen vision kind (the no-vision gate;
+    /// the sidecar kind is covered by `tests/basalt_p4_sidecar.rs`, which runs
+    /// a sidecar binary this harness does not).
     async fn start_as(name: &str, mode_words: &[&str], render: Option<RenderModel>, vision: Vision) -> Self {
         let (engine, _handle) = Self::start_as_handle(name, mode_words, render, vision).await;
         engine
@@ -1299,8 +1301,8 @@ async fn a_cancelled_request_never_reaches_gen() {
 }
 
 /// The media gate reads the dialect's media values from the render's template
-/// family (`render::media_dialect`): the four kits' templates answer the
-/// four families' words.
+/// family (`render::media_dialect`): the five kits' templates answer the
+/// five families' words.
 #[test]
 fn the_media_dialect_follows_the_templates_family() {
     let qwen4 = media_dialect(&RenderTemplate::Qwen4(EncodeOptions::default()));
@@ -1320,6 +1322,14 @@ fn the_media_dialect_follows_the_templates_family() {
     assert_eq!(ds41.image_start, "");
     assert_eq!(ds41.video_pad, "");
     assert_eq!(ds41.video_marker, "");
+    // P4: the Gemma 4 family reads no video; its image pad is `<|image|>` and
+    // the token its pad run follows is `<|image>` (the renderer's block).
+    let gemma4 = media_dialect(&RenderTemplate::Gemma4(fake_template()));
+    assert_eq!(gemma4.image_pad, "<|image|>");
+    assert_eq!(gemma4.image_start, "<|image>");
+    assert_eq!(gemma4.video_pad, "");
+    assert_eq!(gemma4.video_marker, "");
+    assert_eq!(gemma4.video_max_tokens, 0);
     let glimmer = media_dialect(&RenderTemplate::MuseGlimmer(fake_template()));
     assert_eq!(glimmer.image_pad, prompt::MUSEGLIMMER.image_pad);
     assert_eq!(glimmer.image_start, "");
@@ -1404,37 +1414,6 @@ async fn an_image_request_over_a_no_vision_engine_gets_the_image_refusal() {
         }
         other => panic!("the image refusal over a no-vision engine, got {other:?}"),
     }
-    engine.backend.unload().await.expect("the engine unloads");
-}
-
-// ================================================================ fix 1: the sidecar gate
-
-/// Fix 1 (sidecar gating): a sidecar config (`--vision cpu`/a card number, the
-/// `--vision-external` word) runs Python's OTHER vision half (vision.py
-/// 512-546's `_encode_one`), which this port has not (cache.rs's
-/// `rust_differs`: phase 4) - the media path refuses it with the mode's own
-/// words, never the no-vision text: the server DOES have vision, just not the
-/// kind this path reads. The refusal lands before any read.
-#[tokio::test]
-async fn a_sidecar_vision_config_is_refused_with_the_mode_own_words() {
-    let engine = Engine::start_as("sidecar", &[], Some(qwen4_model()), Vision::Sidecar).await;
-    let messages = vec![ChatMessage::new(Role::User, vec![image(PNG)])];
-    let mut stream = engine.generate(media_request(messages)).await;
-    match bounded!(stream.next()) {
-        Some(GenEvent::Error(EngineError::Unsupported(what))) => {
-            assert_eq!(what, "the vision sidecar");
-            assert!(
-                EngineError::Unsupported(what).to_string().contains("unsupported"),
-                "the server's own words answer it: {what}"
-            );
-        }
-        other => panic!("the sidecar config is the mode's own refusal, got {other:?}"),
-    }
-    assert!(
-        !engine.stdin_log().iter().any(|line| line.starts_with("ENC")),
-        "the refusal lands before any read: {:?}",
-        engine.stdin_log()
-    );
     engine.backend.unload().await.expect("the engine unloads");
 }
 
@@ -1729,28 +1708,6 @@ async fn a_second_media_request_encodes_behind_the_running_core() {
         geni1 < encv,
         "request 1's head precedes request 2's encode: GENI at {geni1}, ENCV at {encv}, log {log:?}"
     );
-    engine.backend.unload().await.expect("the engine unloads");
-}
-
-/// Fix 2 item 5 (LOW, gate order): the sidecar refusal follows the media
-/// gates - malformed media on a sidecar config earns Python's 400 first (the
-/// gates read the request, not the mode), and only well-formed media meets the
-/// mode's own 501.
-#[tokio::test]
-async fn a_system_image_on_a_sidecar_config_is_the_400_first() {
-    let engine = Engine::start_as("sidecar_gate", &[], Some(qwen4_model()), Vision::Sidecar).await;
-    let messages = vec![ChatMessage::new(Role::System, vec![image(PNG)]), text(Role::User, "hi")];
-    let mut stream = engine.generate(media_request(messages)).await;
-    match bounded!(stream.next()) {
-        Some(GenEvent::Error(EngineError::Failed { status, message, .. })) => {
-            assert_eq!(status, Some(400));
-            assert_eq!(
-                message, "a system prompt cannot hold an image",
-                "the gate's 400 precedes the mode's refusal"
-            );
-        }
-        other => panic!("the malformed media is the gate's 400 first, got {other:?}"),
-    }
     engine.backend.unload().await.expect("the engine unloads");
 }
 

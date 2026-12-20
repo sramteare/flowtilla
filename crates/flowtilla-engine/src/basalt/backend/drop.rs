@@ -29,5 +29,11 @@ impl Drop for BasaltBackend {
         if let Some(tx) = self.commands() {
             owner_send::stop_now(&tx);
         }
+        // Phase 4: the sidecar encoder goes with the backend. The session task
+        // may hold an `Arc` clone of it, so its own `Drop` (which ends the
+        // process once the LAST `Arc` goes) is not enough here: the backend's
+        // end must not wait for the task to notice. `end` is best effort and
+        // quick (QUIT, then the kill), and the encoded images stay cached.
+        self.sidecar_end();
     }
 }

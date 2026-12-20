@@ -53,7 +53,8 @@ use flowtilla_router::api::{
     RouterError, RouterHandle, Setup, StartupView, Views,
 };
 use flowtilla_server::basalt_kit::{
-    deepseek41_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model, render_of, KitSettings,
+    deepseek41_shape_model, gemma4_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model,
+    render_of, KitSettings,
 };
 use flowtilla_server::media;
 use flowtilla_server::model_text::{BasaltText, ModelText};
@@ -2379,6 +2380,16 @@ fn basalt_backend(
             let tok = kit.tok;
             (shaper_sinks(Arc::new(kit)), tok)
         }
+        // P4: the Gemma4 kit over `Gemma4Parser` (the one
+        // `basalt_kit::gemma4_shape_model` builds); the chat render is
+        // `render_of`'s: the pack's own Jinja template behind the dialect's
+        // `_Renderer`.
+        DialectKind::Gemma4 => {
+            let kit = gemma4_shape_model(&info.tokenizer, settings)
+                .map_err(|err| format!("--config: model {}: the pack's tokenizer: {err}", spec.name))?;
+            let tok = kit.tok;
+            (shaper_sinks(Arc::new(kit)), tok)
+        }
         // The MuseGlimmer kit over `GlimmerParser` (the one
         // `basalt_kit::museglimmer_shape_model` builds), built like the
         // DeepSeek41 arm above; the chat render is `render_of`'s now: it
@@ -2492,10 +2503,12 @@ fn basalt_backend(
 /// base `Template` keeps the text it compiled (`serve/frontend.py` 65:
 /// `self.source = source`), and the render's [`ChatTemplate::source`]
 /// ([`flowtilla_models::jinja::ChatTemplate::source`]) carries the same string,
-/// so `/props` answers it verbatim - and the same for the Muse Glimmer render,
-/// whose template IS the pack's Jinja template behind the dialect's `_Renderer`
-/// (basalt @ v0.10.0, `serve/models/museglimmer.py` 274-275:
-/// `_Renderer.source = source`), so its arm answers that very source too.
+/// so `/props` answers it verbatim - and the same for the Gemma 4 and the
+/// Muse Glimmer renders, whose templates ARE the pack's Jinja template behind
+/// the dialect's `_Renderer`, which keeps the source (`serve/models/gemma4.py`
+/// 366-368: `self.source = source`; basalt @ v0.10.0,
+/// `serve/models/museglimmer.py` 274-275: `_Renderer.source = source`), so
+/// their arms answer that very source too.
 /// No render - an unported dialect or a
 /// template-less Qwen pack, whose message lists stay refused - answers `""`:
 /// there is no live model's template to name, and the empty string is the
@@ -2505,13 +2518,17 @@ fn template_source_of(template: Option<&flowtilla_engine::basalt::render::Render
     match template {
         Some(RenderTemplate::Qwen4(_)) => "qwen4 encoder (serve/models/qwen4_encoding.py)".to_string(),
         Some(RenderTemplate::DeepSeek41) => "deepseek41 encoder (serve/models/deepseek41_encoding.py)".to_string(),
-        // The Jinja arm and the Muse Glimmer arm answer the SAME thing - the
-        // template's own source text - because the Glimmer render's template is
-        // the pack's own Jinja template behind the dialect's `_Renderer`
-        // (basalt @ v0.10.0, serve/models/museglimmer.py 274-275:
-        // `_Renderer.source = source`), so `/props` answers that source verbatim
-        // for both (one arm: clippy::match_same_arms).
-        Some(RenderTemplate::Jinja(render) | RenderTemplate::MuseGlimmer(render)) => render.source().to_string(),
+        // The Jinja arm, the Gemma 4 arm and the Muse Glimmer arm answer the
+        // SAME thing - the template's own source text - because both renders'
+        // templates are the pack's own Jinja template behind the dialect's
+        // `_Renderer`, which keeps the source (`serve/models/gemma4.py`
+        // 366-368: `self.source = source`; basalt @ v0.10.0,
+        // serve/models/museglimmer.py 274-275: `_Renderer.source = source`),
+        // as the base `Template` does, so `/props` answers that source
+        // verbatim for all three (one arm: clippy::match_same_arms).
+        Some(RenderTemplate::Jinja(render) | RenderTemplate::Gemma4(render) | RenderTemplate::MuseGlimmer(render)) => {
+            render.source().to_string()
+        }
         None => String::new(),
     }
 }

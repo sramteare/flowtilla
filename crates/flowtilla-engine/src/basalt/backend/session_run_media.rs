@@ -42,8 +42,9 @@ use serde_json::Value;
 
 use crate::basalt::argv::Vision;
 use crate::basalt::render::{encode_rendered, media_dialect, render_text, RenderModel, RenderedText};
-use crate::basalt::vision::cache::{CacheError, MediaJob, MediaResult, VisionCache};
+use crate::basalt::vision::cache::{CacheError, Encoder, MediaJob, MediaResult, VisionCache};
 use crate::basalt::vision::prompt::{self, MediaDialect, MediaItem, MediaKind};
+use crate::basalt::vision::sidecar::SidecarEncoder;
 use crate::basalt::vision::sources::{self, ImageError};
 use crate::basalt::vision::video::VideoOptions;
 use crate::basalt::vision::workdir;
@@ -118,27 +119,20 @@ impl Task {
             }
             // service.py 1466-1470: the encoder's own state, read live - the
             // route's check named the same watch, but the state may have
-            // changed since (a restart, a late `VIDEO ` line).
-            let state = self.video.borrow_and_update().clone();
+            // changed since (a restart, a late `VIDEO ` line). Phase 4: a
+            // SIDECAR encoder says its own `VIDEO ` line (Python's
+            // `self.vision.video_state()`, the `Vision` half reading the
+            // sidecar's line, `vision.py` 287-289), so the sidecar's state is
+            // read here; the in-engine encoder's is the engine's `VIDEO ` watch.
+            let state = match &self.sidecar {
+                Some(sidecar) => sidecar.video_state(),
+                None => self.video.borrow_and_update().clone(),
+            };
             if let Err(error) = prompt::check_video_state(state.as_deref()) {
                 producer.error(error);
                 producer.end();
                 return;
             }
-        }
-        // Fix 1 (sidecar gating), fix 2's order: the gates above passed - the
-        // request's media is well-formed, Python's 400s answered first - and
-        // NOW the mode's own refusal: the `ENC`/`ENCV` pipe is the in-engine
-        // encoder's (Python's `EngineVision` half); a sidecar config
-        // (`--vision cpu`/a card number, `--vision-external`) runs the OTHER
-        // half (vision.py 512-546 `_encode_one`), which this port has not
-        // (cache.rs's `rust_differs`: phase 4). Python refuses here too - at
-        // the encode `_encode_media` would make - with the sidecar's own
-        // words; the 501 is this port's shape for a mode it does not run.
-        if self.vision_mode == Vision::Sidecar {
-            producer.error(EngineError::Unsupported("the vision sidecar"));
-            producer.end();
-            return;
         }
         // The pipeline needs the task's own way back in: the job channel for
         // its `ENC`/`ENCV` lines and the loop's event channel for its answer.
@@ -161,8 +155,21 @@ impl Task {
         let cache = Arc::clone(&self.vision);
         let ctx = self.facts.max_context;
         let known_ctx = self.facts.known_ctx;
+        // Phase 4: the sidecar encoder the pipeline encodes through when this
+        // launch resolved to one (`None` for the in-engine encoder, which the
+        // job channel carries).
+        let sidecar = self.sidecar.clone();
         tokio::task::spawn_blocking(move || {
-            let outcome = media_pipeline(&request, &media, &cache, &job_tx, &model, ctx, known_ctx);
+            let outcome = media_pipeline(
+                &request,
+                &media,
+                &cache,
+                &job_tx,
+                sidecar.as_ref(),
+                &model,
+                ctx,
+                known_ctx,
+            );
             // The file an orphaned `Resolved` would leak: the loop is gone, so
             // nobody runs the request and nobody unlinks it (Python's `prepare`
             // unlinks on every failure path, service.py 1481-1485).
@@ -304,24 +311,27 @@ fn read_sources<'a>(
 
 /// The pipeline one parked request runs off the loop (`MV1b` slice 6, fix 1):
 /// the read under the request's policy, the normalize, the waiting budget, the
-/// encode over the task's own channel, the combined file AND the prompt path -
-/// Python's `_prepare` as ONE unit (service.py 1515-1535): `_encode_media`
-/// (1537-1587) minus the FIFO the dedicated encode queue already stands in
-/// for, then the splice, the tokenize, the force tail, the image expansion and
-/// the fit (1529-1535, 1589-1628). It blocks its thread for the engine's
-/// replies (`TaskEncoder`) and for the BPE encode, so it runs on a
+/// encode - over the task's own channel for the in-engine encoder, or over the
+/// SIDECAR's own pipe when the launch resolved to one (phase 4) - the combined
+/// file AND the prompt path - Python's `_prepare` as ONE unit (service.py
+/// 1515-1535): `_encode_media` (1537-1587) minus the FIFO the dedicated encode
+/// queue already stands in for, then the splice, the tokenize, the force tail,
+/// the image expansion and the fit (1529-1535, 1589-1628). It blocks its thread
+/// for the encoder's replies and for the BPE encode, so it runs on a
 /// `spawn_blocking` thread and never on the session loop.
+#[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: the parked request's eight distinct inputs
 fn media_pipeline(
     request: &GenRequest,
     media: &[MediaItem],
     cache: &VisionCache,
     job_tx: &tokio::sync::mpsc::UnboundedSender<SessionJob>,
+    sidecar: Option<&Arc<crate::basalt::vision::sidecar::SidecarVision>>,
     model: &RenderModel,
     ctx: i64,
     known_ctx: i64,
 ) -> MediaOutcome {
-    // The dialect the render's template family carries (fix 1: the pipeline
-    // takes seven arguments - the two the model answers derive here, as the
+    // The dialect the render's template family carries (fix 1: the two the
+    // model answers - the dialect and the encode bound - derive here, as the
     // bound is the module's own constant).
     let dialect = media_dialect(&model.template);
     let enc_timeout = Duration::from_secs(VISION_ENCODE_S);
@@ -356,16 +366,36 @@ fn media_pipeline(
         Ok(guard) => guard,
         Err(error) => return MediaOutcome::Err(cache_error(error)),
     };
-    // service.py 1568-1587: the encode under the task's channel - images-only
-    // requests take `encode` (one ENC line, service.py 1574-1576), a request
-    // with videos takes `encode_media` (the ENCV per video, 1577-1581).
-    let mut encoder = match TaskEncoder::new(job_tx.clone(), enc_timeout) {
-        Ok(encoder) => encoder,
-        Err(error) => return MediaOutcome::Err(error),
+    // service.py 1568-1587: the encode - images-only requests take `encode`
+    // (one ENC line, service.py 1574-1576), a request with videos takes
+    // `encode_media` (the ENCV per video, 1577-1581). Phase 4: the encoder is
+    // the SIDECAR's own pipe when the launch resolved to one, else the task's
+    // channel over the engine pipe. A sidecar a request finds down is started
+    // again here, as Python's `_encode_media` does under the fifo
+    // (`if ... self._vision_down(): self.ensure_loaded()`, service.py 1571) -
+    // the request that met the dead encoder already failed with the 400 "the
+    // vision encoder stopped"; this one gets the fresh encoder.
+    let mut encoder: Box<dyn Encoder> = match sidecar {
+        Some(sidecar) => {
+            if !sidecar.alive() {
+                if let Err(error) = sidecar.restart() {
+                    return MediaOutcome::Err(EngineError::Failed {
+                        status: Some(500),
+                        kind: "server_error".to_string(),
+                        message: format!("the vision encoder could not be started: {error}"),
+                    });
+                }
+            }
+            Box::new(SidecarEncoder::new(Arc::clone(sidecar), enc_timeout))
+        }
+        None => match TaskEncoder::new(job_tx.clone(), enc_timeout) {
+            Ok(encoder) => Box::new(encoder),
+            Err(error) => return MediaOutcome::Err(error),
+        },
     };
     let combined = if videos.is_empty() {
         cache
-            .encode_images_with(&images, &mut encoder)
+            .encode_images_with(&images, &mut *encoder)
             .map(|(path, counts)| (path, counts.into_iter().map(MediaResult::Image).collect()))
     } else {
         let mut jobs: Vec<MediaJob> = Vec::with_capacity(media.len());
@@ -384,7 +414,7 @@ fn media_pipeline(
                 }
             }
         }
-        cache.encode_media_with(&jobs, &mut encoder)
+        cache.encode_media_with(&jobs, &mut *encoder)
     };
     drop(guard);
     let (path, results) = match combined {

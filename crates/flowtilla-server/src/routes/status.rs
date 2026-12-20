@@ -27,7 +27,7 @@ use crate::telemetry::live_input::{live_snapshot, metrics_input_json, LiveHandle
 use crate::telemetry::prom::{wants_prometheus, CONTENT_TYPE};
 
 use super::body::{
-    await_reply, confused_reply, err_body, json_response, msg_body, q, refusal_answer, router_error_response,
+    await_reply, confused_reply, err_body, json_response, msg_body, py_dumps, q, refusal_answer, router_error_response,
 };
 use super::gates::check_auth;
 use super::{alias_of, await_name, query_model, shown_alias, shown_model, shown_or_answer, starting_gate, Shared};
@@ -191,7 +191,17 @@ pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Respon
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
     }
-    let statuses = metrics_rows(&shared, "models read").await.unwrap_or_default();
+    let data = models_data_text(&shared).await;
+    json_response(
+        StatusCode::OK,
+        &format!("{{\"object\": \"list\", \"data\": {data}, \"models\": {data}}}"),
+    )
+}
+
+/// The `data` array of `GET /v1/models` as the Python's JSON list of rows:
+/// the shared read the route and the UI state stream's frame both answer.
+pub(crate) async fn models_data_text(shared: &Shared) -> String {
+    let statuses = metrics_rows(shared, "models read").await.unwrap_or_default();
     // Python: `serve/service.py` 116 - "loading" if the service loads, "loaded"
     // if it is up, "unloaded" else.
     let value_of = |name: &str| match statuses.iter().find(|status| status.name == name) {
@@ -283,11 +293,7 @@ pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Respon
         }
         None => shared.cfg.models.iter().map(|(id, name)| held(name, *id)).collect(),
     };
-    let data = format!("[{}]", rows.join(", "));
-    json_response(
-        StatusCode::OK,
-        &format!("{{\"object\": \"list\", \"data\": {data}, \"models\": {data}}}"),
-    )
+    format!("[{}]", rows.join(", "))
 }
 
 /// GET /slots with the R5 rules: `?model=` narrows to one resident - a name
@@ -309,34 +315,48 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
     }
+    // `parse_qs(...).get("model")`: the first `model=` of the query.
+    let name = query_model(&req);
+    match slots_value(&shared, name).await {
+        Ok(value) => json_response(
+            StatusCode::OK,
+            &serde_json::to_string(&value).unwrap_or_else(|_| "[]".to_string()),
+        ),
+        Err(answer) => answer,
+    }
+}
+
+/// The `/slots` rows both `GET /slots` and the UI state stream's frame answer
+/// (Python's `router.metrics(shown, include_slots=True)` puts the same rows in
+/// its `slots` field). `name` is the route's `?model=` name; `None` is the
+/// shown model's rows, the plain server's untagged form.
+pub(crate) async fn slots_value(shared: &Shared, name: Option<String>) -> Result<Value, Response> {
     // Rule R5.1 with the start-up registry: `shown()` runs first - while no
     // model is registered the read is the start-up 503 with `Retry-After`,
     // the page's own waiting frame's sibling. Without the registry the route
     // answers exactly as before the wiring.
-    if let Some(answer) = starting_gate(&shared) {
-        return answer;
+    if let Some(answer) = starting_gate(shared) {
+        return Err(answer);
     }
-    // `parse_qs(...).get("model")`: the first `model=` of the query.
-    let name = query_model(&req);
     let wanted = match &name {
         None => None,
-        Some(given) => match await_name(&shared, given).await {
+        Some(given) => match await_name(shared, given).await {
             Ok(id) => Some(id),
             // R5.1: unknown -> 404, a hold name (`hold:x`) unknown too; a
             // refused or still-starting model is its own 503 (rule 12c).
-            Err(answer) => return answer,
+            Err(answer) => return Err(answer),
         },
     };
     let waiter = match shared.handle.views(Views::Slots) {
         Ok(waiter) => waiter,
-        Err(err) => return router_error_response(err),
+        Err(err) => return Err(router_error_response(err)),
     };
-    let reply = match await_reply(&shared, waiter).await {
+    let reply = match await_reply(shared, waiter).await {
         Ok(reply) => reply,
-        Err(answer) => return answer,
+        Err(answer) => return Err(answer),
     };
     let Reply::Slots(targets) = reply else {
-        return confused_reply("slots read", &reply);
+        return Err(confused_reply("slots read", &reply));
     };
     // R5.2: the shown model's rows as they were - untagged. Every other
     // branch tags (R5.4).
@@ -350,7 +370,7 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
         None => targets.iter().collect(),
     };
     let reads = wanted_targets.iter().map(|target| {
-        let shared = shared.clone();
+        let shared = (*shared).clone();
         let replica = target.replica;
         async move { engine_slots(&shared, replica).await }
     });
@@ -419,10 +439,106 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
             rows.push(Value::Object(row));
         }
     }
-    json_response(
-        StatusCode::OK,
-        &serde_json::to_string(&Value::Array(rows)).unwrap_or_else(|_| "[]".to_string()),
-    )
+    Ok(Value::Array(rows))
+}
+
+/// One UI state frame as the SSE `data:` line carries it (Python
+/// `serve/util/ui_state.py` 29-52): with a shown model, `Router.metrics(shown,
+/// include_slots=True)`; before any model is registered, `Router.starting_frame`
+/// (`serve/router.py` 779-782). The metrics branch reuses the route's own live
+/// snapshot and pure assembly, and replaces the assembly's empty `slots` rows
+/// with the same rows `GET /slots` answers; the start-up branch's `models` is
+/// the same list `GET /v1/models` answers.
+pub(crate) async fn ui_state_frame(shared: &Shared) -> Result<String, String> {
+    if let Some(model) = shown_model(shared) {
+        let target = alias_of(shared, model);
+        let totals = match shared.cfg.live.totals.as_ref() {
+            Some(registry) => registry,
+            None => inert_totals(),
+        };
+        let handles = LiveHandles {
+            router: &shared.handle,
+            models: &shared.cfg.models,
+            facts: &shared.cfg.engine_facts,
+            created: shared.cfg.created,
+            startup: shared.startup.as_ref(),
+            totals,
+            telemetry: shared.cfg.live.telemetry.as_ref(),
+        };
+        let (value, floats) = metrics_input_json(&live_snapshot(&handles).await);
+        let floats: Vec<(&str, f64)> = floats.iter().map(|(pointer, f)| (pointer.as_str(), *f)).collect();
+        let input = MetricsInput::from_json(&value, &floats)?;
+        let mut doc = assemble_metrics(
+            &input,
+            &target,
+            MetricsQuery {
+                include_slots: true,
+                model_queue: false,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let slots = match slots_value(shared, None).await {
+            Ok(value) => value,
+            Err(_) => Value::Array(Vec::new()),
+        };
+        if let Value::Object(map) = &mut doc.value {
+            map.insert("slots".to_string(), slots);
+        }
+        return Ok(doc.to_text());
+    }
+    let models: Value =
+        serde_json::from_str(&models_data_text(shared).await).unwrap_or_else(|_| Value::Array(Vec::new()));
+    let startup = if let Some(startup) = &shared.startup {
+        startup_status_json(&startup.borrow())
+    } else {
+        let total = shared.cfg.models.len();
+        let mut row = Map::new();
+        row.insert("state".to_string(), Value::String("ready".to_string()));
+        row.insert("total".to_string(), Value::from(total));
+        row.insert("checked".to_string(), Value::from(total));
+        row.insert("failed".to_string(), Value::Array(Vec::new()));
+        Value::Object(row)
+    };
+    let mut live = Map::new();
+    live.insert("state".to_string(), Value::String("starting".to_string()));
+    let mut root = Map::new();
+    root.insert("live".to_string(), Value::Object(live));
+    root.insert("engine".to_string(), Value::Object(Map::new()));
+    root.insert("history".to_string(), Value::Object(Map::new()));
+    root.insert("requests".to_string(), Value::Array(Vec::new()));
+    root.insert("slots".to_string(), Value::Array(Vec::new()));
+    root.insert("models".to_string(), models);
+    root.insert("swap".to_string(), Value::Null);
+    root.insert("startup".to_string(), startup);
+    Ok(py_dumps(&Value::Object(root)))
+}
+
+/// `Registry.status()` (`serve/startup.py` 106-111) as the page's start-up
+/// frame and `/metrics` write it: `state`, `total`, `checked`, `failed`.
+fn startup_status_json(view: &flowtilla_router::api::StartupView) -> Value {
+    let status = view.status();
+    let failed = status
+        .failed
+        .iter()
+        .map(|failed| {
+            let mut row = Map::new();
+            row.insert("model".to_string(), Value::String(failed.model.clone()));
+            row.insert(
+                "error".to_string(),
+                failed
+                    .error
+                    .as_ref()
+                    .map_or(Value::Null, |error| Value::String(error.clone())),
+            );
+            Value::Object(row)
+        })
+        .collect();
+    let mut row = Map::new();
+    row.insert("state".to_string(), Value::String(status.state().to_string()));
+    row.insert("total".to_string(), Value::from(status.total));
+    row.insert("checked".to_string(), Value::from(status.checked));
+    row.insert("failed".to_string(), Value::Array(failed));
+    Value::Object(row)
 }
 
 /// GET /metrics: the Python's `/metrics` in both of its branches

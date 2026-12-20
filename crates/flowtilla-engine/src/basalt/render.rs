@@ -39,6 +39,7 @@ use crate::shaping::CTX_SLACK;
 mod messages;
 
 pub mod deepseek41;
+pub mod gemma4;
 pub mod museglimmer;
 
 use messages::messages_json;
@@ -75,9 +76,11 @@ pub fn qwen4_effort_hook(level: &str) -> Result<String, String> {
 
 /// A dialect's `caps` as the JSON object `/props` answers under
 /// `chat_template_caps` (`dict(dialect.caps)`, basalt @ 0db0a4faa,
-/// serve/handler.py 945-980), in Python's key order - the one build both
-/// ported dialects share: [`deepseek41::caps_json`](deepseek41::caps_json)
-/// over `DeepSeek41.caps` (serve/models/deepseek41.py 241-242) and
+/// serve/handler.py 945-980), in Python's key order - the one build the
+/// ported dialects with caps share: [`deepseek41::caps_json`](deepseek41::caps_json)
+/// over `DeepSeek41.caps` (serve/models/deepseek41.py 241-242),
+/// [`gemma4::caps_json`](gemma4::caps_json) over `Gemma4.caps`
+/// (serve/models/gemma4.py 398-399) and
 /// [`museglimmer::caps_json`](museglimmer::caps_json) over
 /// `MuseGlimmer.caps` (serve/models/museglimmer.py 252-253) - the same
 /// [`Caps`] fields in the same order.
@@ -168,6 +171,12 @@ pub enum RenderTemplate {
     /// 37-60): the V4.1 encoder behind the template's keywords. The struct
     /// carries no state, so the variant does not either.
     DeepSeek41,
+    /// The Gemma 4 dialect's `_Renderer` (basalt @ 0db0a4faa,
+    /// serve/models/gemma4.py 356-385) over the pack's own compiled Jinja chat
+    /// template: the renderer ties each tool result to its call, wraps every
+    /// tool as its `OpenAI` wrapper, and expands the image pad - the render's
+    /// `Gemma4` arm ([`gemma4`]) runs those three around the template.
+    Gemma4(ChatTemplate),
     /// The Muse Glimmer pack's Jinja chat template (basalt @ v0.10.0,
     /// serve/models/museglimmer.py 274-275: `template` hands back the pack's
     /// template behind `_Renderer`, 200-233): the compiled template the
@@ -183,9 +192,9 @@ pub enum RenderTemplate {
 /// dialect family. [`RenderTemplate`] IS the kit's answer to the pack's
 /// dialect (`basalt_kit::render_of`, basalt @ 0db0a4faa serve/server.py
 /// 494-498: one template per family - the Qwen4 segment encoder, the Qwen
-/// family's Jinja template, MF2's `DeepseekTemplate`, the Muse Glimmer
-/// pack's Jinja template), so the family's media
-/// values follow the variant.
+/// family's Jinja template, MF2's `DeepseekTemplate`, the Gemma 4 pack's
+/// Jinja template, the Muse Glimmer pack's Jinja template), so the family's
+/// media values follow the variant.
 #[must_use]
 pub fn media_dialect(template: &RenderTemplate) -> crate::basalt::vision::prompt::MediaDialect {
     use crate::basalt::vision::prompt;
@@ -193,6 +202,7 @@ pub fn media_dialect(template: &RenderTemplate) -> crate::basalt::vision::prompt
         RenderTemplate::Qwen4(_) => prompt::QWEN4,
         RenderTemplate::Jinja(_) => prompt::QWEN,
         RenderTemplate::DeepSeek41 => prompt::DEEPSEEK41,
+        RenderTemplate::Gemma4(_) => prompt::GEMMA4,
         RenderTemplate::MuseGlimmer(_) => prompt::MUSEGLIMMER,
     }
 }
@@ -331,14 +341,19 @@ pub fn render_text(
     // A Jinja template reads a message's content as text, so several text parts
     // go as the one joined string `TextParts` is (serve/frontend.py 75-102);
     // the Qwen4 encoder consumes the per-part list instead (serve/models/qwen4.py
-    // 41-42), so the Jinja, the DeepSeek41 and the Muse Glimmer kinds join - the
-    // V4.1 encoder reads a message's `content` as text too (the `content_blocks`
-    // branch of serve/models/deepseek41_encoding.py 640-659 is the route's own
-    // shape), and the Glimmer template is a Jinja template like the Qwen
-    // family's (basalt @ v0.10.0, serve/models/museglimmer.py 274-275).
+    // 41-42), so the Jinja, the DeepSeek41, the Gemma 4 and the Muse Glimmer
+    // kinds join - the V4.1 encoder reads a message's `content` as text too
+    // (the `content_blocks` branch of serve/models/deepseek41_encoding.py
+    // 640-659 is the route's own shape), the Gemma 4 template is Jinja too
+    // (serve/models/gemma4.py 366-385), and the Glimmer template is a Jinja
+    // template like the Qwen family's (basalt @ v0.10.0,
+    // serve/models/museglimmer.py 274-275).
     let join_text = matches!(
         model.template,
-        RenderTemplate::Jinja(_) | RenderTemplate::DeepSeek41 | RenderTemplate::MuseGlimmer(_)
+        RenderTemplate::Jinja(_)
+            | RenderTemplate::DeepSeek41
+            | RenderTemplate::Gemma4(_)
+            | RenderTemplate::MuseGlimmer(_)
     );
     let messages = match &req.input {
         Prompt::Messages(msgs) => messages_json(msgs, join_text).map_err(request_error)?,
@@ -399,6 +414,20 @@ pub fn render_text(
             tools.as_ref(),
             thinking,
             effort.as_deref(),
+            req.reasoning.preserve,
+        )?,
+        // The Gemma 4 `_Renderer` (serve/models/gemma4.py 356-385): the same
+        // marking path over the pack's own Jinja template, with the renderer's
+        // tool-result tying and tool wrapping, the dialect's kwargs (the
+        // thinking switch on unless the request turned it off, the `bos_token`;
+        // the effort is dropped - the template has no levels) and the image-pad
+        // expansion (gemma4.rs).
+        RenderTemplate::Gemma4(template) => gemma4::render(
+            model,
+            template,
+            &messages,
+            tools.as_ref(),
+            thinking,
             req.reasoning.preserve,
         )?,
         // basalt @ v0.10.0, serve/models/museglimmer.py 274-275 + 210-233: the

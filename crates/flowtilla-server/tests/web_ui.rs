@@ -1,0 +1,292 @@
+//! The web UI surface: the stats page and its assets, and `/api/state/stream`.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use axum::body::{to_bytes, Body, BodyDataStream};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::response::Response;
+use axum::Router;
+use flowtilla_router::api::{Config, Hooks, Setup};
+use flowtilla_server::routes::ui_state::{router as ui_state_router, UiStateIntervals, UiStateRoutes};
+use flowtilla_server::routes::{web, ServerConfig};
+use flowtilla_server::testing::{fake_backend, TestServer};
+use futures_util::TryStreamExt;
+use serde_json::Value;
+use tower::ServiceExt;
+
+async fn web_get(path: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let app = Router::new().merge(web::router());
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .body(Body::empty())
+        .expect("request");
+    let response = app.oneshot(request).await.expect("the router answers");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = to_bytes(response.into_body(), 32 << 20).await.expect("body").to_vec();
+    (status, headers, body)
+}
+
+fn header(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+#[tokio::test]
+async fn stats_page_is_served_at_root_and_its_assets_load() {
+    let disk = std::fs::read(format!("{}/web/index.html", env!("CARGO_MANIFEST_DIR"))).expect("index on disk");
+    let (status, headers, body) = web_get("/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "content-type").as_deref(),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(
+        header(&headers, "content-length").as_deref(),
+        Some(body.len().to_string().as_str())
+    );
+    assert!(headers.get("cache-control").is_none());
+    assert_eq!(body, disk);
+    let text = String::from_utf8(body).expect("utf-8");
+    assert!(text.contains("<title>Flowtilla</title>"));
+    assert!(!text.to_lowercase().contains("basalt"));
+    assert!(text.contains("web/app.js"));
+    assert!(text.contains("web/logs.js"));
+
+    for (path, ctype, body_file) in [
+        ("/web/app.js", "text/javascript; charset=utf-8", "app.js"),
+        ("/web/logs.js", "text/javascript; charset=utf-8", "logs.js"),
+        ("/web/app.css", "text/css; charset=utf-8", "app.css"),
+    ] {
+        let (status, headers, body) = web_get(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(header(&headers, "content-type").as_deref(), Some(ctype), "{path}");
+        assert_eq!(header(&headers, "cache-control").as_deref(), Some("no-cache"), "{path}");
+        let disk = std::fs::read(format!("{}/web/{body_file}", env!("CARGO_MANIFEST_DIR"))).expect("asset on disk");
+        assert_eq!(body, disk, "{path}");
+    }
+
+    let (status, _, _) = web_get("/web/index.html").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the page is only at /");
+    let (status, _, _) = web_get("/web/mark.svg").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "Basalt's logo is not shipped");
+}
+
+#[tokio::test]
+async fn stats_page_never_needs_the_api_key() {
+    let server = TestServer::start_with(&[], vec![], |cfg| {
+        cfg.api_key = "secret".to_string();
+    })
+    .await
+    .expect("server");
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{}/", server.url()))
+        .header("host", "127.0.0.1")
+        .header("authorization", "Bearer wrong")
+        .body(Body::empty())
+        .expect("request");
+    let response = tokio::time::timeout(Duration::from_secs(5), server.response(request))
+        .await
+        .expect("answer");
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+struct Frames {
+    stream: BodyDataStream,
+    buffer: Vec<u8>,
+}
+
+impl Frames {
+    fn new(response: Response) -> Self {
+        Self {
+            stream: response.into_body().into_data_stream(),
+            buffer: Vec::new(),
+        }
+    }
+
+    async fn next(&mut self) -> String {
+        loop {
+            if let Some(end) = self.buffer.windows(2).position(|window| window == b"\n\n") {
+                let frame = self.buffer[..end + 2].to_vec();
+                self.buffer.drain(..end + 2);
+                return String::from_utf8(frame).expect("utf-8 frame");
+            }
+            let chunk = tokio::time::timeout(Duration::from_secs(5), self.stream.try_next())
+                .await
+                .expect("a frame within 5 s")
+                .expect("stream error")
+                .expect("a frame");
+            self.buffer.extend_from_slice(&chunk);
+        }
+    }
+}
+
+fn frame_json(frame: &str) -> Value {
+    assert!(
+        frame.starts_with("event: state\ndata: ") && frame.ends_with("\n\n"),
+        "frame {frame:?} is one state event"
+    );
+    serde_json::from_str(&frame["event: state\ndata: ".len()..frame.len() - 2]).expect("json data")
+}
+
+#[tokio::test]
+async fn state_stream_is_keyed_and_starts_with_a_frame() {
+    let server = TestServer::start_with(&[], vec![], |cfg| {
+        cfg.api_key = "secret".to_string();
+    })
+    .await
+    .expect("server");
+
+    let no_key = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{}/api/state/stream", server.url()))
+        .header("host", "127.0.0.1")
+        .body(Body::empty())
+        .expect("request");
+    let response = server.response(no_key).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+    let body: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(body["error"]["type"], "authentication_error");
+
+    let keyed = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{}/api/state/stream", server.url()))
+        .header("host", "127.0.0.1")
+        .header("authorization", "Bearer secret")
+        .body(Body::empty())
+        .expect("request");
+    let response = tokio::time::timeout(Duration::from_secs(5), server.response(keyed))
+        .await
+        .expect("answer");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header(response.headers(), "content-type").as_deref(),
+        Some("text/event-stream")
+    );
+    assert_eq!(header(response.headers(), "cache-control").as_deref(), Some("no-cache"));
+    assert_eq!(header(response.headers(), "x-accel-buffering").as_deref(), Some("no"));
+    let mut frames = Frames::new(response);
+    let data = frame_json(&frames.next().await);
+    assert_eq!(data["live"]["state"], "starting");
+    assert!(data["models"].is_array());
+    assert!(data["slots"].is_array());
+}
+
+#[tokio::test]
+async fn state_stream_metrics_frame_carries_the_page_fields() {
+    let server = TestServer::start(&["A"], vec![fake_backend("A")])
+        .await
+        .expect("server");
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{}/api/state/stream", server.url()))
+        .header("host", "127.0.0.1")
+        .body(Body::empty())
+        .expect("request");
+    let response = tokio::time::timeout(Duration::from_secs(5), server.response(request))
+        .await
+        .expect("answer");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut frames = Frames::new(response);
+    let data = frame_json(&frames.next().await);
+    for key in [
+        "live",
+        "engine",
+        "requests",
+        "history",
+        "slots",
+        "models",
+        "totals",
+        "hardware",
+        "hardware_static",
+        "conversation",
+    ] {
+        assert!(data.get(key).is_some(), "the frame carries {key}");
+    }
+    let (_, slots) = server.get_json("/slots").await;
+    assert_eq!(data["slots"], slots, "the stream's slots match /slots");
+}
+
+#[tokio::test]
+async fn state_stream_limits_clients_to_eight() {
+    let setup = Setup::new(Config::default());
+    let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+    let routes = UiStateRoutes::with_intervals(
+        handle,
+        ServerConfig::default(),
+        UiStateIntervals {
+            poll: Duration::from_millis(10),
+            refresh: Duration::from_millis(50),
+            heartbeat: Duration::from_millis(20),
+            write_timeout: Duration::from_millis(200),
+        },
+    );
+    let app = ui_state_router(routes);
+
+    let mut open = Vec::new();
+    for _ in 0..8 {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri("/api/state/stream")
+            .body(Body::empty())
+            .expect("request");
+        let response = tokio::time::timeout(Duration::from_secs(5), app.clone().oneshot(request))
+            .await
+            .expect("answer")
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        open.push(response);
+    }
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri("/api/state/stream")
+        .body(Body::empty())
+        .expect("request");
+    let response = tokio::time::timeout(Duration::from_secs(5), app.oneshot(request))
+        .await
+        .expect("answer")
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+    let body: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(body["error"]["message"], "Too many UI streams (maximum 8)");
+    drop(open);
+}
+
+#[tokio::test]
+async fn state_stream_heartbeats_when_idle() {
+    let setup = Setup::new(Config::default());
+    let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
+    let routes = UiStateRoutes::with_intervals(
+        handle,
+        ServerConfig::default(),
+        UiStateIntervals {
+            poll: Duration::from_millis(10),
+            refresh: Duration::from_secs(5),
+            heartbeat: Duration::from_millis(30),
+            write_timeout: Duration::from_millis(200),
+        },
+    );
+    let app = ui_state_router(routes);
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri("/api/state/stream")
+        .body(Body::empty())
+        .expect("request");
+    let response = tokio::time::timeout(Duration::from_secs(5), app.oneshot(request))
+        .await
+        .expect("answer")
+        .expect("response");
+    let mut frames = Frames::new(response);
+    let _ = frame_json(&frames.next().await);
+    let heartbeat = frames.next().await;
+    assert_eq!(heartbeat, ": heartbeat\n\n");
+}

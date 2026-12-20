@@ -314,23 +314,57 @@ fn a_pack_missing_merges_txt_is_refused_naming_the_model() {
     );
 }
 
-/// A pack of arch `gemma4` is refused naming the model, with the `PackError`'s
-/// text: Python has a dialect for `gemma4` but this build has not ported it
+/// A pack of arch `ernie55` is refused naming the model, with the `PackError`'s
+/// text: Python has a dialect for `ernie55` but this build has not ported it
 /// yet (`serve/models/__init__.py` 89-107).
 #[test]
 fn a_pack_of_an_unported_architecture_is_refused_naming_the_model() {
-    let dir = support::scratch("gemma4");
+    let dir = support::scratch("ernie55");
     let spec = PackSpec {
-        arch: Some("gemma4"),
+        arch: Some("ernie55"),
         ..PackSpec::default()
     };
-    let (pack, _meta) = write_pack_at(&dir, "g4.basalt", &spec);
-    let (_home, code, err) = boot("gemma4", &pack, "g4", json!({}));
+    let (pack, _meta) = write_pack_at(&dir, "e55.basalt", &spec);
+    let (_home, code, err) = boot("ernie55", &pack, "e55", json!({}));
     assert_eq!(code, Some(2), "the refused start exits with the refusal code: {err}");
-    assert!(err.contains("model g4"), "the refusal names the model: {err}");
+    assert!(err.contains("model e55"), "the refusal names the model: {err}");
     assert!(
-        err.contains("architecture 'gemma4' is not ported yet"),
+        err.contains("architecture 'ernie55' is not ported yet"),
         "the refusal carries the PackError's words: {err}"
+    );
+}
+
+/// A minimal Gemma 4-style template: the thinking switch over the messages,
+/// enough for the render to compile at start-up (the boot test never renders).
+const GEMMA4_TEMPLATE: &str = "{% if enable_thinking %}<|think|>{% else %}<|channel>thought\n<channel|>{% endif %}\n\
+     {% for message in messages %}{{ message.role }}: {{ message.content }}\n{% endfor %}";
+
+/// A synthetic `gemma4` pack boots as `Gemma4` (P4, the first of the plan's
+/// "other model families"): the start-up log names the `Gemma4` dialect for
+/// the model, the model's cache folder exists and the chat render builds off
+/// the pack's own template - the shaping kit builds off the pack's tokenizer
+/// sections, so nothing is half-booted. (A real `gemma4` pack's `pre` is the
+/// Python's `SentencePiece` path, `tools/tokenizer.py` 88, which the tokenizer
+/// port refuses until that path lands; the synthetic pack rides the tiny
+/// qwen4 tokenizer the other boots use.)
+#[test]
+fn a_gemma4_pack_boots_as_gemma4() {
+    let dir = support::scratch("g4-boot");
+    let spec = PackSpec {
+        arch: Some("gemma4"),
+        template: Some(GEMMA4_TEMPLATE),
+        ..PackSpec::default()
+    };
+    let (pack, meta) = write_pack_at(&dir, "g4.basalt", &spec);
+    let (home, _code, err) = boot("g4-boot", &pack, "g4", json!({}));
+    assert!(
+        err.contains("model g4: dialect Gemma4,"),
+        "the start-up log names the Gemma4 dialect for the model: {err}"
+    );
+    assert!(
+        cache_folder(&home, &meta).is_dir(),
+        "the model's cache folder {} exists after boot",
+        cache_folder(&home, &meta).display()
     );
 }
 
