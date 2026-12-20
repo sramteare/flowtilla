@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use flowtilla_engine::basalt::pack::is_qwen4_template;
 use flowtilla_engine::basalt::render::{qwen4_effort_hook, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
-use flowtilla_engine::shaping::{DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
+use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
 use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
@@ -69,16 +70,8 @@ pub fn shape_model(
 
     Ok(ShapeModel {
         tok,
-        dialect: ShapeDialect {
-            // The qwen4 close texts (serve/models/qwen4.py 113-114).
-            texts: DialectTexts::qwen4(),
-            stop_ids,
-            // The base-class defaults (serve/models/__init__.py 24-26): the
-            // qwen4 dialect sets none of the three.
-            reasoning_ban: String::new(),
-            forced_call_ends_reply: false,
-            no_think_lead: String::new(),
-        },
+        // The qwen4 dialect's values from its spec, with these stop ids.
+        dialect: ShapeDialect::of(&super::super::SPEC, stop_ids),
         marks,
         // The model's parser factory, `Qwen4.parser` (serve/models/qwen4.py
         // 126-127).
@@ -143,6 +136,12 @@ pub fn render_model(tok: &'static Bpe) -> RenderModel {
         // entry for it.
         caps: Map::new(),
     }
+}
+
+/// The `Qwen4` family's media values, from its spec.
+#[must_use]
+pub fn media() -> MediaDialect {
+    MediaDialect::of(&super::super::SPEC, Qwen4::video_text, None)
 }
 
 /// The Qwen4 family, as a [`Family`].

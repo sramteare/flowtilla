@@ -17,6 +17,7 @@
 
 use flowtilla_models::parse::Event;
 
+use crate::family::DialectSpec;
 use crate::shaping::budget::{AnswerRoom, RequestBudget};
 use crate::shaping::close::{DialectTexts, ShapeEncode};
 use crate::shaping::detok::{Detokenizer, ShapeTok};
@@ -50,6 +51,18 @@ pub struct ShapeDialect {
 }
 
 impl ShapeDialect {
+    /// Build the value from Python's dialect attributes, as a [`DialectSpec`].
+    #[must_use]
+    pub fn of(spec: &DialectSpec, stop_ids: Vec<u32>) -> Self {
+        Self {
+            texts: DialectTexts::of(spec),
+            stop_ids,
+            reasoning_ban: spec.reasoning_ban.to_string(),
+            forced_call_ends_reply: spec.forced_call_ends_reply,
+            no_think_lead: spec.nothink_lead.to_string(),
+        }
+    }
+
     /// The DeepSeek-V4.1 dialect's values (`BASALT/serve/models/deepseek41.py`
     /// L237-262) over the base class, built from MF2's constants:
     /// `reasoning_ban` stays the base class's empty (L24: DeepSeek sets

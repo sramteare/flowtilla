@@ -49,6 +49,8 @@
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::byte_tok::ByteTokenizer;
 
+use crate::family::DialectSpec;
+
 /// The tokenizer seam of the close plan: Python's
 /// `self.tok.encode(text, parse_special=...)` - every call of S2165-2219
 /// leaves the `plain` ranges and the `cuts` at their defaults, so this seam
@@ -103,6 +105,18 @@ pub struct DialectTexts {
 }
 
 impl DialectTexts {
+    /// Build the value from Python's dialect attributes, as a [`DialectSpec`].
+    #[must_use]
+    pub fn of(spec: &DialectSpec) -> Self {
+        Self {
+            reasoning_close: spec.reasoning_close.to_string(),
+            reasoning_wrap_up: spec.reasoning_wrap_up.to_string(),
+            answer_lead: spec.answer_lead.to_string(),
+            call_newlines: spec.call_newlines,
+            thinks_in_blocks: spec.thinks_in_blocks,
+        }
+    }
+
     /// The Qwen values (`BASALT/serve/models/qwen.py` L13-14) over the base
     /// class: no answer lead (L22) and two call newlines (L26).
     #[must_use]

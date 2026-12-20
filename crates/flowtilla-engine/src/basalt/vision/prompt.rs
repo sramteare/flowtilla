@@ -19,6 +19,7 @@ use crate::basalt::session::text_prompt::{overflow_error_text, room_error_text};
 use crate::basalt::vision::cache::MediaResult;
 use crate::basalt::vision::sources::{IMAGE, VIDEO};
 use crate::basalt::vision::video::{Sampling, VideoOptions};
+use crate::family::DialectSpec;
 use crate::generate::{ChatMessage, ContentPart, Role};
 use crate::outcome::EngineError;
 use crate::shaping::CTX_SLACK;
@@ -57,6 +58,26 @@ pub struct MediaDialect {
     /// up as specials). `None` for the Qwen family, `DeepSeek41` and `Gemma4`
     /// (none overrides `image_ids`).
     pub image_wrap: Option<(&'static str, &'static str)>,
+}
+
+impl MediaDialect {
+    /// Build the value from Python's dialect attributes, as a [`DialectSpec`].
+    #[must_use]
+    pub fn of(
+        spec: &DialectSpec,
+        video_text: fn(&[f64], usize) -> String,
+        image_wrap: Option<(&'static str, &'static str)>,
+    ) -> Self {
+        Self {
+            image_pad: spec.image_pad,
+            image_start: spec.image_start,
+            video_pad: spec.video_pad,
+            video_marker: spec.video_marker,
+            video_text,
+            video_max_tokens: spec.video_max_tokens,
+            image_wrap,
+        }
+    }
 }
 
 /// The Qwen dialect's media values (basalt @ 0db0a4faa `serve/models/qwen.py`

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use flowtilla_engine::basalt::render::RenderModel;
+use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
@@ -40,9 +41,8 @@ pub fn shape_model(
 
     Ok(ShapeModel {
         tok,
-        // The DeepSeek41 dialect's values (`ShapeDialect::deepseek41`: the
-        // MF2 constants over the base class) with these stop ids.
-        dialect: ShapeDialect::deepseek41(stop_ids),
+        // The DeepSeek41 dialect's values from its spec, with these stop ids.
+        dialect: ShapeDialect::of(&super::super::SPEC, stop_ids),
         // The DeepSeek41 dialect marks nothing: `marked_controls` is the
         // base class's empty tuple (serve/models/__init__.py 35), so
         // `Service.marks` (serve/service.py 136-147) is empty.
@@ -68,6 +68,12 @@ pub fn shape_model(
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,
     })
+}
+
+/// The `DeepSeek41` family's media values, from its spec.
+#[must_use]
+pub fn media() -> MediaDialect {
+    MediaDialect::of(&super::super::SPEC, DeepSeek41::video_text, None)
 }
 
 /// The `DeepSeek41` family, as a [`Family`].

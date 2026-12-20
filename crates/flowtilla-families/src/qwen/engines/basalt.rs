@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use flowtilla_engine::basalt::render::{RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
-use flowtilla_engine::shaping::{DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
+use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
@@ -47,17 +48,8 @@ pub fn shape_model(
 
     Ok(ShapeModel {
         tok,
-        dialect: ShapeDialect {
-            // The Qwen close texts (serve/models/qwen.py 13-14, over the
-            // base class: no answer lead and two call newlines).
-            texts: DialectTexts::qwen(),
-            stop_ids,
-            // The base-class defaults (serve/models/__init__.py 24-26): the
-            // Qwen dialect sets none of the three.
-            reasoning_ban: String::new(),
-            forced_call_ends_reply: false,
-            no_think_lead: String::new(),
-        },
+        // The Qwen dialect's values from its spec, with these stop ids.
+        dialect: ShapeDialect::of(&super::super::SPEC, stop_ids),
         // The Qwen dialect marks nothing: `marked_controls` is the base
         // class's empty tuple (serve/models/__init__.py 35), so
         // `Service.marks` (serve/service.py 136-147) is empty.
@@ -135,6 +127,12 @@ pub fn render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderMo
         // is today's answer.
         caps: Map::new(),
     })
+}
+
+/// The `Qwen` family's media values, from its spec.
+#[must_use]
+pub fn media() -> MediaDialect {
+    MediaDialect::of(&super::super::SPEC, Qwen::video_text, None)
 }
 
 /// The Qwen family, as a [`Family`].
