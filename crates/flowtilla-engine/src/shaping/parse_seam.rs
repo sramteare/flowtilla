@@ -1,7 +1,6 @@
 //! The parser seam the Shaper reads through: `trait ShapeParser` of the LA7
 //! design, implemented for the models crate's output parsers
 //! (`flowtilla_models::parse::OutputParser`,
-//! `flowtilla_models::qwen4_dialect::Qwen4Parser`,
 //! `flowtilla_models::deepseek41_dialect::DeepseekParser` and
 //! `flowtilla_models::gemma4_dialect::Gemma4Parser` and
 //! `flowtilla_models::museglimmer_dialect::GlimmerParser`) using their public
@@ -25,7 +24,6 @@ use flowtilla_models::deepseek41_dialect::DeepseekParser;
 use flowtilla_models::gemma4_dialect::Gemma4Parser;
 use flowtilla_models::museglimmer_dialect::{GlimmerParser, GlimmerState};
 use flowtilla_models::parse::{Event, OutputParser, ParserState};
-use flowtilla_models::qwen4_dialect::Qwen4Parser;
 
 /// The parser's state as the Shaper reads it: the Python `parser.state`
 /// strings (`"reasoning"`, `"content"`, `"call"`) plus the `"between"` of a
@@ -93,32 +91,6 @@ impl ShapeParser for OutputParser {
 
     fn ends_in_a_quote(&self) -> bool {
         OutputParser::ends_in_a_quote(self)
-    }
-}
-
-impl ShapeParser for Qwen4Parser {
-    fn feed(&mut self, delta: &str, final_: bool) -> Vec<Event> {
-        Qwen4Parser::feed(self, delta, final_)
-    }
-
-    fn finish(&mut self) -> Vec<Event> {
-        Qwen4Parser::finish(self)
-    }
-
-    fn state(&self) -> PState {
-        match Qwen4Parser::state(self) {
-            ParserState::Reasoning => PState::Reasoning,
-            ParserState::Content => PState::Content,
-            ParserState::Call => PState::Call,
-        }
-    }
-
-    fn buf(&mut self) -> &str {
-        Qwen4Parser::buf(self)
-    }
-
-    fn ends_in_a_quote(&self) -> bool {
-        Qwen4Parser::ends_in_a_quote(self)
     }
 }
 

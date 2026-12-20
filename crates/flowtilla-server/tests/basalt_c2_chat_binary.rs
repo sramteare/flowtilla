@@ -1044,7 +1044,7 @@ fn a_plain_qwen_pack_refuses_chat_and_sends_nothing() {
 /// first ("System message must be at the beginning."), and that template is not the Qwen4 one - b0
 /// runs the reference with `--mock-engine`, pack-less, on the plain Qwen dialect - while Python's
 /// Qwen4 encoder renders a `developer` message as the system turn it is
-/// (`crates/flowtilla-models/src/qwen4_encoding.rs` 340-341, Python 160-161) and
+/// (`crates/flowtilla-families/src/qwen4/encoding.rs` 340-341, Python 160-161) and
 /// `render_corpus.json` records that render. The assertion in (c) holds that case's handler body to
 /// the one message above, so this list cannot hide any other case.
 const MOCK_TEMPLATE_REFUSALS: [&str; 1] = ["anthropic-developer_message_after_the_first"];

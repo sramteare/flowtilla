@@ -53,12 +53,12 @@ use flowtilla_models::bpe::Bpe;
 
 /// The LE4b test models, whole - as `tests/basalt_le4_render.rs` 35-36 and
 /// `tests/basalt_le4_render_route.rs` 17-18 include them.
-#[path = "data/basalt_le4/render_models.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
 mod render_models;
 
 /// The LA5 corpus reader and its `GenRequest` conversion (`tests/basalt_le4_render.rs` 32-33), the
 /// only way into `crates/flowtilla-models/tests/data/qwen4/encoding_corpus.jsonl` this file uses.
-#[path = "data/basalt_le4/render_helpers.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_helpers.rs"]
 mod render_helpers;
 
 #[path = "support/renderers.rs"]
@@ -260,10 +260,12 @@ fn scratch(name: &str) -> PathBuf {
 /// the file the tests read (the raw-byte tee, as `tests/basalt_s_text_cap.rs` uses it).
 fn engine_bin(dir: &Path) -> String {
     use std::os::unix::fs::PermissionsExt;
-    let tee = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/basalt_la4/tee_engine.py")
-        .display()
-        .to_string();
+    let tee = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-engine/tests/basalt_la4/tee_engine.py"
+    ))
+    .display()
+    .to_string();
     let rec = dir.join("stdin.bin");
     let bin = dir.join("run_engine.sh");
     std::fs::write(

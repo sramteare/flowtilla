@@ -13,12 +13,14 @@ use flowtilla_engine::generate::{
 use flowtilla_models::bpe::Bpe;
 use serde_json::Value;
 
-/// The LA5 encoding corpus, relative to this crate's directory (the tests run
-/// with the package root as the working directory).
-const CORPUS: &str = "../flowtilla-models/tests/data/qwen4/encoding_corpus.jsonl";
+/// The LA5 encoding corpus, in the models crate's test data.
+const CORPUS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../flowtilla-models/tests/data/qwen4/encoding_corpus.jsonl"
+);
 
 /// Every case line of the corpus; the `{"header": ...}` line and blanks are
-/// skipped (the reader of `crates/flowtilla-models/tests/qwen4_encoding.rs`).
+/// skipped (the reader of `crates/flowtilla-families/tests/qwen4_encoding.rs`).
 pub fn corpus_cases() -> Vec<Value> {
     let text = std::fs::read_to_string(CORPUS).unwrap_or_else(|e| panic!("read {CORPUS}: {e}"));
     let mut cases = Vec::new();
@@ -202,7 +204,7 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
 }
 
 /// The `BASALTMF` v2 index entry of one section, read by seek (the reader of
-/// `crates/flowtilla-models/tests/qwen4_encoding.rs` 174-208).
+/// `crates/flowtilla-families/tests/qwen4_encoding.rs` 174-208).
 fn section_of(pack_path: &Path, want: &str) -> Result<Vec<u8>, String> {
     let mut file = File::open(pack_path).map_err(|e| format!("open {}: {e}", pack_path.display()))?;
     let mut head = [0u8; 64];

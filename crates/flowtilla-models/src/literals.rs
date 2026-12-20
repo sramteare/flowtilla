@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 /// Python `frontend.unmark_think_literals` (basalt @ 0db0a4faa
 /// `serve/frontend.py` 537-555) with the tags of one dialect (`tags` as
-/// `flowtilla_models::qwen_dialect::literal_tags` returns it: tag text, mark
+/// `flowtilla_models::dialect_base::literal_tags` returns it: tag text, mark
 /// char). The prompt with every mark restored to its tag text, plus the
 /// restored tags' (start, end) BYTE spans in the output. Marks map back to
 /// tags by inverting the list, so when two tags share a mark the LAST one

@@ -11,7 +11,7 @@ use flowtilla_models::parse::OutputParser;
 
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
-use shaper_dialect::{marks, qwen_dialect};
+use shaper_dialect::{marks, qwen_shape_dialect};
 #[path = "data/shaping_la7/shaper_units.rs"]
 mod shaper_units;
 
@@ -61,7 +61,7 @@ fn a_soft_stop_is_returned_once_per_pass() {
     assert!(budget > 40, "the auto room leaves a real budget ({budget})");
     let (mut shaper, _) = Shaper::new(
         cfg,
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, false),
@@ -123,7 +123,7 @@ fn answer_now_is_sticky() {
     let tok = ByteTokenizer::new();
     let (mut shaper, _) = Shaper::new(
         unit_cfg(true),
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, false),

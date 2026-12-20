@@ -12,7 +12,7 @@ use flowtilla_models::parse::OutputParser;
 
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
-use shaper_dialect::{marks, qwen_dialect};
+use shaper_dialect::{marks, qwen_shape_dialect};
 #[path = "data/shaping_la7/shaper_units.rs"]
 mod shaper_units;
 
@@ -31,7 +31,7 @@ fn the_end_token_in_the_reasoning_is_not_counted_a_plain_stop_keeps_it() {
     assert_eq!(end_ids.len(), 1, "the end token is one id");
     let (mut shaper, opening) = Shaper::new(
         unit_cfg(true),
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, false),
@@ -52,7 +52,7 @@ fn the_end_token_in_the_reasoning_is_not_counted_a_plain_stop_keeps_it() {
     );
     let (mut shaper, _) = Shaper::new(
         unit_cfg(false),
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(false, None, false),
@@ -76,7 +76,7 @@ fn thinking_n_counts_the_state_before_the_feed() {
     let tok = ByteTokenizer::new();
     let (mut shaper, _) = Shaper::new(
         unit_cfg(true),
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, true),
@@ -111,7 +111,7 @@ fn the_loop_guard_breaks_on_the_run_of_identical_thinking_tokens() {
     };
     let (mut shaper, _) = Shaper::new(
         cfg,
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, false),

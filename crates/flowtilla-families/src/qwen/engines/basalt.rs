@@ -7,11 +7,11 @@ use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::jinja::ChatTemplate;
+use flowtilla_models::effort::EffortInput;
+use flowtilla_models::jinja::{ChatTemplate, TemplateError};
 use flowtilla_models::literals::control_literals;
 use flowtilla_models::parse::OutputParser;
-use flowtilla_models::qwen4_dialect::EffortInput;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use crate::kit::{stop_ids_of, template_of, tokenizer_of};
 
@@ -31,7 +31,7 @@ impl Renderer for QwenRenderer {
     }
 
     fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
-        flowtilla_engine::basalt::render::qwen::render(
+        render(
             model,
             &self.template,
             input.messages,
@@ -41,6 +41,77 @@ impl Renderer for QwenRenderer {
             input.preserve,
         )
     }
+}
+
+/// The `Jinja` arm of the render's template match (the parent's
+/// [`render_text`](flowtilla_engine::basalt::render::render_text)): the marking path over the
+/// template (basalt @ 0db0a4faa, `serve/service.py` 1373-1381), with the
+/// request's preserve as the template's `preserve_thinking`.
+///
+/// # Errors
+///
+/// The parent's 400 `invalid_request_error` for the template's request
+/// errors and 500 `server_error` for its other failures.
+pub fn render(
+    model: &RenderModel,
+    template: &ChatTemplate,
+    messages: &Value,
+    tools: Option<&Value>,
+    thinking: bool,
+    effort: Option<&str>,
+    preserve: Option<bool>,
+) -> Result<Rendered, EngineError> {
+    let mut kwargs = Map::new();
+    if !thinking {
+        kwargs.insert("enable_thinking".to_string(), json!(false));
+    }
+    if let Some(eff) = effort {
+        kwargs.insert("reasoning_effort".to_string(), json!(eff));
+    }
+    // `preserve_reasoning` as the template's own `preserve_thinking`
+    // kwarg: Python's `preserve_kwargs` (serve/frontend.py 156-163)
+    // answers {} for None but `{"preserve_reasoning": value}` for ANY
+    // bool, and `template_kwargs` (serve/models/__init__.py 44-50)
+    // renames the PRESENT key to `preserve_thinking`, keeping the value
+    // (frontend.py 743 updates the kwargs with it). So a request that
+    // names the ask - true OR false - reaches the template with the
+    // same bool; only None keeps the kwarg absent. The template reads
+    // the word as its own switch: false renders an assistant turn
+    // before the last query WITHOUT its think block (a turn after the
+    // last query keeps its thinking - the template's own rule; the
+    // reasoning stays in the messages the template reads).
+    if let Some(preserve) = preserve {
+        kwargs.insert("preserve_thinking".to_string(), json!(preserve));
+    }
+    // Qwen3.8 step 1c: the Jinja render marks the literal tags before
+    // the template and restores them after (basalt @ 0db0a4faa,
+    // serve/service.py 1373-1381); the Qwen4 arm above never marks.
+    let (render_messages, render_tools, changed) = match messages {
+        Value::Array(msgs) => {
+            let (marked, marked_tools, changed) =
+                flowtilla_models::literals::mark_think_literals(msgs, tools, &model.literal_tags);
+            (Value::Array(marked), marked_tools, changed)
+        }
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => {
+            (other.clone(), tools.cloned(), false)
+        }
+    };
+    let text = template
+        .render(&render_messages, render_tools.as_ref(), true, &kwargs)
+        .map_err(|e| match e {
+            TemplateError::Request(message) => flowtilla_engine::basalt::render::request_error(message),
+            TemplateError::Template(message) => EngineError::Failed {
+                status: Some(500),
+                kind: "server_error".to_string(),
+                message,
+            },
+        })?;
+    let (body, plain) = if changed {
+        flowtilla_models::literals::unmark_think_literals(&text, &model.literal_tags)
+    } else {
+        (text, Vec::new())
+    };
+    Ok((body, plain, Vec::new()))
 }
 
 /// The dialect's stop texts both ported Qwen dialects spell: `stop_texts =
@@ -109,7 +180,7 @@ pub fn shape_model(
 /// The Qwen dialect's `effort_level` (`basalt @ 0db0a4faa,
 /// serve/models/__init__.py` 53-57, the base class Qwen does not override):
 /// the frontend's level as this model's template takes it, through
-/// `flowtilla_models::qwen_dialect::effort_level` of [`EffortInput::Str`]
+/// `crate::qwen::dialect::effort_level` of [`EffortInput::Str`]
 /// (the module path: the name `effort_level` here is Qwen4's); the `Err` is
 /// Python's `ValueError`, which a string level never raises.
 ///
@@ -118,7 +189,7 @@ pub fn shape_model(
 /// The `Err` is Python's `ValueError` message, which a string level never
 /// raises.
 pub fn effort(level: &str) -> Result<String, String> {
-    flowtilla_models::qwen_dialect::effort_level(&EffortInput::Str(level.to_string()))
+    crate::qwen::dialect::effort_level(&EffortInput::Str(level.to_string()))
 }
 
 /// One Qwen-dialect model's chat render: the pack's own Jinja chat template
@@ -143,7 +214,7 @@ pub fn render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderMo
         // family's lead, which Qwen does not set.
         no_think_lead: String::new(),
         // `forced_opening` (`serve/models/qwen.py` 38-39).
-        forced_opening: flowtilla_models::qwen_dialect::forced_opening,
+        forced_opening: crate::qwen::dialect::forced_opening,
         // `fit_max_tokens` false: Python's default; the config cannot set it
         // yet.
         fit_max_tokens: false,
@@ -152,7 +223,7 @@ pub fn render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderMo
         // `minimal_off` true: `minimal_effort = False`
         // (`serve/models/__init__.py` 38), not overridden by Qwen.
         minimal_off: true,
-        literal_tags: flowtilla_models::qwen_dialect::literal_tags(&refs),
+        literal_tags: flowtilla_models::dialect_base::literal_tags(&refs),
         // The Qwen caps are not wired into the facts table yet: the empty map
         // is today's answer.
         caps: Map::new(),
@@ -207,14 +278,14 @@ impl Family for Qwen {
     }
 
     fn forced_opening(name: Option<&str>) -> String {
-        flowtilla_models::qwen_dialect::forced_opening(name)
+        crate::qwen::dialect::forced_opening(name)
     }
 
     fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-        flowtilla_models::qwen_dialect::literal_tags(controls)
+        flowtilla_models::dialect_base::literal_tags(controls)
     }
 
     fn video_text(times: &[f64], rows: usize) -> String {
-        flowtilla_models::qwen_dialect::video_text(times, rows)
+        crate::qwen::dialect::video_text(times, rows)
     }
 }

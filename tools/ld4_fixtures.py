@@ -50,13 +50,13 @@ import json
 import os
 import sys
 from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
-if "BASALT_REF" not in os.environ:
-    raise SystemExit(
-        "BASALT_REF is not set: it names the Python reference tree to run the real Assembler in.\n"
-        "    export BASALT_REF=/path/to/basalt\n"
-        "    $BASALT_REF/.venv/bin/python -I tools/ld4_fixtures.py"
-    )
 ROOT = Path(os.environ["BASALT_REF"])
 sys.path.insert(0, str(ROOT))
 

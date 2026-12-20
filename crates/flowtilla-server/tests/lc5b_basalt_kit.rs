@@ -19,8 +19,8 @@ use std::sync::Arc;
 use flowtilla_engine::basalt::backend::session_task::SinkFacts;
 use flowtilla_engine::generate::{GenRequest, ReasoningSpec};
 use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
+use flowtilla_families::qwen4::dialect::{mark, Qwen4Parser};
 use flowtilla_models::parse::OutputParser;
-use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
 use flowtilla_server::basalt_kit::{
     deepseek41_shape_model, gemma4_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model, KitError,
     KitSettings,
@@ -248,7 +248,7 @@ fn a_zero_default_reasoning_budget_is_no_budget() {
 /// (`DialectTexts::of`, `serve/models/qwen.py 13-14`). The pre check is
 /// the dialect's call now (`PK2`): a qwen4 `pre` builds here too.
 #[test]
-fn the_qwen_kit_carries_the_qwen_dialect_s_stop_texts_and_no_marks() {
+fn the_qwen_kit_carries_the_qwen_stop_texts_and_no_marks() {
     let m = qwen_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the Qwen kit builds");
     assert_eq!(
         m.dialect.stop_ids, STOP_IDS,

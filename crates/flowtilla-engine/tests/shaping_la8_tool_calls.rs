@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
-use shaper_dialect::{marks, qwen_dialect};
+use shaper_dialect::{marks, qwen_shape_dialect};
 #[path = "data/shaping_la7/shaper_units.rs"]
 mod shaper_units;
 use shaper_units::unit_cfg;
@@ -328,7 +328,7 @@ fn a_whole_call_without_tool_start_counts() {
     // The parser is built here with stream_tools OFF, the way
     // data/shaping_la7/shaper_start.rs:17-21 builds it with `true`.
     let parser = OutputParser::new(false, Some(&tools()), false);
-    let (mut shaper, opening) = Shaper::new(call_cfg(false), qwen_dialect(tok), &tok, marks(), parser);
+    let (mut shaper, opening) = Shaper::new(call_cfg(false), qwen_shape_dialect(tok), &tok, marks(), parser);
     let _plan = shaper.begin_pass();
     let mut events = opening;
     events.extend(feed(&mut shaper, tok, CALL_TEXT).events);
