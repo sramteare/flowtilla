@@ -1212,6 +1212,23 @@ async fn identity_session_term_ends_server_and_engine() {
             .collect::<Vec<_>>(),
         boot.tails()
     );
+    // The loop above breaks on a session with no LIVE member, and a zombie
+    // is no live member (`live_in_session`) - but a zombie still has a
+    // `/proc/<pid>` entry until its parent reaps it, and the loop's
+    // `try_wait` runs BEFORE its scan, so a server that exits between the
+    // two leaves the loop broken on a zombie nobody has reaped yet. Reap
+    // (bounded) before judging the pid gone: a server still alive here
+    // keeps `/proc/<pid>` and fails below, as it should.
+    let reap_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if boot.owns {
+            let _ = boot.child.try_wait();
+        }
+        if !Path::new(&format!("/proc/{}", boot.pid)).exists() || std::time::Instant::now() >= reap_deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(
         !Path::new(&format!("/proc/{}", boot.pid)).exists(),
         "flowtilla {} outlived the session TERM",
