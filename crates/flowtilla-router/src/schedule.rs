@@ -614,6 +614,7 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     core.stopping = true;
     core.vram_queued.clear();
+    core.vram_applying.clear();
     // F11: a hold still booked or draining leaves with the server, so the books do
     // not disagree once the shutdown is done (R2.1: the terminal move takes the
     // turn, `residents` and the cards with it).
@@ -680,12 +681,12 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
 ///
 /// Python: `Router.vram` (`serve/router.py` L916-927): `svc.vram_reserve` for
 /// every service and `active.vram(reserve_mib)` for the shown model's engine.
-pub fn on_vram_reserve(core: &mut Core, reserve_mib: Option<u64>) -> Vec<Effect> {
+pub fn on_vram_reserve(core: &mut Core, reserve_mib: Option<u64>, skip: &[ModelId]) -> Vec<Effect> {
     let shown = core.current;
     // Models with no engine keep the figure (or lose it for `None`) for their
-    // next load; loaded models are answered below.
+    // next load; active models are answered below.
     for model in core.models.keys().copied().collect::<Vec<_>>() {
-        if !model_loaded(core, model) {
+        if !model_active(core, model) {
             store_reserve(core, model, reserve_mib);
         }
     }
@@ -693,7 +694,7 @@ pub fn on_vram_reserve(core: &mut Core, reserve_mib: Option<u64>) -> Vec<Effect>
         .models
         .keys()
         .copied()
-        .filter(|model| model_loaded(core, *model))
+        .filter(|model| model_active(core, *model))
         .collect();
     if let Some(current) = shown {
         if loaded.contains(&current) {
@@ -704,6 +705,16 @@ pub fn on_vram_reserve(core: &mut Core, reserve_mib: Option<u64>) -> Vec<Effect>
     let mut answers: Vec<(ModelId, VramAnswer)> = Vec::new();
     let mut effects = Vec::new();
     for model in &loaded {
+        if skip.contains(model) {
+            answers.push((
+                *model,
+                VramAnswer {
+                    status: VramStatus::Error("this engine cannot resize its VRAM use".to_string()),
+                    reserve_mib,
+                },
+            ));
+            continue;
+        }
         let (answer, mut made) = answer_loaded_model(core, *model, reserve_mib);
         effects.append(&mut made);
         answers.push((*model, answer));
@@ -740,16 +751,19 @@ pub fn on_vram_reserve(core: &mut Core, reserve_mib: Option<u64>) -> Vec<Effect>
     effects
 }
 
-/// Whether any replica of `model` is Resident, Asleep or Parked: a loaded model.
-fn model_loaded(core: &Core, model: ModelId) -> bool {
+/// Whether any replica of `model` stands in a state other than `Cold`: an
+/// engine exists or is coming up, so the reserve is answered, not only stored.
+fn model_active(core: &Core, model: ModelId) -> bool {
     core.models.get(&model).is_some_and(|entry| {
-        entry.replicas.iter().any(|replica| {
-            matches!(
-                core.replicas.get(replica).map(|entry| &entry.state),
-                Some(ReplicaState::Resident { .. } | ReplicaState::Asleep { .. } | ReplicaState::Parked { .. })
-            )
-        })
+        entry
+            .replicas
+            .iter()
+            .any(|replica| matches!(core.replicas.get(replica).map(|entry| &entry.state), Some(state) if !matches!(state, ReplicaState::Cold)))
     })
+}
+
+fn replica_state(core: &Core, replica: ReplicaId) -> Option<&ReplicaState> {
+    core.replicas.get(&replica).map(|entry| &entry.state)
 }
 
 /// Keep `reserve_mib` on every replica of `model` (`None` removes it).
@@ -769,55 +783,95 @@ fn store_reserve(core: &mut Core, model: ModelId, reserve_mib: Option<u64>) {
     }
 }
 
-/// Apply `reserve_mib` to a loaded model now: resident engines get the effect,
-/// asleep/parked models keep the figure for the wake.
+/// Apply `reserve_mib` to a loaded model now: resident engines get the effect
+/// and are tracked in `vram_applying` until the actor reports; transitional
+/// replicas (Loading/Waking/Sleeping/Parking) get the effect so the actor's
+/// pending entry is replaced (or removed for `None`); asleep/parked models
+/// keep the figure for the wake.
 fn apply_model_now(core: &mut Core, model: ModelId, reserve_mib: Option<u64>) -> (VramStatus, Vec<Effect>) {
-    let resident = core.models.get(&model).is_some_and(|entry| {
-        entry.replicas.iter().any(|replica| {
-            matches!(
-                core.replicas.get(replica).map(|entry| &entry.state),
-                Some(ReplicaState::Resident { .. })
-            )
-        })
-    });
-    store_reserve(core, model, reserve_mib);
-    if !resident {
-        return (VramStatus::Asleep, Vec::new());
-    }
     let replicas = core
         .models
         .get(&model)
         .map_or_else(Vec::new, |entry| entry.replicas.clone());
-    let mut effects = Vec::new();
-    if reserve_mib.is_some() {
-        for replica in replicas {
-            effects.extend(crate::core::transitions::reserve_effects(core, replica, false));
+    let resident: Vec<ReplicaId> = replicas
+        .iter()
+        .copied()
+        .filter(|replica| matches!(replica_state(core, *replica), Some(ReplicaState::Resident { .. })))
+        .collect();
+    store_reserve(core, model, reserve_mib);
+    if !resident.is_empty() {
+        let mut effects = Vec::new();
+        if reserve_mib.is_some() {
+            for replica in &replicas {
+                effects.extend(crate::core::transitions::reserve_effects(core, *replica, false));
+            }
+        } else {
+            let name = core
+                .models
+                .get(&model)
+                .map_or_else(String::new, |entry| entry.name.clone());
+            for replica in &replicas {
+                effects.push(Effect::Log {
+                    line: format!("applying the VRAM reserve of {name}"),
+                });
+                effects.push(Effect::ApplyVramReserve {
+                    replica: *replica,
+                    reserve_mib: None,
+                });
+            }
         }
-    } else {
-        let name = core
-            .models
-            .get(&model)
-            .map_or_else(String::new, |entry| entry.name.clone());
-        for replica in replicas {
-            effects.push(Effect::Log {
-                line: format!("applying the VRAM reserve of {name}"),
-            });
-            effects.push(Effect::ApplyVramReserve {
-                replica,
-                reserve_mib: None,
-            });
+        let set = core.vram_applying.entry(model).or_default();
+        for replica in resident {
+            set.insert(replica);
         }
+        return (VramStatus::Ok, effects);
     }
-    (VramStatus::Ok, effects)
+    let transitional: Vec<ReplicaId> = replicas
+        .iter()
+        .copied()
+        .filter(|replica| {
+            matches!(
+                replica_state(core, *replica),
+                Some(
+                    ReplicaState::Loading { .. }
+                        | ReplicaState::Waking { .. }
+                        | ReplicaState::Sleeping { .. }
+                        | ReplicaState::Parking { .. }
+                )
+            )
+        })
+        .collect();
+    let asleepish = replicas.iter().any(|replica| {
+        matches!(
+            replica_state(core, *replica),
+            Some(
+                ReplicaState::Asleep { .. }
+                    | ReplicaState::Parked { .. }
+                    | ReplicaState::Sleeping { .. }
+                    | ReplicaState::Parking { .. }
+                    | ReplicaState::Waking { .. }
+            )
+        )
+    });
+    let effects: Vec<Effect> = transitional
+        .into_iter()
+        .map(|replica| Effect::ApplyVramReserve { replica, reserve_mib })
+        .collect();
+    (
+        if asleepish {
+            VramStatus::Asleep
+        } else {
+            VramStatus::NotLoaded
+        },
+        effects,
+    )
 }
 
-/// Answer a loaded model: queue while a turn of it runs, apply now otherwise.
+/// Answer an active model: queue while a holding turn of it runs, apply now
+/// otherwise. A non-holding running turn (a `/v1/load` over a loading pool
+/// replica) does not hold the apply.
 fn answer_loaded_model(core: &mut Core, model: ModelId, reserve_mib: Option<u64>) -> (VramAnswer, Vec<Effect>) {
-    let running = core
-        .turns
-        .values()
-        .any(|entry| entry.model == model && matches!(entry.state, TurnState::Running { .. }));
-    if running {
+    if core.running_by.get(&model).copied().unwrap_or(0) > 0 {
         let replaced = core.vram_queued.contains_key(&model);
         core.vram_queued.insert(model, reserve_mib);
         return (
@@ -828,13 +882,50 @@ fn answer_loaded_model(core: &mut Core, model: ModelId, reserve_mib: Option<u64>
             Vec::new(),
         );
     }
+    // Apply now, clearing any stale queued entry left by a turn that ended
+    // without a leave (e.g. a failed load turn).
+    core.vram_queued.remove(&model);
     let (status, effects) = apply_model_now(core, model, reserve_mib);
     (VramAnswer { status, reserve_mib }, effects)
 }
 
-/// Apply the queued reserve of `model` when its last running turn has left.
-/// Re-checks loadedness at this moment: an unloaded model drops its entry and
-/// keeps the figure for its next load.
+/// An actor `Event::VramApplied`: drop the replica from its model's applying
+/// set; the dispatch pass then grants waiting turns once the set is empty.
+/// Unknown or stale replicas change nothing.
+pub fn on_vram_applied(core: &mut Core, replica: ReplicaId) {
+    let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
+        return;
+    };
+    let empty = {
+        let Some(set) = core.vram_applying.get_mut(&model) else {
+            return;
+        };
+        set.remove(&replica);
+        set.is_empty()
+    };
+    if empty {
+        core.vram_applying.remove(&model);
+    }
+}
+
+/// Drop applying entries whose replica has left `Resident`, so a death or
+/// unload during an apply cannot stick the gate.
+pub fn prune_vram_applying(core: &mut Core) {
+    let resident: std::collections::BTreeSet<ReplicaId> = core
+        .replicas
+        .iter()
+        .filter(|(_, entry)| matches!(entry.state, ReplicaState::Resident { .. }))
+        .map(|(replica, _)| *replica)
+        .collect();
+    for set in core.vram_applying.values_mut() {
+        set.retain(|replica| resident.contains(replica));
+    }
+    core.vram_applying.retain(|_, set| !set.is_empty());
+}
+
+/// Apply the queued reserve of `model` when its last holding turn has left.
+/// Re-checks loadedness at this moment: a model with only cold replicas
+/// drops its entry and keeps the figure for its next load.
 fn apply_queued_for(core: &mut Core, model: ModelId) -> Vec<Effect> {
     if core.running_by.get(&model).copied().unwrap_or(0) != 0 {
         return Vec::new();
@@ -842,7 +933,7 @@ fn apply_queued_for(core: &mut Core, model: ModelId) -> Vec<Effect> {
     let Some(reserve_mib) = core.vram_queued.remove(&model) else {
         return Vec::new();
     };
-    if !model_loaded(core, model) {
+    if !model_active(core, model) {
         store_reserve(core, model, reserve_mib);
         return Vec::new();
     }

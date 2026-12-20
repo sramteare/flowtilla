@@ -895,7 +895,17 @@ impl Actor {
         if up {
             self.push_vram_reserve(replica, reserve_mib);
         } else {
-            self.pending_reserve.insert(replica, reserve_mib);
+            // A new figure replaces the pending one; `None` removes it, so
+            // nothing is sent when the engine comes up (Python re-applies
+            // nothing for None).
+            match reserve_mib {
+                Some(_) => {
+                    self.pending_reserve.insert(replica, reserve_mib);
+                }
+                None => {
+                    self.pending_reserve.remove(&replica);
+                }
+            }
         }
     }
 
@@ -906,13 +916,18 @@ impl Actor {
     /// not held for it. Every answer is logged and gone over - an
     /// `Unsupported` engine is the Python's engine without the `vram` method,
     /// which `serve/service.py` skips (L523, L534, L806), and a failed apply is
-    /// Python's warning line (L526-527, L809-810); neither is fatal and neither
-    /// is a core event.
+    /// Python's warning line (L526-527, L809-810); neither is fatal. Every
+    /// outcome reports `Event::VramApplied` so the core's gate can open.
     fn push_vram_reserve(&mut self, replica: ReplicaId, reserve_mib: Option<u64>) {
         let Some(backend) = self.backends.get(&replica).cloned() else {
             tracing::warn!("replica {replica:?} has no backend; the VRAM reserve of {reserve_mib:?} was not applied");
+            let tx = self.report_tx.clone();
+            self.side_tasks.spawn(async move {
+                let _ = tx.send(Event::VramApplied { replica });
+            });
             return;
         };
+        let tx = self.report_tx.clone();
         let bound = Duration::from_secs(flowtilla_engine::bounds::ENGINE_OP_S);
         self.side_tasks.spawn(async move {
             match timeout(bound, backend.vram_op(reserve_mib)).await {
@@ -935,6 +950,8 @@ impl Actor {
                     );
                 }
             }
+            // Every outcome reports: the core's gate opens only on this.
+            let _ = tx.send(Event::VramApplied { replica });
         });
     }
 

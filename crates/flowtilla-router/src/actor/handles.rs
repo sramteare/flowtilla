@@ -461,8 +461,8 @@ impl RouterHandle {
     ///
     /// [`RouterError::Busy`] when the bounded work channel is full
     /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
-    pub fn vram_reserve(&self, reserve_mib: Option<u64>) -> Result<ReplyWaiter, RouterError> {
-        self.command(Event::VramReserve { reserve_mib }, ReplyOwner::None)
+    pub fn vram_reserve(&self, reserve_mib: Option<u64>, skip: Vec<ModelId>) -> Result<ReplyWaiter, RouterError> {
+        self.command(Event::VramReserve { reserve_mib, skip }, ReplyOwner::None)
     }
 
     /// A read-only view (R2.9, R5).

@@ -211,6 +211,7 @@ fn a_reserve_applies_to_the_models_loaded_later() {
     // the word at once, the idle one keeps it for its own start.
     let effects = driver.step(Event::VramReserve {
         reserve_mib: Some(2048),
+        skip: Vec::new(),
     });
     assert_eq!(
         logged(&effects, "the 2048 MiB VRAM reserve"),
@@ -243,6 +244,7 @@ fn a_reserve_applies_to_the_models_loaded_later() {
     // A second `POST /vram` updates the figure every later start carries.
     driver.step(Event::VramReserve {
         reserve_mib: Some(3072),
+        skip: Vec::new(),
     });
     assert_eq!(driver.core().vram_reserve.get(&engine(&driver, a)), Some(&3072));
     driver.assert_invariants();

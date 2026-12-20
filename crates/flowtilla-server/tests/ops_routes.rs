@@ -611,4 +611,211 @@ async fn vram_row_of_an_incapable_model_is_an_error_row() {
         ]),
         "{body}"
     );
+    assert!(wait_for(|| b.vram_reserve_applied() == Some(Some(320))).await);
+    assert_eq!(a.vram_calls(), 0, "incapable model is not applied");
+}
+
+#[tokio::test]
+async fn vram_incapable_busy_co_resident_is_error_and_not_held() {
+    let gate = Gate::new();
+    // A is incapable; B is busy generating (shown, last registered).
+    let a = Arc::new(FakeBackend::builder("A").build());
+    let b = Arc::new(
+        FakeBackend::builder("B")
+            .can_vram(true)
+            .gate_generate(Arc::clone(&gate))
+            .build(),
+    );
+    let server = TestServer::start_with(
+        &["A", "B"],
+        vec![
+            Arc::clone(&a) as Arc<dyn ReplicaBackend>,
+            Arc::clone(&b) as Arc<dyn ReplicaBackend>,
+        ],
+        |cfg| {
+            cfg.co_resident = true;
+            cfg.control_wait = Duration::from_secs(5);
+            cfg.queue_beat = Duration::from_secs(1);
+        },
+    )
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engines start");
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "B", "messages": [{"role": "user", "content": "hi"}]}),
+            )
+            .await
+    });
+    assert!(
+        wait_for(|| b.generating() == 1).await,
+        "B request never reached the engine"
+    );
+    let (status, body) = server.post("/v1/vram", json!({"reserve_mib": 320})).await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["status"], "pending", "{body}");
+    assert_eq!(
+        body["models"],
+        json!([
+            {"model": "B", "status": "pending", "reserve_mib": 320, "replaced": false},
+            {"model": "A", "status": "error", "error": NO_VRAM}
+        ]),
+        "{body}"
+    );
+    assert_eq!(a.vram_calls(), 0);
+    // A's next request is not held by the incapable model's skip.
+    let (status, _body) = tokio::time::timeout(
+        Duration::from_secs(10),
+        server.driver().post(
+            "/v1/chat/completions",
+            json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]}),
+        ),
+    )
+    .await
+    .expect("A request answers");
+    assert_eq!(status, 200);
+    gate.release();
+    let (held_status, _) = tokio::time::timeout(Duration::from_secs(10), held)
+        .await
+        .expect("held joins")
+        .expect("held joins");
+    assert_eq!(held_status, 200);
+    assert!(wait_for(|| b.vram_reserve_applied() == Some(Some(320))).await);
+    assert_eq!(a.vram_calls(), 0, "incapable model saw no vram call");
+}
+
+#[tokio::test]
+async fn vram_co_resident_busy_other_pending_and_third_not_held() {
+    let gate = Gate::new();
+    let a = vram_backend("A");
+    let b = Arc::new(
+        FakeBackend::builder("B")
+            .can_vram(true)
+            .gate_generate(Arc::clone(&gate))
+            .build(),
+    );
+    let c = vram_backend("C");
+    let server = TestServer::start_with(
+        &["A", "B", "C"],
+        vec![
+            Arc::clone(&a) as Arc<dyn ReplicaBackend>,
+            Arc::clone(&b) as Arc<dyn ReplicaBackend>,
+            Arc::clone(&c) as Arc<dyn ReplicaBackend>,
+        ],
+        |cfg| {
+            cfg.co_resident = true;
+            cfg.control_wait = Duration::from_secs(5);
+            cfg.queue_beat = Duration::from_secs(1);
+        },
+    )
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engines start");
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "B", "messages": [{"role": "user", "content": "hi"}]}),
+            )
+            .await
+    });
+    assert!(wait_for(|| b.generating() == 1).await);
+    let (status, body) = server.post("/v1/vram", json!({"reserve_mib": 512})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "ok", "{body}");
+    let rows: Vec<_> = body["models"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|r| {
+            (
+                r["model"].as_str().unwrap_or("").to_string(),
+                r["status"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert!(rows.contains(&("B".to_string(), "pending".to_string())), "{rows:?}");
+    assert!(rows.contains(&("A".to_string(), "ok".to_string())), "{rows:?}");
+    let (status, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        server.driver().post(
+            "/v1/chat/completions",
+            json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]}),
+        ),
+    )
+    .await
+    .expect("A answers");
+    assert_eq!(status, 200);
+    gate.release();
+    let (held_status, _) = tokio::time::timeout(Duration::from_secs(10), held)
+        .await
+        .expect("held")
+        .expect("held");
+    assert_eq!(held_status, 200);
+    assert!(wait_for(|| b.vram_reserve_applied() == Some(Some(512))).await);
+}
+
+#[tokio::test]
+async fn a_request_arriving_while_a_resize_is_pending_waits_for_the_apply() {
+    let gate = Gate::new();
+    let engine = Arc::new(
+        FakeBackend::builder("A")
+            .can_vram(true)
+            .gate_generate(Arc::clone(&gate))
+            .build(),
+    );
+    let server = TestServer::start_with(&["A"], vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.queue_beat = Duration::from_secs(1);
+        cfg.control_wait = Duration::from_secs(5);
+    })
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engine starts");
+    let driver = server.driver();
+    let first = tokio::spawn(async move {
+        driver
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]}),
+            )
+            .await
+    });
+    assert!(wait_for(|| engine.generating() == 1).await);
+    let (status, body) = server.post("/v1/vram", json!({"reserve_mib": 512})).await;
+    assert_eq!(status, 202, "{body}");
+    let second = tokio::spawn(async move {
+        server
+            .driver()
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "again"}]}),
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !second.is_finished(),
+        "second request must wait while the resize is pending"
+    );
+    assert_eq!(engine.vram_calls(), 0);
+    gate.release();
+    let (status, _) = tokio::time::timeout(Duration::from_secs(10), first)
+        .await
+        .expect("first")
+        .expect("first");
+    assert_eq!(status, 200);
+    let (status, _) = tokio::time::timeout(Duration::from_secs(10), second)
+        .await
+        .expect("second")
+        .expect("second");
+    assert_eq!(status, 200);
+    assert_eq!(
+        engine.vram_reserve_applied(),
+        Some(Some(512)),
+        "resize applied before the second request completed"
+    );
 }

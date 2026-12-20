@@ -1438,7 +1438,7 @@ pub enum SleepResult {
 }
 
 /// How a `POST /v1/vram` reserve ended for one model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VramStatus {
     /// Applied to the model's resident engines at once.
     Ok,
@@ -1451,6 +1451,9 @@ pub enum VramStatus {
         /// An earlier queued reserve was replaced by this one.
         replaced: bool,
     },
+    /// The model's engine cannot resize its VRAM use; nothing was stored,
+    /// queued, gated or applied for it.
+    Error(String),
 }
 
 /// One model's answer to a `POST /v1/vram` reserve.
@@ -1700,6 +1703,17 @@ pub enum Event {
     VramReserve {
         /// The MiB of VRAM every engine keeps free; `None` is the bare `VRAM`.
         reserve_mib: Option<u64>,
+        /// Loaded models whose first replica cannot resize its VRAM use
+        /// (the route's `can_vram` check): answered `Error`, and nothing is
+        /// stored, queued, gated or applied for them.
+        skip: Vec<ModelId>,
+    },
+    /// A `push_vram_reserve` side task finished, with any outcome: the
+    /// replica's apply is done and the model's gate may open once its
+    /// last applying replica reports.
+    VramApplied {
+        /// The replica whose apply finished.
+        replica: ReplicaId,
     },
     /// The server is stopping (F11).
     Stop,

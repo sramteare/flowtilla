@@ -1127,10 +1127,14 @@ impl Run {
                 }
                 // The probe the core asks for is the harness's own: `book_reserve`
                 // already feeds the `PidLiveness` the watcher reads back (R2.2 step 6).
+                Effect::ApplyVramReserve { replica, .. } => {
+                    // The actor's side task finishes and reports, whatever
+                    // the outcome; the core's gate opens on the report.
+                    self.due.push(Event::VramApplied { replica: *replica });
+                }
                 Effect::Kill { .. }
                 | Effect::PersistRamNeeds
                 | Effect::PidProbe { .. }
-                | Effect::ApplyVramReserve { .. }
                 | Effect::RequestAccounted { .. }
                 | Effect::TotalsReset { .. } => {}
             }
@@ -1682,6 +1686,7 @@ impl Run {
                     line,
                     Event::VramReserve {
                         reserve_mib: Some(reserve_mib),
+                        skip: Vec::new(),
                     },
                 );
             }
@@ -2523,7 +2528,8 @@ fn describe_event(event: &Event) -> String {
         Event::Unload(unload) => format!("/unload {:?}", unload.model),
         Event::Reserve(reserve) => format!("reserve {:?} by {:?}", reserve.cards, reserve.holder),
         Event::Release(release) => format!("release {:?} by {:?}", release.cards, release.holder),
-        Event::VramReserve { reserve_mib } => format!("every engine keeps {reserve_mib:?} MiB free"),
+        Event::VramReserve { reserve_mib, .. } => format!("every engine keeps {reserve_mib:?} MiB free"),
+        Event::VramApplied { replica } => format!("vram apply on {replica:?} finished"),
         Event::TotalsReset { model, ticket } => format!("totals reset of {model:?} (ticket {ticket})"),
         Event::TotalsResetDone { ticket, ok } => format!("totals reset outcome (ticket {ticket}, ok {ok})"),
         Event::SleepControl(control) => (if control.wake { "/wake" } else { "/sleep" }).to_string(),
@@ -2568,6 +2574,7 @@ fn event_kind(event: &Event) -> &'static str {
         Event::Release(_) => "Release",
         Event::SleepControl(_) => "SleepControl",
         Event::VramReserve { .. } => "VramReserve",
+        Event::VramApplied { .. } => "VramApplied",
         Event::TotalsReset { .. } => "TotalsReset",
         Event::TotalsResetDone { .. } => "TotalsResetDone",
         Event::Stop => "Stop",
@@ -2792,7 +2799,11 @@ fn the_fuzz_draws_every_event_variant() {
             holder: None,
         }),
         Event::SleepControl(SleepControl { wake: true }),
-        Event::VramReserve { reserve_mib: Some(0) },
+        Event::VramReserve {
+            reserve_mib: Some(0),
+            skip: Vec::new(),
+        },
+        Event::VramApplied { replica: ReplicaId(0) },
         Event::Stop,
         Event::Views(Views::Cards),
         Event::Registered {

@@ -76,17 +76,34 @@ pub(crate) async fn vram_route(State(shared): State<Shared>, req: Request) -> Re
     if let Err(answer) = shown_or_answer(&shared) {
         return answer;
     }
-    // Python's `hasattr(engine, "vram")` on the shown model's first replica:
-    // an incapable engine is the 400 before anything is commanded. No
-    // backend on view skips the question, as the trace route's does.
-    match shown_first_backend(&shared, "/v1/vram").await {
-        Ok(Some(backend)) if !backend.can_vram() => {
-            return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", NO_VRAM));
-        }
-        Ok(_) => {}
+    // Python's `hasattr(engine, "vram")` on each model's first replica:
+    // an incapable shown engine is the 400 before anything is commanded,
+    // and other incapable models are passed as `skip` so the router answers
+    // them error without storing, queueing, gating or applying. No backend
+    // on view skips the question, as the trace route's does.
+    let view = match telemetry_view(&shared, "/v1/vram").await {
+        Ok(view) => view,
         Err(answer) => return answer,
+    };
+    if let Some(shown) = view.shown.as_deref() {
+        if let Some(backend) = first_backend_in_view(&shared, &view, shown) {
+            if !backend.can_vram() {
+                return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", NO_VRAM));
+            }
+        }
     }
-    let waiter = match shared.handle.vram_reserve(reserve_mib) {
+    let mut skip = Vec::new();
+    for model_view in &view.models {
+        let Some((model_id, _)) = shared.cfg.models.iter().find(|(_, name)| *name == model_view.model) else {
+            continue;
+        };
+        if let Some(backend) = first_backend_in_view(&shared, &view, &model_view.model) {
+            if !backend.can_vram() {
+                skip.push(*model_id);
+            }
+        }
+    }
+    let waiter = match shared.handle.vram_reserve(reserve_mib, skip) {
         Ok(waiter) => waiter,
         Err(err) => return router_error_response(err),
     };
@@ -104,7 +121,7 @@ pub(crate) async fn vram_route(State(shared): State<Shared>, req: Request) -> Re
     };
     let mut rows = Vec::with_capacity(models.len());
     for (name, answer) in &models {
-        rows.push(vram_row(&shared, name, answer).await);
+        rows.push(vram_row(name, answer));
     }
     json_response(status, &vram_body(&shown, &rows))
 }
@@ -114,23 +131,9 @@ fn bad_reserve() -> Response {
     json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_RESERVE))
 }
 
-/// One `models` row: the answer as the shown answer's fields under its name,
-/// or the error row when the model's first replica backend cannot resize
-/// its VRAM use. A backend that cannot be read off the view keeps the
-/// answer - only a known incapability rewrites the row.
-async fn vram_row(shared: &Shared, name: &str, answer: &VramAnswer) -> String {
-    let incapable = matches!(
-        named_first_backend(shared, name).await,
-        Ok(Some(backend)) if !backend.can_vram()
-    );
-    if incapable {
-        return format!(
-            "{{\"model\": {}, \"status\": {}, \"error\": {}}}",
-            q(name),
-            q("error"),
-            q(NO_VRAM)
-        );
-    }
+/// One `models` row: the router's answer under its name. An incapable
+/// model arrives already as `VramStatus::Error`, rendered as the error row.
+fn vram_row(name: &str, answer: &VramAnswer) -> String {
     vram_answer(Some(name), answer)
 }
 
@@ -150,6 +153,17 @@ fn vram_body(shown: &VramAnswer, rows: &[String]) -> String {
 /// `{"status": <word>, "reserve_mib": <number|null>}` plus the note or the
 /// `replaced` flag its status carries.
 fn vram_answer(name: Option<&str>, answer: &VramAnswer) -> String {
+    if let VramStatus::Error(message) = &answer.status {
+        return match name {
+            Some(name) => format!(
+                "{{\"model\": {}, \"status\": {}, \"error\": {}}}",
+                q(name),
+                q("error"),
+                q(message)
+            ),
+            None => format!("{{\"status\": {}, \"error\": {}}}", q("error"), q(message)),
+        };
+    }
     let (word, extra) = match answer.status {
         VramStatus::Ok => ("ok", String::new()),
         VramStatus::Asleep => ("asleep", format!(", \"note\": {}", q("applied when the model wakes"))),
@@ -158,6 +172,8 @@ fn vram_answer(name: Option<&str>, answer: &VramAnswer) -> String {
             format!(", \"note\": {}", q("applied when the model loads")),
         ),
         VramStatus::Pending { replaced } => ("pending", format!(", \"replaced\": {replaced}")),
+        // Handled above.
+        VramStatus::Error(_) => unreachable!("error answers return early"),
     };
     let reserve = match answer.reserve_mib {
         Some(value) => value.to_string(),
@@ -247,17 +263,6 @@ async fn shown_first_backend(
         return Ok(None);
     };
     Ok(first_backend_in_view(shared, &view, shown))
-}
-
-/// A named model's first replica's backend off the telemetry view - the
-/// `models` rows' version of [`shown_first_backend`]. `Ok(None)` when the
-/// view names no such model or replica, or the router holds no backend.
-async fn named_first_backend(
-    shared: &Shared,
-    name: &str,
-) -> Result<Option<std::sync::Arc<dyn flowtilla_router::api::ReplicaBackend>>, Response> {
-    let view = telemetry_view(shared, "/v1/vram").await?;
-    Ok(first_backend_in_view(shared, &view, name))
 }
 
 /// The first replica's backend of `name` in an already-read view, or `None`.
