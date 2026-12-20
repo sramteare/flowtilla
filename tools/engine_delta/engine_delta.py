@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import hashlib
 import json
 import os
@@ -77,6 +78,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tomllib
 from collections import Counter
 from pathlib import Path
 
@@ -117,6 +119,29 @@ def git(tree, *args):
     if proc.returncode != 0:
         die(f"git {' '.join(args)} failed: {first_line(proc.stderr)}")
     return proc.stdout
+
+
+def _run_git_bytes(tree, *args):
+    """A read-only git command as raw bytes; never calls die().
+
+    Returns (stdout_bytes, None) on success, or (None, error) on failure
+    (a non-zero exit, or the process not starting). Per-blob callers turn
+    the error into an "unparsable" row instead of stopping the run.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(tree), "-c", "core.quotePath=false", *args],
+            capture_output=True,
+        )
+    except OSError as exc:
+        return None, str(exc)
+    if proc.returncode != 0:
+        stderr = proc.stderr.decode("utf-8", errors="replace") \
+            if proc.stderr else ""
+        return None, (
+            f"git {' '.join(args)} failed: {first_line(stderr)}"
+        )
+    return proc.stdout, None
 
 
 def _file_sha256(path):
@@ -700,6 +725,384 @@ def word_changes(added, removed, old_words, new_words):
 
 
 # --------------------------------------------------------------------------
+# Part 3: changed Python symbols (EU9 B2)
+# --------------------------------------------------------------------------
+
+
+def _is_docstring(node):
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
+def _strip_docstrings(node):
+    """A copy of `node` with every def/class/module docstring removed.
+
+    Only a leading string statement of a Module, FunctionDef,
+    AsyncFunctionDef or ClassDef is a docstring. A leading string in an
+    if/for/while/try/with (or else/except/finally) body is ordinary body
+    and is kept, so changing it changes the hash. Removing docstrings,
+    together with ast.dump(include_attributes=False), makes a
+    docstring/comment/blank-line/line-number/reformat-only edit hash the
+    same. Comments and blank lines never reach the AST at all.
+    """
+    node = copy.deepcopy(node)
+    for child in ast.walk(node):
+        if isinstance(
+            child,
+            (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+        ):
+            if child.body and _is_docstring(child.body[0]):
+                del child.body[0]
+    return node
+
+
+def _symbol_hash(node):
+    if isinstance(node, ast.ClassDef):
+        # A class hash covers decorators, bases, keywords and non-def
+        # body statements, plus the ordered list of method names -- not
+        # method bodies (each method is its own symbol). Replace every
+        # direct method with a name-only placeholder, recursively for
+        # nested classes in non-def statements.
+        node = _strip_docstrings(node)
+        for child in ast.walk(node):
+            if isinstance(child, ast.ClassDef):
+                child.body = [
+                    ast.parse(f"def {stmt.name}():\n    pass").body[0]
+                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    else stmt
+                    for stmt in child.body
+                ]
+        dumped = ast.dump(node, include_attributes=False)
+    else:
+        dumped = ast.dump(_strip_docstrings(node), include_attributes=False)
+    return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
+
+
+def symbols_from_source(path, source):
+    """([{"name", "path", "hash"}], unparsable-or-None) for one file.
+
+    `source` is str or raw bytes: bytes go to ast.parse directly, which
+    honours a coding cookie. Top-level functions and classes, plus direct
+    methods as Class.method. Nested functions/classes are not symbols of
+    their own; their bodies are part of the enclosing node's hash. A
+    hashing error after a successful parse is reported as unparsable for
+    the whole file, never raised.
+    """
+    try:
+        tree = ast.parse(source)
+    except Exception as exc:
+        return [], {"path": path, "error": str(exc)}
+    try:
+        symbols = []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                symbols.append(
+                    {"name": node.name, "path": path,
+                     "hash": _symbol_hash(node)}
+                )
+            elif isinstance(node, ast.ClassDef):
+                symbols.append(
+                    {"name": node.name, "path": path,
+                     "hash": _symbol_hash(node)}
+                )
+                for child in node.body:
+                    if isinstance(
+                        child, (ast.FunctionDef, ast.AsyncFunctionDef)
+                    ):
+                        symbols.append(
+                            {"name": f"{node.name}.{child.name}",
+                             "path": path, "hash": _symbol_hash(child)}
+                        )
+    except Exception as exc:
+        return [], {"path": path, "error": str(exc)}
+    return symbols, None
+
+
+def serve_py_files(tree, rev):
+    """(sorted *.py paths, unparsable entries) for serve/ at rev.
+
+    `git ls-tree -z` is read as bytes and decoded with surrogateescape, so
+    a non-UTF-8 name is detected instead of crashing the decode; such a
+    name is skipped and listed as unparsable (its display path uses
+    replacement characters, so JSON/markdown stay writable). Ignored
+    rules (serve/tests/*, serve/web/*) are excluded as before.
+    """
+    raw, error = _run_git_bytes(
+        tree, "ls-tree", "-r", "-z", "--name-only", rev, "--", "serve/")
+    if error is not None:
+        die(error)
+    paths, skipped = [], []
+    for raw_name in raw.split(b"\0"):
+        if not raw_name:
+            continue
+        name = raw_name.decode("utf-8", errors="surrogateescape")
+        if any("\udc80" <= char <= "\udcff" for char in name):
+            skipped.append({
+                "path": name.encode("utf-8", errors="surrogateescape")
+                .decode("utf-8", errors="replace"),
+                "rev": rev,
+                "error": "non-UTF-8 file name in ls-tree output",
+            })
+            continue
+        if name.endswith(".py") and rules.classify(name) != rules.IGNORED:
+            paths.append(name)
+    return sorted(paths), skipped
+
+
+def symbol_table(tree, rev):
+    """(symbol entries, unparsable entries) for serve/**/*.py at rev.
+
+    Each blob is fetched with the raw-bytes helper that never calls die():
+    a failed `git show` (a gitlink, a missing object) becomes an
+    unparsable row carrying the git error, and the run continues.
+    """
+    entries = []
+    paths, unparsable = serve_py_files(tree, rev)
+    for path in paths:
+        raw, error = _run_git_bytes(tree, "show", f"{rev}:{path}")
+        if error is not None:
+            unparsable.append({"path": path, "rev": rev, "error": error})
+            continue
+        try:
+            found, bad = symbols_from_source(path, raw)
+        except Exception as exc:  # pragma: no cover - symbols_from_source catches
+            unparsable.append({"path": path, "rev": rev, "error": str(exc)})
+            continue
+        if bad is not None:
+            bad["rev"] = rev
+            unparsable.append(bad)
+        else:
+            entries.extend(found)
+    return entries, unparsable
+
+
+def _symbol_row(name, old_path, new_path):
+    return {"name": name, "old_path": old_path, "new_path": new_path}
+
+
+def diff_symbols(old_entries, new_entries):
+    """Move-aware delta of two symbol tables.
+
+    Matching, in order: (1) by (name, path) -- same hash unchanged,
+    different hash changed; (2) by (name, hash) when exactly one old and
+    one new remain and the paths differ -- moved; (3) by name when exactly
+    one old and one new remain -- changed (moved too). Anything left is
+    removed (old only) or added (new only), reported by full path::Name
+    so a duplicated name is never paired by guesswork.
+    """
+    changed, moved, added, removed = [], [], [], []
+    old_left = list(range(len(old_entries)))
+    new_left = list(range(len(new_entries)))
+
+    old_by_key = {}
+    for i in old_left:
+        old_by_key.setdefault(
+            (old_entries[i]["name"], old_entries[i]["path"]), []).append(i)
+    new_by_key = {}
+    for i in new_left:
+        new_by_key.setdefault(
+            (new_entries[i]["name"], new_entries[i]["path"]), []).append(i)
+    for key in sorted(set(old_by_key) & set(new_by_key)):
+        # Groups are in source order. Pair identical hashes first (each
+        # old takes the first still-unpaired new with the same hash), then
+        # pair the rest by source order -- never by hash order.
+        old_group = list(old_by_key[key])
+        new_group = list(new_by_key[key])
+        pairs = []
+        for old_i in list(old_group):
+            for new_i in list(new_group):
+                if new_entries[new_i]["hash"] == old_entries[old_i]["hash"]:
+                    pairs.append((old_i, new_i))
+                    old_group.remove(old_i)
+                    new_group.remove(new_i)
+                    break
+        pairs.extend(zip(old_group, new_group))
+        for old_i, new_i in pairs:
+            old_left.remove(old_i)
+            new_left.remove(new_i)
+            if old_entries[old_i]["hash"] != new_entries[new_i]["hash"]:
+                changed.append(_symbol_row(
+                    key[0], key[1], key[1]))
+
+    def remaining_groups(keyfn):
+        old_groups, new_groups = {}, {}
+        for i in old_left:
+            old_groups.setdefault(keyfn(old_entries[i]), []).append(i)
+        for i in new_left:
+            new_groups.setdefault(keyfn(new_entries[i]), []).append(i)
+        return old_groups, new_groups
+
+    old_groups, new_groups = remaining_groups(
+        lambda e: (e["name"], e["hash"]))
+    for key in sorted(set(old_groups) & set(new_groups)):
+        if len(old_groups[key]) == 1 and len(new_groups[key]) == 1:
+            old_i, new_i = old_groups[key][0], new_groups[key][0]
+            if old_entries[old_i]["path"] != new_entries[new_i]["path"]:
+                old_left.remove(old_i)
+                new_left.remove(new_i)
+                moved.append(_symbol_row(
+                    key[0], old_entries[old_i]["path"],
+                    new_entries[new_i]["path"]))
+
+    old_groups, new_groups = remaining_groups(lambda e: e["name"])
+    for key in sorted(set(old_groups) & set(new_groups)):
+        if len(old_groups[key]) == 1 and len(new_groups[key]) == 1:
+            old_i, new_i = old_groups[key][0], new_groups[key][0]
+            if old_entries[old_i]["path"] != new_entries[new_i]["path"]:
+                old_left.remove(old_i)
+                new_left.remove(new_i)
+                changed.append(_symbol_row(
+                    key, old_entries[old_i]["path"],
+                    new_entries[new_i]["path"]))
+
+    for i in old_left:
+        removed.append(_symbol_row(old_entries[i]["name"],
+                                   old_entries[i]["path"], None))
+    for i in new_left:
+        added.append(_symbol_row(new_entries[i]["name"], None,
+                                 new_entries[i]["path"]))
+    for rows in (changed, moved, added, removed):
+        rows.sort(key=lambda r: (r["name"], r["old_path"] or "",
+                                 r["new_path"] or ""))
+    return {"changed": changed, "moved": moved, "added": added,
+            "removed": removed}
+
+
+def load_manifest(pin_path, explicit=False):
+    """{stem: {"python": [...], "rust": [...]}} from a basalt-ref.toml.
+
+    A missing python/rust key is an empty list, never an error. The
+    default pin path missing stays empty owners; an explicitly given
+    --pin-file that does not exist, cannot be read, is not UTF-8 or does
+    not parse is a one-line exit 2.
+    """
+    path = Path(pin_path)
+    if not path.is_file():
+        if explicit:
+            die(f"--pin-file does not exist: {path}")
+        return {}
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        die(f"--pin-file cannot be read: {path}: {exc}")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        die(f"--pin-file is not valid UTF-8: {path}: {exc}")
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        die(f"--pin-file is not valid TOML: {path}: {exc}")
+    goldens = data.get("goldens") if isinstance(data, dict) else None
+    manifest = {}
+    if not isinstance(goldens, dict):
+        return manifest
+    for stem, entry in goldens.items():
+        if not isinstance(entry, dict):
+            continue
+        def _strings(key):
+            value = entry.get(key)
+            return [item for item in value
+                    if isinstance(item, str)] if isinstance(value, list) else []
+        manifest[stem] = {"python": _strings("python"),
+                          "rust": _strings("rust")}
+    return manifest
+
+
+def _owner_maps(manifest):
+    """(exact, by_name) owner maps: key -> {"goldens": set, "rust": set}.
+
+    by_name (the fallback for a symbol whose path changed) is built only
+    for a name that belongs to exactly one manifest path; a name claimed
+    from two or more distinct paths has no by_name entry, so an owner is
+    never guessed between paths. Exact (path, name) entries are always
+    built.
+    """
+    exact = {}
+
+    def add(table, key, stem, rust):
+        slot = table.setdefault(key, {"goldens": set(), "rust": set()})
+        slot["goldens"].add(stem)
+        slot["rust"].update(rust)
+
+    paths_by_name = {}
+    specs_by_name = {}
+    for stem, entry in manifest.items():
+        for spec in entry["python"]:
+            if "::" not in spec:
+                continue
+            path, name = spec.split("::", 1)
+            add(exact, (path, name), stem, entry["rust"])
+            paths_by_name.setdefault(name, set()).add(path)
+            specs_by_name.setdefault(name, []).append((stem, entry["rust"]))
+    by_name = {}
+    for name, paths in paths_by_name.items():
+        if len(paths) != 1:
+            continue
+        for stem, rust in specs_by_name[name]:
+            add(by_name, name, stem, rust)
+    return exact, by_name
+
+
+def _owners_for(row, kind, exact, by_name):
+    """(goldens, rust) for one delta row, sorted.
+
+    Changed/removed/moved match by name AND the OLD path (a manifest is
+    written against the old pin); a moved symbol also matches by name
+    alone, since its path changed. Added symbols match by new path only.
+    """
+    if kind == "added":
+        slot = exact.get((row["new_path"], row["name"]))
+    elif row["old_path"]:
+        slot = exact.get((row["old_path"], row["name"]))
+        if slot is None and row["new_path"] and row["new_path"] != row["old_path"]:
+            slot = by_name.get(row["name"])
+    else:
+        slot = None
+    if not slot:
+        return [], []
+    return sorted(slot["goldens"]), sorted(slot["rust"])
+
+
+def symbol_delta(tree, old, new, pin_path, pin_explicit=False):
+    """The "symbols" report value: delta enriched with golden/Rust owners.
+
+    A path that is unparsable at either ref is dropped from BOTH tables:
+    its symbols are neither removed (old-only) nor added (new-only), and
+    it appears only under "unparsable", once per failing ref.
+    """
+    old_entries, old_bad = symbol_table(tree, old)
+    new_entries, new_bad = symbol_table(tree, new)
+    bad_paths = {entry["path"] for entry in old_bad + new_bad}
+    old_entries = [e for e in old_entries if e["path"] not in bad_paths]
+    new_entries = [e for e in new_entries if e["path"] not in bad_paths]
+    delta = diff_symbols(old_entries, new_entries)
+    exact, by_name = _owner_maps(load_manifest(pin_path, explicit=pin_explicit))
+    for kind in ("changed", "moved", "added", "removed"):
+        for row in delta[kind]:
+            goldens, rust = _owners_for(row, kind, exact, by_name)
+            row["goldens"], row["rust"] = goldens, rust
+    unparsable = []
+    for entry in sorted(old_bad + new_bad,
+                        key=lambda e: (e["path"], e["rev"])):
+        unparsable.append({
+            "name": "",
+            "path": entry["path"],
+            "rev": entry["rev"],
+            "error": entry["error"],
+            "old_path": entry["path"] if entry["rev"] == old else None,
+            "new_path": entry["path"] if entry["rev"] == new else None,
+            "goldens": [],
+            "rust": [],
+        })
+    delta["unparsable"] = unparsable
+    return delta
+
+
+# --------------------------------------------------------------------------
 # The report
 # --------------------------------------------------------------------------
 
@@ -736,7 +1139,15 @@ def build_report(tree, args, old, new):
         "moved": [],
         "ignored": {},
         "fallback_scan": fallback,
+        "symbols": {},
     }
+    pin_path = getattr(args, "pin_file", None) or str(
+        Path(getattr(args, "repo", DEFAULT_REPO)) / "tools" / "basalt-ref.toml"
+    )
+    report["symbols"] = symbol_delta(
+        tree, old, new, pin_path,
+        pin_explicit=bool(getattr(args, "pin_file_explicit", False)),
+    )
     if not args.skip_goldens:
         report["goldens"] = run_goldens(
             Path(args.fixtures_dir), args.python, Path(args.repo), tree,
@@ -969,6 +1380,7 @@ def render_markdown(report):
         "",
     ]
     section(out, "Must port before use (wire/protocol)", must_port_lines(report))
+    section(out, "Changed Python symbols", symbol_lines(report))
     section(out, "Changed goldens", golden_lines(report))
     section(
         out,
@@ -1010,6 +1422,42 @@ def must_port_lines(report):
         lines.append(
             f"- [ ] TASK: {verb} {row['file']}: wire words {words}; "
             f"e.g. `{examples}`"
+        )
+    return lines
+
+
+def symbol_lines(report):
+    symbols = report.get("symbols") or {}
+    lines = []
+    for kind in ("changed", "removed", "moved"):
+        for row in symbols.get(kind, []):
+            path = row["new_path"] or row["old_path"]
+            if kind == "changed" and row["old_path"] and row["new_path"] \
+                    and row["old_path"] != row["new_path"]:
+                label = f"(changed, moved from {row['old_path']})"
+            elif kind == "moved":
+                label = f"(moved from {row['old_path']})"
+            else:
+                label = f"({kind})"
+            line = f"- [ ] {path}::{row['name']} {label}"
+            if row.get("goldens"):
+                line += f" — goldens: {', '.join(row['goldens'])}"
+                if row.get("rust"):
+                    line += f" — rust: {', '.join(row['rust'])}"
+            else:
+                line += " — no golden covers it"
+            lines.append(line)
+    added = symbols.get("added", [])
+    if added:
+        lines.append(
+            "Added: " + ", ".join(
+                f"{row['new_path']}::{row['name']}" for row in added)
+        )
+    unparsable = symbols.get("unparsable", [])
+    if unparsable:
+        lines.append(
+            "Unparsable: " + ", ".join(
+                f"{entry['path']} ({entry['error']})" for entry in unparsable)
         )
     return lines
 
@@ -1143,6 +1591,9 @@ def parse_args(argv):
     parser.add_argument("--fixtures-dir", default=None,
                         help="where the golden generators live")
     parser.add_argument("--repo", default=None, help="the Flowtilla repo root")
+    parser.add_argument("--pin-file", dest="pin_file", default=None,
+                        help="the basalt-ref.toml with python/rust owners; "
+                             "default <repo>/tools/basalt-ref.toml")
     parser.add_argument("--skip-goldens", action="store_true",
                         help="skip the golden re-check")
     parser.add_argument("--gen-args", dest="gen_args", action="append",
@@ -1172,6 +1623,12 @@ def main(argv=None):
         str(Path(args.python).resolve())
         if args.python
         else str(tree / ".venv" / "bin" / "python")
+    )
+    args.pin_file_explicit = bool(args.pin_file)
+    args.pin_file = (
+        str(Path(args.pin_file).resolve())
+        if args.pin_file
+        else str(Path(args.repo) / "tools" / "basalt-ref.toml")
     )
 
     old = resolve(tree, args.old)
