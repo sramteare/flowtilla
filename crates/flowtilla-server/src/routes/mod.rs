@@ -298,6 +298,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/v1/models", get(status::models))
         .route("/models", get(status::models))
         .route("/slots", get(status::slots))
+        .route("/v1/rollback_signals", get(status::rollback_signals_route))
         .route("/metrics", get(status::metrics))
         .route("/v1/status", get(status::v1_status))
         .route("/props", get(status::props))

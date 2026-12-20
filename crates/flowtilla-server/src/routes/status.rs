@@ -21,7 +21,7 @@ use futures_util::future::join_all;
 use serde_json::{json, Map, Value};
 
 use crate::telemetry::assemble::{
-    assemble_metrics, render_metrics_prometheus, MetricsError, MetricsInput, MetricsQuery,
+    assemble_metrics, render_metrics_prometheus, rollback_signals, MetricsError, MetricsInput, MetricsQuery,
 };
 use crate::telemetry::live_input::{live_snapshot, metrics_input_json, LiveHandles, TotalsRegistry};
 use crate::telemetry::prom::{wants_prometheus, CONTENT_TYPE};
@@ -524,6 +524,30 @@ fn startup_status_json(view: &flowtilla_router::api::StartupView) -> Value {
     row.insert("checked".to_string(), Value::from(status.checked));
     row.insert("failed".to_string(), Value::Array(failed));
     Value::Object(row)
+}
+
+/// GET `/v1/rollback_signals`: the global `rollback_signals` list alone,
+/// `{"rollback_signals": [...]}` - the same function and the same live
+/// input `/metrics` uses, but with no shown-model gate: it answers 200
+/// at any time after the listener is up, during start-up registration
+/// too, when every model is refused and `/metrics` still answers its
+/// start-up 503 (EU5 step A fix, H2).
+pub(crate) async fn rollback_signals_route(State(shared): State<Shared>, req: Request) -> Response {
+    if let Some(deny) = check_auth(&shared, req.headers()) {
+        return deny;
+    }
+    let input = match live_metrics_input(&shared).await {
+        Ok(input) => input,
+        Err(e) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &err_body("server_error", &format!("the live /metrics input does not parse: {e}")),
+            );
+        }
+    };
+    let mut doc = Map::new();
+    doc.insert("rollback_signals".to_string(), rollback_signals(&input));
+    json_response(StatusCode::OK, &py_dumps(&Value::Object(doc)))
 }
 
 /// GET /metrics: the Python's `/metrics` in both of its branches
