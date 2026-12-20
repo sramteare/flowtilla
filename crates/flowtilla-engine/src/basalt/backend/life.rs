@@ -157,6 +157,12 @@ pub struct BasaltBackend {
 }
 
 impl BasaltBackend {
+    /// The known `--list-flags` set `new` was handed, `None` when unprobed.
+    #[must_use]
+    pub fn known_flags(&self) -> Option<&BTreeSet<String>> {
+        self.known.as_ref()
+    }
+
     /// A backend for one Basalt engine binary logging to
     /// `<log_dir>/<log_name>.log`, and the inbox that will carry each
     /// started process's [`Lines`] to the session task.

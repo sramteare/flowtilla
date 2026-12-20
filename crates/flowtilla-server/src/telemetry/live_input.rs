@@ -664,6 +664,10 @@ impl ModelState<'_> {
             if let Some(engine_bin) = &facts.engine_bin {
                 engine.insert("engine_bin".to_string(), Value::from(engine_bin.clone()));
             }
+            // EU8: only an unchecked model carries the key.
+            if facts.flags_checked == Some(false) {
+                engine.insert("flags_checked".to_string(), Value::from(false));
+            }
         }
         if let Some(generation) = generation_of_replicas(self.replicas) {
             engine.insert("gen".to_string(), Value::from(generation.0));

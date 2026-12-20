@@ -86,6 +86,12 @@ impl ServedBasalt {
         &self.backend
     }
 
+    /// The known `--list-flags` set the wrapped backend was built with.
+    #[must_use]
+    pub fn known_flags(&self) -> Option<&std::collections::BTreeSet<String>> {
+        self.backend.known_flags()
+    }
+
     /// How many session tasks this wrapper has attached: one per started process. A sleep and its
     /// wake keep the process and its session, so they never add one (review finding 2 observes it).
     #[must_use]
