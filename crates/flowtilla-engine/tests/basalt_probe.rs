@@ -190,11 +190,25 @@ fn check_engine_flags_refuses_the_gpu_words() {
         assert_eq!(
             probe::check_engine_flags(&words(&[flag, "peer"]), Some(&set(&[flag])), "--config c.json"),
             Err(format!(
-                "--config c.json: {name} is a server setting ({flag}, or \"{name}\" in a model \
-                 entry)"
+                "--config c.json: {name} is a server setting ({flag}, or \"{name}\" in a model entry)"
             ))
         );
     }
+    // Unchecked (known=None): the gpu words are refused even though no
+    // unknown-flag check runs, while an ordinary unknown flag passes.
+    for flag in ["--gpu", "--gpu-mode", "--gpu-share"] {
+        let name = flag.trim_start_matches('-');
+        assert_eq!(
+            probe::check_engine_flags(&words(&[flag, "0,1"]), None, "cli"),
+            Err(format!(
+                "cli: {name} is a server setting ({flag}, or \"{name}\" in a model entry)"
+            ))
+        );
+    }
+    assert_eq!(
+        probe::check_engine_flags(&words(&["--anything", "1"]), None, "cli"),
+        Ok(())
+    );
 }
 
 /// serve/tests/test_config.py:735-738 (`test_parallel_is_not_a_setting`) and
@@ -309,6 +323,46 @@ fn engine_flags_of_answers_a_held_pipe_with_none() {
         "the read outlived the deadline: {:?}",
         started.elapsed()
     );
+}
+
+/// config.py:41-43 with a waiting grandchild: a non-exec wrapper that
+/// backgrounds `sleep 60` and waits for it outlives the timeout as a
+/// grandchild when only the direct child is killed. The probe must return
+/// unchecked and the grandchild (by the pid its pid file records, never by
+/// name) must be gone from /proc afterwards.
+#[test]
+fn engine_flags_of_timeout_kills_the_grandchild() {
+    let pid_file = Path::new(DIR).join("grandchild.pid");
+    let _ = std::fs::remove_file(&pid_file);
+    let bin = fake("fake_basalt_grandchild_waiting");
+    let started = Instant::now();
+    let got = probe::engine_flags_of(&bin, Duration::from_secs(1)).expect("timeout reads None");
+    assert!(got.is_none(), "a timed-out probe reads unchecked");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the timeout was ignored: {:?}",
+        started.elapsed()
+    );
+    let pid_text = std::fs::read_to_string(&pid_file).expect("the wrapper records its grandchild's pid");
+    let pid: u32 = pid_text.trim().parse().expect("the recorded pid parses");
+    let mut still_alive = true;
+    let poll_until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < poll_until {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            still_alive = false;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if still_alive {
+        // Clean up the leak the assertion is about, then fail on the record.
+        let _ = std::process::Command::new("kill")
+            .arg("-9")
+            .arg(pid.to_string())
+            .status();
+    }
+    let _ = std::fs::remove_file(&pid_file);
+    assert!(!still_alive, "grandchild pid {pid} survived the probe timeout");
 }
 
 /// serve/tests/test_server.py:1300-1303: `model_plan` answers with the plan

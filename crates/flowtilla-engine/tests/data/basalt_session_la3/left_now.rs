@@ -28,7 +28,7 @@
 
 use flowtilla_engine::basalt::session::batch::BatchCore;
 use flowtilla_engine::basalt::session::{Core, End, Input, Output, SlotBoard};
-use flowtilla_engine::basalt::wire::{Command, EngineLine};
+use flowtilla_engine::basalt::wire::{Command, EngineLine, PmatchEntry};
 
 use super::admit::{bgen, spec_in, step};
 use super::support::{facts, t};
@@ -52,8 +52,19 @@ fn admitted() -> (BatchCore, SlotBoard) {
         2.0,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(vec![(0, 0), (1, 0)]),
-            turns: Vec::new(),
+            entries: vec![
+                Ok(PmatchEntry {
+                    matched: 0,
+                    held: 0,
+                    turn: false,
+                }),
+                Ok(PmatchEntry {
+                    matched: 1,
+                    held: 0,
+                    turn: false,
+                }),
+            ],
+            raw: String::new(),
         }),
     ));
     assert_eq!(
@@ -187,8 +198,12 @@ fn a_close_in_the_slot_wait_ends_at_once_and_no_slot_is_claimed() {
         2.0,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(vec![(0, 0)]),
-            turns: Vec::new(),
+            entries: vec![Ok(PmatchEntry {
+                matched: 0,
+                held: 0,
+                turn: false,
+            })],
+            raw: String::new(),
         }),
     );
     assert!(out.is_empty(), "the wait for the busy slot sends nothing: {out:?}");
@@ -255,8 +270,12 @@ fn a_close_during_the_match_ends_right_after_the_reply() {
         3.0,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(vec![(0, 0)]),
-            turns: Vec::new(),
+            entries: vec![Ok(PmatchEntry {
+                matched: 0,
+                held: 0,
+                turn: false,
+            })],
+            raw: String::new(),
         }),
     );
     assert_eq!(out.len(), 2, "the reply completes the synchronous `_meet`: {out:?}");
@@ -348,8 +367,12 @@ fn a_cancel_during_the_solo_drain_is_recorded_by_solo_kept() {
         2.0,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(vec![(0, 0)]),
-            turns: Vec::new(),
+            entries: vec![Ok(PmatchEntry {
+                matched: 0,
+                held: 0,
+                turn: false,
+            })],
+            raw: String::new(),
         }),
     );
     assert!(

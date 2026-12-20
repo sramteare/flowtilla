@@ -41,6 +41,7 @@ use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::pack::{
     cache_dir as pack_cache_dir, dialect_for, pack_info, DialectKind, Pack, PackInfo,
 };
+use flowtilla_engine::basalt::probe;
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::basalt::suspend_cuda::Driver as CudaDriver;
 use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
@@ -301,6 +302,7 @@ fn recorder_shut_down(recorder: Option<&flowtilla_server::recorder::Recorder>, r
 /// machine's `Fatal` step decides the rc 2; the router's registry seam reports
 /// INTO the actor only, so the published [`StartupView`] is the one door back
 /// out and it is watched here.
+#[allow(clippy::too_many_lines)] // EU8's config_path hand-off to checked_books
 async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: RingTask) -> u8 {
     // e. the machine (`machine_hardware` above).
     let hardware: Arc<dyn Hardware> = machine_hardware();
@@ -351,11 +353,20 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // far.
     let mut setup = Setup::new(startup::router_config(first));
     let (ledger, log_dir) = ledger_setup(&mut setup);
-    let (booked, backends, failures) =
-        match guarded_books(|| checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)) {
-            Ok(checked) => checked,
-            Err(given_up) => return given_up,
-        };
+    let (booked, backends, failures) = match guarded_books(|| {
+        checked_books(
+            &mut setup,
+            &mut cfg,
+            &loaded,
+            &settings,
+            &log_dir,
+            &hardware,
+            config_path,
+        )
+    }) {
+        Ok(checked) => checked,
+        Err(given_up) => return given_up,
+    };
     // CC1 sleep slice B: the start-up idle-sleep lines (the Python's
     // shared-sleep line + per-model announce/warn, see the helper's doc).
     announce_idle_sleep(&booked, &failures, &settings, driver_available);
@@ -1967,6 +1978,13 @@ struct CheckedBackend {
     /// which has no Basalt pack and no tokenizer of its own (its models keep
     /// answering the port-less 503).
     text: Option<Arc<dyn ModelText>>,
+    /// EU8: whether the model's engine flags were read at start-up -
+    /// `Some(true)` checked against `--list-flags`, `Some(false)` started
+    /// unchecked, `None` for engines with no binary.
+    flags_checked: Option<bool>,
+    /// EU8: the `--list-flags` set the built backend was handed (read back
+    /// from it, so a `None` passed to `BasaltBackend::new` shows here).
+    known: Option<std::collections::BTreeSet<String>>,
 }
 
 /// The parked-footprint reader every Basalt engine gets (CC1 sleep slice A):
@@ -2042,9 +2060,10 @@ fn check_model(
     replica: ReplicaId,
     multi: bool,
     hardware: &Arc<dyn Hardware>,
+    probe: &mut ProbeCtx,
 ) -> Result<CheckedBackend, String> {
     let checked = match spec.backend {
-        BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi, hardware)?,
+        BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi, hardware, probe)?,
         BackendKind::OpenAiChild => {
             // `load_config_file_with_profiles` refuses an `openai_child`
             // entry without a profile, so this is the one case the loader
@@ -2072,10 +2091,103 @@ fn check_model(
                 // B2: the generic adapter has no Basalt pack and no tokenizer
                 // of its own, so its models keep the port-less 503.
                 text: None,
+                flags_checked: None,
+                known: None,
             }
         }
     };
     Ok(checked)
+}
+
+/// EU8: one distinct engine binary's `--list-flags` outcome, cached for the
+/// whole start-up so two models on one binary probe once.
+#[derive(Clone)]
+enum FlagProbe {
+    /// The binary listed its flags; engine words are checked against them.
+    Checked(std::collections::BTreeSet<String>),
+    /// The binary could not be run or timed out: start unchecked.
+    Unchecked,
+    /// The binary ran but lists no flags (the `NoFlagList` text).
+    NoFlagList(String),
+}
+
+/// EU8: the start-up's flag-probe state - the per-binary cache, the probe
+/// timeout ([`probe::LIST_FLAGS_TIMEOUT`] in production; tests pass a short
+/// one so a hanging stub answers unchecked promptly) and the config path
+/// the `--config <file>` check place names.
+struct ProbeCtx {
+    cache: BTreeMap<String, FlagProbe>,
+    timeout: Duration,
+    config_path: PathBuf,
+}
+
+impl ProbeCtx {
+    fn new(config_path: PathBuf, timeout: Duration) -> Self {
+        Self {
+            cache: BTreeMap::new(),
+            timeout,
+            config_path,
+        }
+    }
+
+    fn production(config_path: &Path) -> Self {
+        Self::new(config_path.to_path_buf(), probe::LIST_FLAGS_TIMEOUT)
+    }
+
+    /// Probe `engine_bin` once, caching every outcome by the exact binary
+    /// string.
+    fn probe(&mut self, engine_bin: &str) -> FlagProbe {
+        if let Some(hit) = self.cache.get(engine_bin) {
+            return hit.clone();
+        }
+        let outcome = match probe::engine_flags_of(Path::new(engine_bin), self.timeout) {
+            Ok(Some(flags)) => FlagProbe::Checked(flags),
+            Ok(None) => FlagProbe::Unchecked,
+            Err(err) => FlagProbe::NoFlagList(err.to_string()),
+        };
+        self.cache.insert(engine_bin.to_string(), outcome.clone());
+        outcome
+    }
+}
+
+/// EU8: probe `engine_bin` and check the model's file then command-line
+/// engine words against the flags it lists (or, unchecked, still refuse the
+/// `--gpu*` server words); answers the known set for [`BasaltBackend::new`]
+/// and whether the model was checked.
+///
+/// # Errors
+/// The refusal for a binary that lists no flags or an engine word it does
+/// not list, naming the model.
+fn probe_model_flags(
+    probe: &mut ProbeCtx,
+    engine_bin: &str,
+    spec: &ModelSpec,
+    model: Option<&ModelSettings>,
+) -> Result<(Option<std::collections::BTreeSet<String>>, Option<bool>), String> {
+    match probe.probe(engine_bin) {
+        FlagProbe::Checked(flags) => {
+            let place = format!("--config {}", probe.config_path.display());
+            if let Some(m) = model {
+                probe::check_engine_flags(&m.file_words, Some(&flags), &place)
+                    .map_err(|why| format!("--config: model {}: {why}", spec.name))?;
+                probe::check_engine_flags(&m.cli_words, Some(&flags), "command line")
+                    .map_err(|why| format!("--config: model {}: {why}", spec.name))?;
+            }
+            Ok((Some(flags), Some(true)))
+        }
+        FlagProbe::NoFlagList(why) => Err(format!("--config: model {}: {why}", spec.name)),
+        FlagProbe::Unchecked => {
+            tracing::warn!(model = %spec.name, engine_bin, "the engine's flags could not be read; starting without the flag check");
+            if let Some(m) = model {
+                let place = format!("--config {}", probe.config_path.display());
+                probe::check_engine_flags(&m.file_words, None, &place)
+                    .map_err(|why| format!("--config: model {}: {why}", spec.name))?;
+                probe::check_engine_flags(&m.cli_words, None, "command line")
+                    .map_err(|why| format!("--config: model {}: {why}", spec.name))?;
+            }
+            Ok((None, Some(false)))
+        }
+    }
 }
 
 /// What [`checked_books`] answers with: every booked model in the config's
@@ -2118,7 +2230,31 @@ fn checked_books(
     settings: &[ModelSettings],
     log_dir: &Path,
     hardware: &Arc<dyn Hardware>,
+    config_path: &Path,
 ) -> Result<CheckedBooks, String> {
+    checked_books_with_probe(
+        setup,
+        cfg,
+        loaded,
+        settings,
+        log_dir,
+        hardware,
+        &mut ProbeCtx::production(config_path),
+    )
+}
+
+#[allow(clippy::too_many_lines)] // EU8's probe hand-off to check_model
+fn checked_books_with_probe(
+    setup: &mut Setup,
+    cfg: &mut ServerConfig,
+    loaded: &LoadedConfig,
+    settings: &[ModelSettings],
+    log_dir: &Path,
+    hardware: &Arc<dyn Hardware>,
+    probe: &mut ProbeCtx,
+) -> Result<CheckedBooks, String> {
+    // EU8: `probe` caches one probe per distinct engine binary, shared by
+    // every model in this start-up (replicas and models sharing a binary).
     let booked = book_settings(setup, cfg, loaded, settings)?;
     let multi = config_multi(settings);
     let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
@@ -2174,6 +2310,7 @@ fn checked_books(
             entry.replica,
             multi,
             hardware,
+            probe,
         ) {
             Ok(CheckedBackend {
                 backend,
@@ -2182,6 +2319,8 @@ fn checked_books(
                 reads_video: model_reads_video,
                 video: model_video,
                 text: model_text,
+                flags_checked,
+                known: _known,
             }) => {
                 if !caps.is_empty() {
                     render_caps.insert(entry.model, caps);
@@ -2233,6 +2372,7 @@ fn checked_books(
                         cfg.sampling_defaults.get(&entry.model),
                         vision.get(&entry.model).copied(),
                         fit.contains(&entry.model),
+                        flags_checked,
                     ),
                 );
                 model_replica.insert(entry.model, entry.replica);
@@ -2303,6 +2443,7 @@ const DEFAULT_THINKING_LOOP_TOKENS: i64 = 256;
 /// The refusal line: a missing `--engine-bin`, a pack that cannot be opened
 /// or read, a dialect the pack's architecture does not have, a kit the
 /// pack's tokenizer cannot build, or a cache dir that cannot be made.
+#[allow(clippy::too_many_lines)] // EU8's probe step before the pack opens
 fn basalt_backend(
     spec: &ModelSpec,
     model: Option<&ModelSettings>,
@@ -2310,6 +2451,7 @@ fn basalt_backend(
     replica: u64,
     multi: bool,
     hardware: &Arc<dyn Hardware>,
+    probe: &mut ProbeCtx,
 ) -> Result<CheckedBackend, String> {
     // 1. The engine binary (EU3): the model's OWN merged words - its entry's
     // `engine-bin`, then the `engine` section's, the command line's
@@ -2325,6 +2467,11 @@ fn basalt_backend(
             spec.name
         ));
     };
+    // EU8: probe the binary once per distinct path (cached in `probe`),
+    // before the pack is opened; a listed set checks the file then
+    // command-line engine words and is handed to the backend so `--grammar`
+    // follows it.
+    let (known, flags_checked) = probe_model_flags(probe, engine_bin, spec, model)?;
     // 2. The pack, opened ONCE per model (PK2): the tokenizer, the dialect
     // and the cache dir all come off it - `build_model` reads the pack's
     // sections (`basalt @ 0db0a4faa, serve/server.py:419-434`) and
@@ -2423,8 +2570,8 @@ fn basalt_backend(
     // the server's `--debug` switch (`server.py:403`, `:411`), which the
     // merged words carry as the one word. `vision` is the model's `--vision`
     // mode after lazy loading's drop - [`basalt_vision`] decides it. `known`
-    // stays `None` until the `--list-flags` probe lands (a later step;
-    // `serve/config.py:36-46` `engine_flags_of`). `cache_dir` is the pack's
+    // is the EU8 probe's `--list-flags` set (or `None` when unchecked).
+    // `cache_dir` is the pack's
     // own (step 3), the folder the engine's conversation cache lands in
     // (`argv.rs:55-64, 313`).
     tracing::info!(
@@ -2444,7 +2591,7 @@ fn basalt_backend(
     // 7. The backend and its served wrapper: the log name is the model's, the
     // inbox is the one `BasaltBackend::new` answered beside the backend, and
     // the sink maker is the kit for every request of this model.
-    let (backend, inbox) = BasaltBackend::new(engine_bin, log_dir.to_path_buf(), spec.name.clone(), None, opts);
+    let (backend, inbox) = BasaltBackend::new(engine_bin, log_dir.to_path_buf(), spec.name.clone(), known, opts);
     // MV1b slice 1: the engine's `VIDEO ` line watch, taken before the backend
     // moves into its served wrapper (Python's `vision.video_state()` hold,
     // `serve/service.py` 1443, 1467); the start-up wiring hands it to the
@@ -2477,6 +2624,11 @@ fn basalt_backend(
     // P317's seed: the model's own `--max-context`, read off the merged words
     // before any start (a start zeroes it at the claim, P351).
     let backend = backend.with_configured_context(configured_context(model));
+    // EU2 step A: the model's `allow-unverified-engine` switch, the one word
+    // the merged words carry when the entry or the "engine" section set it:
+    // the version gate at the engine's READY goes on with a newer engine only
+    // when it is on.
+    let backend = backend.with_allow_unverified_engine(model.is_some_and(|m| m.has("--allow-unverified-engine")));
     let served = ServedBasalt::new(backend, inbox, replica, sinks);
     // lane E's caps: the served model's RenderModel caps - /props'
     // chat_template_caps, and the overlay of the booked model's static
@@ -2496,6 +2648,7 @@ fn basalt_backend(
     // `/tokenize`, `/detokenize`, `/apply-template` and
     // `/v1/messages/count_tokens` read it through `cfg.model_text`.
     let text = Arc::new(BasaltText::new(kit_tok, render)) as Arc<dyn ModelText>;
+    let known = served.known_flags().cloned();
     Ok(CheckedBackend {
         backend: Arc::new(served) as Arc<dyn ReplicaBackend>,
         caps,
@@ -2503,6 +2656,8 @@ fn basalt_backend(
         reads_video,
         video: Some(video),
         text: Some(text),
+        flags_checked,
+        known,
     })
 }
 
@@ -2630,6 +2785,7 @@ fn booked_facts(
     sampling: Option<&serde_json::Map<String, serde_json::Value>>,
     vision: Option<bool>,
     fit: bool,
+    flags_checked: Option<bool>,
 ) -> flowtilla_server::facts::Facts {
     use flowtilla_server::facts::Facts;
     let basalt = spec.backend == BackendKind::Basalt;
@@ -2651,6 +2807,7 @@ fn booked_facts(
         engine: if basalt { "basalt".to_string() } else { String::new() },
         version,
         engine_bin: engine_bin.map(str::to_string),
+        flags_checked: if basalt { flags_checked } else { None },
         n_ctx: configured_context(model),
         total_slots: 0,
         chat_template: template_source.to_string(),
@@ -3175,13 +3332,13 @@ fn spawn_cards_sampler(
 mod tests {
     use super::{
         basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, booked_facts, cache_root,
-        check_model, checked_books, config_multi, configured_context, drain_deadline, eager_beat, eager_may_start,
-        eager_outcome, eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded,
-        guarded_books, idle_announce_name, kill_engine_children, lazy_vision, museglimmer_vision_check,
-        parked_footprint_reader, placement_launch, report_slots, spawn_cards_sampler, startup_registry,
-        stop_after_first, stop_step, vision_of, Act, BasaltOptions, CheckedBackend, CudaDriver, Duration, EagerRow,
-        First, Future, Instant, PackInfo, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT,
-        DRAIN_GRACE, REFUSED,
+        check_model, checked_books, checked_books_with_probe, config_multi, configured_context, drain_deadline,
+        eager_beat, eager_may_start, eager_outcome, eager_poll_name, first_card, first_event, first_of, first_snapshot,
+        grammar_on, guarded, guarded_books, idle_announce_name, kill_engine_children, lazy_vision,
+        museglimmer_vision_check, parked_footprint_reader, placement_launch, report_slots, spawn_cards_sampler,
+        startup_registry, stop_after_first, stop_step, vision_of, Act, BasaltOptions, CheckedBackend, CudaDriver,
+        Duration, EagerRow, First, Future, Instant, PackInfo, Phase, ProbeCtx, StopEvent, StopState, Vision,
+        BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -3685,9 +3842,11 @@ mod tests {
         settings: &[ModelSettings],
         log_dir: &Path,
         hardware: &Arc<dyn Hardware>,
+        config_path: &Path,
     ) -> Result<(), String> {
         let booked = book_settings(setup, cfg, loaded, settings)?;
         let multi = config_multi(settings);
+        let mut probe = ProbeCtx::production(config_path);
         for entry in booked {
             check_model(
                 &loaded.models[entry.index],
@@ -3696,6 +3855,7 @@ mod tests {
                 entry.replica,
                 multi,
                 hardware,
+                &mut probe,
             )?;
         }
         Ok(())
@@ -3722,7 +3882,7 @@ mod tests {
         let mut cfg = ServerConfig::default();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
         let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
-        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)
+        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware, &path)
             .err()
             .ok_or("a Basalt entry without --engine-bin must refuse the start")?;
         assert!(err.contains("ghost"), "the refusal names the model: {err}");
@@ -3761,7 +3921,7 @@ mod tests {
         let mut cfg = ServerConfig::default();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/eu3a_logs");
         let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
-        book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)
+        book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware, &path)
             .map_err(|err| format!("the entry's engine-bin must be accepted: {err}"))?;
         let spec = LaunchSpec::from_model_spec(&loaded.models[0]);
         let opts = BasaltOptions {
@@ -3828,7 +3988,7 @@ mod tests {
         let mut cfg = ServerConfig::default();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/eu3a_logs");
         let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
-        book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)
+        book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware, &path)
             .map_err(|err| format!("both entries' engine-bins must be accepted: {err}"))?;
         Ok(())
     }
@@ -3856,8 +4016,8 @@ mod tests {
         ];
         let cli = parse_server_cli(&words)?;
         let settings = model_settings(&loaded.file, &cli)?;
-        let facts_a = booked_facts(&loaded.models[0], settings.first(), "", None, None, false);
-        let facts_b = booked_facts(&loaded.models[1], settings.get(1), "", None, None, false);
+        let facts_a = booked_facts(&loaded.models[0], settings.first(), "", None, None, false, None);
+        let facts_b = booked_facts(&loaded.models[1], settings.get(1), "", None, None, false, None);
         assert_eq!(
             facts_a.engine_bin.as_deref(),
             Some("/opt/engine-a/basalt"),
@@ -3895,12 +4055,303 @@ mod tests {
         let words = ["--config".to_string(), path.display().to_string()];
         let cli = parse_server_cli(&words)?;
         let settings = model_settings(&loaded.file, &cli)?;
-        let facts = booked_facts(&loaded.models[0], settings.first(), "", None, None, false);
+        let facts = booked_facts(&loaded.models[0], settings.first(), "", None, None, false, None);
         assert_eq!(
             facts.engine_bin, None,
             "the generic adapter's model has no binary to report: {facts:?}"
         );
         assert_eq!(facts.engine, "", "the generic adapter names no engine");
+        Ok(())
+    }
+
+    // EU8: a fake engine stub under logs/tmp, executable.
+    fn eu8_stub(name: &str, script: &str) -> Result<PathBuf, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/eu8_flags");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("eu8 stub dir: {e}"))?;
+        let path = dir.join(name);
+        std::fs::write(&path, script).map_err(|e| format!("eu8 stub {name}: {e}"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("eu8 stub {name} mode: {e}"))?;
+        Ok(path)
+    }
+
+    fn eu8_list_flags_stub(name: &str, flags: &str) -> Result<PathBuf, String> {
+        eu8_stub(
+            name,
+            &format!("#!/usr/bin/env bash\nif [ \"$1\" = \"--list-flags\" ]; then printf '%s\\n' {flags}; exit 0; fi\nexit 2\n"),
+        )
+    }
+
+    // EU8: run the production checked_books path with a probe timeout.
+    fn eu8_books(
+        text: &str,
+        name: &str,
+        cli_extra: &[&str],
+        timeout: Duration,
+    ) -> Result<(ServerConfig, Vec<Option<String>>), String> {
+        let (loaded, path) = write_config(text, name)?;
+        let mut words: Vec<String> = vec!["--config".to_string(), path.display().to_string()];
+        words.extend(cli_extra.iter().map(ToString::to_string));
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/eu8_flags_logs");
+        let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
+        let (_books, _backends, failures) = checked_books_with_probe(
+            &mut setup,
+            &mut cfg,
+            &loaded,
+            &settings,
+            &log_dir,
+            &hardware,
+            &mut ProbeCtx::new(path.clone(), timeout),
+        )?;
+        Ok((cfg, failures))
+    }
+
+    #[test]
+    fn flags_probe_runs_once_for_two_models_on_one_binary() -> Result<(), String> {
+        let pack_a = efp3a_pack("eu8_once_a")?;
+        let pack_b = efp3a_pack("eu8_once_b")?;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/eu8_flags");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("eu8 dir: {e}"))?;
+        let counter = dir.join("eu8_once.count");
+        let _ = std::fs::remove_file(&counter);
+        let bin = eu8_stub(
+            "eu8_counting.sh",
+            &format!(
+                "#!/usr/bin/env bash\nif [ \"$1\" = \"--list-flags\" ]; then echo probe >> \"{}\"; printf '%s\\n' --list-flags --grammar --kv; exit 0; fi\nexit 2\n",
+                counter.display()
+            ),
+        )?;
+        let text = format!(
+            r#"{{"models": [{{"model": "{pack_a}", "backend": "basalt", "engine-bin": "{bin}"}}, {{"model": "{pack_b}", "backend": "basalt", "engine-bin": "{bin}"}}]}}"#,
+            bin = bin.display()
+        );
+        let (cfg, failures) = eu8_books(&text, "eu8_once.json", &[], Duration::from_secs(30))?;
+        assert!(failures.iter().all(Option::is_none), "both models check: {failures:?}");
+        let probes = std::fs::read_to_string(&counter).map_err(|e| format!("counter: {e}"))?;
+        assert_eq!(
+            probes.lines().count(),
+            1,
+            "one probe for one distinct binary: {probes:?}"
+        );
+        for model in [&cfg.models[0].0, &cfg.models[1].0] {
+            assert_eq!(
+                cfg.engine_facts.of_model(*model).and_then(|f| f.flags_checked),
+                Some(true),
+                "checked against the probed set"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn flags_distinct_binaries_probe_each_once() -> Result<(), String> {
+        let pack_a = efp3a_pack("eu8_distinct_a")?;
+        let pack_b = efp3a_pack("eu8_distinct_b")?;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/eu8_flags");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("eu8 dir: {e}"))?;
+        let mut bins = Vec::new();
+        for (name, counter_name, flags) in [
+            (
+                "eu8_distinct_a.sh",
+                "eu8_distinct_a.count",
+                "--list-flags --grammar --kv",
+            ),
+            ("eu8_distinct_b.sh", "eu8_distinct_b.count", "--list-flags --kv"),
+        ] {
+            let counter = dir.join(counter_name);
+            let _ = std::fs::remove_file(&counter);
+            bins.push(eu8_stub(
+                name,
+                &format!(
+                    "#!/usr/bin/env bash\nif [ \"$1\" = \"--list-flags\" ]; then echo probe >> \"{}\"; printf '%s\\n' {flags}; exit 0; fi\nexit 2\n",
+                    counter.display()
+                ),
+            )?);
+        }
+        let text = format!(
+            r#"{{"models": [{{"model": "{pack_a}", "backend": "basalt", "engine-bin": "{a}"}}, {{"model": "{pack_b}", "backend": "basalt", "engine-bin": "{b}"}}]}}"#,
+            a = bins[0].display(),
+            b = bins[1].display()
+        );
+        let (cfg, failures) = eu8_books(&text, "eu8_distinct.json", &[], Duration::from_secs(30))?;
+        assert!(failures.iter().all(Option::is_none), "both models check: {failures:?}");
+        for counter_name in ["eu8_distinct_a.count", "eu8_distinct_b.count"] {
+            let probes = std::fs::read_to_string(dir.join(counter_name)).map_err(|e| format!("{counter_name}: {e}"))?;
+            assert_eq!(
+                probes.lines().count(),
+                1,
+                "{counter_name}: one probe per distinct binary"
+            );
+        }
+        for model in [&cfg.models[0].0, &cfg.models[1].0] {
+            assert_eq!(
+                cfg.engine_facts.of_model(*model).and_then(|f| f.flags_checked),
+                Some(true),
+                "each checked against its own binary's set"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn flags_noflaglist_refuses_that_model_only() -> Result<(), String> {
+        let pack_a = efp3a_pack("eu8_noflags_a")?;
+        let pack_b = efp3a_pack("eu8_noflags_b")?;
+        let bad = eu8_stub(
+            "eu8_noflags.sh",
+            "#!/usr/bin/env bash\nif [ \"$1\" = \"--list-flags\" ]; then exit 0; fi\nexit 2\n",
+        )?;
+        let good = eu8_list_flags_stub("eu8_good.sh", "--list-flags --grammar --kv")?;
+        let text = format!(
+            r#"{{"models": [{{"model": "{pack_a}", "backend": "basalt", "engine-bin": "{bad}"}}, {{"model": "{pack_b}", "backend": "basalt", "engine-bin": "{good}"}}]}}"#,
+            bad = bad.display(),
+            good = good.display()
+        );
+        let (_cfg, failures) = eu8_books(&text, "eu8_noflags.json", &[], Duration::from_secs(30))?;
+        let why = failures[0].as_deref().ok_or("the noflags model must be refused")?;
+        assert!(why.contains(&bad.display().to_string()), "named: {why}");
+        assert!(
+            why.contains("does not list its flags (--list-flags): rebuild the engine"),
+            "{why}"
+        );
+        assert!(failures[1].is_none(), "the good model serves: {:?}", failures[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn flags_missing_binary_starts_unchecked() -> Result<(), String> {
+        let pack = efp3a_pack("eu8_missing")?;
+        let text = format!(
+            r#"{{"models": [{{"model": "{pack}", "backend": "basalt", "engine-bin": "/nonexistent/eu8-basalt"}}]}}"#
+        );
+        let (cfg, failures) = eu8_books(&text, "eu8_missing.json", &[], Duration::from_secs(30))?;
+        assert!(failures[0].is_none(), "unchecked starts: {:?}", failures[0]);
+        assert_eq!(
+            cfg.engine_facts.of_model(cfg.models[0].0).and_then(|f| f.flags_checked),
+            Some(false),
+            "marked unchecked for /metrics"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flags_hanging_probe_times_out_unchecked() -> Result<(), String> {
+        let pack = efp3a_pack("eu8_hang")?;
+        let bin = eu8_stub(
+            "eu8_hang.sh",
+            "#!/usr/bin/env bash\nif [ \"$1\" = \"--list-flags\" ]; then sleep 5; printf '%s\\n' --grammar; exit 0; fi\nexit 2\n",
+        )?;
+        let text = format!(
+            r#"{{"models": [{{"model": "{pack}", "backend": "basalt", "engine-bin": "{bin}"}}]}}"#,
+            bin = bin.display()
+        );
+        let start = Instant::now();
+        let (cfg, failures) = eu8_books(&text, "eu8_hang.json", &[], Duration::from_secs(1))?;
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "the probe times out, not hangs: {:?}",
+            start.elapsed()
+        );
+        assert!(failures[0].is_none(), "unchecked starts: {:?}", failures[0]);
+        assert_eq!(
+            cfg.engine_facts.of_model(cfg.models[0].0).and_then(|f| f.flags_checked),
+            Some(false)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flags_unknown_file_word_refuses_with_config_place() -> Result<(), String> {
+        let pack = efp3a_pack("eu8_frobnicate")?;
+        let bin = eu8_list_flags_stub("eu8_known.sh", "--list-flags --grammar --kv")?;
+        let text = format!(
+            r#"{{"models": [{{"model": "{pack}", "backend": "basalt", "engine-bin": "{bin}", "frobnicate": true}}]}}"#,
+            bin = bin.display()
+        );
+        let (_cfg, failures) = eu8_books(&text, "eu8_frobnicate.json", &[], Duration::from_secs(30))?;
+        let why = failures[0].as_deref().ok_or("unknown file word must refuse")?;
+        assert!(why.contains("--config "), "the file place: {why}");
+        assert!(why.contains(": --frobnicate is not an engine flag"), "{why}");
+        Ok(())
+    }
+
+    #[test]
+    fn flags_unknown_cli_word_refuses_with_command_line_place() -> Result<(), String> {
+        let pack = efp3a_pack("eu8_cliword")?;
+        let bin = eu8_list_flags_stub("eu8_known_cli.sh", "--list-flags --grammar --kv")?;
+        let text = format!(
+            r#"{{"models": [{{"model": "{pack}", "backend": "basalt", "engine-bin": "{bin}"}}]}}"#,
+            bin = bin.display()
+        );
+        let (_cfg, failures) = eu8_books(&text, "eu8_cliword.json", &["--frobnicate"], Duration::from_secs(30))?;
+        let why = failures[0].as_deref().ok_or("unknown cli word must refuse")?;
+        assert!(
+            why.contains("command line: --frobnicate is not an engine flag"),
+            "{why}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flags_grammar_follows_the_probed_set() -> Result<(), String> {
+        use flowtilla_engine::basalt::argv::{self, BasaltOptions};
+        let spec_pack = efp3a_pack("eu8_grammar")?;
+        let hardware = fake_machine(FakeHardware::new());
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/eu8_flags_logs");
+        for (name, flags, want) in [
+            ("eu8_grammar_yes.sh", "--list-flags --grammar --kv", true),
+            ("eu8_grammar_no.sh", "--list-flags --kv", false),
+        ] {
+            let bin = eu8_list_flags_stub(name, flags)?;
+            let text = format!(
+                r#"{{"models": [{{"model": "{spec_pack}", "backend": "basalt", "engine-bin": "{bin}"}}]}}"#,
+                bin = bin.display()
+            );
+            let (loaded, path) = write_config(&text, &format!("eu8_grammar_{name}.json"))?;
+            let words = ["--config".to_string(), path.display().to_string()];
+            let cli = parse_server_cli(&words)?;
+            let settings = model_settings(&loaded.file, &cli)?;
+            // Through `basalt_backend` (the production path), not a direct
+            // probe: the backend must be handed the probed set, and the
+            // launch rendered from that set carries `--grammar on` iff the
+            // binary lists `--grammar`.
+            let CheckedBackend {
+                known, flags_checked, ..
+            } = basalt_backend(
+                &loaded.models[0],
+                settings.first(),
+                &log_dir,
+                0,
+                false,
+                &hardware,
+                &mut ProbeCtx::production(&path),
+            )?;
+            assert_eq!(flags_checked, Some(true), "{name}: probed");
+            assert_eq!(
+                known.as_ref().is_some_and(|flags| flags.contains("--grammar")),
+                want,
+                "{name}: the backend's known set follows the probe"
+            );
+            let spec = flowtilla_engine::backend::LaunchSpec::from_model_spec(&loaded.models[0]);
+            let opts = BasaltOptions {
+                grammar: true,
+                more_samplers: false,
+                gbnf_grammar: false,
+                debug: false,
+                vision: basalt_vision(&loaded.models[0], settings.first(), false),
+                cache_dir: PathBuf::from("/cache/eu8"),
+            };
+            let launches = argv::launch(&spec, &bin.display().to_string(), known.as_ref(), &opts);
+            let has = launches
+                .iter()
+                .any(|l| l.argv.windows(2).any(|w| w == ["--grammar", "on"]));
+            assert_eq!(has, want, "{name}: --grammar on iff the binary lists --grammar");
+        }
         Ok(())
     }
 
@@ -4652,7 +5103,7 @@ mod tests {
         let mut cfg = ServerConfig::default();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
         let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
-        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)
+        let err = book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware, &path)
             .err()
             .ok_or("a missing pack must refuse the start")?;
         assert!(err.contains("ghost"), "the refusal names the model: {err}");
@@ -4720,7 +5171,7 @@ mod tests {
         let mut cfg = ServerConfig::default();
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/efp2a_fit_logs");
         let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
-        let _books = checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)?;
+        let _books = checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware, &path)?;
         let (fit, nofit) = (cfg.models[0].0, cfg.models[1].0);
         assert!(
             cfg.engine_facts.fit_max_tokens(fit),
@@ -4756,7 +5207,7 @@ mod tests {
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/b2_ports_logs");
         let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
         let (_books, _backends, failures) =
-            checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)?;
+            checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware, &path)?;
         let (checked, failed) = (cfg.models[0].0, cfg.models[1].0);
         assert!(failures[0].is_none(), "the tiny pack's model checks: {:?}", failures[0]);
         assert!(
@@ -4805,7 +5256,7 @@ mod tests {
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../logs/tmp/{logs}"));
         let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
         let (_books, _backends, failures) =
-            checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)?;
+            checked_books(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware, &path)?;
         if let Some(reason) = failures.into_iter().flatten().next() {
             return Err(format!("the fixture's own model check refused: {reason}"));
         }
@@ -4982,8 +5433,15 @@ mod tests {
         let settings = model_settings(&loaded.file, &cli)?;
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/cc1_sleepwire_logs");
         let hardware = fake_machine(FakeHardware::new());
-        let CheckedBackend { backend, .. } =
-            basalt_backend(&loaded.models[0], settings.first(), &log_dir, 0, false, &hardware)?;
+        let CheckedBackend { backend, .. } = basalt_backend(
+            &loaded.models[0],
+            settings.first(),
+            &log_dir,
+            0,
+            false,
+            &hardware,
+            &mut ProbeCtx::production(&path),
+        )?;
         let asked = backend.sleep_op(Box::new(|_parked| true)).await;
         if CudaDriver::new().available() {
             // The real driver is installed and available: the gate passed and

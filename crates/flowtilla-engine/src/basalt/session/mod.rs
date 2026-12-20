@@ -266,6 +266,15 @@ pub(crate) fn raw_err_text(e: &super::wire::EngineErr) -> String {
     }
 }
 
+/// One slot's folded `meet` value: the prompt tokens its held conversation covers, and
+/// whether the reply marked it with `:turn` (a partial match keeping the slot's latest
+/// turn checkpoint). The turn flag rides in the slot's own value, not a parallel list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct SlotMatch {
+    pub matched: i64,
+    pub turn: bool,
+}
+
 /// The engine's shared slot state, one per engine process, driven by LA4's single engine task
 /// (design "SlotBoard"): the tables of `BASALT/serve/engine/process.py` P449-476 — `busy`/`held`/
 /// `epoch`/`owner`/`used`/`cancelled`/`thread` per slot, `waiting`/`wait_lens`/`ctl_holder`/
@@ -365,6 +374,12 @@ struct RoomWaiter {
 /// rather than an empty one, though it does not continue all the slot holds (`SHARED_HEAD_MIN`,
 /// process.py:81-84).
 pub const SHARED_HEAD_MIN: i64 = 1024;
+
+/// The one text a reply the wire reader recognised by its word but could not read starts with: every
+/// site that builds such an error prefixes it (the five are `board.rs`, `batch.rs`, `batch_admit.rs`
+/// and `batch_meet.rs` twice), and the backend counts a `malformed` when the text reaches it
+/// (EU2 step B). The text is Python's `EngineError` wording (`process_slots.py:324-325`).
+pub(crate) const NOT_UNDERSTOOD: &str = "the engine's reply to a prompt was not understood";
 
 /// Times a request alone in a slot returns to the solo path (`SOLO_AGAIN_MAX`, P1396).
 pub const SOLO_AGAIN_MAX: i64 = 2;

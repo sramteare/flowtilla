@@ -839,3 +839,29 @@ fn carryable_is_an_allow_list() {
     });
     expect_err(&input, "/services/0/telemetry/now/cpu_ccd");
 }
+
+/// EU2 step B: the engine block carries the engine-reply figures when the input's engine block
+/// carries them (the Basalt models' own live read writes them), and stays exactly as it is when it
+/// carries none - every corpus input, and every model whose adapter answers no view.
+#[test]
+fn not_understood_the_engine_block_carries_the_figures_when_the_input_has_them() {
+    let doc = assemble_pooled(&minimal_input(), &[]);
+    assert!(
+        doc.value["engine"].get("not_understood").is_none(),
+        "an input with no figures keeps the engine block as it was: {}",
+        doc.value["engine"]
+    );
+    let mut input = minimal_input();
+    input["services"][0]["engine"]["not_understood"] = json!({"malformed": 2, "unknown_word": 1});
+    let doc = assemble_pooled(&input, &[]);
+    assert_eq!(
+        doc.value["engine"]["not_understood"],
+        json!({"malformed": 2, "unknown_word": 1}),
+        "the pair reaches the engine block as it came"
+    );
+    // a hole in the pair is carried as a hole, not refused
+    let mut hole = minimal_input();
+    hole["services"][0]["engine"]["not_understood"] = json!({"malformed": null, "unknown_word": 1});
+    let doc = assemble_pooled(&hole, &[]);
+    assert_eq!(doc.value["engine"]["not_understood"]["malformed"], Value::Null);
+}

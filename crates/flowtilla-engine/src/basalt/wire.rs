@@ -41,6 +41,35 @@ pub fn facts(line: &str) -> Vec<(String, String)> {
 /// `auto flags: ...`, printed once before READY (process.py:117).
 pub const AUTO_FLAGS: &str = "auto flags: ";
 
+/// The newest Basalt engine whose replies this wire reader is verified against: 0.10.0,
+/// the version that carries the PMATCH `:turn` reply (PR #224). An engine NEWER than
+/// this may have changed a reply format this reader does not know (the 0.10.0 change
+/// the gate exists for); raise it only after an engine-delta run (`tools/engine_delta`)
+/// and the ports it lists.
+pub const VERIFIED_ENGINE_VERSION: (u32, u32, u32) = (0, 10, 0);
+
+/// The version of an engine's `engine=` word: `major.minor.patch`, an optional `v` in
+/// front and an optional suffix after the patch (`0.10.0`, `v0.10.0`, `0.10.0-dev`,
+/// `0.10.0+a4cfc94f7`, `v0.11.0rc1` -> `(0, 11, 0)`). `None` where the word is not a
+/// version at all (`""`, `abc`, `1.2`, `1.2.x`).
+#[must_use]
+pub fn engine_version(s: &str) -> Option<(u32, u32, u32)> {
+    /// The leading ASCII digits of `s` as a number, with the rest of the string.
+    fn digits(s: &str) -> Option<(u32, &str)> {
+        let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+        let (head, rest) = s.split_at(end);
+        if head.is_empty() {
+            return None;
+        }
+        Some((head.parse().ok()?, rest))
+    }
+    let rest = s.strip_prefix('v').unwrap_or(s);
+    let (major, rest) = digits(rest)?;
+    let (minor, rest) = digits(rest.strip_prefix('.')?)?;
+    let (patch, _suffix) = digits(rest.strip_prefix('.')?)?;
+    Some((major, minor, patch))
+}
+
 /// The ERR codes with a machine-readable form: `ERR <code> key=N ...: <message>` (errors.py:6).
 pub const ERR_CODES: [&str; 2] = ["context_overflow", "context_no_room"];
 
@@ -127,6 +156,18 @@ pub struct EngineErr {
     pub fatal: bool,
 }
 
+/// One ` <match>:<held>[:turn]` word of a `PMATCH` line (process_slots.py:326-330): a `:turn`
+/// entry is a partial match that keeps the slot's latest turn checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmatchEntry {
+    /// The `match` number: prompt tokens the slot's held conversation covers.
+    pub matched: i64,
+    /// The `held` number: the engine's count for the slot.
+    pub held: i64,
+    /// Whether the word ended with `:turn`.
+    pub turn: bool,
+}
+
 /// One line of the engine's stdout.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineLine {
@@ -200,16 +241,18 @@ pub enum EngineLine {
     },
     /// `PROMPT ERR <why>` (process.py:1899-1901).
     PromptErr(String),
-    /// `PMATCH <handle> <match>:<held>[:turn] ...` (process_slots.py:316-338, `_meet`).  The pairs are
-    /// `Some` only when every one of them is `int:int` (after one `:turn` suffix is stripped): the engine
-    /// reads them positionally, one per slot, so a malformed pair shifts the later slots and the whole line
-    /// is refused (`None`, `turns` empty), as Python's `_meet` raises.  `turns` holds the 0-based positions
-    /// of the entries that ended with `:turn` - a partial match that keeps the slot's latest turn
-    /// checkpoint - stripped once each, as Python's `removesuffix(":turn")` does.
+    /// `PMATCH <handle> <match>:<held>[:turn] ...` (process_slots.py:316-338, `_meet`).  Each word
+    /// after the handle is parsed on its own into an `Ok` [`PmatchEntry`] (one `:turn` suffix
+    /// stripped, as Python's `removesuffix(":turn")` does) or an `Err` carrying the word: the
+    /// engine reads them positionally, one per slot, and only the first `batch` entries, so a
+    /// malformed word past the batch must not refuse the line here - the board refuses at the
+    /// first malformed entry within the batch, and the counter counts any `Err` on the line.
     Pmatch {
         handle: i64,
-        pairs: Option<Vec<(i64, i64)>>,
-        turns: Vec<usize>,
+        entries: Vec<Result<PmatchEntry, String>>,
+        /// The line as received (unframed), so a reply whose pairs do not read
+        /// can be named whole in the error instead of rebuilt as `PMATCH <handle>`.
+        raw: String,
     },
     /// `VRAM k=v ...`: the expert cache's figures after a resize (process.py:844-852).
     Vram(Vec<(String, String)>),
@@ -342,33 +385,27 @@ fn parse_startup(s: &str) -> Option<EngineLine> {
     if s.starts_with("PMATCH ") {
         let f = fields(s);
         if let Some(handle) = f.get(1).copied().and_then(int) {
-            let mut pairs = Vec::new();
-            let mut turns = Vec::new();
-            let mut malformed = false;
-            for (b, w) in f[2..].iter().enumerate() {
-                // `_meet` (process_slots.py:326-330): a `:turn` suffix comes off once, and its
-                // position is recorded before the rest must be exactly `int:int`.
-                let w = match w.strip_suffix(":turn") {
-                    Some(rest) => {
-                        turns.push(b);
-                        rest
+            // `_meet` (process_slots.py:326-330): a `:turn` suffix comes off once, and the
+            // rest must be exactly `int:int`. Each word reads on its own: a bad word is an
+            // `Err` carrying it, never a refusal of the words around it.
+            let entries = f[2..]
+                .iter()
+                .map(|w| {
+                    let (rest, turn) = match w.strip_suffix(":turn") {
+                        Some(rest) => (rest, true),
+                        None => (*w, false),
+                    };
+                    match rest.split_once(':').and_then(|(a, h)| Some((int(a)?, int(h)?))) {
+                        Some((matched, held)) => Ok(PmatchEntry { matched, held, turn }),
+                        None => Err(w.to_string()),
                     }
-                    None => *w,
-                };
-                if let Some((a, h)) = w.split_once(':') {
-                    if let (Some(a), Some(h)) = (int(a), int(h)) {
-                        pairs.push((a, h));
-                        continue;
-                    }
-                }
-                malformed = true;
-            }
-            let (pairs, turns) = if malformed {
-                (None, Vec::new())
-            } else {
-                (Some(pairs), turns)
-            };
-            return Some(EngineLine::Pmatch { handle, pairs, turns });
+                })
+                .collect();
+            return Some(EngineLine::Pmatch {
+                handle,
+                entries,
+                raw: s.to_string(),
+            });
         }
         return Some(EngineLine::Other(s.to_string()));
     }
@@ -1156,4 +1193,44 @@ pub fn bdone_last(prior: &Last, f: &[&str]) -> Result<Last, WireError> {
     })?);
     last.generated = if digits(f[2]) { py_int(f[2]) } else { prior.generated };
     Ok(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{engine_version, VERIFIED_ENGINE_VERSION};
+
+    /// Every shape the `engine=` word carries in the wild: the bare version, the `v`
+    /// form, and a suffix after the patch.
+    #[test]
+    fn engine_version_reads_the_shapes_engines_print() {
+        assert_eq!(engine_version("0.10.0"), Some((0, 10, 0)));
+        assert_eq!(engine_version("v0.10.0"), Some((0, 10, 0)));
+        assert_eq!(engine_version("0.10.0-dev"), Some((0, 10, 0)));
+        assert_eq!(engine_version("0.10.0+a4cfc94f7"), Some((0, 10, 0)));
+        assert_eq!(engine_version("v0.11.0rc1"), Some((0, 11, 0)));
+    }
+
+    /// The words that are no version at all: the gate reads them as unknown, never as
+    /// a number.
+    #[test]
+    fn engine_version_refuses_what_is_not_a_version() {
+        assert_eq!(engine_version(""), None);
+        assert_eq!(engine_version("abc"), None);
+        assert_eq!(engine_version("1.2"), None);
+        assert_eq!(engine_version("1.2.x"), None);
+    }
+
+    /// The gate's comparison: the tuple order is the verdict, so a version past any of
+    /// the three numbers is newer and the verified version itself (and anything below
+    /// it) is not.
+    #[test]
+    fn engine_version_compares_against_the_verified_version() {
+        let verified = VERIFIED_ENGINE_VERSION;
+        for newer in [(0, 10, 1), (0, 11, 0), (1, 0, 0)] {
+            assert!(newer > verified, "{newer:?} is newer than {verified:?}");
+        }
+        for not_newer in [(0, 10, 0), (0, 7, 2)] {
+            assert!(not_newer <= verified, "{not_newer:?} is not newer than {verified:?}");
+        }
+    }
 }

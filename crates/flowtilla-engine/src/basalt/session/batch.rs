@@ -41,7 +41,9 @@ use super::ctl::{CtlRun, PollEvents, LOST_STEP};
 use super::err_kind::request_or_engine;
 use super::tally::Tally;
 use super::text_prompt;
-use super::{Core, End, EngineFacts, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard};
+use super::{
+    Core, End, EngineFacts, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard, NOT_UNDERSTOOD,
+};
 
 /// The held prompt said nothing for `silence_s`: `_hold_prompt`'s `_batch_timeout`
 /// (P1905-1906) with the `; the server ended the engine` suffix (P1068).
@@ -65,11 +67,11 @@ pub struct BatchCore {
     pub(super) left: i64,
     /// `extra`: what the held prompt plus this request's earlier runs already produced (P1448).
     pub(super) extra: Vec<i64>,
-    /// `meet`: per slot, the prompt tokens its idle conversation covers (P1449).
-    pub(super) meet: Vec<i64>,
-    /// `turns` (`process_batch.py:59`): the slots whose latest-turn match `meet` carries - a match of
-    /// the latest turn belongs to this prompt and epoch only; `note(slot)` does not touch it.
-    pub(super) turns: Vec<usize>,
+    /// `meet`: per slot, the prompt tokens its idle conversation covers (P1449), with the
+    /// `:turn` flag folded into each slot's value (`process_batch.py:59`): a match of the
+    /// latest turn belongs to this prompt and epoch only; `note(slot)` updates the match
+    /// but does not touch the turn flag.
+    pub(super) meet: Vec<super::SlotMatch>,
     /// `epoch`: the slot epochs `meet` was read at; a moved epoch means "covers nothing" (P1449, P1470).
     pub(super) epoch: Vec<i64>,
     /// `held["handle"]` (P1430); meaningless until `held_ok`.
@@ -138,7 +140,6 @@ impl BatchCore {
             left: spec.max_new,
             extra: Vec::new(),
             meet: Vec::new(),
-            turns: Vec::new(),
             epoch: Vec::new(),
             handle: 0,
             held_ok: false,
@@ -368,7 +369,7 @@ impl BatchCore {
                 }
                 PromptReply::Unreadable(s) => {
                     // `int(f[1]), int(f[2])` refused: EngineError (P1911-1914), before the hold.
-                    let message = format!("the engine's reply to a prompt was not understood: {s}");
+                    let message = format!("{NOT_UNDERSTOOD}: {s}");
                     self.state = BatchState::Ended;
                     out.push(Output::End(End::Error(SessionError::Engine { message, raw: s })));
                 }

@@ -85,12 +85,19 @@ struct EngineIn {
     /// per-model `engine-bin`), Flowtilla's own input word - Python's engine
     /// block has no such key; `None` when the input carries none.
     engine_bin: Option<String>,
+    /// EU8: `Some(false)` when the model started unchecked; `Some(true)`/
+    /// absent render no key.
+    flags_checked: Option<bool>,
     gen: i64,
     info: Value,
     prefill_tok_s_mean: Option<f64>,
     conversation: Value,
     conversation_totals: Option<Value>,
     console_prom_totals: Option<Value>,
+    /// EU2 step B: the engine-reply figures the input's engine block carries
+    /// (`{"malformed": n, "unknown_word": n}`), `None` when it carries none -
+    /// which is every input but the one this server's own Basalt models write.
+    not_understood: Option<Value>,
 }
 
 /// One parsed service input (a lead of `services` or a `router.replicas`
@@ -760,6 +767,11 @@ fn carryable(pointer: &str) -> bool {
         // the static words carried whole.
         | ["telemetry", "history" | "static", ..]
     ) || matches!(
+        // /engine/not_understood: EU2 step B - the engine-reply figures carried
+        // whole, read by nothing (the rollback signal reads them off /metrics).
+        rest,
+        ["engine", "not_understood", ..]
+    ) || matches!(
         // /live/slots/<key>: the slot stats carried whole - every key but
         // the queue_depth, which the pool merge SUMS into live.queued
         // (router.py 808, 815): a pooled value that is summed, not copied.
@@ -1084,6 +1096,13 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
             return Err(format!("{eptr}/console_prom_totals: expected an object or null"));
         }
     };
+    // EU2 step B: the engine-reply figures, optional - an input that carries
+    // none (every one but this server's own Basalt models') leaves them out.
+    let not_understood = match eo.get("not_understood") {
+        None | Some(Value::Null) => None,
+        Some(v) if v.is_object() => Some(v.clone()),
+        Some(_) => return Err(format!("{eptr}/not_understood: expected an object or null")),
+    };
     // EU3 step B: Flowtilla's own word - the engine binary this model was
     // launched with; `null` or absent is "no binary" (the generic adapter's
     // OpenAI-compatible child), a wrong type is the parse's error.
@@ -1091,6 +1110,11 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         None | Some(Value::Null) => None,
         Some(Value::String(bin)) => Some(bin.clone()),
         Some(_) => return Err(format!("{eptr}/engine_bin: expected a string or null")),
+    };
+    let flags_checked = match eo.get("flags_checked") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(v)) => Some(*v),
+        Some(_) => return Err(format!("{eptr}/flags_checked: expected a boolean or null")),
     };
     Ok(EngineIn {
         max_context: opt_int_field(eo, "max_context", &eptr)?,
@@ -1102,7 +1126,9 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         conversation: Value::Object(conversation),
         conversation_totals,
         console_prom_totals,
+        not_understood,
         engine_bin,
+        flags_checked,
     })
 }
 
@@ -2137,6 +2163,18 @@ fn engine_block(asm: &mut Assembler, svc: &ServiceIn, in_ptr: &str) -> EngineBlo
             _ => Value::Null,
         },
     );
+    // EU2 step B: the engine-reply figures, carried whole when the input's engine
+    // block carries them (a Flowtilla addition Python has no counterpart for).
+    if let Some(pair) = &svc.engine.not_understood {
+        engine.insert(
+            "not_understood".to_string(),
+            asm.carry(
+                pair,
+                &format!("{in_ptr}/engine/not_understood"),
+                "/engine/not_understood",
+            ),
+        );
+    }
     // EU3 step B, last so every existing key keeps its place and order:
     // Flowtilla's own word - the engine binary this model was launched with
     // (the per-model `engine-bin`); Python's engine block has no such key,
@@ -2144,6 +2182,9 @@ fn engine_block(asm: &mut Assembler, svc: &ServiceIn, in_ptr: &str) -> EngineBlo
     // OpenAI-compatible child) gets no key either.
     if let Some(engine_bin) = &svc.engine.engine_bin {
         engine.insert("engine_bin".to_string(), Value::from(engine_bin.clone()));
+    }
+    if svc.engine.flags_checked == Some(false) {
+        engine.insert("flags_checked".to_string(), Value::from(false));
     }
     // the two keys the port stands over at their own output keys: any hole
     // the INFO carry recorded there is stale, the port is the last writer

@@ -97,6 +97,11 @@ lints = ["clippy::too_many_arguments"]
 reason = "media_pipeline takes the parked request's eight distinct inputs: the request, its media, the shared cache, the session job channel, the resolved sidecar, the render model, and the two context figures"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/ready.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "handshake takes the eight distinct inputs: the stdout pipe, the control channel pair, the ready bound, the video watch, the INFO words, the version gate, and the not-understood counters"
+
+[[allow]]
 path = "crates/flowtilla-hw/src/card_stats.rs"
 lints = ["clippy::disallowed_types"]
 reason = "KeptCards' std Mutex guards only the kept card list; no await is held under it; its only caller is the card_stats sampler on TM7's own thread"
@@ -421,6 +426,11 @@ lints = ["dead_code"]
 reason = "the shared render_models.rs helper set is loaded whole and only part is used"
 
 [[allow]]
+path = "crates/flowtilla-engine/tests/basalt_gemma4_corpus.rs"
+lints = ["dead_code"]
+reason = "the shared render_models.rs helper set is loaded whole and only part is used"
+
+[[allow]]
 path = "crates/flowtilla-engine/tests/shaping_museglimmer.rs"
 lints = ["dead_code"]
 reason = "the shared shaper_dialect helper module is loaded whole and only its marks are used"
@@ -531,3 +541,13 @@ reason = "the faithful port of `EngineVision._encode_pinned` (basalt @ 0db0a4faa
 path = "crates/flowtilla-engine/src/basalt/vision/cache.rs"
 lints = ["clippy::case_sensitive_file_extension_comparisons"]
 reason = "the tests check the scratch-file names the cache itself wrote (`.sve`, `.part`, `.img`, `.vid`): our own names, not a user's, and the platform is the one the cache runs on"
+
+[[allow]]
+path = "crates/flowtilla-models/tests/tool_calls_v010.rs"
+lints = ["clippy::too_many_lines", "clippy::assert_is_empty"]
+reason = "the golden-corpus runner walks every v0.10.0 tool-call case kind in one loop, and asserts the generated corpus is not empty before comparing it"
+
+[[allow]]
+path = "crates/flowtilla-server/src/main.rs"
+lints = ["clippy::too_many_lines"]
+reason = "EU8: the launch-flag probe threads its cache and the config path through start-up's three long steps (run, checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"

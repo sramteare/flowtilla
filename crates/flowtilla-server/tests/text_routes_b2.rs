@@ -272,7 +272,7 @@ fn engine_bin(dir: &Path) -> String {
     let rec = dir.join("stdin.bin");
     let bin = dir.join("run_engine.sh");
     let script = format!(
-        "#!/bin/sh\nexec python3 \"{tee}\" --record \"{rec}\" --max-running {slots} --ready {ctx}\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--list-flags\" ]; then printf '%s\\n' --list-flags --serve --model --max-context --max-running --ready --grammar --more-samplers --gbnf-grammar --debug --vision --kv-pool --conversation-cache-dir --multi --reuse --slotcache --slot0solo --soloany --continuous --kv --spec --gpu-plan; exit 0; fi\nexec python3 \"{tee}\" --record \"{rec}\" --max-running {slots} --ready {ctx}\n",
         tee = tee().display(),
         rec = rec.display(),
         slots = SLOTS,

@@ -31,7 +31,7 @@ use flowtilla_engine::basalt::session::{
     BatchFacts, Core, End, EngineFacts, InfoFacts, Input, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard,
     TextPrompt,
 };
-use flowtilla_engine::basalt::wire::{split_err, Command, EngineLine, Ids};
+use flowtilla_engine::basalt::wire::{split_err, Command, EngineLine, Ids, PmatchEntry};
 use serde_json::Value;
 
 fn t(secs: f64) -> Now {
@@ -181,8 +181,12 @@ fn batch_text_clip_settles_the_first_generate_command() {
         2.0,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(vec![(0, 0)]),
-            turns: Vec::new(),
+            entries: vec![Ok(PmatchEntry {
+                matched: 0,
+                held: 0,
+                turn: false,
+            })],
+            raw: String::new(),
         }),
     );
     assert_eq!(
@@ -284,8 +288,12 @@ fn batch_ids_prompt_is_never_settled() {
         2.0,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(vec![(0, 0)]),
-            turns: Vec::new(),
+            entries: vec![Ok(PmatchEntry {
+                matched: 0,
+                held: 0,
+                turn: false,
+            })],
+            raw: String::new(),
         }),
     );
     assert_eq!(
@@ -558,8 +566,12 @@ fn to_rehold(spec: &SessionSpec, held: Command) -> (BatchCore, SlotBoard) {
         2.0,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(vec![(0, 0)]),
-            turns: Vec::new(),
+            entries: vec![Ok(PmatchEntry {
+                matched: 0,
+                held: 0,
+                turn: false,
+            })],
+            raw: String::new(),
         }),
     );
     assert_eq!(

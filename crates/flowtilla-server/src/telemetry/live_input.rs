@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use flowtilla_engine::backend::{EngineView, LiveFacts};
+use flowtilla_engine::backend::{EngineView, LiveFacts, NotUnderstood};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::pyfmt;
 use flowtilla_router::api::{
@@ -144,14 +144,18 @@ pub async fn live_snapshot(handles: &LiveHandles<'_>) -> LiveSnapshot {
         None => Value::Null,
     };
 
-    // One read of each model's primary engine - the slot table's queue depth
-    // and the engine's own view - concurrent across the models, so one hung
+    // One read of each model's engines - the primary's slot table queue depth
+    // and every replica's engine view (the `not_understood` counters are
+    // summed over all of them) - concurrent across the models, so one hung
     // engine answers that model's empty figures only.
     let engines = {
         let reads = handles.models.iter().map(|(_model, name)| {
             let router = handles.router;
-            let primary = primary_replica(&telemetry, name);
-            async move { engine_read(router, primary).await }
+            let replicas: Vec<ReplicaId> = replicas_of(&telemetry, name)
+                .iter()
+                .map(|replica| replica.replica)
+                .collect();
+            async move { engine_read(router, &replicas).await }
         });
         join_all(reads).await
     };
@@ -159,7 +163,8 @@ pub async fn live_snapshot(handles: &LiveHandles<'_>) -> LiveSnapshot {
     // The services in config order: the accounting and the best awaited per
     // model, the rest already read.
     let mut services = Vec::with_capacity(handles.models.len());
-    for (((model, name), (queue_depth, engine_view)), model_records) in handles.models.iter().zip(engines).zip(records)
+    for (((model, name), (queue_depth, engine_view, not_understood)), model_records) in
+        handles.models.iter().zip(engines).zip(records)
     {
         // The model's first loaded replica's figures: the in-flight count and
         // the started requests, cloned out of the snapshot (the turns carry the
@@ -179,6 +184,7 @@ pub async fn live_snapshot(handles: &LiveHandles<'_>) -> LiveSnapshot {
             facts: handles.facts.of_model(*model),
             queue_depth,
             engine_view: engine_view.as_ref(),
+            not_understood,
             accounting: accounting_of(handles, name).await,
             best: totals_best_of(handles, name, generation_of_replicas(replicas_of(&telemetry, name))).await,
             now_ns,
@@ -331,63 +337,92 @@ async fn view_read(what: &str, send: Result<ReplyWaiter, RouterError>) -> Option
     }
 }
 
-/// One model's engine figures for the input: the slot table's queue depth and
-/// the engine's own view, each bounded by [`READ_WAIT`] and each answering its
-/// empty value on any failure - an unsupported, failed or hung read is the
-/// engine that reports nothing, never an invented figure. A failed or timed-out
-/// read is logged, as the `/slots` read's is; Unsupported is not (the normal
-/// answer of an engine with neither), nor is Died on the slot table read (the
-/// ordinary "no engine stands" answer, B5 - see the arm below).
-async fn engine_read(handle: &RouterHandle, replica: Option<ReplicaId>) -> (Option<u32>, Option<EngineView>) {
-    let Some(replica) = replica else {
-        return (None, None);
+/// One model's engine figures for the input: the primary replica's slot-table
+/// queue depth, the primary replica's engine view (the other engine-block
+/// fields read it), and the `not_understood` counters summed over EVERY
+/// replica - each replica has its own backend and counter cell. Each read is
+/// bounded by [`READ_WAIT`] and answers its empty value on any failure - an
+/// unsupported, failed or hung read is the engine that reports nothing, never
+/// an invented figure. A failed or timed-out read is logged, as the `/slots`
+/// read's is; Unsupported is not (the normal answer of an engine with
+/// neither), nor is Died on the slot table read (the ordinary "no engine
+/// stands" answer, B5 - see the arm below).
+async fn engine_read(
+    handle: &RouterHandle,
+    replicas: &[ReplicaId],
+) -> (Option<u32>, Option<EngineView>, Option<NotUnderstood>) {
+    let Some(primary) = replicas.first().copied() else {
+        return (None, None, None);
     };
-    let Some(backend) = handle.backend(replica) else {
-        return (None, None);
-    };
-    let queue = async {
-        match tokio::time::timeout(READ_WAIT, Arc::clone(&backend).slot_table_op()).await {
-            Ok(Ok(table)) => table.queue_depth,
-            // B5: `Unsupported` is the normal answer of an engine with no slot
-            // table, and `Died` is the ordinary "no engine stands" answer of the
-            // cold, loading or already-exited replica - the state this scrape
-            // reads for EVERY configured model, loaded or not: the engine's
-            // `slots_engine` answers `Died` (NOT_SENT) while no session task
-            // runs (`crates/flowtilla-engine/src/basalt/backend/session_wiring.rs`).
-            // Python never warns in this state: `Service.metrics` reads
-            // `ProcessEngine.queue_depth`, a plain value standing 0 while no
-            // engine runs (basalt @ 0db0a4faa `serve/service.py`), and
-            // `slot_view` answers `[]` without raising when no engine stands
-            // (basalt @ 0db0a4faa `serve/engine/process.py` 1941, 2008). So both
-            // stand the empty figure silently; a real failure (`Failed`, ...) or
-            // a timeout still warns below.
-            Ok(Err(EngineError::Unsupported(_) | EngineError::Died { .. })) => None,
-            Ok(Err(_)) => {
-                tracing::warn!(replica = ?replica, "the engine's slot table read failed");
-                None
-            }
-            Err(_) => {
-                tracing::warn!(replica = ?replica, "the engine's slot table read timed out");
-                None
-            }
+    let queue = queue_depth_read(handle, primary);
+    let views = join_all(replicas.iter().map(|&replica| engine_view_read(handle, replica)));
+    let (queue, views) = tokio::join!(queue, views);
+    let primary_view = views.first().cloned().flatten();
+    (queue, primary_view, sum_not_understood(&views))
+}
+
+/// The `not_understood` counters summed over the replicas that answered a
+/// view; `None` when none did, so the block keeps no `not_understood` key.
+/// A replica whose view read failed contributes nothing.
+fn sum_not_understood(views: &[Option<EngineView>]) -> Option<NotUnderstood> {
+    let mut summed: Option<NotUnderstood> = None;
+    for view in views.iter().flatten() {
+        summed = Some(match summed {
+            Some(prev) => NotUnderstood {
+                malformed: prev.malformed + view.not_understood.malformed,
+                unknown_word: prev.unknown_word + view.not_understood.unknown_word,
+            },
+            None => view.not_understood,
+        });
+    }
+    summed
+}
+
+/// One replica's slot-table queue depth, bounded and empty on failure.
+async fn queue_depth_read(handle: &RouterHandle, replica: ReplicaId) -> Option<u32> {
+    let backend = handle.backend(replica)?;
+    match tokio::time::timeout(READ_WAIT, Arc::clone(&backend).slot_table_op()).await {
+        Ok(Ok(table)) => table.queue_depth,
+        // B5: `Unsupported` is the normal answer of an engine with no slot
+        // table, and `Died` is the ordinary "no engine stands" answer of the
+        // cold, loading or already-exited replica - the state this scrape
+        // reads for EVERY configured model, loaded or not: the engine's
+        // `slots_engine` answers `Died` (NOT_SENT) while no session task
+        // runs (`crates/flowtilla-engine/src/basalt/backend/session_wiring.rs`).
+        // Python never warns in this state: `Service.metrics` reads
+        // `ProcessEngine.queue_depth`, a plain value standing 0 while no
+        // engine runs (basalt @ 0db0a4faa `serve/service.py`), and
+        // `slot_view` answers `[]` without raising when no engine stands
+        // (basalt @ 0db0a4faa `serve/engine/process.py` 1941, 2008). So both
+        // stand the empty figure silently; a real failure (`Failed`, ...) or
+        // a timeout still warns below.
+        Ok(Err(EngineError::Unsupported(_) | EngineError::Died { .. })) => None,
+        Ok(Err(_)) => {
+            tracing::warn!(replica = ?replica, "the engine's slot table read failed");
+            None
         }
-    };
-    let view = async {
-        match tokio::time::timeout(READ_WAIT, Arc::clone(&backend).engine_view_op()).await {
-            Ok(Ok(view)) => Some(view),
-            Ok(Err(EngineError::Unsupported(_))) => None,
-            Ok(Err(_)) => {
-                tracing::warn!(replica = ?replica, "the engine's view read failed");
-                None
-            }
-            Err(_) => {
-                tracing::warn!(replica = ?replica, "the engine's view read timed out");
-                None
-            }
+        Err(_) => {
+            tracing::warn!(replica = ?replica, "the engine's slot table read timed out");
+            None
         }
-    };
-    let (queue, view) = tokio::join!(queue, view);
-    (queue, view)
+    }
+}
+
+/// One replica's engine view, bounded and `None` on failure.
+async fn engine_view_read(handle: &RouterHandle, replica: ReplicaId) -> Option<EngineView> {
+    let backend = handle.backend(replica)?;
+    match tokio::time::timeout(READ_WAIT, Arc::clone(&backend).engine_view_op()).await {
+        Ok(Ok(view)) => Some(view),
+        Ok(Err(EngineError::Unsupported(_))) => None,
+        Ok(Err(_)) => {
+            tracing::warn!(replica = ?replica, "the engine's view read failed");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(replica = ?replica, "the engine's view read timed out");
+            None
+        }
+    }
 }
 
 /// The telemetry view's row of one model, the books' order kept.
@@ -474,6 +509,9 @@ struct ModelState<'a> {
     queue_depth: Option<u32>,
     /// The primary engine's own view, when it answers the read.
     engine_view: Option<&'a EngineView>,
+    /// The `not_understood` counters summed over all of the model's replicas
+    /// (each has its own backend cell), when at least one replica answered.
+    not_understood: Option<NotUnderstood>,
     /// The accounting block's figures.
     accounting: Accounting,
     /// The totals registry's best, when it holds the model.
@@ -664,6 +702,10 @@ impl ModelState<'_> {
             if let Some(engine_bin) = &facts.engine_bin {
                 engine.insert("engine_bin".to_string(), Value::from(engine_bin.clone()));
             }
+            // EU8: only an unchecked model carries the key.
+            if facts.flags_checked == Some(false) {
+                engine.insert("flags_checked".to_string(), Value::from(false));
+            }
         }
         if let Some(generation) = generation_of_replicas(self.replicas) {
             engine.insert("gen".to_string(), Value::from(generation.0));
@@ -690,6 +732,16 @@ impl ModelState<'_> {
         }
         if let Some(totals) = view.and_then(|view| view.console_prom_totals.clone()) {
             engine.insert("console_prom_totals".to_string(), Value::Object(totals));
+        }
+        // EU2 step B: the engine-reply figures the Basalt backend counts (a Flowtilla addition -
+        // Python's engine block has no such key), summed over all replicas of the model.
+        // Only a model with a replica that ANSWERED a view carries them, so a model whose
+        // adapter reports no view keeps this block exactly as it was.
+        if let Some(counters) = self.not_understood {
+            let mut pair = Map::new();
+            pair.insert("malformed".to_string(), Value::from(counters.malformed));
+            pair.insert("unknown_word".to_string(), Value::from(counters.unknown_word));
+            engine.insert("not_understood".to_string(), Value::Object(pair));
         }
         Value::Object(engine)
     }
@@ -2491,5 +2543,246 @@ mod tests {
         // Everything was read; nothing further was queued.
         tokio::task::yield_now().await;
         assert!(ops.try_recv().is_err(), "no account beyond the {HELD_CALLS} calls");
+    }
+
+    /// EU2 step B: the model's engine block carries the backend's engine-reply figures, and a model
+    /// whose engine answers no view - every adapter but Basalt today - keeps its block exactly as
+    /// it was.
+    #[test]
+    fn not_understood_the_engine_block_carries_the_backend_figures() {
+        use flowtilla_engine::backend::NotUnderstood;
+        use serde_json::json;
+
+        fn block(view: Option<&EngineView>) -> Value {
+            ModelState {
+                name: "model-a",
+                status: None,
+                replicas: &[],
+                in_flight: 0,
+                live: Vec::new(),
+                records: Vec::new(),
+                live_facts: None,
+                facts: None,
+                queue_depth: None,
+                engine_view: view,
+                not_understood: view.map(|view| view.not_understood),
+                accounting: Accounting::zero(0),
+                best: None,
+                now_ns: 0,
+                telemetry: Value::Null,
+                prom: empty_prom(),
+            }
+            .engine_json()
+        }
+        let view = EngineView {
+            not_understood: NotUnderstood {
+                malformed: 2,
+                unknown_word: 1,
+            },
+            ..EngineView::default()
+        };
+        let engine = block(Some(&view));
+        assert_eq!(
+            engine["not_understood"],
+            json!({"malformed": 2, "unknown_word": 1}),
+            "the pair reaches the engine block as the backend counted it"
+        );
+        let Some(words) = engine.as_object() else {
+            panic!("the engine block is an object, it is {engine}");
+        };
+        let keys: Vec<&str> = words.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec!["info", "prefill_tok_s_mean", "conversation", "not_understood"],
+            "the new key goes last and the old ones keep their place"
+        );
+        assert!(
+            block(None).get("not_understood").is_none(),
+            "a model whose engine answers no view keeps its block as it was"
+        );
+    }
+
+    /// EU2 fix 1 item 3: every replica of a pool model has its own backend
+    /// and counter cell, so the engine block sums `malformed` and
+    /// `unknown_word` over all of them - two replicas (1, 0) and (2, 3)
+    /// show malformed 3 and `unknown_word` 3, not the primary's (1, 0).
+    #[test]
+    fn not_understood_sums_over_all_replicas() {
+        use flowtilla_engine::backend::NotUnderstood;
+        use serde_json::json;
+
+        let view = |malformed, unknown_word| EngineView {
+            not_understood: NotUnderstood {
+                malformed,
+                unknown_word,
+            },
+            ..EngineView::default()
+        };
+        let pair = |malformed, unknown_word| NotUnderstood {
+            malformed,
+            unknown_word,
+        };
+        assert_eq!(
+            sum_not_understood(&[Some(view(1, 0)), Some(view(2, 3))]),
+            Some(pair(3, 3)),
+            "both replicas contribute"
+        );
+        assert_eq!(
+            sum_not_understood(&[Some(view(2, 1))]),
+            Some(pair(2, 1)),
+            "one replica sums to itself"
+        );
+        assert_eq!(
+            sum_not_understood(&[None, Some(view(2, 3))]),
+            Some(pair(2, 3)),
+            "a replica whose view read failed contributes nothing"
+        );
+        assert_eq!(sum_not_understood(&[]), None, "no replicas, no pair");
+        assert_eq!(sum_not_understood(&[None, None]), None, "no view answered, no pair");
+
+        // ...and the summed pair is what the engine block carries.
+        let Some(summed) = sum_not_understood(&[Some(view(1, 0)), Some(view(2, 3))]) else {
+            panic!("two views sum");
+        };
+        let engine = ModelState {
+            name: "model-a",
+            status: None,
+            replicas: &[],
+            in_flight: 0,
+            live: Vec::new(),
+            records: Vec::new(),
+            live_facts: None,
+            facts: None,
+            queue_depth: None,
+            engine_view: None,
+            not_understood: Some(summed),
+            accounting: Accounting::zero(0),
+            best: None,
+            now_ns: 0,
+            telemetry: Value::Null,
+            prom: empty_prom(),
+        }
+        .engine_json();
+        assert_eq!(engine["not_understood"], json!({"malformed": 3, "unknown_word": 3}));
+    }
+
+    use std::collections::BTreeMap;
+    use std::future::Future;
+    use std::sync::Arc;
+
+    use flowtilla_engine::backend::{
+        Backend, Exit, Generation, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+    };
+    use flowtilla_engine::capabilities::Capabilities;
+    use flowtilla_engine::fake::FakeBackend;
+    use flowtilla_engine::outcome::EngineResult;
+    use flowtilla_router::api::{Config, Hooks, ReplicaBackend, Setup};
+
+    /// A replica whose engine view carries one fixed counter pair; the
+    /// lifecycle rides the fake backend.
+    struct CounterBackend {
+        inner: Arc<FakeBackend>,
+        counters: NotUnderstood,
+    }
+
+    impl CounterBackend {
+        fn new(malformed: u64, unknown_word: u64) -> Self {
+            Self {
+                inner: Arc::new(FakeBackend::builder("model-a").build()),
+                counters: NotUnderstood {
+                    malformed,
+                    unknown_word,
+                },
+            }
+        }
+    }
+
+    // Only the required `Backend` methods are forwarded; `generate` and
+    // `vram` keep the trait defaults, which this test never exercises. The
+    // methods are listed sync-first, then the one custom `engine_view`,
+    // then the lifecycle in reverse trait order.
+    impl Backend for CounterBackend {
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
+        }
+        fn weights_bytes(&self) -> Option<u64> {
+            self.inner.weights_bytes()
+        }
+        fn death_note(&self) -> Option<String> {
+            self.inner.death_note()
+        }
+        fn launch_fingerprint(&self) -> String {
+            self.inner.launch_fingerprint()
+        }
+        fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
+            let counters = self.counters;
+            async move {
+                Ok(EngineView {
+                    not_understood: counters,
+                    ..EngineView::default()
+                })
+            }
+        }
+        fn exited(&self) -> impl Future<Output = Exit> + Send {
+            self.inner.exited()
+        }
+        fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.wake_from_sleep()
+        }
+        fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+            self.inner.sleep(fits)
+        }
+        fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.evict()
+        }
+        fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.wake(free_mib)
+        }
+        fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+            self.inner.park(fits)
+        }
+        fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.unload()
+        }
+        fn start(
+            &self,
+            spec: &LaunchSpec,
+            generation: Generation,
+            on_spawn: SpawnReport,
+        ) -> impl Future<Output = EngineResult<Ready>> + Send {
+            self.inner.start(spec, generation, on_spawn)
+        }
+    }
+
+    /// EU2 fix 1 item 3, through the read itself: `engine_read` over a pool
+    /// of two replicas (1, 0) and (2, 3) returns the primary's view and the
+    /// summed pair (3, 3) - reading only the primary would show (1, 0).
+    #[tokio::test]
+    async fn engine_read_sums_not_understood_over_all_replicas() {
+        let mut setup = Setup::new(Config::default());
+        let (_model, replicas) = setup.pool("model-a", 2, 1000);
+        let ids: Vec<ReplicaId> = replicas.iter().map(|(replica, _)| *replica).collect();
+        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        backends.insert(ids[0], Arc::new(CounterBackend::new(1, 0)));
+        backends.insert(ids[1], Arc::new(CounterBackend::new(2, 3)));
+        let handle = setup.spawn(backends, None, Hooks::logging());
+        let (_queue, primary, summed) = engine_read(&handle, &ids).await;
+        assert_eq!(
+            primary.map(|view| view.not_understood),
+            Some(NotUnderstood {
+                malformed: 1,
+                unknown_word: 0
+            }),
+            "the other engine-block fields still come from the primary view"
+        );
+        assert_eq!(
+            summed,
+            Some(NotUnderstood {
+                malformed: 3,
+                unknown_word: 3
+            }),
+            "both replicas' counters are summed"
+        );
+        let _ = handle.stop().await;
     }
 }
