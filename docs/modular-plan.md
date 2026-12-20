@@ -211,15 +211,19 @@ Gate:
 - [x] T2.1 Create `flowtilla-families` (with its `deps-allowed.toml` entry and the plan §3 wording). Add
   `DialectSpec`, the `Family`, `DynFamily` and `Renderer` traits in the engine, the ordered selector, the
   `PRE_TOKENIZERS` table and the coverage tests (decision 5), with `mistral5` added to the not-ported list. The five
-  families are registered beside the existing enums.
+  families are registered beside the existing enums. Done: #262, live in checkpoint 5.
   - The registry's corpus test needs a Python-made corpus for every family. Gemma 4 has hand-written tests only
     (`flowtilla-families/tests/basalt_gemma4_render.rs`), so its render and parser goldens are made first, in their own
     PR (P4.2's open gate).
-- [ ] T2.2 Move Qwen and Qwen4 into `flowtilla-families` (`qwen/`, `qwen4/`: spec, parser and `PState` mapping,
-  renderer, media, kit). Their old public functions become wrappers over the registry.
-- [ ] T2.3 Move DeepSeek41.
+- [x] T2.1b Switch the engine off the family modules (added by the design note, section 14: T2.2's order did not
+  compile while engine files still imported family modules). `RenderModel` renders through `Arc<dyn Renderer>`;
+  `RenderTemplate`, `media_dialect` and `template_source_of` are gone. Done: #270, live in checkpoint 7.
+- [x] T2.2 Move Qwen and Qwen4 into `flowtilla-families` (`qwen/`, `qwen4/`: spec, parser and `PState` mapping,
+  renderer, media, kit). Their old public functions become wrappers over the registry. Done: #276, live in
+  checkpoint 8 (the models-crate paths got no wrappers, since models cannot depend on families; every user moved).
+- [ ] T2.3 Move DeepSeek41. In review (2026-12-20).
 - [ ] T2.4 Move Gemma 4 and Muse Glimmer.
-- [ ] T2.5 (waits for EU2, EU3 and EU8) Delete `DialectKind`, `RenderTemplate` and every per-family dispatch:
+- [ ] T2.5 (EU2, EU3 and EU8 are done) Delete `DialectKind`, `RenderTemplate` and every per-family dispatch:
   - the `match`es in `server/main.rs` and `basalt_kit.rs`, and `template_source_of`;
   - the render arms in `render.rs` and the media lookup in `session_run_media.rs`;
   - the `DialectTexts` and `ShapeDialect` constructors;
@@ -245,7 +249,7 @@ Gate:
 
 ## Phase 3: Basalt launch out of `main.rs`
 
-- [ ] T3.1 (waits for T2.5, EU2, EU3 and EU8) Move the Basalt launch code out of `server/main.rs` (6.9k lines) into a
+- [ ] T3.1 (waits for T2.5; EU2, EU3 and EU8 are done) Move the Basalt launch code out of `server/main.rs` (6.9k lines) into a
   module in `flowtilla-server`, as a move with no logic change.
   - What moves: `basalt_backend` and its helpers (`template_source_of`, `grammar_on`, `kit_settings`,
     `basalt_cache_dir` and the rest of that block), plus `CheckedBackend` and the Basalt arm of `check_model`.
@@ -297,10 +301,14 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
     2,240 to 902.
   - New and touched Rust code cites `serve/x.py::Symbol` instead of line numbers. The roughly 2,400 existing line
     citations are not mass-rewritten.
-- [ ] E3 **Wire tap and replay corpus** (EU10): a `--wire-tap` option records the engine's real stdin and stdout per
+  - Status (2026-12-20): pin file and runner (#274), symbol delta (#278) and manifest (#283) merged; the `cite`
+    gate (move- and copy-aware) is in review. On the real 0.7 to 0.10 delta the manifest names goldens and Rust
+    owners for 89 of 515 changed symbols, including the `context_kv_room` backport.
+- [x] E3 **Wire tap and replay corpus** (EU10): a `--wire-tap` option records the engine's real stdin and stdout per
   model. Transcripts are stored per engine version under `tests/data/wire/<version>/` and replayed through the wire
   reader and the session state machines, asserting nothing is left not understood. This is the only check that covers
-  the C++ emitter, and it is part of every promotion.
+  the C++ emitter, and it is part of every promotion. Done: tap and replay #273, canary `--wire-tap` #279, real
+  0.7.2 and 0.10.0 transcripts #282 (synthetic probes only, never live traffic), replaying with zero unknown words.
 
 ### Read the wire safely
 
@@ -349,6 +357,9 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 
 Gate: one Basalt release goes from tag to one promoted live model through E1-E11, with its delta report, its replay
 corpus, its canary report and a rehearsed rollback. E9 is that first run.
+Gate status (2026-12-20): met for Basalt 0.10.0 on Qwen4 except E2's last step. Delta report (E1), canary PASS on
+the second run (the first found the 0.10.0 build lacked Qwen4), rehearsed rollback (E11), replay corpus (E3), and
+Qwen4 promoted live with a clean 30-minute rollback watch.
 
 ## Later (phase 6): swap policy
 
