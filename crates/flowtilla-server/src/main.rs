@@ -2650,6 +2650,7 @@ fn basalt_backend(
     // the version gate at the engine's READY goes on with a newer engine only
     // when it is on.
     let backend = backend.with_allow_unverified_engine(model.is_some_and(|m| m.has("--allow-unverified-engine")));
+    let backend = backend.with_wire_tap(model.and_then(|m| m.get("--wire-tap")).map(PathBuf::from));
     let served = ServedBasalt::new(backend, inbox, replica, sinks);
     // lane E's caps: the served model's RenderModel caps - /props'
     // chat_template_caps, and the overlay of the booked model's static

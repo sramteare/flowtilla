@@ -99,6 +99,7 @@ fn ready_pump(
     control: UnboundedSender<RoutedLine>,
     pipe_back: &UnboundedSender<BufReader<ChildStdout>>,
     eof: &UnboundedSender<Option<String>>,
+    wire_tap: Option<&std::sync::Arc<super::wire_tap::WireTap>>,
 ) {
     let mut state = ReaderState::default();
     let mut raw: Vec<u8> = Vec::new();
@@ -126,6 +127,9 @@ fn ready_pump(
         let line = String::from_utf8_lossy(&raw);
         state.note_line(&line);
         let text = wire::unframe(&line).to_string();
+        if let Some(tap) = wire_tap {
+            tap.stdout(&text);
+        }
         let is_ready = text.starts_with("READY");
         // Routed with 0 slots before READY, as the brief asks: nothing can
         // reach a slot queue that does not exist yet.
@@ -177,6 +181,7 @@ pub(crate) async fn handshake(
     words: &InfoWordsCell,
     gate: &VersionGateInput<'_>,
     not_understood: &super::not_understood::Cell,
+    wire_tap: Option<std::sync::Arc<super::wire_tap::WireTap>>,
 ) -> Result<ReadyOk, HandshakeFail> {
     let (pipe_back_tx, mut pipe_back_rx) = unbounded_channel();
     let (eof_tx, mut eof_rx) = unbounded_channel();
@@ -184,7 +189,15 @@ pub(crate) async fn handshake(
     // The handle is dropped on purpose: the pump ends when the output ends
     // or the start future is gone (its StopOnDrop ends the child), exactly
     // like the Python daemon thread (`_ready_pump`, process.py:495).
-    std::thread::spawn(move || ready_pump(BufReader::new(stdout), pump_control, &pipe_back_tx, &eof_tx));
+    std::thread::spawn(move || {
+        ready_pump(
+            BufReader::new(stdout),
+            pump_control,
+            &pipe_back_tx,
+            &eof_tx,
+            wire_tap.as_ref(),
+        );
+    });
     let mut info = BTreeMap::new();
     // The lines `log_unparsed` would write to the engine log (the
     // `_ready_pump` half of P502-503: every line before READY is tested, the
@@ -356,6 +369,7 @@ fn note_not_understood_profile(
 /// queue, terminate and publish EOF on a fatal line, and close every queue
 /// when the output ends (the `finally` at P574-583 - here: the senders'
 /// drop).
+#[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: the pump's eight distinct inputs, as the handshake's
 pub(crate) fn pump(
     mut pipe: BufReader<ChildStdout>,
     sinks: Sinks,
@@ -364,6 +378,7 @@ pub(crate) fn pump(
     not_understood: &super::not_understood::Cell,
     model: &str,
     wire_profile: &WireProfile,
+    wire_tap: Option<&std::sync::Arc<super::wire_tap::WireTap>>,
 ) {
     // What Python's `line` variable and its finally carry (P518, P575-578):
     // the last line read, kept as the trailing `ERR`'s text.
@@ -397,6 +412,9 @@ pub(crate) fn pump(
             });
         }
         let text = wire::unframe(&line).to_string();
+        if let Some(tap) = wire_tap {
+            tap.stdout(&text);
+        }
         // EU2 fix 2: the one post-READY counting place - every line is
         // classified once here, whether or not a request is alive, and the
         // line still routes below exactly as before.

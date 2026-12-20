@@ -1,0 +1,247 @@
+//! EU10 step A: the wire tap on a real (fake) engine process. The tap
+//! records every stdin write and stdout line of one process, in order,
+//! to `<dir>/<alias>/<generation>.wire`; off by default, best-effort
+//! when its directory cannot be made.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Spawned};
+use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
+use flowtilla_engine::basalt::backend::life::BasaltBackend;
+use flowtilla_engine::basalt::backend::lines::Lines;
+use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
+use flowtilla_engine::generate::{GenEvent, GenRequest, Lease, Prompt};
+use flowtilla_engine::process::tree;
+
+const WAIT: Duration = Duration::from_secs(25);
+const REPLICA: u64 = 7;
+const PROMPT_TEXT: &str = "wiretap hell";
+
+macro_rules! bounded {
+    ($wait:expr) => {
+        tokio::time::timeout(WAIT, $wait)
+            .await
+            .expect("the test stayed inside its bound")
+    };
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../logs/tmp/basalt_wire_tap")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch dir creates under logs/tmp");
+    dir
+}
+
+fn engine_bin() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/basalt_la4/engine.sh")
+        .display()
+        .to_string()
+}
+
+fn options(dir: &Path) -> BasaltOptions {
+    BasaltOptions {
+        grammar: false,
+        more_samplers: false,
+        gbnf_grammar: false,
+        debug: false,
+        vision: Vision::Off,
+        cache_dir: dir.join("cache"),
+    }
+}
+
+fn sinks() -> SinkMaker {
+    std::sync::Arc::new(|_, _| Box::new(ByteSink::new()))
+}
+
+struct KillGuard {
+    pid: u32,
+    identity: Option<(u64, u32)>,
+}
+
+impl Drop for KillGuard {
+    fn drop(&mut self) {
+        if self.identity.is_some_and(|id| tree::identity(self.pid) == Some(id)) {
+            let _ = Command::new("kill").args(["-9", &self.pid.to_string()]).status();
+        }
+    }
+}
+
+struct Engine {
+    backend: BasaltBackend,
+    _guard: KillGuard,
+    tap_dir: Option<PathBuf>,
+    alias: String,
+}
+
+impl Engine {
+    async fn start(name: &str, alias: &str, tap: Option<PathBuf>) -> Self {
+        let dir = scratch(name);
+        let (backend, inbox) = BasaltBackend::new(engine_bin(), dir.clone(), alias, None, options(&dir));
+        let backend = backend.with_wire_tap(tap.clone());
+        let (tx, seen) = std::sync::mpsc::channel::<Spawned>();
+        let report: SpawnReport = Box::new(move |spawned| {
+            let _ = tx.send(spawned);
+        });
+        let spec = LaunchSpec::new("A", "/packs/A.basalt")
+            .with_engine_words(vec!["--max-running".to_string(), "2".to_string()]);
+        let ready = bounded!(backend.start(&spec, Generation(1), report)).expect("the fake reaches READY");
+        let spawned = seen.try_recv().expect("on_spawn ran before start returned");
+        let guard = KillGuard {
+            pid: spawned.pids[0],
+            identity: tree::identity(spawned.pids[0]),
+        };
+        let lines: Lines = inbox.try_recv().expect("the Lines were handed out");
+        backend
+            .spawn_session(lines, &ready, REPLICA, sinks())
+            .expect("the task attaches");
+        Self {
+            backend,
+            _guard: guard,
+            tap_dir: tap,
+            alias: alias.to_string(),
+        }
+    }
+
+    async fn generate(&self) -> String {
+        let mut stream = bounded!(self.backend.generate(
+            Lease {
+                replica: REPLICA,
+                generation: 1,
+            },
+            GenRequest::new(Prompt::Text(PROMPT_TEXT.to_string()), 32),
+        ))
+        .expect("a lease of the running generation is taken");
+        let mut text = String::new();
+        loop {
+            match bounded!(stream.next()) {
+                Some(GenEvent::Delta(delta)) => text.push_str(&delta.content),
+                Some(GenEvent::Done { .. }) => return text,
+                Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+                Some(GenEvent::Counted { .. }) => {}
+                None => panic!("the stream ended without the engine's end"),
+            }
+        }
+    }
+
+    async fn unload(&self) {
+        assert!(bounded!(self.backend.unload()).is_ok(), "QUIT ends the fake");
+    }
+
+    fn transcript(&self) -> String {
+        let path = self
+            .tap_dir
+            .clone()
+            .expect("the tap is on")
+            .join(&self.alias)
+            .join("1.wire");
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("the transcript at {}: {e}", path.display()))
+    }
+}
+
+fn raw_bodies(transcript: &str) -> Vec<Vec<u8>> {
+    let mut bodies = Vec::new();
+    let mut lines = transcript.lines();
+    while let Some(line) = lines.next() {
+        if let Some(count) = line.strip_prefix(">raw ") {
+            let n: usize = count.parse().expect("the raw count is a number");
+            let encoded = lines.next().expect("a base64 line follows >raw");
+            let decoded = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+                .expect("the raw body is base64");
+            assert_eq!(decoded.len(), n, "the raw count matches the decoded body");
+            bodies.push(decoded);
+        }
+    }
+    bodies
+}
+
+#[tokio::test]
+async fn tap_records_stdin_and_stdout_in_order() {
+    let dir = scratch("on");
+    let tap_dir = dir.join("tap");
+    let engine = Engine::start("on", "tapmodel", Some(tap_dir.clone())).await;
+    assert_eq!(engine.generate().await, "ok, done.");
+    engine.unload().await;
+    let text = engine.transcript();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines.first(),
+        Some(&"# flowtilla wire tap v1 model=tapmodel generation=1"),
+        "the header is first: {text}"
+    );
+    assert!(text.contains("< INFO engine=0.0.1"), "pre-READY INFO is tapped: {text}");
+    assert!(text.contains("< READY 4096 stop"), "pre-READY READY is tapped: {text}");
+    assert!(text.contains("> STATS"), "the post-READY STATS is tapped: {text}");
+    assert!(
+        text.contains("> PROMPT ") || text.contains("> GENT "),
+        "the text prompt command is tapped: {text}"
+    );
+    let bodies = raw_bodies(&text);
+    assert!(
+        bodies.iter().any(|body| body == PROMPT_TEXT.as_bytes()),
+        "the raw prompt body is base64 with its exact bytes: {bodies:?}"
+    );
+    let info_at = text.find("< INFO").expect("INFO tapped");
+    let stats_at = text.find("> STATS").expect("STATS tapped");
+    assert!(info_at < stats_at, "the transcript is in pipe order: {text}");
+}
+
+#[tokio::test]
+async fn tap_off_creates_no_directory() {
+    let dir = scratch("off");
+    let tap_dir = dir.join("tap");
+    let engine = Engine::start("off", "tapmodel", None).await;
+    assert_eq!(engine.generate().await, "ok, done.");
+    engine.unload().await;
+    assert!(!tap_dir.exists(), "no tap directory when the tap is off");
+}
+
+/// The committed fake transcript: regenerated by real tap traffic
+/// (one text-prompt request over `fake_batch.py`, generation 1) and
+/// compared byte for byte with `tests/data/wire/0.0.1/fake-batch.wire`
+/// - the format carries no timestamps, so the shape is the file.
+/// With `EU10_GENERATE_CORPUS=1` this test writes the corpus file
+/// instead of comparing it (the one-time generation); without it,
+/// the check runs against `logs/tmp` only.
+#[tokio::test]
+async fn fake_batch_transcript_matches_committed_corpus() {
+    let dir = scratch("corpus-check");
+    let tap_dir = dir.join("tap");
+    let engine = Engine::start("corpus-check", "fake-batch", Some(tap_dir)).await;
+    assert_eq!(engine.generate().await, "ok, done.");
+    engine.unload().await;
+    let generated = engine.transcript();
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/wire/0.0.1/fake-batch.wire");
+    if std::env::var_os("EU10_GENERATE_CORPUS").is_some_and(|v| v == "1") {
+        if let Some(parent) = committed.parent() {
+            std::fs::create_dir_all(parent).expect("the corpus dir creates");
+        }
+        std::fs::write(&committed, &generated).expect("the corpus file writes");
+        return;
+    }
+    let want = std::fs::read_to_string(&committed)
+        .unwrap_or_else(|e| panic!("the committed corpus at {}: {e}", committed.display()));
+    assert_eq!(
+        generated, want,
+        "the regenerated transcript matches the committed corpus"
+    );
+}
+
+#[tokio::test]
+async fn unwritable_tap_dir_still_serves() {
+    // The blocker lives in its own scratch dir: `Engine::start` wipes
+    // its own, so the two names differ.
+    let dir = scratch("unwritable-blocker");
+    let blocker = dir.join("tapfile");
+    std::fs::write(&blocker, b"not a directory").expect("the blocker file writes");
+    let engine = Engine::start("unwritable", "tapmodel", Some(blocker.clone())).await;
+    assert_eq!(engine.generate().await, "ok, done.");
+    engine.unload().await;
+    assert!(!blocker.join("tapmodel").exists(), "no transcript under a file");
+}

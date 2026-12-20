@@ -102,6 +102,16 @@ lints = ["clippy::too_many_arguments"]
 reason = "handshake takes the eight distinct inputs: the stdout pipe, the control channel pair, the ready bound, the video watch, the INFO words, the version gate, and the not-understood counters"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/start.rs"
+lints = ["clippy::too_many_arguments", "clippy::too_many_lines"]
+reason = "after_ready takes the post-READY set-up's eight distinct inputs; start_engine is the one claim-through-handshake body"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/wire_tap.rs"
+lints = ["clippy::disallowed_types"]
+reason = "the tap file is shared by the stdin writer thread and the two reader threads; the std Mutex guards only one record write, never held across an await, and is not router state"
+
+[[allow]]
 path = "crates/flowtilla-engine/src/basalt/wire_profile.rs"
 lints = [
   "clippy::struct_excessive_bools",
