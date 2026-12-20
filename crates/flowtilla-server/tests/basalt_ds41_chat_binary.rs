@@ -158,7 +158,7 @@ fn engine_bin(dir: &Path) -> String {
     let argv_log = dir.join("engine.argv");
     let bin = dir.join("run_engine.sh");
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{argv}\"\nexec python3 \"{tee}\" --record \"{rec}\" \
+        "#!/bin/sh\nif [ \"$1\" = \"--list-flags\" ]; then printf '%s\\n' --list-flags --serve --model --max-context --max-running --ready --grammar --more-samplers --gbnf-grammar --debug --vision --kv-pool --conversation-cache-dir --multi --reuse --slotcache --slot0solo --soloany --continuous --kv --spec --gpu-plan; exit 0; fi\nprintf '%s\\n' \"$@\" > \"{argv}\"\nexec python3 \"{tee}\" --record \"{rec}\" \
          --hold-gen \"{hold}\" \"$@\" --max-running {slots} --ready {ctx}\n",
         argv = argv_log.display(),
         tee = tee().display(),

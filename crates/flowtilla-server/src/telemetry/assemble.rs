@@ -85,6 +85,9 @@ struct EngineIn {
     /// per-model `engine-bin`), Flowtilla's own input word - Python's engine
     /// block has no such key; `None` when the input carries none.
     engine_bin: Option<String>,
+    /// EU8: `Some(false)` when the model started unchecked; `Some(true)`/
+    /// absent render no key.
+    flags_checked: Option<bool>,
     gen: i64,
     info: Value,
     prefill_tok_s_mean: Option<f64>,
@@ -1108,6 +1111,11 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         Some(Value::String(bin)) => Some(bin.clone()),
         Some(_) => return Err(format!("{eptr}/engine_bin: expected a string or null")),
     };
+    let flags_checked = match eo.get("flags_checked") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(v)) => Some(*v),
+        Some(_) => return Err(format!("{eptr}/flags_checked: expected a boolean or null")),
+    };
     Ok(EngineIn {
         max_context: opt_int_field(eo, "max_context", &eptr)?,
         known_ctx: opt_int_field(eo, "known_ctx", &eptr)?,
@@ -1120,6 +1128,7 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         console_prom_totals,
         not_understood,
         engine_bin,
+        flags_checked,
     })
 }
 
@@ -2173,6 +2182,9 @@ fn engine_block(asm: &mut Assembler, svc: &ServiceIn, in_ptr: &str) -> EngineBlo
     // OpenAI-compatible child) gets no key either.
     if let Some(engine_bin) = &svc.engine.engine_bin {
         engine.insert("engine_bin".to_string(), Value::from(engine_bin.clone()));
+    }
+    if svc.engine.flags_checked == Some(false) {
+        engine.insert("flags_checked".to_string(), Value::from(false));
     }
     // the two keys the port stands over at their own output keys: any hole
     // the INFO carry recorded there is stale, the port is the last writer

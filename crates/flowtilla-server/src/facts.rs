@@ -24,6 +24,13 @@ pub struct Facts {
     /// child).
     pub engine_bin: Option<String>,
 
+    /// Whether the engine binary's flags were read at start-up (EU8): `Some(true)`
+    /// when `--list-flags` answered and the model's engine words were checked
+    /// against it, `Some(false)` when the binary could not be run or timed out
+    /// and the model started unchecked, `None` for engines with no binary
+    /// (the generic adapter). Only `Some(false)` is rendered on `/metrics`.
+    pub flags_checked: Option<bool>,
+
     /// The context the engine serves (`engine.max_context`): `n_ctx`,
     /// `cache_max_tokens`, `context.native` / `max_positions`.
     pub n_ctx: u64,

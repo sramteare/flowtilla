@@ -123,6 +123,74 @@ fn engine_bin_of_the_wrong_type_is_a_parse_error() {
     );
 }
 
+/// EU8: an unchecked model (`flags_checked: false` in the input) carries
+/// `"flags_checked": false` in its engine block; a checked model
+/// (`true`) and one with no such key carry none.
+#[test]
+fn flags_checked_false_reaches_the_engine_block_only_when_unchecked() {
+    let mut input = two_service_input();
+    input["services"][0]["engine"]["flags_checked"] = json!(false);
+    input["services"][1]["engine"]["flags_checked"] = json!(true);
+    let engine = engine_of(&input, "model-a");
+    assert_eq!(engine["flags_checked"], json!(false), "unchecked: {engine}");
+    let engine = engine_of(&input, "model-b");
+    assert!(
+        engine.get("flags_checked").is_none(),
+        "checked models carry no key: {engine}"
+    );
+    let engine = engine_of(&two_service_input(), "model-a");
+    assert!(
+        engine.get("flags_checked").is_none(),
+        "no flags_checked input, no key: {engine}"
+    );
+}
+
+/// EU8: the wrong type at the input's `flags_checked` is the parse's error,
+/// naming the pointer.
+#[test]
+fn flags_checked_of_the_wrong_type_is_a_parse_error() {
+    let mut input = two_service_input();
+    input["services"][0]["engine"]["flags_checked"] = json!("yes");
+    let Err(err) = MetricsInput::from_json(&input, &[]) else {
+        panic!("a string is not a flags_checked boolean");
+    };
+    assert!(
+        err.contains("/services/0/engine/flags_checked"),
+        "the error names the pointer: {err}"
+    );
+}
+
+/// EU8 end to end: a two-model server, the unchecked model's facts show
+/// `"flags_checked": false` on `/metrics`, the checked model's show none.
+#[tokio::test]
+async fn flags_checked_false_shows_only_for_the_unchecked_model() {
+    let server = TestServer::start_with(&["A", "B"], vec![fake_backend("A"), fake_backend("B")], |cfg| {
+        cfg.engine_facts = EngineFacts::from_fn(|model| {
+            Some(Facts {
+                engine: "basalt".into(),
+                engine_bin: Some("/opt/engine/basalt".into()),
+                flags_checked: if model.0 == 1 { Some(false) } else { Some(true) },
+                ..Facts::default()
+            })
+        });
+    })
+    .await
+    .expect("the server boots");
+    let (status, body) = server.get_json("/metrics?model=A").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["engine"]["flags_checked"],
+        json!(false),
+        "the unchecked model's block: {body}"
+    );
+    let (status, body) = server.get_json("/metrics?model=B").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["engine"].get("flags_checked").is_none(),
+        "the checked model carries no key: {body}"
+    );
+}
+
 /// EU3 step B end to end: a two-model server, each Basalt model's facts
 /// carrying its OWN engine binary (step A's per-model `engine-bin`), and
 /// `/metrics?model=` answering each model's document with its own binary in

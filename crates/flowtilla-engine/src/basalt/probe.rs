@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt::{self, Display, Formatter};
 use std::io::Read;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -258,6 +258,18 @@ fn recv_pipe(pipe: &mpsc::Receiver<String>, deadline: Instant) -> Option<String>
         .ok()
 }
 
+/// SIGKILL the child's whole process group, then reap the child. The
+/// group signal (not `Child::kill` alone) is what ends a non-exec
+/// wrapper's children, which inherit the group; [`crate::process::signal::to_group`]
+/// treats an already-gone group as Ok and refuses unsafe targets, and
+/// `wait` runs whether or not the signal reached anyone, so a reaped
+/// child answers with an ignored error there. When the group dies the
+/// inherited pipes close and the reader threads end without a join.
+fn kill_group_and_wait(child: &mut std::process::Child) {
+    let _ = crate::process::signal::to_group(child.id(), rustix::process::Signal::KILL);
+    let _ = child.wait();
+}
+
 /// One synchronous run of the engine binary, the shared body of all three
 /// probes: stdin null, stdout and stderr read on their own threads so a full
 /// pipe cannot deadlock, and on a timeout the child killed and reaped — its
@@ -267,17 +279,18 @@ fn recv_pipe(pipe: &mpsc::Receiver<String>, deadline: Instant) -> Option<String>
 /// The two readers report over channels, and after the child exits their
 /// answers are waited for only until the same deadline the child had: an
 /// output left open by a child's own grandchild must not hold the probe past
-/// its deadline, and such a run reads as timed out (`ran: false`). A
-/// timed-out run leaves its reader threads blocked until the grandchild that
-/// holds the pipe exits; Python closes its ends of the pipes on the timeout
-/// instead, and std cannot close the ends the grandchild inherited — a known
-/// difference. No thread is ever `join`ed while it may still be blocked.
+/// its deadline, and such a run reads as timed out (`ran: false`). The child
+/// runs in its own process group, so a timeout signals the whole group (a
+/// non-exec wrapper's children included) before waiting for the child: the
+/// inherited pipes then close and the detached readers end on their own, so
+/// no thread is ever `join`ed while it may still be blocked.
 fn run_engine(argv: &[&OsStr], timeout: Duration) -> Run {
     let spawned = Command::new(argv[0])
         .args(&argv[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn();
     let Ok(mut child) = spawned else {
         return not_run();
@@ -298,23 +311,23 @@ fn run_engine(argv: &[&OsStr], timeout: Duration) -> Run {
             Ok(Some(done)) => break done,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_group_and_wait(&mut child);
                     return not_run();
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_group_and_wait(&mut child);
                 return not_run();
             }
         }
     };
     let Some(stdout) = recv_pipe(&out_got, deadline) else {
+        kill_group_and_wait(&mut child);
         return not_run();
     };
     let Some(stderr) = recv_pipe(&err_got, deadline) else {
+        kill_group_and_wait(&mut child);
         return not_run();
     };
     Run {

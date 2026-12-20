@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# fake_basalt_grandchild_waiting: a non-exec wrapper that, on --list-flags,
+# starts `sleep 60` in the background, records its pid beside this script,
+# and waits for it. A probe that kills only the direct child on timeout
+# leaves the grandchild alive (reparented, holding nothing); a probe that
+# signals the child's process group ends it too.
+dir="$(dirname "$0")"
+sleep 60 &
+echo $! > "$dir/grandchild.pid"
+wait
