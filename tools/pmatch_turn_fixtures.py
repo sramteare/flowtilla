@@ -133,6 +133,39 @@ def pick_rows():
     ]
 
 
+# --------------------------------------------------------------------------------------- slot_choice_note ----
+
+
+def note(name, busy, held, own, meet, size, ses, slot, turns=()):
+    stub = SimpleNamespace(
+        slot_busy=list(busy),
+        slot_held=list(held),
+        slot_owner={b: o for b, o in enumerate(own) if o is not None},
+    )
+    want = EngineSlots.slot_choice_note(stub, slot, list(meet), size, ses, set(turns))
+    return {"name": name, "busy": busy, "held": held, "owner": own, "meet": meet, "size": size,
+            "session": ses, "slot": slot, "turns": sorted(turns), "want": want}
+
+
+def note_rows():
+    return [
+        note("busy best: it is busy", [False, True, False, False], [0, 3000, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 0),
+        note("parts from it, no turn checkpoint", F, [0, 3000, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 0),
+        note("holds less ranks first: m >= held", F, [0, 1500, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 0),
+        note("own turn takes the third branch", F, [0, 3000, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 0, {1}),
+        note("empty meet", F, [0, 0, 0, 0], NO, [], 5000, None, 0),
+        note("no eligible slot", F, [0, 3000, 0, 0], ["B"] * 4, [100, 2000, 0, 0], 5000, "A", 0),
+        note("best is the chosen slot", F, [0, 3000, 0, 0], NO, [100, 2000, 0, 0], 5000, None, 1),
+        note("below SHARED_HEAD_MIN", F, [0, 3000, 0, 0], NO, [100, 1023, 0, 0], 5000, None, 0),
+        note("at SHARED_HEAD_MIN", F, [0, 2000, 0, 0], NO, [100, 1024, 0, 0], 5000, None, 0),
+        note("m <= meet[slot] (tie, first max)", F, [0, 0, 0, 0], NO, [2000, 2000, 0, 0], 5000, None, 1),
+        note("another session's slot ignored", F, [0, 9999, 3000, 0], [None, "B", None, None],
+             [100, 3000, 2000, 0], 5000, "A", 0),
+        note("the session's own slot is eligible", F, [0, 3000, 0, 0], [None, "A", None, None],
+             [100, 2000, 0, 0], 5000, "A", 0),
+    ]
+
+
 def render(rows):
     return json.dumps({**HEADER, "cases": rows}, indent=1, sort_keys=True) + "\n"
 
@@ -144,6 +177,7 @@ def main():
     files = {
         OUT / "meet.json": render([meet_case(n, ln) for n, ln in MEET_LINES]),
         OUT / "pick_slot.json": render(pick_rows()),
+        OUT / "slot_choice_note.json": render(note_rows()),
     }
     bad = False
     for path, text in files.items():

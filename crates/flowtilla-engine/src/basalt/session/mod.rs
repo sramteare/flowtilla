@@ -168,6 +168,10 @@ pub enum Output {
     Token { id: i64, logprobs: Option<Logprobs> },
     /// The 10 s heartbeat of a read that says nothing (process.py:2077-2079).
     Heartbeat,
+    /// A slot-choice note (`slot_choice_note`, process_slots.py:425-447): why the picked
+    /// slot holds less of the prompt than another eligible slot. The glue logs it; it is
+    /// not a request's own output.
+    Note(String),
     /// A read-progress note (the [`ReadNote`] variants).
     Progress(ReadNote),
     /// The engine counted the prompt (TG1b-2): a solo GENT's `PT <n> <max_new>` (process.py:2084-2089) or a

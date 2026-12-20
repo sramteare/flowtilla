@@ -65,7 +65,11 @@ impl Replay {
                 Output::Send(cmd) => self.sends.push(cmd.to_line().trim_end_matches('\n').to_string()),
                 Output::Token { id, .. } => self.tokens.push(id),
                 Output::End(end) => self.ends.push(end),
-                Output::Heartbeat | Output::Progress(_) | Output::Counted { .. } | Output::KillEngine { .. } => {}
+                Output::Heartbeat
+                | Output::Note(_)
+                | Output::Progress(_)
+                | Output::Counted { .. }
+                | Output::KillEngine { .. } => {}
             }
         }
     }

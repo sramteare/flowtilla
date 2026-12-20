@@ -210,6 +210,52 @@ impl SlotBoard {
         Some(self.best(if mine.is_empty() { &free } else { &mine }, meet, size, session))
     }
 
+    /// `slot_choice_note` (process_slots.py:425-447): why a prompt of `size` tokens went to
+    /// `slot` while another eligible slot (unowned, or this session's) holds a longer start
+    /// of it — at least [`SHARED_HEAD_MIN`] tokens and more than `slot` holds — else `None`.
+    /// The `turns` list of Python is each slot's folded [`SlotMatch::turn`] flag. The text
+    /// carries no `[server] ` prefix: the glue logs it.
+    #[must_use]
+    pub fn slot_choice_note(
+        &self,
+        slot: usize,
+        meet: &[SlotMatch],
+        size: i64,
+        session: Option<&str>,
+    ) -> Option<String> {
+        if meet.is_empty() {
+            return None;
+        }
+        let eligible = |b: usize| match self.owner.get(b) {
+            None | Some(None) => true,
+            Some(Some(o)) => session.is_some_and(|s| o == s),
+        };
+        let mut best: Option<usize> = None;
+        for b in 0..meet.len() {
+            if eligible(b) && best.is_none_or(|top| meet[b].matched > meet[top].matched) {
+                best = Some(b);
+            }
+        }
+        let best = best?;
+        let m = meet[best].matched;
+        let slot_match = meet.get(slot)?;
+        if best == slot || m < SHARED_HEAD_MIN || m <= slot_match.matched {
+            return None;
+        }
+        let held = self.held.get(best).copied().unwrap_or(0);
+        let why = if self.busy.get(best).copied().unwrap_or(false) {
+            "it is busy".to_string()
+        } else if m < held && !meet[best].turn {
+            format!("the prompt parts from it at token {m} of {held} and no turn checkpoint of it ends there")
+        } else {
+            "a slot that holds less of it ranks first".to_string()
+        };
+        Some(format!(
+            "slot {slot} takes a prompt of {size} tokens (holds {} of it); slot {best} holds {m} of them ({held} held) but is not continued: {why}",
+            slot_match.matched
+        ))
+    }
+
     /// `claim_slot` (P2000-2007): bind `slot` to `session`, dropping whoever held it — one slot,
     /// one owner; a session keeps every slot it took. `thread` is the owning session's id, where
     /// Python stores `threading.get_ident()`.

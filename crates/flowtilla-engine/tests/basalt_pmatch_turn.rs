@@ -5,13 +5,19 @@
 //! `tools/pmatch_turn_fixtures.py` over Basalt v0.10.0, `tests/data/basalt_pmatch_turn/meet.json`
 //! (19 cases) and `pick_slot.json` (26 cases).  The JSON is the Python's own output: never edit it.
 
-use flowtilla_engine::basalt::session::SlotBoard;
-use flowtilla_engine::basalt::session::SlotMatch;
-use flowtilla_engine::basalt::wire::EngineLine;
+use std::str::FromStr;
+use std::time::Duration;
+
+use flowtilla_engine::basalt::session::batch::BatchCore;
+use flowtilla_engine::basalt::session::{
+    BatchFacts, Core, EngineFacts, InfoFacts, Input, Now, Output, Prompt, SessionSpec, SlotBoard, SlotMatch,
+};
+use flowtilla_engine::basalt::wire::{EngineLine, PmatchEntry};
 use serde_json::Value;
 
 const MEET: &str = include_str!("data/basalt_pmatch_turn/meet.json");
 const PICK: &str = include_str!("data/basalt_pmatch_turn/pick_slot.json");
+const NOTE: &str = include_str!("data/basalt_pmatch_turn/slot_choice_note.json");
 
 fn bools(v: &Value) -> Vec<bool> {
     v.as_array()
@@ -159,4 +165,148 @@ fn pick_slot_matches_python() {
     assert_eq!(cases.len(), 26, "the golden's case count");
     let bad: Vec<String> = cases.iter().filter_map(|c| pick_case(c).err()).collect();
     assert!(bad.is_empty(), "pick_slot differs from Python:\n{}", bad.join("\n"));
+}
+
+/// One `slot_choice_note` row: the 4-slot board the stub carried, and the note
+/// Python printed (null: none). The `turns` list folds into `SlotMatch.turn`.
+fn note_case(c: &Value) -> Result<(), String> {
+    let name = c["name"].as_str().expect("the case is named");
+    let mut board = SlotBoard::new(4);
+    board.busy = bools(&c["busy"]);
+    board.held = ints(&c["held"]);
+    board.owner = owners(&c["owner"]);
+    let turn_set = turns(&c["turns"]);
+    let meet: Vec<SlotMatch> = ints(&c["meet"])
+        .into_iter()
+        .enumerate()
+        .map(|(b, matched)| SlotMatch {
+            matched,
+            turn: turn_set.contains(&b),
+        })
+        .collect();
+    let got = board.slot_choice_note(
+        usize::try_from(c["slot"].as_u64().expect("the slot")).expect("the slot"),
+        &meet,
+        c["size"].as_i64().expect("the size"),
+        c["session"].as_str(),
+    );
+    let want = c["want"].as_str().map(str::to_string);
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("{name}: got {got:?}, Python {want:?}"))
+    }
+}
+
+#[test]
+fn slot_choice_note_matches_python() {
+    let v: Value = serde_json::from_str(NOTE).expect("the golden parses");
+    let cases = v["cases"].as_array().expect("the golden carries cases");
+    assert_eq!(cases.len(), 12, "the golden's case count");
+    let bad: Vec<String> = cases.iter().filter_map(|c| note_case(c).err()).collect();
+    assert!(
+        bad.is_empty(),
+        "slot_choice_note differs from Python:\n{}",
+        bad.join("\n")
+    );
+}
+
+fn now(secs: f64) -> Now {
+    Now(Duration::from_secs_f64(secs))
+}
+
+fn facts() -> EngineFacts {
+    EngineFacts {
+        can_stop: true,
+        silence_s: 300.0,
+        info: InfoFacts::default(),
+        eos_ids: Vec::new(),
+        max_context: 8192,
+        known_ctx: 8192,
+        batch: BatchFacts::default(),
+        slot_context: None,
+    }
+}
+
+fn step(core: &mut BatchCore, board: &mut SlotBoard, at: f64, input: Input) -> Vec<Output> {
+    let mut out = Vec::new();
+    core.step(now(at), input, board, &mut out);
+    out
+}
+
+/// Drive a max_new-1 request through `PROMPT`/`PMATCH` into the admission claim.
+/// Slot 1 is busy and holds 3000; slot 0 is free. `match_1` is what the PMATCH
+/// says slot 1 covers. Returns every output from the PROMPT reply on.
+fn admit_with(board: &mut SlotBoard, match_1: i64) -> Vec<Output> {
+    let spec = SessionSpec {
+        prompt: Prompt::Ids(b"hello".iter().map(|&b| i64::from(b)).collect()),
+        max_new: 1,
+        keys: String::new(),
+        embeddings: None,
+        session: Some("A".to_string()),
+        pin_session: false,
+    };
+    let (mut core, _start) = BatchCore::start(&spec, &facts(), now(1.0));
+    let mut out = step(
+        &mut core,
+        board,
+        2.0,
+        Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5000 }),
+    );
+    out.extend(step(
+        &mut core,
+        board,
+        2.0,
+        Input::Ctl(EngineLine::Pmatch {
+            handle: 1,
+            entries: vec![
+                Ok(PmatchEntry {
+                    matched: 100,
+                    held: 0,
+                    turn: false,
+                }),
+                Ok(PmatchEntry {
+                    matched: match_1,
+                    held: 3000,
+                    turn: false,
+                }),
+            ],
+            raw: String::new(),
+        }),
+    ));
+    assert!(board.busy[0], "admission claimed slot 0");
+    out
+}
+
+fn notes(out: &[Output]) -> Vec<&String> {
+    out.iter()
+        .filter_map(|o| if let Output::Note(s) = o { Some(s) } else { None })
+        .collect()
+}
+
+#[test]
+fn admission_emits_the_golden_note_once() {
+    let mut board = SlotBoard::new(2);
+    board.busy = vec![false, true];
+    board.held = vec![0, 3000];
+    let out = admit_with(&mut board, 2000);
+    let parsed = Value::from_str(NOTE).expect("the golden parses");
+    let golden = parsed
+        .pointer("/cases")
+        .and_then(Value::as_array)
+        .expect("the golden carries cases")
+        .iter()
+        .find(|c| c["name"] == "busy best: it is busy")
+        .and_then(|c| c["want"].as_str())
+        .expect("the busy golden case");
+    assert_eq!(notes(&out), vec![golden], "exactly one Note, the golden text");
+}
+
+#[test]
+fn admission_emits_no_note_below_the_threshold() {
+    let mut board = SlotBoard::new(2);
+    board.busy = vec![false, true];
+    board.held = vec![0, 3000];
+    let out = admit_with(&mut board, 500);
+    assert!(notes(&out).is_empty(), "no Note when m < SHARED_HEAD_MIN: {out:?}");
 }

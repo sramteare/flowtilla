@@ -106,8 +106,7 @@ fn solo_transcripts() {
     let mut report: Vec<String> = Vec::new();
     for name in ["solo_greedy", "solo_sampling", "solo_cancel", "solo_windows_drafts"] {
         let text = fs::read_to_string(format!("{dir}/{name}.txt")).unwrap();
-        let mut drives = "";
-        let mut ready = "";
+        let (mut drives, mut ready) = ("", "");
         let mut engine_lines: Vec<String> = Vec::new();
         let mut want_sends: Vec<String> = Vec::new();
         let mut between = false;
@@ -159,6 +158,7 @@ fn solo_transcripts() {
                         end_last = Some(last);
                     }
                     Output::End(End::Error(_)) => ends += 1,
+                    Output::Note(_) => unreachable!("a solo core never notes a slot choice"),
                     Output::Heartbeat | Output::Progress(_) | Output::Counted { .. } | Output::KillEngine { .. } => {}
                 }
             }
@@ -230,6 +230,7 @@ enum Exp {
     Stop,
     Token(i64, Option<Logprobs>),
     Heartbeat,
+    Note(String),
     Progress(ReadNote),
     /// The engine counted the prompt (TG1b-2): a solo core answers it only for a `PT` line,
     /// which no script of this file writes - so the oracle never wants one, and a core that
@@ -250,6 +251,7 @@ fn explain(out: &[Output]) -> Vec<Exp> {
             Output::Send(_) => Exp::SendHead,
             Output::Token { id, logprobs } => Exp::Token(*id, logprobs.clone()),
             Output::Heartbeat => Exp::Heartbeat,
+            Output::Note(s) => Exp::Note(s.clone()),
             Output::Progress(n) => Exp::Progress(n.clone()),
             Output::Counted { n } => Exp::Counted(*n),
             Output::KillEngine { .. } => Exp::Kill,
@@ -420,7 +422,13 @@ impl Oracle {
                     }
                 }
                 Exp::DoneEnd | Exp::Silent(_) | Exp::Died | Exp::ReqErr | Exp::EngErr => self.ends += 1,
-                Exp::SendHead | Exp::Stop | Exp::Heartbeat | Exp::Progress(_) | Exp::Counted(..) | Exp::Kill => {}
+                Exp::SendHead
+                | Exp::Stop
+                | Exp::Heartbeat
+                | Exp::Note(_)
+                | Exp::Progress(_)
+                | Exp::Counted(..)
+                | Exp::Kill => {}
             }
         }
     }

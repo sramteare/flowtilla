@@ -597,6 +597,8 @@ impl Task {
                 // serve/service.py` 1162-1163), the `ms` what the first Delta reports, and the
                 // LAST `RESUME` taken before the first Delta that carries a token the request's
                 // `reused` (capped by the prompt's length at that Delta, S2138-2140).
+                // `note_slot_choice` (process_slots.py:449-453): the server's own line.
+                Output::Note(note) => tracing::info!("{note}"),
                 Output::Progress(note) => {
                     let stall_at = Now(self.now().0 + self.bounds.stall);
                     if let Some(req) = self
