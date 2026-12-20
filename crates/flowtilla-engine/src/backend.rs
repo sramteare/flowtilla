@@ -447,6 +447,12 @@ pub struct EngineView {
     /// EU2 step B: the engine-reply figures this backend counted.  Every backend
     /// but Basalt reports [`NotUnderstood::default`] (zeros).
     pub not_understood: NotUnderstood,
+    /// EU2 PR2: the wire profile of the live Basalt engine, picked at READY;
+    /// `None` for every other backend and before the first READY.
+    pub wire_profile: Option<crate::basalt::wire_profile::WireProfile>,
+    /// EU2 PR2: the model's `allow-unverified-engine` switch; `false` unless
+    /// the model set it.
+    pub allow_unverified_engine: bool,
 }
 
 /// What one engine's counters say.

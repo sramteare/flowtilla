@@ -101,6 +101,9 @@ impl BasaltBackend {
                 EngineError::Start("the READY reader ended before it handed the engine's output back".to_string())
             }
             HandshakeFail::VersionGate { message, unparsed } => {
+                // A refused start leaves no live engine: clear its (never
+                // set, but the previous engine's may still hold) profile.
+                self.wire_profile.send(None).ok();
                 startfail::flush_unparsed(&self.log_path(), &unparsed);
                 // B6: as `NoContext` - the engine answered READY, so the child is
                 // still up; the gate's refusal ends it on the bounded ladder

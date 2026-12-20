@@ -415,12 +415,18 @@ async fn not_understood_an_unknown_word_line_counts_one() {
     let view = wait_view(&backend, (0, 1)).await;
     assert_eq!(view.not_understood.unknown_word, 1, "only ENCM is a protocol word");
     assert_eq!(view.not_understood.malformed, 0, "no reply was malformed");
-    let log = std::fs::read_to_string(dir.join("eu2b.log")).unwrap_or_default();
-    assert!(
-        log.contains("ENCM 3 ok"),
-        "the line still goes to the engine log: {log:?}"
-    );
-    assert!(log.contains("Loading model x"), "and so does the chatter: {log:?}");
+    // The counter lands in the pump before the owner thread flushes the
+    // line to the log, so wait for the flush rather than reading at once.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut log = String::new();
+    while !(log.contains("ENCM 3 ok") && log.contains("Loading model x")) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the lines reached the engine log: {log:?}"
+        );
+        log = std::fs::read_to_string(dir.join("eu2b.log")).unwrap_or_default();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     bounded!(backend.unload()).expect("QUIT ends the stub");
 }
 

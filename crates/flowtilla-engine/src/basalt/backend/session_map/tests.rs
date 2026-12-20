@@ -3,6 +3,46 @@
 
 use super::*;
 
+fn profile(pmatch_turn: bool) -> crate::basalt::wire_profile::WireProfile {
+    crate::basalt::wire_profile::WireProfile {
+        protocol: if pmatch_turn {
+            crate::basalt::wire_profile::ProtocolId::V010
+        } else {
+            crate::basalt::wire_profile::ProtocolId::V07
+        },
+        version: None,
+        pmatch_turn,
+        media_cache: false,
+        fallback: false,
+        unverified: false,
+    }
+}
+
+fn ready_with(info: &[(&str, &str)]) -> Ready {
+    Ready {
+        slots: 2,
+        max_context: 4096,
+        info: info.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        capabilities: None,
+    }
+}
+
+/// `facts_of` takes the wire profile: `pmatch_turn` follows it (V07 strict,
+/// V010 accepts `:turn`), and `media_cache` follows the INFO word on every
+/// profile — no hardcoded default in either direction.
+#[test]
+fn facts_of_takes_pmatch_turn_and_media_cache_from_profile_and_info() {
+    let ready = ready_with(&[("media_cache", "1")]);
+    assert!(facts_of(&ready, true, 300.0, &profile(true)).info.pmatch_turn);
+    assert!(!facts_of(&ready, true, 300.0, &profile(false)).info.pmatch_turn);
+    assert!(facts_of(&ready, true, 300.0, &profile(false)).info.media_cache);
+    assert!(facts_of(&ready, true, 300.0, &profile(true)).info.media_cache);
+    let ready = ready_with(&[("media_cache", "0")]);
+    assert!(!facts_of(&ready, true, 300.0, &profile(true)).info.media_cache);
+    let ready = ready_with(&[]);
+    assert!(!facts_of(&ready, true, 300.0, &profile(true)).info.media_cache);
+}
+
 /// Step 0 guard (`LE1b` r1a): the whole [`SessionSpec`] of a plain text request - the text as
 /// the engine holds it (`TextPrompt` with empty spans/cuts and no clip, `session_map.rs`
 /// 70-77), the cap as given, no sampling words (empty, `sampling_words` 154-158), no

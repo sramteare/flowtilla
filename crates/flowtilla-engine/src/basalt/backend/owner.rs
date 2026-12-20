@@ -155,6 +155,9 @@ pub(crate) struct Owner {
     /// the reaped one and the stopped one - are it while it holds (P629-630).
     /// A new start clears it (Python's `self.silent_note = None`, P328).
     pub silent: watch::Sender<Option<String>>,
+    /// The wire profile of this child: cleared when the child ends, so
+    /// `engine_view` never shows a dead engine's profile.
+    pub wire_profile: watch::Sender<Option<crate::basalt::wire_profile::WireProfile>>,
 }
 
 impl Owner {
@@ -175,6 +178,7 @@ impl Owner {
             stop_bounds,
             log_path,
             silent,
+            wire_profile,
         } = self;
         let Some((mut child, side, pid)) = start_child(&request, reply, &run, generation, writer_name) else {
             return;
@@ -185,6 +189,7 @@ impl Owner {
             log_path: &log_path,
             run: &run,
             bounds: &stop_bounds,
+            wire_profile: &wire_profile,
         };
         // The reader's trailing `ERR` (`last_err`, P577-578): this thread's
         // own slot, fed by the pump's `LastErr` command over the same FIFO
@@ -238,6 +243,8 @@ impl Owner {
                             by_request: false,
                         })
                         .ok();
+                        // The child is gone: its wire profile is no longer live.
+                        wire_profile.send(None).ok();
                         return;
                     }
                 }
