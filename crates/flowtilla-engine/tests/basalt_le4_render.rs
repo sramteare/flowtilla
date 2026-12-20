@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use flowtilla_engine::basalt::render::{qwen4_effort_hook, render, RenderModel};
+use flowtilla_engine::basalt::render::{render, RenderModel};
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
 };
@@ -38,6 +38,9 @@ mod render_models;
 
 #[path = "support/renderers.rs"]
 mod renderers;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 
 use render_helpers::{corpus_cases, junction_bpe, pack_bpe_or_skip, request_from_case};
 use render_models::{base_effort, fake_bpe, qwen_forced_opening};
@@ -57,7 +60,7 @@ fn render_model(tok: &'static Bpe, no_think_lead: &str, fit_max_tokens: bool) ->
         no_think_lead: no_think_lead.to_string(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }
@@ -259,7 +262,7 @@ fn ids_are_the_body_encoding_followed_by_the_tail_encoding() {
         no_think_lead: String::new(),
         forced_opening: b_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     };
@@ -296,7 +299,7 @@ fn ids_encode_body_and_tail_separately_without_the_pack() {
         no_think_lead: String::new(),
         forced_opening: b_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     };
@@ -423,7 +426,7 @@ fn jinja_receives_several_text_parts_as_one_joined_string() {
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         literal_tags: Vec::new(),
         minimal_off: false,
     };

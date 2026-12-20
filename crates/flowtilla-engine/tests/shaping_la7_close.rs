@@ -22,6 +22,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
+#[path = "support/dialects.rs"]
+mod dialects;
+
 fn corpus_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -310,7 +313,7 @@ fn close_corpus_replay() {
 fn close_constructors_match_header() {
     let (header, _) = corpus();
     let dialects = header_dialects(&header);
-    for (name, built) in [("qwen", DialectTexts::qwen()), ("qwen4", DialectTexts::qwen4())] {
+    for (name, built) in [("qwen", dialects::qwen_texts()), ("qwen4", dialects::qwen4_texts())] {
         let Some(recorded) = dialects.get(name) else {
             panic!("the header must record {name}");
         };

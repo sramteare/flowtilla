@@ -19,13 +19,16 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_engine::shaping::{wrap_up_fits, AnswerRoom, DialectTexts, ShapeEncode};
+use flowtilla_engine::shaping::{wrap_up_fits, AnswerRoom, ShapeEncode};
 use flowtilla_models::byte_tok::ByteTokenizer;
 
 #[path = "data/shaping_la7/corpus.rs"]
 mod shaping_corpus;
 #[path = "data/shaping_la7/driver.rs"]
 mod shaping_driver;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaping_driver::{shape_session, Shaped};
 
 /// `ThinkingEngine.THOUGHT` once, "one token per byte" (`test_server.py` L3070).
@@ -48,14 +51,14 @@ fn shape(name: &str) -> Shaped {
 /// port `shaping_la7_shaper.rs` computes.
 fn wrap_cost() -> i64 {
     let tok = ByteTokenizer::new();
-    let texts = DialectTexts::qwen();
+    let texts = dialects::qwen_texts();
     let wrap = format!("{}{}", texts.reasoning_wrap_up, texts.answer_lead);
     i64::try_from(ShapeEncode::encode(&tok, &wrap, true).len()).expect("the wrap-up encodes")
 }
 
 /// `REASONING_WRAP_UP.split("</think>")[0]` - the `wrap` of the Python tests.
 fn wrap_prefix() -> String {
-    DialectTexts::qwen()
+    dialects::qwen_texts()
         .reasoning_wrap_up
         .split("</think>")
         .next()
@@ -65,7 +68,7 @@ fn wrap_prefix() -> String {
 
 /// `REASONING_CLOSE.split("</think>")[0]` - the bare close's text.
 fn close_prefix() -> String {
-    DialectTexts::qwen()
+    dialects::qwen_texts()
         .reasoning_close
         .split("</think>")
         .next()

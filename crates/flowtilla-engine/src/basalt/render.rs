@@ -26,9 +26,8 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use flowtilla_models::bpe::Bpe;
+use flowtilla_models::dialect_base::Caps;
 use flowtilla_models::parse::forced_call;
-use flowtilla_models::qwen4_dialect::{effort_level, EffortInput};
-use flowtilla_models::qwen_dialect::Caps;
 
 use crate::family::RenderInput;
 use crate::generate::{GenRequest, Prompt, ToolChoice, ToolSpec};
@@ -44,36 +43,6 @@ pub mod qwen;
 pub mod qwen4;
 
 use messages::messages_json;
-
-/// The Qwen4 dialect's `effort_level` (`basalt @ 0db0a4faa, serve/models/qwen4.py`
-/// 129-133): the frontend's level as the Qwen4 template takes it; the `Err` is
-/// Python's `ValueError`.
-///
-/// Python's `effort_kwargs` (`serve/frontend.py` 115-127) hands the dialect an
-/// `int` for a value that is a run of digits 1..=100 - the number the client
-/// sent, or the number's text - and the Qwen4 dialect refuses an int
-/// (`serve/models/qwen4.py` 129-133) with `unknown reasoning effort {n}: use
-/// none, low, medium, high or max`. Every other level is the string it is.
-/// `effort_kind` (`crates/flowtilla-api/src/openai/request.rs` 2144-2151) is
-/// the one helper the Anthropic, Chat Completions and Responses translations
-/// all admit a digit 1..=100 through, and the engine's `ReasoningSpec::effort`
-/// carries it as text, so this is the last seam that can still tell Python's
-/// two types apart - and the one place a numeric effort has to be fixed for
-/// all three routes at once.
-///
-/// # Errors
-/// The Qwen4 dialect's `unknown reasoning effort` message for a numeric level.
-pub fn qwen4_effort_hook(level: &str) -> Result<String, String> {
-    let typed = if level.bytes().all(|b| b.is_ascii_digit()) && !level.is_empty() {
-        match level.parse::<i64>() {
-            Ok(number) => EffortInput::Int(number),
-            Err(_) => EffortInput::Str(level.to_string()),
-        }
-    } else {
-        EffortInput::Str(level.to_string())
-    };
-    effort_level(&typed)
-}
 
 /// A dialect's `caps` as the JSON object `/props` answers under
 /// `chat_template_caps` (`dict(dialect.caps)`, basalt @ 0db0a4faa,
@@ -128,9 +97,8 @@ pub struct RenderModel {
     pub fit_max_tokens: bool,
     /// The dialect's `effort_level`: the frontend's level (minimal, low,
     /// medium, high, max) as this model's template takes it (basalt @
-    /// 0db0a4faa, serve/service.py 1344-1349 `template_args`; the Qwen4 dialect
-    /// is `flowtilla_models::qwen4_dialect::effort_level`, serve/models/qwen4.py
-    /// 129-133; the base dialect maps high/max to xhigh, serve/models/__init__.py
+    /// 0db0a4faa, serve/service.py 1344-1349 `template_args`; the Qwen4
+    /// dialect's `effort_level` (serve/models/qwen4.py 129-133); the base dialect maps high/max to xhigh, serve/models/__init__.py
     /// 53-57). An `Err` is the dialect's `ValueError`, a 400. The server's
     /// default effort is not applied here: the API fills it, normalized, before
     /// the request reaches the engine (flowtilla-api `openai/request.rs`,
@@ -143,10 +111,8 @@ pub struct RenderModel {
     pub minimal_off: bool,
     /// The dialect's literal tags over the tokenizer's control literals (basalt
     /// @ 0db0a4faa, serve/service.py 181: `self.dialect.literal_tags(
-    /// control_literals(self.tok))`, i.e.
-    /// `flowtilla_models::qwen_dialect::literal_tags(&
-    /// flowtilla_models::literals::control_literals(tok))` for the Qwen
-    /// dialect). The Jinja render marks these literals before the template and
+    /// control_literals(self.tok))`, i.e. the Qwen dialect's `literal_tags`
+    /// over `control_literals(tok)`. The Jinja render marks these literals before the template and
     /// restores them after. Empty for the Qwen4 template, which never reads it
     /// (its own encoder marks nothing).
     pub literal_tags: Vec<(String, char)>,

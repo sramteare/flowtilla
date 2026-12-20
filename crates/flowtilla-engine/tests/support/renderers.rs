@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use flowtilla_engine::basalt::render::RenderModel;
-use flowtilla_engine::basalt::vision::prompt::{self, MediaDialect};
+use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{RenderInput, Rendered, Renderer};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::bpe::Bpe;
@@ -39,7 +39,7 @@ impl Default for Qwen4Renderer {
 
 impl Renderer for Qwen4Renderer {
     fn media(&self) -> MediaDialect {
-        prompt::QWEN4
+        crate::dialects::QWEN4
     }
 
     fn joins_text(&self) -> bool {
@@ -78,7 +78,7 @@ impl JinjaRenderer {
 
 impl Renderer for JinjaRenderer {
     fn media(&self) -> MediaDialect {
-        prompt::QWEN
+        crate::dialects::QWEN
     }
 
     fn source(&self) -> &str {
@@ -105,7 +105,7 @@ pub struct DeepSeek41Renderer;
 
 impl Renderer for DeepSeek41Renderer {
     fn media(&self) -> MediaDialect {
-        prompt::DEEPSEEK41
+        crate::dialects::DEEPSEEK41
     }
 
     fn source(&self) -> &'static str {
@@ -140,7 +140,7 @@ impl Gemma4Renderer {
 
 impl Renderer for Gemma4Renderer {
     fn media(&self) -> MediaDialect {
-        prompt::GEMMA4
+        crate::dialects::GEMMA4
     }
 
     fn source(&self) -> &str {
@@ -175,7 +175,7 @@ impl MuseGlimmerRenderer {
 
 impl Renderer for MuseGlimmerRenderer {
     fn media(&self) -> MediaDialect {
-        prompt::MUSEGLIMMER
+        crate::dialects::MUSEGLIMMER
     }
 
     fn source(&self) -> &str {

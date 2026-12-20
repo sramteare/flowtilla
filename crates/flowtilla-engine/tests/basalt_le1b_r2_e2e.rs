@@ -38,6 +38,9 @@ mod reply_golden;
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
 
+#[path = "support/dialects.rs"]
+mod dialects;
+
 /// `base_effort` is the base dialect's level and the three corpus helpers are not this file's
 /// business either; naming them keeps the two shared modules whole without a dead-code allow, as
 /// `tests/basalt_c1a_render_text.rs` 67-71 does.

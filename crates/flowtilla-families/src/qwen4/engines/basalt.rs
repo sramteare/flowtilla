@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use flowtilla_engine::basalt::pack::is_qwen4_template;
-use flowtilla_engine::basalt::render::qwen4_effort_hook;
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
@@ -10,7 +9,7 @@ use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
-use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
+use flowtilla_models::qwen4_dialect::{effort_level, mark, EffortInput, Qwen4Parser};
 use flowtilla_models::qwen4_encoding::EncodeOptions;
 use serde_json::{Map, Value};
 
@@ -139,6 +138,36 @@ pub fn forced_opening(name: Option<&str>) -> String {
         Some(name) => format!("{CALL_START}\n<function={name}>\n"),
         None => format!("{CALL_START}\n"),
     }
+}
+
+/// The Qwen4 dialect's `effort_level` (`basalt @ 0db0a4faa, serve/models/qwen4.py`
+/// 129-133): the frontend's level as the Qwen4 template takes it; the `Err` is
+/// Python's `ValueError`.
+///
+/// Python's `effort_kwargs` (`serve/frontend.py` 115-127) hands the dialect an
+/// `int` for a value that is a run of digits 1..=100 - the number the client
+/// sent, or the number's text - and the Qwen4 dialect refuses an int
+/// (`serve/models/qwen4.py` 129-133) with `unknown reasoning effort {n}: use
+/// none, low, medium, high or max`. Every other level is the string it is.
+/// `effort_kind` (`crates/flowtilla-api/src/openai/request.rs` 2144-2151) is
+/// the one helper the Anthropic, Chat Completions and Responses translations
+/// all admit a digit 1..=100 through, and the engine's `ReasoningSpec::effort`
+/// carries it as text, so this is the last seam that can still tell Python's
+/// two types apart - and the one place a numeric effort has to be fixed for
+/// all three routes at once.
+///
+/// # Errors
+/// The Qwen4 dialect's `unknown reasoning effort` message for a numeric level.
+pub fn qwen4_effort_hook(level: &str) -> Result<String, String> {
+    let typed = if level.bytes().all(|b| b.is_ascii_digit()) && !level.is_empty() {
+        match level.parse::<i64>() {
+            Ok(number) => EffortInput::Int(number),
+            Err(_) => EffortInput::Str(level.to_string()),
+        }
+    } else {
+        EffortInput::Str(level.to_string())
+    };
+    effort_level(&typed)
 }
 
 /// One Qwen4 model's chat render: the dialect's six values (`basalt @

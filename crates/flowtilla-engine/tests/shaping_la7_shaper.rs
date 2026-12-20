@@ -43,6 +43,9 @@ mod shaper_dialect;
 use shaper_dialect::{marks, qwen_dialect};
 #[path = "data/shaping_la7/shaper_start.rs"]
 mod shaper_start;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaper_start::start;
 
 #[test]

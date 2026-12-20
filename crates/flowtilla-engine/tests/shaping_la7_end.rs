@@ -16,6 +16,9 @@ mod shaping_corpus;
 use shaping_corpus::{as_str, corpus, field};
 #[path = "data/shaping_la7/driver.rs"]
 mod shaping_driver;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaping_driver::shape_session;
 
 /// Sessions the replay cannot drive, pinned with the reason. Run 8d records

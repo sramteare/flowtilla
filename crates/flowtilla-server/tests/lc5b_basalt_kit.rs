@@ -245,7 +245,7 @@ fn a_zero_default_reasoning_budget_is_no_budget() {
 /// `marked_controls`; the base class's empty tuple,
 /// `serve/models/__init__.py 35`, makes `Service.marks` empty,
 /// `serve/service.py 136-147`), and the Qwen close texts
-/// (`DialectTexts::qwen`, `serve/models/qwen.py 13-14`). The pre check is
+/// (`DialectTexts::of`, `serve/models/qwen.py 13-14`). The pre check is
 /// the dialect's call now (`PK2`): a qwen4 `pre` builds here too.
 #[test]
 fn the_qwen_kit_carries_the_qwen_dialect_s_stop_texts_and_no_marks() {
@@ -262,7 +262,7 @@ fn the_qwen_kit_carries_the_qwen_dialect_s_stop_texts_and_no_marks() {
     );
     assert_eq!(
         m.dialect.texts,
-        flowtilla_engine::shaping::DialectTexts::qwen(),
+        flowtilla_engine::shaping::DialectTexts::of(&flowtilla_families::qwen::SPEC),
         "the Qwen close texts (qwen.py 13-14)"
     );
     assert!(m.caps.soft_stops, "soft_stops on");
@@ -281,7 +281,7 @@ fn the_qwen_kit_carries_the_qwen_dialect_s_stop_texts_and_no_marks() {
 /// `serve/models/__init__.py 24`), NO marks (the base class's empty
 /// `marked_controls`, `__init__.py 35`), the parser is `DeepseekParser::new`
 /// (`deepseek41.py 264-265`) and the close texts are DeepSeek's
-/// (`DialectTexts::deepseek41`, `deepseek41.py 257`). The pre check is the
+/// (`DialectTexts::of`, `deepseek41.py 257`). The pre check is the
 /// dialect's call (`PK3a`: the arch decides): a `qwen4` `pre` would build
 /// here too, as it does in the Qwen kit.
 #[test]
@@ -319,7 +319,7 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
     );
     assert_eq!(
         m.dialect.texts,
-        flowtilla_engine::shaping::DialectTexts::deepseek41(),
+        flowtilla_engine::shaping::DialectTexts::of(&flowtilla_families::deepseek41::SPEC),
         "the DeepSeek close texts (deepseek41.py 257)"
     );
     assert!(m.caps.soft_stops, "soft_stops on");
@@ -340,7 +340,7 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
 /// no reasoning ban (the base class, `__init__.py 24`), NO marks (the base
 /// class's empty `marked_controls`, `__init__.py 35`), the parser is
 /// `Gemma4Parser::new` (`gemma4.py 419-420`) and the close texts are Gemma's
-/// (`DialectTexts::gemma4`, `gemma4.py 391-392`: the close `<channel|>` and
+/// (`DialectTexts::of`, `gemma4.py 391-392`: the close `<channel|>` and
 /// zero call newlines). The pre check is the dialect's call (P4: the arch
 /// decides): a `qwen4` `pre` builds here too, as it does in the Qwen kit.
 #[test]
@@ -372,7 +372,7 @@ fn the_gemma4_kit_carries_the_gemma_dialect() {
     );
     assert_eq!(
         m.dialect.texts,
-        flowtilla_engine::shaping::DialectTexts::gemma4(),
+        flowtilla_engine::shaping::DialectTexts::of(&flowtilla_families::gemma4::SPEC),
         "the Gemma close texts (gemma4.py 391-392)"
     );
     assert!(m.caps.soft_stops, "soft_stops on");
@@ -432,7 +432,7 @@ fn glimmer_sections() -> BTreeMap<String, Vec<u8>> {
 /// `marked_controls`, `serve/models/__init__.py` 35), the parser is
 /// `GlimmerParser::new`, no reasoning ban and no `nothink_lead` (the base
 /// class, `__init__.py` 24 and 26) and the close texts are the Glimmer ones
-/// (`DialectTexts::museglimmer`).
+/// (`DialectTexts::of`).
 #[test]
 fn the_museglimmer_kit_carries_the_glimmer_dialect() {
     let m = museglimmer_shape_model(&glimmer_sections(), settings()).expect("the tiny museglimmer pack builds a kit");
@@ -462,7 +462,7 @@ fn the_museglimmer_kit_carries_the_glimmer_dialect() {
     );
     assert_eq!(
         m.dialect.texts,
-        flowtilla_engine::shaping::DialectTexts::museglimmer(),
+        flowtilla_engine::shaping::DialectTexts::of(&flowtilla_families::museglimmer::SPEC),
         "the Glimmer close texts (museglimmer.py 238-243)"
     );
     assert!(m.caps.soft_stops, "soft_stops on");

@@ -39,7 +39,7 @@ use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Sp
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
-use flowtilla_engine::basalt::render::{qwen4_effort_hook, render, render_text, EncodedPrompt, RenderModel};
+use flowtilla_engine::basalt::render::{render, render_text, EncodedPrompt, RenderModel};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::basalt::wire::Command as WireCommand;
 use flowtilla_engine::generate::{
@@ -63,6 +63,9 @@ mod render_helpers;
 
 #[path = "support/renderers.rs"]
 mod renderers;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 
 /// `base_effort` is the base dialect's level, which this file's Qwen4 model does not read; naming
 /// it here keeps the shared module whole without a dead-code allow.
@@ -125,7 +128,7 @@ fn render_model(tok: &'static Bpe, no_think_lead: &str, fit_max_tokens: bool) ->
         no_think_lead: no_think_lead.to_string(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }

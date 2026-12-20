@@ -5,9 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_engine::shaping::{
-    Action, AnswerRoom, DialectTexts, ShapeCaps, ShapeConfig, ShapeEncode, ShapePrompt, Shaper,
-};
+use flowtilla_engine::shaping::{Action, AnswerRoom, ShapeCaps, ShapeConfig, ShapeEncode, ShapePrompt, Shaper};
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::parse::OutputParser;
 
@@ -16,6 +14,9 @@ mod shaper_dialect;
 use shaper_dialect::{marks, qwen_dialect};
 #[path = "data/shaping_la7/shaper_units.rs"]
 mod shaper_units;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaper_units::unit_cfg;
 
 /// A thinking token that differs from the one at `k - 1` (an endless run of
@@ -53,7 +54,7 @@ fn a_soft_stop_is_returned_once_per_pass() {
     // The settle's budget, the way S400-423 computes it on the auto room of
     // a 1024 cap: the reserve `min(max(512, cap/4), cap/2)` = 512, the
     // wrap-up's cost out of the thinking's share.
-    let texts = DialectTexts::qwen();
+    let texts = dialects::qwen_texts();
     let wrap = format!("{}{}", texts.reasoning_wrap_up, texts.answer_lead);
     let cost = i64::try_from(ShapeEncode::encode(&tok, &wrap, true).len()).unwrap();
     let budget = 1024 - 512 - cost;

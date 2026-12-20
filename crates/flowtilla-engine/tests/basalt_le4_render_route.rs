@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use flowtilla_engine::basalt::render::{qwen4_effort_hook, render, RenderModel};
+use flowtilla_engine::basalt::render::{render, RenderModel};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::bpe::Bpe;
@@ -21,6 +21,9 @@ mod render_models;
 
 #[path = "support/renderers.rs"]
 mod renderers;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 
 use render_models::{base_effort, fake_bpe, qwen_forced_opening};
 
@@ -37,7 +40,7 @@ fn qwen4_model() -> RenderModel {
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }
