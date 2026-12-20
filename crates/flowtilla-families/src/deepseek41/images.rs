@@ -7,7 +7,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::deepseek41_encoding::{EncodeError, IMAGE_PLACEHOLDER};
+use crate::deepseek41::encoding::{EncodeError, IMAGE_PLACEHOLDER};
 
 /// The hand-rolled scanner for the Python's `IMAGE_TAG_PATTERN`
 /// (`<image>(.*?)</image>`, DOTALL; basalt @ 0db0a4faa

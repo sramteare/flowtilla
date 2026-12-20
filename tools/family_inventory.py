@@ -791,7 +791,7 @@ def is_family_module_rel(rel, keys):
                 if fam:
                     return fam, "family-module"
             if (parts[1] == "flowtilla-families" and len(parts) == 5
-                    and stem in ("dialect", "encoding")):
+                    and stem in ("dialect", "encoding", "completion", "images", "tools")):
                 fam = family_for_segment(parts[3], keys)
                 if fam:
                     return fam, "family-module"

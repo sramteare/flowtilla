@@ -9,7 +9,7 @@ use crate::parse::{Event, EventKind, ParserState, ToolCall};
 /// of `tags` (basalt @ 0db0a4faa serve/frontend.py 1186-1199, `hold_back`):
 /// what a streaming parser holds back until it knows whether a tag follows.
 #[must_use]
-pub(crate) fn hold_back(text: &str, tags: &[&str]) -> usize {
+pub fn hold_back(text: &str, tags: &[&str]) -> usize {
     if text.is_empty() || tags.is_empty() {
         return 0;
     }
@@ -34,7 +34,7 @@ pub(crate) fn hold_back(text: &str, tags: &[&str]) -> usize {
 /// The `feed` loop (basalt @ 0db0a4faa serve/models/deepseek41.py 202-213;
 /// museglimmer.py 155-166): run the state dispatch until it reports no state
 /// changed. The caller appends the delta to its buffer first.
-pub(crate) fn feed_loop<F>(mut dispatch: F) -> Vec<Event>
+pub fn feed_loop<F>(mut dispatch: F) -> Vec<Event>
 where
     F: FnMut(&mut Vec<Event>) -> bool,
 {
@@ -49,7 +49,7 @@ where
 /// The held text flushed at end of generation (basalt @ 0db0a4faa
 /// serve/models/deepseek41.py 398-411; gemma4.py 590-603): reasoning while
 /// reasoning, content otherwise, taken out of `buf`.
-pub(crate) fn finish_held_text(buf: &mut String, state: ParserState, out: &mut Vec<Event>) {
+pub fn finish_held_text(buf: &mut String, state: ParserState, out: &mut Vec<Event>) {
     if buf.is_empty() {
         return;
     }
@@ -69,7 +69,7 @@ pub(crate) fn finish_held_text(buf: &mut String, state: ParserState, out: &mut V
 /// serve/models/deepseek41.py 390-396; gemma4.py 582-588): the opener plus
 /// the held buffer, as one content event.
 #[must_use]
-pub(crate) fn opener_text_event(opener: &str, buf: &str) -> Event {
+pub fn opener_text_event(opener: &str, buf: &str) -> Event {
     Event {
         kind: EventKind::Content,
         text: format!("{opener}{buf}"),
@@ -80,7 +80,7 @@ pub(crate) fn opener_text_event(opener: &str, buf: &str) -> Event {
 /// Announce a finished call (basalt @ 0db0a4faa serve/models/deepseek41.py
 /// 91-94; gemma4.py 211-214): take the pending call and push its `ToolCall`
 /// event over the collected arguments. Returns whether a call was announced.
-pub(crate) fn end_call_event(call: &mut Option<ToolCall>, args: &Map<String, Value>, out: &mut Vec<Event>) -> bool {
+pub fn end_call_event(call: &mut Option<ToolCall>, args: &Map<String, Value>, out: &mut Vec<Event>) -> bool {
     let Some(call) = call.take() else {
         return false;
     };
@@ -100,7 +100,7 @@ pub(crate) fn end_call_event(call: &mut Option<ToolCall>, args: &Map<String, Val
 /// serve/models/deepseek41.py 513-524; gemma4.py 734-744): emit everything
 /// but the longest suffix that may still start one of `tags`. Never changes
 /// state, so always `false`.
-pub(crate) fn emit_reasoning_tail(buf: &mut String, out: &mut Vec<Event>, tags: &[&str]) -> bool {
+pub fn emit_reasoning_tail(buf: &mut String, out: &mut Vec<Event>, tags: &[&str]) -> bool {
     let keep = hold_back(buf, tags);
     if buf.len() > keep {
         let cut = buf.len() - keep;
