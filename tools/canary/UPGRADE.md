@@ -67,6 +67,28 @@ path. The "engines" are JSON knob files:
 `{"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0, "drop_tool_call": false,
 "vision": true, "finish": "length", "never_ready": false, "usage_chunk": true}`.
 
+## Capturing wire transcripts
+
+Add `--wire-tap` and run the canary on a spare card (not the live router).
+Each engine gets its own `wire-tap` directory, `<out>/wire/current` and
+`<out>/wire/candidate`, and the report lists the resulting `*.wire` files
+relative to `--out`; a `wire:<engine>` check fails when an engine writes no
+transcript with the `# flowtilla wire tap v1` header. The canary's probes
+are synthetic (no user data), so captured transcripts contain only the
+canary's own prompts and replies.
+
+Never set wire-tap on the live router.
+
+After a passing capture, check the files for local paths and review them
+before copying:
+
+    grep -n -e "/h""ome/" -e "~""/" <out>/wire/*/*.wire <out>/wire/*/*/*.wire
+
+None are allowed. Then copy the reviewed files to
+`crates/flowtilla-engine/tests/data/wire/<engine version>/` and run:
+
+    cargo nextest run -p flowtilla-engine -E 'test(wire)'
+
 ## Report and exit codes
 
 `<out>/report.md` is a table (check, current, candidate, result, note)
