@@ -190,7 +190,14 @@ mod tests {
         ShapeModel {
             tok: Box::leak(Box::new(ByteTokenizer::new())),
             dialect: ShapeDialect {
-                texts: DialectTexts::qwen(),
+                texts: DialectTexts {
+                    reasoning_close: "\n</think>\n\n".to_string(),
+                    reasoning_wrap_up:
+                        "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n".to_string(),
+                    answer_lead: String::new(),
+                    call_newlines: 2,
+                    thinks_in_blocks: false,
+                },
                 stop_ids: Vec::new(),
                 reasoning_ban: String::new(),
                 forced_call_ends_reply: false,

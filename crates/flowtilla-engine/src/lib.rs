@@ -10,6 +10,7 @@ pub mod backend;
 pub mod basalt;
 pub mod bounds;
 pub mod capabilities;
+pub mod dialect_spec;
 pub mod fake;
 pub mod fake_api;
 pub mod family;

@@ -15,6 +15,9 @@ use flowtilla_engine::shaping::shaper_sinks;
 mod shaper_dialect;
 #[path = "data/shaping_le1/sink_units.rs"]
 mod sink_units;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use sink_units::{
     base_req, budgetless_think_req, drive, end_tok, facts, ids, leaked_tok, model, sink_for, texts, thinking_req, tools,
 };

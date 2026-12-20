@@ -20,6 +20,9 @@ mod shaper_start;
 use shaper_start::start;
 #[path = "data/shaping_la7/shaper_events.rs"]
 mod shaper_events;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaper_events::{corpus_event_text, rust_event_text};
 
 /// The opening events of the forced-without-thinking sessions equal the

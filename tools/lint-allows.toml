@@ -430,29 +430,34 @@ lints = ["clippy::too_many_lines"]
 reason = "one row per EngineError variant: the mapping table grows with the enum"
 
 [[allow]]
-path = "crates/flowtilla-engine/src/basalt/render.rs"
-lints = ["clippy::too_many_lines"]
-reason = "lane E's DeepSeek41 arm adds to render_text's body; its render lives in render/deepseek41.rs and the match arm stays a call"
-
-[[allow]]
-path = "crates/flowtilla-engine/tests/basalt_ds41_render.rs"
-lints = ["dead_code", "clippy::too_many_lines"]
+path = "crates/flowtilla-families/tests/basalt_ds41_render.rs"
+lints = [
+  "clippy::expect_used",
+  "clippy::too_many_lines",
+  "clippy::unwrap_used",
+  "dead_code",
+]
 reason = "the corpus replay's converter carries the route shapes and the gap class in one fn, and the render_models helper set is loaded whole"
 
 [[allow]]
-path = "crates/flowtilla-engine/tests/basalt_museglimmer_render.rs"
-lints = ["dead_code"]
+path = "crates/flowtilla-families/tests/basalt_museglimmer_render.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used", "dead_code"]
 reason = "the shared data/basalt_le4/render_models.rs helper set is loaded whole and only part is used"
 
 [[allow]]
-path = "crates/flowtilla-engine/tests/basalt_gemma4_render.rs"
-lints = ["dead_code"]
+path = "crates/flowtilla-families/tests/basalt_gemma4_render.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used", "dead_code"]
 reason = "the shared render_models.rs helper set is loaded whole and only part is used"
 
 [[allow]]
-path = "crates/flowtilla-engine/tests/basalt_gemma4_corpus.rs"
-lints = ["dead_code"]
+path = "crates/flowtilla-families/tests/basalt_gemma4_corpus.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used", "dead_code"]
 reason = "the shared render_models.rs helper set is loaded whole and only part is used"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/basalt_qwen_render_literals.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
 
 [[allow]]
 path = "crates/flowtilla-engine/tests/shaping_museglimmer.rs"

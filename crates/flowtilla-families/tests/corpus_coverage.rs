@@ -46,7 +46,7 @@ const ROWS: &[Row] = &[
         name: "deepseek41",
         render: present(
             "crates/flowtilla-engine/tests/data/basalt_deepseek41/render_corpus.json",
-            "flowtilla-engine --test basalt_ds41_render",
+            "flowtilla-families --test basalt_ds41_render",
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/deepseek41/parser_corpus.jsonl",
@@ -61,7 +61,7 @@ const ROWS: &[Row] = &[
         name: "gemma4",
         render: present(
             "crates/flowtilla-engine/tests/data/gemma4/render_corpus.json",
-            "flowtilla-engine --test basalt_gemma4_corpus",
+            "flowtilla-families --test basalt_gemma4_corpus",
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/gemma4/parser_corpus.json",
@@ -74,7 +74,7 @@ const ROWS: &[Row] = &[
         name: "museglimmer",
         render: present(
             "crates/flowtilla-engine/tests/data/museglimmer/render_corpus.json",
-            "flowtilla-engine --test basalt_museglimmer_render",
+            "flowtilla-families --test basalt_museglimmer_render",
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/museglimmer/parser_corpus.json",

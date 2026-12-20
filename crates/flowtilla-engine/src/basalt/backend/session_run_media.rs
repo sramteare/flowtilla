@@ -41,7 +41,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::basalt::argv::Vision;
-use crate::basalt::render::{encode_rendered, media_dialect, render_text, RenderModel, RenderedText};
+use crate::basalt::render::{encode_rendered, render_text, RenderModel, RenderedText};
 use crate::basalt::vision::cache::{CacheError, Encoder, MediaJob, MediaResult, VisionCache};
 use crate::basalt::vision::prompt::{self, MediaDialect, MediaItem, MediaKind};
 use crate::basalt::vision::sidecar::SidecarEncoder;
@@ -78,7 +78,7 @@ impl Task {
             producer.end();
             return;
         };
-        let dialect = media_dialect(&model.template);
+        let dialect = model.renderer.media();
         // Unreachable: `carries_media` only opens over a message list.
         let Prompt::Messages(messages) = &request.input else {
             producer.error(EngineError::Unsupported("generate from a message list"));
@@ -333,7 +333,7 @@ fn media_pipeline(
     // The dialect the render's template family carries (fix 1: the two the
     // model answers - the dialect and the encode bound - derive here, as the
     // bound is the module's own constant).
-    let dialect = media_dialect(&model.template);
+    let dialect = model.renderer.media();
     let enc_timeout = Duration::from_secs(VISION_ENCODE_S);
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return MediaOutcome::Err(EngineError::Died {

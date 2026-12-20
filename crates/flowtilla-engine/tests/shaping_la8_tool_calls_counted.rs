@@ -26,6 +26,9 @@ mod shaper_start;
 use shaper_start::start;
 #[path = "data/shaping_la7/shaper_units.rs"]
 mod shaper_units;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaper_units::unit_cfg;
 
 /// The forced call header of corpus sessions 43 and 45.

@@ -31,10 +31,10 @@ use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::lines::Lines;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, EncodeOutcome, SessionHandle, SinkMaker};
-use flowtilla_engine::basalt::render::deepseek41;
-use flowtilla_engine::basalt::render::{media_dialect, qwen4_effort_hook, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::{self, MediaItem, MediaKind};
 use flowtilla_engine::basalt::vision::video::VideoRows;
+use flowtilla_engine::family::Renderer;
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, FinishReason, GenEvent, GenRequest, Lease, Prompt, ReasoningSpec, Role, ToolChoice,
     ToolSpec,
@@ -43,7 +43,12 @@ use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::tree;
 use flowtilla_models::bpe::{bytes_to_unicode, Bpe};
 use flowtilla_models::deepseek41_encoding::IMAGE_PLACEHOLDER;
-use flowtilla_models::qwen4_encoding::EncodeOptions;
+
+#[path = "support/renderers.rs"]
+mod renderers;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 
 /// The bound of every await: the slowest case waits out the fake's encode
 /// delay and the pipeline's round trip.
@@ -230,16 +235,16 @@ fn qwen_forced_opening(name: Option<&str>) -> String {
 }
 
 /// A Qwen4-dialect render on the vision stand-in tokenizer: the media path's
-/// template kind decides the dialect's media values (`render::media_dialect`).
+/// renderer decides the dialect's media values.
 fn qwen4_model() -> RenderModel {
     RenderModel {
         caps: Map::new(),
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
+        renderer: Arc::new(renderers::Qwen4Renderer::new()),
         tok: vision_tok(),
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: true,
         literal_tags: Vec::new(),
     }
@@ -388,28 +393,28 @@ fn check_videos_refuses_what_cannot_reach_the_prompt() {
     };
     let good = item("clip.mp4", None, None);
     // The DeepSeek41 family reads no video (its `video_pad` is "").
-    let err = prompt::check_videos(true, &prompt::DEEPSEEK41, &[&good]).expect_err("no video");
+    let err = prompt::check_videos(true, &dialects::DEEPSEEK41, &[&good]).expect_err("no video");
     assert_eq!(err.to_string(), "this model reads no video");
-    let err = prompt::check_videos(false, &prompt::QWEN, &[&good]).expect_err("no vision");
+    let err = prompt::check_videos(false, &dialects::QWEN, &[&good]).expect_err("no vision");
     assert_eq!(
         err.to_string(),
         "this server was started without image input (--vision), so it cannot read videos"
     );
-    prompt::check_videos(true, &prompt::QWEN, &[&good]).expect("a plain video passes");
+    prompt::check_videos(true, &dialects::QWEN, &[&good]).expect("a plain video passes");
     let system = MediaItem {
         role: Role::System,
         ..item("clip.mp4", None, None)
     };
-    let err = prompt::check_videos(true, &prompt::QWEN, &[&system]).expect_err("a system video");
+    let err = prompt::check_videos(true, &dialects::QWEN, &[&system]).expect_err("a system video");
     assert_eq!(err.to_string(), "a system prompt cannot hold a video");
     let tool = MediaItem {
         role: Role::Tool,
         ..item("clip.mp4", None, None)
     };
-    let err = prompt::check_videos(true, &prompt::QWEN, &[&tool]).expect_err("a tool video");
+    let err = prompt::check_videos(true, &dialects::QWEN, &[&tool]).expect_err("a tool video");
     assert_eq!(err.to_string(), "a tool result cannot hold a video");
     let empty = item("", None, None);
-    let err = prompt::check_videos(true, &prompt::QWEN, &[&empty]).expect_err("an empty source");
+    let err = prompt::check_videos(true, &dialects::QWEN, &[&empty]).expect_err("an empty source");
     assert_eq!(
         err.to_string(),
         "a video must be a data: URL, an http(s) URL or a local file path"
@@ -433,7 +438,7 @@ fn check_videos_refuses_what_cannot_reach_the_prompt() {
         ),
     ] {
         let bad_item = item("clip.mp4", bad, None);
-        let err = prompt::check_videos(true, &prompt::QWEN, &[&bad_item]).expect_err("a bad fps");
+        let err = prompt::check_videos(true, &dialects::QWEN, &[&bad_item]).expect_err("a bad fps");
         assert_eq!(err.to_string(), want);
     }
     for (bad, want) in [
@@ -455,16 +460,16 @@ fn check_videos_refuses_what_cannot_reach_the_prompt() {
         ),
     ] {
         let bad_item = item("clip.mp4", None, bad);
-        let err = prompt::check_videos(true, &prompt::QWEN, &[&bad_item]).expect_err("a bad max_frames");
+        let err = prompt::check_videos(true, &dialects::QWEN, &[&bad_item]).expect_err("a bad max_frames");
         assert_eq!(err.to_string(), want);
     }
     // In-range sampling passes, at both ends.
     for fps in [json!(1), json!(60), json!(0.5)] {
-        prompt::check_videos(true, &prompt::QWEN, &[&item("clip.mp4", Some(fps), None)])
+        prompt::check_videos(true, &dialects::QWEN, &[&item("clip.mp4", Some(fps), None)])
             .expect("an in-range fps passes");
     }
     for frames in [json!(4), json!(768)] {
-        prompt::check_videos(true, &prompt::QWEN, &[&item("clip.mp4", None, Some(frames))])
+        prompt::check_videos(true, &dialects::QWEN, &[&item("clip.mp4", None, Some(frames))])
             .expect("an in-range max_frames passes");
     }
 }
@@ -492,7 +497,7 @@ fn check_video_state_uses_the_encoders_own_words() {
 /// text in order; the plain spans and cuts after each move with it.
 #[test]
 fn splice_replaces_each_marker_in_order_and_moves_the_spans() {
-    let marker = prompt::QWEN.video_marker;
+    let marker = dialects::QWEN.video_marker;
     let prompt = format!("watch {marker} and {marker} done");
     let plain = vec![(0usize, 5usize)]; // "watch"
     let cuts = vec![prompt.find(marker).unwrap()];
@@ -511,7 +516,7 @@ fn splice_replaces_each_marker_in_order_and_moves_the_spans() {
 /// 1418-1419; `test_video.py` 128-135's quoted marker stays as written).
 #[test]
 fn splice_leaves_a_quoted_marker_as_text() {
-    let marker = prompt::QWEN.video_marker;
+    let marker = dialects::QWEN.video_marker;
     let quoted = format!("the template writes {marker} per video");
     let prompt = format!("{quoted} then {marker}");
     // The render marked the quoted marker: its plain span covers it.
@@ -525,7 +530,7 @@ fn splice_leaves_a_quoted_marker_as_text() {
 /// The count mismatch refuses (service.py 1426-1427).
 #[test]
 fn splice_refuses_a_count_mismatch() {
-    let marker = prompt::QWEN.video_marker;
+    let marker = dialects::QWEN.video_marker;
     let prompt = format!("a {marker} b");
     let err = prompt::splice_videos(&prompt, &[], &[], &[], marker).expect_err("a marker, no video");
     assert_eq!(err.to_string(), "the prompt and its videos do not match");
@@ -539,7 +544,7 @@ fn splice_refuses_a_count_mismatch() {
 #[test]
 fn expand_grows_each_pad_run_and_keeps_a_loose_pad_literal() {
     let tok = vision_tok();
-    let dialect = &prompt::QWEN;
+    let dialect = &dialects::QWEN;
     // The template's marker: start, pad, end - plus a loose pad in text.
     let literal = tok
         .encode(dialect.image_pad, false, &[], &[])
@@ -561,7 +566,7 @@ fn expand_grows_each_pad_run_and_keeps_a_loose_pad_literal() {
 #[test]
 fn expand_refuses_a_count_mismatch() {
     let tok = vision_tok();
-    let dialect = &prompt::QWEN;
+    let dialect = &dialects::QWEN;
     // More markers than images.
     let ids = vec![VISION_START, IMAGE_PAD, VISION_END, VISION_START, IMAGE_PAD, VISION_END];
     let err = prompt::expand_images(&ids, &[3], tok, dialect).expect_err("two markers, one image");
@@ -578,7 +583,7 @@ fn expand_refuses_a_count_mismatch() {
 #[test]
 fn expand_without_a_start_expands_every_pad() {
     let tok = vision_tok();
-    let dialect = &prompt::DEEPSEEK41;
+    let dialect = &dialects::DEEPSEEK41;
     let ids = vec![DS41_PLACEHOLDER, DS41_PLACEHOLDER];
     let out = prompt::expand_images(&ids, &[2, 5], tok, dialect).expect("two images");
     assert_eq!(out, vec![DS41_PLACEHOLDER; 7], "every pad is a row: 2 + 5 of them");
@@ -590,7 +595,7 @@ fn expand_without_a_start_expands_every_pad() {
 #[test]
 fn expand_wraps_glimmers_runs() {
     let tok = vision_tok();
-    let dialect = &prompt::MUSEGLIMMER;
+    let dialect = &dialects::MUSEGLIMMER;
     // One image: [a, pad, b] with counts [3] -> [a, start, pad, pad, pad, end, b].
     let ids = vec![9, GLIMMER_IMAGE_PAD, 10];
     let out = prompt::expand_images(&ids, &[3], tok, dialect).expect("one image, three rows");
@@ -636,7 +641,7 @@ fn expand_wraps_glimmers_runs() {
 #[test]
 fn expand_refuses_glimmers_count_mismatch() {
     let tok = vision_tok();
-    let dialect = &prompt::MUSEGLIMMER;
+    let dialect = &dialects::MUSEGLIMMER;
     // More markers than images.
     let ids = vec![GLIMMER_IMAGE_PAD, GLIMMER_IMAGE_PAD];
     let err = prompt::expand_images(&ids, &[3], tok, dialect).expect_err("two markers, one image");
@@ -651,32 +656,32 @@ fn expand_refuses_glimmers_count_mismatch() {
 /// media values (museglimmer.py 244-247).
 #[test]
 fn the_dialects_name_their_image_wrap() {
-    assert_eq!(prompt::QWEN.image_wrap, None);
-    assert_eq!(prompt::QWEN4.image_wrap, None);
-    assert_eq!(prompt::DEEPSEEK41.image_wrap, None);
+    assert_eq!(dialects::QWEN.image_wrap, None);
+    assert_eq!(dialects::QWEN4.image_wrap, None);
+    assert_eq!(dialects::DEEPSEEK41.image_wrap, None);
     assert_eq!(
-        prompt::MUSEGLIMMER.image_wrap,
+        dialects::MUSEGLIMMER.image_wrap,
         Some((
             flowtilla_models::museglimmer_dialect::IMAGE_START,
             flowtilla_models::museglimmer_dialect::IMAGE_END
         ))
     );
     assert_eq!(
-        prompt::MUSEGLIMMER.image_pad,
+        dialects::MUSEGLIMMER.image_pad,
         flowtilla_models::museglimmer_dialect::IMAGE_PAD
     );
-    assert_eq!(prompt::MUSEGLIMMER.image_start, "");
+    assert_eq!(dialects::MUSEGLIMMER.image_start, "");
     assert_eq!(
-        prompt::MUSEGLIMMER.video_pad,
+        dialects::MUSEGLIMMER.video_pad,
         flowtilla_models::museglimmer_dialect::VIDEO_PAD
     );
     assert_eq!(
-        prompt::MUSEGLIMMER.video_marker,
+        dialects::MUSEGLIMMER.video_marker,
         flowtilla_models::museglimmer_dialect::VIDEO_MARKER
     );
-    assert_eq!(prompt::MUSEGLIMMER.video_max_tokens, 0);
+    assert_eq!(dialects::MUSEGLIMMER.video_max_tokens, 0);
     assert_eq!(
-        (prompt::MUSEGLIMMER.video_text)(&[1.5, 3.0], 2),
+        (dialects::MUSEGLIMMER.video_text)(&[1.5, 3.0], 2),
         flowtilla_models::museglimmer_dialect::video_text(&[1.5, 3.0], 2),
         "the dialect's own video text"
     );
@@ -741,14 +746,14 @@ fn fit_settles_the_cap_the_way_prepare_does() {
 /// 137-150's "the video budget is the server's").
 #[test]
 fn the_video_budget_is_the_servers_then_the_dialects_then_the_default() {
-    assert_eq!(prompt::resolved_max_tokens(Some(2048), &prompt::QWEN4), 2048);
-    assert_eq!(prompt::resolved_max_tokens(None, &prompt::QWEN4), 12288);
-    assert_eq!(prompt::resolved_max_tokens(None, &prompt::QWEN), 8192);
+    assert_eq!(prompt::resolved_max_tokens(Some(2048), &dialects::QWEN4), 2048);
+    assert_eq!(prompt::resolved_max_tokens(None, &dialects::QWEN4), 12288);
+    assert_eq!(prompt::resolved_max_tokens(None, &dialects::QWEN), 8192);
     // A zero reads as unset, as Python's falsy `0` does.
-    assert_eq!(prompt::resolved_max_tokens(Some(0), &prompt::QWEN), 8192);
+    assert_eq!(prompt::resolved_max_tokens(Some(0), &dialects::QWEN), 8192);
     // The request's option rides the GenRequest as `Option<u32>`; the chain
     // reads it as i64.
-    assert_eq!(prompt::resolved_max_tokens(Some(2048u32.into()), &prompt::QWEN), 2048);
+    assert_eq!(prompt::resolved_max_tokens(Some(2048u32.into()), &dialects::QWEN), 2048);
 }
 
 /// `video_text` per family (qwen.py 33-36, qwen4.py 122-124): Qwen replaces
@@ -757,12 +762,12 @@ fn the_video_budget_is_the_servers_then_the_dialects_then_the_default() {
 #[test]
 fn video_text_is_each_family_own() {
     assert_eq!(
-        (prompt::QWEN.video_text)(&[0.3, 1.5], 2),
+        (dialects::QWEN.video_text)(&[0.3, 1.5], 2),
         "<0.3 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|>\
          <1.5 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|>"
     );
     assert_eq!(
-        (prompt::QWEN4.video_text)(&[0.3], 2),
+        (dialects::QWEN4.video_text)(&[0.3], 2),
         "<|vision_start|><0.3 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|><|vision_end|>"
     );
 }
@@ -781,9 +786,9 @@ fn split_results_walks_the_items_in_order() {
         flowtilla_engine::basalt::vision::cache::MediaResult::Video(rows.clone()),
         flowtilla_engine::basalt::vision::cache::MediaResult::Image(4),
     ];
-    let (videos, counts) = prompt::split_results(&prompt::QWEN4, &results);
+    let (videos, counts) = prompt::split_results(&dialects::QWEN4, &results);
     assert_eq!(counts, vec![7, 4]);
-    assert_eq!(videos, vec![(prompt::QWEN4.video_text)(&rows.times, rows.rows)]);
+    assert_eq!(videos, vec![(dialects::QWEN4.video_text)(&rows.times, rows.rows)]);
 }
 
 // ==================================================================== the pipe
@@ -1198,12 +1203,7 @@ async fn a_video_over_an_encoder_that_reads_none_is_refused() {
 /// family's `video_pad` is "", so the request refuses before any read.
 #[tokio::test]
 async fn a_video_on_a_model_that_reads_none_is_refused() {
-    let engine = Engine::start_with(
-        "ds41_video",
-        &[],
-        Some(flowtilla_engine::basalt::render::deepseek41::render_model(vision_tok())),
-    )
-    .await;
+    let engine = Engine::start_with("ds41_video", &[], Some(renderers::deepseek41_model(vision_tok()))).await;
     let messages = vec![ChatMessage::new(Role::User, vec![video(VIDEO)])];
     let mut stream = engine.generate(media_request(messages)).await;
     match bounded!(stream.next()) {
@@ -1301,43 +1301,42 @@ async fn a_cancelled_request_never_reaches_gen() {
     engine.backend.unload().await.expect("the engine unloads");
 }
 
-/// The media gate reads the dialect's media values from the render's template
-/// family (`render::media_dialect`): the five kits' templates answer the
-/// five families' words.
+/// The media gate reads the dialect's media values from the render's
+/// renderer: the five kits' renderers answer the five families' words.
 #[test]
 fn the_media_dialect_follows_the_templates_family() {
-    let qwen4 = media_dialect(&RenderTemplate::Qwen4(EncodeOptions::default()));
+    let qwen4 = renderers::Qwen4Renderer::new().media();
     assert_eq!(qwen4.image_pad, "<|image_pad|>");
     assert_eq!(qwen4.image_start, "<|vision_start|>");
     assert_eq!(qwen4.video_pad, "<|video_pad|>");
     assert_eq!(qwen4.video_marker, "<|vision_start|><|video_pad|><|vision_end|>");
     assert_eq!(qwen4.video_max_tokens, 12288);
-    let jinja = media_dialect(&RenderTemplate::Jinja(fake_template()));
-    assert_eq!(jinja.image_pad, prompt::QWEN.image_pad);
-    assert_eq!(jinja.image_start, prompt::QWEN.image_start);
-    assert_eq!(jinja.video_pad, prompt::QWEN.video_pad);
-    assert_eq!(jinja.video_marker, prompt::QWEN.video_marker);
-    assert_eq!(jinja.video_max_tokens, prompt::QWEN.video_max_tokens);
-    let ds41 = media_dialect(&RenderTemplate::DeepSeek41);
+    let jinja = renderers::JinjaRenderer::new(fake_template()).media();
+    assert_eq!(jinja.image_pad, dialects::QWEN.image_pad);
+    assert_eq!(jinja.image_start, dialects::QWEN.image_start);
+    assert_eq!(jinja.video_pad, dialects::QWEN.video_pad);
+    assert_eq!(jinja.video_marker, dialects::QWEN.video_marker);
+    assert_eq!(jinja.video_max_tokens, dialects::QWEN.video_max_tokens);
+    let ds41 = renderers::DeepSeek41Renderer.media();
     assert_eq!(ds41.image_pad, IMAGE_PLACEHOLDER);
     assert_eq!(ds41.image_start, "");
     assert_eq!(ds41.video_pad, "");
     assert_eq!(ds41.video_marker, "");
     // P4: the Gemma 4 family reads no video; its image pad is `<|image|>` and
     // the token its pad run follows is `<|image>` (the renderer's block).
-    let gemma4 = media_dialect(&RenderTemplate::Gemma4(fake_template()));
+    let gemma4 = renderers::Gemma4Renderer::new(fake_template()).media();
     assert_eq!(gemma4.image_pad, "<|image|>");
     assert_eq!(gemma4.image_start, "<|image>");
     assert_eq!(gemma4.video_pad, "");
     assert_eq!(gemma4.video_marker, "");
     assert_eq!(gemma4.video_max_tokens, 0);
-    let glimmer = media_dialect(&RenderTemplate::MuseGlimmer(fake_template()));
-    assert_eq!(glimmer.image_pad, prompt::MUSEGLIMMER.image_pad);
+    let glimmer = renderers::MuseGlimmerRenderer::new(fake_template()).media();
+    assert_eq!(glimmer.image_pad, dialects::MUSEGLIMMER.image_pad);
     assert_eq!(glimmer.image_start, "");
-    assert_eq!(glimmer.video_pad, prompt::MUSEGLIMMER.video_pad);
-    assert_eq!(glimmer.video_marker, prompt::MUSEGLIMMER.video_marker);
+    assert_eq!(glimmer.video_pad, dialects::MUSEGLIMMER.video_pad);
+    assert_eq!(glimmer.video_marker, dialects::MUSEGLIMMER.video_marker);
     assert_eq!(glimmer.video_max_tokens, 0);
-    assert_eq!(glimmer.image_wrap, prompt::MUSEGLIMMER.image_wrap);
+    assert_eq!(glimmer.image_wrap, dialects::MUSEGLIMMER.image_wrap);
 }
 
 /// A template that compiles for the family test above.
@@ -1354,7 +1353,7 @@ fn fake_template() -> flowtilla_models::jinja::ChatTemplate {
 /// - it runs, and its GENI carries the expanded placeholder run.
 #[tokio::test]
 async fn an_image_only_request_on_a_model_that_reads_no_video_still_runs() {
-    let engine = Engine::start_with("ds41_image", &[], Some(deepseek41::render_model(vision_tok()))).await;
+    let engine = Engine::start_with("ds41_image", &[], Some(renderers::deepseek41_model(vision_tok()))).await;
     let messages = vec![ChatMessage::new(
         Role::User,
         vec![ContentPart::Text("watch ".to_string()), image(PNG)],
@@ -1979,7 +1978,7 @@ fn fit_falls_back_to_the_known_context_before_the_starting_503() {
 /// Pinned here: the j==0 guard, the same shape as Python's short-circuit.
 #[test]
 fn a_pad_at_the_very_first_id_stays_literal() {
-    let dialect = prompt::QWEN;
+    let dialect = dialects::QWEN;
     let ids = vec![IMAGE_PAD, VISION_START, IMAGE_PAD, VISION_END];
     let out = prompt::expand_images(&ids, &[3], vision_tok(), &dialect).expect("one marker, one count");
     let literal = vision_tok()

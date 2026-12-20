@@ -213,7 +213,7 @@ Gate:
   `PRE_TOKENIZERS` table and the coverage tests (decision 5), with `mistral5` added to the not-ported list. The five
   families are registered beside the existing enums.
   - The registry's corpus test needs a Python-made corpus for every family. Gemma 4 has hand-written tests only
-    (`flowtilla-engine/tests/basalt_gemma4_render.rs`), so its render and parser goldens are made first, in their own
+    (`flowtilla-families/tests/basalt_gemma4_render.rs`), so its render and parser goldens are made first, in their own
     PR (P4.2's open gate).
 - [ ] T2.2 Move Qwen and Qwen4 into `flowtilla-families` (`qwen/`, `qwen4/`: spec, parser and `PState` mapping,
   renderer, media, kit). Their old public functions become wrappers over the registry.

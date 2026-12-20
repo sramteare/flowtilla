@@ -4,7 +4,7 @@
 //! `dialect_for(None)`), as run 8a's reader builds it. Included with
 //! `#[path]`; both crates use every item, so nothing here reads as dead code.
 
-use flowtilla_engine::shaping::{DialectTexts, ShapeDialect, ShapeEncode};
+use flowtilla_engine::shaping::{ShapeDialect, ShapeEncode};
 use flowtilla_models::byte_tok::{ByteTokenizer, SPECIALS};
 use std::collections::HashMap;
 
@@ -14,7 +14,7 @@ pub fn qwen_dialect(tok: ByteTokenizer) -> ShapeDialect {
     let mut stop_ids = ShapeEncode::encode(&tok, "<|im_end|>", true);
     stop_ids.extend(ShapeEncode::encode(&tok, "<|endoftext|>", true));
     ShapeDialect {
-        texts: DialectTexts::qwen(),
+        texts: crate::dialects::qwen_texts(),
         stop_ids,
         reasoning_ban: String::new(),
         forced_call_ends_reply: false,

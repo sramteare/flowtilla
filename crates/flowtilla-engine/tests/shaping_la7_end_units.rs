@@ -5,14 +5,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use flowtilla_engine::shaping::{
-    plan_close, Action, AnswerRoom, CloseOutcome, DialectTexts, Next, PState, PassEnd, RequestBudget, ShapeCaps,
-    ShapeConfig, ShapeEncode, ShapePrompt, Shaper,
+    plan_close, Action, AnswerRoom, CloseOutcome, Next, PState, PassEnd, RequestBudget, ShapeCaps, ShapeConfig,
+    ShapeEncode, ShapePrompt, Shaper,
 };
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::parse::{EventKind, OutputParser};
 
 #[path = "data/shaping_la7/dialect.rs"]
 mod dialect;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use dialect::{marks, qwen_dialect};
 
 /// A unit [`ShapeConfig`] as run 8a's: the trap units spell their own fields.
@@ -87,7 +90,7 @@ fn the_extras_count_thinking_n_before_their_feed() {
     // blank lines the close writes AFTER the tag open the answer block and do
     // not count. The ids come from the dialect's own texts (one byte token
     // per character here).
-    let texts = DialectTexts::qwen();
+    let texts = dialects::qwen_texts();
     let tag = texts.reasoning_close.trim_matches('\n');
     let upto = texts
         .reasoning_wrap_up
@@ -330,7 +333,7 @@ fn a_break_before_the_drain_never_resumes() {
             tail,
             parser_in_content: step.state_after == PState::Content,
         },
-        &DialectTexts::qwen(),
+        &dialects::qwen_texts(),
         Some(force),
         &tok,
         max_new,

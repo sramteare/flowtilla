@@ -1,12 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use flowtilla_engine::basalt::pack::is_qwen4_template;
-use flowtilla_engine::basalt::render::{qwen4_effort_hook, RenderModel, RenderTemplate};
-use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
-use flowtilla_engine::shaping::{DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
+use flowtilla_engine::basalt::render::RenderModel;
+use flowtilla_engine::basalt::vision::prompt::MediaDialect;
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
+use flowtilla_engine::outcome::EngineError;
+use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
-use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
+use flowtilla_models::qwen4_dialect::{effort_level, mark, EffortInput, Qwen4Parser};
 use flowtilla_models::qwen4_encoding::EncodeOptions;
 use serde_json::{Map, Value};
 
@@ -15,6 +18,38 @@ use crate::kit::{stop_ids_of, tokenizer_of};
 pub use super::super::MARKED_TAGS;
 
 pub use super::super::STOP_TEXTS;
+
+/// The Qwen4 family's prompt renderer: the segment encoder's keyword options.
+#[derive(Debug)]
+pub struct Qwen4Renderer {
+    base: EncodeOptions,
+}
+
+impl Renderer for Qwen4Renderer {
+    fn media(&self) -> MediaDialect {
+        media()
+    }
+
+    fn joins_text(&self) -> bool {
+        false
+    }
+
+    fn source(&self) -> &'static str {
+        "qwen4 encoder (serve/models/qwen4_encoding.py)"
+    }
+
+    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
+        flowtilla_engine::basalt::render::qwen4::render(
+            model,
+            &self.base,
+            input.messages,
+            input.tools,
+            input.thinking,
+            input.effort,
+            input.preserve,
+        )
+    }
+}
 
 /// Build the qwen4 shaping kit of one configured model from its pack's
 /// tokenizer sections: the `ShapeModel<Bpe, Qwen4Parser>` to hand to
@@ -69,16 +104,8 @@ pub fn shape_model(
 
     Ok(ShapeModel {
         tok,
-        dialect: ShapeDialect {
-            // The qwen4 close texts (serve/models/qwen4.py 113-114).
-            texts: DialectTexts::qwen4(),
-            stop_ids,
-            // The base-class defaults (serve/models/__init__.py 24-26): the
-            // qwen4 dialect sets none of the three.
-            reasoning_ban: String::new(),
-            forced_call_ends_reply: false,
-            no_think_lead: String::new(),
-        },
+        // The qwen4 dialect's values from its spec, with these stop ids.
+        dialect: ShapeDialect::of(&super::super::SPEC, stop_ids),
         marks,
         // The model's parser factory, `Qwen4.parser` (serve/models/qwen4.py
         // 126-127).
@@ -113,6 +140,36 @@ pub fn forced_opening(name: Option<&str>) -> String {
     }
 }
 
+/// The Qwen4 dialect's `effort_level` (`basalt @ 0db0a4faa, serve/models/qwen4.py`
+/// 129-133): the frontend's level as the Qwen4 template takes it; the `Err` is
+/// Python's `ValueError`.
+///
+/// Python's `effort_kwargs` (`serve/frontend.py` 115-127) hands the dialect an
+/// `int` for a value that is a run of digits 1..=100 - the number the client
+/// sent, or the number's text - and the Qwen4 dialect refuses an int
+/// (`serve/models/qwen4.py` 129-133) with `unknown reasoning effort {n}: use
+/// none, low, medium, high or max`. Every other level is the string it is.
+/// `effort_kind` (`crates/flowtilla-api/src/openai/request.rs` 2144-2151) is
+/// the one helper the Anthropic, Chat Completions and Responses translations
+/// all admit a digit 1..=100 through, and the engine's `ReasoningSpec::effort`
+/// carries it as text, so this is the last seam that can still tell Python's
+/// two types apart - and the one place a numeric effort has to be fixed for
+/// all three routes at once.
+///
+/// # Errors
+/// The Qwen4 dialect's `unknown reasoning effort` message for a numeric level.
+pub fn qwen4_effort_hook(level: &str) -> Result<String, String> {
+    let typed = if level.bytes().all(|b| b.is_ascii_digit()) && !level.is_empty() {
+        match level.parse::<i64>() {
+            Ok(number) => EffortInput::Int(number),
+            Err(_) => EffortInput::Str(level.to_string()),
+        }
+    } else {
+        EffortInput::Str(level.to_string())
+    };
+    effort_level(&typed)
+}
+
 /// One Qwen4 model's chat render: the dialect's six values (`basalt @
 /// 0db0a4faa, serve/models/qwen4.py` 109-133, `serve/models/qwen.py` 38-39,
 /// `serve/models/__init__.py` 24-38) over the model's own leaked tokenizer -
@@ -122,7 +179,9 @@ pub fn render_model(tok: &'static Bpe) -> RenderModel {
     RenderModel {
         // `Qwen4Template()`: the segment encoder's default keyword options
         // (`serve/models/qwen4.py` 35-58).
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
+        renderer: Arc::new(Qwen4Renderer {
+            base: EncodeOptions::default(),
+        }),
         tok,
         // `no_think_lead` "" (`serve/models/__init__.py` 26): the Qwen
         // family's lead, which Qwen4 does not set.
@@ -143,6 +202,12 @@ pub fn render_model(tok: &'static Bpe) -> RenderModel {
         // entry for it.
         caps: Map::new(),
     }
+}
+
+/// The `Qwen4` family's media values, from its spec.
+#[must_use]
+pub fn media() -> MediaDialect {
+    MediaDialect::of(&super::super::SPEC, Qwen4::video_text, None)
 }
 
 /// The Qwen4 family, as a [`Family`].

@@ -26,12 +26,10 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::jinja::{ChatTemplate, TemplateError};
+use flowtilla_models::dialect_base::Caps;
 use flowtilla_models::parse::forced_call;
-use flowtilla_models::qwen4_dialect::{effort_level, EffortInput};
-use flowtilla_models::qwen4_encoding::{self, EncodeOptions};
-use flowtilla_models::qwen_dialect::Caps;
 
+use crate::basalt::vision::prompt::MediaDialect;
 use crate::generate::{GenRequest, Prompt, ToolChoice, ToolSpec};
 use crate::outcome::EngineError;
 use crate::shaping::CTX_SLACK;
@@ -41,38 +39,10 @@ mod messages;
 pub mod deepseek41;
 pub mod gemma4;
 pub mod museglimmer;
+pub mod qwen;
+pub mod qwen4;
 
 use messages::messages_json;
-
-/// The Qwen4 dialect's `effort_level` (`basalt @ 0db0a4faa, serve/models/qwen4.py`
-/// 129-133): the frontend's level as the Qwen4 template takes it; the `Err` is
-/// Python's `ValueError`.
-///
-/// Python's `effort_kwargs` (`serve/frontend.py` 115-127) hands the dialect an
-/// `int` for a value that is a run of digits 1..=100 - the number the client
-/// sent, or the number's text - and the Qwen4 dialect refuses an int
-/// (`serve/models/qwen4.py` 129-133) with `unknown reasoning effort {n}: use
-/// none, low, medium, high or max`. Every other level is the string it is.
-/// `effort_kind` (`crates/flowtilla-api/src/openai/request.rs` 2144-2151) is
-/// the one helper the Anthropic, Chat Completions and Responses translations
-/// all admit a digit 1..=100 through, and the engine's `ReasoningSpec::effort`
-/// carries it as text, so this is the last seam that can still tell Python's
-/// two types apart - and the one place a numeric effort has to be fixed for
-/// all three routes at once.
-///
-/// # Errors
-/// The Qwen4 dialect's `unknown reasoning effort` message for a numeric level.
-pub fn qwen4_effort_hook(level: &str) -> Result<String, String> {
-    let typed = if level.bytes().all(|b| b.is_ascii_digit()) && !level.is_empty() {
-        match level.parse::<i64>() {
-            Ok(number) => EffortInput::Int(number),
-            Err(_) => EffortInput::Str(level.to_string()),
-        }
-    } else {
-        EffortInput::Str(level.to_string())
-    };
-    effort_level(&typed)
-}
 
 /// A dialect's `caps` as the JSON object `/props` answers under
 /// `chat_template_caps` (`dict(dialect.caps)`, basalt @ 0db0a4faa,
@@ -108,10 +78,8 @@ pub fn caps_json(caps: &Caps) -> Map<String, Value> {
 /// [`ShapeModel`](crate::shaping::ShapeModel).
 #[derive(Debug)]
 pub struct RenderModel {
-    /// The model's template: the Qwen4 segment encoder (basalt @ 0db0a4faa,
-    /// serve/models/qwen4.py 35-58, carried here as its keyword options) or a
-    /// Jinja chat template (serve/frontend.py 68-71).
-    pub template: RenderTemplate,
+    /// The family's prompt renderer (design section 5).
+    pub renderer: std::sync::Arc<dyn Renderer>,
     /// The same leaked tokenizer as ShapeModel.tok.
     pub tok: &'static Bpe,
     /// The dialect's no-think lead: the text between a no-thinking prompt and
@@ -129,9 +97,8 @@ pub struct RenderModel {
     pub fit_max_tokens: bool,
     /// The dialect's `effort_level`: the frontend's level (minimal, low,
     /// medium, high, max) as this model's template takes it (basalt @
-    /// 0db0a4faa, serve/service.py 1344-1349 `template_args`; the Qwen4 dialect
-    /// is `flowtilla_models::qwen4_dialect::effort_level`, serve/models/qwen4.py
-    /// 129-133; the base dialect maps high/max to xhigh, serve/models/__init__.py
+    /// 0db0a4faa, serve/service.py 1344-1349 `template_args`; the Qwen4
+    /// dialect's `effort_level` (serve/models/qwen4.py 129-133); the base dialect maps high/max to xhigh, serve/models/__init__.py
     /// 53-57). An `Err` is the dialect's `ValueError`, a 400. The server's
     /// default effort is not applied here: the API fills it, normalized, before
     /// the request reaches the engine (flowtilla-api `openai/request.rs`,
@@ -144,10 +111,8 @@ pub struct RenderModel {
     pub minimal_off: bool,
     /// The dialect's literal tags over the tokenizer's control literals (basalt
     /// @ 0db0a4faa, serve/service.py 181: `self.dialect.literal_tags(
-    /// control_literals(self.tok))`, i.e.
-    /// `flowtilla_models::qwen_dialect::literal_tags(&
-    /// flowtilla_models::literals::control_literals(tok))` for the Qwen
-    /// dialect). The Jinja render marks these literals before the template and
+    /// control_literals(self.tok))`, i.e. the Qwen dialect's `literal_tags`
+    /// over `control_literals(tok)`. The Jinja render marks these literals before the template and
     /// restores them after. Empty for the Qwen4 template, which never reads it
     /// (its own encoder marks nothing).
     pub literal_tags: Vec<(String, char)>,
@@ -159,53 +124,37 @@ pub struct RenderModel {
     pub caps: Map<String, Value>,
 }
 
-/// The model's chat template, as [`RenderModel::template`] carries it.
-#[derive(Debug)]
-pub enum RenderTemplate {
-    /// The Qwen4 segment encoder's keyword options (the request's
-    /// `enable_thinking`/`reasoning_effort` override them per request).
-    Qwen4(EncodeOptions),
-    /// A compiled Jinja chat template.
-    Jinja(ChatTemplate),
-    /// MF2's `DeepseekTemplate` (basalt @ 0db0a4faa, serve/models/deepseek41.py
-    /// 37-60): the V4.1 encoder behind the template's keywords. The struct
-    /// carries no state, so the variant does not either.
-    DeepSeek41,
-    /// The Gemma 4 dialect's `_Renderer` (basalt @ 0db0a4faa,
-    /// serve/models/gemma4.py 356-385) over the pack's own compiled Jinja chat
-    /// template: the renderer ties each tool result to its call, wraps every
-    /// tool as its `OpenAI` wrapper, and expands the image pad - the render's
-    /// `Gemma4` arm ([`gemma4`]) runs those three around the template.
-    Gemma4(ChatTemplate),
-    /// The Muse Glimmer pack's Jinja chat template (basalt @ v0.10.0,
-    /// serve/models/museglimmer.py 274-275: `template` hands back the pack's
-    /// template behind `_Renderer`, 200-233): the compiled template the
-    /// `museglimmer` arm renders through, with the dialect's own `bos_token`,
-    /// the tool-result naming and the arguments objects the `_Renderer` pass
-    /// adds.
-    MuseGlimmer(ChatTemplate),
+/// One family's prompt renderer (Python's `template()` object). Runs once per request, so it is `dyn`.
+pub trait Renderer: Send + Sync + std::fmt::Debug {
+    /// The family's media values.
+    fn media(&self) -> MediaDialect;
+    /// Whether a message's text parts reach the template joined. Qwen4 is
+    /// the one family that overrides it (its encoder reads the per-part
+    /// list); every other family takes this default.
+    fn joins_text(&self) -> bool {
+        true
+    }
+    /// The template source `/props` answers.
+    fn source(&self) -> &str;
+    /// The family's part of `render_text`: the prompt text with its plain spans and cut points.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`EngineError`] the render refuses with.
+    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError>;
 }
 
-/// The dialect's media values for this render's template (`MV1b` slice 6):
-/// the media path reads the image/video pads, the marker, the marker's
-/// replacement text and the dialect's video budget from the template's
-/// dialect family. [`RenderTemplate`] IS the kit's answer to the pack's
-/// dialect (`basalt_kit::render_of`, basalt @ 0db0a4faa serve/server.py
-/// 494-498: one template per family - the Qwen4 segment encoder, the Qwen
-/// family's Jinja template, MF2's `DeepseekTemplate`, the Gemma 4 pack's
-/// Jinja template, the Muse Glimmer pack's Jinja template), so the family's
-/// media values follow the variant.
-#[must_use]
-pub fn media_dialect(template: &RenderTemplate) -> crate::basalt::vision::prompt::MediaDialect {
-    use crate::basalt::vision::prompt;
-    match template {
-        RenderTemplate::Qwen4(_) => prompt::QWEN4,
-        RenderTemplate::Jinja(_) => prompt::QWEN,
-        RenderTemplate::DeepSeek41 => prompt::DEEPSEEK41,
-        RenderTemplate::Gemma4(_) => prompt::GEMMA4,
-        RenderTemplate::MuseGlimmer(_) => prompt::MUSEGLIMMER,
-    }
+/// What `render_text` has computed before the family's part (today the locals passed to each arm).
+pub struct RenderInput<'a> {
+    pub messages: &'a Value,
+    pub tools: Option<&'a Value>,
+    pub thinking: bool,
+    pub effort: Option<&'a str>,
+    pub preserve: Option<bool>,
 }
+
+/// Unchanged: the tuple each render module returns today.
+pub type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
 
 /// The pieces of Python's `PromptText` (basalt @ 0db0a4faa, serve/prompt.py
 /// 33-53) WITHOUT its ids: what [`render_text`] gives the text path, which sends
@@ -330,9 +279,6 @@ pub fn encode_rendered(model: &RenderModel, text: &RenderedText) -> Result<Vec<u
 /// [`EngineError::Failed`] with 400 for a non-message prompt, a `tool_choice`
 /// `forced_call` refuses and a template that raises its request error; 500 for
 /// a template failure.
-// lane E's DeepSeek41 arm adds to this fn's body; its render lives in
-// `deepseek41.rs` and the match arm stays a call.
-#[allow(clippy::too_many_lines)]
 pub fn render_text(
     model: &RenderModel,
     req: &GenRequest,
@@ -348,13 +294,7 @@ pub fn render_text(
     // (serve/models/gemma4.py 366-385), and the Glimmer template is a Jinja
     // template like the Qwen family's (basalt @ v0.10.0,
     // serve/models/museglimmer.py 274-275).
-    let join_text = matches!(
-        model.template,
-        RenderTemplate::Jinja(_)
-            | RenderTemplate::DeepSeek41
-            | RenderTemplate::Gemma4(_)
-            | RenderTemplate::MuseGlimmer(_)
-    );
+    let join_text = model.renderer.joins_text();
     let messages = match &req.input {
         Prompt::Messages(msgs) => messages_json(msgs, join_text).map_err(request_error)?,
         Prompt::Text(_) | Prompt::Tokens(_) => return Err(not_a_message_prompt(&req.input)),
@@ -385,119 +325,16 @@ pub fn render_text(
         .map(|e| (model.effort_level)(&e))
         .transpose()
         .map_err(request_error)?;
-    let (body, plain, cuts) = match &model.template {
-        RenderTemplate::Qwen4(base) => {
-            let rendered = qwen4_encoding::render_spans(
-                &messages,
-                tools.as_ref(),
-                &EncodeOptions {
-                    add_generation_prompt: base.add_generation_prompt,
-                    // enable_thinking false when thinking is off, the effort
-                    // above; an on request names no switch.
-                    enable_thinking: if thinking { None } else { Some(false) },
-                    reasoning_effort: effort.clone(),
-                    // serve/frontend.py 743 + serve/models/qwen4_encoding.py
-                    // 147-151: the request's preserve_reasoning over the
-                    // template's own default (None = absent).
-                    preserve_thinking: req.reasoning.preserve.or(base.preserve_thinking),
-                },
-            )
-            .map_err(|e| request_error(e.to_string()))?;
-            (rendered.prompt, rendered.plain, rendered.cuts)
-        }
-        // serve/service.py 1368-1381: the DeepSeek template is not
-        // segmented, so it takes the marking path and the template's own
-        // keywords (deepseek41.rs).
-        RenderTemplate::DeepSeek41 => deepseek41::render(
-            model,
-            &messages,
-            tools.as_ref(),
+    let (body, plain, cuts) = model.renderer.render(
+        model,
+        &RenderInput {
+            messages: &messages,
+            tools: tools.as_ref(),
             thinking,
-            effort.as_deref(),
-            req.reasoning.preserve,
-        )?,
-        // The Gemma 4 `_Renderer` (serve/models/gemma4.py 356-385): the same
-        // marking path over the pack's own Jinja template, with the renderer's
-        // tool-result tying and tool wrapping, the dialect's kwargs (the
-        // thinking switch on unless the request turned it off, the `bos_token`;
-        // the effort is dropped - the template has no levels) and the image-pad
-        // expansion (gemma4.rs).
-        RenderTemplate::Gemma4(template) => gemma4::render(
-            model,
-            template,
-            &messages,
-            tools.as_ref(),
-            thinking,
-            req.reasoning.preserve,
-        )?,
-        // basalt @ v0.10.0, serve/models/museglimmer.py 274-275 + 210-233: the
-        // Glimmer template is not segmented either - the marking path, the
-        // `_Renderer` pass and the dialect's kwargs (museglimmer.rs). The
-        // request's `preserve` is not passed: `template_kwargs` drops it (the
-        // template keeps every message's reasoning).
-        RenderTemplate::MuseGlimmer(template) => museglimmer::render(
-            model,
-            template,
-            &messages,
-            tools.as_ref(),
-            thinking,
-            effort.as_deref(),
-            &museglimmer::utc_today(),
-        )?,
-        RenderTemplate::Jinja(template) => {
-            let mut kwargs = Map::new();
-            if !thinking {
-                kwargs.insert("enable_thinking".to_string(), json!(false));
-            }
-            if let Some(eff) = &effort {
-                kwargs.insert("reasoning_effort".to_string(), json!(eff));
-            }
-            // `preserve_reasoning` as the template's own `preserve_thinking`
-            // kwarg: Python's `preserve_kwargs` (serve/frontend.py 156-163)
-            // answers {} for None but `{"preserve_reasoning": value}` for ANY
-            // bool, and `template_kwargs` (serve/models/__init__.py 44-50)
-            // renames the PRESENT key to `preserve_thinking`, keeping the value
-            // (frontend.py 743 updates the kwargs with it). So a request that
-            // names the ask - true OR false - reaches the template with the
-            // same bool; only None keeps the kwarg absent. The template reads
-            // the word as its own switch: false renders an assistant turn
-            // before the last query WITHOUT its think block (a turn after the
-            // last query keeps its thinking - the template's own rule; the
-            // reasoning stays in the messages the template reads).
-            if let Some(preserve) = req.reasoning.preserve {
-                kwargs.insert("preserve_thinking".to_string(), json!(preserve));
-            }
-            // Qwen3.8 step 1c: the Jinja render marks the literal tags before
-            // the template and restores them after (basalt @ 0db0a4faa,
-            // serve/service.py 1373-1381); the Qwen4 arm above never marks.
-            let (render_messages, render_tools, changed) = match &messages {
-                Value::Array(msgs) => {
-                    let (marked, marked_tools, changed) =
-                        flowtilla_models::literals::mark_think_literals(msgs, tools.as_ref(), &model.literal_tags);
-                    (Value::Array(marked), marked_tools, changed)
-                }
-                other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => {
-                    (other.clone(), tools.clone(), false)
-                }
-            };
-            let text = template
-                .render(&render_messages, render_tools.as_ref(), true, &kwargs)
-                .map_err(|e| match e {
-                    TemplateError::Request(message) => request_error(message),
-                    TemplateError::Template(message) => EngineError::Failed {
-                        status: Some(500),
-                        kind: "server_error".to_string(),
-                        message,
-                    },
-                })?;
-            let (body, plain) = if changed {
-                flowtilla_models::literals::unmark_think_literals(&text, &model.literal_tags)
-            } else {
-                (text, Vec::new())
-            };
-            (body, plain, Vec::new())
-        }
-    };
+            effort: effort.as_deref(),
+            preserve: req.reasoning.preserve,
+        },
+    )?;
 
     // S1491: the tail is the no-think lead plus the forced opening, only with
     // thinking off and a force; with thinking on the run writes the opening
