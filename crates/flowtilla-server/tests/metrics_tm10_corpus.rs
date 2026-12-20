@@ -312,10 +312,31 @@ fn check_model(
     expected: &Value,
     got: &MetricsJson,
 ) {
-    let got_json = json_text(&got.value, "the assembled value");
+    // EU5 step A: `rollback_signals` is Flowtilla's own top level, which
+    // the Python reference has no counterpart for. Corpus inputs carry no
+    // Basalt-only engine word (no `engine_bin`, `not_understood` or
+    // `flags_checked`), so it must be `[]` here; strip it before the
+    // golden comparisons, which pin the Python document exactly.
+    if got.value.get("rollback_signals") != Some(&Value::Array(Vec::new())) {
+        failures.push(format!(
+            "{stem}: {family}/{model}: rollback_signals is not []: {}",
+            got.value
+                .get("rollback_signals")
+                .map_or_else(|| "absent".to_string(), Value::to_string)
+        ));
+    }
+    let mut stripped = got.value.clone();
+    if let Some(map) = stripped.as_object_mut() {
+        map.remove("rollback_signals");
+    }
+    let stripped = MetricsJson {
+        value: stripped,
+        nonfinite: got.nonfinite.clone(),
+    };
+    let got_json = json_text(&stripped.value, "the assembled value");
     let expected_json = json_text(expected, "the expected value");
     if got_json != expected_json {
-        let difference = first_difference(expected, &got.value)
+        let difference = first_difference(expected, &stripped.value)
             .unwrap_or_else(|| format!("expected {expected_json}, got {got_json}"));
         failures.push(format!("{stem}: {family}/{model}: {difference}"));
     }
@@ -333,7 +354,7 @@ fn check_model(
         .collect();
     check_nonfinite(failures, stem, family, model, got, &want);
     if family == "metrics" {
-        check_text(failures, stem, model, case, &got.to_text());
+        check_text(failures, stem, model, case, &stripped.to_text());
     }
 }
 
