@@ -16,11 +16,11 @@ use fancy_regex::Regex;
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
+use crate::dialect_base::Caps;
 use crate::parse::{
     decode_param, hold_back, py_json_dumps_compact, py_strip, tool_properties, Event, EventKind, ToolCall,
 };
 use crate::qwen4_dialect::EffortInput;
-use crate::qwen_dialect::Caps;
 
 // ------------------------------------------------------------- constants
 
@@ -115,6 +115,8 @@ pub const CAPS: Caps = Caps {
 #[must_use]
 pub fn effort_level(level: &EffortInput) -> String {
     match level {
+        // Python returns `None` unchanged; a `String` cannot hold `None`, so answer the empty string.
+        EffortInput::Null => String::new(),
         EffortInput::Int(n) => {
             let mut best = EFFORTS[0];
             for cand in &EFFORTS[1..] {
@@ -191,14 +193,14 @@ pub fn image_ids(start: u32, end: u32, pad: u32, rows: usize) -> Vec<u32> {
 }
 
 /// Python `MuseGlimmer.literal_tags` (basalt v0.10.0 museglimmer.py:286-289):
-/// [`crate::qwen_dialect::literal_tags`] - which IS Python's
+/// [`crate::dialect_base::literal_tags`] - which IS Python's
 /// `frontend.literal_tags` - with the dialect's own tokens merged in with
 /// Python dict semantics (a key already present keeps its position and takes
 /// the new mark, a new key goes to the end), then sorted by length in
 /// characters, longest first, stable.
 #[must_use]
 pub fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-    let mut tags = crate::qwen_dialect::literal_tags(controls);
+    let mut tags = crate::dialect_base::literal_tags(controls);
     for (mark, tok) in (MARK0..).zip(OWN_TOKENS) {
         let ch = char::from_u32(mark).unwrap_or(char::REPLACEMENT_CHARACTER);
         match tags.iter_mut().find(|(t, _)| t == tok) {
@@ -601,5 +603,15 @@ impl GlimmerParser {
     fn next_id(&mut self) -> String {
         self.next_id += 1;
         format!("call_{:024x}", self.next_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effort_level_null_is_empty_string() {
+        assert_eq!(effort_level(&EffortInput::Null), String::new());
     }
 }

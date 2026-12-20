@@ -209,15 +209,7 @@ impl Qwen4Parser {
     }
 }
 
-/// The `level` argument of Python's `effort_level` (qwen4.py:129): what the
-/// frontend holds - an `int`, which the encoder rejects, or a string.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EffortInput {
-    /// A Python `int`.
-    Int(i64),
-    /// A Python `str`.
-    Str(String),
-}
+pub use crate::effort::EffortInput;
 
 /// Python `effort_level` (qwen4.py:129-133): the frontend's level as the
 /// encoder takes it - it knows xhigh, high and low, so medium is high, its
@@ -231,6 +223,8 @@ pub enum EffortInput {
 /// whose `{level!r}` of an int is its decimal.
 pub fn effort_level(level: &EffortInput) -> Result<String, String> {
     match level {
+        // Python returns `None` unchanged; a `String` cannot hold `None`, so answer the empty string.
+        EffortInput::Null => Ok(String::new()),
         EffortInput::Int(n) => Err(format!(
             "unknown reasoning effort {n}: use none, low, medium, high or max"
         )),
@@ -241,5 +235,15 @@ pub fn effort_level(level: &EffortInput) -> Result<String, String> {
             other => other,
         }
         .to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effort_level_null_is_empty_string() {
+        assert_eq!(effort_level(&EffortInput::Null), Ok(String::new()));
     }
 }
