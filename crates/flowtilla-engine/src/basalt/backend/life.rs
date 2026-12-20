@@ -66,9 +66,9 @@ pub struct BasaltBackend {
     /// EU2 step A: the model's `allow-unverified-engine` switch, off by
     /// default and set through
     /// [`with_allow_unverified_engine`](Self::with_allow_unverified_engine).
-    /// The READY handshake's version gate (against
-    /// [`crate::basalt::wire::VERIFIED_ENGINE_VERSION`]) lets a newer engine
-    /// start only when it is on.
+    /// The READY handshake's version gate (against the verified ranges in
+    /// [`crate::basalt::wire_profile::RANGES`]) lets an engine newer than
+    /// every range start only when it is on.
     pub(super) allow_unverified_engine: bool,
     /// The child's lifecycle state.
     pub(super) run: watch::Sender<RunState>,
@@ -147,6 +147,10 @@ pub struct BasaltBackend {
     /// [`Backend::engine_view`](crate::backend::Backend::engine_view). Never reset by a
     /// restart: the figures belong to the model, not to one engine process.
     pub(super) not_understood: super::not_understood::Cell,
+    /// The wire profile of the live engine process (EU2 PR2), picked at READY
+    /// and cleared (`None`) when a spawn starts, when the engine exits, and
+    /// when a start is refused; read by [`Backend::engine_view`](crate::backend::Backend::engine_view).
+    pub(super) wire_profile: watch::Sender<Option<crate::basalt::wire_profile::WireProfile>>,
     /// TM9 (lane F, telemetry): the INFO words and the metrics counters of the live
     /// process (`metrics_agg.rs`) - the side task feeds the words after READY, the
     /// session task the counters, `engine_info`/`metrics` read them; reset every spawn.
@@ -166,6 +170,8 @@ pub struct BasaltBackend {
     _session_seen: watch::Receiver<Option<SessionHandle>>,
     /// See [`Self::_run_seen`].
     _silent_seen: watch::Receiver<Option<String>>,
+    /// See [`Self::_run_seen`].
+    _wire_profile_seen: watch::Receiver<Option<crate::basalt::wire_profile::WireProfile>>,
 }
 
 impl BasaltBackend {
@@ -193,6 +199,7 @@ impl BasaltBackend {
         let (video, keep_video) = watch::channel(None);
         let (session, keep_session) = watch::channel(None);
         let (silent, keep_silent) = watch::channel(None);
+        let (wire_profile, keep_wire_profile) = watch::channel(None);
         // The engine's live figures start at the default: P317's `--max-context`
         // seed has no argv to read here, it arrives through
         // [`BasaltBackend::with_configured_context`] (see [`BasaltBackend::facts`]).
@@ -225,6 +232,7 @@ impl BasaltBackend {
                 suspend: SuspendBook::default(),
                 conv_figures: super::conv::new_cell(),
                 not_understood: super::not_understood::new_cell(),
+                wire_profile,
                 tm9: new_cell(),
                 vision: std::sync::OnceLock::new(),
                 sidecar: std::sync::OnceLock::new(),
@@ -236,6 +244,7 @@ impl BasaltBackend {
                 _video_seen: keep_video,
                 _session_seen: keep_session,
                 _silent_seen: keep_silent,
+                _wire_profile_seen: keep_wire_profile,
             },
             inbox,
         )
@@ -671,6 +680,8 @@ impl Backend for BasaltBackend {
             console_prom_totals: None,
             prefill_tok_s_mean: None,
             not_understood: self.not_understood.snapshot(),
+            wire_profile: self.wire_profile.borrow().clone(),
+            allow_unverified_engine: self.allow_unverified_engine,
         }))
     }
 

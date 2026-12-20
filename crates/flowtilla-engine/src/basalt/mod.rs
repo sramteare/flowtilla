@@ -14,3 +14,4 @@ pub mod suspend;
 pub mod suspend_cuda;
 pub mod vision;
 pub mod wire;
+pub mod wire_profile;

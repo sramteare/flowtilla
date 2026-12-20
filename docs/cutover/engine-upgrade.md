@@ -103,12 +103,22 @@ delete the old binary until the new one has run clean for 24 h.
 
 ## Version gate
 
-A binary newer than the verified version (`VERIFIED_ENGINE_VERSION`
-in `crates/flowtilla-engine/src/basalt/wire.rs`, currently `0.10.0`)
-is refused at start: the model does not load and the router reports
-`boot_failed` with the gate's message. To run such a binary anyway,
-set `"allow-unverified-engine": true` on that one model only, and
-only after EU1 and EU4 say the move is safe.
+The engine's version (its `INFO engine=` word, else BUILD.json) picks a
+wire profile from the verified ranges in
+`crates/flowtilla-engine/src/basalt/wire_profile.rs`: `v07` for versions
+below 0.10.0, `v010` for 0.10.x. A binary newer than every range (today:
+0.11.0 or later) is refused at start: the model does not load and the
+router reports `boot_failed` with the gate's message. To run such a
+binary anyway, set `"allow-unverified-engine": true` on that one model
+only, and only after EU1 and EU4 say the move is safe; it then runs on the
+newest profile, marked `unverified`. A binary that reports no version at
+all runs on the newest profile with a warning (`fallback`). `/metrics`
+shows each model's `wire_profile` - check it after a promotion: the
+protocol you expect, `fallback: false`.
+
+On `v07` a PMATCH `:turn` word is malformed (0.7 engines never send it);
+`ERR context_kv_room` is accepted on every profile (the live 0.7.2 fork
+sends it).
 
 ## Rehearsal
 

@@ -118,12 +118,19 @@ pub struct EngineFacts {
 
 /// The INFO switches of a solo-capable engine (process.py:108-113; design "GENT", `EngineFacts`).
 #[derive(Clone, Debug, Default, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // each switch is its own INFO word, not a state
 pub struct InfoFacts {
     /// INFO `text_prompt`: the engine tokenizes a GENT itself (design "GENT").
     pub text_prompt: bool,
     /// INFO `solo_any_slot`: a solo may take any idle slot; else slot 0 only (design `EngineFacts`).
     pub solo_any_slot: bool,
     pub slot0_solo: bool,
+    /// The wire profile allows `PMATCH` entries ending `:turn` (V010 only):
+    /// on a profile without it a `:turn` entry is malformed.
+    pub pmatch_turn: bool,
+    /// INFO `media_cache=1`: the engine advertised a media cache. An INFO
+    /// fact, not a version fact — present on every profile.
+    pub media_cache: bool,
 }
 
 /// The INFO switches of slot handling (process.py:108-113).

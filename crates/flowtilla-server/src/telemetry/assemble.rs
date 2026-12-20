@@ -104,6 +104,13 @@ struct EngineIn {
     /// (`{"malformed": n, "unknown_word": n}`), `None` when it carries none -
     /// which is every input but the one this server's own Basalt models write.
     not_understood: Option<Value>,
+    /// EU2 PR2: the wire profile the input's engine block carries
+    /// (`{"protocol": ..., "version": ..., ...}`), `None` when it carries
+    /// none - every input but this server's own Basalt models'.
+    wire_profile: Option<Value>,
+    /// EU2 PR2: the model's `allow-unverified-engine` switch, `Some(true)`
+    /// only when the input carries it.
+    allow_unverified_engine: Option<bool>,
 }
 
 /// One parsed service input (a lead of `services` or a `router.replicas`
@@ -778,6 +785,11 @@ fn carryable(pointer: &str) -> bool {
         rest,
         ["engine", "not_understood", ..]
     ) || matches!(
+        // /engine/wire_profile, /engine/allow_unverified_engine: EU2 PR2 -
+        // the wire profile carried whole, read by nothing.
+        rest,
+        ["engine", "wire_profile", ..] | ["engine", "allow_unverified_engine"]
+    ) || matches!(
         // /live/slots/<key>: the slot stats carried whole - every key but
         // the queue_depth, which the pool merge SUMS into live.queued
         // (router.py 808, 815): a pooled value that is summed, not copied.
@@ -1127,6 +1139,18 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         Some(Value::String(kind)) => Some(kind.clone()),
         Some(_) => return Err(format!("{eptr}/backend: expected a string or null")),
     };
+    // EU2 PR2: the wire profile, optional - an input that carries none
+    // (every one but this server's own Basalt models') leaves it out.
+    let wire_profile = match eo.get("wire_profile") {
+        None | Some(Value::Null) => None,
+        Some(v) if v.is_object() => Some(v.clone()),
+        Some(_) => return Err(format!("{eptr}/wire_profile: expected an object or null")),
+    };
+    let allow_unverified_engine = match eo.get("allow_unverified_engine") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(v)) => Some(*v),
+        Some(_) => return Err(format!("{eptr}/allow_unverified_engine: expected a boolean or null")),
+    };
     Ok(EngineIn {
         max_context: opt_int_field(eo, "max_context", &eptr)?,
         known_ctx: opt_int_field(eo, "known_ctx", &eptr)?,
@@ -1138,6 +1162,8 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         conversation_totals,
         console_prom_totals,
         not_understood,
+        wire_profile,
+        allow_unverified_engine,
         engine_bin,
         flags_checked,
         backend,
@@ -2274,6 +2300,28 @@ fn engine_block(asm: &mut Assembler, svc: &ServiceIn, in_ptr: &str) -> EngineBlo
                 pair,
                 &format!("{in_ptr}/engine/not_understood"),
                 "/engine/not_understood",
+            ),
+        );
+    }
+    // EU2 PR2: the wire profile, carried whole when the input's engine block
+    // carries it (a Flowtilla addition Python has no counterpart for).
+    if let Some(profile) = &svc.engine.wire_profile {
+        engine.insert(
+            "wire_profile".to_string(),
+            asm.carry(
+                profile,
+                &format!("{in_ptr}/engine/wire_profile"),
+                "/engine/wire_profile",
+            ),
+        );
+    }
+    if svc.engine.allow_unverified_engine == Some(true) {
+        engine.insert(
+            "allow_unverified_engine".to_string(),
+            asm.carry(
+                &Value::from(true),
+                &format!("{in_ptr}/engine/allow_unverified_engine"),
+                "/engine/allow_unverified_engine",
             ),
         );
     }

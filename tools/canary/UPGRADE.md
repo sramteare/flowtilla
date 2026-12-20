@@ -13,6 +13,23 @@ candidate through `tools/smoke/basalt_smoke.sh`, then boots each engine under
 - tool: a required `get_weather` tool call, streaming and non-streaming;
 - image: a small generated PNG, when vision is on (`--vision on`, or `auto`
   and `/props` reports vision for the model);
+- `--model-vision off|on|dynamic` is written into the model entry as
+  `"vision"` — `"off"` for `off`, and `"dynamic"` for both `on` and `dynamic`
+  (the config schema accepts `off`/`dynamic`/`cpu`/a GPU number, not `on` or a
+  boolean). If `--model-vision` is given it is the effective model vision;
+  otherwise the effective vision is `off` when `--vision off` and `dynamic`
+  otherwise, so the default asks for vision. `--vision on` with
+  `--model-vision off` and `--vision off` with `--model-vision on` or
+  `dynamic` are rejected. A text-only pack therefore needs `--model-vision
+  off` (or `--vision off`). `--vision` still decides, in `auto` mode from
+  `/props` modalities, whether the image probe runs. When vision was asked
+  for (`on` or `dynamic`) but an engine's `/props` reports vision as not
+  true, that engine FAILs `vision:<engine>` with "vision was asked
+  (--model-vision <value>, written as <written>) but the model reports no
+  vision" instead of SKIP; when `/props` is missing or not 2xx, or the
+  engine never became ready, the note is "cannot tell whether the model
+  reads images (/props missing)". Effective `off` keeps the image probe
+  SKIP and the vision check SKIP.
 - compare set: 4 fixed prompts, streaming — prompt tokens, finish reason
   and SSE event shape are compared (text is not: decode is not
   deterministic);

@@ -41,12 +41,9 @@ pub fn facts(line: &str) -> Vec<(String, String)> {
 /// `auto flags: ...`, printed once before READY (process.py:117).
 pub const AUTO_FLAGS: &str = "auto flags: ";
 
-/// The newest Basalt engine whose replies this wire reader is verified against: 0.10.0,
-/// the version that carries the PMATCH `:turn` reply (PR #224). An engine NEWER than
-/// this may have changed a reply format this reader does not know (the 0.10.0 change
-/// the gate exists for); raise it only after an engine-delta run (`tools/engine_delta`)
-/// and the ports it lists.
-pub const VERIFIED_ENGINE_VERSION: (u32, u32, u32) = (0, 10, 0);
+/// The newest verified engine version: the newest range's start in
+/// [`crate::basalt::wire_profile`].
+pub use crate::basalt::wire_profile::VERIFIED_ENGINE_VERSION;
 
 /// The version of an engine's `engine=` word: `major.minor.patch`, an optional `v` in
 /// front and an optional suffix after the patch (`0.10.0`, `v0.10.0`, `0.10.0-dev`,
@@ -1240,17 +1237,20 @@ mod tests {
         assert_eq!(engine_version("1.2.x"), None);
     }
 
-    /// The gate's comparison: the tuple order is the verdict, so a version past any of
-    /// the three numbers is newer and the verified version itself (and anything below
-    /// it) is not.
+    /// The verified ranges are half-open: a version in `[0.10.0, 0.11.0)` is v010
+    /// (any 0.10.x patch, including 0.10.1), and 0.11.0 itself is past every
+    /// range. `VERIFIED_ENGINE_VERSION` is the v010 range's start, not a
+    /// newest-version cutoff.
     #[test]
-    fn engine_version_compares_against_the_verified_version() {
-        let verified = VERIFIED_ENGINE_VERSION;
-        for newer in [(0, 10, 1), (0, 11, 0), (1, 0, 0)] {
-            assert!(newer > verified, "{newer:?} is newer than {verified:?}");
+    fn engine_version_range_boundaries_are_half_open() {
+        let start = VERIFIED_ENGINE_VERSION;
+        let end = (0, 11, 0);
+        for in_range in [(0, 10, 0), (0, 10, 1), (0, 10, 99)] {
+            assert!(in_range >= start && in_range < end, "{in_range:?} is in the v010 range");
         }
-        for not_newer in [(0, 10, 0), (0, 7, 2)] {
-            assert!(not_newer <= verified, "{not_newer:?} is not newer than {verified:?}");
+        for past in [(0, 11, 0), (0, 12, 0), (1, 0, 0)] {
+            assert!(!(past >= start && past < end), "{past:?} is past every verified range");
         }
+        assert!((0, 7, 2) < start, "0.7.2 is in the v07 range, below the v010 start");
     }
 }

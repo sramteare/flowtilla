@@ -98,6 +98,22 @@ impl BatchCore {
     fn on_meet_reply(&mut self, line: L, snap_epoch: Vec<i64>, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
         match line {
             L::Pmatch { entries, raw, .. } => {
+                // EU2 PR2: on a profile without `:turn` (V07), a `:turn`
+                // entry is malformed - rewrite it as an `Err` entry so
+                // `apply_pmatch` ends the request with NOT_UNDERSTOOD, as
+                // for any malformed entry. The wire parse still produces
+                // turn entries; the profile decides whether they stand.
+                let entries: Vec<Result<super::super::wire::PmatchEntry, String>> = if self.facts.info.pmatch_turn {
+                    entries
+                } else {
+                    entries
+                        .into_iter()
+                        .map(|entry| match entry {
+                            Ok(e) if e.turn => Err(format!("{}:{}:turn", e.matched, e.held)),
+                            other => other,
+                        })
+                        .collect()
+                };
                 let reply = board.apply_pmatch(&entries, board.batch, &raw);
                 match reply {
                     Ok(meet) => {
@@ -198,6 +214,8 @@ mod tests {
             silence_s: 300.0,
             info: InfoFacts {
                 solo_any_slot: true,
+                // EU2 PR2: a V010 engine's `:turn` reply.
+                pmatch_turn: true,
                 ..InfoFacts::default()
             },
             eos_ids: Vec::new(),

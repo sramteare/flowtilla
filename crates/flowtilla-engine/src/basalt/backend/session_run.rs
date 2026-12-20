@@ -91,6 +91,9 @@ pub(crate) struct BackendLinks {
     /// it is `Some`. Carried from the backend, which claims it once per model
     /// and keeps it alive across the engine's restarts.
     pub(crate) sidecar: Option<Arc<crate::basalt::vision::sidecar::SidecarVision>>,
+    /// The wire profile of the live engine (EU2 PR2): its `pmatch_turn` flag
+    /// reaches every core through [`facts_of`](super::session_map::facts_of).
+    pub(crate) wire_profile: crate::basalt::wire_profile::WireProfile,
 }
 
 impl SessionTask {
@@ -409,11 +412,17 @@ impl Task {
         bounds: SilenceBounds,
         generation: u64,
     ) -> Self {
-        let BackendLinks { door, suspend, tm9, .. } = links;
+        let BackendLinks {
+            door,
+            suspend,
+            tm9,
+            wire_profile,
+            ..
+        } = links;
         let batch = usize::try_from(ready.slots).unwrap_or(0);
         let board = SlotBoard::new(batch);
         let marker = Mark::of(&board);
-        let mut facts = facts_of(ready, can_stop, bounds.engine_silence_s);
+        let mut facts = facts_of(ready, can_stop, bounds.engine_silence_s, &wire_profile);
         facts.generation = i64::try_from(generation).unwrap_or(i64::MAX);
         Self {
             door,

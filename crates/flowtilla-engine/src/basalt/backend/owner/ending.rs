@@ -38,6 +38,8 @@ pub(super) struct Ending<'a> {
     pub run: &'a watch::Sender<RunState>,
     /// The stop ladder's bounds this child runs on.
     pub bounds: &'a StopBounds,
+    /// The wire profile of this child: cleared when the child ends.
+    pub wire_profile: &'a watch::Sender<Option<crate::basalt::wire_profile::WireProfile>>,
 }
 
 /// Which rungs an end runs: the whole close ladder (`Full`), the FATAL
@@ -163,6 +165,8 @@ pub(super) fn stop_owned(
     };
     if let Some(status) = status {
         let note = facts::death_note_of(ending.log_path, status, silent, last_err);
+        // The child is gone: its wire profile is no longer live.
+        ending.wire_profile.send(None).ok();
         ending
             .run
             .send(RunState::Exited {
