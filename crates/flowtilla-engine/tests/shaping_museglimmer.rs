@@ -108,7 +108,7 @@ fn seam_matches_the_corpus() {
     let corpus = corpus();
     let cases = corpus["parser"].as_array().expect("the parser cases");
     assert!(!cases.is_empty(), "the corpus holds no parser cases");
-    assert_eq!(cases.len(), 48, "the corpus holds 48 parser cases");
+    assert_eq!(cases.len(), 52, "the corpus holds 52 parser cases");
     let mut fails: Vec<String> = Vec::new();
 
     for case in cases {
