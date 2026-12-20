@@ -66,10 +66,17 @@ python3 tools/goldens/run.py --verify-manifest \
                              --basalt-dir v0.10.0="$BASALT_NEW"
 ```
 
-It prints `OK <stem>` or `BAD <stem>: <reason>` per entry whose ref has
-a `--basalt-dir`, checking every `python` spec with
-`git -C <checkout> show <pinned commit>:<path>` (parsed with `ast`) and
-every `rust` path against this repo, and exits 1 on any `BAD`.
+It prints `OK <stem>` or `BAD <stem>: <reason>` per entry, and exits 1
+on any `BAD`. Every entry's `rust` paths are checked against this repo
+and every `python` spec's shape (`serve/...py::Name` or
+`::Class.method`) is checked, whatever the ref. Only the
+symbol-exists check needs a `--basalt-dir` for the entry's ref
+(`git -C <checkout> show <pinned commit>:<path>`, parsed with `ast`):
+without one it prints
+`SKIP <stem>: python symbols not checked (no --basalt-dir for <ref>)`
+instead of `OK`, and if no entry's python symbols could be checked it
+ends with a line saying so. A `ref = "none"` entry with `python`
+entries is `BAD`.
 
 ## Moving a pin
 

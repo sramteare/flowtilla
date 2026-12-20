@@ -599,10 +599,61 @@ class VerifyManifestTest(unittest.TestCase):
         self.assertTrue(result["good_fixtures"])
         self.assertIn("crates/foo/src/nope.rs", result["good_fixtures"][0])
 
-    def test_entry_without_basalt_dir_is_skipped(self):
+    def test_entry_without_basalt_dir_is_not_symbol_checked(self):
         data = {"refs": {"testref": self.pinned, "otherref": self.pinned},
                 "goldens": {"x_fixtures": {"ref": "otherref", "python": ["serve/x.py::nope"]}}}
-        self.assertEqual(run.verify_manifest(data, {"testref": str(self.checkout)}, self.root), [])
+        # Shape is valid and there is no rust to check, so no error even
+        # though `nope` cannot be verified without a checkout for otherref.
+        self.assertEqual(run.verify_manifest(data, {"testref": str(self.checkout)}, self.root),
+                         [("x_fixtures", [])])
+
+    def test_no_basalt_dir_missing_rust_is_bad(self):
+        self.pin.write_text(self.pin.read_text().replace(
+            'rust = ["crates/foo/src/lib.rs"]', 'rust = ["crates/foo/src/nope.rs"]'))
+        proc = subprocess.run(
+            [sys.executable, str(RUN_PY), "--pin-file", str(self.pin),
+             "--root", str(self.root), "--verify-manifest"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("BAD good_fixtures:", proc.stdout)
+        self.assertIn("crates/foo/src/nope.rs", proc.stdout)
+
+    def test_no_basalt_dir_all_good_prints_skip_and_exits_zero(self):
+        proc = subprocess.run(
+            [sys.executable, str(RUN_PY), "--pin-file", str(self.pin),
+             "--root", str(self.root), "--verify-manifest"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("SKIP good_fixtures: python symbols not checked (no --basalt-dir for testref)",
+                      proc.stdout)
+        self.assertIn("SKIP no_checkout_fixtures: python symbols not checked (no --basalt-dir for otherref)",
+                      proc.stdout)
+        self.assertIn("no python symbols checked", proc.stdout)
+        self.assertNotIn("BAD", proc.stdout)
+
+    def test_malformed_python_spec_is_bad_without_basalt_dir(self):
+        self.pin.write_text(self.pin.read_text().replace(
+            'python = ["serve/x.py::f", "serve/x.py::C", "serve/x.py::C.m"]',
+            'python = ["serve/x.py::C.m.extra"]'))
+        proc = subprocess.run(
+            [sys.executable, str(RUN_PY), "--pin-file", str(self.pin),
+             "--root", str(self.root), "--verify-manifest"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("BAD good_fixtures:", proc.stdout)
+        self.assertIn("malformed python spec", proc.stdout)
+
+    def test_ref_none_with_python_entries_is_bad(self):
+        pin = self.work / "none-pin.toml"
+        pin.write_text(
+            '[goldens.none_fixtures]\nref = "none"\noutputs = []\nargs = []\nfamily = "test"\n'
+            'python = ["serve/x.py::f"]\n')
+        proc = subprocess.run(
+            [sys.executable, str(RUN_PY), "--pin-file", str(pin),
+             "--root", str(self.root), "--verify-manifest"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("BAD none_fixtures:", proc.stdout)
 
     def test_cli_prints_ok_and_bad_with_exit_codes(self):
         proc = subprocess.run(
@@ -612,7 +663,8 @@ class VerifyManifestTest(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("OK good_fixtures", proc.stdout)
-        self.assertNotIn("no_checkout_fixtures", proc.stdout)
+        self.assertIn("SKIP no_checkout_fixtures: python symbols not checked (no --basalt-dir for otherref)",
+                      proc.stdout)
         self.pin.write_text(self.pin.read_text().replace(
             'python = ["serve/x.py::f", "serve/x.py::C", "serve/x.py::C.m"]',
             'python = ["serve/x.py::missing"]'))

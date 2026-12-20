@@ -190,16 +190,28 @@ def run_one(root, stem, entry, basalt_dirs, check, pack, timeout=600):
     return "PASS", f"{stem}"
 
 
-def _python_spec_error(source, spec):
-    """None if `spec` is defined in `source`, else a short reason string."""
+def _python_spec_shape_error(spec):
+    """None if `spec` has the shape 'serve/...py::Name' or '::Class.method', else a reason."""
     if not isinstance(spec, str) or "::" not in spec:
         return f"malformed python spec {spec!r} (expected 'serve/x.py::name')"
     path, _, name = spec.partition("::")
-    if not path or not name or "::" in name:
+    if "::" in name or not path.startswith("serve/") or not path.endswith(".py"):
+        return f"malformed python spec {spec!r} (expected 'serve/x.py::name')"
+    if any(part in ("", ".", "..") for part in path.split("/")):
         return f"malformed python spec {spec!r} (expected 'serve/x.py::name')"
     parts = name.split(".")
-    if len(parts) > 2 or not all(part.isidentifier() for part in parts):
+    if not name or len(parts) > 2 or not all(part.isidentifier() for part in parts):
         return f"malformed python spec {spec!r} (expected name or Class.method)"
+    return None
+
+
+def _python_spec_error(source, spec):
+    """None if `spec` is defined in `source`, else a short reason string."""
+    shape_error = _python_spec_shape_error(spec)
+    if shape_error:
+        return shape_error
+    path, _, name = spec.partition("::")
+    parts = name.split(".")
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError) as exc:
@@ -220,11 +232,15 @@ def _python_spec_error(source, spec):
 
 
 def verify_manifest(data, basalt_dirs, root):
-    """[(stem, [error, ...]), ...] for entries whose ref has a --basalt-dir.
+    """[(stem, [error, ...]), ...] for every golden entry.
 
-    Each python spec is checked against the pinned commit via
-    `git -C <checkout> show <commit>:<path>`; each rust path must exist
-    under `root`. Entries with ref "none" or no --basalt-dir are skipped.
+    Every entry's `rust` paths must exist under `root` and every `python`
+    spec must have the shape `serve/...py::Name` / `::Class.method`,
+    whatever the ref. Only the symbol-exists check needs a --basalt-dir
+    for the entry's ref (via `git -C <checkout> show <commit>:<path>`),
+    so entries without one get no symbol errors from this function; the
+    caller reports them as SKIP. A ref of "none" with python entries is
+    an error, since there is no checkout to check them against.
     """
     refs = data.get("refs") if isinstance(data.get("refs"), dict) else {}
     goldens = data.get("goldens") if isinstance(data.get("goldens"), dict) else {}
@@ -237,45 +253,49 @@ def verify_manifest(data, basalt_dirs, root):
             results.append((stem, [f"entry is not a table"]))
             continue
         ref = entry.get("ref")
-        if ref == "none" or ref not in basalt_dirs:
-            continue
-        if ref not in refs:
-            results.append((stem, [f"ref {ref!r} has no pinned commit in [refs]"]))
-            continue
-        commit = refs[ref]
-        checkout = basalt_dirs[ref]
         errors = []
         python = entry.get("python", [])
         if not isinstance(python, list):
             errors.append(f"python is not a list: {python!r}")
             python = []
         for spec in python:
-            if not isinstance(spec, str) or "::" not in spec:
-                errors.append(_python_spec_error(None, spec))
-                continue
-            path = spec.partition("::")[0]
-            key = (str(checkout), str(commit), path)
-            if key not in cache:
-                try:
-                    proc = subprocess.run(
-                        ["git", "-C", str(checkout), "show", f"{commit}:{path}"],
-                        capture_output=True,
-                    )
-                except OSError as exc:
-                    cache[key] = (None, str(exc))
-                else:
-                    if proc.returncode != 0:
-                        detail = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
-                        cache[key] = (None, detail or f"git show exited {proc.returncode}")
-                    else:
-                        cache[key] = (proc.stdout, None)
-            source, fetch_error = cache[key]
-            if source is None:
-                errors.append(f"{spec}: {path} not available at {ref} ({commit}): {fetch_error}")
+            shape_error = _python_spec_shape_error(spec)
+            if shape_error:
+                errors.append(shape_error)
+        if ref == "none" and python:
+            errors.append(f'ref "none" has python entries but no Basalt checkout to check them against')
+        if ref != "none" and ref in basalt_dirs:
+            if ref not in refs:
+                errors.append(f"ref {ref!r} has no pinned commit in [refs]")
             else:
-                err = _python_spec_error(source, spec)
-                if err:
-                    errors.append(err)
+                commit = refs[ref]
+                checkout = basalt_dirs[ref]
+                for spec in python:
+                    if _python_spec_shape_error(spec):
+                        continue
+                    path = spec.partition("::")[0]
+                    key = (str(checkout), str(commit), path)
+                    if key not in cache:
+                        try:
+                            proc = subprocess.run(
+                                ["git", "-C", str(checkout), "show", f"{commit}:{path}"],
+                                capture_output=True,
+                            )
+                        except OSError as exc:
+                            cache[key] = (None, str(exc))
+                        else:
+                            if proc.returncode != 0:
+                                detail = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+                                cache[key] = (None, detail or f"git show exited {proc.returncode}")
+                            else:
+                                cache[key] = (proc.stdout, None)
+                    source, fetch_error = cache[key]
+                    if source is None:
+                        errors.append(f"{spec}: {path} not available at {ref} ({commit}): {fetch_error}")
+                    else:
+                        err = _python_spec_error(source, spec)
+                        if err:
+                            errors.append(err)
         rust = entry.get("rust", [])
         if not isinstance(rust, list):
             errors.append(f"rust is not a list: {rust!r}")
@@ -324,14 +344,25 @@ def main(argv=None):
             return 2
         basalt_dirs[name] = path
     if args.verify_manifest:
+        goldens = data.get("goldens", {})
+        refs = data.get("refs", {}) if isinstance(data.get("refs"), dict) else {}
+        checked_python = any(
+            isinstance(e, dict) and e.get("python") and e.get("ref") in basalt_dirs and e.get("ref") in refs
+            for e in goldens.values())
         bad = 0
         for stem, errors in verify_manifest(data, basalt_dirs, args.root):
+            entry = goldens.get(stem) if isinstance(goldens, dict) else None
+            ref = entry.get("ref") if isinstance(entry, dict) else None
             if errors:
                 bad += 1
                 for err in errors:
                     print(f"BAD {stem}: {err}")
+            elif isinstance(entry, dict) and entry.get("python") and ref != "none" and ref not in basalt_dirs:
+                print(f"SKIP {stem}: python symbols not checked (no --basalt-dir for {ref})")
             else:
                 print(f"OK {stem}")
+        if not checked_python:
+            print("SKIP: no python symbols checked (no --basalt-dir for any ref with python specs)")
         return 1 if bad else 0
     if args.list:
         print(f"{'script':<36} {'ref':<12} {'family':<10} args")
