@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 
 use flowtilla_engine::backend::{
     Backend, EngineView, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome,
-    Ready, SlotRow, SlotTable, SpawnReport,
+    Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
 };
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
@@ -103,6 +103,9 @@ pub trait ReplicaBackend: Send + Sync + 'static {
 
     /// [`Backend::wrap_up`]: the thinking-budget wrap-up of one request (P0a).
     fn wrap_up_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>>;
+
+    /// [`Backend::trace`]: the engine's flight-recorder dump (P4.11).
+    fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>>;
 }
 
 impl<B: Backend> ReplicaBackend for B {
@@ -177,6 +180,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn wrap_up_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>> {
         Box::pin(async move { self.wrap_up(lease).await })
+    }
+
+    fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>> {
+        Box::pin(async move { self.trace().await })
     }
 }
 

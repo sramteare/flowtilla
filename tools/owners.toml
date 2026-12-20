@@ -1329,6 +1329,16 @@ owner = "TM4"
 why = "the /api/pricing and /api/totals-reset routes"
 
 [[own]]
+glob = "crates/flowtilla-server/src/routes/ops.rs"
+owner = "integrator"
+why = "the POST /v1/trace flight-recorder dump route"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/ops_routes.rs"
+owner = "integrator"
+why = "POST /v1/trace HTTP tests"
+
+[[own]]
 glob = "crates/flowtilla-server/tests/data/prom_tm3/**"
 owner = "TM3"
 why = "the Prometheus golden fixtures"

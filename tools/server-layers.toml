@@ -122,6 +122,7 @@ routes = ["security", "model_text", "facts", "telemetry", "recorder"]
   "routes::turn",
 ]
 "routes::control" = ["routes::body", "routes::gates"]
+"routes::ops" = ["routes::body", "routes::gates"]
 "routes::responses" = [
   "routes::body",
   "routes::error_map",

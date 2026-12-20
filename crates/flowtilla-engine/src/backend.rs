@@ -536,6 +536,18 @@ pub type ParkCheck = Box<dyn FnOnce(Parked) -> bool + Send>;
 /// child of plan §"engine profiles", and `FakeBackend`) implementing
 /// `Backend` by matching on the variant; the enum itself lands with the
 /// real backends, not before.
+/// The flight-recorder dump of one engine: where the engine wrote it.
+///
+/// Python: the `{"path": <file>}` `ProcessEngine.trace` returns for a
+/// `TRACE path=<file>` line (`serve/engine/process_control.py`), surfaced by
+/// `Service.trace` / `Router.trace` and answered by `POST /v1/trace`
+/// (`serve/handler.py`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceDump {
+    /// The file the dump was written to.
+    pub path: String,
+}
+
 pub trait Backend: Send + Sync + 'static {
     /// Start the engine: spawn it, report the pid tree through `on_spawn` as
     /// soon as it exists (echoing `generation`), then wait for readiness up
@@ -747,6 +759,22 @@ pub trait Backend: Send + Sync + 'static {
     fn wrap_up(&self, lease: Lease) -> impl Future<Output = EngineResult<()>> + Send {
         let _ = lease;
         std::future::ready(Err(EngineError::Unsupported("wrap_up")))
+    }
+
+    /// The engine's flight-recorder dump: write the ring and answer where
+    /// the dump went.
+    ///
+    /// Python: `ProcessEngine.trace(timeout=15.0)` (`serve/engine/process_control.py`,
+    /// the `TRACE` command, bounded by [`bounds::TRACE_S`](crate::bounds::TRACE_S)),
+    /// behind `Service.trace` (`serve/service.py`: an engine without a `trace`
+    /// method raises `ValueError("this engine cannot dump a trace")`, a dead
+    /// engine `EngineDied`, a timeout `TimeoutError`) and `Router.trace`
+    /// (`serve/router.py`: the shown model's service), answered by
+    /// `POST /v1/trace` (`serve/handler.py`). The default answers
+    /// [`EngineError::Unsupported`]: a backend without the dump keeps it,
+    /// which the route answers as Python's engine-without-trace 409.
+    fn trace(&self) -> impl Future<Output = EngineResult<TraceDump>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("trace")))
     }
 
     /// Resolves once, when the engine's process is gone: the pid, the
