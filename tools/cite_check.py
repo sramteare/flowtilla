@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Gate new and touched Rust citations of the Basalt Python reference.
+
+New and touched Rust code cites Basalt Python by symbol, as
+``serve/x.py::name`` or ``serve/x.py::Class.method`` (the same spec as
+``tools/basalt-ref.toml``'s ``python`` keys and ``tools/engine_delta``),
+not by line numbers: line numbers rot on every upstream release, so a
+moved file must not break the trail. The existing line citations stay
+until their line is touched.
+
+usage:
+  tools/cite_check.py [--base REF]
+
+The diff is the one between the merge base with REF and the working
+tree, for ``crates/**/*.rs`` only: committed, staged and unstaged
+tracked changes plus untracked ``.rs`` files. REF defaults to
+``$CITE_BASE`` when set, else the first of ``origin/integration/2026-12-21``,
+``origin/main`` and ``main`` that resolves (the step_pytools base logic
+in tools/check.sh). Every ADDED line (``+`` in the unified diff, not
+context and not a removal) that mentions a ``serve/<path>.py`` and
+carries a line-number citation for that file -- a number right after
+the file token, optionally after a backtick, a colon, a space,
+``line(s)`` or ``L`` (``serve/x.py:123``, ``serve/x.py:123-140``,
+`` `serve/x.py` 123-140 ``, ``serve/x.py 123``, ``serve/x.py`, lines
+12-30``, ``serve/x.py L123``) -- with no ``serve/x.py::Name`` form for
+that same file on that line, is reported as
+``<file>:<line>: cite serve/x.py::Symbol, not line numbers: <the line>``.
+A line that only names a file, or uses ``::Symbol`` for that file,
+passes. A changed line that keeps an old citation verbatim is still an
+added line, so it is flagged: that is the "touched code" half of the
+rule.
+
+Exit 0 with a one-line summary when clean, 1 on a citation hit, 2 when
+no base resolves (set ``--base`` or ``$CITE_BASE``) or a git command
+fails. stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+DEFAULT_CANDIDATES = (
+    "origin/integration/2026-12-21",
+    "origin/main",
+    "main",
+)
+
+# A serve/<path>.py token. The path may nest (serve/api/openai.py) and
+# may be __init__.py.
+SERVE_RE = re.compile(r"serve/[A-Za-z0-9_][A-Za-z0-9_./-]*\.py")
+
+# The accepted form for one file: serve/<path>.py::Name or
+# serve/<path>.py::Class.method (further dotted segments allowed).
+SYMBOL_RE = re.compile(
+    r"(serve/[A-Za-z0-9_][A-Za-z0-9_./-]*\.py)::"
+    r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+)
+
+# A line-number citation right after the file token: an optional closing
+# backtick, optional spaces, an optional colon, optional spaces, an
+# optional comma, optional spaces, then an optional `line(s)` word or
+# `L`, then digits. Anything else after the token (a word, a paren, a
+# quote) is not a line-number citation, so a number later on the line
+# does not count.
+LINE_SUFFIX_RE = re.compile(
+    r"(?:`)?[ \t]*(?::)?[ \t]*,?[ \t]*"
+    r"(?:(?i:lines?)[ \t]+|[Ll])?(\d+)"
+)
+
+
+def offending_serve_paths(line: str) -> list[str]:
+    """Serve files cited by line number on `line`, in order, deduped.
+
+    A file with a ``::Name`` form anywhere on the line is exempt, even
+    when the same line also carries a line-number citation for it.
+    """
+    exempt = {m.group(1) for m in SYMBOL_RE.finditer(line)}
+    offenders: list[str] = []
+    for match in SERVE_RE.finditer(line):
+        path = match.group(0)
+        if path in exempt or path in offenders:
+            continue
+        if LINE_SUFFIX_RE.match(line, match.end()):
+            offenders.append(path)
+    return offenders
+
+
+def run_git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, text=True
+    )
+
+
+def repo_root() -> Path | None:
+    proc = run_git(Path.cwd(), "rev-parse", "--show-toplevel")
+    if proc.returncode != 0:
+        return None
+    return Path(proc.stdout.strip())
+
+
+def resolve_base(root: Path, explicit: str | None) -> str | None:
+    """The merge base with the chosen ref, or None when no ref resolves.
+
+    --base wins verbatim, then $CITE_BASE, then the first default
+    candidate that `git rev-parse --verify --quiet` resolves. The
+    merge base must also succeed, else there is no usable base.
+    """
+    if explicit:
+        candidates = (explicit,)
+    elif os.environ.get("CITE_BASE"):
+        candidates = (os.environ["CITE_BASE"],)
+    else:
+        candidates = DEFAULT_CANDIDATES
+    for ref in candidates:
+        proc = run_git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if proc.returncode != 0:
+            continue
+        mb = run_git(root, "merge-base", ref, "HEAD")
+        if mb.returncode != 0:
+            continue
+        return mb.stdout.strip()
+    return None
+
+
+def added_lines_from_diff(diff: str) -> list[tuple[str, int, str]]:
+    """(path, new-file line number, content) for every added line.
+
+    Only ``+`` lines in a hunk count; context (`` ``) and removed
+    (``-``) lines advance or do not advance the new-file counter as
+    usual, and ``+++``/``---`` headers are never content. Files
+    outside ``crates/`` and non-``.rs`` files are skipped.
+    """
+    results: list[tuple[str, int, str]] = []
+    current: str | None = None
+    new_lineno = 0
+    for raw in diff.splitlines():
+        if raw.startswith("diff --git "):
+            current = None
+            continue
+        if raw.startswith("+++ "):
+            target = raw[4:].strip()
+            if target == "/dev/null":
+                current = None
+            elif target.startswith("b/"):
+                current = target[2:]
+            else:
+                current = target
+            continue
+        if raw.startswith("@@ "):
+            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", raw)
+            new_lineno = int(m.group(1)) if m else 0
+            continue
+        if current is None or not current.startswith("crates/") or not current.endswith(".rs"):
+            continue
+        if raw.startswith("+") and not raw.startswith("+++"):
+            results.append((current, new_lineno, raw[1:]))
+            new_lineno += 1
+        elif raw.startswith(" ") :
+            new_lineno += 1
+        elif raw.startswith("-") and not raw.startswith("---"):
+            pass
+        # `\ No newline at end of file` and other markers: no increment.
+    return results
+
+
+def untracked_rs_lines(root: Path) -> list[tuple[str, int, str]]:
+    """Every line of every untracked, non-ignored .rs file under crates/.
+
+    Untracked files are not in `git diff`; each of their lines counts
+    as added.
+    """
+    proc = run_git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    if proc.returncode != 0:
+        return []
+    results: list[tuple[str, int, str]] = []
+    for chunk in proc.stdout.split("\0"):
+        if not chunk or not chunk.startswith("crates/") or not chunk.endswith(".rs"):
+            continue
+        try:
+            text = (root / chunk).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            results.append((chunk, lineno, line))
+    return results
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="cite_check.py",
+        description="Flag line-number citations of serve/*.py in added Rust lines.",
+    )
+    parser.add_argument(
+        "--base", metavar="REF", default=None,
+        help="ref to diff against via its merge base with HEAD "
+             "(default: $CITE_BASE, else origin/integration/2026-12-21, "
+             "origin/main, main)",
+    )
+    args = parser.parse_args(argv)
+
+    root = repo_root()
+    if root is None:
+        print(
+            "error: not inside a git repository (git rev-parse --show-toplevel failed)",
+            file=sys.stderr,
+        )
+        return 2
+    base = resolve_base(root, args.base)
+    if base is None:
+        shown = args.base or os.environ.get("CITE_BASE") or ", ".join(DEFAULT_CANDIDATES)
+        print(
+            f"error: no base ref resolves (tried: {shown}); "
+            "set CITE_BASE to a ref, or pass --base REF",
+            file=sys.stderr,
+        )
+        return 2
+
+    diff = run_git(root, "-c", "core.quotePath=false", "diff", "--no-renames",
+                   "--unified=3", base)
+    if diff.returncode != 0:
+        print(f"error: git diff {base} failed: {diff.stderr.strip()}", file=sys.stderr)
+        return 2
+
+    added = added_lines_from_diff(diff.stdout) + untracked_rs_lines(root)
+    hits = 0
+    for path, lineno, line in added:
+        for serve_path in offending_serve_paths(line):
+            print(f"{path}:{lineno}: cite {serve_path}::Symbol, not line numbers: {line.strip()}")
+            hits += 1
+    if hits:
+        return 1
+    print(
+        f"cite check: OK - no line-number citations in {len(added)} added line(s) "
+        f"in crates/**/*.rs vs {base}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
