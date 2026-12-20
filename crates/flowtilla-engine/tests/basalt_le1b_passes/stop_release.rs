@@ -13,6 +13,14 @@ use crate::helpers::{collect_all, Ended, Served};
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, PassWords, SinkEnd, SinkFacts, SinkMaker, TokenSink};
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest};
 
+/// A solo engine (no `--max-running`: no batch slots, so the pass runs on
+/// the `SoloCore`, as `stop_bound.rs`'s `SOLO_LATE3`) with the `--late-done`
+/// hold: the first solo `DONE` with finish word `cancel` (the soft STOP's
+/// DONE) is held 3 s, marking `LATEDONE` in the `--log` file
+/// (`fake_ext.py:181-186`), so a cancel raised once the soft `STOP` is on
+/// stdin is guaranteed to land before that `DONE`.
+const LATE_DONE3: &[&str] = &["--late-done", "3"];
+
 /// The fake words: two slots, `continuous=1` (slot streams), and the first slot's `BDONE` held
 /// 3 s - over the 2.0 s `BDONE_WAIT_S`, so a release that took the WAIT path is told from one
 /// that waits for the `BDONE` (r1c2 mixed them up).
@@ -407,23 +415,37 @@ async fn a_soft_stop_solo_pass_keeps_the_next_pass_after_a_cancel_done() {
     engine.unload().await;
 }
 
-/// A real client cancel with a soft stop still ends `Cancel`: the fix that
-/// reads a delivered soft stop's `cancel` word as a drained pass must not
-/// hide a cancel the client actually raised.
+/// A real client cancel after a soft stop's `STOP` was already written still
+/// ends `Cancel`: the fix that reads a delivered soft stop's `cancel` word as
+/// a drained pass must not hide a cancel the client actually raised. Merged
+/// from `a_client_cancel_with_a_soft_stop_still_ends_cancel` and
+/// `a_client_cancel_with_a_soft_stop_delivers_only_the_cancel`, which after
+/// the `--late-done` hold pin the same order: wait until the soft `STOP` is
+/// on stdin, then cancel before the held `DONE` can arrive, so both pin
+/// finish `Cancel`, the sink seeing `Cancel`, one run, and exactly two
+/// `STOP`s (see below).
 #[tokio::test]
-async fn a_client_cancel_with_a_soft_stop_still_ends_cancel() {
+async fn a_client_cancel_after_the_soft_stop_was_written_ends_cancel() {
     let (seen_tx, seen_rx) = mpsc::channel();
     let maker: SinkMaker =
         Arc::new(move |_request: &GenRequest, facts: &SinkFacts| Box::new(SoftCancelWrap::new(facts, seen_tx.clone())));
-    let engine = Served::tee("cancel-and-soft-cancelwrap", maker, &["--max-running", "2"]);
+    let engine = Served::tee("cancel-after-soft-stop", maker, LATE_DONE3);
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
-    until_tokens(&mut stream, 3).await;
-    // No sleep: the 3rd token means the soft ask is raised (the sink's
-    // `wants_stop_soon` arms on its 3rd push), so cancelling now lands it
-    // together with a soft stop - a real cancel the fix must not hide.
+    // Deterministic: the soft `STOP` is on stdin (the sink's `wants_stop_soon`
+    // arms on its 3rd push), and the `--late-done` hold keeps the soft
+    // STOP's `DONE` `cancel` back for 3 s, so this cancel lands before it.
+    assert!(
+        wait_for_stop_count(&engine, 1).await,
+        "the soft STOP reached stdin: {}",
+        engine.stop_count()
+    );
     stream.state().cancel();
     let ended = collect_all(&mut stream).await;
+    assert!(
+        engine.log_has("LATEDONE"),
+        "the soft STOP's DONE was held, so the cancel landed before it: {ended:?}"
+    );
     assert_eq!(
         ended.finish,
         FinishReason::Cancel,
@@ -436,6 +458,19 @@ async fn a_client_cancel_with_a_soft_stop_still_ends_cancel() {
     assert!(
         seen.contains(&FinishReason::Cancel),
         "the sink saw the cancel as a cancel, not as a drained pass: {seen:?}"
+    );
+    assert_eq!(engine.runs().len(), 1, "no next pass after a client cancel: {ended:?}");
+    // Exactly TWO `STOP`s: the soft stop's `STOP` (`solo.rs:198-203`,
+    // `I::StopSoon` with `Soft::NotSent`) and the drain's `STOP`
+    // (`solo.rs:191-196` `I::Cancel` -> `enter_drain`, `solo.rs:320-323`).
+    // `enter_drain` sends a `STOP` whenever `can_stop` regardless of
+    // `Soft::Sent`, and `I::StopSoon` is ignored once `Draining`
+    // (`solo.rs:315`), so no `StopSoon` is delivered alongside or after the
+    // cancel - a third `STOP` would mean the soft ask was re-sent.
+    assert_eq!(
+        engine.stop_count(),
+        2,
+        "soft STOP + drain STOP, no StopSoon re-sent: {ended:?}"
     );
     engine.unload().await;
 }
@@ -491,39 +526,6 @@ async fn a_soft_and_hard_stop_in_one_step_delivers_only_the_hard_stop() {
     engine.unload().await;
 }
 
-/// A client cancel plus a soft stop: only the cancel's inputs are delivered.
-/// A `StopSoon` delivered alongside would write a second `STOP` (the soft
-/// `STOP`, then the cancel's drain `STOP`).
-#[tokio::test]
-async fn a_client_cancel_with_a_soft_stop_delivers_only_the_cancel() {
-    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
-        Box::new(SoftOnly {
-            body: ByteSink::new(),
-            pushed: 0,
-        })
-    });
-    let engine = Served::tee("cancel-and-soft", maker, &["--max-running", "2"]);
-    let _guard = engine.start(1).await;
-    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
-    until_tokens(&mut stream, 3).await;
-    // No sleep: the 3rd token means the soft ask is raised (the sink's
-    // `wants_stop_soon` arms on its 3rd push), so cancelling now lands it
-    // together with a soft stop - only the cancel's inputs are delivered.
-    stream.state().cancel();
-    let ended = collect_all(&mut stream).await;
-    assert_eq!(
-        ended.finish,
-        FinishReason::Cancel,
-        "the client's cancel ends it: {ended:?}"
-    );
-    assert_eq!(
-        engine.stop_count(),
-        1,
-        "ONE STOP: the cancel alone, no StopSoon alongside: {ended:?}"
-    );
-    engine.unload().await;
-}
-
 /// P4.10 single-pass soft sink: asks after the first BT's 3 tokens, no
 /// next pass. The held second BT carries exactly one more token, yielded
 /// only on a `StopSoon` (a `Cancel` delivery swallows it).
@@ -571,12 +573,16 @@ async fn a_soft_stop_keeps_the_token_the_engine_writes_after_the_bstop() {
     engine.unload().await;
 }
 
-/// The stream's next `count` deltas under the helpers' bound.
-async fn until_tokens(stream: &mut flowtilla_engine::generate::GenStream, count: usize) {
-    for _ in 0..count {
-        let first = next_event(stream).await;
-        assert!(matches!(first, Some(GenEvent::Delta(_))), "the first token streams");
+/// Poll `engine.stop_count()` every 50 ms until it reaches `want`, at most
+/// 5 s - the soft `STOP` reaching stdin, without racing the fake's decode.
+async fn wait_for_stop_count(engine: &Served, want: usize) -> bool {
+    for _ in 0..100 {
+        if engine.stop_count() == want {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    false
 }
 
 /// The stream's first delta under the helpers' bound.
