@@ -508,7 +508,7 @@ build. So the engine stops naming family modules **before** any family moves. Th
 | Task | Moves / adds | Files | Leaves |
 | --- | --- | --- | --- |
 | T2.1 | the crate, `family.rs` (all types above), `registry.rs`, `kit.rs`, `models/{effort,dialect_base}.rs`, `PRE_TOKENIZERS`, coverage tests 1-3 and 5. The kit assembly moves from `server/basalt_kit.rs` into the families crate (the five `*_shape_model` bodies, `qwen_render_model`, `qwen4_render_model`, `tokenizer_of`, `stop_ids_of`), because the families' impls must call it and the families crate cannot see the server; `basalt_kit.rs` keeps its public functions as wrappers and re-exports `KitSettings`/`KitError` so `main.rs` needs no change. The five families are registered by impls over that code and the engine's public render functions | new crate, `models/` (new files), `bpe.rs`, `deps-allowed.toml`, `server/basalt_kit.rs` (not `main.rs`) | every enum and match |
-| T2.1b | the engine switch, behaviour unchanged: first extract the inline Qwen and Qwen4 render arms of `render_text` into `render/qwen.rs` and `render/qwen4.rs` (a move); then `RenderModel` gains `renderer: Arc<dyn Renderer>` (the `Renderer` impls live in the families crate and call the `render/<family>.rs` functions); `media_dialect` and the `join_text` `matches!` become `renderer.media()`/`joins_text()`; `DialectTexts::of`, `ShapeDialect::of`, `MediaDialect::of` replace the eight constructors and five constants; `DialectKind::video_pad`/`video_max_tokens` read a small table in `pack/dialect.rs`, pinned to the families' specs by a families test. `main.rs` reads `render.template` in `template_source_of`, so `RenderModel::template` is replaced there by `render.renderer.source()`: a two-line change in `main.rs`. T2.1b therefore waits for EU2, EU3 and EU8 like T2.5 | engine `render.rs`, `render/*.rs`, `session_run_media.rs`, `close.rs`, `shaper.rs`, `vision/prompt.rs`, `pack/dialect.rs`; server `basalt_kit.rs`, `main.rs` (two lines) | `DialectKind`, the `main.rs` match |
+| T2.1b | the engine switch, behaviour unchanged: first extract the inline Qwen and Qwen4 render arms of `render_text` into `render/qwen.rs` and `render/qwen4.rs` (a move); then `RenderModel` gains `renderer: Arc<dyn Renderer>` (the `Renderer` impls live in the families crate and call the `render/<family>.rs` functions); `media_dialect` and the `join_text` `matches!` become `renderer.media()`/`joins_text()`; `DialectTexts::of`, `ShapeDialect::of`, `MediaDialect::of` replace the eight constructors and five constants; `DialectKind::video_pad`/`video_max_tokens` read a small table in `pack/dialect.rs`, pinned to the families' specs by a families test. `main.rs` reads `render.template` in `template_source_of`, so `RenderModel::template` is replaced there by `render.renderer.source()` and `template_source_of` is deleted: a small change in `main.rs`. T2.1b therefore waits for EU2, EU3 and EU8 like T2.5 | engine `render.rs`, `render/*.rs`, `session_run_media.rs`, `close.rs`, `shaper.rs`, `vision/prompt.rs`, `pack/dialect.rs`; server `basalt_kit.rs`, `main.rs` (`template_source_of` only) | `DialectKind`, the `main.rs` match |
 | T2.2 | Qwen and Qwen4 into `qwen/`, `qwen4/`: `models/qwen4_*`, the Qwen4 render path, `Qwen4Parser` with its `impl ShapeParser`, the Qwen kits. `qwen_dialect.rs`'s base-class helpers already went to `dialect_base.rs` in T2.1; `OutputParser` and its impl stay (section 8). Old public functions become wrappers | pure moves plus wrappers | |
 | T2.3 | DeepSeek41 the same way (`models/deepseek41_*`, `render/deepseek41.rs`, `DeepseekParser` and impl, kit) | | |
 | T2.4 | Gemma 4 and Muse Glimmer the same way | | |
@@ -519,7 +519,7 @@ After T2.1b the engine's production code names no family module except the ones 
 (`render/<family>.rs`, the four parser impls), so each later PR is a move plus wrappers and passes the plan's move
 check. T2.1b is not a move; it is the one phase-2 PR with real logic change in the engine, and it carries the
 no-behaviour gate (goldens and conformance unchanged). It waits for what T2.1 waits for (EU6 confirmed done in
-`render*`, `shaping/`, `vision/prompt.rs`) and, because of its two `main.rs` lines, for EU2, EU3 and EU8. A
+`render*`, `shaping/`, `vision/prompt.rs`) and, because of its `main.rs` change, for EU2, EU3 and EU8. A
 compatibility `template` field kept until T2.5 would avoid that wait, but it would keep `RenderTemplate`, whose Qwen4
 variant holds `qwen4_encoding::EncodeOptions`, a family type that T2.2 moves out of the engine's reach; so the note
 prefers the wait. Phase 2 runs in a quiet window after the EU track anyway (plan, "Ordering").
@@ -562,7 +562,7 @@ still touches `flowtilla-models` in its own PR first (decision 6), and each Basa
 
 ## 14. Departures from the plan (for the user's decision)
 
-1. **T2.1b** is a new task between T2.1 and T2.2 (section 11), and it touches two lines of `main.rs`, so it waits for
+1. **T2.1b** is a new task between T2.1 and T2.2 (section 11), and it touches `main.rs` (`template_source_of`), so it waits for
    EU2, EU3 and EU8. T2.1 grows by the kit assembly moving out of `server/basalt_kit.rs`.
 2. **"The live path goes through the registry from T2.2"** (plan, rules) holds only for the build until T2.5; the
    selection becomes the registry's in T2.5, when `main.rs` is free (section 10, test 4).
