@@ -22,7 +22,8 @@ use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
 use flowtilla_models::parse::OutputParser;
 use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
 use flowtilla_server::basalt_kit::{
-    deepseek41_shape_model, gemma4_shape_model, qwen4_shape_model, qwen_shape_model, KitError, KitSettings,
+    deepseek41_shape_model, gemma4_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model, KitError,
+    KitSettings,
 };
 
 /// One of the tiny-pack dirs under `tests/data/`.
@@ -379,4 +380,137 @@ fn the_gemma4_kit_carries_the_gemma_dialect() {
     assert_eq!(m.thinking_loop_tokens, 64, "the setting copied (service.py 277)");
     assert_eq!(m.answer_room, AnswerRoom::Auto, "the setting copied (service.py 275)");
     assert_eq!(m.reasoning_budget_tokens, None, "no default budget (service.py 274)");
+}
+
+/// The tiny sections (`tests/data/lc5b_tok/`) with the `museglimmer` pre
+/// (`tokenizer.json` naming it, `tools/tokenizer.py:58-66`) and the two Glimmer
+/// stop texts as type-3 controls at ids 262 and 263 - exactly as the real pack
+/// carries them, the pattern `basalt_s_binary.rs`'s `write_deepseek_pack` uses
+/// for the DeepSeek `EOS`. Without them the stop texts would encode byte-wise
+/// through the byte alphabet, and those single bytes would stop any reply
+/// carrying one of their characters.
+fn glimmer_sections() -> BTreeMap<String, Vec<u8>> {
+    const EOT_ID: usize = 262;
+    const END_ID: usize = 263;
+    let mut sections = files(&dir("lc5b_tok"));
+    sections.insert(
+        "tokenizer.json".to_string(),
+        serde_json::to_vec(&serde_json::json!({"pre": "museglimmer"})).expect("the tokenizer.json is JSON"),
+    );
+    let mut vocab: serde_json::Value =
+        serde_json::from_slice(&sections["vocab.json"]).expect("the tiny vocab.json is JSON");
+    let vocab_map = vocab.as_object_mut().expect("the vocab is a JSON object");
+    vocab_map.insert(
+        flowtilla_models::museglimmer_dialect::EOT.to_string(),
+        serde_json::json!(EOT_ID),
+    );
+    vocab_map.insert(
+        flowtilla_models::museglimmer_dialect::END_TEXT.to_string(),
+        serde_json::json!(END_ID),
+    );
+    sections.insert(
+        "vocab.json".to_string(),
+        serde_json::to_vec(&vocab).expect("the vocab is JSON"),
+    );
+    let mut types: Vec<i64> =
+        serde_json::from_slice(&sections["token_type.json"]).expect("the tiny token_type.json is JSON");
+    assert_eq!(types.len(), EOT_ID, "the tiny vocab ends where the two controls start");
+    types.push(3);
+    types.push(3);
+    sections.insert(
+        "token_type.json".to_string(),
+        serde_json::to_vec(&types).expect("the types are JSON"),
+    );
+    sections
+}
+
+/// The Muse Glimmer kit (`basalt_kit::museglimmer_shape_model`) over the tiny
+/// sections with the `museglimmer` pre: the stop ids are the dialect's two stop
+/// texts (`stop_texts = (EOT, END_TEXT)`, basalt @ v0.10.0
+/// `serve/models/museglimmer.py` 239) as their one control ids EACH and IN THAT
+/// ORDER (`serve/service.py` 156-161), no marks (the base class's empty
+/// `marked_controls`, `serve/models/__init__.py` 35), the parser is
+/// `GlimmerParser::new`, no reasoning ban and no `nothink_lead` (the base
+/// class, `__init__.py` 24 and 26) and the close texts are the Glimmer ones
+/// (`DialectTexts::museglimmer`).
+#[test]
+fn the_museglimmer_kit_carries_the_glimmer_dialect() {
+    let m = museglimmer_shape_model(&glimmer_sections(), settings()).expect("the tiny museglimmer pack builds a kit");
+    assert_eq!(
+        m.dialect.stop_ids,
+        vec![262, 263],
+        "the stop ids are EOT then END_TEXT, their control ids (museglimmer.py 239 + service.py 156-161)"
+    );
+    assert!(
+        m.marks.is_empty(),
+        "the MuseGlimmer dialect marks nothing (__init__.py 35)"
+    );
+    assert!(m.dialect.reasoning_ban.is_empty(), "no reasoning ban (__init__.py 24)");
+    assert!(
+        !m.dialect.forced_call_ends_reply,
+        "forced_call_ends_reply is the base class's false"
+    );
+    assert!(
+        m.dialect.no_think_lead.is_empty(),
+        "nothink_lead is the base class's empty (__init__.py 26)"
+    );
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_models::museglimmer_dialect::GlimmerParser =
+        flowtilla_models::museglimmer_dialect::GlimmerParser::new;
+    assert!(
+        std::ptr::fn_addr_eq(m.parser, want),
+        "the parser is GlimmerParser::new (museglimmer.py 237-243)"
+    );
+    assert_eq!(
+        m.dialect.texts,
+        flowtilla_engine::shaping::DialectTexts::museglimmer(),
+        "the Glimmer close texts (museglimmer.py 238-243)"
+    );
+    assert!(m.caps.soft_stops, "soft_stops on");
+    assert!(!m.caps.has_grammar, "has_grammar false");
+    assert_eq!(m.thinking_loop_tokens, 64, "the setting copied (service.py 277)");
+    assert_eq!(m.answer_room, AnswerRoom::Auto, "the setting copied (service.py 275)");
+    assert_eq!(m.reasoning_budget_tokens, None, "no default budget (service.py 274)");
+}
+
+/// A pack whose vocabulary cannot spell a stop text at all - no control token
+/// for it and no byte alphabet to fall back on - is refused, with the VERY
+/// error the DeepSeek kit gives over the same sections: both kits read the
+/// sections the same way (`tokenizer_of` then `stop_ids_of`,
+/// `serve/service.py` 156-161) and map the tokenizer's `KeyError`
+/// (`tools/tokenizer.py` 274-279) to `KitError::Tokenizer` unchanged.
+///
+/// With the tiny byte-alphabet vocabulary a missing stop text is NOT a refusal:
+/// it encodes byte-wise (ids 60, 124, 101...), the answer the DeepSeek kit
+/// gives for its own missing `EOS` and the one `basalt_s_binary.rs`'s
+/// `write_deepseek_pack` doc names - this port carries that, and the refusal
+/// above is what a vocabulary with no spelling at all gives.
+#[test]
+fn a_stop_text_with_no_token_at_all_is_refused_as_the_deepseek_kit_refuses_it() {
+    let mut sections = BTreeMap::new();
+    sections.insert("vocab.json".to_string(), br#"{"a": 0, "b": 1}"#.to_vec());
+    sections.insert("merges.txt".to_string(), b"a b".to_vec());
+    sections.insert("token_type.json".to_string(), br"[1, 1]".to_vec());
+    sections.insert(
+        "tokenizer.json".to_string(),
+        serde_json::to_vec(&serde_json::json!({"pre": "museglimmer"})).expect("the tokenizer.json is JSON"),
+    );
+    let glimmer = museglimmer_shape_model(&sections, settings())
+        .err()
+        .expect("a vocabulary that cannot spell the stop text is refused");
+    let deepseek = deepseek41_shape_model(&sections, settings())
+        .err()
+        .expect("the DeepSeek kit refuses the same sections");
+    assert!(
+        matches!(&glimmer, KitError::Tokenizer(_)),
+        "the refusal is the tokenizer's own: {glimmer:?}"
+    );
+    assert_eq!(
+        glimmer.to_string(),
+        deepseek.to_string(),
+        "the DeepSeek kit gives the very same refusal over the same sections"
+    );
+    assert!(
+        glimmer.to_string().contains("outside the vocabulary"),
+        "the refusal names what the vocabulary cannot hold: {glimmer}"
+    );
 }

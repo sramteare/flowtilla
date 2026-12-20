@@ -619,6 +619,14 @@ pub(crate) fn load_answered(
                 if entry.last_request_at.is_none() {
                     entry.last_request_at = Some(now);
                 }
+                // The one place a load is recorded as succeeded (the answer a
+                // pool's every replica gives lands here too, one count each):
+                // the eager start-up load's row poll reads the count beside
+                // the state word, because a re-place can unload the model
+                // between two polls and the `loaded` the poll missed is then
+                // read from here (2026-12-19, the shrink that ended the model
+                // 0.1 ms after the load).
+                entry.loads_done = entry.loads_done.saturating_add(1);
             }
             choice::end_choice(core, model);
             // F3 (`serve/router.py` L1410): the load succeeded, so the failure it

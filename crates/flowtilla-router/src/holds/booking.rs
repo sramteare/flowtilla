@@ -27,12 +27,11 @@ use std::time::Instant;
 
 use flowtilla_hw::hardware::PidIdentity;
 
-use crate::bounds::{PID_PROBE_WAIT, QUEUE_DEADLINE};
+use crate::bounds::PID_PROBE_WAIT;
 use crate::choice;
 use crate::core::state::{Core, PendingReply, Replica};
 use crate::core::types::{
-    Card, Effect, Hold, HoldId, HoldState, ModelId, ReplicaState, Reply, Reserve, ReserveAnswer, Turn, TurnId,
-    TurnKind, TurnState,
+    Card, Effect, Hold, HoldId, HoldState, ModelId, ReplicaState, Reply, Reserve, ReserveAnswer, Turn, TurnId, TurnKind,
 };
 use crate::holds::reply::{self, NO_HOLD};
 use crate::holds::state;
@@ -570,23 +569,8 @@ fn book(
             core.card_errors.remove(card);
         }
     }
-    core.turns.insert(
-        turn,
-        Turn {
-            model,
-            kind: TurnKind::HoldTurn,
-            holds: false,
-            own_generation: false,
-            state: TurnState::Queued {
-                at: now,
-                deadline: now + QUEUE_DEADLINE,
-            },
-            error: None,
-            session: None,
-            prefix: String::new(),
-            live: None,
-        },
-    );
+    core.turns
+        .insert(turn, Turn::queued_bare(model, TurnKind::HoldTurn, now));
     core.queue.push_back(turn);
     core.holds.insert(
         id,

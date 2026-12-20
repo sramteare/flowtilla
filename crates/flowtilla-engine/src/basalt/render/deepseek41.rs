@@ -64,26 +64,11 @@ pub fn effort_value(effort: &str) -> Value {
 
 /// The `DeepSeek41` `caps` (basalt @ 0db0a4faa, serve/models/deepseek41.py
 /// 241-242) as the JSON object `/props` answers under `chat_template_caps`
-/// (`dict(dialect.caps)`), in Python's key order.
+/// (`dict(dialect.caps)`), in Python's key order - the shared
+/// [`caps_json`](super::caps_json) build over [`deepseek41_dialect::CAPS`].
 #[must_use]
 pub fn caps_json() -> Map<String, Value> {
-    let caps = deepseek41_dialect::CAPS;
-    let mut map = Map::new();
-    map.insert("supports_tool_calls".to_string(), json!(caps.supports_tool_calls));
-    map.insert(
-        "supports_parallel_tool_calls".to_string(),
-        json!(caps.supports_parallel_tool_calls),
-    );
-    map.insert(
-        "supports_reasoning_effort".to_string(),
-        json!(caps.supports_reasoning_effort),
-    );
-    map.insert("supports_system_role".to_string(), json!(caps.supports_system_role));
-    map.insert(
-        "supports_preserve_reasoning".to_string(),
-        json!(caps.supports_preserve_reasoning),
-    );
-    map
+    super::caps_json(&deepseek41_dialect::CAPS)
 }
 
 /// Build the `DeepSeek41` chat render of one model: MF2's `DeepseekTemplate`

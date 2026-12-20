@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Golden fixtures: Basalt v0.10.0's PMATCH `:turn` read (`_meet`) and the slot pick that uses it (`pick_slot`).
+
+The Python reference tree comes from the environment and nowhere else: `$BASALT_REF` must name the Basalt v0.10.0 @
+a4cfc94f7 checkout (the one with `.venv/bin/python`). The real `EngineSlots._meet` and `EngineSlots.pick_slot`
+(serve/engine/process_slots.py) run unbound on a `types.SimpleNamespace` stub; nothing is re-implemented here.
+
+Usage:
+    $BASALT_REF/.venv/bin/python -I tools/pmatch_turn_fixtures.py [--check]
+
+`--check` regenerates in memory and compares byte for byte with the files on disk (exit 1 naming the differing
+file); regenerate, never edit by hand.
+"""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+REFERENCE = "BASALT_REF"
+if not os.environ.get(REFERENCE):
+    sys.exit(f"tools/pmatch_turn_fixtures.py needs {REFERENCE}: the Basalt v0.10.0 @ a4cfc94f7 checkout")
+sys.path.insert(0, os.environ[REFERENCE])
+
+from serve.engine.errors import EngineError  # noqa: E402
+from serve.engine.process_slots import EngineSlots  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+OUT = REPO / "crates/flowtilla-engine/tests/data/basalt_pmatch_turn"
+HEADER = {
+    "source": "Basalt v0.10.0 @ a4cfc94f7, serve/engine/process_slots.py",
+    "command": "$BASALT_REF/.venv/bin/python -I tools/pmatch_turn_fixtures.py",
+}
+
+# ------------------------------------------------------------------------------------------------ _meet ----
+
+MEET_BUSY = [False, True, False, False]
+MEET_HELD = [9, 9, 9, 9]
+MEET_LINES = [
+    ("plain pairs (an old engine)", "PMATCH 7 3:4 5:6 0:0 2:2"),
+    ("turn entries mixed with plain ones", "PMATCH 7 3:4:turn 5:6 0:0 2:2:turn"),
+    ("every entry a turn", "PMATCH 7 3:4:turn 5:6:turn 1:1:turn 2:2:turn"),
+    ("a turn on the busy slot: held stays", "PMATCH 7 0:0 5:6:turn 0:0 0:0"),
+    ("fewer entries than slots", "PMATCH 7 3:4:turn"),
+    ("no entries", "PMATCH 7"),
+    ("entries past the batch are not read", "PMATCH 7 1:1 2:2 3:3 4:4 5:5:turn"),
+    ("a malformed word past the batch is not read", "PMATCH 7 1:1 2:2 3:3 4:4 x"),
+    ("negative and signed numbers", "PMATCH 7 -1:4:turn +2:3 0:0 0:0"),
+    ("refused: unknown third word", "PMATCH 7 3:4:x 5:6 0:0 0:0"),
+    ("refused: turn with one number", "PMATCH 7 3:turn 5:6 0:0 0:0"),
+    ("refused: turn twice", "PMATCH 7 3:4:turn:turn 5:6 0:0 0:0"),
+    ("refused: turn alone", "PMATCH 7 :turn 5:6 0:0 0:0"),
+    ("refused: turn without its colon", "PMATCH 7 3:4turn 5:6 0:0 0:0"),
+    ("refused: upper-case TURN", "PMATCH 7 3:4:TURN 5:6 0:0 0:0"),
+    ("refused: one number", "PMATCH 7 3 5:6 0:0 0:0"),
+    ("refused: not numbers", "PMATCH 7 a:b 5:6 0:0 0:0"),
+    ("refused: three numbers", "PMATCH 7 3:4:5 5:6 0:0 0:0"),
+    ("refused: a malformed later entry", "PMATCH 7 3:4:turn 5:6 x 0:0"),
+]
+
+
+def meet_case(name, line):
+    stub = SimpleNamespace(batch=4, slot_busy=list(MEET_BUSY), slot_held=list(MEET_HELD))
+    stub._send = lambda _cmd: None
+    stub._drain_control = lambda _tag, born=None: line
+    stub.exit_code = lambda: None
+    row = {"name": name, "line": line, "batch": 4, "busy": MEET_BUSY, "held_before": MEET_HELD}
+    try:
+        meet, turns = EngineSlots._meet(stub, 7, 0)
+        row.update(meet=meet, turns=sorted(turns), held_after=stub.slot_held)
+    except EngineError as e:
+        row.update(error=str(e), held_after=stub.slot_held)
+    return row
+
+
+# -------------------------------------------------------------------------------------------- pick_slot ----
+
+F = [False] * 4
+U = [0.0, 1.0, 2.0, 3.0]
+NO = [None] * 4
+
+
+def pick(name, busy, held, own, meet, size, ses, turns, pin=False, used=U, canc=F):
+    stub = SimpleNamespace(
+        slot_order=[0, 1, 2, 3],
+        slot_busy=list(busy),
+        slot_held=list(held),
+        slot_used=list(used),
+        slot_cancelled=list(canc),
+        slot_owner={b: o for b, o in enumerate(own) if o is not None},
+    )
+    want = EngineSlots.pick_slot(stub, list(meet), size, ses, pin, set(turns))
+    return {"name": name, "busy": busy, "held": held, "used": used, "cancelled": canc, "owner": own,
+            "meet": meet, "size": size, "session": ses, "pin": pin, "turns": sorted(turns), "want": want}
+
+
+def pick_rows():
+    a0, a0a1 = ["A", None, None, None], ["A", "A", None, None]
+    b0, all_b = ["B", None, None, None], ["B"] * 4
+    h500 = [500, 0, 0, 0]
+    m300 = [300, 0, 0, 0]
+    return [
+        # held_prefix: `own_turn` lets a partial match count when the slot is this session's and marked turn
+        pick("own turn: the session's slot continues", F, h500, a0, m300, 1000, "A", {0}),
+        pick("same slot without turn: an unowned slot", F, h500, a0, m300, 1000, "A", set()),
+        pick("turn but no session", F, h500, NO, m300, 1000, None, {0}),
+        pick("turn on another session's slot", F, h500, b0, m300, 1000, "A", {0}),
+        pick("turn on that slot for its own session", F, h500, b0, m300, 1000, "B", {0}),
+        pick("turn on an unowned slot", F, h500, NO, m300, 1000, "A", {0}),
+        pick("turn but the match is the whole prompt", F, [1000, 0, 0, 0], a0, [1000, 0, 0, 0], 1000, "A", {0}),
+        pick("turn but the match is past the prompt", F, [1500, 0, 0, 0], a0, [1200, 0, 0, 0], 1000, "A", {0}),
+        pick("turn but no match", F, h500, a0, [0, 0, 0, 0], 1000, "A", {0}),
+        pick("turn and a full match anyway", F, [300, 0, 0, 0], a0, m300, 1000, "A", {0}),
+        pick("two own turns: the longer", F, [500, 800, 0, 0], a0a1, [300, 600, 0, 0], 1000, "A", {0, 1}),
+        pick("two own slots, turn on the shorter only", F, [500, 800, 0, 0], a0a1, [300, 600, 0, 0], 1000, "A", {0}),
+        pick("two own slots, turn on the longer only", F, [500, 800, 0, 0], a0a1, [300, 600, 0, 0], 1000, "A", {1}),
+        pick("own turn vs own full continuation (longer)", F, [500, 400, 0, 0], a0a1, [300, 400, 0, 0], 1000, "A",
+             {0}),
+        pick("own turn vs unowned shared head", F, [3000, 2000, 0, 0], a0, [1500, 1800, 0, 0], 4000, "A", {0}),
+        pick("same without turn", F, [3000, 2000, 0, 0], a0, [1500, 1800, 0, 0], 4000, "A", set()),
+        pick("own turn vs unowned full continuation", F, [500, 200, 0, 0], a0, [300, 200, 0, 0], 1000, "A", {0}),
+        pick("turn on a busy own slot", [True, False, False, False], h500, a0, m300, 1000, "A", {0}),
+        pick("pinned, own turn", F, h500, a0, m300, 1000, "A", {0}, pin=True),
+        pick("pinned, own slot busy", [True, False, False, False], h500, a0, m300, 1000, "A", {0}, pin=True),
+        pick("all slots another session's, turn", F, [500, 9, 9, 9], all_b, m300, 1000, "A", {0}),
+        pick("all slots this session's, turn", F, [500, 9, 9, 9], all_b, m300, 1000, "B", {0}),
+        pick("all slots this session's, no turn", F, [500, 9, 9, 9], all_b, m300, 1000, "B", set()),
+        pick("turn index past the slots", F, h500, a0, m300, 1000, "A", {7}),
+        pick("turn on a cancelled own slot", F, h500, a0, m300, 1000, "A", {0}, canc=[True, False, False, False]),
+        pick("nothing free", [True] * 4, h500, a0, m300, 1000, "A", {0}),
+    ]
+
+
+def render(rows):
+    return json.dumps({**HEADER, "cases": rows}, indent=1, sort_keys=True) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true")
+    args = ap.parse_args()
+    files = {
+        OUT / "meet.json": render([meet_case(n, ln) for n, ln in MEET_LINES]),
+        OUT / "pick_slot.json": render(pick_rows()),
+    }
+    bad = False
+    for path, text in files.items():
+        if args.check:
+            if not path.exists() or path.read_text() != text:
+                print(f"differs: {path.relative_to(REPO)}")
+                bad = True
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            print(f"wrote {path.relative_to(REPO)}")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

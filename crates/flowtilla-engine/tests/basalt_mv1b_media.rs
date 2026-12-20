@@ -168,13 +168,18 @@ impl Drop for KillGuard {
 /// The vision specials in the stand-in tokenizer's order: each is ONE id of
 /// the prompt's count, whatever its length in bytes - the fake engine's own
 /// special shape (`fake_batch.py` 35, as `rendered_ids.rs` 81-89 carries it),
-/// plus the `DeepSeek41` encoder's image placeholder as a fifth.
-const VISION_SPECIALS: [&str; 5] = [
+/// plus the `DeepSeek41` encoder's image placeholder as a fifth, and the Muse
+/// Glimmer dialect's three image tokens (`museglimmer.py` 44-45: `IMAGE_PAD`,
+/// `IMAGE_START`, `IMAGE_END`) as the last three.
+const VISION_SPECIALS: [&str; 8] = [
     "<|vision_start|>",
     "<|image_pad|>",
     "<|vision_end|>",
     "<|video_pad|>",
     IMAGE_PLACEHOLDER,
+    flowtilla_models::museglimmer_dialect::IMAGE_PAD,
+    flowtilla_models::museglimmer_dialect::IMAGE_START,
+    flowtilla_models::museglimmer_dialect::IMAGE_END,
 ];
 
 /// The ids the specials above take (the stand-in's byte tokens are 0..256).
@@ -183,6 +188,9 @@ const IMAGE_PAD: u32 = 257;
 const VISION_END: u32 = 258;
 const VIDEO_PAD: u32 = 259;
 const DS41_PLACEHOLDER: u32 = 260;
+const GLIMMER_IMAGE_PAD: u32 = 261;
+const GLIMMER_IMAGE_START: u32 = 262;
+const GLIMMER_IMAGE_END: u32 = 263;
 
 /// A byte-per-char stand-in tokenizer with the vision specials as type-3
 /// literals (matched only with `parse_special`, as the pack's specials are):
@@ -574,6 +582,104 @@ fn expand_without_a_start_expands_every_pad() {
     let ids = vec![DS41_PLACEHOLDER, DS41_PLACEHOLDER];
     let out = prompt::expand_images(&ids, &[2, 5], tok, dialect).expect("two images");
     assert_eq!(out, vec![DS41_PLACEHOLDER; 7], "every pad is a row: 2 + 5 of them");
+}
+
+/// The Muse Glimmer expansion (`museglimmer.py` 186-190 `image_ids`): every
+/// pad is a row (`image_start` ""), and each run grows to the wrap -
+/// `IMAGE_START`, the rows, `IMAGE_END` - not the bare run the base answers.
+#[test]
+fn expand_wraps_glimmers_runs() {
+    let tok = vision_tok();
+    let dialect = &prompt::MUSEGLIMMER;
+    // One image: [a, pad, b] with counts [3] -> [a, start, pad, pad, pad, end, b].
+    let ids = vec![9, GLIMMER_IMAGE_PAD, 10];
+    let out = prompt::expand_images(&ids, &[3], tok, dialect).expect("one image, three rows");
+    assert_eq!(
+        out,
+        vec![
+            9,
+            GLIMMER_IMAGE_START,
+            GLIMMER_IMAGE_PAD,
+            GLIMMER_IMAGE_PAD,
+            GLIMMER_IMAGE_PAD,
+            GLIMMER_IMAGE_END,
+            10
+        ],
+        "the run grows inside the wrap"
+    );
+    // Two images back to back stay two wrapped runs.
+    let ids = vec![9, GLIMMER_IMAGE_PAD, 10, GLIMMER_IMAGE_PAD, 11];
+    let out = prompt::expand_images(&ids, &[2, 4], tok, dialect).expect("two images");
+    assert_eq!(
+        out,
+        vec![
+            9,
+            GLIMMER_IMAGE_START,
+            GLIMMER_IMAGE_PAD,
+            GLIMMER_IMAGE_PAD,
+            GLIMMER_IMAGE_END,
+            10,
+            GLIMMER_IMAGE_START,
+            GLIMMER_IMAGE_PAD,
+            GLIMMER_IMAGE_PAD,
+            GLIMMER_IMAGE_PAD,
+            GLIMMER_IMAGE_PAD,
+            GLIMMER_IMAGE_END,
+            11
+        ],
+        "each image keeps its own wrap"
+    );
+}
+
+/// The Glimmer count mismatches refuse both ways, as the base does
+/// (`service_prompt.py` 312-330: more markers than images, markers left over).
+#[test]
+fn expand_refuses_glimmers_count_mismatch() {
+    let tok = vision_tok();
+    let dialect = &prompt::MUSEGLIMMER;
+    // More markers than images.
+    let ids = vec![GLIMMER_IMAGE_PAD, GLIMMER_IMAGE_PAD];
+    let err = prompt::expand_images(&ids, &[3], tok, dialect).expect_err("two markers, one image");
+    assert_eq!(err.to_string(), "the prompt and its images do not match");
+    // Fewer markers than images.
+    let err = prompt::expand_images(&[GLIMMER_IMAGE_PAD], &[3, 4], tok, dialect).expect_err("one marker, two images");
+    assert_eq!(err.to_string(), "the prompt and its images do not match");
+}
+
+/// The media constants: QWEN, QWEN4 and DEEPSEEK41 keep the base's bare run
+/// (`image_wrap` None); MUSEGLIMMER carries the wrap and the dialect's own
+/// media values (museglimmer.py 244-247).
+#[test]
+fn the_dialects_name_their_image_wrap() {
+    assert_eq!(prompt::QWEN.image_wrap, None);
+    assert_eq!(prompt::QWEN4.image_wrap, None);
+    assert_eq!(prompt::DEEPSEEK41.image_wrap, None);
+    assert_eq!(
+        prompt::MUSEGLIMMER.image_wrap,
+        Some((
+            flowtilla_models::museglimmer_dialect::IMAGE_START,
+            flowtilla_models::museglimmer_dialect::IMAGE_END
+        ))
+    );
+    assert_eq!(
+        prompt::MUSEGLIMMER.image_pad,
+        flowtilla_models::museglimmer_dialect::IMAGE_PAD
+    );
+    assert_eq!(prompt::MUSEGLIMMER.image_start, "");
+    assert_eq!(
+        prompt::MUSEGLIMMER.video_pad,
+        flowtilla_models::museglimmer_dialect::VIDEO_PAD
+    );
+    assert_eq!(
+        prompt::MUSEGLIMMER.video_marker,
+        flowtilla_models::museglimmer_dialect::VIDEO_MARKER
+    );
+    assert_eq!(prompt::MUSEGLIMMER.video_max_tokens, 0);
+    assert_eq!(
+        (prompt::MUSEGLIMMER.video_text)(&[1.5, 3.0], 2),
+        flowtilla_models::museglimmer_dialect::video_text(&[1.5, 3.0], 2),
+        "the dialect's own video text"
+    );
 }
 
 /// `_fit` (service.py 1609-1628): the media path's one clamp - unset takes the
@@ -1195,8 +1301,8 @@ async fn a_cancelled_request_never_reaches_gen() {
 }
 
 /// The media gate reads the dialect's media values from the render's template
-/// family (`render::media_dialect`): the kits' templates answer their
-/// families' words.
+/// family (`render::media_dialect`): the five kits' templates answer the
+/// five families' words.
 #[test]
 fn the_media_dialect_follows_the_templates_family() {
     let qwen4 = media_dialect(&RenderTemplate::Qwen4(EncodeOptions::default()));
@@ -1224,6 +1330,13 @@ fn the_media_dialect_follows_the_templates_family() {
     assert_eq!(gemma4.video_pad, "");
     assert_eq!(gemma4.video_marker, "");
     assert_eq!(gemma4.video_max_tokens, 0);
+    let glimmer = media_dialect(&RenderTemplate::MuseGlimmer(fake_template()));
+    assert_eq!(glimmer.image_pad, prompt::MUSEGLIMMER.image_pad);
+    assert_eq!(glimmer.image_start, "");
+    assert_eq!(glimmer.video_pad, prompt::MUSEGLIMMER.video_pad);
+    assert_eq!(glimmer.video_marker, prompt::MUSEGLIMMER.video_marker);
+    assert_eq!(glimmer.video_max_tokens, 0);
+    assert_eq!(glimmer.image_wrap, prompt::MUSEGLIMMER.image_wrap);
 }
 
 /// A template that compiles for the family test above.

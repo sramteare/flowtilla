@@ -91,15 +91,16 @@ impl BatchCore {
         }
     }
 
-    /// The line the `_meet` drain ended on: its pairs go to `apply_pmatch` (P1929-1938) and the
-    /// epochs of the snapshot become `epoch` (P1458); an unparsable reply is the `EngineError`
-    /// of P1930-1932.
+    /// The line the `_meet` drain ended on: its pairs go to `apply_pmatch` (process_slots.py:326-338)
+    /// and the epochs of the snapshot become `epoch` (P1458); an unparsable reply is the
+    /// `EngineError` of process_slots.py:324-325.  The `turns` of the reply are stored with `meet`
+    /// (process_batch.py:64-70): a match of the latest turn belongs to this prompt and epoch only.
     fn on_meet_reply(&mut self, line: L, snap_epoch: Vec<i64>, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
         match line {
-            L::Pmatch { handle, pairs } => {
+            L::Pmatch { handle, pairs, turns } => {
                 let reply = match pairs {
                     Some(ps) => {
-                        let fields = pmatch_fields(handle, &ps);
+                        let fields = pmatch_fields(handle, &ps, &turns);
                         board.apply_pmatch(&fields, board.batch)
                     }
                     None => Err(format!(
@@ -107,8 +108,9 @@ impl BatchCore {
                     )),
                 };
                 match reply {
-                    Ok(meet) => {
+                    Ok((meet, turns)) => {
                         self.meet = meet;
+                        self.turns = turns;
                         self.epoch = snap_epoch; // P1458: the epochs of the snapshot
                         if self.events.left {
                             // `_meet` returned; the `GeneratorExit` raised there runs the
@@ -182,10 +184,115 @@ impl BatchCore {
     }
 }
 
-/// The `PMATCH <handle> <match>:<held> ...` words the board's `_meet` reply half parses,
-/// rebuilt from the wire's already-validated pairs: the same words, single spaces.
-fn pmatch_fields(handle: i64, pairs: &[(i64, i64)]) -> Vec<String> {
+/// The `PMATCH <handle> <match>:<held>[:turn] ...` words the board's `_meet` reply half parses,
+/// rebuilt from the wire's already-validated pairs and turn positions: the same words, single
+/// spaces, `:turn` on the positions `turns` lists (process_slots.py:326-330).
+fn pmatch_fields(handle: i64, pairs: &[(i64, i64)], turns: &[usize]) -> Vec<String> {
     let mut fields = vec!["PMATCH".to_string(), handle.to_string()];
-    fields.extend(pairs.iter().map(|(m, h)| format!("{m}:{h}")));
+    fields.extend(pairs.iter().enumerate().map(|(b, (m, h))| {
+        if turns.contains(&b) {
+            format!("{m}:{h}:turn")
+        } else {
+            format!("{m}:{h}")
+        }
+    }));
     fields
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::super::{BatchFacts, EngineFacts, InfoFacts, Prompt, SessionSpec};
+    use super::*;
+
+    fn now(secs: u64) -> Now {
+        Now(Duration::from_secs(secs))
+    }
+
+    /// The `:turn` round-trip (process_slots.py:316-338, process_batch.py:64-70): the wire's
+    /// pairs and turn positions come back out of `apply_pmatch` through the rebuilt `PMATCH`
+    /// words, the core stores the reply's turns with its `meet`, and the solo pick - which reads
+    /// `self.turns` - claims the session's slot the reply lists.
+    #[test]
+    fn the_reply_turn_rides_the_rebuilt_words_into_the_board() {
+        let parsed = L::parse("PMATCH 7 300:900:turn 0:0");
+        let L::Pmatch {
+            handle,
+            pairs: Some(pairs),
+            turns,
+        } = &parsed
+        else {
+            panic!("the wire must parse the reply as a PMATCH with pairs");
+        };
+        // the rebuild: `:turn` comes back on the listed positions, the same words the line carried
+        let fields = pmatch_fields(*handle, pairs, turns);
+        assert_eq!(
+            fields,
+            vec![
+                "PMATCH".to_string(),
+                "7".to_string(),
+                "300:900:turn".to_string(),
+                "0:0".to_string()
+            ]
+        );
+        // ...and `apply_pmatch` reads them back: the match, the turns, the idle held correction
+        let mut board = SlotBoard::new(2);
+        board.held[0] = 9;
+        board.held[1] = 9;
+        let Ok((meet, read_turns)) = board.apply_pmatch(&fields, 2) else {
+            panic!("apply_pmatch must read the rebuilt words")
+        };
+        assert_eq!(meet, vec![300, 0]);
+        assert_eq!(read_turns, *turns);
+        assert_eq!(board.held, vec![900, 0]);
+
+        // the whole `on_meet_reply` path: the turns ride into the core with the meet, and the
+        // solo pick then claims the session's own turn slot
+        let spec = SessionSpec {
+            prompt: Prompt::Ids(vec![1, 2, 3]),
+            max_new: 5,
+            keys: String::new(),
+            embeddings: None,
+            session: Some("A".to_string()),
+            pin_session: false,
+        };
+        let facts = EngineFacts {
+            can_stop: false,
+            silence_s: 300.0,
+            info: InfoFacts {
+                solo_any_slot: true,
+                ..InfoFacts::default()
+            },
+            eos_ids: Vec::new(),
+            max_context: 4096,
+            known_ctx: 4096,
+            batch: BatchFacts {
+                continuous: false,
+                slot_cache: true,
+                prefill_yield_media: false,
+            },
+            slot_context: None,
+        };
+        let (mut core, _start) = BatchCore::start(&spec, &facts, now(1));
+        core.n = 1000; // the reply's match is part of the prompt: 300 < size 1000
+        let mut board = SlotBoard::new(2);
+        board.owner[0] = Some("A".to_string()); // the session owns slot 0
+        board.held[0] = 900; // the engine's count outgrows the match: only the turn keeps it
+        let snap = board.epoch.clone();
+        let mut out = Vec::new();
+        core.on_meet_reply(parsed, snap.clone(), now(2), &mut board, &mut out);
+        assert_eq!(core.meet, vec![300, 0]);
+        assert_eq!(core.turns, vec![0]);
+        assert_eq!(core.epoch, snap); // P1458: the epochs of the snapshot
+
+        // the pick read the reply's turns: the session's own slot 0 (held 900
+        // against the match 300) is claimed for the run, not an unowned slot
+        // (process_slots.py:345-404)
+        assert_eq!(core.solo_slot, Some(0));
+        assert!(board.busy[0]);
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, Output::Send(Command::SGen { slot, .. }) if *slot == 0)));
+    }
 }

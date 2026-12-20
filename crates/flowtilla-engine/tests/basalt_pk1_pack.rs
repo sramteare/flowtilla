@@ -338,6 +338,31 @@ fn dialect_gemma4_is_picked_by_its_arch_alone() {
 }
 
 #[test]
+fn dialect_museglimmer_is_picked_by_its_arch_alone() {
+    assert_eq!(
+        dialect_for(Some("museglimmer"), None, None),
+        Ok(DialectKind::MuseGlimmer)
+    );
+    assert_eq!(
+        dialect_for(Some("museglimmer"), None, Some("qwen4")),
+        Ok(DialectKind::MuseGlimmer)
+    );
+    assert_eq!(
+        dialect_for(Some("museglimmer"), Some(QWEN4_TEMPLATE), None),
+        Ok(DialectKind::MuseGlimmer)
+    );
+}
+
+#[test]
+fn dialect_museglimmer_reads_video_and_has_no_own_video_budget() {
+    assert_eq!(
+        DialectKind::MuseGlimmer.video_pad(),
+        flowtilla_models::museglimmer_dialect::VIDEO_PAD
+    );
+    assert_eq!(DialectKind::MuseGlimmer.video_max_tokens(), 0);
+}
+
+#[test]
 fn dialect_unknown_arch_is_refused_with_pythons_text() {
     assert_eq!(
         dialect_text(Some("llama7"), None, None),

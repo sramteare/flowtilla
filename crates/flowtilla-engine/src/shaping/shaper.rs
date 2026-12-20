@@ -88,6 +88,27 @@ impl ShapeDialect {
             no_think_lead: flowtilla_models::gemma4_dialect::NOTHINK_LEAD.to_string(),
         }
     }
+
+    /// The Muse Glimmer dialect's values (`BASALT/serve/models/museglimmer.py`
+    /// L238-243, the base class `BASALT/serve/models/__init__.py` L20-35):
+    /// the texts of [`DialectTexts::museglimmer`], `reasoning_ban` stays the
+    /// base class's empty (L24: Muse Glimmer sets none),
+    /// `forced_call_ends_reply` is the base class's false (L25) and
+    /// `no_think_lead` the base class's empty (L26). The `stop_ids` are the
+    /// caller's: the dialect's stop texts (`STOP_TEXTS = (EOT, END_TEXT)`,
+    /// L239) encoded `parse_special=True` by the `stop_ids` property
+    /// (`serve/service.py` 156-161) need the model's tokenizer, which only
+    /// the kit's caller holds.
+    #[must_use]
+    pub fn museglimmer(stop_ids: Vec<u32>) -> Self {
+        Self {
+            texts: DialectTexts::museglimmer(),
+            stop_ids,
+            reasoning_ban: String::new(),
+            forced_call_ends_reply: false,
+            no_think_lead: String::new(),
+        }
+    }
 }
 
 /// Everything the Shaper needs from the request and the service, as data.

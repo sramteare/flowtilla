@@ -51,26 +51,13 @@ pub fn effort_level(level: &str) -> Result<String, String> {
 
 /// The `Gemma4` `caps` (basalt @ 0db0a4faa, serve/models/gemma4.py 398-399)
 /// as the JSON object `/props` answers under `chat_template_caps`
-/// (`dict(dialect.caps)`), in Python's key order.
+/// (`dict(dialect.caps)`), in Python's key order - the shared
+/// [`caps_json`](super::caps_json) build over [`gemma4_dialect::CAPS`], the
+/// same build [`deepseek41::caps_json`](super::deepseek41::caps_json) and
+/// [`museglimmer::caps_json`](super::museglimmer::caps_json) do.
 #[must_use]
 pub fn caps_json() -> Map<String, Value> {
-    let caps = gemma4_dialect::CAPS;
-    let mut map = Map::new();
-    map.insert("supports_tool_calls".to_string(), json!(caps.supports_tool_calls));
-    map.insert(
-        "supports_parallel_tool_calls".to_string(),
-        json!(caps.supports_parallel_tool_calls),
-    );
-    map.insert(
-        "supports_reasoning_effort".to_string(),
-        json!(caps.supports_reasoning_effort),
-    );
-    map.insert("supports_system_role".to_string(), json!(caps.supports_system_role));
-    map.insert(
-        "supports_preserve_reasoning".to_string(),
-        json!(caps.supports_preserve_reasoning),
-    );
-    map
+    super::caps_json(&gemma4_dialect::CAPS)
 }
 
 /// Build the `Gemma4` chat render of one model: the pack's own Jinja template

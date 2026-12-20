@@ -411,7 +411,7 @@ fn pick_slot_matches_python() {
     let mut bad: Vec<String> = Vec::new();
     for (i, c) in PICK.iter().enumerate() {
         let board = board4(&c.t);
-        let got = board.pick_slot(c.meet, c.size, c.ses, c.pin);
+        let got = board.pick_slot(c.meet, c.size, c.ses, c.pin, &[]);
         if got != c.want {
             bad.push(format!("{i:02}: got {got:?}, Python {want:?}", want = c.want));
         }
@@ -616,17 +616,24 @@ fn words(line: &str) -> Vec<String> {
 fn pmatch_reply_moves_idle_held() {
     let mut b = SlotBoard::new(3);
     b.busy[1] = true;
-    let meet = b.apply_pmatch(&words("PMATCH 7 5:3 9:8 0:0"), 3).unwrap();
+    let (meet, turns) = b.apply_pmatch(&words("PMATCH 7 5:3 9:8 0:0"), 3).unwrap();
     assert_eq!(meet, vec![5, 9, 0]);
+    assert_eq!(turns, Vec::<usize>::new());
     assert_eq!(b.held[0], 3); // idle: the engine's count corrects ours (P1932-1933)
     assert_eq!(b.held[1], 0); // busy: untouched
     assert_eq!(b.held[2], 0);
     // fewer words than slots: the rest stay 0, no held correction there
-    assert_eq!(b.apply_pmatch(&words("PMATCH 8 4:2"), 3).unwrap(), vec![4, 0, 0]);
+    assert_eq!(
+        b.apply_pmatch(&words("PMATCH 8 4:2"), 3).unwrap(),
+        (vec![4, 0, 0], Vec::<usize>::new())
+    );
     assert_eq!(b.held[0], 2);
     assert_eq!(b.held[2], 0);
     // words past `batch` are never read (P1930): a malformed one there is no error
-    assert_eq!(b.apply_pmatch(&words("PMATCH 9 1:1 oops"), 1).unwrap(), vec![1]);
+    assert_eq!(
+        b.apply_pmatch(&words("PMATCH 9 1:1 oops"), 1).unwrap(),
+        (vec![1], Vec::<usize>::new())
+    );
     // malformed: Python's `EngineError` text (P1936-1938), the slots read before the bad word
     // keeping their correction as Python's loop leaves it
     let err = b.apply_pmatch(&words("PMATCH 9 1:1 oops:1 2:2"), 3).unwrap_err();
@@ -639,7 +646,10 @@ fn pmatch_reply_moves_idle_held() {
     assert!(b.apply_pmatch(&words("PMATCH 9 1:2:3"), 3).is_err()); // too many values
     assert!(b.apply_pmatch(&words("PMATCH 9 1"), 3).is_err()); // too few
                                                                // a bare `PMATCH <handle>` answers all-zero without an error
-    assert_eq!(b.apply_pmatch(&words("PMATCH 10"), 2).unwrap(), vec![0, 0]);
+    assert_eq!(
+        b.apply_pmatch(&words("PMATCH 10"), 2).unwrap(),
+        (vec![0, 0], Vec::<usize>::new())
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

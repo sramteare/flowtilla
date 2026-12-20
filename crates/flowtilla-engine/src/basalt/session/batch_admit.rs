@@ -129,6 +129,7 @@ impl BatchCore {
             self.size(),
             self.spec.session.as_deref(),
             self.spec.pin_session,
+            &self.turns,
         );
         if let (Some(ticket), Some(slot)) = (self.ticket, chosen) {
             if board.admission.may_go(ticket) {

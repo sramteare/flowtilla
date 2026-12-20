@@ -46,6 +46,20 @@ pub struct Config {
     /// refusal. A load that is waiting for it is bounded by `MIN_FREE_VRAM_WAIT_S`
     /// and re-read every `MIN_FREE_VRAM_POLL_S`.
     pub min_free_vram_mib: u64,
+    /// Re-place a resident model onto a more preferred placement once it has
+    /// been idle this long (grow); `None` is off. Phase 6 step 7, the
+    /// reload-based first piece.
+    pub replace_grace: Option<Duration>,
+}
+
+/// Why a model's engine is being ended for a re-place (Phase 6 step 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplaceKind {
+    /// The model moves to an EARLIER (more preferred) group.
+    Grow,
+    /// The model moves to a placement with FEWER cards because a newcomer (another
+    /// model's load or a reserve) takes one of its cards (see `replace::shrink_mark`).
+    Shrink,
 }
 
 impl Default for Config {
@@ -58,6 +72,7 @@ impl Default for Config {
             idle_sleep: None,
             idle_unload: None,
             min_free_vram_mib: 0,
+            replace_grace: None,
         }
     }
 }
@@ -163,6 +178,14 @@ pub struct Model {
     /// [`crate::api::Setup::seed_requests`]); a totals reset zeroes it
     /// (`Event::TotalsReset`).
     pub requests_done: u64,
+    /// The loads of this model that ended well since the router started, each
+    /// counted where the load's answer lands ([`crate::schedule`]'s
+    /// `load_answered`, the one place a load is recorded as succeeded). The
+    /// eager start-up load's row poll reads it beside the state word: a re-place
+    /// can unload the model between two polls, so a finished load stands even
+    /// where the row no longer says `loaded` (2026-12-19, the shrink that ended
+    /// the model 0.1 ms after the load).
+    pub loads_done: u64,
 }
 
 /// One model's totals reset in flight (TM10b-2a M2, [`Core::totals_resets`]).
@@ -208,6 +231,7 @@ impl Model {
             pack: None,
             flags: None,
             requests_done: 0,
+            loads_done: 0,
         }
     }
 }
@@ -441,6 +465,13 @@ pub struct Core {
     pub swap: Option<Swap>,
     /// The model being unloaded, which holds new turns and swaps (F10, P3, E1).
     pub unloading: Option<ModelId>,
+    /// The models whose engine is being ended for a re-place (Phase 6 step 7)
+    /// and that get a preload once Cold; empty unless `Config::replace_grace`
+    /// is set.
+    pub replacing: BTreeMap<ModelId, ReplaceKind>,
+    /// When a counted turn of the model last left, read by the re-place's idle
+    /// clock (Phase 6 step 7).
+    pub last_turn_end: BTreeMap<ModelId, Instant>,
     /// The placement the router chose per model, till it loads (F7, R1.9).
     pub choice: BTreeMap<ModelId, PlacementId>,
     /// The round-robin pointer per (model, group) (R1.6, F7 `_round_up`).
@@ -576,6 +607,8 @@ impl Core {
             residents: Vec::new(),
             swap: None,
             unloading: None,
+            replacing: BTreeMap::new(),
+            last_turn_end: BTreeMap::new(),
             choice: BTreeMap::new(),
             round: BTreeMap::new(),
             holds: BTreeMap::new(),

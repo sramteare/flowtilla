@@ -369,6 +369,29 @@ pub struct Turn {
     pub live: Option<TurnLive>,
 }
 
+impl Turn {
+    /// A queued turn of `model` that holds nothing once granted and asks for no
+    /// generation of its own (a preload's or a hold's, T1/F8/R2.3), with the queue
+    /// deadline every queued turn carries.
+    #[must_use]
+    pub fn queued_bare(model: ModelId, kind: TurnKind, now: Instant) -> Self {
+        Self {
+            model,
+            kind,
+            holds: false,
+            own_generation: false,
+            state: TurnState::Queued {
+                at: now,
+                deadline: now + crate::bounds::QUEUE_DEADLINE,
+            },
+            error: None,
+            session: None,
+            prefix: String::new(),
+            live: None,
+        }
+    }
+}
+
 /// Where a hold is (R2.1): `booked -> draining -> resident`, and the three
 /// terminal states.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1240,6 +1263,12 @@ pub struct ModelStatus {
     /// The MiB the parked state holds (R3.2's `held_mib`), summed over the
     /// replicas; `None` where nothing stands asleep.
     pub parked_mib: Option<u64>,
+    /// The loads of this model that ended well since the router started (the
+    /// model's own count, [`crate::core::state::Model::loads_done`]): the eager
+    /// start-up load's row poll reads it beside the state word, because a
+    /// re-place can unload the model between two polls and a finished load is
+    /// then the standing row the poll missed.
+    pub loads_done: u64,
 }
 
 /// What a command's answer carries (T10, R2.5, R2.6, F10, E1, R2.9, R5).

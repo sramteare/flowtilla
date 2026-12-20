@@ -34,6 +34,9 @@ struct PackSpec<'a> {
     template: Option<&'a str>,
     pre: Option<&'a str>,
     skip: &'a [&'a str],
+    /// Further `gguf_kv` entries the test bends (P5: the Muse Glimmer encoder's
+    /// `museglimmer.vision.block_count`, which the in-engine vision check reads).
+    kv: &'a [(&'a str, Value)],
 }
 
 impl Default for PackSpec<'_> {
@@ -45,6 +48,7 @@ impl Default for PackSpec<'_> {
             template: None,
             pre: Some("qwen4"),
             skip: &[],
+            kv: &[],
         }
     }
 }
@@ -117,6 +121,9 @@ fn gguf_kv(spec: &PackSpec) -> Value {
     }
     if let Some(protocol) = spec.protocol {
         kv.insert("tokenizer.chat_protocol".to_string(), json!(protocol));
+    }
+    for (key, value) in spec.kv {
+        kv.insert((*key).to_string(), value.clone());
     }
     Value::Object(kv)
 }
@@ -379,6 +386,104 @@ fn a_deepseek41_pack_boots_as_deepseek41() {
     assert!(
         err.contains("model ds41: dialect DeepSeek41,"),
         "the start-up log names the DeepSeek41 dialect for the model: {err}"
+    );
+    assert!(
+        cache_folder(&home, &meta).is_dir(),
+        "the model's cache folder {} exists after boot",
+        cache_folder(&home, &meta).display()
+    );
+}
+
+/// A synthetic `museglimmer` pack (arch `museglimmer`, `pre` `museglimmer`, a
+/// small chat template) boots as `MuseGlimmer`: the start-up log names the
+/// `MuseGlimmer` dialect for the model and the model's cache folder exists -
+/// the shaping kit builds off the pack's tokenizer sections, so nothing is
+/// half-booted.
+#[test]
+fn a_museglimmer_pack_boots_as_museglimmer() {
+    let dir = support::scratch("mg-boot");
+    let spec = PackSpec {
+        arch: Some("museglimmer"),
+        pre: Some("museglimmer"),
+        template: Some(support::GLIMMER_TEMPLATE),
+        ..PackSpec::default()
+    };
+    let (pack, meta) = write_pack_at(&dir, "mg.basalt", &spec);
+    let (home, _code, err) = boot("mg-boot", &pack, "mg", json!({}));
+    assert!(
+        err.contains("model mg: dialect MuseGlimmer,"),
+        "the start-up log names the MuseGlimmer dialect for the model: {err}"
+    );
+    assert!(
+        cache_folder(&home, &meta).is_dir(),
+        "the model's cache folder {} exists after boot",
+        cache_folder(&home, &meta).display()
+    );
+}
+
+/// The Muse Glimmer dialect encodes images IN the engine (basalt @ v0.10.0
+/// `serve/engine/modelfile.py` 125-131), so a sidecar mode is refused at the
+/// start-up book with Python's text, naming the model: `--vision cpu` cannot
+/// encode in the engine.
+#[test]
+fn a_museglimmer_pack_with_a_sidecar_vision_is_refused_naming_the_mode() {
+    let dir = support::scratch("mg-cpu");
+    let spec = PackSpec {
+        arch: Some("museglimmer"),
+        pre: Some("museglimmer"),
+        template: Some(support::GLIMMER_TEMPLATE),
+        ..PackSpec::default()
+    };
+    let (pack, _meta) = write_pack_at(&dir, "mg.basalt", &spec);
+    let (_home, code, err) = boot("mg-cpu", &pack, "mg", json!({"vision": "cpu"}));
+    assert_eq!(code, Some(2), "the refused start exits with the refusal code: {err}");
+    assert!(err.contains("model mg"), "the refusal names the model: {err}");
+    assert!(
+        err.contains("this model's images are encoded in the engine: --vision dynamic, not cpu"),
+        "the refusal carries Python's words naming the mode: {err}"
+    );
+}
+
+/// `--vision dynamic` on a Muse Glimmer pack whose `gguf_kv` holds no
+/// `museglimmer.vision.block_count`: the file carries no image encoder, and the
+/// start is refused with Python's text (`serve/engine/modelfile.py` 128-130).
+#[test]
+fn a_museglimmer_pack_with_dynamic_vision_and_no_encoder_is_refused() {
+    let dir = support::scratch("mg-noencoder");
+    let spec = PackSpec {
+        arch: Some("museglimmer"),
+        pre: Some("museglimmer"),
+        template: Some(support::GLIMMER_TEMPLATE),
+        ..PackSpec::default()
+    };
+    let (pack, _meta) = write_pack_at(&dir, "mg.basalt", &spec);
+    let (_home, code, err) = boot("mg-noencoder", &pack, "mg", json!({"vision": "dynamic"}));
+    assert_eq!(code, Some(2), "the refused start exits with the refusal code: {err}");
+    assert!(err.contains("model mg"), "the refusal names the model: {err}");
+    assert!(
+        err.contains("this model file has no image encoder; drop --vision"),
+        "the refusal carries Python's words: {err}"
+    );
+}
+
+/// The same pack WITH the encoder's block count in `gguf_kv`
+/// (`museglimmer.vision.block_count`) boots on `--vision dynamic`: the engine
+/// holds the tower, so the check passes and the model launches.
+#[test]
+fn a_museglimmer_pack_with_dynamic_vision_and_the_encoder_key_boots() {
+    let dir = support::scratch("mg-encoder");
+    let spec = PackSpec {
+        arch: Some("museglimmer"),
+        pre: Some("museglimmer"),
+        template: Some(support::GLIMMER_TEMPLATE),
+        kv: &[("museglimmer.vision.block_count", json!(50))],
+        ..PackSpec::default()
+    };
+    let (pack, meta) = write_pack_at(&dir, "mg.basalt", &spec);
+    let (home, _code, err) = boot("mg-encoder", &pack, "mg", json!({"vision": "dynamic"}));
+    assert!(
+        err.contains("model mg: dialect MuseGlimmer,"),
+        "the start-up log names the MuseGlimmer dialect for the model: {err}"
     );
     assert!(
         cache_folder(&home, &meta).is_dir(),

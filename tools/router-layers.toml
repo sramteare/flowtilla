@@ -193,6 +193,12 @@ park = ["core", "bounds"]
 "park::evict" = ["core", "bounds", "choice", "park"]
 "park::wake" = ["core", "park"]
 sleep = ["core", "bounds", "sleep"]
+# Task R1 (Phase 6 step 7): `replace` is the re-place module - it ends a
+# resident model's engine through the one owner of an unload
+# (`schedule::fail::open_unload`), reads the pick (`choice`) and the core's
+# transitions, and nothing reaches back into it from `schedule`, so the graph
+# stays a tree.
+replace = ["core", "bounds", "choice", "schedule::fail"]
 # `sleep` split into submodules (task 11b, the file grew past 400 lines); a
 # submodule reaches the core, the bounds and its siblings, and nothing else.
 # Task A5: the idle unload opens through the one owner of an unload

@@ -2926,8 +2926,9 @@ pub(crate) fn py_json_dumps_text(text: &str) -> String {
 
 /// Python `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`: the
 /// value as JSON with no space around the separators (the Gemma 4 parser's
-/// streamed argument value, gemma4.py 147), which `serde_json::to_string`
-/// does not produce either.
+/// streamed argument value, gemma4.py 147; the Muse Glimmer parser's streamed
+/// arguments, museglimmer.py:143), which `serde_json::to_string` does not
+/// produce either.
 pub(crate) fn py_json_dumps_compact(value: &Value) -> String {
     let mut out = String::new();
     py_dump_into(value, false, ",", ":", &mut out);

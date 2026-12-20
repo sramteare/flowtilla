@@ -58,6 +58,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     // `serve/server.py:637-668 @ basalt 0db0a4faa`, in the Python's order.
     reject_empty_api_key_word(&cli.words)?;
     reject_negative_outside_mib(settings)?;
+    reject_bad_replace_grace(settings)?;
     let max_payload = max_payload_bytes(settings)?;
     let raw_key = key_from_cli(cli)?;
     let api_key = security::api_key_of(&raw_key).map_err(|e| format!("{e}: give a key, or leave --api-key out"))?;
@@ -108,7 +109,8 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
 /// on the server's path: [`server_config`] refuses it at start-up
 /// ([`reject_negative_outside_mib`]), so the `u64` conversion below stands
 /// for the width check alone, never a silent clamp of the Python's negative
-/// form to the off value 0.
+/// form to the off value 0. `--replace-grace` is a server option read off the
+/// merged server words, no Python counterpart (Phase 6 step 7).
 #[must_use]
 pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config {
     flowtilla_router::api::Config {
@@ -116,6 +118,7 @@ pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config 
         outside_mib: u64::try_from(settings.args.outside_mib).unwrap_or(0),
         idle_sleep: idle_bound(settings.idle_sleep()),
         idle_unload: idle_bound(settings.idle_unload()),
+        replace_grace: replace_grace_of(settings.args.replace_grace),
         ..flowtilla_router::api::Config::default()
     }
 }
@@ -154,6 +157,19 @@ fn idle_bound(value: Option<f64>) -> Option<std::time::Duration> {
         return Some(std::time::Duration::from_secs(u64::MAX));
     }
     Some(std::time::Duration::from_secs_f64(seconds))
+}
+
+/// The grace seconds a `--replace-grace` word gives the router's bound: `None`
+/// and 0 are the check off; a positive finite number within the `Duration`
+/// range is the bound. A negative, NaN, infinite or too-large number is
+/// refused at start-up ([`reject_bad_replace_grace`]) before this runs, and
+/// the catch-all maps any such value to `None` (off) (Phase 6 step 7).
+fn replace_grace_of(seconds: Option<f64>) -> Option<std::time::Duration> {
+    let seconds = seconds?;
+    if seconds == 0.0 {
+        return None;
+    }
+    std::time::Duration::try_from_secs_f64(seconds).ok()
 }
 
 /// One model's idle-sleep facts for [`idle_announce`].
@@ -372,6 +388,21 @@ fn reject_empty_api_key_word(words: &[String]) -> Result<(), String> {
 fn reject_negative_outside_mib(settings: &ModelSettings) -> Result<(), String> {
     if settings.args.outside_mib < 0 {
         return Err(OUTSIDE_MIB_REFUSAL.to_owned());
+    }
+    Ok(())
+}
+
+/// A `--replace-grace` that is not a number of seconds, 0 or more (negative,
+/// NaN, infinite or past the `Duration` range - command line or the config
+/// file's `"server"` section, both landing in the merged settings) is a refused
+/// start, like the negative `--outside-mib`: the router's `Config.replace_grace`
+/// is an `Option<Duration>` with no safe mapping for such a value, so start-up
+/// refuses it before [`replace_grace_of`] runs (Phase 6 step 7).
+fn reject_bad_replace_grace(settings: &ModelSettings) -> Result<(), String> {
+    if let Some(seconds) = settings.args.replace_grace {
+        if std::time::Duration::try_from_secs_f64(seconds).is_err() {
+            return Err("--replace-grace must be a number of seconds, 0 or more".to_owned());
+        }
     }
     Ok(())
 }
@@ -1660,5 +1691,35 @@ mod tests {
         );
         assert_eq!(idle_bound(Some(120.5)), Some(std::time::Duration::from_secs_f64(120.5)));
         assert_eq!(idle_bound(Some(300.0)), Some(std::time::Duration::from_secs_f64(300.0)));
+    }
+
+    // The grace figures a `--replace-grace` value maps to (Phase 6 step 7):
+    // unset and the falsy 0 are the check off; a positive finite number is the
+    // bound. Negative/NaN/infinite are refused at start-up before this runs
+    // (`reject_bad_replace_grace`), so this maps them to `None` (off).
+    #[test]
+    fn replace_grace_of_figures() {
+        assert_eq!(replace_grace_of(None), None);
+        assert_eq!(replace_grace_of(Some(0.0)), None, "0 is the check off");
+        assert_eq!(replace_grace_of(Some(60.0)), Some(std::time::Duration::from_secs(60)));
+        assert_eq!(replace_grace_of(Some(0.5)), Some(std::time::Duration::from_millis(500)));
+        assert_eq!(
+            replace_grace_of(Some(1e20)),
+            None,
+            "past the Duration range is off, never a panic"
+        );
+        assert_eq!(replace_grace_of(Some(f64::NAN)), None);
+    }
+
+    // A `--replace-grace` that is not a number of seconds, 0 or more is a
+    // refused start, like the negative `--outside-mib`
+    // (`negative_outside_mib_is_refused`).
+    #[test]
+    fn negative_replace_grace_is_refused() {
+        let want = "--replace-grace must be a number of seconds, 0 or more";
+        assert_eq!(refused(&["--replace-grace", "-1"]), want);
+        assert_eq!(refused(&["--replace-grace", "nan"]), want);
+        assert_eq!(refused(&["--replace-grace", "inf"]), want);
+        assert_eq!(refused(&["--replace-grace", "1e20"]), want);
     }
 }
