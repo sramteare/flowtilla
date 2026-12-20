@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import hashlib
 import json
 import os
@@ -77,6 +78,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tomllib
 from collections import Counter
 from pathlib import Path
 
@@ -700,6 +702,281 @@ def word_changes(added, removed, old_words, new_words):
 
 
 # --------------------------------------------------------------------------
+# Part 3: changed Python symbols (EU9 B2)
+# --------------------------------------------------------------------------
+
+
+def _is_docstring(node):
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
+def _strip_docstrings(node):
+    """A copy of `node` with every def/class docstring in its subtree removed.
+
+    The node's own docstring (and those of nested defs/classes, which are
+    reported as their own symbols when top-level) is prose: removing it,
+    together with ast.dump(include_attributes=False), makes a
+    docstring/comment/blank-line/line-number/reformat-only edit hash the
+    same. Comments and blank lines never reach the AST at all.
+    """
+    node = copy.deepcopy(node)
+    for child in ast.walk(node):
+        body = getattr(child, "body", None)
+        if isinstance(body, list) and body and _is_docstring(body[0]):
+            del body[0]
+    return node
+
+
+def _symbol_hash(node):
+    dumped = ast.dump(_strip_docstrings(node), include_attributes=False)
+    return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
+
+
+def symbols_from_source(path, text):
+    """([{"name", "path", "hash"}], unparsable-or-None) for one file's text.
+
+    Top-level functions and classes, plus direct methods as Class.method.
+    Nested functions/classes are not symbols of their own; their bodies are
+    part of the enclosing node's hash.
+    """
+    try:
+        tree = ast.parse(text)
+    except Exception as exc:
+        return [], {"path": path, "error": str(exc)}
+    symbols = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            symbols.append(
+                {"name": node.name, "path": path, "hash": _symbol_hash(node)}
+            )
+        elif isinstance(node, ast.ClassDef):
+            symbols.append(
+                {"name": node.name, "path": path, "hash": _symbol_hash(node)}
+            )
+            for child in node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    symbols.append(
+                        {"name": f"{node.name}.{child.name}", "path": path,
+                         "hash": _symbol_hash(child)}
+                    )
+    return symbols, None
+
+
+def serve_py_files(tree, rev):
+    """Every *.py under serve/ at rev, sorted, except the ignored rules.
+
+    serve/tests/* and serve/web/* are counted only under "Ignored" in every
+    other section, so their symbols are not porting work either.
+    """
+    out = git(tree, "ls-tree", "-r", "-z", "--name-only", rev, "--", "serve/")
+    return sorted(
+        p for p in out.split("\0")
+        if p.endswith(".py") and rules.classify(p) != rules.IGNORED
+    )
+
+
+def symbol_table(tree, rev):
+    """(symbol entries, unparsable entries) for serve/**/*.py at rev."""
+    entries = []
+    unparsable = []
+    for path in serve_py_files(tree, rev):
+        try:
+            text = git(tree, "show", f"{rev}:{path}")
+        except Exception as exc:
+            unparsable.append({"path": path, "rev": rev, "error": str(exc)})
+            continue
+        found, bad = symbols_from_source(path, text)
+        if bad is not None:
+            bad["rev"] = rev
+            unparsable.append(bad)
+        else:
+            entries.extend(found)
+    return entries, unparsable
+
+
+def _symbol_row(name, old_path, new_path):
+    return {"name": name, "old_path": old_path, "new_path": new_path}
+
+
+def diff_symbols(old_entries, new_entries):
+    """Move-aware delta of two symbol tables.
+
+    Matching, in order: (1) by (name, path) -- same hash unchanged,
+    different hash changed; (2) by (name, hash) when exactly one old and
+    one new remain and the paths differ -- moved; (3) by name when exactly
+    one old and one new remain -- changed (moved too). Anything left is
+    removed (old only) or added (new only), reported by full path::Name
+    so a duplicated name is never paired by guesswork.
+    """
+    changed, moved, added, removed = [], [], [], []
+    old_left = list(range(len(old_entries)))
+    new_left = list(range(len(new_entries)))
+
+    old_by_key = {}
+    for i in old_left:
+        old_by_key.setdefault(
+            (old_entries[i]["name"], old_entries[i]["path"]), []).append(i)
+    new_by_key = {}
+    for i in new_left:
+        new_by_key.setdefault(
+            (new_entries[i]["name"], new_entries[i]["path"]), []).append(i)
+    for key in sorted(set(old_by_key) & set(new_by_key)):
+        old_group = sorted(old_by_key[key], key=lambda i: old_entries[i]["hash"])
+        new_group = sorted(new_by_key[key], key=lambda i: new_entries[i]["hash"])
+        for old_i, new_i in zip(old_group, new_group):
+            old_left.remove(old_i)
+            new_left.remove(new_i)
+            if old_entries[old_i]["hash"] != new_entries[new_i]["hash"]:
+                changed.append(_symbol_row(
+                    key[0], key[1], key[1]))
+
+    def remaining_groups(keyfn):
+        old_groups, new_groups = {}, {}
+        for i in old_left:
+            old_groups.setdefault(keyfn(old_entries[i]), []).append(i)
+        for i in new_left:
+            new_groups.setdefault(keyfn(new_entries[i]), []).append(i)
+        return old_groups, new_groups
+
+    old_groups, new_groups = remaining_groups(
+        lambda e: (e["name"], e["hash"]))
+    for key in sorted(set(old_groups) & set(new_groups)):
+        if len(old_groups[key]) == 1 and len(new_groups[key]) == 1:
+            old_i, new_i = old_groups[key][0], new_groups[key][0]
+            if old_entries[old_i]["path"] != new_entries[new_i]["path"]:
+                old_left.remove(old_i)
+                new_left.remove(new_i)
+                moved.append(_symbol_row(
+                    key[0], old_entries[old_i]["path"],
+                    new_entries[new_i]["path"]))
+
+    old_groups, new_groups = remaining_groups(lambda e: e["name"])
+    for key in sorted(set(old_groups) & set(new_groups)):
+        if len(old_groups[key]) == 1 and len(new_groups[key]) == 1:
+            old_i, new_i = old_groups[key][0], new_groups[key][0]
+            if old_entries[old_i]["path"] != new_entries[new_i]["path"]:
+                old_left.remove(old_i)
+                new_left.remove(new_i)
+                changed.append(_symbol_row(
+                    key, old_entries[old_i]["path"],
+                    new_entries[new_i]["path"]))
+
+    for i in old_left:
+        removed.append(_symbol_row(old_entries[i]["name"],
+                                   old_entries[i]["path"], None))
+    for i in new_left:
+        added.append(_symbol_row(new_entries[i]["name"], None,
+                                 new_entries[i]["path"]))
+    for rows in (changed, moved, added, removed):
+        rows.sort(key=lambda r: (r["name"], r["old_path"] or "",
+                                 r["new_path"] or ""))
+    return {"changed": changed, "moved": moved, "added": added,
+            "removed": removed}
+
+
+def load_manifest(pin_path):
+    """{stem: {"python": [...], "rust": [...]}} from a basalt-ref.toml.
+
+    A missing file or a missing python/rust key is an empty list, never
+    an error; a file that exists but does not parse is a usage error.
+    """
+    path = Path(pin_path)
+    if not path.is_file():
+        return {}
+    data = {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        die(f"--pin-file cannot be read: {path}: {exc}")
+    except tomllib.TOMLDecodeError as exc:
+        die(f"--pin-file is not valid TOML: {path}: {exc}")
+    goldens = data.get("goldens") if isinstance(data, dict) else None
+    manifest = {}
+    if not isinstance(goldens, dict):
+        return manifest
+    for stem, entry in goldens.items():
+        if not isinstance(entry, dict):
+            continue
+        def _strings(key):
+            value = entry.get(key)
+            return [item for item in value
+                    if isinstance(item, str)] if isinstance(value, list) else []
+        manifest[stem] = {"python": _strings("python"),
+                          "rust": _strings("rust")}
+    return manifest
+
+
+def _owner_maps(manifest):
+    """(exact, by_name) owner maps: key -> {"goldens": set, "rust": set}."""
+    exact, by_name = {}, {}
+
+    def add(table, key, stem, rust):
+        slot = table.setdefault(key, {"goldens": set(), "rust": set()})
+        slot["goldens"].add(stem)
+        slot["rust"].update(rust)
+
+    for stem, entry in manifest.items():
+        for spec in entry["python"]:
+            if "::" not in spec:
+                continue
+            path, name = spec.split("::", 1)
+            add(exact, (path, name), stem, entry["rust"])
+            add(by_name, name, stem, entry["rust"])
+    return exact, by_name
+
+
+def _owners_for(row, kind, exact, by_name):
+    """(goldens, rust) for one delta row, sorted.
+
+    Changed/removed/moved match by name AND the OLD path (a manifest is
+    written against the old pin); a moved symbol also matches by name
+    alone, since its path changed. Added symbols match by new path only.
+    """
+    if kind == "added":
+        slot = exact.get((row["new_path"], row["name"]))
+    elif row["old_path"]:
+        slot = exact.get((row["old_path"], row["name"]))
+        if slot is None and row["new_path"] and row["new_path"] != row["old_path"]:
+            slot = by_name.get(row["name"])
+    else:
+        slot = None
+    if not slot:
+        return [], []
+    return sorted(slot["goldens"]), sorted(slot["rust"])
+
+
+def symbol_delta(tree, old, new, pin_path):
+    """The "symbols" report value: delta enriched with golden/Rust owners."""
+    old_entries, old_bad = symbol_table(tree, old)
+    new_entries, new_bad = symbol_table(tree, new)
+    delta = diff_symbols(old_entries, new_entries)
+    exact, by_name = _owner_maps(load_manifest(pin_path))
+    for kind in ("changed", "moved", "added", "removed"):
+        for row in delta[kind]:
+            goldens, rust = _owners_for(row, kind, exact, by_name)
+            row["goldens"], row["rust"] = goldens, rust
+    unparsable = []
+    for entry in sorted(old_bad + new_bad,
+                        key=lambda e: (e["path"], e["rev"])):
+        unparsable.append({
+            "name": "",
+            "path": entry["path"],
+            "rev": entry["rev"],
+            "error": entry["error"],
+            "old_path": entry["path"] if entry["rev"] == old else None,
+            "new_path": entry["path"] if entry["rev"] == new else None,
+            "goldens": [],
+            "rust": [],
+        })
+    delta["unparsable"] = unparsable
+    return delta
+
+
+# --------------------------------------------------------------------------
 # The report
 # --------------------------------------------------------------------------
 
@@ -736,7 +1013,12 @@ def build_report(tree, args, old, new):
         "moved": [],
         "ignored": {},
         "fallback_scan": fallback,
+        "symbols": {},
     }
+    pin_path = getattr(args, "pin_file", None) or str(
+        Path(getattr(args, "repo", DEFAULT_REPO)) / "tools" / "basalt-ref.toml"
+    )
+    report["symbols"] = symbol_delta(tree, old, new, pin_path)
     if not args.skip_goldens:
         report["goldens"] = run_goldens(
             Path(args.fixtures_dir), args.python, Path(args.repo), tree,
@@ -969,6 +1251,7 @@ def render_markdown(report):
         "",
     ]
     section(out, "Must port before use (wire/protocol)", must_port_lines(report))
+    section(out, "Changed Python symbols", symbol_lines(report))
     section(out, "Changed goldens", golden_lines(report))
     section(
         out,
@@ -1010,6 +1293,42 @@ def must_port_lines(report):
         lines.append(
             f"- [ ] TASK: {verb} {row['file']}: wire words {words}; "
             f"e.g. `{examples}`"
+        )
+    return lines
+
+
+def symbol_lines(report):
+    symbols = report.get("symbols") or {}
+    lines = []
+    for kind in ("changed", "removed", "moved"):
+        for row in symbols.get(kind, []):
+            path = row["new_path"] or row["old_path"]
+            if kind == "changed" and row["old_path"] and row["new_path"] \
+                    and row["old_path"] != row["new_path"]:
+                label = f"(changed, moved from {row['old_path']})"
+            elif kind == "moved":
+                label = f"(moved from {row['old_path']})"
+            else:
+                label = f"({kind})"
+            line = f"- [ ] {path}::{row['name']} {label}"
+            if row.get("goldens"):
+                line += f" — goldens: {', '.join(row['goldens'])}"
+                if row.get("rust"):
+                    line += f" — rust: {', '.join(row['rust'])}"
+            else:
+                line += " — no golden covers it"
+            lines.append(line)
+    added = symbols.get("added", [])
+    if added:
+        lines.append(
+            "Added: " + ", ".join(
+                f"{row['new_path']}::{row['name']}" for row in added)
+        )
+    unparsable = symbols.get("unparsable", [])
+    if unparsable:
+        lines.append(
+            "Unparsable: " + ", ".join(
+                f"{entry['path']} ({entry['error']})" for entry in unparsable)
         )
     return lines
 
@@ -1143,6 +1462,9 @@ def parse_args(argv):
     parser.add_argument("--fixtures-dir", default=None,
                         help="where the golden generators live")
     parser.add_argument("--repo", default=None, help="the Flowtilla repo root")
+    parser.add_argument("--pin-file", dest="pin_file", default=None,
+                        help="the basalt-ref.toml with python/rust owners; "
+                             "default <repo>/tools/basalt-ref.toml")
     parser.add_argument("--skip-goldens", action="store_true",
                         help="skip the golden re-check")
     parser.add_argument("--gen-args", dest="gen_args", action="append",
@@ -1172,6 +1494,11 @@ def main(argv=None):
         str(Path(args.python).resolve())
         if args.python
         else str(tree / ".venv" / "bin" / "python")
+    )
+    args.pin_file = (
+        str(Path(args.pin_file).resolve())
+        if args.pin_file
+        else str(Path(args.repo) / "tools" / "basalt-ref.toml")
     )
 
     old = resolve(tree, args.old)

@@ -1560,6 +1560,288 @@ class UsageErrorTest(ScratchCase):
         self.assertIn("no-such-rev", proc.stderr)
 
 
+class SymbolTest(ScratchCase):
+    """EU9 B2: changed Python symbols, move-aware, with manifest owners."""
+
+    def run_pair(self, old_files, new_files, pin_text=None):
+        tree, old = build_pair_tree(self.root, old_files, new_files)
+        data = self.root / "report.json"
+        extra = []
+        if pin_text is not None:
+            pin = self.root / "pin.toml"
+            pin.write_text(pin_text, encoding="utf-8")
+            extra = ["--pin-file", pin]
+        proc = run_tool(
+            "--tree", tree, "--old", old, "--new", "HEAD",
+            "--skip-goldens", *extra,
+            "--out", self.root / "report.md", "--json", data,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return (
+            json.loads(data.read_text(encoding="utf-8")),
+            (self.root / "report.md").read_text(encoding="utf-8"),
+        )
+
+    def names(self, report, kind):
+        return [row["name"] for row in report["symbols"][kind]]
+
+    def test_body_change_is_changed(self):
+        report, markdown = self.run_pair(
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/a.py": "def f():\n    return 2\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["f"])
+        row = report["symbols"]["changed"][0]
+        self.assertEqual(row["old_path"], "serve/engine/a.py")
+        self.assertEqual(row["new_path"], "serve/engine/a.py")
+        self.assertEqual(row["goldens"], [])
+        self.assertEqual(row["rust"], [])
+        self.assertEqual(self.names(report, "moved"), [])
+        self.assertIn(
+            "- [ ] serve/engine/a.py::f (changed) — no golden covers it",
+            markdown.splitlines(),
+        )
+        self.assertLess(
+            markdown.index("## Changed Python symbols"),
+            markdown.index("## Changed goldens"),
+        )
+        self.assertLess(
+            markdown.index("## Must port before use (wire/protocol)"),
+            markdown.index("## Changed Python symbols"),
+        )
+
+    def test_docstring_only_change_is_nothing(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             'def f():\n    """Old doc."""\n    return 1\n'},
+            {"serve/engine/a.py":
+             'def f():\n    """New doc."""\n    return 1\n'},
+        )
+        for kind in ("changed", "moved", "added", "removed"):
+            self.assertEqual(self.names(report, kind), [], kind)
+
+    def test_comment_and_reformat_only_is_nothing(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def f(x):\n    return x+1\n"},
+            {"serve/engine/a.py":
+             "# a comment\n\n\ndef f(x):\n    return x + 1  # trailing\n"},
+        )
+        for kind in ("changed", "moved", "added", "removed"):
+            self.assertEqual(self.names(report, kind), [], kind)
+
+    def test_pure_split_into_two_files_is_moved_not_changed(self):
+        report, markdown = self.run_pair(
+            {"serve/engine/a.py":
+             "def f():\n    return 1\n\n\ndef g():\n    return 2\n"},
+            {"serve/engine/b.py": "def f():\n    return 1\n",
+             "serve/engine/c.py": "def g():\n    return 2\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), [])
+        self.assertEqual(
+            sorted((row["name"], row["old_path"], row["new_path"])
+                   for row in report["symbols"]["moved"]),
+            [("f", "serve/engine/a.py", "serve/engine/b.py"),
+             ("g", "serve/engine/a.py", "serve/engine/c.py")],
+        )
+        self.assertIn(
+            "- [ ] serve/engine/b.py::f (moved from serve/engine/a.py) "
+            "— no golden covers it",
+            markdown.splitlines(),
+        )
+
+    def test_moved_and_changed_reports_changed_with_both_paths(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/b.py": "def f():\n    return 2\n"},
+        )
+        self.assertEqual(self.names(report, "moved"), [])
+        row = report["symbols"]["changed"][0]
+        self.assertEqual((row["old_path"], row["new_path"]),
+                         ("serve/engine/a.py", "serve/engine/b.py"))
+
+    def test_moved_and_changed_keeps_full_names(self):
+        # Two distinct names sharing a first letter, both moved and changed:
+        # phase 3 must report the full names, not their first letter.
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "def apple():\n    return 1\n\n\ndef avocado():\n    return 1\n"},
+            {"serve/engine/b.py":
+             "def apple():\n    return 2\n\n\ndef avocado():\n    return 2\n"},
+        )
+        self.assertEqual(sorted(self.names(report, "changed")),
+                         ["apple", "avocado"])
+
+    def test_manifest_owner_for_changed_symbol(self):
+        report, markdown = self.run_pair(
+            {"serve/engine/a.py":
+             "def target():\n    return 1\n\n\ndef other():\n    return 1\n"},
+            {"serve/engine/a.py":
+             "def target():\n    return 2\n\n\ndef other():\n    return 1\n"},
+            pin_text=(
+                '[goldens.my_fixtures]\nref = "x"\n'
+                'python = ["serve/engine/a.py::target"]\n'
+                'rust = ["crates/x/target.rs"]\n\n'
+                '[goldens.other_fixtures]\nref = "x"\n'
+                'python = ["serve/engine/a.py::other"]\n'
+                'rust = ["crates/x/other.rs"]\n'
+            ),
+        )
+        self.assertEqual(self.names(report, "changed"), ["target"])
+        row = report["symbols"]["changed"][0]
+        self.assertEqual(row["goldens"], ["my_fixtures"])
+        self.assertEqual(row["rust"], ["crates/x/target.rs"])
+        self.assertIn(
+            "- [ ] serve/engine/a.py::target (changed) — goldens: "
+            "my_fixtures — rust: crates/x/target.rs",
+            markdown.splitlines(),
+        )
+
+    def test_moved_symbol_matches_manifest_by_name(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def target():\n    return 1\n"},
+            {"serve/engine/b.py": "def target():\n    return 1\n"},
+            pin_text=(
+                '[goldens.my_fixtures]\nref = "x"\n'
+                'python = ["serve/engine/b.py::target"]\n'
+                'rust = ["crates/x/target.rs"]\n'
+            ),
+        )
+        self.assertEqual(self.names(report, "moved"), ["target"])
+        self.assertEqual(report["symbols"]["moved"][0]["goldens"],
+                         ["my_fixtures"])
+        self.assertEqual(report["symbols"]["moved"][0]["rust"],
+                         ["crates/x/target.rs"])
+
+    def test_missing_manifest_keys_are_empty(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/a.py": "def f():\n    return 2\n"},
+            pin_text='[goldens.plain_fixtures]\nref = "x"\noutputs = []\n',
+        )
+        row = report["symbols"]["changed"][0]
+        self.assertEqual(row["goldens"], [])
+        self.assertEqual(row["rust"], [])
+
+    def test_added_and_removed(self):
+        report, markdown = self.run_pair(
+            {"serve/engine/a.py": "def gone():\n    return 1\n"},
+            {"serve/engine/a.py": "def fresh():\n    return 2\n"},
+        )
+        self.assertEqual(self.names(report, "removed"), ["gone"])
+        self.assertEqual(report["symbols"]["removed"][0]["old_path"],
+                         "serve/engine/a.py")
+        self.assertIsNone(report["symbols"]["removed"][0]["new_path"])
+        self.assertEqual(self.names(report, "added"), ["fresh"])
+        self.assertIsNone(report["symbols"]["added"][0]["old_path"])
+        self.assertIn("- [ ] serve/engine/a.py::gone (removed) "
+                      "— no golden covers it", markdown.splitlines())
+        self.assertIn("Added: serve/engine/a.py::fresh", markdown)
+
+    def test_method_change_inside_class(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "class C:\n    def m(self):\n        return 1\n"},
+            {"serve/engine/a.py":
+             "class C:\n    def m(self):\n        return 2\n"},
+        )
+        self.assertIn("C.m", self.names(report, "changed"))
+        row = [r for r in report["symbols"]["changed"] if r["name"] == "C.m"][0]
+        self.assertEqual(row["old_path"], "serve/engine/a.py")
+        self.assertEqual(row["new_path"], "serve/engine/a.py")
+
+    def test_async_and_class_body_changes(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "async def afunc():\n    return 1\n\n\nclass C:\n    x = 1\n"},
+            {"serve/engine/a.py":
+             "async def afunc():\n    return 2\n\n\nclass C:\n    x = 2\n"},
+        )
+        self.assertEqual(sorted(self.names(report, "changed")),
+                         ["C", "afunc"])
+
+    def test_nested_function_is_not_a_symbol(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py":
+             "def outer():\n    def inner():\n        return 1\n"
+             "    return inner()\n"},
+            {"serve/engine/a.py":
+             "def outer():\n    def inner():\n        return 2\n"
+             "    return inner()\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["outer"])
+
+    def test_unparsable_file_listed_no_crash(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def f():\n    return 1\n",
+             "serve/engine/bad.py": "def bad():\n    return 1\n"},
+            {"serve/engine/a.py": "def f():\n    return 2\n",
+             "serve/engine/bad.py": "def broken(:\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["f"])
+        self.assertEqual(len(report["symbols"]["unparsable"]), 1)
+        entry = report["symbols"]["unparsable"][0]
+        self.assertEqual(entry["path"], "serve/engine/bad.py")
+        self.assertTrue(entry["error"])
+
+    def test_manifest_unions_multiple_goldens(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+            {"serve/engine/a.py": "def f():\n    return 2\n"},
+            pin_text=(
+                '[goldens.zeta_fixtures]\nref = "x"\n'
+                'python = ["serve/engine/a.py::f"]\n'
+                'rust = ["crates/z.rs"]\n\n'
+                '[goldens.alpha_fixtures]\nref = "x"\n'
+                'python = ["serve/engine/a.py::f"]\n'
+                'rust = ["crates/a.rs", "crates/z.rs"]\n'
+            ),
+        )
+        row = report["symbols"]["changed"][0]
+        self.assertEqual(row["goldens"], ["alpha_fixtures", "zeta_fixtures"])
+        self.assertEqual(row["rust"], ["crates/a.rs", "crates/z.rs"])
+
+    def test_empty_old_file_and_added_symbol(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": ""},
+            {"serve/engine/a.py": "def f():\n    return 1\n"},
+        )
+        self.assertEqual(self.names(report, "added"), ["f"])
+        self.assertEqual(report["symbols"]["unparsable"], [])
+
+    def test_defaults_and_decorators_count_as_body(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def f(x=1):\n    return x\n"},
+            {"serve/engine/a.py": "def f(x=2):\n    return x\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), ["f"])
+
+    def test_duplicate_names_match_by_path_first(self):
+        # V is a non-symbol change so the second commit exists.
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "V = 1\ndef dup():\n    return 1\n",
+             "serve/engine/b.py": "def dup():\n    return 2\n"},
+            {"serve/engine/a.py": "V = 2\ndef dup():\n    return 1\n",
+             "serve/engine/b.py": "def dup():\n    return 2\n"},
+        )
+        for kind in ("changed", "moved", "added", "removed"):
+            self.assertEqual(self.names(report, kind), [], kind)
+
+    def test_duplicate_move_with_distinct_hashes_pairs_by_hash(self):
+        report, _ = self.run_pair(
+            {"serve/engine/a.py": "def dup():\n    return 1\n",
+             "serve/engine/b.py": "def dup():\n    return 2\n"},
+            {"serve/engine/c.py": "def dup():\n    return 1\n",
+             "serve/engine/d.py": "def dup():\n    return 2\n"},
+        )
+        self.assertEqual(self.names(report, "changed"), [])
+        self.assertEqual(
+            sorted((row["old_path"], row["new_path"])
+                   for row in report["symbols"]["moved"]),
+            [("serve/engine/a.py", "serve/engine/c.py"),
+             ("serve/engine/b.py", "serve/engine/d.py")],
+        )
+
+
 class RealBasaltTest(unittest.TestCase):
     """Test 5: opt-in, only with $BASALT_REF set to a real Basalt checkout."""
 

@@ -24,6 +24,7 @@ python3 tools/engine_delta/engine_delta.py \
 | `--fixtures-dir DIR` | where the golden generators live; default `<repo>/tools` |
 | `--repo DIR` | the Flowtilla repo root; default two levels above `engine_delta.py` |
 | `--skip-goldens` | skip the golden re-check (and the HEAD check that goes with it) |
+| `--pin-file FILE` | the `basalt-ref.toml` whose `[goldens.<stem>]` entries carry `python`/`rust` owners for symbols; default `<repo>/tools/basalt-ref.toml` |
 | `--out`, `--json` | the markdown report and the same data as JSON |
 
 Exit 0 when the report was written, whatever it found. Exit 2 with a one-line
@@ -47,6 +48,14 @@ python3 tools/engine_delta/engine_delta.py \
   of both revisions, so a file split between the two revisions (v0.10.0 split
   `serve/engine/process.py` into `process_*.py`) is not reported as a whole new
   file.
+- **Changed Python symbols** — the top-level functions, classes and
+  `Class.method`s of `serve/**/*.py` (except the ignored `serve/tests/*` /
+  `serve/web/*`) whose body changed, moved, was added or was removed between
+  the two revisions, with the goldens and Rust files that own them from the
+  pin file. See "Changed Python symbols" below for the hash and move rules.
+  The JSON gains a `"symbols"` key: `changed`, `moved`, `added`, `removed`
+  and `unparsable`, each item `{name, old_path, new_path, goldens, rust}`
+  (`unparsable` items also carry `path`, `rev` and `error`).
 - **Changed goldens** — the generators whose `--check` now exits 1, crashed, or
   wrote files (`--check` must not write; the paths are listed, nothing is
   undone), with their last 20 lines of output.
@@ -59,10 +68,47 @@ python3 tools/engine_delta/engine_delta.py \
 - **Golden generators** — every generator and its result.
 - **Ignored** — a count per rule for `serve/tests/*` and `serve/web/*`.
 
+## Changed Python symbols
+
+A symbol is a top-level function or class, or a direct method
+(`Class.method`), in a `serve/**/*.py` file at a revision. A file that will
+not parse is listed under `unparsable` with its error, never a crash.
+
+**Hash.** A symbol's body hash is the sha256 of
+`ast.dump(node, include_attributes=False)` with the node's docstring
+removed (and nested defs/classes' docstrings, which are prose). Comments
+and blank lines never reach the AST, and `include_attributes=False` drops
+line numbers, so a docstring-only, comment-only, blank-line or reformat-only
+edit is not a change; a real body, decorator, default or annotation change
+is. A class's hash covers its whole body, methods included.
+
+**Move rule.** Symbols are keyed by qualified name without the path
+(`Name`, `Class.method`). Matching is by `(name, path)` first, then by
+`(name, hash)` for a unique remaining pair, then by name alone for a unique
+remaining pair. Same name and hash at a different path is `moved`, not
+`changed`; same name with a different hash is `changed` (with both paths
+when it moved too); only-old is `removed`, only-new is `added`. When a name
+is defined in several files at one revision and the remaining pairs are
+ambiguous (more than one old or new candidate), no pairing is guessed:
+the leftovers are reported as `removed`/`added` by their full
+`path::Name`, which is what distinguishes them.
+
+**Owners.** Each `[goldens.<stem>]` entry of the pin file may carry
+`python = ["serve/x.py::Symbol", "serve/x.py::Class.method", ...]` and
+`rust = ["crates/.../file.rs", ...]`; a missing key is empty. A
+changed/removed/moved symbol matches a `python` entry by name and by its
+OLD path (the manifest is written against the old pin); a moved symbol
+also matches by name alone. Added symbols match by new path. The goldens
+are the stems, the rust files are unioned and sorted.
+
+There is no `--symbols-only` flag: the symbol pass is plain `git ls-tree`
+plus `git show` per file, so it always runs; `--skip-goldens` still skips
+only the golden re-check.
+
 ## Files
 
-- `engine_delta.py` — the CLI: the golden re-check, the classified diff and
-  the report.
+- `engine_delta.py` — the CLI: the golden re-check, the classified diff, the
+  symbol table/delta and the report.
 - `rules.py` — the ordered classification table, the dialect naming and the
   wire-word extraction (pure functions, no git).
 
