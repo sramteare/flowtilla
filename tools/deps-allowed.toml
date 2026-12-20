@@ -11,6 +11,7 @@ flowtilla-config = []
 flowtilla-hw = []
 flowtilla-engine = ["flowtilla-config", "flowtilla-models"]
 flowtilla-models = []
+flowtilla-families = ["flowtilla-config", "flowtilla-engine", "flowtilla-models"]
 flowtilla-router = ["flowtilla-config", "flowtilla-hw", "flowtilla-engine"]
 flowtilla-api = ["flowtilla-engine", "flowtilla-router"]
 flowtilla-server = [
@@ -18,6 +19,7 @@ flowtilla-server = [
   "flowtilla-hw",
   "flowtilla-engine",
   "flowtilla-models",
+  "flowtilla-families",
   "flowtilla-router",
   "flowtilla-api",
 ]

@@ -15,146 +15,19 @@
 //! [`gemma4_shape_model`] (P4) the `Gemma4` kit over `Gemma4Parser`, and
 //! [`museglimmer_shape_model`] is the `MuseGlimmer` kit over `GlimmerParser`.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
-use flowtilla_engine::basalt::render::{
-    deepseek41, gemma4, museglimmer, qwen4_effort_hook, RenderModel, RenderTemplate,
-};
+use flowtilla_engine::basalt::render::{deepseek41, gemma4, museglimmer, RenderModel};
 pub use flowtilla_engine::family::{KitError, KitSettings};
-use flowtilla_engine::shaping::{DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
-use flowtilla_models::bpe::{Bpe, BpeError};
+use flowtilla_engine::shaping::ShapeModel;
+use flowtilla_models::bpe::Bpe;
 use flowtilla_models::deepseek41_dialect::DeepseekParser;
 use flowtilla_models::gemma4_dialect::Gemma4Parser;
-use flowtilla_models::jinja::ChatTemplate;
-use flowtilla_models::literals::control_literals;
 use flowtilla_models::museglimmer_dialect::GlimmerParser;
-use flowtilla_models::parse::{OutputParser, CALL_START};
-use flowtilla_models::qwen4_dialect::{mark, EffortInput, Qwen4Parser};
-use flowtilla_models::qwen4_encoding::EncodeOptions;
-use serde_json::{Map, Value};
-
-/// The tokenizer sections the kits must hold: Python's `TOKENIZER_NEEDED`
-/// (`basalt @ 0db0a4faa, serve/server.py 351`); `tokenizer.json` is not
-/// needed - the Python reads its `pre` from it only when the pack has it,
-/// defaulting to `"qwen35"` when it does not (`serve/server.py 365`).
-const TOKENIZER_NEEDED: [&str; 3] = ["vocab.json", "merges.txt", "token_type.json"];
-
-/// The tags the reply parser reads by id, in Python's `MARKED` order
-/// (`basalt @ 0db0a4faa, serve/models/qwen4.py 18`); `Service.marks` encodes
-/// each one and refuses a pack that has no control token for it
-/// (`serve/service.py 136-147`).
-const MARKED_TAGS: [&str; 4] = ["<think>", "</think>", "<tool_call>", "</tool_call>"];
-
-/// The dialect's stop texts both ported Qwen dialects spell: `stop_texts =
-/// (IM_END, "<|endoftext|>")` (`basalt @ 0db0a4faa, serve/models/qwen4.py
-/// 12` and `serve/models/qwen.py 12`, `IM_END = "<|im_end|>"` being
-/// `serve/util/text.py 7`), encoded `parse_special=True` into ids by the
-/// `stop_ids` property (`serve/service.py 156-161`).
-const STOP_TEXTS: [&str; 2] = ["<|im_end|>", "<|endoftext|>"];
-
-/// The `DeepSeek41` dialect's stop texts (`basalt @ 0db0a4faa,
-/// serve/models/deepseek41.py` 256: `stop_texts = (EOS,)`, the encoder's
-/// `<｜end▁of▁sentence｜>`; MF2's `deepseek41_dialect::STOP_TEXTS`), encoded
-/// `parse_special=True` into ids the same way.
-const DEEPSEEK41_STOP_TEXTS: [&str; 1] = [flowtilla_models::deepseek41_dialect::EOS];
-
-/// The `Gemma4` dialect's stop texts (`basalt @ 0db0a4faa,
-/// serve/models/gemma4.py` 390: `stop_texts = (END_TURN, EOS, RESPONSE)` - the
-/// turn's end, the end of text and the wait for the calls' results;
-/// `gemma4_dialect::STOP_TEXTS`), encoded `parse_special=True` into ids the
-/// same way.
-const GEMMA4_STOP_TEXTS: [&str; 3] = [
-    flowtilla_models::gemma4_dialect::END_TURN,
-    flowtilla_models::gemma4_dialect::EOS,
-    flowtilla_models::gemma4_dialect::RESPONSE,
-];
-
-/// The `MuseGlimmer` dialect's stop texts (`basalt @ v0.10.0,
-/// serve/models/museglimmer.py` 239: `stop_texts = (EOT, END_TEXT)`, the
-/// `museglimmer_dialect::EOT` `<|eot|>` and `museglimmer_dialect::END_TEXT`
-/// `<|end_of_text|>`), encoded `parse_special=True` into ids the same way -
-/// in that order, `EOT` first.
-const MUSEGLIMMER_STOP_TEXTS: [&str; 2] = [
-    flowtilla_models::museglimmer_dialect::EOT,
-    flowtilla_models::museglimmer_dialect::END_TEXT,
-];
-
-/// The `Bpe` the sections describe, leaked ONCE (the kits' one leak: see
-/// [`qwen4_shape_model`]'s docs), plus the `pre` `tokenizer.json` names
-/// (`basalt @ 0db0a4faa, serve/server.py 354-366` `tokenizer_of`: the
-/// `TOKENIZER_NEEDED` files and the `pre`, defaulting to `"qwen35"` when
-/// `tokenizer.json` is absent or names no string `pre`).
-fn tokenizer_of(tokenizer: &BTreeMap<String, Vec<u8>>) -> Result<(&'static Bpe, String), KitError> {
-    // build_model (basalt @ 0db0a4faa, serve/server.py 427-431): a pack
-    // without a `TOKENIZER_NEEDED` section is refused with Python's
-    // `tokenizer missing: <names>`, the missing names joined by ", ".
-    let missing: Vec<String> = TOKENIZER_NEEDED
-        .iter()
-        .copied()
-        .filter(|name| !tokenizer.contains_key(*name))
-        .map(str::to_string)
-        .collect();
-    if !missing.is_empty() {
-        return Err(KitError::Missing(missing));
-    }
-    // The three sections as text: the pack carries them as bytes, the
-    // Python decodes them as UTF-8 (`serve/server.py 359-364`).
-    let read = |name: &str| -> Result<String, KitError> {
-        let Some(bytes) = tokenizer.get(name) else {
-            return Err(KitError::Missing(vec![name.to_string()]));
-        };
-        std::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(|e| KitError::Unreadable {
-                file: PathBuf::from(name),
-                source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
-            })
-    };
-    let vocab = read(TOKENIZER_NEEDED[0])?;
-    let merges = read(TOKENIZER_NEEDED[1])?;
-    let token_type = read(TOKENIZER_NEEDED[2])?;
-
-    // The `pre` field, `serve/server.py 365`: `.get("pre", "qwen35")` - a
-    // missing or non-string `pre` is the Python's `"qwen35"` default, and a
-    // pack without `tokenizer.json` at all reads the same default.
-    let pre = match tokenizer.get("tokenizer.json") {
-        Some(bytes) => {
-            let value: Value = serde_json::from_slice(bytes).map_err(|e| KitError::BadJson {
-                file: PathBuf::from("tokenizer.json"),
-                message: e.to_string(),
-            })?;
-            value.get("pre").and_then(Value::as_str).unwrap_or("qwen35").to_owned()
-        }
-        None => "qwen35".to_owned(),
-    };
-
-    // The tokenizer decides which pres it covers (`Bpe::from_parts`,
-    // `flowtilla-models/src/bpe.rs`): its `UnsupportedPre` refusal maps
-    // unchanged here, and the kit never hard-codes the list (integrator
-    // decision 2026-12-10: more pres are coming, joyai-llm in MF2b).
-    let bpe = match Bpe::from_parts(&vocab, &merges, &token_type, &pre) {
-        Ok(bpe) => bpe,
-        Err(BpeError::UnsupportedPre(pre)) => return Err(KitError::UnsupportedPre(pre)),
-        Err(e) => return Err(KitError::Tokenizer(e)),
-    };
-    // The one leak of the kits: see [`qwen4_shape_model`]'s docs (the same
-    // `Box::leak` the ShapeModel's `tok` doc names for the start-up wiring).
-    Ok((Box::leak(Box::new(bpe)), pre))
-}
-
-/// The dialect's stop texts encoded `parse_special=True` into ids (the
-/// `stop_ids` property, `basalt @ 0db0a4faa, serve/service.py 156-161`):
-/// [`STOP_TEXTS`] the way both ported Qwen dialects spell them, and
-/// [`DEEPSEEK41_STOP_TEXTS`] for `DeepSeek41`'s one `EOS`.
-fn stop_ids_of(tok: &Bpe, texts: &[&str]) -> Result<Vec<u32>, KitError> {
-    let mut stop_ids: Vec<u32> = Vec::with_capacity(texts.len());
-    for text in texts {
-        stop_ids.extend(tok.encode(text, true, &[], &[]).map_err(KitError::Tokenizer)?);
-    }
-    Ok(stop_ids)
-}
+use flowtilla_models::parse::OutputParser;
+use flowtilla_models::qwen4_dialect::Qwen4Parser;
 
 /// Build the qwen4 shaping kit of one configured model from its pack's
 /// tokenizer sections: the `ShapeModel<Bpe, Qwen4Parser>` to hand to
@@ -168,119 +41,21 @@ fn stop_ids_of(tok: &Bpe, texts: &[&str]) -> Result<Vec<u32>, KitError> {
 ///
 /// # Errors
 ///
-/// [`KitError::Missing`] when a [`TOKENIZER_NEEDED`] section is not in the
+/// [`KitError::Missing`] when a [`flowtilla_families::kit::TOKENIZER_NEEDED`] section is not in the
 /// map; [`KitError::BadJson`] when `tokenizer.json` is not a JSON object;
 /// [`KitError::UnsupportedPre`] when the tokenizer refuses the `pre`
-/// ([`BpeError::UnsupportedPre`], mapped unchanged); [`KitError::NoDialect`]
+/// ([`flowtilla_models::bpe::BpeError::UnsupportedPre`], mapped unchanged); [`KitError::NoDialect`]
 /// when the tokenizer builds the `pre` but this kit's shaping dialect is
 /// qwen4 only; [`KitError::Tokenizer`] when the sections do not build a
-/// `Bpe`; [`KitError::TagNotControl`] when one of [`MARKED_TAGS`] is not a
+/// `Bpe`; [`KitError::TagNotControl`] when one of the marked tags is not a
 /// single control token of the pack.
+///
+/// A wrapper over the families crate, until T2.6
 pub fn qwen4_shape_model(
     tokenizer: &BTreeMap<String, Vec<u8>>,
     settings: KitSettings,
 ) -> Result<ShapeModel<Bpe, Qwen4Parser>, KitError> {
-    let (tok, pre) = tokenizer_of(tokenizer)?;
-    // This kit's dialect is qwen4 only (the `Qwen4Parser`, the qwen4 marks
-    // and stop texts below): a pre the tokenizer builds but this kit cannot
-    // shape gets its own refusal. Which dialect a model runs is `dialect_for`'s
-    // call (`PK2`, `serve/server.py 495-498`); this kit only answers the
-    // qwen4 one.
-    if pre != "qwen4" {
-        return Err(KitError::NoDialect(pre));
-    }
-    let stop_ids = stop_ids_of(tok, &STOP_TEXTS)?;
-
-    // Service.marks (serve/service.py 136-147): every marked tag must be
-    // exactly one id AND differ from its parse_special=False encoding (the
-    // same bytes either way means the pack has no control token for it); the
-    // id maps to the tag's mark text (Python's LITERAL_TAGS, here
-    // qwen4_dialect::mark, the MARK dict of serve/models/qwen4.py 19).
-    let mut marks = HashMap::new();
-    for tag in MARKED_TAGS {
-        let ids = tok.encode(tag, true, &[], &[]).map_err(KitError::Tokenizer)?;
-        let plain = tok.encode(tag, false, &[], &[]).map_err(KitError::Tokenizer)?;
-        if ids.len() != 1 || ids == plain {
-            return Err(KitError::TagNotControl(tag.to_string()));
-        }
-        let text = mark(tag).map_or_else(|| tag.to_string(), String::from);
-        marks.insert(ids[0], text);
-    }
-
-    Ok(ShapeModel {
-        tok,
-        dialect: ShapeDialect {
-            // The qwen4 close texts (serve/models/qwen4.py 113-114).
-            texts: DialectTexts::qwen4(),
-            stop_ids,
-            // The base-class defaults (serve/models/__init__.py 24-26): the
-            // qwen4 dialect sets none of the three.
-            reasoning_ban: String::new(),
-            forced_call_ends_reply: false,
-            no_think_lead: String::new(),
-        },
-        marks,
-        // The model's parser factory, `Qwen4.parser` (serve/models/qwen4.py
-        // 126-127).
-        parser: Qwen4Parser::new,
-        caps: ShapeCaps {
-            // The Basalt wire engine takes `stop_soon` (S1897); the per-request
-            // grammar flag is overwritten by the sink mapping (S1767).
-            soft_stops: true,
-            // `ban_allowed` is irrelevant for qwen4: its `reasoning_ban` is
-            // empty, so the S2241-2245 ban never asks the engine for a bias.
-            ban_allowed: true,
-            has_grammar: false,
-        },
-        // The service settings copied in (serve/service.py 274-277): the loop
-        // length and answer room as they are; a 0 default budget is no
-        // default (S274's `0: none`, read as none by reasoning_budget
-        // S345-373).
-        thinking_loop_tokens: settings.thinking_loop_tokens,
-        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
-        answer_room: settings.answer_room,
-    })
-}
-
-/// The Qwen4 dialect's `forced_opening` (`basalt @ 0db0a4faa, serve/models/qwen.py`
-/// 38-39): `CALL_START + "\n<function=" + name + ">\n"` when a single tool is
-/// named (a non-empty name), `CALL_START + "\n"` otherwise.
-fn qwen4_forced_opening(name: Option<&str>) -> String {
-    match name.filter(|name| !name.is_empty()) {
-        Some(name) => format!("{CALL_START}\n<function={name}>\n"),
-        None => format!("{CALL_START}\n"),
-    }
-}
-
-/// One Qwen4 model's chat render: the dialect's six values (`basalt @
-/// 0db0a4faa, serve/models/qwen4.py` 109-133, `serve/models/qwen.py` 38-39,
-/// `serve/models/__init__.py` 24-38) over the model's own leaked tokenizer -
-/// the [`RenderModel`] `ServedBasalt::with_render` takes (the C1a hook).
-fn qwen4_render_model(tok: &'static Bpe) -> RenderModel {
-    RenderModel {
-        // `Qwen4Template()`: the segment encoder's default keyword options
-        // (`serve/models/qwen4.py` 35-58).
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
-        tok,
-        // `no_think_lead` "" (`serve/models/__init__.py` 26): the Qwen
-        // family's lead, which Qwen4 does not set.
-        no_think_lead: String::new(),
-        // `forced_opening` (`serve/models/qwen.py` 38-39).
-        forced_opening: qwen4_forced_opening,
-        // `fit_max_tokens` false: Python's default; the config cannot set it
-        // yet.
-        fit_max_tokens: false,
-        // `effort_level` (`serve/models/qwen4.py` 129-133).
-        effort_level: qwen4_effort_hook,
-        // `minimal_off` true: `minimal_effort = False`
-        // (`serve/models/__init__.py` 38), not overridden by Qwen4.
-        minimal_off: true,
-        literal_tags: Vec::new(),
-        // The Qwen4 caps are not ported yet (no constant over MF2's values):
-        // the empty map is today's answer, and the facts table carries no
-        // entry for it.
-        caps: Map::new(),
-    }
+    flowtilla_families::qwen4::engines::basalt::shape_model(tokenizer, settings)
 }
 
 /// The pack's dialect and template text (`basalt @ 0db0a4faa,
@@ -326,7 +101,7 @@ pub fn qwen4_render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
     // `serve/server.py` 496-498: the dialect per model from the pack; only
     // Qwen4's answer gets a render here.
     if dialect == DialectKind::Qwen4 {
-        Some(qwen4_render_model(tok))
+        Some(flowtilla_families::qwen4::engines::basalt::render_model(tok))
     } else {
         None
     }
@@ -349,60 +124,13 @@ pub fn qwen4_render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
 /// [`KitError::TagNotControl`]: the Qwen dialect reads no marked tag, and
 /// the pre check is the dialect's call (`dialect_for`, `PK2`), not this
 /// kit's - every pre the tokenizer builds is a Qwen pre here.
+///
+/// A wrapper over the families crate, until T2.6
 pub fn qwen_shape_model(
     tokenizer: &BTreeMap<String, Vec<u8>>,
     settings: KitSettings,
 ) -> Result<ShapeModel<Bpe, OutputParser>, KitError> {
-    let (tok, _pre) = tokenizer_of(tokenizer)?;
-    let stop_ids = stop_ids_of(tok, &STOP_TEXTS)?;
-
-    Ok(ShapeModel {
-        tok,
-        dialect: ShapeDialect {
-            // The Qwen close texts (serve/models/qwen.py 13-14, over the
-            // base class: no answer lead and two call newlines).
-            texts: DialectTexts::qwen(),
-            stop_ids,
-            // The base-class defaults (serve/models/__init__.py 24-26): the
-            // Qwen dialect sets none of the three.
-            reasoning_ban: String::new(),
-            forced_call_ends_reply: false,
-            no_think_lead: String::new(),
-        },
-        // The Qwen dialect marks nothing: `marked_controls` is the base
-        // class's empty tuple (serve/models/__init__.py 35), so
-        // `Service.marks` (serve/service.py 136-147) is empty.
-        marks: HashMap::new(),
-        // The model's parser factory, `Qwen.parser` (serve/models/qwen.py
-        // 27-28): the plain `OutputParser`.
-        parser: OutputParser::new,
-        caps: ShapeCaps {
-            // The Basalt wire engine takes `stop_soon` (S1897); the
-            // per-request grammar flag is overwritten by the sink mapping
-            // (S1767).
-            soft_stops: true,
-            // `ban_allowed` is irrelevant here too: the Qwen dialect's
-            // `reasoning_ban` is empty (serve/models/__init__.py 24), so the
-            // S2241-2245 ban never asks the engine for a bias.
-            ban_allowed: true,
-            has_grammar: false,
-        },
-        // The service settings copied in (serve/service.py 274-277), as in
-        // [`qwen4_shape_model`].
-        thinking_loop_tokens: settings.thinking_loop_tokens,
-        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
-        answer_room: settings.answer_room,
-    })
-}
-
-/// The Qwen dialect's `effort_level` (`basalt @ 0db0a4faa,
-/// serve/models/__init__.py` 53-57, the base class Qwen does not override):
-/// the frontend's level as this model's template takes it, through
-/// `flowtilla_models::qwen_dialect::effort_level` of [`EffortInput::Str`]
-/// (the module path: the name `effort_level` here is Qwen4's); the `Err` is
-/// Python's `ValueError`, which a string level never raises.
-fn qwen_effort(level: &str) -> Result<String, String> {
-    flowtilla_models::qwen_dialect::effort_level(&EffortInput::Str(level.to_string()))
+    flowtilla_families::qwen::engines::basalt::shape_model(tokenizer, settings)
 }
 
 /// Build the DeepSeek-V4.1 shaping kit of one configured model from its
@@ -425,43 +153,13 @@ fn qwen_effort(level: &str) -> Result<String, String> {
 /// the pre check is the dialect's call (`dialect_for`, `PK3a`: the arch
 /// `deepseek41` decides), not this kit's - every pre the tokenizer builds is
 /// a `DeepSeek41` pre here, exactly as every pre is a Qwen pre there.
+///
+/// A wrapper over the families crate, until T2.6
 pub fn deepseek41_shape_model(
     tokenizer: &BTreeMap<String, Vec<u8>>,
     settings: KitSettings,
 ) -> Result<ShapeModel<Bpe, DeepseekParser>, KitError> {
-    let (tok, _pre) = tokenizer_of(tokenizer)?;
-    let stop_ids = stop_ids_of(tok, &DEEPSEEK41_STOP_TEXTS)?;
-
-    Ok(ShapeModel {
-        tok,
-        // The DeepSeek41 dialect's values (`ShapeDialect::deepseek41`: the
-        // MF2 constants over the base class) with these stop ids.
-        dialect: ShapeDialect::deepseek41(stop_ids),
-        // The DeepSeek41 dialect marks nothing: `marked_controls` is the
-        // base class's empty tuple (serve/models/__init__.py 35), so
-        // `Service.marks` (serve/service.py 136-147) is empty.
-        marks: HashMap::new(),
-        // The model's parser factory, `DeepSeek41.parser`
-        // (serve/models/deepseek41.py 264-265): the `DeepseekParser`.
-        parser: DeepseekParser::new,
-        caps: ShapeCaps {
-            // The Basalt wire engine takes `stop_soon` (S1897); the
-            // per-request grammar flag is overwritten by the sink mapping
-            // (S1767).
-            soft_stops: true,
-            // `ban_allowed` is irrelevant here too: the DeepSeek41
-            // dialect's `reasoning_ban` is empty (the base class,
-            // serve/models/__init__.py 24), so the S2241-2245 ban never
-            // asks the engine for a bias.
-            ban_allowed: true,
-            has_grammar: false,
-        },
-        // The service settings copied in (serve/service.py 274-277), as in
-        // [`qwen4_shape_model`].
-        thinking_loop_tokens: settings.thinking_loop_tokens,
-        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
-        answer_room: settings.answer_room,
-    })
+    flowtilla_families::deepseek41::engines::basalt::shape_model(tokenizer, settings)
 }
 
 /// Build the Gemma 4 shaping kit of one configured model from its pack's
@@ -486,43 +184,13 @@ pub fn deepseek41_shape_model(
 /// own pre - the Python's `SentencePiece` path, `tools/tokenizer.py` 88 - is
 /// the tokenizer port's refusal, [`KitError::UnsupportedPre`], until that
 /// path lands.)
+///
+/// A wrapper over the families crate, until T2.6
 pub fn gemma4_shape_model(
     tokenizer: &BTreeMap<String, Vec<u8>>,
     settings: KitSettings,
 ) -> Result<ShapeModel<Bpe, Gemma4Parser>, KitError> {
-    let (tok, _pre) = tokenizer_of(tokenizer)?;
-    let stop_ids = stop_ids_of(tok, &GEMMA4_STOP_TEXTS)?;
-
-    Ok(ShapeModel {
-        tok,
-        // The Gemma4 dialect's values (`ShapeDialect::gemma4`: the P4
-        // constants over the base class) with these stop ids.
-        dialect: ShapeDialect::gemma4(stop_ids),
-        // The Gemma4 dialect marks nothing: `marked_controls` is the base
-        // class's empty tuple (serve/models/__init__.py 35), so
-        // `Service.marks` (serve/service.py 136-147) is empty.
-        marks: HashMap::new(),
-        // The model's parser factory, `Gemma4.parser`
-        // (serve/models/gemma4.py 419-420): the `Gemma4Parser`.
-        parser: Gemma4Parser::new,
-        caps: ShapeCaps {
-            // The Basalt wire engine takes `stop_soon` (S1897); the
-            // per-request grammar flag is overwritten by the sink mapping
-            // (S1767).
-            soft_stops: true,
-            // `ban_allowed` is irrelevant here too: the Gemma4 dialect's
-            // `reasoning_ban` is empty (the base class,
-            // serve/models/__init__.py 24), so the S2241-2245 ban never
-            // asks the engine for a bias.
-            ban_allowed: true,
-            has_grammar: false,
-        },
-        // The service settings copied in (serve/service.py 274-277), as in
-        // [`qwen4_shape_model`].
-        thinking_loop_tokens: settings.thinking_loop_tokens,
-        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
-        answer_room: settings.answer_room,
-    })
+    flowtilla_families::gemma4::engines::basalt::shape_model(tokenizer, settings)
 }
 
 /// Build the Muse Glimmer shaping kit of one configured model from its
@@ -544,81 +212,13 @@ pub fn gemma4_shape_model(
 /// the pre check is the dialect's call (`dialect_for`, `PK3a`: the arch
 /// `museglimmer` decides), not this kit's - every pre the tokenizer builds is
 /// a `MuseGlimmer` pre here, exactly as every pre is a Qwen pre there.
+///
+/// A wrapper over the families crate, until T2.6
 pub fn museglimmer_shape_model(
     tokenizer: &BTreeMap<String, Vec<u8>>,
     settings: KitSettings,
 ) -> Result<ShapeModel<Bpe, GlimmerParser>, KitError> {
-    let (tok, _pre) = tokenizer_of(tokenizer)?;
-    let stop_ids = stop_ids_of(tok, &MUSEGLIMMER_STOP_TEXTS)?;
-
-    Ok(ShapeModel {
-        tok,
-        // The MuseGlimmer dialect's values (`ShapeDialect::museglimmer`: the
-        // v0.10.0 constants over the base class) with these stop ids.
-        dialect: ShapeDialect::museglimmer(stop_ids),
-        // The MuseGlimmer dialect marks nothing: `marked_controls` is the
-        // class's empty tuple (serve/models/__init__.py 35), so
-        // `Service.marks` (serve/service.py 136-147) is empty.
-        marks: HashMap::new(),
-        // The model's parser factory, `MuseGlimmer.parser`
-        // (serve/models/museglimmer.py 237-243): the `GlimmerParser`.
-        parser: GlimmerParser::new,
-        caps: ShapeCaps {
-            // The Basalt wire engine takes `stop_soon` (S1897); the
-            // per-request grammar flag is overwritten by the sink mapping
-            // (S1767).
-            soft_stops: true,
-            // `ban_allowed` is irrelevant here too: the MuseGlimmer
-            // dialect's `reasoning_ban` is empty (the base class,
-            // serve/models/__init__.py 24), so the S2241-2245 ban never
-            // asks the engine for a bias.
-            ban_allowed: true,
-            has_grammar: false,
-        },
-        // The service settings copied in (serve/service.py 274-277), as in
-        // [`qwen4_shape_model`].
-        thinking_loop_tokens: settings.thinking_loop_tokens,
-        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
-        answer_room: settings.answer_room,
-    })
-}
-
-/// One Qwen-dialect model's chat render: the pack's own Jinja chat template
-/// and the Qwen dialect's values (`basalt @ 0db0a4faa, serve/models/qwen.py`
-/// 11-39, `serve/models/__init__.py` 24-38, `serve/service.py` 181) over the
-/// model's own leaked tokenizer. A template that does not compile gets no
-/// render: Python's `Qwen.template(source)` is `frontend.ChatTemplate(source)`
-/// (`serve/models/qwen.py`), and the compile happens the same way here
-/// ([`ChatTemplate::new`]).
-fn qwen_render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderModel> {
-    let template = ChatTemplate::new(template_source).ok()?;
-    // `serve/service.py` 181: `self._literals = dialect.literal_tags(
-    // control_literals(tok))`.
-    let controls = control_literals(tok);
-    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
-    Some(RenderModel {
-        // `Qwen.template(source) = frontend.ChatTemplate(source)`
-        // (`serve/models/qwen.py`): the pack's own Jinja template.
-        template: RenderTemplate::Jinja(template),
-        tok,
-        // `nothink_lead` "" (`serve/models/__init__.py` 26): the Qwen
-        // family's lead, which Qwen does not set.
-        no_think_lead: String::new(),
-        // `forced_opening` (`serve/models/qwen.py` 38-39).
-        forced_opening: flowtilla_models::qwen_dialect::forced_opening,
-        // `fit_max_tokens` false: Python's default; the config cannot set it
-        // yet.
-        fit_max_tokens: false,
-        // `effort_level` (the base class, `serve/models/__init__.py` 53-57).
-        effort_level: qwen_effort,
-        // `minimal_off` true: `minimal_effort = False`
-        // (`serve/models/__init__.py` 38), not overridden by Qwen.
-        minimal_off: true,
-        literal_tags: flowtilla_models::qwen_dialect::literal_tags(&refs),
-        // The Qwen caps are not wired into the facts table yet: the empty map
-        // is today's answer.
-        caps: Map::new(),
-    })
+    flowtilla_families::museglimmer::engines::basalt::shape_model(tokenizer, settings)
 }
 
 /// The chat render of a pack by the pack's dialect, as Python picks it
@@ -626,7 +226,7 @@ fn qwen_render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderM
 /// pack's `chat_template.jinja` when it has one, then
 /// `dialect_for(arch, template, chat_protocol)` answers. Qwen4 keeps the
 /// Qwen4 render ([`qwen4_render_of`]'s); the Qwen dialect gets
-/// [`qwen_render_model`] over the pack's own template;
+/// [`flowtilla_families::qwen::engines::basalt::render_model`] over the pack's own template;
 /// `DeepSeek41` gets the `DeepseekTemplate` render
 /// ([`deepseek41::render_model`], which ignores the pack's template as
 /// Python's `DeepSeek41.template` does, serve/models/deepseek41.py 260-261);
@@ -641,9 +241,9 @@ fn qwen_render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderM
 pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
     let (dialect, template) = pack_dialect(pack)?;
     match dialect {
-        DialectKind::Qwen4 => Some(qwen4_render_model(tok)),
+        DialectKind::Qwen4 => Some(flowtilla_families::qwen4::engines::basalt::render_model(tok)),
         DialectKind::Qwen => match template {
-            Some(template) => qwen_render_model(tok, &template),
+            Some(template) => flowtilla_families::qwen::engines::basalt::render_model(tok, &template),
             // rust_differs: Python falls back to the bundled
             // `serve/chat_template.jinja` for a pack without its own template
             // (`serve/server.py` 496-497, basalt @ 0db0a4faa); this port has no

@@ -20,6 +20,7 @@ flowtilla-config = { path = "../flowtilla-config" }
 flowtilla-hw = { path = "../flowtilla-hw", features = ["nvml"] }
 flowtilla-engine = { path = "../flowtilla-engine" }
 flowtilla-models = { path = "../flowtilla-models" }
+flowtilla-families = { path = "../flowtilla-families" }
 flowtilla-router = { path = "../flowtilla-router" }
 flowtilla-api = { path = "../flowtilla-api" }
 axum = "0.8"

@@ -1,0 +1,138 @@
+use std::collections::{BTreeMap, HashMap};
+
+use flowtilla_engine::basalt::render::{RenderModel, RenderTemplate};
+use flowtilla_engine::family::{KitError, KitSettings};
+use flowtilla_engine::shaping::{DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
+use flowtilla_models::bpe::Bpe;
+use flowtilla_models::jinja::ChatTemplate;
+use flowtilla_models::literals::control_literals;
+use flowtilla_models::parse::OutputParser;
+use flowtilla_models::qwen4_dialect::EffortInput;
+use serde_json::Map;
+
+use crate::kit::{stop_ids_of, tokenizer_of};
+
+/// The dialect's stop texts both ported Qwen dialects spell: `stop_texts =
+/// (IM_END, "<|endoftext|>")` (`basalt @ 0db0a4faa, serve/models/qwen4.py
+/// 12` and `serve/models/qwen.py 12`, `IM_END = "<|im_end|>"` being
+/// `serve/util/text.py 7`), encoded `parse_special=True` into ids by the
+/// `stop_ids` property (`serve/service.py 156-161`). This is a second copy of
+/// the Qwen4 kit's `STOP_TEXTS`: the two families are separate directories,
+/// and Python has a `stop_texts` attribute on each dialect.
+pub use flowtilla_models::qwen_dialect::STOP_TEXTS;
+
+/// Build the plain Qwen shaping kit of one configured model from its pack's
+/// tokenizer sections: the `ShapeModel<Bpe, OutputParser>` the Qwen dialect
+/// shapes with (`basalt @ 0db0a4faa, serve/models/qwen.py 9-31`: the
+/// `OutputParser` of its `parser` (27-28), its `(IM_END, "<|endoftext|>")`
+/// `stop_texts` (12), and NO `marked_controls` of its own - the base class's
+/// empty tuple (`serve/models/__init__.py 35`) - so `Service.marks`
+/// (`serve/service.py 136-147`) is empty for every Qwen model).
+///
+/// The one leak is the same as [`crate::qwen4::engines::basalt::shape_model`]'s: ONE per configured
+/// model at start-up, reused for every request and reload.
+///
+/// # Errors
+///
+/// The refusals of [`crate::qwen4::engines::basalt::shape_model`] minus [`KitError::NoDialect`] and
+/// [`KitError::TagNotControl`]: the Qwen dialect reads no marked tag, and
+/// the pre check is the dialect's call (`dialect_for`, `PK2`), not this
+/// kit's - every pre the tokenizer builds is a Qwen pre here.
+pub fn shape_model(
+    tokenizer: &BTreeMap<String, Vec<u8>>,
+    settings: KitSettings,
+) -> Result<ShapeModel<Bpe, OutputParser>, KitError> {
+    let (tok, _pre) = tokenizer_of(tokenizer)?;
+    let stop_ids = stop_ids_of(tok, &STOP_TEXTS)?;
+
+    Ok(ShapeModel {
+        tok,
+        dialect: ShapeDialect {
+            // The Qwen close texts (serve/models/qwen.py 13-14, over the
+            // base class: no answer lead and two call newlines).
+            texts: DialectTexts::qwen(),
+            stop_ids,
+            // The base-class defaults (serve/models/__init__.py 24-26): the
+            // Qwen dialect sets none of the three.
+            reasoning_ban: String::new(),
+            forced_call_ends_reply: false,
+            no_think_lead: String::new(),
+        },
+        // The Qwen dialect marks nothing: `marked_controls` is the base
+        // class's empty tuple (serve/models/__init__.py 35), so
+        // `Service.marks` (serve/service.py 136-147) is empty.
+        marks: HashMap::new(),
+        // The model's parser factory, `Qwen.parser` (serve/models/qwen.py
+        // 27-28): the plain `OutputParser`.
+        parser: OutputParser::new,
+        caps: ShapeCaps {
+            // The Basalt wire engine takes `stop_soon` (S1897); the
+            // per-request grammar flag is overwritten by the sink mapping
+            // (S1767).
+            soft_stops: true,
+            // `ban_allowed` is irrelevant here too: the Qwen dialect's
+            // `reasoning_ban` is empty (serve/models/__init__.py 24), so the
+            // S2241-2245 ban never asks the engine for a bias.
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        // The service settings copied in (serve/service.py 274-277), as in
+        // [`crate::qwen4::engines::basalt::shape_model`].
+        thinking_loop_tokens: settings.thinking_loop_tokens,
+        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
+        answer_room: settings.answer_room,
+    })
+}
+
+/// The Qwen dialect's `effort_level` (`basalt @ 0db0a4faa,
+/// serve/models/__init__.py` 53-57, the base class Qwen does not override):
+/// the frontend's level as this model's template takes it, through
+/// `flowtilla_models::qwen_dialect::effort_level` of [`EffortInput::Str`]
+/// (the module path: the name `effort_level` here is Qwen4's); the `Err` is
+/// Python's `ValueError`, which a string level never raises.
+///
+/// # Errors
+///
+/// The `Err` is Python's `ValueError` message, which a string level never
+/// raises.
+pub fn effort(level: &str) -> Result<String, String> {
+    flowtilla_models::qwen_dialect::effort_level(&EffortInput::Str(level.to_string()))
+}
+
+/// One Qwen-dialect model's chat render: the pack's own Jinja chat template
+/// and the Qwen dialect's values (`basalt @ 0db0a4faa, serve/models/qwen.py`
+/// 11-39, `serve/models/__init__.py` 24-38, `serve/service.py` 181) over the
+/// model's own leaked tokenizer. A template that does not compile gets no
+/// render: Python's `Qwen.template(source)` is `frontend.ChatTemplate(source)`
+/// (`serve/models/qwen.py`), and the compile happens the same way here
+/// ([`ChatTemplate::new`]).
+pub fn render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderModel> {
+    let template = ChatTemplate::new(template_source).ok()?;
+    // `serve/service.py` 181: `self._literals = dialect.literal_tags(
+    // control_literals(tok))`.
+    let controls = control_literals(tok);
+    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
+    Some(RenderModel {
+        // `Qwen.template(source) = frontend.ChatTemplate(source)`
+        // (`serve/models/qwen.py`): the pack's own Jinja template.
+        template: RenderTemplate::Jinja(template),
+        tok,
+        // `nothink_lead` "" (`serve/models/__init__.py` 26): the Qwen
+        // family's lead, which Qwen does not set.
+        no_think_lead: String::new(),
+        // `forced_opening` (`serve/models/qwen.py` 38-39).
+        forced_opening: flowtilla_models::qwen_dialect::forced_opening,
+        // `fit_max_tokens` false: Python's default; the config cannot set it
+        // yet.
+        fit_max_tokens: false,
+        // `effort_level` (the base class, `serve/models/__init__.py` 53-57).
+        effort_level: effort,
+        // `minimal_off` true: `minimal_effort = False`
+        // (`serve/models/__init__.py` 38), not overridden by Qwen.
+        minimal_off: true,
+        literal_tags: flowtilla_models::qwen_dialect::literal_tags(&refs),
+        // The Qwen caps are not wired into the facts table yet: the empty map
+        // is today's answer.
+        caps: Map::new(),
+    })
+}

@@ -1,0 +1,76 @@
+use std::collections::{BTreeMap, HashMap};
+
+use flowtilla_engine::family::{KitError, KitSettings};
+use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
+use flowtilla_models::bpe::Bpe;
+use flowtilla_models::museglimmer_dialect::GlimmerParser;
+
+use crate::kit::{stop_ids_of, tokenizer_of};
+
+/// The `MuseGlimmer` dialect's stop texts (`basalt @ v0.10.0,
+/// serve/models/museglimmer.py` 239: `stop_texts = (EOT, END_TEXT)`, the
+/// `museglimmer_dialect::EOT` `<|eot|>` and `museglimmer_dialect::END_TEXT`
+/// `<|end_of_text|>`), encoded `parse_special=True` into ids the same way -
+/// in that order, `EOT` first.
+pub const MUSEGLIMMER_STOP_TEXTS: [&str; 2] = [
+    flowtilla_models::museglimmer_dialect::EOT,
+    flowtilla_models::museglimmer_dialect::END_TEXT,
+];
+
+/// Build the Muse Glimmer shaping kit of one configured model from its
+/// pack's tokenizer sections: the `ShapeModel<Bpe, GlimmerParser>` the
+/// `MuseGlimmer` dialect shapes with (`basalt @ v0.10.0,
+/// serve/models/museglimmer.py` 237-243: the `GlimmerParser` of its
+/// `parser`, its `(EOT, END_TEXT)` `stop_texts` (239), and NO
+/// `marked_controls` of its own - the base class's empty tuple
+/// (`serve/models/__init__.py` 35) - so `Service.marks`
+/// (`serve/service.py` 136-147) is empty for every `MuseGlimmer` model).
+///
+/// The one leak is the same as [`crate::qwen4::engines::basalt::shape_model`]'s: ONE per configured
+/// model at start-up, reused for every request and reload.
+///
+/// # Errors
+///
+/// The refusals of [`crate::qwen::engines::basalt::shape_model`]: the Qwen kit's, minus its own
+/// dialect's words - the `MuseGlimmer` dialect reads no marked tag either, and
+/// the pre check is the dialect's call (`dialect_for`, `PK3a`: the arch
+/// `museglimmer` decides), not this kit's - every pre the tokenizer builds is
+/// a `MuseGlimmer` pre here, exactly as every pre is a Qwen pre there.
+pub fn shape_model(
+    tokenizer: &BTreeMap<String, Vec<u8>>,
+    settings: KitSettings,
+) -> Result<ShapeModel<Bpe, GlimmerParser>, KitError> {
+    let (tok, _pre) = tokenizer_of(tokenizer)?;
+    let stop_ids = stop_ids_of(tok, &MUSEGLIMMER_STOP_TEXTS)?;
+
+    Ok(ShapeModel {
+        tok,
+        // The MuseGlimmer dialect's values (`ShapeDialect::museglimmer`: the
+        // v0.10.0 constants over the base class) with these stop ids.
+        dialect: ShapeDialect::museglimmer(stop_ids),
+        // The MuseGlimmer dialect marks nothing: `marked_controls` is the
+        // class's empty tuple (serve/models/__init__.py 35), so
+        // `Service.marks` (serve/service.py 136-147) is empty.
+        marks: HashMap::new(),
+        // The model's parser factory, `MuseGlimmer.parser`
+        // (serve/models/museglimmer.py 237-243): the `GlimmerParser`.
+        parser: GlimmerParser::new,
+        caps: ShapeCaps {
+            // The Basalt wire engine takes `stop_soon` (S1897); the
+            // per-request grammar flag is overwritten by the sink mapping
+            // (S1767).
+            soft_stops: true,
+            // `ban_allowed` is irrelevant here too: the MuseGlimmer
+            // dialect's `reasoning_ban` is empty (the base class,
+            // serve/models/__init__.py 24), so the S2241-2245 ban never
+            // asks the engine for a bias.
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        // The service settings copied in (serve/service.py 274-277), as in
+        // [`crate::qwen4::engines::basalt::shape_model`].
+        thinking_loop_tokens: settings.thinking_loop_tokens,
+        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
+        answer_room: settings.answer_room,
+    })
+}
