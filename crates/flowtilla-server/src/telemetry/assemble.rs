@@ -81,6 +81,10 @@ struct EngineIn {
     /// @ 0db0a4faa `serve/engine/process.py` 318, read at `serve/service.py`
     /// 120-121); `None` when the input carries none.
     configured_ctx: Option<i64>,
+    /// EU3 step B: the engine binary this model was launched with (the
+    /// per-model `engine-bin`), Flowtilla's own input word - Python's engine
+    /// block has no such key; `None` when the input carries none.
+    engine_bin: Option<String>,
     gen: i64,
     info: Value,
     prefill_tok_s_mean: Option<f64>,
@@ -1080,6 +1084,14 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
             return Err(format!("{eptr}/console_prom_totals: expected an object or null"));
         }
     };
+    // EU3 step B: Flowtilla's own word - the engine binary this model was
+    // launched with; `null` or absent is "no binary" (the generic adapter's
+    // OpenAI-compatible child), a wrong type is the parse's error.
+    let engine_bin = match eo.get("engine_bin") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(bin)) => Some(bin.clone()),
+        Some(_) => return Err(format!("{eptr}/engine_bin: expected a string or null")),
+    };
     Ok(EngineIn {
         max_context: opt_int_field(eo, "max_context", &eptr)?,
         known_ctx: opt_int_field(eo, "known_ctx", &eptr)?,
@@ -1090,6 +1102,7 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         conversation: Value::Object(conversation),
         conversation_totals,
         console_prom_totals,
+        engine_bin,
     })
 }
 
@@ -2124,6 +2137,14 @@ fn engine_block(asm: &mut Assembler, svc: &ServiceIn, in_ptr: &str) -> EngineBlo
             _ => Value::Null,
         },
     );
+    // EU3 step B, last so every existing key keeps its place and order:
+    // Flowtilla's own word - the engine binary this model was launched with
+    // (the per-model `engine-bin`); Python's engine block has no such key,
+    // and a model whose facts hold none (the generic adapter's
+    // OpenAI-compatible child) gets no key either.
+    if let Some(engine_bin) = &svc.engine.engine_bin {
+        engine.insert("engine_bin".to_string(), Value::from(engine_bin.clone()));
+    }
     // the two keys the port stands over at their own output keys: any hole
     // the INFO carry recorded there is stale, the port is the last writer
     asm.overwrite("/engine/spill");

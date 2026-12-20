@@ -604,12 +604,12 @@ const mb = v => num(v) ? v >= 1000 ? `${(v / 1000).toFixed(1)} GB/s` : `${Math.r
 const cells = rows => `<dl class="cells">${rows.filter(Boolean).map(r => `<div${r[2] ? ` title="${esc(r[2])}"` : ""}><dt>${r[0]}</dt><dd>${r[1]}</dd></div>`).join("")}</dl>`;
 const when = (v, row) => v == null ? null : row;
 function gpuDetail(g) {
-  const sm = g.sm_clock, mem = g.mem_clock, h2d = g.h2d_gbps, held = g.expert_slots, thr = g.throttle;
+  const sm = g.sm_clock, mem = g.mem_clock, h2d = g.h2d_gbps, held = g.expert_slots, throttle = g.throttle;
   return cells([when(sm, ["SM clock", `${fmt(sm)} <span class="u">MHz</span>`]), when(mem, ["Memory clock", `${fmt(mem)} <span class="u">MHz</span>`]),
     link(g) ? ["PCIe link", esc(link(g))] : null,
     when(h2d, ["Host → GPU", `${h2d} <span class="u">GB/s</span>`, "Measured host-to-device bandwidth"]),
     ["Traffic in", mb(g.pcie_rx_mb)], ["Traffic out", mb(g.pcie_tx_mb)],
-    when(held, ["Experts held", fmt(held)]), when(thr, ["Throttling", thr || "none"])]);
+    when(held, ["Experts held", fmt(held)]), when(throttle, ["Throttling", throttle || "none"])]);
 }
 function gpuRich(g, h, name, cls) {
   return `<div class="gpu ${cls}"><div class="gh"><span class="gn">${esc(name)}</span><span class="gm">${gpuMeta(g)}</span></div>`
