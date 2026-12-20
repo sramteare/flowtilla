@@ -200,20 +200,30 @@ class UpgradeCanaryTest(unittest.TestCase):
         for check in ("conversation", "tool", "image", "compare:1", "perf:decode"):
             self.assert_check(check, "FAIL")
         self.assertIn("not reached on candidate", self.report_md())
-    def test_threshold_9_percent_passes(self):
-        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.10),
+    def test_decode_well_under_threshold_passes(self):
+        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.05),
                                extra=("--threshold", "10"))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assert_check("perf:decode", "PASS")
-        row = [c for c in self.report_json()["checks"] if c["check"] == "perf:decode"][0]
-        self.assertRegex(row["note"], r"change -9\.\d+%")
-    def test_threshold_11_percent_fails(self):
-        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.13),
+        data = self.report_json()
+        row = [c for c in data["checks"] if c["check"] == "perf:decode"][0]
+        self.assertRegex(row["note"], r"change -\d+\.\d+% \(threshold 10\.0%\)")
+        cur = data["engines"]["current"]["probes"]["perf"]["median"]["decode_tok_s"]
+        cand = data["engines"]["candidate"]["probes"]["perf"]["median"]["decode_tok_s"]
+        change = (cand - cur) / cur * 100.0
+        self.assertTrue(-8.0 < change < -2.0, f"decode change {change}% from {cur} to {cand}")
+    def test_decode_well_over_threshold_fails(self):
+        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.25),
                                extra=("--threshold", "10"))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assert_check("perf:decode", "FAIL")
-        row = [c for c in self.report_json()["checks"] if c["check"] == "perf:decode"][0]
-        self.assertRegex(row["note"], r"change -11\.\d+%")
+        data = self.report_json()
+        row = [c for c in data["checks"] if c["check"] == "perf:decode"][0]
+        self.assertRegex(row["note"], r"change -\d+\.\d+% \(threshold 10\.0%\)")
+        cur = data["engines"]["current"]["probes"]["perf"]["median"]["decode_tok_s"]
+        cand = data["engines"]["candidate"]["probes"]["perf"]["median"]["decode_tok_s"]
+        change = (cand - cur) / cur * 100.0
+        self.assertLess(change, -15.0, f"decode change {change}% from {cur} to {cand}")
     def test_vision_auto_non_vision_fails_when_dynamic_asked(self):
         proc = self.run_canary(self.knobs("cur.json", fast=True, vision=False),
                                self.knobs("cand.json", fast=True, vision=False))

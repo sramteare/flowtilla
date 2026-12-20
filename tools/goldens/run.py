@@ -13,6 +13,7 @@ the paths, and the listed outputs are restored and created files deleted.
 """
 
 import argparse
+import ast
 import json
 import os
 import subprocess
@@ -189,6 +190,125 @@ def run_one(root, stem, entry, basalt_dirs, check, pack, timeout=600):
     return "PASS", f"{stem}"
 
 
+def _python_spec_shape_error(spec):
+    """None if `spec` has the shape 'serve/...py::Name' or '::Class.method', else a reason."""
+    if not isinstance(spec, str) or "::" not in spec:
+        return f"malformed python spec {spec!r} (expected 'serve/x.py::name')"
+    path, _, name = spec.partition("::")
+    if "::" in name or not path.startswith("serve/") or not path.endswith(".py"):
+        return f"malformed python spec {spec!r} (expected 'serve/x.py::name')"
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return f"malformed python spec {spec!r} (expected 'serve/x.py::name')"
+    parts = name.split(".")
+    if not name or len(parts) > 2 or not all(part.isidentifier() for part in parts):
+        return f"malformed python spec {spec!r} (expected name or Class.method)"
+    return None
+
+
+def _python_spec_error(source, spec):
+    """None if `spec` is defined in `source`, else a short reason string."""
+    shape_error = _python_spec_shape_error(spec)
+    if shape_error:
+        return shape_error
+    path, _, name = spec.partition("::")
+    parts = name.split(".")
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError) as exc:
+        return f"{path}: cannot parse pinned source: {exc}"
+    if len(parts) == 1:
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+                return None
+        return f"{spec}: no top-level def/class named {name!r} at the pinned commit"
+    class_name, method = parts
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
+            for child in node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name == method:
+                    return None
+            return f"{spec}: class {class_name!r} has no method {method!r} at the pinned commit"
+    return f"{spec}: no top-level class named {class_name!r} at the pinned commit"
+
+
+def verify_manifest(data, basalt_dirs, root):
+    """[(stem, [error, ...]), ...] for every golden entry.
+
+    Every entry's `rust` paths must exist under `root` and every `python`
+    spec must have the shape `serve/...py::Name` / `::Class.method`,
+    whatever the ref. Only the symbol-exists check needs a --basalt-dir
+    for the entry's ref (via `git -C <checkout> show <commit>:<path>`),
+    so entries without one get no symbol errors from this function; the
+    caller reports them as SKIP. A ref of "none" with python entries is
+    an error, since there is no checkout to check them against.
+    """
+    refs = data.get("refs") if isinstance(data.get("refs"), dict) else {}
+    goldens = data.get("goldens") if isinstance(data.get("goldens"), dict) else {}
+    root = Path(root)
+    cache = {}
+    results = []
+    for stem in sorted(goldens):
+        entry = goldens[stem]
+        if not isinstance(entry, dict):
+            results.append((stem, [f"entry is not a table"]))
+            continue
+        ref = entry.get("ref")
+        errors = []
+        python = entry.get("python", [])
+        if not isinstance(python, list):
+            errors.append(f"python is not a list: {python!r}")
+            python = []
+        for spec in python:
+            shape_error = _python_spec_shape_error(spec)
+            if shape_error:
+                errors.append(shape_error)
+        if ref == "none" and python:
+            errors.append(f'ref "none" has python entries but no Basalt checkout to check them against')
+        if ref != "none" and ref in basalt_dirs:
+            if ref not in refs:
+                errors.append(f"ref {ref!r} has no pinned commit in [refs]")
+            else:
+                commit = refs[ref]
+                checkout = basalt_dirs[ref]
+                for spec in python:
+                    if _python_spec_shape_error(spec):
+                        continue
+                    path = spec.partition("::")[0]
+                    key = (str(checkout), str(commit), path)
+                    if key not in cache:
+                        try:
+                            proc = subprocess.run(
+                                ["git", "-C", str(checkout), "show", f"{commit}:{path}"],
+                                capture_output=True,
+                            )
+                        except OSError as exc:
+                            cache[key] = (None, str(exc))
+                        else:
+                            if proc.returncode != 0:
+                                detail = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+                                cache[key] = (None, detail or f"git show exited {proc.returncode}")
+                            else:
+                                cache[key] = (proc.stdout, None)
+                    source, fetch_error = cache[key]
+                    if source is None:
+                        errors.append(f"{spec}: {path} not available at {ref} ({commit}): {fetch_error}")
+                    else:
+                        err = _python_spec_error(source, spec)
+                        if err:
+                            errors.append(err)
+        rust = entry.get("rust", [])
+        if not isinstance(rust, list):
+            errors.append(f"rust is not a list: {rust!r}")
+            rust = []
+        for path in rust:
+            if not isinstance(path, str) or not path:
+                errors.append(f"malformed rust path {path!r}")
+            elif not (root / path).is_file():
+                errors.append(f"rust path {path} does not exist in this repo")
+        results.append((stem, errors))
+    return results
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Run the golden generators.")
     ap.add_argument("--basalt-dir", action="append", default=[], metavar="NAME=PATH",
@@ -200,6 +320,8 @@ def main(argv=None):
     ap.add_argument("--pin-file", default=str(DEFAULT_PIN), help="pin file (default: tools/basalt-ref.toml)")
     ap.add_argument("--root", default=str(ROOT), help="repo root (default: the parent of tools/)")
     ap.add_argument("--list", action="store_true", help="print the pin table and exit")
+    ap.add_argument("--verify-manifest", action="store_true",
+                    help="verify python/rust owners in the pin file against the pinned commits and this repo, then exit")
     ap.add_argument("--timeout", type=int, default=600, help="per-generator timeout in seconds (default: 600)")
     args = ap.parse_args(argv)
     if args.timeout <= 0:
@@ -221,6 +343,27 @@ def main(argv=None):
             print(f"run.py: --basalt-dir names unknown ref {name!r}", file=sys.stderr)
             return 2
         basalt_dirs[name] = path
+    if args.verify_manifest:
+        goldens = data.get("goldens", {})
+        refs = data.get("refs", {}) if isinstance(data.get("refs"), dict) else {}
+        checked_python = any(
+            isinstance(e, dict) and e.get("python") and e.get("ref") in basalt_dirs and e.get("ref") in refs
+            for e in goldens.values())
+        bad = 0
+        for stem, errors in verify_manifest(data, basalt_dirs, args.root):
+            entry = goldens.get(stem) if isinstance(goldens, dict) else None
+            ref = entry.get("ref") if isinstance(entry, dict) else None
+            if errors:
+                bad += 1
+                for err in errors:
+                    print(f"BAD {stem}: {err}")
+            elif isinstance(entry, dict) and entry.get("python") and ref != "none" and ref not in basalt_dirs:
+                print(f"SKIP {stem}: python symbols not checked (no --basalt-dir for {ref})")
+            else:
+                print(f"OK {stem}")
+        if not checked_python:
+            print("SKIP: no python symbols checked (no --basalt-dir for any ref with python specs)")
+        return 1 if bad else 0
     if args.list:
         print(f"{'script':<36} {'ref':<12} {'family':<10} args")
         for stem in sorted(goldens):
