@@ -212,10 +212,9 @@ down in `tools/owners.toml`; the `owners` step of `tools/check.sh` checks it (cl
 pull request: each lane task, fix round, mutants round and review fix. Phase-sized PRs are not used again. The
 integrator may merge an item's PR once it has (1) an independent Claude agent review and a DeepSeek review (short or
 split by area) with no open HIGH or MEDIUM, (2) a passing `tools/check.sh` gate, and (3) a body that lists its known
-LOW gaps, names any item it depends on, and ends with the Claude Code line. Until the `phase1` -> `main` PR merges
-(after mutants task (a) and the user's own go), item PRs target `phase1`, so each diff shows only its own work, and
-none of them merges. After that they are retargeted to `main` and merged one at a time in dependency order (LC4
-before LC2), rebased or re-gated where `main` has moved. A branch someone has reviewed is never force-pushed.
+LOW gaps, names any item it depends on, and ends with the Claude Code line. Item PRs targeted `phase1` until
+`phase1` merged into `main` for the last time on 2026-12-19 (#225, e9d4e7fe); the `phase1` branch was then deleted.
+From then on item PRs target `main` (the first was #226). A branch someone has reviewed is never force-pushed.
 
 ### Batch A (foundations, parallel)
 
@@ -339,7 +338,10 @@ Prep ownership in `tools/owners.toml`: lane-a's test data is owned by the tasks 
 
 ### Status (2026-12-19)
 
-Phase 1: merged into `main` on 2026-12-09 (#2, 696303b).
+Phase 1: merged into `main` on 2026-12-09 (#2, 696303b), and again through #217 and #219. The last `phase1` -> `main`
+merge was #225 (2026-12-19, e9d4e7fe: #191, #220-#224, i.e. re-place, the Muse Glimmer 1.5 dialect and the Basalt
+0.10.0 PMATCH `:turn` port); the `phase1` branch is closed and item PRs now target `main`. Phase 4 work integrates on
+the `phase4` branch (not yet merged into `main`).
 
 Since then, one PR per item into `phase1`, each merged after an independent agent review, a DeepSeek check (every
 change, no exceptions; #41, #46, #49 and #50 got theirs after the merge) and a green trial gate on the current
@@ -480,7 +482,9 @@ Phase 4 is the remaining parity scope in §5: vision beyond the MVP set, the oth
 | P4.10 | `POST /v1/answer_now`: end a running request's thinking by request id or session through the backend soft-stop path | server routes/turn or control, router/actor answer_now; HTTP tests | LD0b, P0a | request-id and session lookup; 404/409/200 cases; one soft stop reaches the engine  IN PROGRESS |
 | P4.11 | `POST /v1/trace`: flight-recorder trace dump with 200 path, timeout and 409 responses | engine trace ring/config, server routes/control; HTTP tests | P1, config trace flags | path/504/409 behavior and ring bounds match Python  IN PROGRESS (engine hook may remain a documented gap) |
 | P4.12 | more engine profiles for the generic adapter: profiles beyond the built-in llama-server, vLLM, SGLang and Maya profiles | engine/openai_child/profile.rs, engine/profiles/*.json, profile tests/goldens | LB1, LB2 | argv/env goldens and a boot smoke per new profile  PLANNED |
-| P4.13 | Muse Glimmer 1.5 family (`museglimmer`, Basalt v0.10.0): pack recognition, the `museglimmer` pre-tokenizer, Meta's chat template (date line, `{% generation %}`), replies to `self`/`user`/`commentary`/tools (`<atem:function_calls>`), efforts low/medium/high/xhigh, image/video facts under `--vision dynamic` | engine/basalt/pack/dialect.rs, engine/basalt/render/museglimmer.rs, engine/basalt/vision/prompt.rs, engine/shaping/{close,shaper,parse_seam}.rs, models/museglimmer_dialect.rs, models/bpe.rs, models/jinja.rs, server/basalt_kit.rs, server main.rs; tests/data/museglimmer/** | PK1, MF1 | render/parser/tokenizer goldens from Python (`tools/museglimmer_fixtures.py`); boot check with the NVFP4 pack  IN PROGRESS |
+| P4.13 | Muse Glimmer 1.5 family (`museglimmer`, Basalt v0.10.0): pack recognition, the `museglimmer` pre-tokenizer, Meta's chat template (date line, `{% generation %}`), replies to `self`/`user`/`commentary`/tools (`<atem:function_calls>`), efforts low/medium/high/xhigh, image/video facts under `--vision dynamic` | engine/basalt/pack/dialect.rs, engine/basalt/render/museglimmer.rs, engine/basalt/vision/prompt.rs, engine/shaping/{close,shaper,parse_seam}.rs, models/museglimmer_dialect.rs, models/bpe.rs, models/jinja.rs, server/basalt_kit.rs, server main.rs; tests/data/museglimmer/** | PK1, MF1 | render/parser/tokenizer goldens from Python (`tools/museglimmer_fixtures.py`); boot check with the NVFP4 pack  DONE (2026-12-19): merged #223 (0e617a6b); serving live on :8000 as `muse-glimmer-1.5` since 2026-12-19, replacing both Qwen3.8 entries |
+| P4.14 | Basalt v0.10.0 PMATCH `:turn` entries: the wire read and the slot pick's `own_turn` rule (`process_slots.py` `_meet`/`pick_slot`); without it every follow-up turn on a 0.10.0 engine fails with "PMATCH N not understood" | engine/basalt/wire.rs, engine/basalt/session/{board,batch,batch_meet,batch_admit,batch_solo}.rs; tests/data/basalt_pmatch_turn/** | P4.13 | read and pick goldens from Python (`tools/pmatch_turn_fixtures.py`); 3-turn GPU check with the cached prefix reused  DONE (2026-12-19): merged #224 (ecb6654e); unported 0.10.0 change that matters: `ERR context_kv_room` answered as an engine error, not Python's 400 |
+| P4.15 | eager start-up load vs re-place: a re-place right after the start-up load read as a boot failure (exit 1, seen live 2026-12-19); `Model::loads_done` on the Metrics row tells a finished load from a failed one | router core/{state,types}.rs, schedule/swap.rs, views.rs; server main.rs | #222 | router and server tests with plants; live restart under the same sequence  DONE (2026-12-19): merged #226 into `main` (b0e71001), live since 2026-12-19 |
 
 ### MVP cutover task table (active, user 2026-12-10)
 
@@ -730,7 +734,7 @@ is TM2 -> TM8 -> TM10 -> TM13, plus TM4 -> TM10 and TM1 -> TM7 -> TM10. TG1b kee
 9. Local models only (`llamacpp/*`), launched via `ocrun`; briefs carry the mistake-log guards (the prompt's first
    line names the first tool call; one concern per run; no /tmp, no /dev/null; read-only git).
 10. The repository is public on GitHub (§12.5). `main` changes only through a pull request; nothing is pushed
-    without the user's go (the `phase1` -> `main` pull request waits for it). After phase 1 each item has its own
+    without the user's go. After phase 1 each item has its own
     pull request (§6, "One PR per item").
 11. Static checks in CI from the first code commit (`tools/check.sh`, the same locally):
     - dependency direction: `tests/deps.rs` asserts only the allowed crate edges from `cargo metadata` (the router
@@ -865,8 +869,8 @@ stops and files a request (a followups row with the proposed signature and its c
 lands it, reviewed, before dependent tasks branch. Only the integrator merges, one worktree at a time, interface
 patches first; after each merge the fast tier, the parity table and 2,000 fuzz seeds. Only the integrator edits
 `Cargo.lock`, `tools/deps-allowed.toml` and `tools/router-layers.toml`; the task prose in `router-layers.toml` moves
-to `docs/`. Workers rebase and rerun the fast tier before handing over; `phase1` goes to `main` only on the user's
-go (§7.10).
+to `docs/`. Workers rebase and rerun the fast tier before handing over; an integration branch goes to `main` only on
+the user's go (§7.10). `phase1` did so for the last time on 2026-12-19 (#225) and is closed.
 
 **Brief template (G6).**
 - First line: the first tool call.
