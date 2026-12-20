@@ -601,7 +601,7 @@ impl Backend for BasaltBackend {
     }
 
     /// The machine's VRAM reserve: `VRAM <mib>` through the session task (P778-781).
-    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+    fn vram(&self, reserve_mib: Option<u64>) -> impl Future<Output = EngineResult<()>> + Send {
         self.vram_engine(reserve_mib)
     }
 

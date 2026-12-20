@@ -134,6 +134,261 @@ impl TokenSink for StopWrap {
     }
 }
 
+/// P4.10 soft-stop sink: `wants_stop_soon` from its 3rd push, never `wants_stop`;
+/// `next_pass` says `Some` once (cap 3) then `None`, disarming the soft ask for
+/// pass 2. The pass ends on the engine's own BDONE/DONE and the reply runs on.
+pub(super) struct SoftWrap {
+    body: ByteSink,
+    ids: Vec<u32>,
+    first_len: u32,
+    pushed: usize,
+    soft_armed: bool,
+    asked: u32,
+}
+
+impl SoftWrap {
+    fn new(facts: &SinkFacts) -> Self {
+        let ids = facts.prompt_ids.as_ref().map_or_else(Vec::new, |ids| ids.to_vec());
+        Self {
+            body: ByteSink::new(),
+            first_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            ids,
+            pushed: 0,
+            soft_armed: true,
+            asked: 0,
+        }
+    }
+}
+
+impl TokenSink for SoftWrap {
+    fn push(
+        &mut self,
+        id: u32,
+        logprobs: Option<flowtilla_engine::basalt::wire::Logprobs>,
+    ) -> flowtilla_engine::generate::Delta {
+        self.pushed += 1;
+        self.ids.push(id);
+        self.body.push(id, logprobs)
+    }
+
+    fn wants_stop_soon(&self) -> bool {
+        self.soft_armed && self.pushed >= 3
+    }
+
+    fn first_pass(&mut self) -> Option<PassWords> {
+        Some(PassWords {
+            prompt: None,
+            cap: 8,
+            ban_ids: Vec::new(),
+            reply_at: Some(self.first_len),
+            grammar_at: None,
+        })
+    }
+
+    fn next_pass(&mut self, engine: FinishReason) -> Option<PassWords> {
+        let _ = engine;
+        self.asked += 1;
+        if self.asked > 1 {
+            return None;
+        }
+        self.soft_armed = false;
+        let mut prompt = self.ids.clone();
+        prompt.extend_from_slice(&[9, 9]);
+        Some(PassWords {
+            prompt: Some(prompt),
+            cap: 3,
+            ban_ids: Vec::new(),
+            reply_at: Some(self.first_len),
+            grammar_at: None,
+        })
+    }
+
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
+        self.body.finish(engine)
+    }
+}
+
+/// P4.10: a sink's soft ask delivers exactly one BSTOP on a batch slot, the
+/// tokens the engine still writes reach the stream (a Cancel delivery would
+/// swallow them), the pass ends on the BDONE, and the next pass runs to Length.
+#[tokio::test]
+async fn a_soft_stop_delivers_one_bstop_and_the_next_pass_answers() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, facts: &SinkFacts| Box::new(SoftWrap::new(facts)));
+    let engine = Served::tee("soft-bstop", maker, LATE3_HOLD);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate_session(vec![97, 98, 99], 8, 1, "conv-soft").await;
+    let ended = collect_all(&mut stream).await;
+    assert_eq!(engine.stdin_count("BSTOP"), 1, "ONE BSTOP on stdin: {ended:?}");
+    assert!(
+        ended.text.len() >= 4,
+        "the token after the BSTOP still reaches the stream (not a cancel): {:?}",
+        ended.text
+    );
+    assert_eq!(
+        ended.finish,
+        FinishReason::Length,
+        "pass 2 runs to its cap, not a cancel"
+    );
+    assert_eq!(engine.runs().len(), 2, "two passes: {ended:?}");
+    engine.unload().await;
+}
+
+/// P4.10 solo: a sink's soft ask writes exactly one STOP and the run ends on
+/// the engine's own DONE.
+#[tokio::test]
+async fn a_soft_stop_on_a_solo_run_writes_one_stop() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, facts: &SinkFacts| Box::new(SoftWrap::new(facts)));
+    let engine = Served::tee("soft-solo", maker, &["--max-running", "2"]);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    let ended: Ended = collect_all(&mut stream).await;
+    assert_eq!(engine.stop_count(), 1, "ONE STOP on stdin - and it ended: {ended:?}");
+    assert!(ended.text.len() >= 3, "the tokens before the stop streamed: {ended:?}");
+    // StopSoon, not a hard stop/cancel: the run ended on the engine's own
+    // DONE (not Cancel) and the next pass ran to its cap.
+    assert_ne!(
+        ended.finish,
+        FinishReason::Cancel,
+        "a soft stop is not a cancel: {ended:?}"
+    );
+    assert_eq!(
+        ended.finish,
+        FinishReason::Length,
+        "the next pass ran to its cap: {ended:?}"
+    );
+    assert_eq!(engine.runs().len(), 2, "two runs (pass 1 and the next pass): {ended:?}");
+    engine.unload().await;
+}
+
+/// Soft AND hard stop in the same step: only the hard stop's inputs are
+/// delivered. A `StopSoon` delivered alongside would write a second `STOP`
+/// on the solo run (the soft `STOP`, then the close's `finally` `STOP`).
+struct SoftAndHard {
+    body: ByteSink,
+    pushed: usize,
+}
+
+impl TokenSink for SoftAndHard {
+    fn push(
+        &mut self,
+        id: u32,
+        logprobs: Option<flowtilla_engine::basalt::wire::Logprobs>,
+    ) -> flowtilla_engine::generate::Delta {
+        self.pushed += 1;
+        self.body.push(id, logprobs)
+    }
+
+    fn wants_stop(&self) -> bool {
+        self.pushed >= 3
+    }
+
+    fn wants_stop_soon(&self) -> bool {
+        self.pushed >= 3
+    }
+
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
+        self.body.finish(engine)
+    }
+}
+
+#[tokio::test]
+async fn a_soft_and_hard_stop_in_one_step_delivers_only_the_hard_stop() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
+        Box::new(SoftAndHard {
+            body: ByteSink::new(),
+            pushed: 0,
+        })
+    });
+    let engine = Served::tee("soft-and-hard", maker, &["--max-running", "2"]);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    let ended: Ended = collect_all(&mut stream).await;
+    assert_eq!(
+        engine.stop_count(),
+        1,
+        "ONE STOP: the hard stop alone, no StopSoon alongside: {ended:?}"
+    );
+    engine.unload().await;
+}
+
+/// A client cancel plus a soft stop: only the cancel's inputs are delivered.
+/// A `StopSoon` delivered alongside would write a second `STOP` (the soft
+/// `STOP`, then the cancel's drain `STOP`).
+#[tokio::test]
+async fn a_client_cancel_with_a_soft_stop_delivers_only_the_cancel() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
+        Box::new(SoftOnly {
+            body: ByteSink::new(),
+            pushed: 0,
+        })
+    });
+    let engine = Served::tee("cancel-and-soft", maker, &["--max-running", "2"]);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    first_delta(&mut stream).await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // the soft ask is in
+    stream.state().cancel();
+    let ended = collect_all(&mut stream).await;
+    assert_eq!(
+        ended.finish,
+        FinishReason::Cancel,
+        "the client's cancel ends it: {ended:?}"
+    );
+    assert_eq!(
+        engine.stop_count(),
+        1,
+        "ONE STOP: the cancel alone, no StopSoon alongside: {ended:?}"
+    );
+    engine.unload().await;
+}
+
+/// P4.10 single-pass soft sink: asks after the first BT's 3 tokens, no
+/// next pass. The held second BT carries exactly one more token, yielded
+/// only on a `StopSoon` (a `Cancel` delivery swallows it).
+struct SoftOnly {
+    body: ByteSink,
+    pushed: usize,
+}
+
+impl TokenSink for SoftOnly {
+    fn push(
+        &mut self,
+        id: u32,
+        logprobs: Option<flowtilla_engine::basalt::wire::Logprobs>,
+    ) -> flowtilla_engine::generate::Delta {
+        self.pushed += 1;
+        self.body.push(id, logprobs)
+    }
+
+    fn wants_stop_soon(&self) -> bool {
+        self.pushed >= 3
+    }
+
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
+        self.body.finish(engine)
+    }
+}
+
+#[tokio::test]
+async fn a_soft_stop_keeps_the_token_the_engine_writes_after_the_bstop() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
+        Box::new(SoftOnly {
+            body: ByteSink::new(),
+            pushed: 0,
+        })
+    });
+    let engine = Served::tee("soft-only", maker, LATE3_HOLD);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    let ended = collect_all(&mut stream).await;
+    assert_eq!(engine.stdin_count("BSTOP"), 1, "ONE BSTOP: {ended:?}");
+    assert_eq!(
+        ended.text, "ok, d",
+        "the BT after the BSTOP is yielded (StopSoon), not swallowed (Cancel): {ended:?}"
+    );
+    engine.unload().await;
+}
+
 /// The stream's first delta under the helpers' bound.
 async fn first_delta(stream: &mut flowtilla_engine::generate::GenStream) {
     let first = next_event(stream).await;

@@ -523,6 +523,34 @@ impl Default for ReasoningSpec {
 /// spec. The shaping of a reply against them (stop strings, answer room,
 /// thinking budget and its wrap-up, the thinking-loop guard) is the home named
 /// in [`crate::shaping`], engine-neutral.
+/// The per-request answer-now flag (P4.10 step A): shared between the route
+/// (step B) that sets it and the sink that polls it before each token.
+/// Clones share one `AtomicBool`. Equality is by pointer: two distinct
+/// flags are unequal even when both are unset; clones of one flag are equal.
+#[derive(Debug, Clone, Default)]
+pub struct AnswerNow(Arc<AtomicBool>);
+
+impl AnswerNow {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn set(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    #[must_use]
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl PartialEq for AnswerNow {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for AnswerNow {}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GenRequest {
     /// The prompt: text, messages or token ids.
@@ -609,6 +637,9 @@ pub struct GenRequest {
     /// resolution chain belongs to the media path (`MV1b` later slices), which is where
     /// the dialect and the default live.
     pub video_max_tokens: Option<u32>,
+    /// The answer-now flag (P4.10): `Some` when the request may be asked to
+    /// close its thinking early; `None` (every existing constructor) never is.
+    pub answer_now: Option<AnswerNow>,
 }
 
 impl GenRequest {
@@ -640,6 +671,7 @@ impl GenRequest {
             // media path's, `serve/server.py` 503).
             image_access: ImageSources::default(),
             video_max_tokens: None,
+            answer_now: None,
         }
     }
 
@@ -816,6 +848,10 @@ pub(crate) const STOP_CANCEL: u8 = 1;
 /// raised. The session task delivers it as
 /// [`Input::ConsumerLeft`](crate::basalt::session::Input::ConsumerLeft).
 pub(crate) const STOP_LEFT: u8 = 2;
+
+/// [`GenState`]-independent delivery bit: a sink's soft stop (`wants_stop_soon`)
+/// handed to the core as `Input::StopSoon` (P4.10). Never a cancel.
+pub(crate) const STOP_SOON: u8 = 4;
 
 /// The shared half of one request: the cancel the consumer raises, the end
 /// the engine side reports, and the **terminal event carried outside the
@@ -1252,6 +1288,7 @@ mod tests {
             render_ok: false,
             image_access: ImageSources::default(),
             video_max_tokens: None,
+            answer_now: None,
         };
         assert_eq!(built, literal);
         assert_eq!(built, GenRequest::text("p".into(), 7));

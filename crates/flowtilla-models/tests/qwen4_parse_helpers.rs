@@ -190,8 +190,8 @@ fn parse_tool_call_typed_parameters() {
     // ONE "null" -> null; LISTED "null" -> null
     assert_eq!(arg(&tool, "one", "null"), Value::Null);
     assert_eq!(arg(&tool, "listed", "null"), Value::Null);
-    // MIXED-5 -> 5 (anyOf string|integer is not a text kind)
-    assert_eq!(arg(&tool, "mixed", "5"), json!(5));
+    // MIXED-5 -> "5" (v0.10.0 bare-type union names string: raw text)
+    assert_eq!(arg(&tool, "mixed", "5"), json!("5"));
     // COUNT-7 -> 7 (int); COUNT-null -> null; N-5 -> 5
     assert_eq!(arg(&tool, "count", "7"), json!(7));
     assert_eq!(arg(&tool, "count", "null"), Value::Null);
@@ -605,9 +605,10 @@ fn text_kinds_python_parity() {
     assert_eq!(text_kinds(&json!({"type": "string"})), (true, false));
     assert_eq!(text_kinds(&json!({"allOf": [{"type": "string"}]})), (true, false));
     assert_eq!(text_kinds(&json!({"type": "null"})), (false, true));
+    // v0.10.0 bare-type union naming string is raw text.
     assert_eq!(
         text_kinds(&json!({"anyOf": [{"type": "string"}, {"type": "integer"}]})),
-        (false, false)
+        (true, false)
     );
     assert_eq!(
         text_kinds(&json!({"anyOf": [{"type": "integer"}, {"type": "null"}]})),

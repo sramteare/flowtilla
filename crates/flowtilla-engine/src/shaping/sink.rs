@@ -10,8 +10,9 @@
 //! [`PassPlan`](crate::shaping::shaper::PassPlan) - or nothing when that plan answers the
 //! request's own words, so a single-pass request stays byte-identical on the wire - and
 //! `next_pass` runs `end_pass` and answers with the next pass's words on `Next::Continue`
-//! (S2258's `prompt + seg + extra`). What stays single-pass: `Action::SoftStop` is ignored
-//! (no `stop_soon` door yet: `LE1b`), a `Continue` the session cannot run - a text prompt,
+//! (S2258's `prompt + seg + extra`). `Action::SoftStop` latches the pass's soft flag and
+//! `wants_stop_soon` reports it: the session hands the core `Input::StopSoon`
+//! (P4.10) instead of ignoring the soft stop. A `Continue` the session cannot run - a text prompt,
 //! where it holds no ids - closes the reply at `"length"` (S2191-2192, S2221-2222), and an
 //! `end_pass` the hooks already took is never taken twice.
 //!
@@ -29,7 +30,7 @@ use crate::basalt::backend::session_task::{
     PassStep, PassWords, PromptIdsCell, SinkEnd, SinkFacts, SinkMaker, TokenSink,
 };
 use crate::basalt::wire::Logprobs;
-use crate::generate::{Delta, FinishReason, GenRequest};
+use crate::generate::{AnswerNow, Delta, FinishReason, GenRequest};
 use crate::shaping::close::ShapeEncode;
 use crate::shaping::detok::ShapeTok;
 use crate::shaping::parse_seam::{PState, ShapeParser};
@@ -64,6 +65,14 @@ enum PassOne {
     Planned,
 }
 
+#[derive(Default)]
+struct SoftPass {
+    /// The answer-now flag was passed to `Shaper::answer_now` this pass.
+    passed: bool,
+    /// A `SoftStop` was returned this pass.
+    asked: bool,
+}
+
 struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> {
     shaper: Shaper<'static, T, P>,
     /// `Shaper::new`'s opening events: the forced call's announced opening,
@@ -75,6 +84,12 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     /// the engine's later tokens are dropped here). Per pass: a continuation clears it,
     /// as the session clears its own `sink_stop`.
     stop_asked: bool,
+    /// The request's answer-now flag (P4.10), polled before each `on_token`.
+    answer_now: Option<AnswerNow>,
+    /// This pass's soft-stop state, grouped (the lint's bool threshold):
+    /// whether the answer-now flag was passed on and whether a `SoftStop`
+    /// was returned - `wants_stop_soon` reports the second.
+    soft: SoftPass,
     /// the openai.py 131-144 `streamed`/`calls` tables behind the Delta map.
     calls: CallStream,
     /// Pass 1's plan: the `begin_pass` of S1910-1930 `for_request` ran; the session takes
@@ -157,6 +172,8 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 opening,
                 opening_out: false,
                 stop_asked: false,
+                answer_now: req.answer_now.clone(),
+                soft: SoftPass::default(),
                 calls: CallStream::new(),
                 plan,
                 own: PassWords::of_request(req),
@@ -218,6 +235,12 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 if s.stop_asked {
                     return Delta::default();
                 }
+                // P4.10: poll the answer-now flag before the token, as Python
+                // polls `live.answer_now` per token; pass it on once per pass.
+                if !s.soft.passed && s.answer_now.as_ref().is_some_and(AnswerNow::is_set) {
+                    s.shaper.answer_now();
+                    s.soft.passed = true;
+                }
                 let step = s.shaper.on_token(id).unwrap_or_else(|_| no_step());
                 // S2258's `seg`, as the Shaper counts it: the stop id never enters
                 // (S2004-2005), so it never enters the next pass's prompt either.
@@ -235,8 +258,9 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 if step.action == Action::EndPass {
                     s.stop_asked = true;
                 }
-                // `Action::SoftStop` is ignored: no `stop_soon` door on this
-                // seam yet (LE1b, see the module doc).
+                if step.action == Action::SoftStop {
+                    s.soft.asked = true;
+                }
                 let mut delta = Delta::default();
                 s.calls.apply(events, &mut delta);
                 delta
@@ -258,6 +282,13 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
             Some(Inner::Shaped(s)) => s.stop_asked,
             Some(Inner::Raw(r)) => r.stop_asked(),
             None => false,
+        }
+    }
+
+    fn wants_stop_soon(&self) -> bool {
+        match self.inner.as_ref() {
+            Some(Inner::Shaped(s)) => s.soft.asked,
+            Some(Inner::Raw(_)) | None => false,
         }
     }
 
@@ -312,6 +343,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 s.running = Some(prompt.clone());
                 s.pass_ids.clear();
                 s.stop_asked = false;
+                s.soft = SoftPass::default();
                 Some(pass_words(&plan, s.batched, Some(prompt)))
             }
             Next::Done => None,

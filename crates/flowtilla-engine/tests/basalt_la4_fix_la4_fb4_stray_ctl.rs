@@ -157,7 +157,7 @@ async fn collect(stream: &mut GenStream) -> (String, usize, FinishReason) {
 #[tokio::test]
 async fn a_stray_line_while_vram_waits_is_dropped() {
     let engine = Engine::start("stray").await;
-    bounded!(engine.backend.vram(40)).expect("the VRAM command answers through its stray line");
+    bounded!(engine.backend.vram(Some(40))).expect("the VRAM command answers through its stray line");
     let mut stream = engine.generate("ab", 5).await;
     let (text, deltas, finish) = collect(&mut stream).await;
     assert_eq!(

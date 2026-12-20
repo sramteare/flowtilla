@@ -34,10 +34,12 @@ mod chat;
 mod control;
 mod error_map;
 mod gates;
+mod live;
 pub mod logs;
 mod media;
 mod messages;
 pub mod monitor;
+mod ops;
 pub mod pricing;
 mod pyjson;
 mod responses;
@@ -165,6 +167,16 @@ pub struct ServerConfig {
     /// every request to the store; the binary builds it from the
     /// `FLOWTILLA_RECORD_*` environment at start-up (`crate::recorder`).
     pub recorder: Option<Arc<crate::recorder::Recorder>>,
+    /// How long `POST /v1/trace` waits for the engine's flight-recorder
+    /// dump before answering 504. The default is
+    /// [`TRACE_S`](flowtilla_engine::bounds::TRACE_S); a test arms a short
+    /// one so a hung engine fails fast instead of standing for the real 15 s.
+    pub trace_timeout: Duration,
+    /// The live-request registry (`POST /v1/answer_now`): the requests
+    /// being answered, by id and by session, so a call can set a running
+    /// request's [`flowtilla_engine::generate::AnswerNow`] flag. One per
+    /// server, shared by every route through the `Arc`.
+    pub live_requests: Arc<live::LiveRegistry>,
 }
 
 /// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`;
@@ -212,6 +224,8 @@ impl Default for ServerConfig {
             image_sources: flowtilla_engine::media::ImageSources::default(),
             video_max_tokens: std::collections::BTreeMap::default(),
             recorder: None,
+            trace_timeout: Duration::from_secs(flowtilla_engine::bounds::TRACE_S),
+            live_requests: Arc::new(live::LiveRegistry::new()),
         }
     }
 }
@@ -292,6 +306,9 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/wake", post(control::wake_route))
         .route("/load", post(control::load_route))
         .route("/unload", post(control::unload_route))
+        .route("/v1/vram", post(ops::vram_route))
+        .route("/v1/trace", post(ops::trace_route))
+        .route("/v1/answer_now", post(ops::answer_now_route))
         .route("/v1/load", post(control::v1_load))
         .route("/v1/unload", post(control::v1_unload))
         .route("/models/load", post(control::v1_load))

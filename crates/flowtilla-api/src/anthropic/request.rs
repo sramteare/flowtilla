@@ -179,6 +179,7 @@ pub fn messages_request(
         render_ok: true,
         image_access: ImageSources::default(),
         video_max_tokens: None,
+        answer_now: None,
     })
 }
 
