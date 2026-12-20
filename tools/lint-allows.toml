@@ -172,6 +172,21 @@ lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
 reason = "the crate's unit tests live in this file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and one reply table is long"
 
 [[allow]]
+path = "crates/flowtilla-server/src/routes/turn.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "start_generation is the one engine call under the lease both generation shapes drive; its eight inputs are the join, the grant, the engine request, the answer's format, the arrival instant and the live handle"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/live.rs"
+lints = ["clippy::expect_used"]
+reason = "the live registry's unit tests live in this file's `#[cfg(test)] mod tests` (like turn.rs and gates.rs): tests may expect"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/live.rs"
+lints = ["clippy::disallowed_types"]
+reason = "the live-request registry is server state shared across handler tasks, not router state (plan section 7's ban guards router state owned by one task); its std Mutex guards only the entry map and no guard is held across an await"
+
+[[allow]]
 path = "crates/flowtilla-server/src/routes/ops.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the route's unit test lives in this file's `#[cfg(test)] mod tests`: tests may unwrap and expect"

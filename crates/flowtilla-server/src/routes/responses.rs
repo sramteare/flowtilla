@@ -192,8 +192,11 @@ async fn answer_turn(
     let ask = Ask {
         model,
         prefix,
+        thinking: Some(ask.gen.reasoning.thinking),
         gen_request: ask.gen,
         session: session.as_deref().map(session_digest),
+        client_id: super::live::client_request_id(&headers),
+        session_text: session,
     };
     if streamed {
         sse_response(shared.clone(), ask, format).await

@@ -163,6 +163,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
         Some(&Value::Object(fields.clone())),
     );
     let session = session_key.as_ref().map(|key| session_digest(key));
+    // The raw session string, for the live registry's `answer_now` lookup
+    // (Python `LiveRequest.session`): the translation takes the affinity
+    // key below by value, so the string is kept beside its digest.
+    let session_text = session_key.clone();
     // The whole translation, every Python check in its order
     // (`serve/handler.py` 1037-1055); a refusal is the 400
     // `invalid_request_error` the route answers with, before anything joins or
@@ -192,8 +196,11 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
         Ask {
             model,
             prefix,
+            thinking: Some(gen_request.reasoning.thinking),
             gen_request,
             session,
+            client_id: super::live::client_request_id(&headers),
+            session_text,
         },
         include_usage,
         streamed,
