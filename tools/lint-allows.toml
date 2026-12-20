@@ -426,6 +426,11 @@ lints = ["dead_code"]
 reason = "the shared render_models.rs helper set is loaded whole and only part is used"
 
 [[allow]]
+path = "crates/flowtilla-engine/tests/basalt_gemma4_corpus.rs"
+lints = ["dead_code"]
+reason = "the shared render_models.rs helper set is loaded whole and only part is used"
+
+[[allow]]
 path = "crates/flowtilla-engine/tests/shaping_museglimmer.rs"
 lints = ["dead_code"]
 reason = "the shared shaper_dialect helper module is loaded whole and only its marks are used"
@@ -541,3 +546,8 @@ reason = "the tests check the scratch-file names the cache itself wrote (`.sve`,
 path = "crates/flowtilla-models/tests/tool_calls_v010.rs"
 lints = ["clippy::too_many_lines", "clippy::assert_is_empty"]
 reason = "the golden-corpus runner walks every v0.10.0 tool-call case kind in one loop, and asserts the generated corpus is not empty before comparing it"
+
+[[allow]]
+path = "crates/flowtilla-server/src/main.rs"
+lints = ["clippy::too_many_lines"]
+reason = "EU8: the launch-flag probe threads its cache and the config path through start-up's three long steps (run, checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
