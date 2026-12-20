@@ -389,18 +389,69 @@ fn two_queued_placed_models_and_a_resident_decide_without_recursing() {
     queue_turn(&mut driver, c);
     // Deciding must terminate: the queued, not-yet-placed models are read
     // without a pick, so neither pick re-enters the third-model read.
-    assert!(choice::conflicts(driver.core(), b, a), "C is queued on card 0");
-    assert!(choice::conflicts(driver.core(), c, a), "B is queued on card 0");
-    assert!(!choice::shares(driver.core(), b, a));
-    assert_eq!(
-        choice::share_refusal(driver.core(), b, a),
-        Some("third model C on the card".to_string())
+    // Rule 3 is queued AHEAD only: for (b, a) C is queued behind b, so the
+    // pair shares; for (c, a) b is queued ahead of c, so it is a third model.
+    assert!(
+        !choice::conflicts(driver.core(), b, a),
+        "C is queued behind b, not ahead of it"
     );
+    assert!(choice::conflicts(driver.core(), c, a), "B is queued ahead of c");
+    assert!(choice::shares(driver.core(), b, a));
+    assert_eq!(choice::share_refusal(driver.core(), b, a), None);
     assert_eq!(
         choice::share_refusal(driver.core(), c, a),
         Some("third model B on the card".to_string())
     );
     driver.assert_invariants();
+}
+
+#[test]
+fn queued_behind_the_pair_does_not_block_but_queued_ahead_does() {
+    let mut driver = share_driver(0);
+    let (a, _) = resident_on(&mut driver, "A", 0, Some(40_000));
+    let b = placed_on(&mut driver, "B", 0, Some(40_000));
+    let c = placed_on(&mut driver, "C", 0, Some(40_000));
+    sample(&mut driver, Some(90_000), Some(100_000));
+    queue_turn(&mut driver, b);
+    queue_turn(&mut driver, c);
+    assert!(choice::shares(driver.core(), a, b), "C is queued behind B");
+    assert!(!choice::conflicts(driver.core(), a, b));
+
+    let mut driver = share_driver(0);
+    let (a, _) = resident_on(&mut driver, "A", 0, Some(40_000));
+    let b = placed_on(&mut driver, "B", 0, Some(40_000));
+    let c = placed_on(&mut driver, "C", 0, Some(40_000));
+    sample(&mut driver, Some(90_000), Some(100_000));
+    queue_turn(&mut driver, c);
+    queue_turn(&mut driver, b);
+    assert!(!choice::shares(driver.core(), a, b), "C is queued ahead of B");
+    assert_eq!(
+        choice::share_refusal(driver.core(), a, b),
+        Some("third model C on the card".to_string())
+    );
+}
+
+#[test]
+fn stuck_replica_on_the_card_is_a_third_model() {
+    let mut driver = share_driver(0);
+    let (a, _) = resident_on(&mut driver, "A", 0, Some(40_000));
+    let b = cold_on(&mut driver, "B", 0, Some(40_000));
+    let c = cold_on(&mut driver, "C", 0, Some(40_000));
+    let generation = driver.core().ids().next_generation();
+    let c_replica = engine(&driver, c);
+    driver
+        .core_mut()
+        .replicas
+        .get_mut(&c_replica)
+        .expect("the replica")
+        .state = ReplicaState::Stuck { pid: 7777, generation };
+    sample(&mut driver, Some(90_000), Some(100_000));
+    assert!(!choice::shares(driver.core(), a, b), "C's stuck engine holds card 0");
+    assert!(choice::conflicts(driver.core(), a, b));
+    assert_eq!(
+        choice::share_refusal(driver.core(), a, b),
+        Some("third model C on the card".to_string())
+    );
 }
 
 // ------------------------------------------------------------- load beside --
@@ -452,6 +503,63 @@ fn free_below_the_not_loaded_budget_conflicts_until_free_comes_up() {
     sample(&mut driver, Some(40_000), Some(100_000));
     assert!(choice::shares(driver.core(), a, b), "free exactly B's budget shares");
     assert!(!choice::conflicts(driver.core(), a, b));
+}
+
+#[test]
+fn loading_joining_model_does_not_hold_resident_turns_when_free_drops() {
+    let mut driver = share_driver(0);
+    let a = cold_on(&mut driver, "A", 0, Some(40_000));
+    let b = cold_on(&mut driver, "B", 0, Some(40_000));
+    sample(&mut driver, Some(90_000), Some(100_000));
+    let first = chat(&mut driver, a);
+    request_ended(&mut driver, first);
+
+    // B loads beside A, then a mid-load reading drops below B's budget:
+    // B is already on the card, so rule 5 no longer gates the pair.
+    driver.join(b);
+    sample(&mut driver, Some(1_000), Some(100_000));
+    assert!(
+        !choice::conflicts(driver.core(), a, b),
+        "B is loading on card 0, so the free reading does not gate A and B"
+    );
+    assert!(choice::shares(driver.core(), a, b));
+    let newer = driver.join(a);
+    assert!(granted(&driver, newer), "A's new turn grants while B loads");
+    driver.assert_invariants();
+}
+
+#[test]
+fn asleep_or_parked_resident_still_gates_the_not_on_card_model_on_free() {
+    for parked in [false, true] {
+        let mut driver = share_driver(0);
+        let (a, replica) = resident_on(&mut driver, "A", 0, Some(40_000));
+        let generation = driver.core().ids().next_generation();
+        driver.core_mut().replicas.get_mut(&replica).expect("the replica").state = if parked {
+            ReplicaState::Parked {
+                placement: None,
+                generation,
+                held_mib: 0,
+            }
+        } else {
+            ReplicaState::Asleep {
+                external: false,
+                placement: None,
+                generation,
+                held_mib: 0,
+            }
+        };
+        let b = cold_on(&mut driver, "B", 0, Some(40_000));
+        sample(&mut driver, Some(39_999), Some(100_000));
+        assert!(
+            !choice::shares(driver.core(), a, b),
+            "parked={parked}: A is on the card, B is not, free is short of B's budget"
+        );
+        assert!(choice::conflicts(driver.core(), a, b));
+        assert_eq!(
+            choice::share_refusal(driver.core(), a, b),
+            Some("free 39999 MiB < budget 40000 MiB".to_string())
+        );
+    }
 }
 
 // ------------------------------------------------------------- grows past budget --
@@ -548,6 +656,89 @@ fn a_reserve_on_card_zero_conflicts_with_both_sharers() {
     assert!(choice::conflicts(driver.core(), hold, b), "a hold clashes with B");
     assert!(!choice::shares(driver.core(), hold, a), "a hold has no budget");
     driver.assert_invariants();
+}
+
+#[test]
+fn hold_on_another_card_does_not_block_and_hold_on_shared_card_names_holder() {
+    let mut driver = share_driver(0);
+    let (a, _) = resident_on(&mut driver, "A", 0, Some(40_000));
+    let b = cold_on(&mut driver, "B", 0, Some(40_000));
+    sample(&mut driver, Some(90_000), Some(100_000));
+    booked_hold(&mut driver, 1);
+    assert!(choice::shares(driver.core(), a, b), "the hold is on card 1, not card 0");
+    assert!(!choice::conflicts(driver.core(), a, b));
+    booked_hold(&mut driver, 0);
+    assert!(!choice::shares(driver.core(), a, b), "the hold is on shared card 0");
+    assert_eq!(
+        choice::share_refusal(driver.core(), a, b),
+        Some("third model outside on the card".to_string()),
+        "the refusal names the hold's holder, not its stand-in id"
+    );
+    driver.assert_invariants();
+}
+
+#[test]
+fn resident_third_is_read_from_its_standing_placement_without_a_pick() {
+    let mut driver = share_driver(0);
+    let a = cold_on(&mut driver, "A", 0, Some(40_000));
+    let b = cold_on(&mut driver, "B", 0, Some(40_000));
+    sample(&mut driver, Some(90_000), Some(100_000));
+    // C stands on card 1 (active placement), with a second placement on
+    // card 0 and a pick already recorded for it; a hold on card 1 makes
+    // `cards_of` re-pick, but the third-model read must use the standing
+    // placement only, so C is not a third model on card 0.
+    {
+        let core = driver.core_mut();
+        let c_model = core.next_model();
+        let c_replica = core.next_replica();
+        let generation = core.next_generation();
+        core.replicas.insert(
+            c_replica,
+            flowtilla_router::core::state::Replica {
+                model: c_model,
+                state: ReplicaState::Resident {
+                    placement: None,
+                    generation,
+                    pid: Some(9001),
+                    draining: None,
+                    drain_deadline: None,
+                },
+                ram_need: flowtilla_router::core::types::Need::Unmeasured,
+                size_bytes: None,
+                cards: None,
+            },
+        );
+        let on_one = core.next_placement();
+        let on_zero = core.next_placement();
+        core.placements.insert(
+            on_one,
+            Placement {
+                group: 0,
+                cards: Some(BTreeSet::from([1])),
+                gpu_mode: None,
+            },
+        );
+        core.placements.insert(
+            on_zero,
+            Placement {
+                group: 0,
+                cards: Some(BTreeSet::from([0])),
+                gpu_mode: None,
+            },
+        );
+        let mut entry =
+            flowtilla_router::core::state::Model::new("C".to_string(), vec![c_replica], vec![on_one, on_zero]);
+        entry.active = Some(on_one);
+        core.models.insert(c_model, entry);
+        core.residents.push(c_model);
+        core.choice.insert(c_model, on_zero);
+    }
+    booked_hold(&mut driver, 1);
+    assert!(choice::shares(driver.core(), a, b), "C stands on card 1");
+    assert!(!choice::conflicts(driver.core(), a, b));
+    // No `assert_invariants`: the fixture's recorded pick for a resident
+    // with no queued or running work is exactly what makes the old
+    // `cards_of` re-pick; this test exercises the read only.
 }
 
 // --------------------------------------------------------------- over budget --
@@ -677,4 +868,40 @@ fn over_budget_is_silent_while_card_share_is_off() {
     assert!(!logs(driver.effects_since(mark)).contains("over its budget"));
     assert_eq!(cards_view(&mut driver)[0].over_budget, Vec::<String>::new());
     let _ = a;
+}
+
+#[test]
+fn unpriced_row_skips_the_card_and_keeps_the_over_budget_state() {
+    let mut driver = share_driver(0);
+    let (a, pid) = over_budget_setup(&mut driver);
+    sample_processes(
+        &mut driver,
+        Some(90_000),
+        Some(100_000),
+        Some(vec![GpuProcess {
+            pid,
+            used_mib: Some(50_001),
+        }]),
+    );
+    assert_eq!(cards_view(&mut driver)[0].over_budget, vec!["A".to_string()]);
+
+    let mark = driver.mark();
+    sample_processes(
+        &mut driver,
+        Some(90_000),
+        Some(100_000),
+        Some(vec![GpuProcess { pid, used_mib: None }]),
+    );
+    assert!(
+        !logs(driver.effects_since(mark)).contains("card-share:"),
+        "an unpriced row is not zero: no back-within line"
+    );
+    assert_eq!(
+        cards_view(&mut driver)[0].over_budget,
+        vec!["A".to_string()],
+        "the over-budget state is unchanged"
+    );
+    assert!(!driver.core().over_budget.is_empty());
+    let _ = a;
+    driver.assert_invariants();
 }
