@@ -793,10 +793,14 @@ pub(super) struct Ask {
     /// `LiveRequest.session`): what `answer_now` looks a running request up
     /// by when the call names no request id. Kept beside the digest above.
     pub(super) session_text: Option<String>,
-    /// Whether the request runs with thinking (`gen_request.reasoning.thinking`)
-    /// for the chat, messages and responses routes; `None` for completions,
-    /// which is never refused as thinking-off (Python `service_raw.py`).
+    /// The thinking value to record on the live entry once the turn is
+    /// granted (`gen_request.reasoning.thinking` for the chat, messages and
+    /// responses routes). The entry keeps `None` while queued.
     pub(super) thinking: Option<bool>,
+    /// Whether to record `thinking` at the grant: the chat, messages and
+    /// responses routes; completions stays `None` and is never refused as
+    /// thinking-off (Python `service_raw.py`).
+    pub(super) track_thinking: bool,
 }
 
 /// The connection's half of the per-request image access (`MV1b` slice 1): the
@@ -861,25 +865,39 @@ fn join_command(
 /// the client will see. A fresh `AnswerNow` goes both into the entry and
 /// into the request's `gen_request.answer_now`, so an `answer_now` that
 /// lands while the request is queued sets the very flag the sink polls.
-/// The returned handle closes the entry on drop; the caller moves it into
-/// the `TurnGuard` once granted.
+/// The entry opens with `thinking` unset: the grant records it
+/// (`Ask::thinking`), as Python's `Service.run` does. The returned handle
+/// closes the entry on drop; the caller moves it into the `TurnGuard` once
+/// granted. The id is drawn once here and handed back for the
+/// `X-Request-Id` header.
 fn open_live(
     shared: &Shared,
     turn: TurnId,
     format: &dyn Format,
     session_text: Option<String>,
     client_id: Option<String>,
-    thinking: Option<bool>,
-) -> (LiveHandle, AnswerNow) {
+    track: bool,
+) -> (LiveHandle, AnswerNow, String) {
     let flag = AnswerNow::new();
+    let request_id = format.id(turn);
     let id = shared
         .cfg
         .live_requests
-        .open(format.id(turn), session_text, client_id, thinking, flag.clone());
+        .open(request_id.clone(), session_text, client_id, None, flag.clone());
     (
-        LiveHandle::new(Arc::clone(&shared.cfg.live_requests), id, thinking.is_some()),
+        LiveHandle::new(Arc::clone(&shared.cfg.live_requests), id, track),
         flag,
+        request_id,
     )
+}
+
+/// Stamp `X-Request-Id: <live id>` on a generation-route response (Python's
+/// `end_headers`, once the live entry is open).
+fn with_request_id(mut response: Response, request_id: &str) -> Response {
+    if let Ok(value) = HeaderValue::from_str(request_id) {
+        response.headers_mut().insert("x-request-id", value);
+    }
+    response
 }
 
 /// The join, the grant and the generation call under the lease
@@ -897,12 +915,13 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
         client_id,
         session_text,
         thinking,
+        track_thinking,
     } = ask;
     // The live entry opens before the join (Python `_open_live`): the
     // TurnId is drawn first so the entry carries the answer's own id, and
     // the flag goes into the request before it can reach an engine.
     let turn = shared.handle.ids().next_turn();
-    let (live, flag) = open_live(shared, turn, format, session_text, client_id, thinking);
+    let (live, flag, request_id) = open_live(shared, turn, format, session_text, client_id, track_thinking);
     gen_request.answer_now = Some(flag);
     let waiter = match join_command(shared, turn, model, prefix, session) {
         Ok(waiter) => waiter,
@@ -922,7 +941,10 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
                 err.to_string(),
                 Cause::Refused(router_error_cause(err)),
             );
-            return Err(json_response(error.status, &error.render(format)));
+            return Err(with_request_id(
+                json_response(error.status, &error.render(format)),
+                &request_id,
+            ));
         }
     };
     // The turn of a request that never reaches its grant is left on every
@@ -933,7 +955,12 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
         Ok(reply) => reply,
         // The bounded wait's 503, rendered by the format: a collected answer is
         // a body and a status code, and the body is the format's to write.
-        Err(error) => return Err(json_response(error.status, &error.render(format))),
+        Err(error) => {
+            return Err(with_request_id(
+                json_response(error.status, &error.render(format)),
+                &request_id,
+            ))
+        }
     };
     let (turn, replica) = match &reply {
         Reply::Granted { turn, replica } => {
@@ -950,10 +977,13 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
             // `outcome_response` writes `OpenAI`'s for every route.
             let refused = Error::from_data(outcome_error_data(error), Cause::Refused(refusal_cause(error)));
             let (status, retry) = format.refusal_head(&refused);
-            return Err(refusal_answer(
-                status,
-                &refused.render(format),
-                retry_after_secs(error).filter(|_| retry),
+            return Err(with_request_id(
+                refusal_answer(
+                    status,
+                    &refused.render(format),
+                    retry_after_secs(error).filter(|_| retry),
+                ),
+                &request_id,
             ));
         }
         Reply::Telemetry(_)
@@ -975,15 +1005,27 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
                 confused_sentence(format.route(), &reply),
                 Cause::Refused(RefusalCause::Other),
             );
-            return Err(json_response(error.status, &error.render(format)));
+            return Err(with_request_id(
+                json_response(error.status, &error.render(format)),
+                &request_id,
+            ));
         }
     };
     // The grant landed: the entry moves to `prompt` before the engine is
-    // asked, and the handle moves into the guard with the generation.
+    // asked, and the handle moves into the guard with the generation. The
+    // thinking figure is recorded only now, never while queued.
+    if track_thinking {
+        live.set_thinking(thinking);
+    }
     live.prompt();
     start_generation(shared, turn, replica, model, gen_request, format, arrived, live)
         .await
-        .map_err(|refusal| json_response(refusal.error.status, &refusal.error.render(format)))
+        .map_err(|refusal| {
+            with_request_id(
+                json_response(refusal.error.status, &refusal.error.render(format)),
+                &request_id,
+            )
+        })
 }
 
 /// The engine call under the lease and the answer's name
@@ -2206,6 +2248,7 @@ impl Drop for PreGrantGuard {
 /// to the guard.
 pub(super) async fn collect_response(answer: Answer, mut guard: TurnGuard, format: &dyn Format) -> Response {
     let Answer { meta, .. } = answer;
+    let request_id = meta.id.clone();
     // One writer for this answer: the text it collects is the answer's, and a
     // second answer running at once collects into its own.
     let mut writer = format.writer(meta);
@@ -2226,7 +2269,7 @@ pub(super) async fn collect_response(answer: Answer, mut guard: TurnGuard, forma
     // this handle is the app's own.
     let stopping = guard.handle.stopping();
     let (status, body) = collected_answer(format, writer.as_mut(), read, stopping);
-    json_response(status, &body)
+    with_request_id(json_response(status, &body), &request_id)
 }
 
 /// How a collected read ended.
@@ -2423,15 +2466,18 @@ pub(super) async fn sse_response(shared: Shared, ask: Ask, format: Arc<dyn Forma
         stream_driver(shared, ask, driver_format, driver, birth, beat, first_tx).await;
     });
     match tokio::time::timeout(beat + COMMIT_SLACK, first_rx).await {
-        Ok(Ok(First::Commit)) => sse_open(FrameStream { rx, read }),
+        Ok(Ok(First::Commit(request_id))) => sse_open(FrameStream { rx, read }, &request_id),
         // Refused while it still had no headers on the wire: the real status
         // code, with its `Retry-After` where the refusal asks for a retry.
-        Ok(Ok(First::Answer(refusal))) => {
+        Ok(Ok(First::Answer(refusal, request_id))) => {
             let (status, retry) = format.refusal_head(&refusal.error);
-            refusal_answer(
-                status,
-                &refusal.error.render(&*format),
-                refusal.retry_after.filter(|_| retry),
+            with_request_id(
+                refusal_answer(
+                    status,
+                    &refusal.error.render(&*format),
+                    refusal.retry_after.filter(|_| retry),
+                ),
+                &request_id,
             )
         }
         // The driver died before it had a word (a panic inside the task):
@@ -2457,19 +2503,24 @@ const COMMIT_SLACK: Duration = Duration::from_secs(1);
 /// The driver's first word to the handler, before any byte of the body.
 enum First {
     /// SSE headers: the stream is on - the grant came, or the beat ran out.
-    Commit,
+    /// Carries the live entry's id for `X-Request-Id`.
+    Commit(String),
     /// The request was refused while it still had no headers on the wire:
-    /// the answer a request that is not streamed gets (review item 3).
-    Answer(Refusal),
+    /// the answer a request that is not streamed gets (review item 3), with
+    /// the live entry's id for `X-Request-Id`.
+    Answer(Refusal, String),
 }
 
 /// The SSE headers of an open stream (`serve/handler.py` 1000-1002).
-fn sse_open(body: FrameStream) -> Response {
+fn sse_open(body: FrameStream, request_id: &str) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     // Proxies pass each event at once (`serve/handler.py` 1002).
     headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    if let Ok(value) = HeaderValue::from_str(request_id) {
+        headers.insert("x-request-id", value);
+    }
     let mut response = Response::new(Body::from_stream(body));
     *response.headers_mut() = headers;
     response
@@ -2618,13 +2669,14 @@ async fn stream_driver(
     // service's reading of it (`basalt @ 0db0a4faa serve/service.py` 1798).
     let arrived = Instant::now();
     let mut first = Some(first);
-    let (answer, mut guard) = match grant_stream(&shared, &ask, &*format, &frames, beat, &mut first, arrived).await {
+    let (grant, request_id) = grant_stream(&shared, &ask, &*format, &frames, beat, &mut first, arrived).await;
+    let (answer, mut guard) = match grant {
         Grant::Running { answer, guard } => (answer, guard),
         Grant::Gone => {
             if let Some(sender) = first {
                 // Nothing was ever asked of the engine and the body is gone:
                 // the handler still stands for a word.
-                let _ = sender.send(First::Commit);
+                let _ = sender.send(First::Commit(request_id));
             }
             return;
         }
@@ -2632,7 +2684,7 @@ async fn stream_driver(
             if let Some(sender) = first {
                 // The headers never went out: the refusal is the real answer
                 // the status code carries (review item 3).
-                let _ = sender.send(First::Answer(refusal));
+                let _ = sender.send(First::Answer(refusal, request_id));
                 return;
             }
             // Mid-stream there is no status code left to answer with: the
@@ -2683,10 +2735,13 @@ async fn stream_driver(
                     // A handler that gave up cannot be answered; the engine
                     // took the request and must still be let go, turn and all.
                     // The engine failed the request: Python's `"error"`.
-                    let _ = sender.send(First::Answer(Refusal {
-                        error,
-                        retry_after: None,
-                    }));
+                    let _ = sender.send(First::Answer(
+                        Refusal {
+                            error,
+                            retry_after: None,
+                        },
+                        request_id,
+                    ));
                     guard.end_now(true, NoEnd::Error).await;
                     return;
                 }
@@ -2699,7 +2754,7 @@ async fn stream_driver(
         // A handler that gave up cannot be answered; the engine took the request
         // and must still be let go, turn and all. The client is gone with it:
         // Python's `"disconnect"` (`serve/service.py` 2280).
-        if sender.send(First::Commit).is_err() {
+        if sender.send(First::Commit(request_id)).is_err() {
             guard.end_now(true, NoEnd::Disconnect).await;
             return;
         }
@@ -3089,19 +3144,19 @@ async fn grant_stream(
     beat: Duration,
     first: &mut Option<oneshot::Sender<First>>,
     arrived: Instant,
-) -> Grant {
+) -> (Grant, String) {
     // The live entry opens before the join, as in `generate`: the TurnId is
     // drawn first so the entry carries the answer's own id, and the flag
     // rides the cloned request into the engine call. Dropping the future
     // below (client gone) drops the handle and closes the entry.
     let turn = shared.handle.ids().next_turn();
-    let (live, flag) = open_live(
+    let (live, flag, request_id) = open_live(
         shared,
         turn,
         format,
         ask.session_text.clone(),
         ask.client_id.clone(),
-        ask.thinking,
+        ask.track_thinking,
     );
     let waiter = match join_command(shared, turn, ask.model, ask.prefix.clone(), ask.session) {
         Ok(waiter) => waiter,
@@ -3109,12 +3164,15 @@ async fn grant_stream(
         // ([`router_error_cause`]), not the `GpuBusy` the model's `_nowhere`
         // raises - a refused grant is a `Reply::Failed`, not a failed send.
         Err(err) => {
-            return Grant::Refused(refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "server_error",
-                err.to_string(),
-                router_error_cause(err),
-            ))
+            return (
+                Grant::Refused(refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "server_error",
+                    err.to_string(),
+                    router_error_cause(err),
+                )),
+                request_id,
+            )
         }
     };
     // The grant and the engine call as one future, held across the beats so a
@@ -3123,18 +3181,18 @@ async fn grant_stream(
     loop {
         tokio::select! {
             biased;
-            grant = &mut waiting => return *grant,
-            () = frames.tx.closed() => return Grant::Gone,
+            grant = &mut waiting => return (*grant, request_id),
+            () = frames.tx.closed() => return (Grant::Gone, request_id),
             () = tokio::time::sleep(beat) => {
                 // A full beat of waiting: the Python's headers and first
                 // comment go out together here.
                 if let Some(sender) = first.take() {
-                    if sender.send(First::Commit).is_err() {
-                        return Grant::Gone;
+                    if sender.send(First::Commit(request_id.clone())).is_err() {
+                        return (Grant::Gone, request_id);
                     }
                 }
                 if !send_frame(frames, KEEP_ALIVE).await {
-                    return Grant::Gone;
+                    return (Grant::Gone, request_id);
                 }
             }
         }
@@ -3173,6 +3231,9 @@ async fn grant_and_start(
                 // leave.
                 pending.granted();
                 let (turn, replica) = (*turn, *replica);
+                if ask.track_thinking {
+                    live.set_thinking(ask.thinking);
+                }
                 live.prompt();
                 let mut gen_request = ask.gen_request.clone();
                 gen_request.answer_now = Some(flag);
@@ -3815,6 +3876,7 @@ mod writer_tests {
             client_id: None,
             session_text: None,
             thinking: None,
+            track_thinking: false,
         }
     }
 

@@ -221,6 +221,17 @@ impl LiveRegistry {
         id
     }
 
+    /// The turn is granted: record whether the request runs with thinking.
+    /// Stays `None` while queued (Python sets `live.thinking` in
+    /// `Service.run`, after the grant), so a thinking-off request queued
+    /// behind another still takes an answer-now.
+    pub fn set_thinking(&self, id: LiveId, thinking: Option<bool>) {
+        let mut inner = self.lock();
+        if let Some(entry) = inner.live.get_mut(&id) {
+            entry.thinking = thinking;
+        }
+    }
+
     /// The turn is granted: the request moves to `Prompt` (the engine is
     /// reading its prompt). A request that already moved past queued keeps
     /// its state.
@@ -390,6 +401,11 @@ impl LiveHandle {
     /// The turn is granted: the entry moves to `prompt`.
     pub fn prompt(&self) {
         self.registry.prompt(self.id);
+    }
+
+    /// The turn is granted: record whether the request runs with thinking.
+    pub fn set_thinking(&self, thinking: Option<bool>) {
+        self.registry.set_thinking(self.id, thinking);
     }
 
     /// A delta landed: reasoning text -> `thinking`, content or a tool

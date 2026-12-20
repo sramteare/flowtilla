@@ -197,6 +197,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
             model,
             prefix,
             thinking: Some(gen_request.reasoning.thinking),
+            track_thinking: true,
             gen_request,
             session,
             client_id: super::live::client_request_id(&headers),
@@ -682,6 +683,14 @@ mod restart_hint_tests {
         let mut writer: Box<dyn AnswerWriter> = format.writer(meta());
         let after = writer.failed(error).concat();
         (before, after)
+    }
+
+    #[test]
+    fn the_id_is_stable_for_one_turn() {
+        use flowtilla_router::api::TurnId;
+        let format = chat(running());
+        assert_eq!(Format::id(&format, TurnId(7)), Format::id(&format, TurnId(7)));
+        assert_ne!(Format::id(&format, TurnId(7)), Format::id(&format, TurnId(8)));
     }
 
     #[test]

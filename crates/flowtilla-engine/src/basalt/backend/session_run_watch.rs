@@ -140,6 +140,13 @@ impl Task {
                 .and_then(|live| live.req.as_mut())
             {
                 req.stop_delivered |= *bit;
+                // A hard stop or a cancel/close delivering instead of the soft
+                // stop retires the soft ask too: the soft branch was skipped,
+                // so `STOP_SOON` must be marked delivered or `sink_stop_due`
+                // would report it forever.
+                if req.stops.soft && *bit != STOP_SOON {
+                    req.stop_delivered |= STOP_SOON;
+                }
                 // `LE1b` r1d F1 (stop table B20/S21): the sink's stop is `gen.close()`, and from
                 // here Python waits for the STOPped run's end bounded ONLY by the engine silence
                 // (basalt @ 0db0a4faa, serve/engine/process.py L1218-1226 batched, L2141-2156

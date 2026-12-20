@@ -238,6 +238,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
             model,
             prefix,
             thinking: Some(gen_request.reasoning.thinking),
+            track_thinking: true,
             gen_request,
             session,
             client_id: super::live::client_request_id(&headers),
@@ -642,6 +643,23 @@ mod tests {
         };
         super::super::error_map::assert_start_refuses_value_errors(|error| super::Format::start_error(&format, error));
     }
+    #[test]
+    fn the_id_is_stable_for_one_turn() {
+        use flowtilla_router::api::TurnId;
+        let format = MessagesFormat {
+            input_tokens: None,
+            stopping: super::super::error_map::running(),
+        };
+        assert_eq!(
+            super::super::turn::Format::id(&format, TurnId(7)),
+            super::super::turn::Format::id(&format, TurnId(7))
+        );
+        assert_ne!(
+            super::super::turn::Format::id(&format, TurnId(7)),
+            super::super::turn::Format::id(&format, TurnId(8))
+        );
+    }
+
     /// `_died` on the Messages arms (`serve/handler.py` 877, 1634): the hint
     /// while the router runs, the bare `str(e)` once it is stopping.
     #[test]
