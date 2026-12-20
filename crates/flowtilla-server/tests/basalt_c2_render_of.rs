@@ -14,16 +14,22 @@
 //! `QWEN4_TEMPLATE` are carried here. The tokenizer is the tiny qwen4 dir the
 //! S binary tests use (`tests/data/lc5b_tok`), loaded the way `qwen4_shape_model`
 //! loads it.
+//!
+//! P5 adds the two `MuseGlimmer` cases (f) and (g) through `render_of` - the
+//! by-dialect picker `basalt_backend` uses - next to these `qwen4_render_of`
+//! ones: a `museglimmer` pack with a template gets the `MuseGlimmer` render over
+//! that template, and one without gets no render.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use flowtilla_engine::basalt::pack;
+use flowtilla_engine::basalt::render::RenderTemplate;
 use flowtilla_engine::shaping::AnswerRoom;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
-use flowtilla_server::basalt_kit::{qwen4_render_of, qwen4_shape_model, KitSettings};
+use flowtilla_server::basalt_kit::{qwen4_render_of, qwen4_shape_model, render_of, KitSettings};
 use serde_json::json;
 
 /// The header window of a pack: the first 64 KiB hold the header and the
@@ -35,6 +41,12 @@ const HEADER_BYTES: usize = 65536;
 /// `is_qwen4_template` (`basalt @ 0db0a4faa, serve/models/qwen4.py` 136-142)
 /// recognises (`support.rs`'s `QWEN4_TEMPLATE`).
 const QWEN4_TEMPLATE: &str = "{% if enable_thinking %}reasoning{% else %}<think></think>{% endif %}";
+
+/// A small Muse Glimmer chat template: any template that compiles is the pack's
+/// own as far as `render_of` is concerned (basalt @ v0.10.0,
+/// `serve/models/museglimmer.py` 274-275 compiles the pack's source).
+const GLIMMER_TEMPLATE: &str =
+    "{{ bos_token }}{% for message in messages %}{{ message.role }}: {{ message.content }}{% endfor %}";
 
 /// The scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is
 /// git-ignored), the pattern `basalt_s_binary.rs`'s `scratch` uses.
@@ -220,5 +232,53 @@ fn an_empty_file_gets_no_render() {
     assert!(
         qwen4_render_of(&path, kit_tok()).is_none(),
         "an empty file is not a pack"
+    );
+}
+
+/// (f) arch `museglimmer` with a template: `render_of` answers the Muse Glimmer
+/// render over the pack's OWN template (basalt @ v0.10.0,
+/// `serve/models/museglimmer.py` 274-275: `MuseGlimmer.template(source)` hands
+/// back the pack's template behind `_Renderer`), the [`RenderTemplate::MuseGlimmer`]
+/// variant carrying that very source.
+#[test]
+fn a_museglimmer_pack_gets_the_museglimmer_render() {
+    let dir = scratch("museglimmer_with_template");
+    let path = dir.join("model.basalt");
+    let meta = meta_json(json!({ "general.architecture": "museglimmer" }));
+    write_pack(
+        &path,
+        &[
+            ("meta", &meta),
+            ("tokenizer/vocab.json", b"{}"),
+            ("tokenizer/chat_template.jinja", GLIMMER_TEMPLATE.as_bytes()),
+        ],
+    );
+    let render = render_of(&path, kit_tok()).expect("the museglimmer pack gets a render");
+    // `let else`, not a `match` with a wildcard arm: the workspace denies
+    // `clippy::wildcard_enum_match_arm` (root `Cargo.toml`), so the other kinds
+    // are not spelled out here.
+    let RenderTemplate::MuseGlimmer(template) = &render.template else {
+        panic!("the render is the Glimmer kind");
+    };
+    assert_eq!(
+        template.source(),
+        GLIMMER_TEMPLATE,
+        "the render carries the pack's own template (`_Renderer.source = source`)"
+    );
+}
+
+/// (g) The same pack WITHOUT the template section: no render at all - Python's
+/// `MuseGlimmer.template(source)` compiles the pack's own template, so a pack
+/// without one has no source to compile, exactly as the Qwen arm
+/// (`serve/server.py` 496-497).
+#[test]
+fn a_museglimmer_pack_without_a_template_gets_no_render() {
+    let dir = scratch("museglimmer_no_template");
+    let path = dir.join("model.basalt");
+    let meta = meta_json(json!({ "general.architecture": "museglimmer" }));
+    write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
+    assert!(
+        render_of(&path, kit_tok()).is_none(),
+        "a template-less museglimmer pack gets no render"
     );
 }

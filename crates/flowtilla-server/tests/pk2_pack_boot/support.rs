@@ -154,6 +154,12 @@ pub fn meta_json(name: Option<&str>, gguf_kv: Value) -> Vec<u8> {
 /// A template that writes thinking off with newlines (Qwen3.5's): not Qwen4's.
 pub const QWEN35_TEMPLATE: &str = "{% if enable_thinking %}reasoning{% else %}<think>\n</think>{% endif %}";
 
+/// A small Muse Glimmer chat template (P5): any template that compiles is the
+/// pack's own as far as the dialect and `render_of` are concerned (basalt @
+/// v0.10.0, `serve/models/museglimmer.py` 274-275).
+pub const GLIMMER_TEMPLATE: &str =
+    "{{ bos_token }}{% for message in messages %}{{ message.role }}: {{ message.content }}{% endfor %}";
+
 /// The tiny qwen4 tokenizer files (`tests/data/lc5b_tok/`, the byte alphabet
 /// at ids 0..255 plus the six type-3 controls, one merge): the packs the boot
 /// tests write carry them as their `tokenizer/*` sections.

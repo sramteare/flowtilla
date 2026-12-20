@@ -9,21 +9,23 @@
 //! (`TOKENIZER_NEEDED`, `serve/server.py 351`) and the `pre` field of
 //! `tokenizer.json` (`serve/server.py 365`, defaulting to `"qwen35"` there).
 //! Two kits over `Bpe` - `dialect_for` picks one from the pack
-//! (`serve/server.py 495-498`): [`qwen4_shape_model`] over `Qwen4Parser`
+//! (`serve/server.py` 495-498): [`qwen4_shape_model`] over `Qwen4Parser`
 //! and [`qwen_shape_model`] over `OutputParser`; [`deepseek41_shape_model`]
-//! (`PK3b`) is the `DeepSeek41` kit over `DeepseekParser`.
+//! (`PK3b`) is the `DeepSeek41` kit over `DeepseekParser`, and
+//! [`museglimmer_shape_model`] is the `MuseGlimmer` kit over `GlimmerParser`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
-use flowtilla_engine::basalt::render::{deepseek41, qwen4_effort_hook, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{deepseek41, museglimmer, qwen4_effort_hook, RenderModel, RenderTemplate};
 use flowtilla_engine::shaping::{AnswerRoom, DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::{Bpe, BpeError};
 use flowtilla_models::deepseek41_dialect::DeepseekParser;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
+use flowtilla_models::museglimmer_dialect::GlimmerParser;
 use flowtilla_models::parse::{OutputParser, CALL_START};
 use flowtilla_models::qwen4_dialect::{mark, EffortInput, Qwen4Parser};
 use flowtilla_models::qwen4_encoding::EncodeOptions;
@@ -53,6 +55,16 @@ const STOP_TEXTS: [&str; 2] = ["<|im_end|>", "<|endoftext|>"];
 /// `<｜end▁of▁sentence｜>`; MF2's `deepseek41_dialect::STOP_TEXTS`), encoded
 /// `parse_special=True` into ids the same way.
 const DEEPSEEK41_STOP_TEXTS: [&str; 1] = [flowtilla_models::deepseek41_dialect::EOS];
+
+/// The `MuseGlimmer` dialect's stop texts (`basalt @ v0.10.0,
+/// serve/models/museglimmer.py` 239: `stop_texts = (EOT, END_TEXT)`, the
+/// `museglimmer_dialect::EOT` `<|eot|>` and `museglimmer_dialect::END_TEXT`
+/// `<|end_of_text|>`), encoded `parse_special=True` into ids the same way -
+/// in that order, `EOT` first.
+const MUSEGLIMMER_STOP_TEXTS: [&str; 2] = [
+    flowtilla_models::museglimmer_dialect::EOT,
+    flowtilla_models::museglimmer_dialect::END_TEXT,
+];
 
 /// The service-side settings the kit copies into every request's shaping.
 #[derive(Debug, Clone, Copy)]
@@ -539,6 +551,64 @@ pub fn deepseek41_shape_model(
     })
 }
 
+/// Build the Muse Glimmer shaping kit of one configured model from its
+/// pack's tokenizer sections: the `ShapeModel<Bpe, GlimmerParser>` the
+/// `MuseGlimmer` dialect shapes with (`basalt @ v0.10.0,
+/// serve/models/museglimmer.py` 237-243: the `GlimmerParser` of its
+/// `parser`, its `(EOT, END_TEXT)` `stop_texts` (239), and NO
+/// `marked_controls` of its own - the base class's empty tuple
+/// (`serve/models/__init__.py` 35) - so `Service.marks`
+/// (`serve/service.py` 136-147) is empty for every `MuseGlimmer` model).
+///
+/// The one leak is the same as [`qwen4_shape_model`]'s: ONE per configured
+/// model at start-up, reused for every request and reload.
+///
+/// # Errors
+///
+/// The refusals of [`qwen_shape_model`]: the Qwen kit's, minus its own
+/// dialect's words - the `MuseGlimmer` dialect reads no marked tag either, and
+/// the pre check is the dialect's call (`dialect_for`, `PK3a`: the arch
+/// `museglimmer` decides), not this kit's - every pre the tokenizer builds is
+/// a `MuseGlimmer` pre here, exactly as every pre is a Qwen pre there.
+pub fn museglimmer_shape_model(
+    tokenizer: &BTreeMap<String, Vec<u8>>,
+    settings: KitSettings,
+) -> Result<ShapeModel<Bpe, GlimmerParser>, KitError> {
+    let (tok, _pre) = tokenizer_of(tokenizer)?;
+    let stop_ids = stop_ids_of(tok, &MUSEGLIMMER_STOP_TEXTS)?;
+
+    Ok(ShapeModel {
+        tok,
+        // The MuseGlimmer dialect's values (`ShapeDialect::museglimmer`: the
+        // v0.10.0 constants over the base class) with these stop ids.
+        dialect: ShapeDialect::museglimmer(stop_ids),
+        // The MuseGlimmer dialect marks nothing: `marked_controls` is the
+        // base class's empty tuple (serve/models/__init__.py 35), so
+        // `Service.marks` (serve/service.py 136-147) is empty.
+        marks: HashMap::new(),
+        // The model's parser factory, `MuseGlimmer.parser`
+        // (serve/models/museglimmer.py 237-243): the `GlimmerParser`.
+        parser: GlimmerParser::new,
+        caps: ShapeCaps {
+            // The Basalt wire engine takes `stop_soon` (S1897); the
+            // per-request grammar flag is overwritten by the sink mapping
+            // (S1767).
+            soft_stops: true,
+            // `ban_allowed` is irrelevant here too: the MuseGlimmer
+            // dialect's `reasoning_ban` is empty (the base class,
+            // serve/models/__init__.py 24), so the S2241-2245 ban never
+            // asks the engine for a bias.
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        // The service settings copied in (serve/service.py 274-277), as in
+        // [`qwen4_shape_model`].
+        thinking_loop_tokens: settings.thinking_loop_tokens,
+        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
+        answer_room: settings.answer_room,
+    })
+}
+
 /// One Qwen-dialect model's chat render: the pack's own Jinja chat template
 /// and the Qwen dialect's values (`basalt @ 0db0a4faa, serve/models/qwen.py`
 /// 11-39, `serve/models/__init__.py` 24-38, `serve/service.py` 181) over the
@@ -586,6 +656,10 @@ fn qwen_render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderM
 /// `DeepSeek41` gets the `DeepseekTemplate` render
 /// ([`deepseek41::render_model`], which ignores the pack's template as
 /// Python's `DeepSeek41.template` does, serve/models/deepseek41.py 260-261);
+/// `MuseGlimmer` gets [`museglimmer::render_model`] over the pack's own
+/// template (Python's `MuseGlimmer.template(source)` compiles it,
+/// serve/models/museglimmer.py 274-275), so a template-less `MuseGlimmer`
+/// pack gets no render either;
 /// a template-less Qwen pack or any other answer gets no render, so its
 /// message lists stay refused.
 #[must_use]
@@ -609,5 +683,11 @@ pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
         // 0db0a4faa, serve/models/deepseek41.py 260-261), so this reads the
         // template no more than the dialect check above does.
         DialectKind::DeepSeek41 => Some(deepseek41::render_model(tok)),
+        // The Muse Glimmer chat render (museglimmer::render_model): the
+        // pack's own Jinja template compiled behind the dialect's values.
+        // Python's `MuseGlimmer.template(source)` compiles the pack's own
+        // template (basalt @ v0.10.0, serve/models/museglimmer.py 274-275),
+        // so - as the Qwen arm above - a pack without one gets no render.
+        DialectKind::MuseGlimmer => template.and_then(|t| museglimmer::render_model(tok, &t)),
     }
 }
