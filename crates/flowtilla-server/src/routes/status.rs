@@ -867,7 +867,10 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
 /// `build_info` appended only where the engine gives them (`build_info`'s
 /// version is the BUILD.json start-up seed - Python's INFO `engine=` overwrite
 /// at READY has no start-up source here, a filed LOW followup in `build_version`
-///'s docs). The `modalities` row answers the facts' own records: `vision` stands
+///'s docs), and - a Flowtilla addition Python has no key for - `engine_bin`,
+/// the engine binary the model was launched with, appended only where the
+/// facts hold one (a non-Basalt model's body is unchanged). The `modalities`
+/// row answers the facts' own records: `vision` stands
 /// `null` where the facts hold no vision record (the generic adapter - Flowtilla
 /// wires none of its own, and the engine answers on its own), and `video` stands
 /// the LIVE [`EngineFacts::video_on`] (Python's `svc.video_on()`,
@@ -911,6 +914,11 @@ fn props_body(
     }
     if let Some(version) = &facts.version {
         body.insert("build_info".to_string(), json!(format!("{} {}", facts.engine, version)));
+    }
+    // Flowtilla's own key (Python has no such key): the engine binary this
+    // model was launched with; omitted where the model has none.
+    if let Some(engine_bin) = &facts.engine_bin {
+        body.insert("engine_bin".to_string(), json!(engine_bin));
     }
     if facts.engine == "basalt" {
         body.insert("basalt".to_string(), basalt_block(facts, video));
