@@ -10,11 +10,10 @@ use std::fs;
 use std::path::PathBuf;
 
 pub fn corpus_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("data")
-        .join("shaping_la7")
-        .join("shaper_corpus.jsonl")
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-engine/tests/data/shaping_la7/shaper_corpus.jsonl"
+    ))
 }
 
 /// The corpus text as its header map and its session lines.

@@ -219,12 +219,12 @@ owner = "LA5"
 why = "Qwen4-35B-A3B BPE tokenizer"
 
 [[own]]
-glob = "crates/flowtilla-models/src/qwen4_encoding.rs"
+glob = "crates/flowtilla-families/src/qwen4/encoding.rs"
 owner = "LA5"
 why = "Qwen4-35B-A3B encoding"
 
 [[own]]
-glob = "crates/flowtilla-models/src/qwen4_dialect.rs"
+glob = "crates/flowtilla-families/src/qwen4/dialect.rs"
 owner = "LA5"
 why = "Qwen4-35B-A3B dialect"
 
@@ -659,6 +659,11 @@ owner = "LA5"
 why = "LA5's tests: BPE tokenizer, encoding, dialect, parser against tests/data/qwen4"
 
 [[own]]
+glob = "crates/flowtilla-families/tests/qwen4_*.rs"
+owner = "LA5"
+why = "LA5's tests: encoding and dialect, moved with the Qwen4 family to the families crate"
+
+[[own]]
 glob = "crates/flowtilla-engine/tests/mock_la6*.rs"
 owner = "LA6"
 why = "LA6's tests: the Rust mock engine against the Python MockEngine streams"
@@ -757,6 +762,11 @@ why = "LC1's tests: the OpenAI chat goldens 010-015"
 glob = "crates/flowtilla-engine/tests/shaping_la7*.rs"
 owner = "LA7"
 why = "LA7's tests: Service.py generation logic against the Python"
+
+[[own]]
+glob = "crates/flowtilla-families/tests/shaping_la7_shaper.rs"
+owner = "LA7"
+why = "LA7's shaping test, moved to the families crate with the Qwen/Qwen4 move"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/data/shaping_la7/**"
@@ -1072,7 +1082,7 @@ owner = "LE4"
 why = "the chat render's parts, lane A"
 
 [[own]]
-glob = "crates/flowtilla-engine/tests/basalt_le4*.rs"
+glob = "crates/flowtilla-families/tests/basalt_le4*.rs"
 owner = "LE4"
 why = "the chat render's tests, lane A"
 
@@ -1088,12 +1098,17 @@ why = "generator: the Python render of each request corpus case"
 
 # 2026-12-10 rows: MF1, MF2 (lane D), PK1 (lane A), SH1 (lane E)
 [[own]]
-glob = "crates/flowtilla-models/src/qwen_dialect.rs"
+glob = "crates/flowtilla-families/src/qwen/dialect.rs"
 owner = "MF1"
 why = "Python's generic Qwen dialect (Qwen3.8), lane D"
 
 [[own]]
 glob = "crates/flowtilla-models/tests/qwen_*.rs"
+owner = "MF1"
+why = "the generic Qwen dialect's tests that stayed in models (qwen_tokenizer)"
+
+[[own]]
+glob = "crates/flowtilla-families/tests/qwen_*.rs"
 owner = "MF1"
 why = "the generic Qwen dialect's tests"
 
@@ -1410,7 +1425,7 @@ owner = "LE1b"
 why = "the pass-loop tests"
 
 [[own]]
-glob = "crates/flowtilla-engine/tests/basalt_le1b_r2*.rs"
+glob = "crates/flowtilla-families/tests/basalt_le1b_r2*.rs"
 owner = "LE1b"
 why = "round 2's end-to-end pass tests (the sink's first_pass/next_pass hooks)"
 
@@ -1794,7 +1809,7 @@ why = "the on-disk scratch-prune property and its plants (dead pids pruned, live
 # 2026-12-12: Basalt chat C1a + C2 (lane D): the engine-side chat render, wired for Qwen4 packs
 
 [[own]]
-glob = "crates/flowtilla-engine/tests/basalt_c1a_render_text.rs"
+glob = "crates/flowtilla-families/tests/basalt_c1a_render_text.rs"
 owner = "LE4"
 why = "C1a: rendered chat reaches the engine as Python's PROMPT"
 

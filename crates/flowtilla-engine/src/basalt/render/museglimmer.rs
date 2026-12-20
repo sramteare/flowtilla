@@ -7,9 +7,9 @@
 //! result named after its turn's n-th call, each call's arguments string as
 //! the object the template has no parser for.
 
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::jinja::{ChatTemplate, TemplateError};
 use flowtilla_models::museglimmer_dialect;
-use flowtilla_models::qwen4_dialect::EffortInput;
 use serde_json::{json, Map, Value};
 
 use crate::outcome::EngineError;

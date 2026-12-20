@@ -34,7 +34,7 @@ const SRC: &str = "{% for m in messages %}[{{ m.role }}]{{ m.content }}{% if m.t
 /// crate's Qwen `render_model`.
 fn model() -> RenderModel {
     let mut model = qwen_basalt::render_model(tok(), SRC).expect("the template compiles");
-    model.literal_tags = flowtilla_models::qwen_dialect::literal_tags(&[]);
+    model.literal_tags = flowtilla_models::dialect_base::literal_tags(&[]);
     model
 }
 

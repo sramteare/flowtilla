@@ -28,20 +28,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use flowtilla_engine::shaping::{PState, ShapeParser, Shaper, ShaperError};
+use flowtilla_families::qwen4::dialect::Qwen4Parser;
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::parse::OutputParser;
-use flowtilla_models::qwen4_dialect::Qwen4Parser;
 use serde_json::{Map, Value};
 
-#[path = "data/shaping_la7/shaper_read.rs"]
+#[path = "../../flowtilla-engine/tests/data/shaping_la7/shaper_read.rs"]
 mod shaper_read;
 use shaper_read::{
     as_i64, as_ids, as_obj, as_str, build_config, corpus, field, mapping, shape_gate, skip_reason, Mapping, SKIPS,
 };
-#[path = "data/shaping_la7/shaper_dialect.rs"]
+#[path = "../../flowtilla-engine/tests/data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
-use shaper_dialect::{marks, qwen_dialect};
-#[path = "data/shaping_la7/shaper_start.rs"]
+use shaper_dialect::{marks, qwen_shape_dialect};
+#[path = "../../flowtilla-engine/tests/data/shaping_la7/shaper_start.rs"]
 mod shaper_start;
 
 #[path = "support/dialects.rs"]
@@ -157,7 +157,7 @@ fn overflow_case(name: &str, line: usize, session: &Map<String, Value>, tok: Byt
     // The error text names the engine's context: the overflow gate needs it.
     m.cfg.prompt.max_context = ctx;
     let parser = OutputParser::new(m.cfg.thinking, m.tools.as_ref(), false);
-    let (mut shaper, _) = Shaper::new(m.cfg, qwen_dialect(tok), &tok, marks(), parser);
+    let (mut shaper, _) = Shaper::new(m.cfg, qwen_shape_dialect(tok), &tok, marks(), parser);
     match shaper.on_settled_cap(counted, 0) {
         Err(ShaperError::Overflow {
             counted: got_counted,

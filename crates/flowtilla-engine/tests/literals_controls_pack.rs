@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Pack-gated parity test for `literals::control_literals` and
-//! `qwen_dialect::literal_tags` against the Python-made corpus
+//! `dialect_base::literal_tags` against the Python-made corpus
 //! `tests/data/literals/literals_corpus.json` (basalt @ 0db0a4faa): the real
 //! Qwen3.8 pack's four `tokenizer/` sections feed `Bpe::from_parts`, and the
 //! control literals must equal the corpus's `qwen38_controls` in order, with
@@ -10,8 +10,8 @@
 
 use flowtilla_engine::basalt::pack::Pack;
 use flowtilla_models::bpe::Bpe;
+use flowtilla_models::dialect_base::literal_tags;
 use flowtilla_models::literals::control_literals;
-use flowtilla_models::qwen_dialect::literal_tags;
 use serde_json::Value;
 use std::path::PathBuf;
 

@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! Parity tests for `flowtilla_models::qwen4_encoding` against the BASALT
+//! Parity tests for `flowtilla_families::qwen4::encoding` against the BASALT
 //! Python reference.
 //!
 //! The corpus is `tests/data/qwen4/encoding_corpus.jsonl` - the MXFP8
@@ -10,10 +10,10 @@
 //! `plain`/`cuts` are Python code-point offsets and `plain_bytes`/
 //! `cuts_bytes` the UTF-8 byte offsets of the same spans. The
 //! `py_json_dumps` unit cases live in the crate itself (the function is
-//! private), as `qwen4_encoding::tests`.
+//! private), as `encoding::tests`.
 
+use flowtilla_families::qwen4::encoding::{EncodeOptions, Segment};
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::qwen4_encoding::{EncodeOptions, Segment};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
@@ -130,8 +130,8 @@ fn encoding_corpus_segments_and_spans() {
         let name = case["name"].as_str().unwrap_or("<unnamed>").to_string();
         let opts = options(case.get("kwargs").unwrap_or(&Value::Null));
         let tools = case.get("tools").filter(|t| !t.is_null());
-        let result = flowtilla_models::qwen4_encoding::encode(&case["messages"], tools, &opts);
-        let rendered = flowtilla_models::qwen4_encoding::render_spans(&case["messages"], tools, &opts);
+        let result = flowtilla_families::qwen4::encoding::encode(&case["messages"], tools, &opts);
+        let rendered = flowtilla_families::qwen4::encoding::render_spans(&case["messages"], tools, &opts);
         if case.get("error").is_some() {
             errors += 1;
             if result.is_ok() {
@@ -229,7 +229,13 @@ fn read_meta(dir: &Path) -> Result<Value, String> {
 
 /// The golden sets, each carrying one pack's `tokenizer_meta.json`.
 /// `golden_dir` picks the one whose `vocab.json` sha256 the pack matches.
-const GOLDEN_DIRS: [&str; 2] = ["tests/data/qwen4", "tests/data/qwen4/mxfp8"];
+const GOLDEN_DIRS: [&str; 2] = [
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../flowtilla-models/tests/data/qwen4"),
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-models/tests/data/qwen4/mxfp8"
+    ),
+];
 
 /// The golden set that carries the pack named by `FLOWTILLA_QWEN4_PACK`: the
 /// directory whose `tokenizer_meta.json` names the pack's `tokenizer/vocab.json`
@@ -367,8 +373,8 @@ fn encoding_corpus_ids() {
 fn refused(messages: &str, tools: Option<&str>, opts: &EncodeOptions) {
     let messages: Value = serde_json::from_str(messages).unwrap();
     let tools: Option<Value> = tools.map(|t| serde_json::from_str(t).unwrap());
-    let enc = flowtilla_models::qwen4_encoding::encode(&messages, tools.as_ref(), opts);
-    let rendered = flowtilla_models::qwen4_encoding::render_spans(&messages, tools.as_ref(), opts);
+    let enc = flowtilla_families::qwen4::encoding::encode(&messages, tools.as_ref(), opts);
+    let rendered = flowtilla_families::qwen4::encoding::render_spans(&messages, tools.as_ref(), opts);
     let (enc_was_ok, render_was_ok) = (enc.is_ok(), rendered.is_ok());
     let (Some(enc_err), Some(render_err)) = (enc.err(), rendered.err()) else {
         panic!(
@@ -499,7 +505,7 @@ fn strip_uses_the_pythons_whitespace_set() {
     let mut fails: Vec<String> = Vec::new();
     for (messages, want) in cases {
         let messages: Value = serde_json::from_str(messages).unwrap();
-        match flowtilla_models::qwen4_encoding::render_spans(&messages, None, &opts) {
+        match flowtilla_families::qwen4::encoding::render_spans(&messages, None, &opts) {
             Ok(r) => {
                 if r.prompt != want {
                     fails.push(format!("prompt: got {:?}, expected {:?}", r.prompt, want));
@@ -633,7 +639,7 @@ fn trainable_flags_match_the_python() {
     let opts = EncodeOptions::default();
     let mut fails: Vec<String> = Vec::new();
     for (name, messages, want) in &cases {
-        match flowtilla_models::qwen4_encoding::encode(messages, None, &opts) {
+        match flowtilla_families::qwen4::encoding::encode(messages, None, &opts) {
             Ok(segs) => {
                 if segs.len() != want.len() {
                     fails.push(format!("{name}: {} segments, expected {}", segs.len(), want.len()));

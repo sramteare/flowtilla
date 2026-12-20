@@ -9,7 +9,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../../../../../" && pwd)"
 cd "$ROOT"
 TOK=crates/flowtilla-models/tests/qwen4_tokenizer.rs
-ENC=crates/flowtilla-models/tests/qwen4_encoding.rs
+ENC=crates/flowtilla-families/tests/qwen4_encoding.rs
 BPE=crates/flowtilla-models/src/bpe.rs
 PLANTS=target/plants
 mkdir -p "$PLANTS"
@@ -18,6 +18,30 @@ mkdir -p "$PLANTS"
 : "${FLOWTILLA_QWEN4_PACK_MXFP8:?FLOWTILLA_QWEN4_PACK_MXFP8 is not set}"
 
 GOLDEN_LINE='const GOLDEN_DIRS: [&str; 2] = ["tests/data/qwen4", "tests/data/qwen4/mxfp8"];'
+
+# $ENC (flowtilla-families) spells the same two dirs with
+# concat!(env!("CARGO_MANIFEST_DIR"), ...) instead of $TOK's plain strings.
+ENC_GOLDEN_LINE='const GOLDEN_DIRS: [&str; 2] = [
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../flowtilla-models/tests/data/qwen4"),
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-models/tests/data/qwen4/mxfp8"
+    ),
+];'
+ENC_GOLDEN_FIRST='const GOLDEN_DIRS: [&str; 2] = [
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../flowtilla-models/tests/data/qwen4"),
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../flowtilla-models/tests/data/qwen4"),
+];'
+ENC_GOLDEN_MXFP8='const GOLDEN_DIRS: [&str; 2] = [
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-models/tests/data/qwen4/mxfp8"
+    ),
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../flowtilla-models/tests/data/qwen4/mxfp8"
+    ),
+];'
 
 # patch <file> <old> <new>: exactly one occurrence, else abort.
 patch() {
@@ -50,11 +74,16 @@ cp "$ENC" "$PLANTS/p1-enc.orig"
 md5_p1_tok=$(md5sum "$TOK" | cut -d' ' -f1)
 md5_p1_enc=$(md5sum "$ENC" | cut -d' ' -f1)
 patch "$TOK" "$GOLDEN_LINE" 'const GOLDEN_DIRS: [&str; 2] = ["tests/data/qwen4", "tests/data/qwen4"];'
-patch "$ENC" "$GOLDEN_LINE" 'const GOLDEN_DIRS: [&str; 2] = ["tests/data/qwen4", "tests/data/qwen4"];'
+patch "$ENC" "$ENC_GOLDEN_LINE" "$ENC_GOLDEN_FIRST"
 FLOWTILLA_QWEN4_PACK="$FLOWTILLA_QWEN4_PACK_MXFP8" \
   cargo nextest run --retries 0 -p flowtilla-models \
-  -E 'binary(/qwen4_tokenizer/) | binary(/qwen4_encoding/)' > "$PLANTS/p1.log" 2>&1
-echo "p1 cargo rc=$?"
+  -E 'binary(/qwen4_tokenizer/)' > "$PLANTS/p1.log" 2>&1
+p1_tok_rc=$?
+FLOWTILLA_QWEN4_PACK="$FLOWTILLA_QWEN4_PACK_MXFP8" \
+  cargo nextest run --retries 0 -p flowtilla-families \
+  -E 'binary(/qwen4_encoding/)' >> "$PLANTS/p1.log" 2>&1
+p1_enc_rc=$?
+echo "p1 cargo rc=$p1_tok_rc $p1_enc_rc"
 verdict p1-mxfp8-must-fail "$PLANTS/p1.log"
 cp "$PLANTS/p1-tok.orig" "$TOK"
 cp "$PLANTS/p1-enc.orig" "$ENC"
@@ -69,11 +98,16 @@ cp "$ENC" "$PLANTS/p2-enc.orig"
 md5_p2_tok=$(md5sum "$TOK" | cut -d' ' -f1)
 md5_p2_enc=$(md5sum "$ENC" | cut -d' ' -f1)
 patch "$TOK" "$GOLDEN_LINE" 'const GOLDEN_DIRS: [&str; 2] = ["tests/data/qwen4/mxfp8", "tests/data/qwen4/mxfp8"];'
-patch "$ENC" "$GOLDEN_LINE" 'const GOLDEN_DIRS: [&str; 2] = ["tests/data/qwen4/mxfp8", "tests/data/qwen4/mxfp8"];'
+patch "$ENC" "$ENC_GOLDEN_LINE" "$ENC_GOLDEN_MXFP8"
 FLOWTILLA_QWEN4_PACK="$FLOWTILLA_QWEN4_PACK_Q8" \
   cargo nextest run --retries 0 -p flowtilla-models \
-  -E 'binary(/qwen4_tokenizer/) | binary(/qwen4_encoding/)' > "$PLANTS/p2.log" 2>&1
-echo "p2 cargo rc=$?"
+  -E 'binary(/qwen4_tokenizer/)' > "$PLANTS/p2.log" 2>&1
+p2_tok_rc=$?
+FLOWTILLA_QWEN4_PACK="$FLOWTILLA_QWEN4_PACK_Q8" \
+  cargo nextest run --retries 0 -p flowtilla-families \
+  -E 'binary(/qwen4_encoding/)' >> "$PLANTS/p2.log" 2>&1
+p2_enc_rc=$?
+echo "p2 cargo rc=$p2_tok_rc $p2_enc_rc"
 verdict p2-q8-must-fail "$PLANTS/p2.log"
 cp "$PLANTS/p2-tok.orig" "$TOK"
 cp "$PLANTS/p2-enc.orig" "$ENC"

@@ -20,7 +20,7 @@ mod dialects;
 
 /// The corpus's Qwen dialect (`shaping_la7_shaper.rs`, `corpus.rs`: integration tests are separate
 /// crates, so each settles for its own copy).
-fn qwen_dialect(tok: ByteTokenizer) -> ShapeDialect {
+fn qwen_shape_dialect(tok: ByteTokenizer) -> ShapeDialect {
     let mut stop_ids = ShapeEncode::encode(&tok, "<|im_end|>", true);
     stop_ids.extend(ShapeEncode::encode(&tok, "<|endoftext|>", true));
     ShapeDialect {
@@ -103,7 +103,7 @@ fn the_room_clip_of_the_settle_adds_the_pass_start_n() {
     let cfg = settle_cfg(true, max_new, AnswerRoom::Fixed(0), Some(100), ctx, true);
     let (mut shaper, _opening) = Shaper::new(
         cfg,
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, false),
@@ -143,7 +143,7 @@ fn the_cap_cut_of_the_settle_rebuilds_the_ready_budget() {
     let cfg = settle_cfg(true, max_new, AnswerRoom::Auto, None, ctx, false);
     let (mut shaper, _opening) = Shaper::new(
         cfg,
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(true, None, false),
@@ -197,7 +197,7 @@ fn the_unclipped_settle_raises_the_overflow_of_the_inputs() {
     let cfg = settle_cfg(false, max_new, AnswerRoom::Fixed(0), None, ctx, false);
     let (mut shaper, _opening) = Shaper::new(
         cfg,
-        qwen_dialect(tok),
+        qwen_shape_dialect(tok),
         &tok,
         marks(),
         OutputParser::new(false, None, false),

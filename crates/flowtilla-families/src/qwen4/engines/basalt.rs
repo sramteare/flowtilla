@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::qwen4::dialect::{effort_level, mark, EffortInput, Qwen4Parser};
+use crate::qwen4::encoding::EncodeOptions;
 use flowtilla_engine::basalt::pack::is_qwen4_template;
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
@@ -9,8 +11,6 @@ use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
-use flowtilla_models::qwen4_dialect::{effort_level, mark, EffortInput, Qwen4Parser};
-use flowtilla_models::qwen4_encoding::EncodeOptions;
 use serde_json::{Map, Value};
 
 use crate::kit::{stop_ids_of, tokenizer_of};
@@ -23,6 +23,22 @@ pub use super::super::STOP_TEXTS;
 #[derive(Debug)]
 pub struct Qwen4Renderer {
     base: EncodeOptions,
+}
+
+impl Qwen4Renderer {
+    /// A renderer over the segment encoder's default keyword options.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            base: EncodeOptions::default(),
+        }
+    }
+}
+
+impl Default for Qwen4Renderer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Renderer for Qwen4Renderer {
@@ -39,7 +55,7 @@ impl Renderer for Qwen4Renderer {
     }
 
     fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
-        flowtilla_engine::basalt::render::qwen4::render(
+        render(
             model,
             &self.base,
             input.messages,
@@ -49,6 +65,43 @@ impl Renderer for Qwen4Renderer {
             input.preserve,
         )
     }
+}
+
+/// The `Qwen4` arm of the render's template match (the parent's
+/// `render_text`): the segment encoder over the
+/// template's own keyword options, with the request's preserve over the
+/// template's own default (`serve/frontend.py` 743 +
+/// `serve/models/qwen4_encoding.py` 147-151).
+///
+/// # Errors
+///
+/// The parent's 400 `invalid_request_error` for the encoder's request errors.
+pub fn render(
+    _model: &RenderModel,
+    base: &EncodeOptions,
+    messages: &Value,
+    tools: Option<&Value>,
+    thinking: bool,
+    effort: Option<&str>,
+    preserve: Option<bool>,
+) -> Result<Rendered, EngineError> {
+    let rendered = crate::qwen4::encoding::render_spans(
+        messages,
+        tools,
+        &EncodeOptions {
+            add_generation_prompt: base.add_generation_prompt,
+            // enable_thinking false when thinking is off, the effort
+            // above; an on request names no switch.
+            enable_thinking: if thinking { None } else { Some(false) },
+            reasoning_effort: effort.map(str::to_string),
+            // serve/frontend.py 743 + serve/models/qwen4_encoding.py
+            // 147-151: the request's preserve_reasoning over the
+            // template's own default (None = absent).
+            preserve_thinking: preserve.or(base.preserve_thinking),
+        },
+    )
+    .map_err(|e| flowtilla_engine::basalt::render::request_error(e.to_string()))?;
+    Ok((rendered.prompt, rendered.plain, rendered.cuts))
 }
 
 /// Build the qwen4 shaping kit of one configured model from its pack's
@@ -90,7 +143,7 @@ pub fn shape_model(
     // exactly one id AND differ from its parse_special=False encoding (the
     // same bytes either way means the pack has no control token for it); the
     // id maps to the tag's mark text (Python's LITERAL_TAGS, here
-    // qwen4_dialect::mark, the MARK dict of serve/models/qwen4.py 19).
+    // `dialect::mark`, the MARK dict of serve/models/qwen4.py 19).
     let mut marks = HashMap::new();
     for tag in MARKED_TAGS {
         let ids = tok.encode(tag, true, &[], &[]).map_err(KitError::Tokenizer)?;
@@ -267,7 +320,7 @@ impl Family for Qwen4 {
     }
 
     fn video_text(times: &[f64], rows: usize) -> String {
-        flowtilla_models::qwen4_dialect::video_text(times, rows)
+        crate::qwen4::dialect::video_text(times, rows)
     }
 }
 
@@ -277,10 +330,7 @@ mod tests {
 
     #[test]
     fn literal_tags_is_empty() {
-        let tags: Vec<&str> = flowtilla_models::qwen4_dialect::MARKED
-            .iter()
-            .map(|(tag, _)| *tag)
-            .collect();
+        let tags: Vec<&str> = crate::qwen4::dialect::MARKED.iter().map(|(tag, _)| *tag).collect();
         assert_eq!(<Qwen4 as Family>::literal_tags(&tags), Vec::new());
     }
 }

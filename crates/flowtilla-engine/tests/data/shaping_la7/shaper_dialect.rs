@@ -11,7 +11,7 @@ use std::collections::HashMap;
 /// (`serve/models/__init__.py` `dialect_for(None)`), so all 67 sessions run
 /// it. `stop_ids` is `dialect.stop_texts` (`serve/models/qwen.py` L12)
 /// encoded `parse_special=True` (S156-161).
-pub fn qwen_dialect(tok: ByteTokenizer) -> ShapeDialect {
+pub fn qwen_shape_dialect(tok: ByteTokenizer) -> ShapeDialect {
     let mut stop_ids = ShapeEncode::encode(&tok, "<|im_end|>", true);
     stop_ids.extend(ShapeEncode::encode(&tok, "<|endoftext|>", true));
     ShapeDialect {
