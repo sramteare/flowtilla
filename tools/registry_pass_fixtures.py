@@ -238,6 +238,11 @@ def summarize(doc) -> str:
 
 
 def main() -> int:
+    import importlib.util as _pin_importlib
+    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+    _pin_spec.loader.exec_module(_pin_mod)
+    _pin_mod.require_pin(__file__)
     ap = argparse.ArgumentParser(description="Golden fixtures for the start-up registration pass")
     ap.add_argument(
         "--check",

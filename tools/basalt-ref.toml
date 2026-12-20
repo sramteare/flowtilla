@@ -1,0 +1,438 @@
+# Reference pins for every tools/*_fixtures.py golden generator.
+#
+# [refs] names a Basalt checkout by its FULL commit. A generator's entry
+# names one of those refs (or "none" when it needs no Basalt checkout).
+# tools/goldens/pin.py refuses to run a generator whose $BASALT_REF
+# checkout is not at the pinned commit; tools/goldens/run.py selects
+# generators by ref/family and runs each with its checkout's venv python.
+#
+# Families (one tag per generator, grouping by what the golden covers):
+#   api     - Anthropic/Responses API translation, events and live recordings
+#   render  - prompt rendering / parsing corpora for a model family
+#   models  - model-family data: family registry, literals, prompts, tool calls
+#   routes  - HTTP/server route answers (chat defaults, handler, pricing, views)
+#   metrics - /metrics, slots and watched-cards figures
+#   packs   - .basalt pack reading
+#   engine  - engine-side goldens (reply, err kinds, :turn, pyfmt)
+#   wire    - the engine wire codec (sampling_keys)
+#
+# args lists the extra arguments a generator needs beyond [--check]:
+# a token containing "pack" is a pack argument; run.py supplies
+# --pack <PATH> for a lone "--pack" entry and skips the generator
+# when no --pack was given. text_routes_fixtures needs none: with no
+# --pack/--family it writes the committed fixture_pack.json.
+#
+# ld4_fixtures and wire_fixtures name no commit in their docstrings;
+# both were verified byte-identical against the v0.7.1-70 checkout
+# (and different against v0.10.0). pyfmt_fixtures is pure stdlib
+# and prints to stdout, so it needs no checkout.
+
+[refs]
+"v0.7.1-70" = "0db0a4faae74abd09a8315aa6b7727118fe24b50"
+"v0.10.0" = "a4cfc94f798402d9895a55a68fdd3fafcc6ec429"
+
+[goldens.c1a_reply_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-engine/tests/data/le1b_r2/reply_golden.json",
+]
+args = []
+family = "engine"
+
+[goldens.chat_defaults_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/budget_above_u32.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/cli_temp_seed.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/effort_and_budget.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/effort_uppercase.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/grammar_last_wins.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/launch_beats_pack.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/launch_top_k_zero_beats_pack.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/launch_top_k_zero_kept.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/loop_above_u32.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/no_grammar.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/none.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/order_pack_then_launch.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/pack_only.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/penalties.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/qwen_pack_defaults.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/refuse_effort_bogus.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/refuse_effort_first_bogus.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/refuse_effort_last_bogus.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/refuse_effort_uppercase_bogus.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/room_above_u32.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/room_and_loop.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/room_auto_big_loop.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/seed_above_i64.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/seed_lowest.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/top_k_zero_dropped.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/configs/whole_numbers.json",
+    "crates/flowtilla-server/tests/data/chat_defaults/goldens.json",
+]
+args = []
+family = "routes"
+
+[goldens.deepseek41_render_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-engine/tests/data/basalt_deepseek41/render_corpus.json",
+]
+args = ["--pack"]
+family = "render"
+
+[goldens.err_kind_fixtures]
+ref = "v0.10.0"
+outputs = [
+    "crates/flowtilla-engine/tests/data/basalt_err_kind/cases.json",
+]
+args = []
+family = "engine"
+
+[goldens.family_fixtures]
+ref = "v0.10.0"
+outputs = [
+    "crates/flowtilla-families/tests/data/selector.json",
+    "crates/flowtilla-families/tests/data/specs.json",
+]
+args = []
+family = "models"
+
+[goldens.gemma4_fixtures]
+ref = "v0.10.0"
+outputs = [
+    "crates/flowtilla-models/tests/data/gemma4/parser_corpus.json",
+    "crates/flowtilla-engine/tests/data/gemma4/render_corpus.json",
+]
+args = []
+family = "render"
+
+[goldens.ld1_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-api/tests/data/anthropic/request/translate.json",
+]
+args = []
+family = "api"
+
+[goldens.ld2_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-api/tests/data/anthropic/events/cases.json",
+]
+args = []
+family = "api"
+
+[goldens.ld3_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-api/tests/data/responses/request/translate.json",
+]
+args = []
+family = "api"
+
+[goldens.ld4_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-api/tests/data/responses/events/cases.json",
+]
+args = []
+family = "api"
+
+[goldens.ld8_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-api/tests/data/anthropic/live/expected.json",
+    "crates/flowtilla-api/tests/data/responses/live/expected.json",
+]
+args = []
+family = "api"
+
+[goldens.le4_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-engine/tests/data/basalt_le4/render_corpus.json",
+]
+args = ["--pack"]
+family = "render"
+
+[goldens.le4_handler_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-engine/tests/data/basalt_le4/handler_answers.json",
+]
+args = []
+family = "routes"
+
+[goldens.literals_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-models/tests/data/literals/literals_corpus.json",
+]
+args = ["--qwen-pack", "--deepseek-pack"]
+family = "models"
+
+[goldens.live_routes_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-server/tests/data/live_routes_tm10b2b/goldens.json",
+]
+args = []
+family = "routes"
+
+[goldens.metrics_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-server/tests/data/metrics_tm10/01-idle.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/02-loading.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/03-reading.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/04-generating.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/05-asleep.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/06-unloaded.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/07-parallel-live-reqs.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/08-history-0.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/09-history-5.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/10-history-20.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/100-cards-bad-part-first.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/101-l3-bad-token.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/102-peer-slots-signs.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/103-row-empty-error.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/104-cpu-ccd-float-sum.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/105-pool-restored-ms-sum.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/106-pool-queued-mixed.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/107-cards-h2d-inf.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/11-totals-all-prices.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/12-totals-no-prices.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/13-info-extra-key-passthrough.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/14-info-spill-total-not-int.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/15-no-info.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/16-telemetry-null.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/17-telemetry-no-gpus.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/18-telemetry-two-gpus-history.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/19-pool-two-replicas.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/20-router-queue-holds.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/21-swap.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/22-startup.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/23-two-services.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/24-zero-edges.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/25-record-time-equals-row-started.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/26-queue-waiter-other-model.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/27-one-finished-request.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/28-spill-and-conversation.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/29-nan-and-inf.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/30-engine-restart-clears-best.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/31-best-prefill-and-cap.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/32-best-read-min-inclusive.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/33-best-read-cap-inclusive.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/34-best-decode-min-inclusive-and-tie.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/35-best-skipped-records.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/36-best-prefill-rounding-and-tie.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/37-totals-reused-over-prompt.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/38-totals-zero-cache-price.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/39-best-none-counts.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/40-best-prefill-round-half-even.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/41-totals-zero-cache-hit-price.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/42-totals-cost-round-and-since.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/43-best-gen-bump-mid-history.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/44-totals-none-input-price.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/45-totals-none-output-price.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/46-totals-none-counts.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/47-best-prefill-rounds-up.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/48-best-prefill-rate-operation-order.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/49-totals-cost-operation-order.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/50-totals-cost-single-division.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/51-totals-cost-term-order-a.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/52-totals-cost-term-order-b.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/53-totals-cost-term-order-c.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/55-live-elapsed-and-waited-round.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/56-live-tok-s-round.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/57-pool-no-rates.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/58-pool-lead-reading.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/59-max-context-zero.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/60-spill-experts-zero.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/61-pool-lookups-and-draft-positions.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/62-gpu-util-ratio.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/63-cpu-ccd-round.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/64-finished-sorted.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/65-hardware-clamps.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/66-started-zero-and-bool-total.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/67-pool-lead-generating-over-reading.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/68-pool-lead-loading-and-row.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/69-pool-row-loaded.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/70-cards-unknown-fields.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/71-peer-slots.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/72-l3-single-number.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/73-l3-one-group.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/74-l3-group-past-cores.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/75-bus-by-address.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/76-ram-parts-most-experts.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/77-spill-no-bytes.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/78-console-prom-totals.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/79-gpu-name-fallback.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/80-render-int-truncation.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/81-pool-lead-idle-over-asleep.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/82-pool-lead-asleep-over-unloaded.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/83-ram-no-page-cache.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/84-gpu-no-mem-used.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/85-l3-odd-forms.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/86-ram-parts-tie.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/87-prom-exponent-form.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/88-label-escaping.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/89-cards-duplicate-bus.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/90-cards-empty-bus.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/91-l3-overlap.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/92-l3-overlap-in-group.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/93-router-queue-order.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/94-row-failed-and-parked.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/95-peer-slots-no-card.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/96-peer-slots-repeat.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/97-row-loading-with-error.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/98-row-pool-parked.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/99-row-pool-before-failure.json",
+    "crates/flowtilla-server/tests/data/metrics_tm10/accept.json",
+]
+args = []
+family = "metrics"
+
+[goldens.museglimmer_fixtures]
+ref = "v0.10.0"
+outputs = [
+    "crates/flowtilla-models/tests/data/museglimmer/parser_corpus.json",
+    "crates/flowtilla-engine/tests/data/museglimmer/render_corpus.json",
+    "crates/flowtilla-models/tests/data/museglimmer/tokenizer_corpus.json",
+]
+args = ["--pack"]
+family = "render"
+
+[goldens.pk1_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-engine/tests/data/basalt_pk1/packs.json",
+]
+args = ["--pack"]
+family = "packs"
+
+[goldens.pmatch_turn_fixtures]
+ref = "v0.10.0"
+outputs = [
+    "crates/flowtilla-engine/tests/data/basalt_pmatch_turn/meet.json",
+    "crates/flowtilla-engine/tests/data/basalt_pmatch_turn/pick_slot.json",
+    "crates/flowtilla-engine/tests/data/basalt_pmatch_turn/slot_choice_note.json",
+    "crates/flowtilla-engine/tests/data/basalt_pmatch_turn/slot_hint.json",
+    "crates/flowtilla-engine/tests/data/basalt_pmatch_turn/stamp_slot.json",
+]
+args = []
+family = "engine"
+
+[goldens.pricing_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-server/tests/data/pricing_tm10b2b2/goldens.json",
+]
+args = []
+family = "routes"
+
+[goldens.pyfmt_fixtures]
+ref = "none"
+outputs = [
+    "prototype/basalt-pyfmt/tests/fixtures.json",
+]
+args = []
+family = "engine"
+
+[goldens.qwen_render_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-engine/tests/data/basalt_qwen/render_corpus.json",
+]
+args = ["--pack"]
+family = "render"
+
+[goldens.registry_pass_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-server/tests/data/registry_pass/goldens.json",
+]
+args = []
+family = "routes"
+
+[goldens.router_view_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-router/tests/data/views_tm10b/golden/01-no-swap.json",
+    "crates/flowtilla-router/tests/data/views_tm10b/golden/02-swap-unloading.json",
+    "crates/flowtilla-router/tests/data/views_tm10b/golden/03-swap-loading-beside.json",
+    "crates/flowtilla-router/tests/data/views_tm10b/golden/04-swap-failed-unloading.json",
+    "crates/flowtilla-router/tests/data/views_tm10b/golden/05-swap-failed-loading.json",
+    "crates/flowtilla-router/tests/data/views_tm10b/golden/06-elapsed-tie.json",
+    "crates/flowtilla-router/tests/data/views_tm10b/golden/07-elapsed-fraction.json",
+    "crates/flowtilla-router/tests/data/views_tm10b/golden/08-queue-rows.json",
+    "crates/flowtilla-router/tests/data/views_tm10b/golden/09-pool-replicas.json",
+]
+args = []
+family = "routes"
+
+[goldens.slots_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-server/tests/data/slots_tg1b2/01-no-owner-prefill.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/02-active-cut.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/03-sticky-slots.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/04-owner-mode.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/05-owner-mode-decoding.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/06-single-reader.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/07-two-readers.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/08-null-prompt-fields.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/09-zero-windows.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/10-tok-s-stall.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/11-tok-s-young.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/12-tok-s-ring-1024.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/13-max-tokens-none.json",
+    "crates/flowtilla-server/tests/data/slots_tg1b2/14-first-token-zero-generated.json",
+]
+args = []
+family = "metrics"
+
+[goldens.text_prompt_fixtures]
+ref = "v0.10.0"
+outputs = [
+    "crates/flowtilla-engine/tests/data/basalt_text_prompt/cases.json",
+]
+args = []
+family = "models"
+
+[goldens.text_routes_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-server/tests/data/text_routes_b2/deepseek41.json",
+    "crates/flowtilla-server/tests/data/text_routes_b2/fixture_pack.json",
+    "crates/flowtilla-server/tests/data/text_routes_b2/qwen38.json",
+    "crates/flowtilla-server/tests/data/text_routes_b2/qwen4.json",
+]
+args = []
+family = "routes"
+
+[goldens.tool_calls_fixtures]
+ref = "v0.10.0"
+outputs = [
+    "crates/flowtilla-models/tests/data/tool_calls_v010/cases.json",
+]
+args = []
+family = "models"
+
+[goldens.watched_cards_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "crates/flowtilla-server/tests/data/watched_cards_tm10b/goldens.json",
+    "crates/flowtilla-router/tests/data/watched_cards_tm10b/goldens.json",
+]
+args = []
+family = "metrics"
+
+[goldens.wire_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+    "prototype/basalt-engine/tests/fixtures/sampling.json",
+]
+args = []
+family = "wire"

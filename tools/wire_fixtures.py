@@ -284,6 +284,11 @@ def random_cases(n: int = 60) -> list:
 
 
 def main() -> int:
+    import importlib.util as _pin_importlib
+    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+    _pin_spec.loader.exec_module(_pin_mod)
+    _pin_mod.require_pin(__file__)
     explicit_cases, random_cases_list = explicit(), random_cases()
     assert len(explicit_cases) >= 150, f"only {len(explicit_cases)} explicit cases"
     assert len(random_cases_list) >= 60, f"only {len(random_cases_list)} random cases"

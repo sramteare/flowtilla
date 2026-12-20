@@ -172,6 +172,11 @@ def record_case(case, base):
 
 
 def main():
+    import importlib.util as _pin_importlib
+    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+    _pin_spec.loader.exec_module(_pin_mod)
+    _pin_mod.require_pin(__file__)
     ap = argparse.ArgumentParser(
         description="Record Python's real HTTP answers for the render corpus's "
         "anthropic and responses cases."
