@@ -452,22 +452,7 @@ pub(crate) async fn slots_value(shared: &Shared, name: Option<String>) -> Result
 pub(crate) async fn ui_state_frame(shared: &Shared) -> Result<String, String> {
     if let Some(model) = shown_model(shared) {
         let target = alias_of(shared, model);
-        let totals = match shared.cfg.live.totals.as_ref() {
-            Some(registry) => registry,
-            None => inert_totals(),
-        };
-        let handles = LiveHandles {
-            router: &shared.handle,
-            models: &shared.cfg.models,
-            facts: &shared.cfg.engine_facts,
-            created: shared.cfg.created,
-            startup: shared.startup.as_ref(),
-            totals,
-            telemetry: shared.cfg.live.telemetry.as_ref(),
-        };
-        let (value, floats) = metrics_input_json(&live_snapshot(&handles).await);
-        let floats: Vec<(&str, f64)> = floats.iter().map(|(pointer, f)| (pointer.as_str(), *f)).collect();
-        let input = MetricsInput::from_json(&value, &floats)?;
+        let input = live_metrics_input(shared).await?;
         let mut doc = assemble_metrics(
             &input,
             &target,
@@ -591,22 +576,7 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
     // and which figures the live state does not have yet). The totals registry
     // is the start-up's when it wired one and the inert registry otherwise -
     // the corpus's "no totals attribute" value.
-    let totals = match shared.cfg.live.totals.as_ref() {
-        Some(registry) => registry,
-        None => inert_totals(),
-    };
-    let handles = LiveHandles {
-        router: &shared.handle,
-        models: &shared.cfg.models,
-        facts: &shared.cfg.engine_facts,
-        created: shared.cfg.created,
-        startup: shared.startup.as_ref(),
-        totals,
-        telemetry: shared.cfg.live.telemetry.as_ref(),
-    };
-    let (value, floats) = metrics_input_json(&live_snapshot(&handles).await);
-    let floats: Vec<(&str, f64)> = floats.iter().map(|(pointer, f)| (pointer.as_str(), *f)).collect();
-    let input = match MetricsInput::from_json(&value, &floats) {
+    let input = match live_metrics_input(&shared).await {
         Ok(input) => input,
         Err(e) => {
             return json_response(
@@ -676,6 +646,29 @@ fn served_aliases(shared: &Shared) -> Vec<String> {
         }
         None => shared.cfg.models.iter().map(|(_id, name)| name.clone()).collect(),
     }
+}
+
+/// The live state read once per request into the corpus `input` the metrics
+/// assembly parses (`serve/handler.py` 514-543): the totals registry is the
+/// start-up's when it wired one and the inert registry otherwise - the corpus's
+/// "no totals attribute" value.
+async fn live_metrics_input(shared: &Shared) -> Result<MetricsInput, String> {
+    let totals = match shared.cfg.live.totals.as_ref() {
+        Some(registry) => registry,
+        None => inert_totals(),
+    };
+    let handles = LiveHandles {
+        router: &shared.handle,
+        models: &shared.cfg.models,
+        facts: &shared.cfg.engine_facts,
+        created: shared.cfg.created,
+        startup: shared.startup.as_ref(),
+        totals,
+        telemetry: shared.cfg.live.telemetry.as_ref(),
+    };
+    let (value, floats) = metrics_input_json(&live_snapshot(&handles).await);
+    let floats: Vec<(&str, f64)> = floats.iter().map(|(pointer, f)| (pointer.as_str(), *f)).collect();
+    MetricsInput::from_json(&value, &floats)
 }
 
 /// The inert totals registry a `/metrics` read falls back to when the start-up
