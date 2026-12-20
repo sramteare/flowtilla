@@ -12,6 +12,7 @@ pub mod bounds;
 pub mod capabilities;
 pub mod fake;
 pub mod fake_api;
+pub mod family;
 pub mod generate;
 pub mod media;
 pub mod mock;

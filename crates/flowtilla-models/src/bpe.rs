@@ -84,6 +84,57 @@ const JOYAI_PATTERNS: [&str; 3] = [
     r##"[!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"##,
 ];
 
+/// One pre-tokenizer this port runs: Python's `PRE_PATTERNS` entry (or the
+/// `QWEN35_PATTERN` fallback) and whether the name is in `IGNORE_MERGES`
+/// (`tools/tokenizer.py`).
+pub struct PreTokenizer {
+    pub name: &'static str,
+    pub patterns: &'static [&'static str],
+    pub ignore_merges: bool,
+}
+
+/// The ported pre-tokenizers. Python also has mistral5, tekken, `hy_v4`,
+/// inkling2, glm4, glm5 and gemma4 (phase 4).
+///
+/// `self._res = [regex.compile(p) for p in PRE_PATTERNS.get(pre,
+/// [QWEN35_PATTERN])]` (`tools/tokenizer.py:136`): the qwen35 split is the
+/// one-pattern fallback, so `"qwen4"` and `"qwen35"` both hold
+/// `[QWEN35_PATTERN]` — `"qwen4"` with `ignore_merges` on and `"qwen35"`
+/// with `ignore_merges` off (`tools/tokenizer.py:97,136-137`) — `"joyai-llm"`
+/// is the three-pattern `JOYAI_PATTERNS` list, applied IN TURN
+/// (`tools/tokenizer.py:49-54,91`), and `"museglimmer"` is the one-pattern
+/// `INKLING2_PATTERNS` entry, the o200k split
+/// (`tools/tokenizer.py:58-66,91-92`), with `ignore_merges` on.
+/// `self.ignore_merges = pre in IGNORE_MERGES` (`tools/tokenizer.py:137`)
+/// with `IGNORE_MERGES = {"inkling2", "glm4", "glm5", "qwen4", "mistral5",
+/// "tekken", "museglimmer"}` (`tools/tokenizer.py:97`): of the ported pres
+/// qwen4 and museglimmer are in — `"qwen35"` and `"joyai-llm"` are NOT, so a
+/// piece that is a vocabulary entry still goes through the ranked merges.
+/// The `SentencePiece` path is out of scope, so any other pre is refused
+/// instead of silently encoding the wrong way.
+pub const PRE_TOKENIZERS: &[PreTokenizer] = &[
+    PreTokenizer {
+        name: "qwen4",
+        patterns: &[QWEN35_PATTERN],
+        ignore_merges: true,
+    },
+    PreTokenizer {
+        name: "qwen35",
+        patterns: &[QWEN35_PATTERN],
+        ignore_merges: false,
+    },
+    PreTokenizer {
+        name: "joyai-llm",
+        patterns: &JOYAI_PATTERNS,
+        ignore_merges: false,
+    },
+    PreTokenizer {
+        name: "museglimmer",
+        patterns: &[MUSEGLIMMER_PATTERN],
+        ignore_merges: true,
+    },
+];
+
 /// `_bpe`'s `HEAP_MIN = 64` (`tools/tokenizer.py:199`): longer words merge through the heap.
 const HEAP_MIN: usize = 64;
 
@@ -347,12 +398,8 @@ impl Bpe {
     /// split on `'\n'` exactly as Python does) and `token_type.json` (a list
     /// of ints). `pre` is the `pre` field of the pack's
     /// `tokenizer/tokenizer.json`; `tokenizer_of` defaults it to `"qwen35"`
-    /// when that file is absent. This port covers `"qwen4"` (the split with
-    /// `ignore_merges` on), `"qwen35"` (the same split with `ignore_merges`
-    /// off), `"joyai-llm"` (the three `JOYAI_PATTERNS` regexes applied in
-    /// turn, `ignore_merges` off) and `"museglimmer"` (the one
-    /// `MUSEGLIMMER_PATTERN` regex, the o200k split, with `ignore_merges`
-    /// on), and no other pre.
+    /// when that file is absent. This port covers exactly the pres in
+    /// [`PRE_TOKENIZERS`], and no other pre.
     ///
     /// # Errors
     ///
@@ -368,37 +415,12 @@ impl Bpe {
     /// when a token index does not fit a `u32` id; [`BpeError::BadPattern`]
     /// when the pre-tokenizer or a special alternation does not compile.
     pub fn from_parts(vocab_json: &str, merges_txt: &str, token_type_json: &str, pre: &str) -> Result<Bpe, BpeError> {
-        // The ported pres: the qwen35 split both ways the Python runs it -
-        // "qwen4" with ignore_merges on and "qwen35" with ignore_merges off
-        // (tools/tokenizer.py:97,136-137) - "joyai-llm" with its three
-        // JOYAI_PATTERNS regexes applied IN TURN (tools/tokenizer.py:49-54,91)
-        // and "museglimmer" with the one INKLING2_PATTERNS regex, the o200k
-        // split (tools/tokenizer.py:58-66,91-92), ignore_merges on.
-        // The SentencePiece path is out of scope, so any other pre is refused
-        // instead of silently encoding the wrong way.
-        if pre != "qwen4" && pre != "qwen35" && pre != "joyai-llm" && pre != "museglimmer" {
+        let Some(entry) = PRE_TOKENIZERS.iter().find(|entry| entry.name == pre) else {
             return Err(BpeError::UnsupportedPre(pre.to_string()));
-        }
-        // `self.ignore_merges = pre in IGNORE_MERGES` (tools/tokenizer.py:137)
-        // with IGNORE_MERGES = {"inkling2", "glm4", "glm5", "qwen4",
-        // "mistral5", "tekken", "museglimmer"} (tools/tokenizer.py:97): of the
-        // ported pres qwen4 and museglimmer are in - "qwen35" and "joyai-llm"
-        // are NOT, so a piece that is a vocabulary entry still goes through
-        // the ranked merges.
-        let ignore_merges = pre == "qwen4" || pre == "museglimmer";
-        // `self._res = [regex.compile(p) for p in PRE_PATTERNS.get(pre,
-        // [QWEN35_PATTERN])]` (tools/tokenizer.py:136): the qwen35 split is
-        // the one-pattern fallback; "joyai-llm" is the three-pattern
-        // JOYAI_PATTERNS list (tools/tokenizer.py:49-54,91) and "museglimmer"
-        // the one-pattern INKLING2_PATTERNS entry (tools/tokenizer.py:58-66,92).
-        let source: &[&str] = if pre == "joyai-llm" {
-            &JOYAI_PATTERNS
-        } else if pre == "museglimmer" {
-            &[MUSEGLIMMER_PATTERN]
-        } else {
-            &[QWEN35_PATTERN]
         };
-        let patterns = source
+        let ignore_merges = entry.ignore_merges;
+        let patterns = entry
+            .patterns
             .iter()
             .map(|p| fancy_regex::Regex::new(p))
             .collect::<Result<Vec<_>, _>>()
@@ -970,6 +992,27 @@ mod tests {
     /// `JOYAI_PATTERNS`' shape - digit runs, CJK runs, letters - so each case
     /// below exercises one behaviour of the IN-TURN loop.
     const SYNTH: [&str; 3] = [r"\p{N}{1,3}", "[一-龥]+", "[A-Za-z]+"];
+
+    #[test]
+    fn pre_tokenizers_table_lists_the_ported_pres_once_each() {
+        let names: Vec<&str> = PRE_TOKENIZERS.iter().map(|entry| entry.name).collect();
+        assert_eq!(names, ["qwen4", "qwen35", "joyai-llm", "museglimmer"]);
+        let ignoring: Vec<&str> = PRE_TOKENIZERS
+            .iter()
+            .filter(|entry| entry.ignore_merges)
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(ignoring, ["qwen4", "museglimmer"]);
+        let mut seen: Vec<&str> = Vec::new();
+        for entry in PRE_TOKENIZERS {
+            assert!(
+                !seen.contains(&entry.name),
+                "duplicate pre-tokenizer name: {:?}",
+                entry.name
+            );
+            seen.push(entry.name);
+        }
+    }
 
     #[test]
     fn split_applies_each_pattern_only_to_the_pieces_the_previous_left() {

@@ -139,7 +139,8 @@ pub fn dialect_for(
 /// `ChatTemplate.render` (basalt @ 0db0a4faa `serve/frontend.py` 68-71), `add_generation_prompt`
 /// true being its default - and look at the ending. A template that cannot render this is not
 /// Qwen4's (basalt @ 0db0a4faa `serve/models/qwen4.py` 136-142 catches every exception).
-fn is_qwen4_template(source: &str) -> bool {
+#[must_use]
+pub fn is_qwen4_template(source: &str) -> bool {
     let Ok(template) = ChatTemplate::new(source) else {
         return false;
     };
@@ -157,7 +158,8 @@ fn is_qwen4_template(source: &str) -> bool {
 /// single quote and no double quote, then double quotes; the backslash and the chosen quote
 /// escaped, the control characters by name, everything else as it is (Python also escapes
 /// unprintable non-ASCII as `\xNN`/`\uXXXX`/`\UNNNNNNNN`; an architecture never carries one).
-fn py_repr(text: &str) -> String {
+#[must_use]
+pub fn py_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {

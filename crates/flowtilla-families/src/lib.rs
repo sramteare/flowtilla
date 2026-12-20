@@ -1,0 +1,11 @@
+//! Each model family's code, one directory per family, over the shared code in flowtilla-models; see docs/modular-plan.md.
+
+#![forbid(unsafe_code)]
+
+pub mod deepseek41;
+pub mod gemma4;
+pub mod kit;
+pub mod museglimmer;
+pub mod qwen;
+pub mod qwen4;
+pub mod registry;

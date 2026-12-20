@@ -595,6 +595,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowtilla-families"
+version = "0.1.0"
+dependencies = [
+ "flowtilla-engine",
+ "flowtilla-models",
+ "serde_json",
+]
+
+[[package]]
 name = "flowtilla-hw"
 version = "0.1.0"
 dependencies = [
@@ -637,6 +646,7 @@ dependencies = [
  "flowtilla-api",
  "flowtilla-config",
  "flowtilla-engine",
+ "flowtilla-families",
  "flowtilla-hw",
  "flowtilla-models",
  "flowtilla-router",

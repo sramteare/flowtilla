@@ -9,9 +9,9 @@ use serde_json::{json, Map, Value};
 
 use crate::deepseek41_encoding::{encode_messages, EncodeError, EncodeOptions, Mode};
 use crate::deepseek41_tools::to_json;
+use crate::dialect_base::Caps;
 use crate::dialect_shared::hold_back;
 use crate::parse::{py_json_dumps_ascii, Event, EventKind, ParserState, ToolCall};
-use crate::qwen_dialect::Caps;
 
 // ---------------------------------------------------------------- class attributes
 
@@ -73,7 +73,7 @@ pub const EFFORTS: [(&str, Option<&str>); 4] = [
 
 /// Python `DeepSeek41.caps` (basalt @ 0db0a4faa
 /// `serve/models/deepseek41.py:241-242`), as the `Caps` of
-/// [`crate::qwen_dialect`]: DSML tools with several invokes per block,
+/// [`crate::dialect_base`]: DSML tools with several invokes per block,
 /// effort 1-100 or low/high/max, a system message, and `drop_thinking`.
 pub const CAPS: Caps = Caps {
     supports_tool_calls: true,
@@ -113,18 +113,7 @@ pub const NOTHINK_LEAD: &str = CALLS_GAP;
 
 // ---------------------------------------------------------------- pure functions
 
-/// The `level` argument of Python's `effort_level` (basalt @ 0db0a4faa
-/// `serve/models/deepseek41.py:244-245`): what the frontend holds - `None`,
-/// an `int` or a `str`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EffortInput {
-    /// Python's `None`.
-    Null,
-    /// A Python `int`.
-    Int(i64),
-    /// A Python `str`.
-    Str(String),
-}
+pub use crate::effort::EffortInput;
 
 /// Python `DeepSeek41.effort_level` (basalt @ 0db0a4faa
 /// `serve/models/deepseek41.py:244-245`): the identity - the frontend's level
@@ -192,14 +181,14 @@ pub fn forced_opening(name: Option<&str>) -> String {
 
 /// Python `DeepSeek41.literal_tags` (basalt @ 0db0a4faa
 /// `serve/models/deepseek41.py:267-269`): the frontend's literal tags
-/// ([`crate::qwen_dialect::literal_tags`], basalt @ 0db0a4faa
+/// ([`crate::dialect_base::literal_tags`], basalt @ 0db0a4faa
 /// `serve/frontend.py:271-275`) plus the DSML token mapped to `DSML_MARK`,
 /// every tag sorted longest-first by code-point count (Python's stable
 /// `sorted`). The dict merge gives a control that IS the DSML token its
 /// `DSML_MARK` at its own position.
 #[must_use]
 pub fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-    let mut tags = crate::qwen_dialect::literal_tags(controls);
+    let mut tags = crate::dialect_base::literal_tags(controls);
     match tags
         .iter_mut()
         .find(|(tag, _)| tag == crate::deepseek41_encoding::DSML_TOKEN)
