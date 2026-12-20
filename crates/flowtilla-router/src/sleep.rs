@@ -23,8 +23,8 @@ mod check;
 mod control;
 mod fold;
 
-pub(crate) use check::start_op;
-pub use check::{idle_check, idle_period, IdleBounds};
+pub use check::{any_live, idle_check, idle_period, IdleBounds};
+pub(crate) use check::{ensure_idle, start_op};
 pub(crate) use control::on_sleep_control;
 pub use fold::on_op_done;
 

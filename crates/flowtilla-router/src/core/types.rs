@@ -369,6 +369,29 @@ pub struct Turn {
     pub live: Option<TurnLive>,
 }
 
+impl Turn {
+    /// A queued turn of `model` that holds nothing once granted and asks for no
+    /// generation of its own (a preload's or a hold's, T1/F8/R2.3), with the queue
+    /// deadline every queued turn carries.
+    #[must_use]
+    pub fn queued_bare(model: ModelId, kind: TurnKind, now: Instant) -> Self {
+        Self {
+            model,
+            kind,
+            holds: false,
+            own_generation: false,
+            state: TurnState::Queued {
+                at: now,
+                deadline: now + crate::bounds::QUEUE_DEADLINE,
+            },
+            error: None,
+            session: None,
+            prefix: String::new(),
+            live: None,
+        }
+    }
+}
+
 /// Where a hold is (R2.1): `booked -> draining -> resident`, and the three
 /// terminal states.
 #[derive(Debug, Clone, PartialEq, Eq)]

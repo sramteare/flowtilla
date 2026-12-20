@@ -49,6 +49,14 @@ pub struct MediaDialect {
     pub video_text: fn(&[f64], usize) -> String,
     /// The dialect's `video_max_tokens` (0 where the dialect names none).
     pub video_max_tokens: i64,
+    /// The dialect's `image_ids` wrap (basalt @ v0.10.0
+    /// `serve/models/__init__.py` 87-89 - the base's `image_ids` is `[pad] *
+    /// rows`, so `None` here): the start and end token texts an image's pad run
+    /// is wrapped in instead of the bare run (`serve/models/museglimmer.py`
+    /// 186-190 `image_ids`: `[start] + [pad] * rows + [end]`, the ids looked
+    /// up as specials). `None` for the Qwen family and `DeepSeek41` (neither
+    /// overrides `image_ids`).
+    pub image_wrap: Option<(&'static str, &'static str)>,
 }
 
 /// The Qwen dialect's media values (basalt @ 0db0a4faa `serve/models/qwen.py`
@@ -60,6 +68,7 @@ pub const QWEN: MediaDialect = MediaDialect {
     video_marker: flowtilla_models::qwen_dialect::VIDEO_MARKER,
     video_text: flowtilla_models::qwen_dialect::video_text,
     video_max_tokens: 0,
+    image_wrap: None,
 };
 
 /// The Qwen4 dialect's media values (basalt @ 0db0a4faa `serve/models/qwen4.py`
@@ -81,6 +90,27 @@ pub const DEEPSEEK41: MediaDialect = MediaDialect {
     video_marker: "",
     video_text: no_video_text,
     video_max_tokens: 0,
+    image_wrap: None,
+};
+
+/// The Muse Glimmer dialect's media values (basalt @ v0.10.0
+/// `serve/models/museglimmer.py` 237-248: `image_pad` `IMAGE_PAD`, `image_start`
+/// "" - every pad is an image row, `video_pad`/`video_marker` `VIDEO_PAD`,
+/// `video_text` the dialect's own groups' text, no video budget of its own)
+/// with the `image_ids` wrap (`museglimmer.py` 186-190, 277-278): an image's
+/// pad run is `<|image_start|>`, the rows and `<|image_end|>` - the template's
+/// marker carries no start token, so the wrap says which run is an image.
+pub const MUSEGLIMMER: MediaDialect = MediaDialect {
+    image_pad: flowtilla_models::museglimmer_dialect::IMAGE_PAD,
+    image_start: "",
+    video_pad: flowtilla_models::museglimmer_dialect::VIDEO_PAD,
+    video_marker: flowtilla_models::museglimmer_dialect::VIDEO_MARKER,
+    video_text: flowtilla_models::museglimmer_dialect::video_text,
+    video_max_tokens: 0,
+    image_wrap: Some((
+        flowtilla_models::museglimmer_dialect::IMAGE_START,
+        flowtilla_models::museglimmer_dialect::IMAGE_END,
+    )),
 };
 
 /// The `DeepSeek41` family's `video_text`: unreachable - a video part is refused
@@ -338,9 +368,13 @@ pub fn splice_videos(
     Ok((out, plain, cuts))
 }
 
-/// `_expand_images` (basalt @ 0db0a4faa `serve/service.py` 1589-1607): each
-/// image's pad expanded to one per image token; a pad not after the image's
+/// `_expand_images` (basalt @ 0db0a4faa `serve/service.py` 1589-1607; v0.10.0
+/// `serve/service_prompt.py` 312-330): each image's pad expanded to one per
+/// image token; a pad not after the image's
 /// start token is message text (it tokenizes as the literal its text spells).
+/// A dialect that wraps its runs (`image_wrap`; `image_ids`, basalt @ v0.10.0
+/// `serve/models/__init__.py` 87-89 and `serve/models/museglimmer.py`
+/// 186-190) grows each run to its wrap's start, the rows and the wrap's end.
 /// `counts` is each image's token count in prompt order. Video pads are not
 /// expanded here - they arrive pre-expanded in the spliced `video_text`.
 ///
@@ -372,6 +406,20 @@ pub fn expand_images(
     let literal = tok
         .encode(dialect.image_pad, false, &[], &[])
         .map_err(|error| tokenizer_error(&error))?;
+    // The dialect's `image_ids` wrap, its two texts as special ids (None: the
+    // base's bare `[pad] * rows`).
+    let wrap = match dialect.image_wrap {
+        None => None,
+        Some((wrap_start, wrap_end)) => {
+            let start_ids = tok
+                .encode(wrap_start, true, &[], &[])
+                .map_err(|error| tokenizer_error(&error))?;
+            let end_ids = tok
+                .encode(wrap_end, true, &[], &[])
+                .map_err(|error| tokenizer_error(&error))?;
+            Some((first_id(&start_ids, wrap_start)?, first_id(&end_ids, wrap_end)?))
+        }
+    };
     let mut out: Vec<u32> = Vec::with_capacity(ids.len());
     let mut k = 0;
     for (j, t) in ids.iter().enumerate() {
@@ -380,8 +428,19 @@ pub fn expand_images(
                 // More markers than images.
                 return Err(refuse("the prompt and its images do not match"));
             }
-            for _ in 0..counts[k] {
-                out.push(pad);
+            if let Some((wrap_start, wrap_end)) = wrap {
+                // `image_ids` (museglimmer.py 186-190): the wrap's start, the
+                // rows and the wrap's end.
+                out.push(wrap_start);
+                for _ in 0..counts[k] {
+                    out.push(pad);
+                }
+                out.push(wrap_end);
+            } else {
+                // The base's `image_ids` (`__init__.py` 87-89): the bare run.
+                for _ in 0..counts[k] {
+                    out.push(pad);
+                }
             }
             k += 1;
         } else if *t == pad {

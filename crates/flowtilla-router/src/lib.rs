@@ -79,6 +79,10 @@ pub mod registry;
 #[cfg(not(feature = "internals"))]
 pub(crate) mod registry;
 #[cfg(feature = "internals")]
+pub mod replace;
+#[cfg(not(feature = "internals"))]
+pub(crate) mod replace;
+#[cfg(feature = "internals")]
 pub mod schedule;
 #[cfg(not(feature = "internals"))]
 pub(crate) mod schedule;

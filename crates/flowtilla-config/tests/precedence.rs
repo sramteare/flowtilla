@@ -588,3 +588,127 @@ fn test_a_replaced_group_at_the_end_of_the_words_stops_there() {
         );
     }
 }
+
+/// CC1 sleep slice B: the typed `--idle-sleep`/`--idle-unload` (Python
+/// `a.idle_sleep`/`a.idle_unload`, `serve/config.py:816, 829`'s `type=float`,
+/// read at `serve/server.py:506-507`): the command line's value types onto
+/// `ServerArgs` AND onto the per-model reader, which reads the merged words -
+/// the entry's key over the `"server"` section, the command line over both.
+#[test]
+fn idle_options_type_and_precedence() {
+    let a = parse("idle_cli", &["--idle-sleep", "300.5", "--idle-unload", "60"], None);
+    assert_eq!(a.args.idle_sleep, Some(300.5));
+    assert_eq!(a.args.idle_unload, Some(60.0));
+    assert_eq!(a.idle_sleep(), Some(300.5));
+    assert_eq!(a.idle_unload(), Some(60.0));
+
+    // The entry's own key (a `MODEL_OPTION`, `serve/config.py:27`: `v2` puts
+    // it on the entry, as the Python's `v2` does).
+    let a = parse("idle_entry", &[], Some(json!({"server": {"idle-sleep": 45}})));
+    assert_eq!(a.idle_sleep(), Some(45.0));
+    assert_eq!(a.idle_unload(), None, "unset reads as None");
+    assert_eq!(a.args.idle_sleep, None, "an entry's key is not a server option's parse");
+
+    // The command line wins over the file for the same flag.
+    let a = parse(
+        "idle_cli_wins",
+        &["--idle-sleep", "900"],
+        Some(json!({"server": {"idle-sleep": 45}})),
+    );
+    assert_eq!(a.idle_sleep(), Some(900.0));
+
+    // The `"engine"` section carries it to every entry (a `MODEL_OPTION`;
+    // the `"server"` section refuses it - `serve/config.py:306-307` - and so
+    // does the loader). Python: test_config.py's `test_the_exact_shape`.
+    let p = conf(
+        "idle_engine_section",
+        &json!({"version": 2,
+                "models": [{"model": "m.basalt"}],
+                "engine": {"idle-sleep": 120}}),
+    );
+    let full = vec!["--config".to_string(), p.to_string_lossy().into_owned()];
+    let parsed = parse_cli(&full);
+    let file = schema::load_config_file(&p).expect("the config loads");
+    let mut settings = cli::model_settings(&file, &parsed).expect("the merge stands");
+    let a = settings.pop().expect("the one model");
+    assert_eq!(a.idle_sleep(), Some(120.0));
+}
+
+/// A value that is not Python's `float` refuses - the command line at the
+/// parse, the config file's words at the merge - with `argparse`'s own text
+/// (`serve/config.py:816, 829`).
+#[test]
+fn idle_bad_values_refuse() {
+    let words = strs(&["--idle-sleep", "abc"]);
+    match cli::parse_server_cli(&words) {
+        Err(e) => assert_eq!(e, "argument --idle-sleep: invalid float value: 'abc'"),
+        Ok(_) => panic!("--idle-sleep abc must refuse"),
+    }
+    let p = conf(
+        "idle_bad_entry",
+        &json!({"version": 2, "models": [{"model": "m.basalt", "idle-unload": "many"}]}),
+    );
+    let full = vec!["--config".to_string(), p.to_string_lossy().into_owned()];
+    let parsed = parse_cli(&full);
+    let file = schema::load_config_file(&p).expect("the config loads");
+    match cli::model_settings(&file, &parsed) {
+        Err(e) => assert_eq!(e, "argument --idle-unload: invalid float value: 'many'"),
+        Ok(_) => panic!("a non-float \"idle-unload\" must refuse the merge"),
+    }
+}
+
+/// 0 is the Python's falsy off (`svc.idle_sleep_s = a.idle_sleep or 0`,
+/// `serve/server.py:507`): the reader carries the 0.0 through, the start-up
+/// wiring (`flowtilla-server`'s `idle_bound`) turns it into no bound.
+#[test]
+fn idle_zero_reads_through() {
+    let a = parse("idle_zero", &["--idle-sleep", "0"], None);
+    assert_eq!(a.idle_sleep(), Some(0.0));
+    let a = parse("idle_zero_file", &[], Some(json!({"server": {"idle-sleep": 0}})));
+    assert_eq!(a.idle_sleep(), Some(0.0));
+}
+
+/// `--replace-grace` (Phase 6 step 7): a SERVER option, typed onto `ServerArgs`
+/// off the merged server words - the command line's value over the file's
+/// `"server"` section, unset reading as `None`.
+#[test]
+fn replace_grace_option_precedence() {
+    // the command line types it onto ServerArgs
+    let a = parse("replace_grace_cli", &["--replace-grace", "90"], None);
+    assert_eq!(a.args.replace_grace, Some(90.0));
+
+    // the file's "server" section carries it (a server option, not a model one)
+    let a = parse(
+        "replace_grace_file",
+        &[],
+        Some(json!({"server": {"replace-grace": 30}})),
+    );
+    assert_eq!(a.args.replace_grace, Some(30.0));
+
+    // the command line wins over the file
+    let a = parse(
+        "replace_grace_cli_wins",
+        &["--replace-grace", "5"],
+        Some(json!({"server": {"replace-grace": 30}})),
+    );
+    assert_eq!(a.args.replace_grace, Some(5.0));
+
+    // unset reads as None
+    let a = parse("replace_grace_none", &[], None);
+    assert_eq!(a.args.replace_grace, None);
+}
+
+/// `--replace-grace` is a server option only: a model entry that names it is
+/// refused like every server option (schema.rs's entry parse, the
+/// `server_option` branch), with the same text.
+#[test]
+fn replace_grace_entry_refused() {
+    let p = conf(
+        "replace_grace_entry",
+        &json!({"version": 2, "models": [{"model": "m.basalt", "replace-grace": 30}]}),
+    );
+    match schema::load_config_file(&p) {
+        Err(e) => assert!(e.contains("a server option, set it under \"server\""), "got: {e}"),
+        Ok(_) => panic!("a model entry's \"replace-grace\" must refuse"),
+    }
+}

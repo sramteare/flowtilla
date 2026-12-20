@@ -182,6 +182,7 @@ fn batch_text_clip_settles_the_first_generate_command() {
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
             pairs: Some(vec![(0, 0)]),
+            turns: Vec::new(),
         }),
     );
     assert_eq!(
@@ -284,6 +285,7 @@ fn batch_ids_prompt_is_never_settled() {
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
             pairs: Some(vec![(0, 0)]),
+            turns: Vec::new(),
         }),
     );
     assert_eq!(
@@ -557,6 +559,7 @@ fn to_rehold(spec: &SessionSpec, held: Command) -> (BatchCore, SlotBoard) {
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
             pairs: Some(vec![(0, 0)]),
+            turns: Vec::new(),
         }),
     );
     assert_eq!(

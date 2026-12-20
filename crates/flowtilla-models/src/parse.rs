@@ -2917,16 +2917,26 @@ pub(crate) fn py_json_dumps_ascii(text: &str) -> String {
     py_json_string(text, true)
 }
 
+/// Python `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`: the
+/// value as JSON with no space around the separators (the Muse Glimmer parser's
+/// streamed arguments, museglimmer.py:143), which `serde_json::to_string`
+/// does not produce either.
+pub(crate) fn py_json_dumps_compact(value: &Value) -> String {
+    let mut out = String::new();
+    py_dump_into(value, false, ",", ":", &mut out);
+    out
+}
+
 /// Python `json.dumps(value)` with `ensure_ascii=ensure_ascii` and Python's
 /// default separators (`", "` and `": "`), which `serde_json::to_string`
 /// does not produce.
 fn py_dumps(value: &Value, ensure_ascii: bool) -> String {
     let mut out = String::new();
-    py_dump_into(value, ensure_ascii, &mut out);
+    py_dump_into(value, ensure_ascii, ", ", ": ", &mut out);
     out
 }
 
-fn py_dump_into(value: &Value, ensure_ascii: bool, out: &mut String) {
+fn py_dump_into(value: &Value, ensure_ascii: bool, item_sep: &str, key_sep: &str, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -2948,9 +2958,9 @@ fn py_dump_into(value: &Value, ensure_ascii: bool, out: &mut String) {
             out.push('[');
             for (k, item) in items.iter().enumerate() {
                 if k > 0 {
-                    out.push_str(", ");
+                    out.push_str(item_sep);
                 }
-                py_dump_into(item, ensure_ascii, out);
+                py_dump_into(item, ensure_ascii, item_sep, key_sep, out);
             }
             out.push(']');
         }
@@ -2958,12 +2968,13 @@ fn py_dump_into(value: &Value, ensure_ascii: bool, out: &mut String) {
             out.push('{');
             for (k, (key, item)) in props.iter().enumerate() {
                 if k > 0 {
-                    out.push_str(", ");
+                    out.push_str(item_sep);
                 }
                 out.push('"');
                 py_json_escape(key, ensure_ascii, out);
-                out.push_str("\": ");
-                py_dump_into(item, ensure_ascii, out);
+                out.push('"');
+                out.push_str(key_sep);
+                py_dump_into(item, ensure_ascii, item_sep, key_sep, out);
             }
             out.push('}');
         }

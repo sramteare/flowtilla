@@ -200,7 +200,13 @@ impl Core {
             }
         }
         if decides {
+            // The re-place check (Phase 6 step 7) runs after every deciding
+            // event and before the worker pass, so a re-place's preload and
+            // its ending are picked up by the same pass.
+            effects.extend(crate::replace::after_event(self, now));
             effects.extend(crate::schedule::pass(self, now));
+            // A swap opens inside the pass, so the shrink it makes is marked here.
+            effects.extend(crate::replace::after_pass(self));
         } else {
             // An event that makes no decision still leaves the worker promised a
             // wake-up: the beat is what re-arms a deadline that has already
@@ -209,6 +215,13 @@ impl Core {
             // it (invariant I7, `docs/design-rules-cards-ram.md` §6).
             crate::schedule::rearm(self, now);
         }
+        // CC1 sleep slice B: the idle bounds are the server interface's, and
+        // the Python's idle threads run from a model's build on whatever the
+        // requests do (`serve/server.py` L803-804 @ basalt 0db0a4faa), so
+        // every event arms the next idle round a period out - the round itself
+        // (`sleep::on_tick` on the `Tick`) keeps the chain while an engine
+        // stands live.
+        crate::sleep::ensure_idle(self, now);
         #[cfg(any(debug_assertions, test))]
         if let Err(violation) = crate::core::invariants::check_at(self, now) {
             panic!("the router's state broke an invariant after the event: {violation:?}");

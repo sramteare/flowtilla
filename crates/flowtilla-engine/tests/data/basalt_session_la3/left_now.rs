@@ -53,6 +53,7 @@ fn admitted() -> (BatchCore, SlotBoard) {
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
             pairs: Some(vec![(0, 0), (1, 0)]),
+            turns: Vec::new(),
         }),
     ));
     assert_eq!(
@@ -187,6 +188,7 @@ fn a_close_in_the_slot_wait_ends_at_once_and_no_slot_is_claimed() {
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
             pairs: Some(vec![(0, 0)]),
+            turns: Vec::new(),
         }),
     );
     assert!(out.is_empty(), "the wait for the busy slot sends nothing: {out:?}");
@@ -254,6 +256,7 @@ fn a_close_during_the_match_ends_right_after_the_reply() {
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
             pairs: Some(vec![(0, 0)]),
+            turns: Vec::new(),
         }),
     );
     assert_eq!(out.len(), 2, "the reply completes the synchronous `_meet`: {out:?}");
@@ -346,6 +349,7 @@ fn a_cancel_during_the_solo_drain_is_recorded_by_solo_kept() {
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
             pairs: Some(vec![(0, 0)]),
+            turns: Vec::new(),
         }),
     );
     assert!(

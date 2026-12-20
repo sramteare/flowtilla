@@ -1,0 +1,530 @@
+{
+ "cases": [
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held_after": [
+    4,
+    9,
+    0,
+    2
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4 5:6 0:0 2:2",
+   "meet": [
+    3,
+    5,
+    0,
+    2
+   ],
+   "name": "plain pairs (an old engine)",
+   "turns": []
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held_after": [
+    4,
+    9,
+    0,
+    2
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4:turn 5:6 0:0 2:2:turn",
+   "meet": [
+    3,
+    5,
+    0,
+    2
+   ],
+   "name": "turn entries mixed with plain ones",
+   "turns": [
+    0,
+    3
+   ]
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held_after": [
+    4,
+    9,
+    1,
+    2
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4:turn 5:6:turn 1:1:turn 2:2:turn",
+   "meet": [
+    3,
+    5,
+    1,
+    2
+   ],
+   "name": "every entry a turn",
+   "turns": [
+    0,
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held_after": [
+    0,
+    9,
+    0,
+    0
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 0:0 5:6:turn 0:0 0:0",
+   "meet": [
+    0,
+    5,
+    0,
+    0
+   ],
+   "name": "a turn on the busy slot: held stays",
+   "turns": [
+    1
+   ]
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held_after": [
+    4,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4:turn",
+   "meet": [
+    3,
+    0,
+    0,
+    0
+   ],
+   "name": "fewer entries than slots",
+   "turns": [
+    0
+   ]
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7",
+   "meet": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "name": "no entries",
+   "turns": []
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held_after": [
+    1,
+    9,
+    3,
+    4
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 1:1 2:2 3:3 4:4 5:5:turn",
+   "meet": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "name": "entries past the batch are not read",
+   "turns": []
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held_after": [
+    1,
+    9,
+    3,
+    4
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 1:1 2:2 3:3 4:4 x",
+   "meet": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "name": "a malformed word past the batch is not read",
+   "turns": []
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held_after": [
+    4,
+    9,
+    0,
+    0
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 -1:4:turn +2:3 0:0 0:0",
+   "meet": [
+    -1,
+    2,
+    0,
+    0
+   ],
+   "name": "negative and signed numbers",
+   "turns": [
+    0
+   ]
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 3:4:x 5:6 0:0 0:0",
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4:x 5:6 0:0 0:0",
+   "name": "refused: unknown third word"
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 3:turn 5:6 0:0 0:0",
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:turn 5:6 0:0 0:0",
+   "name": "refused: turn with one number"
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 3:4:turn:turn 5:6 0:0 0:0",
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4:turn:turn 5:6 0:0 0:0",
+   "name": "refused: turn twice"
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 :turn 5:6 0:0 0:0",
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 :turn 5:6 0:0 0:0",
+   "name": "refused: turn alone"
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 3:4turn 5:6 0:0 0:0",
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4turn 5:6 0:0 0:0",
+   "name": "refused: turn without its colon"
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 3:4:TURN 5:6 0:0 0:0",
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4:TURN 5:6 0:0 0:0",
+   "name": "refused: upper-case TURN"
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 3 5:6 0:0 0:0",
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3 5:6 0:0 0:0",
+   "name": "refused: one number"
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 a:b 5:6 0:0 0:0",
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 a:b 5:6 0:0 0:0",
+   "name": "refused: not numbers"
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 3:4:5 5:6 0:0 0:0",
+   "held_after": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4:5 5:6 0:0 0:0",
+   "name": "refused: three numbers"
+  },
+  {
+   "batch": 4,
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "error": "the engine's reply to a prompt was not understood: PMATCH 7 3:4:turn 5:6 x 0:0",
+   "held_after": [
+    4,
+    9,
+    9,
+    9
+   ],
+   "held_before": [
+    9,
+    9,
+    9,
+    9
+   ],
+   "line": "PMATCH 7 3:4:turn 5:6 x 0:0",
+   "name": "refused: a malformed later entry"
+  }
+ ],
+ "command": "$BASALT_REF/.venv/bin/python -I tools/pmatch_turn_fixtures.py",
+ "source": "Basalt v0.10.0 @ a4cfc94f7, serve/engine/process_slots.py"
+}

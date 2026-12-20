@@ -269,6 +269,7 @@ pub fn on_leave(core: &mut Core, turn: TurnId, summary: Option<Box<RequestSummar
             if let Some(count) = core.running_by.get_mut(&model) {
                 *count = count.saturating_sub(1);
             }
+            core.last_turn_end.insert(model, now);
         }
         if own_generation {
             // P2 step 5: the generation request leaves the counter its grant

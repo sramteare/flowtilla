@@ -1,0 +1,161 @@
+{
+ "header": {
+  "generated_by": "crates/flowtilla-models/tests/data/museglimmer/gen_split_corpus.py",
+  "command": "$BASALT_REF/.venv/bin/python -I crates/flowtilla-models/tests/data/museglimmer/gen_split_corpus.py",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429"
+ },
+ "pattern": "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
+ "cases": [
+  {
+   "text": "",
+   "pieces": []
+  },
+  {
+   "text": "Hello world",
+   "pieces": [
+    "Hello",
+    " world"
+   ]
+  },
+  {
+   "text": "  leading and trailing  ",
+   "pieces": [
+    " ",
+    " leading",
+    " and",
+    " trailing",
+    "  "
+   ]
+  },
+  {
+   "text": "line1\nline2\r\n\r\nline3",
+   "pieces": [
+    "line",
+    "1",
+    "\n",
+    "line",
+    "2",
+    "\r\n\r\n",
+    "line",
+    "3"
+   ]
+  },
+  {
+   "text": "I'm we'll they'D THEY'RE",
+   "pieces": [
+    "I'm",
+    " we'll",
+    " they'D",
+    " THEY'RE"
+   ]
+  },
+  {
+   "text": "1234567 89",
+   "pieces": [
+    "123",
+    "456",
+    "7",
+    " ",
+    "89"
+   ]
+  },
+  {
+   "text": "naïve café — 東京 🙂",
+   "pieces": [
+    "naïve",
+    " café",
+    " —",
+    " 東京",
+    " 🙂"
+   ]
+  },
+  {
+   "text": "tabs\tand nbsp",
+   "pieces": [
+    "tabs",
+    "\tand",
+    " nbsp"
+   ]
+  },
+  {
+   "text": "CamelCaseWordsAndALLCAPS",
+   "pieces": [
+    "Camel",
+    "Case",
+    "Words",
+    "And",
+    "ALLCAPS"
+   ]
+  },
+  {
+   "text": "a/b/c\n/d",
+   "pieces": [
+    "a",
+    "/b",
+    "/c",
+    "\n",
+    "/d"
+   ]
+  },
+  {
+   "text": "😀😀😀abc",
+   "pieces": [
+    "😀😀😀",
+    "abc"
+   ]
+  },
+  {
+   "text": "x = foo(bar[1], 'baz')  # note\n\n\n",
+   "pieces": [
+    "x",
+    " =",
+    " foo",
+    "(bar",
+    "[",
+    "1",
+    "],",
+    " '",
+    "baz",
+    "')",
+    " ",
+    " #",
+    " note",
+    "\n\n\n"
+   ]
+  },
+  {
+   "text": "ǅungla ǈ Ǌ",
+   "pieces": [
+    "ǅungla",
+    " ǈ",
+    " Ǌ"
+   ]
+  },
+  {
+   "text": "éclair",
+   "pieces": [
+    "éclair"
+   ]
+  },
+  {
+   "text": "   \n  \t\n",
+   "pieces": [
+    "   \n  \t\n"
+   ]
+  },
+  {
+   "text": "$$$***///\n",
+   "pieces": [
+    "$$$***///\n"
+   ]
+  },
+  {
+   "text": "ok.\n/path",
+   "pieces": [
+    "ok",
+    ".\n/",
+    "path"
+   ]
+  }
+ ]
+}
