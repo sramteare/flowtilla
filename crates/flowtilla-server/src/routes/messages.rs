@@ -190,6 +190,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
         Some(&Value::Object(fields.clone())),
     );
     let session = session_key.as_ref().map(|key| session_digest(key));
+    // The raw session string, for the live registry's `answer_now` lookup
+    // (Python `LiveRequest.session`): the translation takes the affinity
+    // key below by value, so the string is kept beside its digest.
+    let session_text = session_key.clone();
     // The whole translation, every Python check in its order
     // (`serve/handler.py` 1592-1606); a refusal is the 400
     // `invalid_request_error` the route answers with before anything joins
@@ -233,8 +237,12 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
         Ask {
             model,
             prefix,
+            thinking: Some(gen_request.reasoning.thinking),
+            track_thinking: true,
             gen_request,
             session,
+            client_id: super::live::client_request_id(&headers),
+            session_text,
         },
         streamed,
     ))
@@ -635,6 +643,23 @@ mod tests {
         };
         super::super::error_map::assert_start_refuses_value_errors(|error| super::Format::start_error(&format, error));
     }
+    #[test]
+    fn the_id_is_stable_for_one_turn() {
+        use flowtilla_router::api::TurnId;
+        let format = MessagesFormat {
+            input_tokens: None,
+            stopping: super::super::error_map::running(),
+        };
+        assert_eq!(
+            super::super::turn::Format::id(&format, TurnId(7)),
+            super::super::turn::Format::id(&format, TurnId(7))
+        );
+        assert_ne!(
+            super::super::turn::Format::id(&format, TurnId(7)),
+            super::super::turn::Format::id(&format, TurnId(8))
+        );
+    }
+
     /// `_died` on the Messages arms (`serve/handler.py` 877, 1634): the hint
     /// while the router runs, the bare `str(e)` once it is stopping.
     #[test]

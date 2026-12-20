@@ -72,6 +72,11 @@ lints = ["clippy::struct_excessive_bools"]
 reason = "the bools are the Python fake engines' own up/asleep/wake_ok/ended flags and switches; they do not form states"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/fake.rs"
+lints = ["clippy::option_option"]
+reason = "the fake records the last VRAM reserve it was asked for: outer None = never asked, Some(None) = asked for the start's reserve (a bare VRAM), Some(Some(n)) = n MiB"
+
+[[allow]]
 path = "crates/flowtilla-engine/src/fake_api.rs"
 lints = ["clippy::disallowed_types"]
 reason = "the fakes share state across tasks with a std Mutex; not router code"
@@ -165,6 +170,21 @@ reason = "Facts: vision, video, autoload and fit_max_tokens are four separate en
 path = "crates/flowtilla-server/src/routes/turn.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
 reason = "the crate's unit tests live in this file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and one reply table is long"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/turn.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "start_generation is the one engine call under the lease both generation shapes drive; its eight inputs are the join, the grant, the engine request, the answer's format, the arrival instant and the live handle"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/live.rs"
+lints = ["clippy::expect_used"]
+reason = "the live registry's unit tests live in this file's `#[cfg(test)] mod tests` (like turn.rs and gates.rs): tests may expect"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/live.rs"
+lints = ["clippy::disallowed_types"]
+reason = "the live-request registry is server state shared across handler tasks, not router state (plan section 7's ban guards router state owned by one task); its std Mutex guards only the entry map and no guard is held across an await"
 
 [[allow]]
 path = "crates/flowtilla-server/src/routes/ops.rs"

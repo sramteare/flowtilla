@@ -58,7 +58,7 @@ pub use crate::core::state::Config;
 pub use crate::core::types::{
     Card, Cards, Generation, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, OpResult, Outcome, PlacementId,
     QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer, SleepResult, SwapHalf,
-    SwapPhase, SwapView, TelemetryView, TurnId, Views,
+    SwapPhase, SwapView, TelemetryView, TurnId, Views, VramAnswer, VramStatus,
 };
 pub use crate::core::types::{LiveTurn, RateRing, TurnFigures, TurnStart};
 pub use crate::ram_store::serialize_ledger;

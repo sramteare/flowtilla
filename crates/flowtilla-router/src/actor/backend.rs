@@ -63,7 +63,7 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// [`Backend::vram`]: the machine's VRAM reserve for this replica's engine
     /// (`Effect::ApplyVramReserve`, task A10). Boxed like every other backend
     /// future; the actor runs it once the engine is up and logs the answer.
-    fn vram_op(self: Arc<Self>, reserve_mib: u64) -> BoxedFuture<EngineResult<()>>;
+    fn vram_op(self: Arc<Self>, reserve_mib: Option<u64>) -> BoxedFuture<EngineResult<()>>;
 
     /// [`Backend::exited`]: the actor sends its `Exit` as
     /// `Event::ProcessExited` (`docs/design.md` §3.1).
@@ -106,6 +106,12 @@ pub trait ReplicaBackend: Send + Sync + 'static {
 
     /// [`Backend::trace`]: the engine's flight-recorder dump (P4.11).
     fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>>;
+
+    /// Whether the replica's engine can take the machine's VRAM reserve live
+    /// ([`Backend::capabilities`]'s `can_vram`, the question `POST /v1/vram`
+    /// asks before it commands - Python's `hasattr(engine, "vram")`).
+    /// Synchronous, like the trait's own: no op, no deadline.
+    fn can_vram(&self) -> bool;
 }
 
 impl<B: Backend> ReplicaBackend for B {
@@ -138,7 +144,7 @@ impl<B: Backend> ReplicaBackend for B {
         Box::pin(async move { self.wake_from_sleep().await })
     }
 
-    fn vram_op(self: Arc<Self>, reserve_mib: u64) -> BoxedFuture<EngineResult<()>> {
+    fn vram_op(self: Arc<Self>, reserve_mib: Option<u64>) -> BoxedFuture<EngineResult<()>> {
         Box::pin(async move { self.vram(reserve_mib).await })
     }
 
@@ -184,6 +190,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>> {
         Box::pin(async move { self.trace().await })
+    }
+
+    fn can_vram(&self) -> bool {
+        Backend::capabilities(self).can_vram
     }
 }
 

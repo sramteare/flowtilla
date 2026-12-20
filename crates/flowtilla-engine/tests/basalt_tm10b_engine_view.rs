@@ -158,7 +158,8 @@ impl Engine {
     /// One `VRAM <n>` command: the stub answers it with its `CONV ` line, so
     /// this is the test's door for the figures (as in `tests/basalt_la4_fix_fc_conv.rs`).
     async fn trigger(&self, n: u64) {
-        bounded!(self.backend.vram(n)).unwrap_or_else(|err| panic!("the stub answers the VRAM {n} command: {err:?}"));
+        bounded!(self.backend.vram(Some(n)))
+            .unwrap_or_else(|err| panic!("the stub answers the VRAM {n} command: {err:?}"));
     }
 
     /// Wait for the backend's live figures to satisfy `property` (the figures
@@ -363,8 +364,8 @@ async fn engine_view_through_served_basalt_matches_the_backend() {
 
     direct.trigger(1).await;
     direct.trigger(2).await;
-    bounded!(served.vram(1)).unwrap_or_else(|err| panic!("the stub answers VRAM 1: {err:?}"));
-    bounded!(served.vram(2)).unwrap_or_else(|err| panic!("the stub answers VRAM 2: {err:?}"));
+    bounded!(served.vram(Some(1))).unwrap_or_else(|err| panic!("the stub answers VRAM 1: {err:?}"));
+    bounded!(served.vram(Some(2))).unwrap_or_else(|err| panic!("the stub answers VRAM 2: {err:?}"));
 
     direct.wait_figures(|backend| backend.conversation().len() == 5).await;
     let started = std::time::Instant::now();

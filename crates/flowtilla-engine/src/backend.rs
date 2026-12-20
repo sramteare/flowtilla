@@ -630,7 +630,7 @@ pub trait Backend: Send + Sync + 'static {
     /// for the shown model's engine, the figure kept for every other service)
     /// and re-applied after a restart (`serve/service.py` L523-527) and after
     /// a wake (L806-810), both logging a failure and going on.
-    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+    fn vram(&self, reserve_mib: Option<u64>) -> impl Future<Output = EngineResult<()>> + Send {
         let _ = reserve_mib;
         std::future::ready(Err(EngineError::Unsupported("vram")))
     }

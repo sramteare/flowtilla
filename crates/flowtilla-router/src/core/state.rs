@@ -5,7 +5,7 @@
 //! its state without adding a field. Nothing here decides anything: the
 //! feature modules of `docs/plan.md` §6 read and write these fields.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use flowtilla_config::placements::GpuMode;
@@ -541,6 +541,14 @@ pub struct Core {
     /// (`serve/service.py` L523-527). Keyed by replica because a pool's replicas
     /// reserve one at a time.
     pub vram_reserve: BTreeMap<ReplicaId, u64>,
+    /// VRAM reserves queued while a turn of the model runs (`POST /v1/vram`):
+    /// applied when the model's last running turn leaves, replacing any
+    /// earlier queued reserve. `None` is the bare `VRAM`.
+    pub vram_queued: BTreeMap<ModelId, Option<u64>>,
+    /// Replicas whose `ApplyVramReserve` the actor has run but not yet
+    /// reported finished (`Event::VramApplied`): the model's turns stay
+    /// gated until every one reports, whatever its outcome.
+    pub vram_applying: BTreeMap<ModelId, BTreeSet<ReplicaId>>,
     /// The loads waiting for free VRAM they may not have yet
     /// (`Config::min_free_vram_mib`), keyed by replica: the bounded wait of
     /// `serve/service.py` L485-496.
@@ -640,6 +648,8 @@ impl Core {
             worker_error: WorkerError::default(),
             restarts: BTreeMap::new(),
             vram_reserve: BTreeMap::new(),
+            vram_queued: BTreeMap::new(),
+            vram_applying: BTreeMap::new(),
             vram_wait: BTreeMap::new(),
             boot_error: BTreeMap::new(),
             ids,

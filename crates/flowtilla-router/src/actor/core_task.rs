@@ -277,7 +277,7 @@ pub(crate) struct Actor {
     /// backend. Actor-local like `published` and `holder_beat_at`: the core
     /// keeps the figure of record in `Core::vram_reserve`; this is only the
     /// wait for an engine.
-    pub pending_reserve: BTreeMap<ReplicaId, u64>,
+    pub pending_reserve: BTreeMap<ReplicaId, Option<u64>>,
     /// The ops whose `swap start` line is written and whose `swap end` line
     /// waits for the op's `Event::OpDone` (SWAPLOG r1): keyed by the op's id,
     /// the record removed when the end line is written. Every end path - the
@@ -887,7 +887,7 @@ impl Actor {
     /// engine is not up, applying it when the model loads (L581-586). So an
     /// engine that is up takes it now, and one that is coming up waits in
     /// [`Actor::pending_reserve`] until the event that brings it up flushes it.
-    fn apply_vram_reserve(&mut self, replica: ReplicaId, reserve_mib: u64) {
+    fn apply_vram_reserve(&mut self, replica: ReplicaId, reserve_mib: Option<u64>) {
         let up = matches!(
             self.core.replicas.get(&replica).map(|entry| &entry.state),
             Some(ReplicaState::Resident { .. })
@@ -895,7 +895,17 @@ impl Actor {
         if up {
             self.push_vram_reserve(replica, reserve_mib);
         } else {
-            self.pending_reserve.insert(replica, reserve_mib);
+            // A new figure replaces the pending one; `None` removes it, so
+            // nothing is sent when the engine comes up (Python re-applies
+            // nothing for None).
+            match reserve_mib {
+                Some(_) => {
+                    self.pending_reserve.insert(replica, reserve_mib);
+                }
+                None => {
+                    self.pending_reserve.remove(&replica);
+                }
+            }
         }
     }
 
@@ -906,27 +916,32 @@ impl Actor {
     /// not held for it. Every answer is logged and gone over - an
     /// `Unsupported` engine is the Python's engine without the `vram` method,
     /// which `serve/service.py` skips (L523, L534, L806), and a failed apply is
-    /// Python's warning line (L526-527, L809-810); neither is fatal and neither
-    /// is a core event.
-    fn push_vram_reserve(&mut self, replica: ReplicaId, reserve_mib: u64) {
+    /// Python's warning line (L526-527, L809-810); neither is fatal. Every
+    /// outcome reports `Event::VramApplied` so the core's gate can open.
+    fn push_vram_reserve(&mut self, replica: ReplicaId, reserve_mib: Option<u64>) {
         let Some(backend) = self.backends.get(&replica).cloned() else {
-            tracing::warn!("replica {replica:?} has no backend; the VRAM reserve of {reserve_mib} MiB was not applied");
+            tracing::warn!("replica {replica:?} has no backend; the VRAM reserve of {reserve_mib:?} was not applied");
+            let tx = self.report_tx.clone();
+            self.side_tasks.spawn(async move {
+                let _ = tx.send(Event::VramApplied { replica });
+            });
             return;
         };
+        let tx = self.report_tx.clone();
         let bound = Duration::from_secs(flowtilla_engine::bounds::ENGINE_OP_S);
         self.side_tasks.spawn(async move {
             match timeout(bound, backend.vram_op(reserve_mib)).await {
                 Ok(Ok(())) => {
-                    tracing::info!("the engine of replica {replica:?} keeps {reserve_mib} MiB of VRAM free");
+                    tracing::info!("the engine of replica {replica:?} keeps {reserve_mib:?} of VRAM free");
                 }
                 Ok(Err(flowtilla_engine::outcome::EngineError::Unsupported(_))) => {
                     tracing::debug!(
-                        "the engine of replica {replica:?} cannot resize its VRAM; the reserve of {reserve_mib} MiB is not applied"
+                        "the engine of replica {replica:?} cannot resize its VRAM; the reserve of {reserve_mib:?} is not applied"
                     );
                 }
                 Ok(Err(error)) => {
                     tracing::warn!(
-                        "the VRAM reserve of {reserve_mib} MiB of replica {replica:?} was not applied ({error})"
+                        "the VRAM reserve of {reserve_mib:?} of replica {replica:?} was not applied ({error})"
                     );
                 }
                 Err(_overrun) => {
@@ -935,6 +950,8 @@ impl Actor {
                     );
                 }
             }
+            // Every outcome reports: the core's gate opens only on this.
+            let _ = tx.send(Event::VramApplied { replica });
         });
     }
 
@@ -970,7 +987,7 @@ impl Actor {
         for replica in gone {
             self.pending_reserve.remove(&replica);
         }
-        let ready: Vec<(ReplicaId, u64)> = self
+        let ready: Vec<(ReplicaId, Option<u64>)> = self
             .pending_reserve
             .iter()
             .filter(|(replica, _)| {
@@ -1744,6 +1761,7 @@ impl ReplyRouter {
             | Reply::Preloaded { .. }
             | Reply::Unloaded { .. }
             | Reply::Slept { .. }
+            | Reply::Vram { .. }
             | Reply::Cards(_)
             | Reply::Slots(_)
             | Reply::Metrics(_)
